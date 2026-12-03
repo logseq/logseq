@@ -328,9 +328,10 @@ let all_row_uuids (s : V.vstate) =
       if V.Sset.mem uuid !seen then false
       else (seen := V.Sset.add uuid !seen; true)) rows
 
-let select_row inst ~uuid ~checked ~shift =
+let select_row ?rows inst ~uuid ~checked ~shift =
   V.update inst (fun state ->
-      V.table_select_row state ~rows:(all_row_uuids state) ~uuid ~checked ~shift)
+      let rows = Option.value rows ~default:(all_row_uuids state) in
+      V.table_select_row state ~rows ~uuid ~checked ~shift)
 
 (* The selection target is 32 points; its centered 16-point chrome
    appears while hovered or checked. *)
@@ -361,7 +362,7 @@ let checkbox_el ?(mixed = fun _ -> false) inst ~jtrigger ~id ~aria_label ~shown 
     ~shown:(Logseq_el.own ctx (Signal.map shown source))
     ~mixed:(Logseq_el.own ctx (Signal.map mixed source)) ~on_toggle))
 
-let select_row_control ?hovered inst item : t =
+let select_row_control ?hovered ?rows inst item : t =
  Lui_elements.scoped (fun ctx ->
   let id = Logseq_el.own ctx (Signal.map (fun (uuid, blk) ->
     let dbid = match W.map_get_int blk "db/id" with
@@ -378,7 +379,7 @@ let select_row_control ?hovered inst item : t =
     checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
       ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
-        select_row inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
+        select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
   (
   row ~cross:`center
     [ (* cljs label.jtrigger[data-table-row-select] — e2e clicks it
@@ -391,9 +392,9 @@ let select_row_control ?hovered inst item : t =
         [ checkbox ])
     ]))
 
-let select_cell ?hovered inst ~row_uuid ~blk : t =
+let select_cell ?hovered ?rows inst ~row_uuid ~blk : t =
  Lui_elements.scoped (fun ctx ->
-  (select_row_control ?hovered inst (Signal.constant ctx.ui_scheduler (row_uuid, blk))))
+  (select_row_control ?hovered ?rows inst (Signal.constant ctx.ui_scheduler (row_uuid, blk))))
 
 let open_row_sidebar row_uuid =
   Ui_services.dom_dispatch_json "ls:open-right-sidebar"
@@ -2311,7 +2312,7 @@ let gallery_asset_cover inst ~width ~height value : t =
       Lui_elements.mount context ?parent (box ~width ~height [reactive (fun entity ->
         Asset_dom.gallery_cover ~width ~height entity) (Signal.value resolved)]))
 
-let gallery_card inst (row_uuid, blk) : t =
+let gallery_card ?rows inst (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let set_hover on = Signal.set hovered on; Runtime.flush () in
@@ -2362,7 +2363,7 @@ let gallery_card inst (row_uuid, blk) : t =
                      [ Ui_components.Prop.position `absolute
                      ; Ui_components.Prop.inset_right 8.
                      ; Ui_components.Prop.inset_top 8. ]
-                     (select_cell ~hovered:(Signal.value hovered) inst ~row_uuid ~blk) ]))
+                     (select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk) ]))
           ; column ~padding_horizontal:4 ~padding_vertical:6 ~gap:4 ~min_width:0
             (List.filter_map (fun ident ->
               if ident = "block/title" then
@@ -2399,20 +2400,20 @@ let gallery_card inst (row_uuid, blk) : t =
    the available width. The virtualizer measures each chunk's real height. *)
 let render_gallery inst (s : V.vstate) : t =
  Lui_elements.custom (fun ctx parent ->
-  let rec rows acc cur k = function
+  let rec chunks acc cur k = function
     | [] ->
         let acc = if cur = [] then acc else List.rev cur :: acc in
         List.rev acc
-    | x :: xs when k = 4 -> rows (List.rev cur :: acc) [ x ] 1 xs
-    | x :: xs -> rows acc (x :: cur) (k + 1) xs
+    | x :: xs when k = 4 -> chunks (List.rev cur :: acc) [ x ] 1 xs
+    | x :: xs -> chunks acc (x :: cur) (k + 1) xs
   in
   let ws = windowed inst s in
-  let grid ~key_prefix items =
+  let grid ?rows ~key_prefix items =
     List.mapi
       (fun i cards ->
         row ~key:(key_prefix ^ "-gr" ^ string_of_int i) ~gap:8 ~flex_wrap:`wrap
-          (List.map (gallery_card inst) cards))
-      (rows [] [] 0 items)
+          (List.map (gallery_card ?rows inst) cards))
+      (chunks [] [] 0 items)
   in
   let paginate = more_view_rows inst s in
   let load_more_tail =
@@ -2428,7 +2429,7 @@ let render_gallery inst (s : V.vstate) : t =
   let gallery_group key gv uuids =
     column ~key ~gap:0
       [ box ~margin_top:8 ~margin_bottom:8 [ table_group_heading inst ws gv ]
-      ; column ~gap:8 (grid ~key_prefix:(key ^ "-cards") (List.map (row_item_of ws) uuids)) ]
+      ; column ~gap:8 (grid ~rows:uuids ~key_prefix:(key ^ "-cards") (List.map (row_item_of ws) uuids)) ]
   in
   let grouped_groups =
     match ws.V.data with
