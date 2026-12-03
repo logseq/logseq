@@ -109,7 +109,11 @@ let load_package pkg =
       Ui_task.resolve (Error "manifest:missing-main")
     end
     else
-      let source = read_file main_path in
+      match (try Ok (read_file main_path) with _ -> Error "package:main-unreadable") with
+      | Error error ->
+          pkg.load_error <- Some error;
+          Ui_task.resolve (Error error)
+      | Ok source -> (
       match Plugin_protocol.plugin_id manifest.id with
       | Error error ->
           Ui_task.resolve (Error (Plugin_protocol.error_name error))
@@ -140,7 +144,7 @@ let load_package pkg =
                   finish
                     (match result with
                      | Ok plugin -> Ok (Read plugin)
-                     | Error error -> Error (Plugin_protocol.error_name error))))
+                     | Error error -> Error (Plugin_protocol.error_name error)))))
 
 let unload_package pkg =
   (match pkg.loaded with
@@ -278,6 +282,57 @@ let install_files ~manifest_text ~main_text =
         write_file (Filename.concat dir manifest.main) main_text;
         ignore (scan ());
         Ok manifest.Plugin_manifest.id
+
+(* Two-file download model: a portable package is served as a plain
+   directory over HTTP(S) — <base>/manifest.json plus <base>/<main>.
+   Fetch runs off the UI thread; install itself is a hot operation. *)
+let task_of_promise promise =
+  Ui_task.create (fun ~resolve ~reject ->
+    ignore
+      (Js.Promise.then_ (fun value -> resolve value; Js.Promise.resolve ()) promise
+       |> Js.Promise.catch (fun error -> reject error; Js.Promise.resolve ())))
+
+let install_from_url base_url =
+  let base =
+    if String.length base_url > 0 && base_url.[String.length base_url - 1] = '/' then base_url
+    else base_url ^ "/"
+  in
+  let open Ui_task in
+  let fetch_or_error url what =
+    catch
+      (bind (task_of_promise (Fetch.fetch url)) (fun response ->
+         if Fetch.Response.ok response then resolve (Ok response)
+         else resolve (Error what)))
+      (fun _ -> resolve (Error what))
+  in
+  bind (fetch_or_error (base ^ "manifest.json") "package:manifest-fetch-failed") (fun manifest_result ->
+    match manifest_result with
+    | Error error -> resolve (Error error)
+    | Ok response ->
+        (match
+           (try
+              let json = Sdk_json.of_js (Js.Json.parseExn response.Fetch.Response.body) in
+              Plugin_manifest.validate json
+            with _ -> Error Plugin_manifest.(Invalid_field "json"))
+         with
+         | Error error -> resolve (Error (Plugin_manifest.error_name error))
+         | Ok manifest ->
+             bind (fetch_or_error (base ^ manifest.Plugin_manifest.main) "package:main-fetch-failed") (fun main_result ->
+               match main_result with
+               | Error error -> resolve (Error error)
+               | Ok main_response ->
+                   (match install_files ~manifest_text:response.body ~main_text:main_response.body with
+                    | Error error -> resolve (Error error)
+                    | Ok id ->
+                        if List.mem id (read_prefs ()) then resolve (Ok id)
+                        else
+                          (match find id with
+                           | None -> resolve (Ok id)
+                           | Some package ->
+                               (* a freshly installed package hot-loads; a load
+                                  failure is reported in the store but does not
+                                  fail the install itself *)
+                               bind (load_package package) (fun _ -> resolve (Ok id)))))))
 
 let uninstall id =
   (match find id with

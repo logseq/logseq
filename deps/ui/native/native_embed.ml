@@ -569,11 +569,15 @@ let initialize_unlocked ?prefers_dark platform_code host_code (payload : string)
   Graph.boot_trace := Daemon_client.boot_trace;
   (* Load the restored account's cloud list while the first local graph opens. *)
   ignore
-    (Boot.run ~on_worker_ready:(fun () ->
-       Graphs_ops.ensure_remote_graphs ();
-       (* Hot-load every enabled portable plugin package; per-plugin failures
-          are isolated and surface in the package store, never in boot. *)
-       ignore (Plugin_packages.autoload ())));
+    (Js.Promise.then_
+       (fun () ->
+         (* Hot-load enabled portable plugin packages once a graph is open:
+            activation snapshots the editing/graph context, so loading
+            earlier would capture repo = None and go permanently stale.
+            Per-plugin failures are isolated in the package store. *)
+         ignore (Plugin_packages.autoload ());
+         Js.Promise.resolve ())
+       (Boot.run ~on_worker_ready:Graphs_ops.ensure_remote_graphs ()));
   perf_mark "init.boot" t2;
   take_patches ()
 
