@@ -302,3 +302,23 @@ render/reconciler seam and instrument content, not just control flow;
 (2) verify your instrumentation on known-changing data first — the
 broken hash wasted one full device round-trip producing consistent
 nonsense.
+
+## Popup anchoring — surface keys are not chrome keys (2026-12-04)
+
+The first anchored-popover implementation keyed the anchor target off the
+popup's *surface* key, but toolbar buttons are named by their *chrome
+contribution* key — plugins pick them independently (calendar: chrome key
+`open-calendar`, surface key `main`). The anchor never resolved and the
+popover silently fell back to a clipped top-left position. Nothing in the
+render pipeline reports an unresolvable anchor target — the failure mode
+is silent geometric nonsense, so verify anchor resolution end-to-end on
+device rather than reasoning from types. Fix: the visibility state records
+which chrome contribution opened the popup. Two adjacent traps surfaced
+with it: `Cover` fallback targets make popovers modal (background input
+blocked), and a hide request that clears visibility unconditionally
+closes whichever popup is open rather than the named one.
+
+Lesson: every new wire-visible identifier namespace (surface keys, chrome
+keys, plugin ids) needs an explicit composition rule at every join point —
+the type system does not distinguish them (all plain strings), and three
+independent bugs in one feature all came from confusing them.
