@@ -85,6 +85,7 @@ type request =
   | Update_setting of string * Json.t
   | Navigate of navigation_target
   | Open_sidebar of navigation_target
+  | Get_host_info
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -106,6 +107,7 @@ type reply =
   | Settings of Json.t
   | Setting_updated
   | Navigation_accepted
+  | Host_info of Json.t
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
@@ -682,12 +684,13 @@ let decode_request ~operation value =
   | 39, Json.Array [||] -> Ok Get_settings
   | 40, Json.Array [|Json.String key; value|] when valid_settings_key key ->
       let* () = validate_value value in Ok (Update_setting (key, value))
+  | 43, Json.Array [||] -> Ok Get_host_info
   | (41 | 42) as operation, Json.Array [|target|] ->
       let* target = navigation_target target in
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -714,7 +717,7 @@ let reply_value = function
   | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
-  | Current_page value | Query_result value | Properties value
+  | Current_page value | Query_result value | Properties value | Host_info value
   | Property_value value | Page_properties value -> value
   | Entity_list values | Blocks values -> Json.Array (Array.of_list values)
   | Mutation_applied -> Json.Null

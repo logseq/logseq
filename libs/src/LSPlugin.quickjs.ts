@@ -188,6 +188,7 @@ export interface QuickjsHost {
   updateSetting(key: string, value: Data): Promise<void>
   navigate(target: Data): Promise<void>
   openInSidebar(target: Data): Promise<void>
+  getHostInfo(): Promise<Data>
 }
 
 export interface SettingSchemaEntry {
@@ -1269,6 +1270,15 @@ export const logseq = surface({
     },
     openInSidebar(target: unknown): Promise<void> {
       return call((host) => host.openInSidebar(navigationTarget(target) as Data))
+    },
+    /* Host projection: graph identity and user preferences the host
+       chooses to expose. Shape is host-owned; unknown or missing keys
+       must be tolerated by plugins. */
+    async getHostInfo(): Promise<Record<string, unknown>> {
+      const value = data(await call((host) => host.getHostInfo()))
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        failure('Invalid_request')
+      return value as Record<string, unknown>
     },
   }),
   Commands: surface({

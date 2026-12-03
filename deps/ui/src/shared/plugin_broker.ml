@@ -67,6 +67,11 @@ let surface_change_hook = ref (fun () -> ())
    requests then fail closed with Unsupported instead of silently
    resolving without effect. *)
 let navigation_hook = ref None
+
+(* Host projection: graph identity and user preferences plugins are
+   allowed to see. The shell installs this with its live state; requests
+   fail closed with Unsupported before that. *)
+let host_info_hook = ref None
 let require_owner t session =
   if t.identity != session.broker.identity then invalid_arg "Foreign plugin session"
 
@@ -152,6 +157,7 @@ let required_capabilities = function
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
   | Navigate _ | Open_sidebar _ -> []
+  | Get_host_info -> []
 
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
@@ -251,6 +257,10 @@ let service t invocation request =
           hook target ~in_sidebar:true;
           Ui_task.resolve (Ok Navigation_accepted)
       | None -> Ui_task.resolve (Error Unsupported))
+  | Get_host_info -> (
+      match !host_info_hook with
+      | Some project -> Ui_task.resolve (Ok (Host_info (project ())))
+      | None -> Ui_task.resolve (Error Unsupported))
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -286,7 +296,7 @@ let service t invocation request =
           | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
-          | Navigate _ | Open_sidebar _ -> assert false
+          | Navigate _ | Open_sidebar _ | Get_host_info -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

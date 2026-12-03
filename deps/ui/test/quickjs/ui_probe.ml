@@ -119,9 +119,16 @@ let run path =
   check "checkbox toggle adds ten and updates settings" (find_text (tree_of ()) = Some "count:11 text:hi enabled:false label:set");
 
   let navigated = ref [] in
+  Plugin_broker.host_info_hook :=
+    Some (fun () ->
+      Json.Object
+        [ "graph", Json.Object ["name", Json.String "testgraph"]
+        ; "preferences", Json.Object ["dateFormat", Json.String "yyyy-MM-dd"] ]);
   Plugin_broker.navigation_hook :=
     Some (fun target ~in_sidebar -> navigated := (target, in_sidebar) :: !navigated);
   fire nav_slot Json.Null;
+  check "host info projection round-trips"
+    (find_text (tree_of ()) = Some "count:11 text:g:testgraph enabled:false label:set");
   check "journal navigation recorded"
     (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);
   check "sidebar page navigation recorded"
@@ -130,7 +137,7 @@ let run path =
   let invalid =
     task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
   check "unknown slot rejected" (invalid = Error Invalid_request);
-  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:hi enabled:false label:set");
+  check "plugin survives invalid slot" (find_text (tree_of ()) = Some "count:11 text:g:testgraph enabled:false label:set");
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

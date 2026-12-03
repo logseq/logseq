@@ -76,6 +76,7 @@ type request =
   | Update_setting of string * Json.t
   | Navigate of navigation_target
   | Open_sidebar of navigation_target
+  | Get_host_info
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -97,6 +98,7 @@ type reply =
   | Settings of Json.t
   | Setting_updated
   | Navigation_accepted
+  | Host_info of Json.t
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
