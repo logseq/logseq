@@ -775,6 +775,36 @@ let () =
          ~finally:clear_sync_hooks)
     [ Wire.Nil; Wire.Int (-1); Wire.Float 1.5; Wire.String "42" ]
 
+let () =
+  let check_stream_url server_url expected_url =
+    Sync_deps.fetch_json :=
+      Some
+        (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_
+             ?error_schema:_ () ->
+           Db_worker_effect.pure
+             (Wire.Map [ kw "t", Wire.Int 0; kw "url", Wire.String server_url ]));
+    let stream_url = ref None in
+    Sync_deps.http_send_stream :=
+      Some (fun req on_response ->
+        stream_url := Some req.Http_bytes.url;
+        on_response 200 [] (fun () -> Db_worker_effect.pure None));
+    Fun.protect
+      (fun () ->
+         set_sync_config "https://sync.example.test/proxy";
+         set_auth_token ();
+         ignore (await (Sync_download.download_graph_by_id "repo" "graph-1" false));
+         check ("snapshot stream requests " ^ expected_url)
+           (!stream_url = Some expected_url))
+      ~finally:clear_sync_hooks
+  in
+  check_stream_url
+    "http://127.0.0.1:8787/sync/graph-1/snapshot/stream?graph-id=graph-1&token=a%2Bb"
+    "https://sync.example.test/proxy/sync/graph-1/snapshot/stream?graph-id=graph-1&token=a%2Bb";
+  let external_url =
+    "https://assets.example.test/graph-1.snapshot?X-Amz-Signature=abc"
+  in
+  check_stream_url external_url external_url
+
 (* ---- assets_test.cljs ---- *)
 
 let () =

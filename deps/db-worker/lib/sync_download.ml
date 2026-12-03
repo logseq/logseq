@@ -17,6 +17,27 @@ let gzip_bytes (payload : string) : bool =
 let http_base () : string option =
   Sync_auth.http_base_url (Worker_state.db_sync_config ())
 
+let snapshot_stream_url ~base ~graph_id url =
+  let stream_path = "/sync/" ^ graph_id ^ "/snapshot/stream" in
+  let without_fragment =
+    match Common_util.split_first "#" url with
+    | Some (target, _) -> target
+    | None -> url
+  in
+  let origin_and_path, query =
+    match Common_util.split_first "?" without_fragment with
+    | Some (target, query) when query <> "" -> (target, "?" ^ query)
+    | Some (target, _) -> (target, "")
+    | None -> (without_fragment, "")
+  in
+  match Common_path.url_parse origin_and_path with
+  | Some { protocol; host; pathname }
+    when (String.lowercase_ascii protocol = "https:"
+          || String.lowercase_ascii protocol = "http:")
+         && host <> "" && pathname = stream_path ->
+      base ^ stream_path ^ query
+  | _ -> url
+
 (* ---------- import state ---------- *)
 
 let import_temp_dir repo =
@@ -687,7 +708,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
          stage := "fetch-snapshot-stream";
          let url =
            match Wire.get "url" snapshot_resp with
-           | Some (Wire.String u) -> u
+           | Some (Wire.String u) -> snapshot_stream_url ~base ~graph_id u
            | _ ->
                raise
                  (Sync_util.ex_info "snapshot download missing url"
