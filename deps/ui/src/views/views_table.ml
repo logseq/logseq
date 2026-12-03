@@ -247,7 +247,8 @@ let visible_columns (s : V.vstate) =
   let cols =
     List.filter
       (fun c ->
-        c.V.c_id <> "id" && (not (Ui_services.env_publishing ()) || c.V.c_id <> "select") && not (V.Sset.mem c.V.c_id s.V.hidden))
+        c.V.c_id <> "id" && (not (Ui_services.env_publishing ()) || c.V.c_id <> "select")
+        && (c.V.c_disable_hide || not (V.Sset.mem c.V.c_id s.V.hidden)))
       s.V.columns
   in
   match s.V.ordered with
