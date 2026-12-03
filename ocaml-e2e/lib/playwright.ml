@@ -74,6 +74,8 @@ let throw_error e =
     | None, Some m -> m
     | None, None -> "unknown JS error"
   in
+  if Config.env_opt "E2E_DEBUG_ERRORS" = Some "1" then
+    Js.log ("[e2e-error] " ^ msg);
   raise (Promise_error msg)
 
 (* {2 Browser type} *)
