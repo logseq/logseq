@@ -238,7 +238,13 @@ let collect_uuids view acc =
 let run ?page_title ?(built_in=false) ?source inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } -> (
-      let src = Option.value source ~default:(V.get inst).V.qsrc in
+      let state = V.get inst in
+      let src = Option.value source ~default:state.V.qsrc in
+      let page_title =
+        match page_title with
+        | Some _ -> page_title
+        | None -> state.V.query_page_title
+      in
       let gen = V.new_fetch inst in
       let finish ?results update =
         if V.fetch_fresh inst gen then begin
@@ -373,6 +379,7 @@ let refresh_block inst f =
                           V.query_block_uuid =
                             Option.value (W.map_get_uuid vb "block/uuid")
                               ~default:""
+                        ; query_page_title = owner.Model.block_page_name
                         ; qsrc
                         ; ref_titles
                         ; is_advanced
@@ -382,6 +389,7 @@ let refresh_block inst f =
                     V.update inst (fun s ->
                         { s with
                           V.query_block_uuid = ""
+                        ; query_page_title = owner.Model.block_page_name
                         ; query_has_settings
                         ; qsrc =
                             (if s.V.query_editor_open || !(inst.V.pending_query_source) <> None
@@ -391,7 +399,9 @@ let refresh_block inst f =
                (match Wr.decode_view_ent b with
                 | Some v -> V.update inst (fun s -> V.apply_view_entity s v)
                 | None -> ())
-           | [] -> V.update inst (fun s -> { s with V.query_has_settings = false }));
+           | [] ->
+               V.update inst (fun s ->
+                   { s with V.query_has_settings = false; query_page_title = None }));
           f ()
           end)
   | _ -> f ()
