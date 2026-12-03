@@ -3639,7 +3639,7 @@ let test_popups_state () =
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
   let tag_choice title class_id =
-    Popups_state.{ label = title; title; class_id; icon = None; flashcard_class = false }
+    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false }
   in
   popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
   popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
@@ -3755,8 +3755,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; title = "Cls"; class_id = 42; icon = Some "ico"; flashcard_class = false }
-         ; { label = "Al"; title = "Cls"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
+         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false }
+         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
