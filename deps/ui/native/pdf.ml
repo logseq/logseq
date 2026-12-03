@@ -23,11 +23,14 @@ let toolbar_button_size = 28
 
 let toolbar_actions =
   [ "settings", "pdf/more-settings"
+  ; "area", "pdf/area-highlight-mode"
+  ; "highlight", "pdf/highlight-mode"
   ; "zoom-out", "pdf/zoom-out"
   ; "zoom-in", "pdf/zoom-in"
   ; "auto-fit", "pdf/auto-fit"
   ; "outline", "pdf/outline"
   ; "search", "pdf/search"
+  ; "annots", "pdf/annotations-page"
   ; "popout", "pdf/open-in-external-window"
   ]
 
@@ -1060,6 +1063,24 @@ let toolbar_button source (name, label_key) =
             !activate_toolbar_action ~node_id:layout.node_id ~instance ~trigger name
         | _ -> ()
       in
+      let identifier = toolbar_action_identifier name in
+      let control =
+        match name with
+        | "area" | "highlight" ->
+            let mode = if name = "area" then Pdf_state.area_mode else Pdf_state.highlight_mode in
+            let checked = Option.exists (fun view -> can_annotate view.asset && !mode) in
+            toggle_button ~key:name ~accessibility_identifier:identifier
+              ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
+              ~height:toolbar_button_size ~padding:0 ~border_width:0
+              ~corner_radius:6 ~background:"transparent" ~style:pdf_button_style
+              ~checked:(reactive checked source) ~on_toggle:(fun _ -> on_press ()) []
+        | _ ->
+            button ~key:name ~accessibility_identifier:identifier
+              ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
+              ~height:toolbar_button_size ~padding:0 ~border_width:0
+              ~corner_radius:6 ~background:"transparent" ~style:pdf_button_style
+              ~on_press []
+      in
       let id = mount context ?parent
         (Ui_components.with_props
            [ Ui_components.Prop.position `absolute
@@ -1069,13 +1090,7 @@ let toolbar_button source (name, label_key) =
            (Ui_parts.float_prop Lui_protocol.InsetTop
               ~value:(reactive (inset fst) source)
               (Ui_parts.float_prop Lui_protocol.InsetRight
-                 ~value:(reactive (inset snd) source)
-                 (button ~key:name ~accessibility_identifier:(toolbar_action_identifier name)
-                    ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
-                    ~height:toolbar_button_size ~padding:0 ~border_width:0
-                    ~corner_radius:6 ~background:"transparent"
-                    ~style:pdf_button_style
-                    ~on_press []))))
+                 ~value:(reactive (inset snd) source) control)))
       in
       button_node := id;
       id))

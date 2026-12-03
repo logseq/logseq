@@ -2231,6 +2231,11 @@ let run_toolbar_action ?return_focus id attrs state ctx frame geom = function
       request_scale id state attrs (change_scale current fit delta)
   | "auto-fit" ->
       request_scale id state attrs "auto"
+  | "annots" -> emit_fields id attrs "pdf-annots" []
+  | ("area" | "highlight") as name ->
+      let active = if name = "area" then attrs.area_mode else attrs.highlight_mode in
+      emit_fields id attrs "pdf-mode"
+        [ "name", `String name; "on", `String (string_of_bool (not active)) ]
   | "popout" -> emit_fields id attrs "pdf-popout" []
   | _ -> ()
 
@@ -2338,8 +2343,12 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
         match state.keyboard_scroll_focus with
         | None -> None
         | Some focus_at_press
-          when key = Lui_window.Input.Space && focused <> 0 && focused <> focus_at_press ->
-            (* Space can activate a control that gained focus after the PDF click. *)
+          when key = Lui_window.Input.Space && focused <> 0
+               && (focused <> focus_at_press
+                   || (not mods.shift && Lui_store.kind store focused = "toggle-button"
+                       && Option.exists Pdf.is_toolbar_action_identifier
+                            (Lui_store.string_prop store focused "accessibility-identifier"))) ->
+            (* Drawing an annotation can leave its mode toggle focused. *)
             None
         | Some _ when Option.is_some state.drag -> Some ()
         | Some _ ->
@@ -2567,13 +2576,6 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                        | Some ("close", _) -> emit store id "pdf-close" []
                        | Some (action, _) when List.mem_assoc action Pdf.toolbar_actions ->
                            run_toolbar_action id raw_attrs state host_ctx frame geom action
-                       | Some ("annots", _) -> emit store id "pdf-annots" []
-                       | Some ("highlight", _) ->
-                           emit store id "pdf-mode"
-                             [ "\"name\":\"highlight\""; "\"on\":" ^ if attrs.highlight_mode then "\"false\"" else "\"true\"" ]
-                       | Some ("area", _) ->
-                           emit store id "pdf-mode"
-                             [ "\"name\":\"area\""; "\"on\":" ^ if attrs.area_mode then "\"false\"" else "\"true\"" ]
                        | Some ("next", _) -> step_page id state attrs 1
                        | Some ("prev", _) -> step_page id state attrs (-1)
                        | _ -> ())
