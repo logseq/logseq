@@ -4086,7 +4086,11 @@ let test_sidebar_favorite_order () =
       ; ("b", "b", original)
       ; ("gone", "b", original)
       ; ("a", "gone", original) ]
-     && Sidebar_state.favorite_order ~source:"a" ~target:"b" [] = [])
+     && Sidebar_state.favorite_order ~source:"a" ~target:"b" [] = []);
+  check "favorite downward outside drop moves the source to the end"
+    (Sidebar_state.favorite_order_end ~source:"a" original = ["b"; "c"; "a"]
+     && Sidebar_state.favorite_order_end ~source:"c" original = original
+     && Sidebar_state.favorite_order_end ~source:"gone" original = original)
 
 let test_sidebar_recents () =
   let previous = Ui_services.storage_get "recent-pages" in
