@@ -311,6 +311,9 @@ let service t invocation request =
                  session.surfaces <-
                    List.map (fun (d, current) ->
                      if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
+                 Printf.eprintf "[plugin:%s] tree pushed surface=%s hash=%d\n%!"
+                   (Plugin_protocol.plugin_id_value session.plugin) key
+                   (Hashtbl.hash tree);
                  !surface_change_hook ();
                  Ok Ui_tree_updated))
   | Register_settings_schema schema ->
