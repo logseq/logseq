@@ -746,8 +746,7 @@
   (let [results {:status {:state :connected}
                  :ensure-keys {:ok true}
                  :list-graphs [{:graph-id "g1"}]
-                 :upload-stopped? true
-                 :download-missing-assets {:total 2 :downloaded 2 :skipped-existing 0}}]
+                 :upload-stopped? true}]
     (with-redefs [db-worker/db-sync-dbs-open? (fn [repo]
                                                 (swap! calls conj [:db-sync-dbs-open? repo])
                                                 true)
@@ -768,7 +767,7 @@
                                                     :asset-requested)
                   db-sync/download-missing-assets! (fn [repo graph-id]
                                                      (swap! calls conj [:download-missing-assets repo graph-id])
-                                                     (:download-missing-assets results))
+                                                     nil)
                   sync-crypt/<grant-graph-access! (fn [repo graph-id target-email]
                                                     (swap! calls conj [:grant-graph-access repo graph-id target-email])
                                                     :granted)
@@ -809,8 +808,7 @@
     (is (= :stopped ((get-thread-api :thread-api/db-sync-stop))))
     (is (= :presence-updated ((get-thread-api :thread-api/db-sync-update-presence) block)))
     (is (= :asset-requested ((get-thread-api :thread-api/db-sync-request-asset-download) repo asset)))
-    (is (= (:download-missing-assets results)
-           ((get-thread-api :thread-api/db-sync-download-missing-assets) repo graph-id)))
+    (is (nil? ((get-thread-api :thread-api/db-sync-download-missing-assets) repo graph-id)))
     (is (= :granted ((get-thread-api :thread-api/db-sync-grant-graph-access) repo graph-id email)))
     (is (= (:ensure-keys results) ((get-thread-api :thread-api/db-sync-ensure-user-rsa-keys) opts)))
     (is (= (:ensure-keys results) ((get-thread-api :thread-api/db-sync-ensure-user-rsa-keys))))

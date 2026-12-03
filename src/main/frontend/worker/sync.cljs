@@ -403,7 +403,8 @@
       (do
         (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base})
         (p/resolved nil))
-      (p/let [graph-id (<resolve-start-graph-id repo)]
+      (p/let [graph-id (<resolve-start-graph-id repo)
+              _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)]
         (cond
           (not (seq graph-id))
           (do
@@ -457,7 +458,7 @@
 
 (defn download-missing-assets!
   [repo graph-id]
-  (sync-assets/download-missing-remote-assets! repo graph-id))
+  (sync-assets/resume-pending-snapshot-assets! repo graph-id))
 
 (defn retry-asset-upload!
   [repo]

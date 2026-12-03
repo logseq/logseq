@@ -435,6 +435,43 @@
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))
 
+(deftest pending-snapshot-assets-are-retried-without-waiting-for-the-transfer-test
+  (async done
+    (let [repo "snapshot-asset-repo"
+          graph-id "snapshot-asset-graph"
+          pending (atom graph-id)
+          calls (atom [])
+          first-started (p/deferred)
+          first-result (p/deferred)
+          cleared (p/deferred)]
+      (-> (p/with-redefs [platform/current (constantly {:env {:owner-source :electron}})
+                          client-op/get-pending-snapshot-assets (fn [_repo] @pending)
+                          client-op/clear-pending-snapshot-assets!
+                          (fn [repo' graph-id']
+                            (is (= [repo graph-id] [repo' graph-id']))
+                            (reset! pending nil)
+                            (p/resolve! cleared nil))
+                          sync-assets/download-missing-remote-assets!
+                          (fn [repo' graph-id']
+                            (if (= 1 (count (swap! calls conj [repo' graph-id'])))
+                              (do
+                                (p/resolve! first-started nil)
+                                first-result)
+                              (p/resolved {:failed 0})))]
+            (p/let [_ (is (nil? (sync-assets/resume-pending-snapshot-assets! repo graph-id)))
+                    _ (p/timeout first-started 1000)
+                    _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)
+                    _ (is (= [[repo graph-id]] @calls))
+                    _ (p/resolve! first-result {:failed 1})
+                    _ (p/delay 0)
+                    _ (is (= graph-id @pending))
+                    _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)
+                    _ (p/timeout cleared 1000)]
+              (is (= [[repo graph-id] [repo graph-id]] @calls))
+              (is (nil? @pending))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))
+
 (deftest download-remote-assets-if-missing-continues-past-failures-test
   (async done
          (let [repo "asset-prefetch-repo"

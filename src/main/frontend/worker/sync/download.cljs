@@ -544,7 +544,9 @@
                             (reset! stage* :finalize-import)
                             (finalize-import! repo graph-id remote-tx import-id))]
                   (when-let [conn (worker-state/get-datascript-conn repo)]
-                    (set-graph-sync-metadata! conn (uuid graph-id) graph-e2ee?))
+                    (set-graph-sync-metadata! conn (uuid graph-id) graph-e2ee?)
+                    (when (= :electron (get-in (platform/current) [:env :owner-source]))
+                      (client-op/mark-snapshot-assets-pending! repo graph-id)))
                   (log-f {:sub-type :download-completed
                           :graph-uuid graph-id
                           :message "Graph is ready!"})
