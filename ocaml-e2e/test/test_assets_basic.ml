@@ -213,14 +213,14 @@ let () =
     let* () = Block.new_block env "" in
     let* () = Util.input_command env "Upload an asset" in
     let* () = Util.exit_edit env in
-    let asset_ref_q = ".page-blocks-inner a.asset-ref" in
+    let asset_ref_q = ".page-blocks-inner .ls-block a[download]" in
     let* () = E2e_assert.have_count env asset_ref_q 1 in
     let* href = Pw.attr env asset_ref_q "href" in
     Fest.equal (String.trim (Option.value ~default:"" href) <> "") true
       Fest.expect;
     let* (link_label : string) =
       Pw.eval_js env
-        "(() => { const link = document.querySelector('.page-blocks-inner a.asset-ref'); return link?.getAttribute('download') || link?.textContent || ''; })()"
+        "(() => { const link = document.querySelector('.page-blocks-inner .ls-block a[download]'); return link?.getAttribute('download') || link?.textContent || ''; })()"
     in
     Fest.equal (ends_with link_label ".txt") true Fest.expect;
     let* () = Block.new_block env "" in

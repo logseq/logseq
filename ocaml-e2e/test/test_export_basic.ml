@@ -50,7 +50,7 @@ let open_block_export env =
 let export_option_checkbox env label =
   Pw.q env
     (Printf.sprintf
-       ".export >> xpath=.//div[normalize-space()='%s']/preceding-sibling::*[@role='checkbox'][1]"
+       ".export label.lui-checkbox:has-text('%s') input[type='checkbox']"
        label)
 
 let export_preview env = Pw.input_value env ".export textarea"

@@ -8,7 +8,7 @@ let has_text env text sel =
   Ls_locator.filter env ~has_text:text sel
 
 let select_view_type env view_type =
-  let* () = Pw.click env ".view-action-type" in
+  let* () = Pw.click env "button[aria-label='View Type']" in
   Pw.click_l (Util.get_by_text env view_type true)
 
 let seed_table_view env tag_name =
@@ -49,14 +49,12 @@ let seed_table_view env tag_name =
   let* _ =
     E2e_assert.is_visible env ".ls-view-body .ls-table-header-cell"
   in
-  let* () = Pw.click env ".views button[title='Add new view']" in
+  let* () = Pw.click env ".views button.ls-add-view" in
   let* _ =
     E2e_assert.is_visible_l (has_text env "New view" ".views > button")
   in
   let* () = select_view_type env "List View" in
-  let* _ = E2e_assert.is_visible env ".view-action-type .ls-icon-list" in
   let* () = select_view_type env "Table View" in
-  let* _ = E2e_assert.is_visible env ".view-action-type .ls-icon-table" in
   let* _ =
     E2e_assert.is_visible_l
       (has_text env "Alpha table object" ".ls-view-body .ls-table-row")
@@ -91,9 +89,16 @@ let assert_body_text_order env before after =
   E2e_assert.to_have_text_re (Pw.q env ".ls-view-body") re
 
 let view_action_button env icon =
+  let label =
+    match icon with
+    | "dots" -> "Show more"
+    | "filter" -> "Filter"
+    | "plus" -> "New node"
+    | "search" -> "Search"
+    | other -> other
+  in
   Playwright.locator_first
-    (Pw.q env
-       (Printf.sprintf ".view-actions button:has(.ls-icon-%s)" icon))
+    (Pw.q env (Printf.sprintf "button[aria-label='%s']" label))
 
 let open_view_more_actions env = Pw.click_l (view_action_button env "dots")
 
@@ -222,7 +227,7 @@ let () =
       E2e_assert.is_visible_l
         (has_text env object_title ".ls-view-body")
     in
-    let* () = Pw.click env ".views button[title='Add new view']" in
+    let* () = Pw.click env ".views button.ls-add-view" in
     let* () =
       Pw.click_l (has_text env "New view" ".views > button")
     in
@@ -237,14 +242,14 @@ let () =
     in
     let* () = Util.double_esc env in
     let* () = select_view_type env "List View" in
-    let* _ = E2e_assert.is_visible env ".view-action-type .ls-icon-list" in
+    let* _ = E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:list']" in
     let* _ =
       E2e_assert.is_visible_l
         (has_text env object_title ".ls-view-body .ls-block")
     in
     let* () = select_view_type env "Gallery View" in
     let* _ =
-      E2e_assert.is_visible env ".view-action-type .ls-icon-layout-grid"
+      E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:layout-grid']"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -254,10 +259,10 @@ let () =
     let* _ =
       E2e_assert.is_visible_l (has_text env view_title ".views > button")
     in
-    let* _ = E2e_assert.is_visible env ".view-action-type .ls-icon-table" in
+    let* _ = E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:table']" in
     let* () = Pw.click_l (has_text env view_title ".views > button") in
     let* _ =
-      E2e_assert.is_visible env ".view-action-type .ls-icon-layout-grid"
+      E2e_assert.is_visible env "button[aria-label='View Type'] [data-name='app:layout-grid']"
     in
     let* _ =
       E2e_assert.is_visible_l

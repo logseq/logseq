@@ -34,16 +34,17 @@ let () =
     let* () = Block.new_block env "" in
     let* editing = Util.editing_uuid env in
     let block_uuid = Option.value ~default:"" editing in
-    let* () = Util.press_seq env ("#" ^ alias_name) in
+    let* () = Util.press_seq ~delay:20. env "#" in
+    let* () = Util.press_seq ~delay:20. env alias_name in
     let* _ = E2e_assert.is_visible env ".ui__popover-content, .lui-popup-portal" in
     let* () =
       E2e_assert.have_count env
-        ".ui__popover-content :text('Convert'), .lui-popup-portal :text('Convert')"
+        ".ui__popover-content a.menu-link:has-text('Convert'), .lui-popup-portal a.menu-link:has-text('Convert')"
         0
     in
     let* () =
       E2e_assert.have_count env
-        ".ui__popover-content :text('New tag'), .lui-popup-portal :text('New tag')"
+        ".ui__popover-content a.menu-link:has-text('New tag'), .lui-popup-portal a.menu-link:has-text('New tag')"
         0
     in
     let source_item =

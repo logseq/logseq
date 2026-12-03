@@ -102,8 +102,7 @@ let exact_menu_option_visible env text =
 
 let assert_card_tag_suggestions env query enabled =
   let* () = Util.double_esc env in
-  let* journal = Api.ls_api_call env "editor.getCurrentPage" [||] in
-  let journal_name = Option.value ~default:"" (Api.get_string journal "name") in
+  let* journal_name = Ls_page.get_page_name env in
   let* note =
     Api.ls_api_call env "editor.appendBlockInPage"
       [| Api.str journal_name; Api.str "Sample note" |]
@@ -127,9 +126,7 @@ let assert_card_tag_suggestions env query enabled =
 
 let flashcards_feature_flag_body env =
   let* _ = Api.ls_api_call env "editor.createTag" [| Api.str "Card sample" |] in
-  let* () = Util.goto_journals env in
-  let* journal = Api.ls_api_call env "editor.getCurrentPage" [||] in
-  let journal_name = Option.value ~default:"" (Api.get_string journal "name") in
+  let* journal_name = Ls_page.get_page_name env in
   let* cards =
     Api.ls_api_call env "editor.getTag" [| Api.str "logseq.class/Cards" |]
   in
@@ -165,7 +162,6 @@ let flashcards_feature_flag_body env =
   let* _ = E2e_assert.graph_loaded env in
   let* () = assert_card_tag_suggestions env "card" false in
   let* () = set_flashcards_enabled env true in
-  let* () = Util.goto_journals env in
   let* _ = E2e_assert.is_visible_l practice in
   let rec assert_shortcuts_visible = function
     | [] -> Js.Promise.resolve ()

@@ -691,7 +691,7 @@ let () =
       | Some content when String.trim content <> "" -> B.new_block env ""
       | _ -> Js.Promise.resolve ()
     in
-    let* () = Util.press_seq env "1. " in
+    let* () = Util.press_seq ~delay:20. env "1. " in
     let* _ = Util.wait_edit_content env "" in
     let* first_container = Util.get_edit_block_container env in
     let* first_uuid = Pw.attr_l first_container "blockid" in
@@ -810,7 +810,7 @@ let () =
       Api.ls_api_call env "editor.appendBlockInPage"
         [| Api.str page_name; Api.str "zoom sibling" |]
     in
-    let* () = Pw.click env (Printf.sprintf ".ls-page-blocks #dot-%s" parent_uuid) in
+    let* () = Pw.click env (Printf.sprintf "#dot-%s" parent_uuid) in
     let* hash = Pw.eval_js env "window.location.hash" in
     Fest.deep_equal (Util.contains_sub hash parent_uuid) true Fest.expect;
     let* () =
@@ -846,7 +846,7 @@ let () =
     let suffix = Util.random_uuid () in
     let page_name = "sample-title-" ^ suffix in
     let other_page = "another-title-" ^ suffix in
-    let toast = Loc.filter env ".ui__toast.warning" ~has_text:"Page name can't include" in
+    let toast = Loc.filter env "[role='dialog'].warning" ~has_text:"Page name can't include" in
     let* () = Page.new_page env page_name in
     let* () = Pw.click env "div[data-testid='page title'] .block-title-wrap" in
     let* _ = Assert.editor_mode env in
@@ -2786,7 +2786,7 @@ let () =
         in
         let* _ = Assert.is_hidden_l child_in_parent in
         let* () =
-          Pw.click env (Printf.sprintf ".ls-page-blocks #dot-%s" uuid)
+          Pw.click env (Printf.sprintf "#dot-%s" uuid)
         in
         let* _ =
           Assert.is_visible_l
