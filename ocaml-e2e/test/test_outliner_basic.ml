@@ -13,6 +13,29 @@ let env = Fixtures.shared_open_page ()
 
 (* --- helpers ------------------------------------------------------------ *)
 
+let wait_page_tree_block_count env expected =
+  let deadline = Js.Date.now () +. 8000. in
+  let rec poll () =
+    let* page_name = Page.get_page_name env in
+    let* tree =
+      Js.Promise.catch
+        (fun _ -> Js.Promise.resolve Js.Json.null)
+        (Api.ls_api_call env "editor.getPageBlocksTree"
+           [| Js.Json.string page_name |])
+    in
+    let count =
+      match Js.Json.decodeArray tree with
+      | Some blocks -> Array.length blocks
+      | None -> 0
+    in
+    if count = expected || Js.Date.now () > deadline then
+      Js.Promise.resolve count
+    else
+      let* () = Util.wait_timeout env 150. in
+      poll ()
+  in
+  poll ()
+
 let block_text_position env text =
   (* the newest blocks sit below the virtual-scroll window on long
      synced pages — they are not mounted until scrolled into view *)
@@ -422,12 +445,12 @@ let rec repeat n f =
 (* --- shared scenarios ---------------------------------------------------- *)
 
 let create_test_page_and_insert_blocks env =
-  let* n = Util.blocks_count env in
-  Fest.deep_equal n 2 Fest.expect;
+  let* n = wait_page_tree_block_count env 1 in
+  Fest.deep_equal n 1 Fest.expect;
   let* () = B.new_blocks env [ "first block"; "second block" ] in
   let* () = Util.exit_edit env in
-  let* n = Util.blocks_count env in
-  Fest.deep_equal n 3 Fest.expect;
+  let* n = wait_page_tree_block_count env 2 in
+  Fest.deep_equal n 2 Fest.expect;
   Js.Promise.resolve ()
 
 let indent_and_outdent env =

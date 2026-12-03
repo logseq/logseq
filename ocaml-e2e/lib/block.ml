@@ -47,17 +47,63 @@ let last_page_block_content env =
   if idx < 0 then Js.Promise.reject (Failure "No page block content")
   else Js.Promise.resolve (Playwright.locator_nth (Pw.q env sel) idx)
 
+let current_page_name env =
+  Js.Promise.then_
+    (fun value ->
+       Js.Promise.resolve (Option.value ~default:"" (Js.Json.decodeString value)))
+    (Pw.eval_js env
+       "(() => document.querySelector(\"div[data-testid='page title'] .block-title-wrap\")?.textContent?.trim() || '')()")
+
+let rec last_block_uuid node =
+  match Api.get_list node "children" with
+  | Some children when Array.length children > 0 ->
+      last_block_uuid children.(Array.length children - 1)
+  | _ -> Api.get_string node "uuid"
+
+let semantic_edit_last_data_block env =
+  let* page_name = current_page_name env in
+  if page_name = "" then Js.Promise.resolve false
+  else
+    let* tree =
+      Js.Promise.catch
+        (fun _ -> Js.Promise.resolve Js.Json.null)
+        (Api.ls_api_call env "editor.getPageBlocksTree"
+           [| Js.Json.string page_name |])
+    in
+    match Js.Json.decodeArray tree with
+    | Some blocks when Array.length blocks > 0 -> (
+        match last_block_uuid blocks.(Array.length blocks - 1) with
+        | Some uuid ->
+            let* _ =
+              Js.Promise.catch
+                (fun _ -> Js.Promise.resolve Js.null)
+                (Api.ls_api_call env "editor.editBlock" [| Api.str uuid |])
+            in
+            let* opened = Util.wait_editing_uuid env in
+            Js.Promise.resolve (opened = Some uuid)
+        | None -> Js.Promise.resolve false)
+    | _ -> Js.Promise.resolve false
+
 let rec open_last_block ?(in_retry = false) env =
   let* () = Util.double_esc env in
   let* _ = E2e_assert.in_normal_mode env in
   let* blocks_count = Util.page_blocks_count env in
   let* () =
     if blocks_count = 0 then
-      let* buttons = Pw.qs env ".ls-page-blocks .block-add-button" in
-      if Array.length buttons = 0 then
-        Js.Promise.reject (Failure "no .block-add-button")
-      else Pw.click_l buttons.(Array.length buttons - 1)
+      (* Virtualized/remounting pages can briefly report zero DOM rows while
+         the data tree already has blocks. Prefer the semantic last data
+         block; the add button mints a root sibling and corrupts setup. *)
+      let* semantic_opened = semantic_edit_last_data_block env in
+      if semantic_opened then Js.Promise.resolve ()
+      else
+        let* buttons = Pw.qs env ".ls-page-blocks .block-add-button" in
+        if Array.length buttons = 0 then
+          Js.Promise.reject (Failure "no .block-add-button")
+        else Pw.click_l buttons.(Array.length buttons - 1)
     else
+      let* semantic_opened = semantic_edit_last_data_block env in
+      if semantic_opened then Js.Promise.resolve ()
+      else
       (* Only ever click a non-property [.block-content].  Clicking a raw
          [.ls-block] row can land on the .block-add-button sibling (it is
          .ls-block-classed too) and dispatch a real insert-new-block.  An
@@ -760,15 +806,52 @@ let rec new_block_go ?(attempts = 3) env title =
 let new_block env title = new_block_go env title
 
 let new_blocks env titles =
-  let* editor = Util.get_editor env in
-  let* () = match editor with
+  (* DOM textareas can be stale while the app's editing state is empty or
+     points at an unmounted block. Drive the reuse decision from the live
+     editing uuid/buffer; otherwise the first insert can incorrectly create
+     a sibling and leave the page's initial empty block behind. *)
+  let force_edit_last_data_block () =
+    Js.Promise.then_
+      (fun _ -> Js.Promise.resolve ())
+      (semantic_edit_last_data_block env)
+  in
+  let ensure_editing () =
+    let* editing = Util.editing_uuid env in
+    match editing with
+    | Some uuid ->
+        let* mounted =
+          Pw.count env (Printf.sprintf "#edit-block-%s:visible" uuid)
+        in
+        if mounted > 0 then Js.Promise.resolve () else open_last_block env
+    | None ->
+        (* Setup input must target the existing initial empty block. A DOM
+           click at the end of an RTC page can instead mint a fresh sibling;
+           prefer the semantic edit operation and use the click path only as
+           a fallback. *)
+        let* () = force_edit_last_data_block () in
+        let* editing = Util.editing_uuid env in
+        (match editing with
+         | Some _ -> Js.Promise.resolve ()
+         | None -> open_last_block env)
+  in
+  let* () = ensure_editing () in
+  let* editing = Util.editing_uuid env in
+  let* () =
+    match editing with
     | Some _ -> Js.Promise.resolve ()
-    | None -> open_last_block env
+    | None -> force_edit_last_data_block ()
   in
   match titles with
   | [] -> Js.Promise.resolve ()
   | first :: rest ->
-      let* value = Util.get_edit_content env in
+      let* value =
+        Js.Promise.catch
+          (fun _ -> Js.Promise.resolve None)
+          (Js.Promise.then_
+             (fun value ->
+                Js.Promise.resolve (Js.Json.decodeString value))
+             (Api.ls_api_call env "editor.getEditingBlockContent" [||]))
+      in
       let* () =
         match value with
         | Some v when String.trim v = "" -> save_block env first

@@ -221,13 +221,17 @@ let exit_edit env =
          Js.Promise.resolve ())
 
 let double_esc env =
-  let popups =
-    ".ui__popover-content, .ui__dropdown-menu-content, .ui__context-menu-content"
+  let popup_visible () =
+    Js.Promise.then_
+      (fun value ->
+         Js.Promise.resolve (Js.Json.decodeBoolean value = Some true))
+      (Pw.eval_js env
+         "(() => [...document.querySelectorAll('.ui__popover-content, .ui__dropdown-menu-content, .ui__context-menu-content')].some(el => el.offsetParent !== null))()")
   in
-  let* v = Pw.visible env popups in
+  let* v = popup_visible () in
   let* () = if v then Keyboard.esc env else Js.Promise.resolve () in
   let* () = exit_edit env in
-  let* v = Pw.visible env popups in
+  let* v = popup_visible () in
   if v then Keyboard.esc env else Js.Promise.resolve ()
 
 let cmdk_search_settle_ms = 400.
@@ -494,9 +498,46 @@ let count_elements env q = Pw.count env q
 let blocks_count env =
   Pw.count env ".ls-block:not(.block-add-button)"
 
+let page_block_titles env =
+  (* Read the data tree rather than DOM rows. LUI virtualization and editor
+     remounts can leave the page with zero/partial mounted rows even when the
+     committed outliner data is correct. *)
+  let* page_name =
+    Js.Promise.then_
+      (fun value ->
+         Js.Promise.resolve (Option.value ~default:"" (Js.Json.decodeString value)))
+      (Pw.eval_js env
+         "(() => document.querySelector(\"div[data-testid='page title'] .block-title-wrap\")?.textContent?.trim() || '')()")
+  in
+  if page_name = "" then Js.Promise.resolve [||]
+  else
+    let* tree =
+      Js.Promise.catch
+        (fun _ -> Js.Promise.resolve Js.Json.null)
+        (Api.ls_api_call env "editor.getPageBlocksTree"
+           [| Js.Json.string page_name |])
+    in
+    let rec collect acc node =
+      let title =
+        match Api.get_string node "title" with
+        | Some s -> s
+        | None -> Option.value ~default:"" (Api.get_string node "content")
+      in
+      let acc = title :: acc in
+      match Api.get_list node "children" with
+      | Some children -> Array.fold_left collect acc children
+      | None -> acc
+    in
+    match Js.Json.decodeArray tree with
+    | Some blocks ->
+        Js.Promise.resolve
+          (Array.fold_left collect [] blocks |> List.rev |> Array.of_list)
+    | None -> Js.Promise.resolve [||]
+
 let page_blocks_count env =
-  Pw.count env
-    ".ls-page-blocks .page-blocks-inner .ls-block:not(.block-add-button)"
+  Js.Promise.then_
+    (fun titles -> Js.Promise.resolve (Array.length titles))
+    (page_block_titles env)
 
 (** Poll [page_blocks_count] until it reaches [n] (8s budget); returns the
     last observed count so callers can assert the exact value. *)
@@ -527,7 +568,7 @@ let edit_content_js =
    const u = await logseq.api.check_editing(); \
    if (u) { const ts = [...document.querySelectorAll('#edit-block-' + CSS.escape(u))] \
    .filter(t => t.offsetParent !== null); \
-   if (ts.length) return ts[ts.length - 1].value; } \
+   if (ts.length) { const live = await logseq.api.get_editing_block_content(); return live ?? ts[ts.length - 1].value; } } \
    const ae = document.activeElement; \
    if (ae && ae.matches && ae.matches('.editor-wrapper textarea')) \
    return ae.value; \
@@ -611,9 +652,7 @@ let repeat_keyboard_in_editor env n shortcut =
   in
   go n
 
-let get_page_blocks_contents env =
-  Pw.all_text env
-    ".ls-page-blocks .ls-block:not(.block-add-button) .block-title-wrap"
+let get_page_blocks_contents env = page_block_titles env
 
 (** Poll [get_page_blocks_contents] until it equals [expected] (8s budget);
     returns the last contents either way so callers can still assert
