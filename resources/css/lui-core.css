@@ -795,9 +795,34 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
 /* ========================= Right sidebar ================================= */
 
-/* Paint the 16px inline glyphs at 18px, like the native sidebar controls. */
-.cp__right-sidebar .sidebar-item-header .item-actions > .lui-button > .lui-button-icon > svg {
-  scale: 1.125;
+/* Chromium master changes glyph brightness on the icon's own hover area. */
+.cp__right-sidebar .sidebar-item-header .item-actions > .lui-button {
+  --sidebar-action-brightness: 1;
+  --sidebar-action-hover-brightness: 0.8;
+
+  html[data-theme='dark'] & {
+    --sidebar-action-brightness: 0.8;
+    --sidebar-action-hover-brightness: 1;
+  }
+
+  &:enabled > .lui-button-icon {
+    pointer-events: auto;
+  }
+
+  > .lui-button-icon {
+    /* Paint the 16px inline glyphs and their hover area at 18px. */
+    scale: 1.125;
+
+    > svg {
+      pointer-events: none;
+      filter: brightness(var(--sidebar-action-brightness));
+      transition: filter 150ms;
+    }
+
+    &:hover > svg {
+      filter: brightness(var(--sidebar-action-hover-brightness));
+    }
+  }
 }
 
 .cp__right-sidebar {
