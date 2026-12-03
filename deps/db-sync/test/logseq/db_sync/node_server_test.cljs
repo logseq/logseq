@@ -1,5 +1,9 @@
 (ns logseq.db-sync.node-server-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require ["fs" :as fs]
+            ["os" :as os]
+            ["path" :as node-path]
+            [cljs.test :refer [async deftest is]]
+            [logseq.db-sync.index :as index]
             [logseq.db-sync.node.server :as node-server]
             [logseq.db-sync.platform.node :as platform-node]
             [logseq.db-sync.worker.auth :as auth]
@@ -55,6 +59,66 @@
         (if (some? before)
           (aset penv "DB_SYNC_ADMIN_TOKEN" before)
           (js-delete penv "DB_SYNC_ADMIN_TOKEN"))))))
+
+(deftest node-server-personal-access-tokens-allow-graph-owners-without-rtc-groups-test
+  (async done
+         (let [dir (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-pat-"))
+               stop-server! (atom nil)
+               graph-id (str (random-uuid))
+               <request (fn [url method token body]
+                          (js/fetch url
+                                    (clj->js (cond-> {:method method
+                                                     :signal (js/AbortSignal.timeout 5000)
+                                                     :headers {"authorization" (str "Bearer " token)
+                                                               "content-type" "application/json"}}
+                                               body (assoc :body (js/JSON.stringify (clj->js body)))))))]
+           (-> (p/with-redefs [auth/auth-claims
+                               (fn [request _env]
+                                 (p/resolved
+                                  (case (auth/token-from-request request)
+                                    "owner-jwt" #js {"sub" "owner"
+                                                     "cognito:groups" #js ["unrelated"]}
+                                    "manager-jwt" #js {"sub" "manager"
+                                                       "cognito:groups" #js ["unrelated"]}
+                                    "rtc-manager-jwt" #js {"sub" "manager"
+                                                           "cognito:groups" #js ["team"]}
+                                    nil)))]
+                 (p/let [{:keys [base-url env stop!]} (node-server/start! {:port 0 :data-dir dir})
+                         _ (reset! stop-server! stop!)
+                         db (aget env "DB")
+                         _ (index/<index-upsert! db graph-id "Test graph" "owner" nil false)
+                         _ (index/<graph-member-upsert! db graph-id "manager" "manager" "owner")
+                         path (str base-url "/api/v1/personal-access-tokens")
+                         body {:graph-id graph-id :permission "read"}
+                         created (<request path "POST" "owner-jwt" body)
+                         created-body (.json created)
+                         token-id (aget created-body "id")
+                         manager-create (<request path "POST" "manager-jwt" body)
+                         rtc-manager-create (<request path "POST" "rtc-manager-jwt" body)
+                         unauthorized (<request path "POST" "invalid-jwt" body)
+                         listed (<request path "GET" "owner-jwt" nil)
+                         listed-body (.json listed)
+                         revoked (<request (str path "/" token-id) "DELETE" "owner-jwt" nil)
+                         after-revoke (<request path "GET" "owner-jwt" nil)
+                         after-revoke-body (.json after-revoke)
+                         _ (index/<graph-ready-for-use-set! db graph-id false)
+                         pending-graph-create (<request path "POST" "owner-jwt" body)]
+                   (is (= 201 (.-status created)))
+                   (is (= 403 (.-status manager-create)))
+                   (is (= 201 (.-status rtc-manager-create)))
+                   (is (= 401 (.-status unauthorized)))
+                   (is (= 200 (.-status listed)))
+                   (is (string? token-id))
+                   (is (= [token-id] (mapv #(aget % "id") (aget listed-body "tokens"))))
+                   (is (= 204 (.-status revoked)))
+                   (is (empty? (aget after-revoke-body "tokens")))
+                   (is (= 403 (.-status pending-graph-create)))))
+               (p/catch #(is false (str %)))
+               (p/then (fn [_]
+                         (p/let [_ (when-let [stop! @stop-server!] (stop!))]
+                           (.rmSync fs dir #js {:recursive true :force true}))))
+               (p/catch #(is false (str %)))
+               (p/finally done)))))
 
 (deftest node-server-returns-500-when-auth-claims-rejects-test
   (async done

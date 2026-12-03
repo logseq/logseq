@@ -365,6 +365,14 @@
          :created-at (aget row "created_at")
          :updated-at (aget row "updated_at")}))))
 
+(defn <user-owns-ready-graph?
+  [db user-id graph-id]
+  (p/let [result (common/<d1-all db
+                                 (str "select graph_id from graphs "
+                                      "where graph_id = ? and user_id = ? and graph_ready_for_use = 1")
+                                 graph-id user-id)]
+    (boolean (seq (common/get-sql-rows result)))))
+
 (defn <personal-access-token-create!
   [db {:keys [id user-id graph-id token-hash token-prefix permission created-at expires-at]}]
   (common/<d1-run
