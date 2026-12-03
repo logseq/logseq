@@ -69,6 +69,7 @@ def main():
     assert stored_title == (f"Case [[{alpha_uuid}]] and `[[{alpha_uuid}]]` "
                             f"and \\[[{alpha_uuid}]]"), stored_title
     update("literal ` then [[Created after unmatched tick]]", ["Created after unmatched tick"])
+    assert query('[:find ?e . :where [?e :block/name "alpha"]]') is None
     update("literal `` then [[Created after unmatched pair]]", ["Created after unmatched pair"])
     update("literal `\n\n[[Created in next paragraph]]\n\n`", ["Created in next paragraph"])
     update("Plain content", [])
@@ -100,8 +101,17 @@ def main():
     assert query(f"[:find ?title . :where [{tagged} :block/title ?title]]") == f"note #[[{tag_uuid}]]"
     assert query(f"[:find ?r . :where [{tagged} :block/tags ?r] [?r :block/name \"inlinetag\"]]") is not None
     heading = run("upsert", "block", "--target-page", "Home", "--content", "## Heading [[Alpha]]")["result"][0]
-    assert query(f"[:find ?title . :where [{heading} :block/title ?title]]") == f"Heading [[{alpha_uuid}]]"
-    assert query(f"[:find ?level . :where [{heading} :logseq.property/heading ?level]]") == 2
+    # Removing the last reference to the empty Alpha page retracts it.
+    # Look up the identity of the newly referenced page.
+    current_alpha = query('[:find [?e ?u] :where [?e :block/name "alpha"] [?e :block/uuid ?u]]')
+    alpha_id, current_alpha_uuid = current_alpha
+    assert current_alpha_uuid != alpha_uuid, (current_alpha_uuid, alpha_uuid)
+    heading_title = query(f"[:find ?title . :where [{heading} :block/title ?title]]")
+    heading_level = query(f"[:find ?level . :where [{heading} :logseq.property/heading ?level]]")
+    heading_refs = query(f"[:find [?r ...] :where [{heading} :block/refs ?r]]")
+    assert heading_title == f"Heading [[{current_alpha_uuid}]]", heading_title
+    assert heading_level == 2, heading_level
+    assert heading_refs == [alpha_id], heading_refs
     print("block update page refs: passed")
 
 
