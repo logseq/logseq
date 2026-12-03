@@ -36,6 +36,13 @@ void logseq.ready(async () => {
           await logseq.Settings.set('label', 'set')
         },
       }),
+      ui.button({
+        label: 'navigate',
+        onPress: async () => {
+          await logseq.App.navigate({ kind: 'journal', date: '2026-12-03' })
+          await logseq.App.openInSidebar({ kind: 'page', title: 'contents' })
+        },
+      }),
     ])
   })
 })

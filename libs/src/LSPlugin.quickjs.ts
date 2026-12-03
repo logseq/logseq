@@ -186,6 +186,8 @@ export interface QuickjsHost {
   useSettingsSchema(schema: Data[]): Promise<void>
   getSettings(): Promise<Data>
   updateSetting(key: string, value: Data): Promise<void>
+  navigate(target: Data): Promise<void>
+  openInSidebar(target: Data): Promise<void>
 }
 
 export interface SettingSchemaEntry {
@@ -862,6 +864,42 @@ export const ui = surface({
   },
 })
 
+/* Navigation targets are typed intents: the host resolves journal
+   titles, page identity, and routing policy. The date format is
+   validated strictly so plugins cannot smuggle arbitrary titles through
+   the journal kind. */
+function navigationTarget(target: unknown): Record<string, unknown> {
+  const copy = data(target)
+  if (!copy || typeof copy !== 'object' || Array.isArray(copy))
+    failure('Invalid_request')
+  const kind = (copy as Record<string, unknown>).kind
+  const keys = Object.keys(copy as object)
+  if (kind === 'page') {
+    const title = (copy as Record<string, unknown>).title
+    const uuid = (copy as Record<string, unknown>).uuid
+    if (typeof title === 'string' && title.length > 0 && keys.length === 2)
+      return { kind, title }
+    if (typeof uuid === 'string' && keys.length === 2) return { kind, uuid }
+    failure('Invalid_request')
+  }
+  if (kind === 'block') {
+    const uuid = (copy as Record<string, unknown>).uuid
+    if (typeof uuid === 'string' && keys.length === 2) return { kind, uuid }
+    failure('Invalid_request')
+  }
+  if (kind === 'journal') {
+    const date = (copy as Record<string, unknown>).date
+    if (
+      typeof date === 'string' &&
+      keys.length === 2 &&
+      /^\d{4}-\d{2}-\d{2}$/.test(date)
+    )
+      return { kind, date }
+    failure('Invalid_request')
+  }
+  failure('Invalid_request')
+}
+
 export const logseq = surface({
   ready,
   get baseInfo(): Readonly<PortablePluginInfo> {
@@ -1223,6 +1261,14 @@ export const logseq = surface({
       const tree = await serializeUiTree(await view(), 0, [key], pending)
       await call((host) => host.setUiTree(key, tree))
       commitHandlers(pending)
+    },
+  }),
+  App: surface({
+    navigate(target: unknown): Promise<void> {
+      return call((host) => host.navigate(navigationTarget(target) as Data))
+    },
+    openInSidebar(target: unknown): Promise<void> {
+      return call((host) => host.openInSidebar(navigationTarget(target) as Data))
     },
   }),
   Commands: surface({

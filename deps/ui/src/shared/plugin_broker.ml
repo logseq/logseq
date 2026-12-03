@@ -58,6 +58,12 @@ let create () = { identity = ref () }
    the shared layer cannot depend on the host signal system, so the host
    registers a bump here *)
 let surface_change_hook = ref (fun () -> ())
+
+(* host-installed navigation sink; the shared layer cannot depend on the
+   host router, so the host registers a handler here. The bool is true
+   when the target should open in the right sidebar instead of the main
+   view. *)
+let navigation_hook = ref (fun _target ~in_sidebar:_ -> ())
 let require_owner t session =
   if t.identity != session.broker.identity then invalid_arg "Foreign plugin session"
 
@@ -142,6 +148,7 @@ let required_capabilities = function
   | Set_ui_tree _ -> [Editor_command]
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
+  | Navigate _ | Open_sidebar _ -> []
 
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
@@ -229,6 +236,12 @@ let service t invocation request =
                  (key, value) :: List.remove_assoc key session.settings_values;
                Ok Setting_updated
              end)
+  | Navigate target ->
+      !navigation_hook target ~in_sidebar:false;
+      Ui_task.resolve (Ok Navigation_accepted)
+  | Open_sidebar target ->
+      !navigation_hook target ~in_sidebar:true;
+      Ui_task.resolve (Ok Navigation_accepted)
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -263,7 +276,8 @@ let service t invocation request =
               else map (reads.log level text) (fun () -> Logged)
           | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
-          | Register_settings_schema _ | Get_settings | Update_setting _ -> assert false
+          | Register_settings_schema _ | Get_settings | Update_setting _
+          | Navigate _ | Open_sidebar _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

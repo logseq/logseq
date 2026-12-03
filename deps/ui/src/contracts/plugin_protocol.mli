@@ -40,6 +40,10 @@ type settings_entry
 type surface_kind = Panel
 type surface_descriptor
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
+type navigation_target =
+  | Navigate_page of identity
+  | Navigate_block of identity
+  | Navigate_journal of string
 type request =
   | Get_editing_context
   | Get_plugin_info
@@ -70,6 +74,8 @@ type request =
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t
+  | Navigate of navigation_target
+  | Open_sidebar of navigation_target
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -90,6 +96,7 @@ type reply =
   | Settings_schema_registered
   | Settings of Json.t
   | Setting_updated
+  | Navigation_accepted
   | Properties of Json.t
   | Mutation_applied
   | Block_created of string
