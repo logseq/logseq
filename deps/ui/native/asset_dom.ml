@@ -1373,17 +1373,17 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
              open_image_lightbox ~numbering:`From_clicked
                ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
+           let img_width = b.Model.block_asset_resize in
            Ui_parts.pressable
              ~on_press:(fun _ -> open_ ())
              (Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
-                ~container_relative_frame:`horizontal
                 ~on_navigation_key:(fun nav ->
                   match nav.Lui_elements.key with
                   | "Enter" | " " -> open_ ()
                   | _ -> ())
                 [ (Lui_elements.custom (fun context parent ->
                     let node = Lui_elements.mount context ?parent (Lui_elements.image ~url:source
-                        ~alt:file ~container_relative_frame:`horizontal []) in
+                        ~alt:file ?width:img_width ~max_width:(Option.value img_width ~default:250) []) in
                     clicked := Some node;
                     node)) ])
          end
