@@ -287,8 +287,7 @@ jobs:
         run: node --test _build/default/test/test_node/test/test_shared_editor_basic.js
 
       - name: Run shared Linux native editor lane
-        working-directory: ocaml-e2e
-        run: xvfb-run -a -s '-screen 0 1440x1000x24' node --test _build/default/native/test_native/native/test_shared_editor_native.js
+        run: xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
       - name: Check bundled image runtimes
         run: |
