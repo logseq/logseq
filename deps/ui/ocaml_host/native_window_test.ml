@@ -201,22 +201,6 @@ let software_band_compression_regression id =
   let dense=Bytes.init (width*height*4) (fun i ->
     if i mod 4=3 then '\255' else Char.chr ((i*13+i/width) land 255)) in
   upload dense;
-  let grayscale = Bytes.init (width * height * 4) (fun i ->
-    let x = (i / 4) mod width and y = i / (4 * width) in
-    if i mod 4 = 3 then '\255' else Char.chr ((x * 13 + y * 21) land 255)) in
-  upload grayscale;
-  budget "Opaque grayscale retains more than one byte per presentation pixel"
-    (Native_window.software_owned_bytes id <= 278_528);
-  let grayscale_ids = software_image_ids id in
-  upload grayscale;
-  budget "Identical grayscale upload replaces the previous presentation images"
-    (software_image_ids id = grayscale_ids);
-  pixel grayscale ((65 * width + 120) * 4) (20,20,20,128);
-  upload grayscale;
-  budget "A translucent edit reuses the same opaque grayscale presentation image"
-    (software_image_ids id <> grayscale_ids);
-  pixel grayscale ((65 * width + 120) * 4) (20,21,20,255);
-  upload grayscale;
   upload (fill (0,0,0,0));
   budget "Uniform replacement retains the previous dense images"
     (Native_window.software_owned_bytes id = 0);

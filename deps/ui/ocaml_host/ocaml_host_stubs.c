@@ -677,7 +677,6 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 }
 #include <ImageIO/ImageIO.h>
 #include <IOSurface/IOSurface.h>
-#include <CoreVideo/CVPixelBuffer.h>
 #include <libproc.h>
 #include <math.h>
 #include <sys/resource.h>
@@ -1956,15 +1955,13 @@ static void logseq_software_clear(LogseqSoftwareSurface *surface) {
   surface->count = 0; surface->owned_bytes = 0;
 }
 
-static IOSurfaceRef logseq_software_band(int w, int h, bool grayscale) {
+static IOSurfaceRef logseq_software_band(int w, int h) {
   CFMutableDictionaryRef properties = CFDictionaryCreateMutable(NULL, 0,
       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   CFStringRef keys[] = {kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement,
                        kIOSurfaceBytesPerRow, kIOSurfacePixelFormat};
-  size_t bytes_per_pixel = grayscale ? 1 : 4;
-  int64_t values[] = {w, h, bytes_per_pixel,
-                     IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)w * bytes_per_pixel),
-                     grayscale ? kCVPixelFormatType_OneComponent8 : kCVPixelFormatType_32BGRA};
+  int64_t values[] = {w, h, 4, IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)w*4),
+                     0x42475241};
   for (int i=0; i<5; i++) {
     CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt64Type, &values[i]);
     CFDictionarySetValue(properties, keys[i], number);
@@ -1982,23 +1979,6 @@ static uint32_t logseq_software_pixel(const unsigned char *source) {
   return pixel;
 }
 
-static uint32_t logseq_software_opaque_gray(unsigned char value) {
-  return 0xff000000u | (uint32_t)value * 0x00010101u;
-}
-
-static bool logseq_software_is_grayscale(int w, int h,
-                                         const unsigned char *source, size_t stride) {
-  for (int y = 0; y < h; y++) {
-    const unsigned char *row = source + stride * y;
-    for (int x = 0; x < w; x++) {
-      const unsigned char *pixel = row + (size_t)x * 4;
-      if (logseq_software_pixel(pixel) != logseq_software_opaque_gray(pixel[0]))
-        return false;
-    }
-  }
-  return true;
-}
-
 static bool logseq_software_image_matches(IOSurfaceRef image, uint32_t first_pixel, int w, int h,
                                           const unsigned char *source, size_t stride) {
   if (!image || first_pixel != logseq_software_pixel(source)
@@ -2008,19 +1988,9 @@ static bool logseq_software_image_matches(IOSurfaceRef image, uint32_t first_pix
     caml_failwith("Cannot compare software IOSurface band");
   const unsigned char *pixels = IOSurfaceGetBaseAddress(image);
   size_t row_bytes = IOSurfaceGetBytesPerRow(image);
-  bool grayscale = IOSurfaceGetPixelFormat(image) == kCVPixelFormatType_OneComponent8;
   bool equal = true;
-  for (int y = 0; y < h && equal; y++) {
-    const unsigned char *row = source + stride * y;
-    const unsigned char *stored = pixels + row_bytes * y;
-    if (grayscale) {
-      for (int x = 0; x < w && equal; x++)
-        equal = logseq_software_pixel(row + (size_t)x * 4)
-          == logseq_software_opaque_gray(stored[x]);
-    } else {
-      equal = memcmp(row, stored, (size_t)w * 4) == 0;
-    }
-  }
+  for (int y=0; y<h && equal; y++)
+    equal = memcmp(source + stride*y, pixels + row_bytes*y, (size_t)w*4) == 0;
   if (IOSurfaceUnlock(image, kIOSurfaceLockReadOnly, NULL))
     caml_failwith("Cannot finish comparing software IOSurface band");
   return equal;
@@ -2033,24 +2003,15 @@ static IOSurfaceRef logseq_software_image(IOSurfaceRef previous, uint32_t first_
     CFRetain(previous);
     return previous;
   }
-  /* Opaque neutral pixels can be presented in one channel without changing color. */
-  bool grayscale = logseq_software_is_grayscale(w, h, source, stride);
-  IOSurfaceRef image = logseq_software_band(w, h, grayscale);
+  IOSurfaceRef image = logseq_software_band(w, h);
   if (IOSurfaceLock(image, 0, NULL)) {
     CFRelease(image);
     caml_failwith("Cannot lock software IOSurface band");
   }
   unsigned char *destination = IOSurfaceGetBaseAddress(image);
   size_t row_bytes = IOSurfaceGetBytesPerRow(image);
-  for (int y = 0; y < h; y++) {
-    const unsigned char *row = source + stride * y;
-    unsigned char *stored = destination + row_bytes * y;
-    if (grayscale) {
-      for (int x = 0; x < w; x++) stored[x] = row[(size_t)x * 4];
-    } else {
-      memcpy(stored, row, (size_t)w * 4);
-    }
-  }
+  for (int y=0; y<h; y++)
+    memcpy(destination + row_bytes*y, source + stride*y, (size_t)w*4);
   if (IOSurfaceUnlock(image, 0, NULL)) {
     CFRelease(image);
     caml_failwith("Cannot unlock software IOSurface band");
@@ -2334,19 +2295,10 @@ CAMLprim value logseq_native_software_read(value id_v) {
       const unsigned char *source = IOSurfaceGetBaseAddress(image);
       size_t row_bytes = IOSurfaceGetBytesPerRow(image);
       int left = band->edges[part*2+1], right = band->edges[part*2+2];
-      bool grayscale = IOSurfaceGetPixelFormat(image) == kCVPixelFormatType_OneComponent8;
       for (int y=0; y<height; y++) {
         unsigned char *row = (unsigned char *)Bytes_val(out)
           + ((size_t)index*surface->rows+y)*surface->w*4;
-        const unsigned char *stored = source + row_bytes * y;
-        if (grayscale) {
-          for (int x = left; x < right; x++) {
-            uint32_t pixel = logseq_software_opaque_gray(stored[x - left]);
-            memcpy(row + (size_t)x * 4, &pixel, sizeof pixel);
-          }
-        } else {
-          memcpy(row + (size_t)left * 4, stored, (size_t)(right - left) * 4);
-        }
+        memcpy(row+(size_t)left*4, source+row_bytes*y, (size_t)(right-left)*4);
       }
       if (IOSurfaceUnlock(image, kIOSurfaceLockReadOnly, NULL))
         caml_failwith("Cannot finish reading software IOSurface band");
