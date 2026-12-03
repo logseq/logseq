@@ -506,7 +506,7 @@ CAMLprim value logseq_quickjs_create(value limits) {
     JS_SetMaxStackSize(bridge->runtime, Long_val(Field(limits, 1)));
     JS_SetInterruptHandler(bridge->runtime, interrupt, bridge);
     JS_SetModuleLoaderFunc(bridge->runtime, NULL, deny_module, bridge);
-    bridge->wall_deadline = monotonic() + 1;
+    bridge->wall_deadline = monotonic() + 10;
     bridge->deadline = monotonic() + 0.1;
     bridge->context = JS_NewContext(bridge->runtime);
     if (!bridge->context) goto failed;
@@ -541,7 +541,7 @@ CAMLprim value logseq_quickjs_load(value handle, value source) {
     size_t length = caml_string_length(source);
     if (length > bridge->source_limit) CAMLreturn(Val_int(RESOURCE + 1));
     if (!valid_utf8((const unsigned char *)String_val(source), length)) CAMLreturn(Val_int(INVALID + 1));
-    bridge->wall_deadline = monotonic() + 1;
+    bridge->wall_deadline = monotonic() + 10;
     double before = enter(bridge, 0.1);
     JSValue module = JS_Eval(bridge->context, String_val(source), length, "plugin.mjs",
                             JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
@@ -587,7 +587,12 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
     bridge->selected_slot = selected;
     bridge->calls = 0;
     bridge->execution = 0;
-    bridge->wall_deadline = monotonic() + 1;
+    /* 10s wall clock: this span includes host round-trips the plugin
+       cannot control (db-worker queries behind startup indexing), and
+       1s killed legitimate activations and rapid interaction chains on
+       device. The 0.1s CPU execution budget remains the actual runaway
+       guard. */
+    bridge->wall_deadline = monotonic() + 10;
     double before = enter(bridge, 0.005);
     JSValue host = JS_NewObjectProto(bridge->context, JS_NULL);
     static const struct { const char *name; int operation, arguments; } methods[] = {

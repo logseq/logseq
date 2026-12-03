@@ -150,9 +150,14 @@ let rec render_signaled dispatch tree_s path node =
   | Button { label; variant; icon; children; _ } ->
       (* design-system buttons, not bare primitives: plugin chrome must
          be indistinguishable from host chrome in both themes *)
+      let visible_text =
+        (* the label is accessibility text, not visible content: visible
+           content is the children when composed, the icon when iconic,
+           and the label only for plain text buttons *)
+        if Array.length children > 0 || icon <> None then ""
+        else label in
       Ui_components.button
-        ~text:(reactive (fun tree -> match at_path tree path with
-          | Some (Button button) -> button.label | _ -> label) tree_s)
+        ~text:visible_text
         ~variant:(lui_variant variant)
         ~label
         ?icon:(Option.map (fun name -> `app name) icon)
@@ -223,7 +228,8 @@ let render dispatch node =
           ?foreground:style.color ?font_family
           ?text_alignment:(text_align_of style.align) []
     | Button { label; on_press; variant; icon; children; _ } ->
-        Ui_components.button ~text:label
+        Ui_components.button
+          ~text:(if Array.length children > 0 || icon <> None then "" else label)
           ~variant:(lui_variant variant)
           ~label
           ?icon:(Option.map (fun name -> `app name) icon)

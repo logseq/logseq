@@ -251,3 +251,30 @@ A failing invocation closed the QuickJS runtime silently: the panel, toolbar ite
 ## Settings were never persisted (2026-12-04)
 
 Session settings lived only in memory: a restart reverted every plugin setting to schema defaults. Device verification caught this only because the manager happened to be reopened after a restart. Persistence is now broker-mediated with platform hooks: the broker owns load-on-open and persist-on-write semantics, the native host writes one JSON object per plugin into the package store directory.
+
+## Device-verified: Resource_limit kills runtimes under real interaction (2026-12-04)
+
+Rapid month navigation (10 clicks) and even plain startup both intermittently
+closed the calendar runtime with `Resource_limit`. Two compounding causes:
+
+- The 1s wall-clock deadline counts host round-trips the plugin cannot
+  control. During startup the db-worker is busy indexing, and each query
+  response inside the activation chain eats the same budget — a slow worker
+  turn alone can consume it. The deadline is now 10s wall; the 0.1s CPU
+  execution budget remains the actual runaway-plugin guard.
+- Event delivery captured editing state for every instance on every
+  broadcast regardless of subscriptions, on the invoking thread. During
+  batch writes that extra work pushed command invocations over the wall
+  budget. Capture is now gated on actual subscription.
+
+Diagnostic lesson: the crash was invisible until crash visibility landed —
+the plugin simply vanished. `last_error` on the instance plus the stderr
+line turned a mystery into a one-line repro.
+
+## Visual parity: accessibility labels are not visible text (2026-12-04)
+
+The button contract documents `label` as accessibility text, but the
+renderer passed it as the visible label unconditionally, so composed
+buttons (icon + children) rendered the label overlapping their content —
+`< previous month` instead of a chevron, `day N` struck through the day
+digit. Visible content is now exactly one of children / icon / label.
