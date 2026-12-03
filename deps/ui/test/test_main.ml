@@ -2177,6 +2177,33 @@ let test_cmdk_cached_filters () =
   check "moving blocks keeps the destination ahead of cached filters"
     ((C.get st).move_mode && first_action = Some destination)
 
+let test_cmdk_control_arrow_aliases () =
+  let module C = Cmdk_state in
+  let press ~mac ~expanded key =
+    let services =
+      { (Cmdk_host.services ()) with
+        is_mac = (fun () -> mac);
+        repo = (fun () -> None);
+        matches_shortcut = (fun _ _ -> false) } in
+    let st = C.make ~register:false (Signal.scheduler ()) services in
+    let group =
+      cmdk_group C.G_nodes (List.map cmdk_item [ "First"; "Second"; "Third" ]) in
+    C.set st
+      { C.initial_view with open_ = true; input = "match"; hl = 1;
+        groups = [ { group with glimit = 3 } ];
+        expanded = (if expanded then [ C.G_nodes ] else []) };
+    ignore (Cmdk_view.handle_keydown st
+      { key; ctrl = true; meta = false; shift = false; alt = false;
+        composing = false; query_text_selected = false });
+    let view = C.get st in
+    (List.mem C.G_nodes view.expanded, view.hl)
+  in
+  check "Cmd+K Ctrl+N/P use platform-primary arrow behavior"
+    (fst (press ~mac:false ~expanded:false "n")
+     && not (fst (press ~mac:false ~expanded:true "p"))
+     && press ~mac:true ~expanded:false "n" = (false, 2)
+     && press ~mac:true ~expanded:false "p" = (false, 0))
+
 let test_cmdk_move_shift_return () =
   let module C = Cmdk_state in
   let selected = [ "first"; "second" ] in
@@ -5730,6 +5757,7 @@ let () =
   test_cmdk_view ();
   test_cmdk_groups ();
   test_cmdk_cached_filters ();
+  test_cmdk_control_arrow_aliases ();
   test_cmdk_move_shift_return ();
   test_model_delete ();
   test_model_indent ();
