@@ -220,7 +220,10 @@ let settings_snapshot t session =
     | None -> (
         match settings_default entry with
         | Some value -> Some (entry, value)
-        | None -> None))
+        (* schema entries without a default still render: the manager UI
+           must expose a control for every declared setting, otherwise an
+           unset setting is unreachable *)
+        | None -> Some (entry, Json.Null)))
     session.settings_schema
 
 let write_setting_host t session key value =
