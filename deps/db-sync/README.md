@@ -140,6 +140,18 @@ COGNITO_JWKS_URL=https://cognito-idp.us-east-1.amazonaws.com/us-east-1_dtagLnju8
 node worker/dist/node-adapter.js
 ```
 
+On the Node adapter, signed-in graph owners can create personal access tokens
+for their graphs. Users with a Team or RTC group claim in their login token can
+also create tokens for graphs shared with them. Signed-in users can list and
+revoke their own tokens. This policy uses the login token claims and local graph
+ownership without consulting Logseq Cloud for groups. To enable it on a
+self-hosted Cloudflare Worker, set `DB_SYNC_PAT_ALLOW_GRAPH_OWNERS` to `true`
+in the Worker variables.
+
+Token management requires a verified Cognito ID token issued for the server's
+`COGNITO_CLIENT_ID`. For users limited to their own graphs, the token list
+includes `creatable-graphs`, the ready graphs that the user owns.
+
 ### Tests
 
 Run db-sync tests (includes Node adapter tests):
