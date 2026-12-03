@@ -99,9 +99,10 @@ Native startup restores credentials through the OS credential store.
 The native fixture has no isolated account provisioning or two-client
 sync fixture. A native RTC lane needs a supported way to give two
 disposable profiles test credentials, point both at the local server,
-and observe a change made in one host arriving in the other. Keep the
-existing Web RTC suite as the end-to-end sync lane until that path is
-validated on the native host.
+and observe a change made in one host arriving in the other. Web RTC is
+intended to remain the end-to-end sync lane once its LUI fixture migration
+lands; see the next section. Do not add a native RTC lane until the native
+path is validated on the host.
 
 ## Run the Linux X11 input smoke
 
