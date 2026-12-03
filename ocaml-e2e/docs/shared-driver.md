@@ -123,6 +123,73 @@ and the final assertion that the editor closed and the page contains
 exactly two sibling blocks. This command runs independently of the shared
 editor scenarios.
 
+## Web RTC coverage on refactor/lui
+
+The [refactor/lui Ubuntu job](../../.github/workflows/refactor-lui.yml)
+builds the OCaml web tests and runs the shared editor suite. The
+[OCaml E2E workflow](../../.github/workflows/ocaml-e2e.yml) in this tree
+defines a local db-sync RTC shard with push and pull request triggers
+for `master`. The workflow is absent from `master`, which has a separate
+Clojure browser RTC workflow.
+
+The pinned plan selects all 13 existing Web RTC scenarios, including
+the two slow scenarios. All three RTC test modules use
+[`Graph.new_graph`](../lib/graph.ml) to create their synchronized graph.
+The LUI web run fails during that setup. Some shards repeatedly wait for
+an `Add a DB graph` search result. In shards that get past the search,
+the fixture times out on `h2:text("Create a new graph")`. LUI renders
+the dialog title as a `div` with `role="heading"` and `aria-level="2"`.
+
+Opening the dialog through the All graphs page can create a graph
+against local db-sync (`POST /graphs` returns HTTP 200). The fixture
+also depends on the old checkbox markup and SDK state access.
+
+- The sync and encryption controls render as labels wrapping checkbox
+  inputs. The fixture expects `button#rtc-sync` and
+  `button#rtc-graph-e2ee`.
+- [Graph setup](../lib/graph.ml) and the [RTC wait helpers](../lib/rtc.ml)
+  read the old in-memory `rtc/state` and `network/online?` keys
+  synchronously through `logseq.api.get_state_from_store`. The
+  [LUI implementation](../../deps/ui/src/sdk/plugin_host.ml) reads
+  persisted storage. It returns a Promise that resolves to `null` for
+  both keys, including after creating a cloud graph. This prevents the
+  existing idle and transaction waits from observing sync progress.
+
+The RTC lane can be enabled on `refactor/lui` once the existing Web RTC
+fixtures can create a sync graph and observe its transaction and idle
+state. The Ubuntu job already supplies the static build, compiled tests,
+and Chromium. The additional CI steps are Java and Clojure setup, the
+db-sync adapter install and build, and the existing runner invocation.
+
+### Reproduce locally
+
+Use Node.js 22, Java 21, Clojure CLI, and the usual web build dependencies.
+Run these commands from the repository root.
+
+```sh
+pnpm gulp:build && pnpm db-worker:build && pnpm ui:build
+pnpm exec playwright install chromium
+export PATH="$(npm root -g)/npm/bin/node-gyp-bin:$PATH"
+pnpm --dir deps/db-sync install --ignore-workspace --frozen-lockfile
+pnpm --dir deps/db-sync run build:node-adapter
+opam exec -- dune build --root ocaml-e2e @test/test_node
+node scripts/serve-static.mjs 3002
+```
+
+Run the test runner in a separate terminal from the repository root.
+
+```sh
+cd ocaml-e2e
+E2E_LOCAL_SYNC=1 node parallel-runner.mjs --include-slow --rtc-concurrency 4 test_rtc_
+```
+
+The runner starts and seeds the local server on port 8787. It writes
+the server log and per-shard logs under `ocaml-e2e/.parallel-logs/`.
+For a bounded diagnostic run, add
+`--rtc-retries 0 --timeout 60 --slow-timeout 60` before the filter.
+With these flags, 11 shards failed during graph setup and 2 stopped at
+the 60-second limit while searching for `Add a DB graph`.
+
 ## Rules
 
 - Shared scenarios must assert product state (block tree, editing text,
