@@ -10,7 +10,9 @@ setting changes. For example, `:ui/mask-email? false` exposes the full address.
 
 The header shows the Collaborators button as soon as the worker reports a Sync
 graph ID for the current graph. For example, a signed-in user can open the
-members dialog while the Sync connection is still starting.
+members dialog while the Sync connection is still starting. Uploading the open
+graph also makes the button available as soon as the worker returns its new
+Sync graph ID.
 
 ## Native cloud download attachments
 

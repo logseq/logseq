@@ -215,9 +215,7 @@ let rtc_group () =
 
 (* resolved worker db-rtc-uuid for the open repo (cljs
    use-db-rtc-uuid): the indicator/collaborators widgets gate on it.
-   Refetches when the repo changed OR the uuid is still unresolved —
-   after an upload the first fetch comes back nil, so every later
-   model emission retries until the worker lands the kv row *)
+   Refetches when the repo changes or the UUID is unresolved. *)
 let db_rtc_uuid : string option ref = ref None
 let db_rtc_repo : string option ref = ref None
 let db_rtc_request = ref None
@@ -237,6 +235,13 @@ let publish_rtc_repo () =
   let repo = resolved_rtc_repo () in
   List.iter (fun state -> Signal.set state repo) !resolved_rtc_repo_views;
   Runtime.flush ()
+
+let remember_uploaded_graph ~repo ~uuid =
+  (* A lookup started before upload can still return the old value. *)
+  db_rtc_request := None;
+  db_rtc_repo := Some repo;
+  db_rtc_uuid := Some uuid;
+  publish_rtc_repo ()
 
 let refresh_db_rtc_uuid (repo : string option) =
   match repo, graph_session (), !Runtime.worker with
