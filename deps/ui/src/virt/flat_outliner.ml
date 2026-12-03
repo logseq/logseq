@@ -276,7 +276,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
          else
            Ui_components.with_props
              [ Ui_components.Prop.position `absolute
-             ; Ui_components.Prop.inset_top 12. ]
+             ; Ui_components.Prop.inset_top 13. ]
              (Ui_parts.float_prop Lui_protocol.InsetLeft
                ~value:(reactive (fun row ->
                  let guides = guides ~library (block_of_row row) in
@@ -286,7 +286,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                (Ui_parts.int_prop Lui_protocol.WidthValue
                  ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
                    if config.threading_enabled && List.length (block_of_row row).ancestors > 0
-                   then Tree.children_indent - 4
+                   then Tree.children_indent - 2
                    else 0) threading source)
                  (Ui_parts.int_prop Lui_protocol.HeightValue
                    ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
@@ -295,15 +295,13 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                      else 1) threading)
                    (Ui_parts.string_prop Lui_protocol.BackgroundValue
                      ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain row ->
-                       (* the elbow belongs to the parent thread: it lights
-                          when the row's parent is on the active path — the
-                          same semantics as the parent's vertical guide *)
-                       let parent_uuid =
-                         match List.rev (block_of_row row).ancestors with
-                         | parent :: _ -> parent.P.ancestor_block.Model.block_uuid
-                         | [] -> None in
+                       (* the original lights a child's elbow when the child
+                          itself is focus-within — the row's own membership in
+                          the active chain, not its parent's: siblings of the
+                          focused block share the parent but keep gray elbows *)
+                       let own_uuid = (block_of_row row).block.Model.block_uuid in
                        let active = config.threading_enabled
-                         && (match parent_uuid with Some u -> List.mem u chain | None -> false) in
+                         && (match own_uuid with Some u -> List.mem u chain | None -> false) in
                        if active then
                          Option.value config.threading_color
                            ~default:"var(--ls-link-text-color, var(--rx-blue-09))"

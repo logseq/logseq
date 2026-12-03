@@ -2357,7 +2357,15 @@ let () =
 let reset_view_state () =
   Editor_state.st := None;
   Editor_state.field_sigs_opt := None;
-  Settings_state.st := None
+  Settings_state.st := None;
+  (* lazily-created chrome state memoizes per process and binds the first
+     mounting instance's scheduler — a full page view in a fresh fixture
+     would mix schedulers in the selection bar's reactive inputs *)
+  Popups_state.active := None;
+  Cmdk_state.latest_vs := None;
+  Cmdk_state.latest_t := None;
+  Properties_dialog.current_sig := None;
+  Properties_dialog.current := None
 
 let with_test_entry run =
   Native_embed.with_entry_lock (fun () ->
@@ -14217,6 +14225,8 @@ let () = with_test_entry (fun () ->
           [class_wire;map ["db/id",Wire.Int 8;"block/title",Wire.String "Other tag"]])
       | "thread-api/get-case-page" -> class_wire
       | "thread-api/get-render-snapshots" -> map []
+      | "thread-api/get-display-properties" ->
+          Wire.Map [Wire.Keyword "full-properties", Wire.List []]
       | _ -> failwith ("Unexpected class-membership request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
