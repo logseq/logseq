@@ -235,6 +235,7 @@ let page_name_string_to_map (original_page_name : string) db
   let page_name' =
     match journal_day, page_entity with
     | Some _, Some e -> Option.value (Ldb.string_value e "block/name") ~default:page_name
+    | Some _, None when db_based -> page_name_sanity_lc original_page_name'
     | _ -> page_name
   in
     let base =

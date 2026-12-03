@@ -143,6 +143,8 @@ let page_name_string_to_map (original_page_name : string) db (date_formatter : s
     match journal_day, page_e with
     | Some _, Some e ->
       (match Ldb.value e "block/name" with Some (String n) -> n | _ -> page_name)
+    | Some _, None when db_based || !export_to_db_graph ->
+      Ldb.page_name_sanity_lc original_page_name'
     | _ -> page_name
   in
   let m =

@@ -2402,20 +2402,23 @@ let test_create_journal () =
   check "New journal only has Journal tag"
     (tag_idents page = [ "logseq.class/Journal" ])
 
-(* (deftest create-journal-keeps-default-block-name-with-custom-title-format ...) *)
-let test_create_journal_keeps_default_block_name () =
+let test_create_journal_name_uses_current_formatter () =
   let conn = create_conn_with_blocks () in
   ignore
     (Datascript.transact_conn_string conn
        "[[:db/add :logseq.class/Journal :logseq.property.journal/title-format \"yyyy-MM-dd EEEE\"]]");
+  let imported =
+    Option.get (Gp_block.page_name_to_map "Dec 16th, 2024" (db_of conn) true
+                  (Some "yyyy-MM-dd EEEE") ())
+  in
+  check "Imported journal name follows configured formatter"
+    (Block_map.string_attr imported "block/name" = Some "2024-12-16 monday");
   let _, page_uuid = create_page conn "Dec 16th, 2024" () in
   let page = entity_by_uuid_exn conn (Option.get page_uuid) in
   check "Journal title follows configured formatter"
     (ent_title page = Some "2024-12-16 Monday");
-  check
-    "Journal block/name remains the default formatter, independent of \
-     title format"
-    (Ldb.string_value page "block/name" = Some "dec 16th, 2024")
+  check "Journal name follows configured formatter"
+    (Ldb.string_value page "block/name" = Some "2024-12-16 monday")
 
 (* (deftest create-slash-formatted-journal-does-not-create-namespace-pages ...) *)
 let test_create_slash_formatted_journal_no_namespace () =
@@ -2622,7 +2625,7 @@ let page_cases : unit Alcotest.test_case list =
     Alcotest.test_case "delete-class-page-hard-retracts-page-tree" `Quick test_delete_class_page_hard_retracts_page_tree;
     Alcotest.test_case "delete-property-page-hard-retracts-page-tree" `Quick test_delete_property_page_hard_retracts_page_tree;
     Alcotest.test_case "create-journal" `Quick test_create_journal;
-    Alcotest.test_case "create-journal-keeps-default-block-name-with-custom-title-format" `Quick test_create_journal_keeps_default_block_name;
+    Alcotest.test_case "create-journal-name-uses-current-formatter" `Quick test_create_journal_name_uses_current_formatter;
     Alcotest.test_case "create-slash-formatted-journal-does-not-create-namespace-pages" `Quick test_create_slash_formatted_journal_no_namespace ]
 
 let cases : unit Alcotest.test_case list =

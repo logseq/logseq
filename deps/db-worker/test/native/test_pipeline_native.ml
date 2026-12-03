@@ -1268,8 +1268,7 @@ let test_save_date_alias_preserves_existing_journal () =
     (Ldb.string_value journal_after "block/name"
      = Ldb.string_value journal "block/name")
 
-(* ---------- create-journal-page-name-uses-default-formatter-test ---- *)
-let test_create_journal_page_name_uses_default_formatter_test () =
+let test_create_journal_page_name_uses_current_formatter () =
   let conn = Db_test_util.create_pipeline_conn () in
   ignore
     (Datascript.transact_conn conn
@@ -1292,14 +1291,10 @@ let test_create_journal_page_name_uses_default_formatter_test () =
             let expected_title =
               Ldb.journal_title_of_day day "yyyy-MM-dd EEEE"
             in
-            let expected_name =
-              Ldb.journal_title_of_day day
-                Date_time_util.default_journal_title_formatter
-              |> Ldb.page_name_sanity_lc
-            in
+            let expected_name = Ldb.page_name_sanity_lc expected_title in
             check "create-journal title uses configured format"
               (ent_title page = Some expected_title);
-            check "create-journal name uses default format"
+            check "create-journal name uses configured format"
               (Ldb.string_value page "block/name" = Some expected_name)
         | None -> check "create-journal title uses configured format" false)
    | None -> check "create-journal title uses configured format" false)
@@ -3021,7 +3016,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "journal-name-title-updates-throw-in-transact-pipeline-test" `Quick test_journal_name_title_updates_throw_in_transact_pipeline_test;
     Alcotest.test_case "legacy-journal-reference-does-not-update-protected-attributes-test" `Quick test_legacy_journal_reference_does_not_update_protected_attributes_test;
     Alcotest.test_case "save-date-alias-preserves-existing-journal" `Quick test_save_date_alias_preserves_existing_journal;
-    Alcotest.test_case "create-journal-page-name-uses-default-formatter-test" `Quick test_create_journal_page_name_uses_default_formatter_test;
+    Alcotest.test_case "create-journal-page-name-uses-current-formatter" `Quick test_create_journal_page_name_uses_current_formatter;
     Alcotest.test_case "apply-template-today-dynamic-variable-persists-journal-ref-test" `Quick test_apply_template_today_dynamic_variable_persists_journal_ref_test;
     Alcotest.test_case "apply-template-tomorrow-dynamic-variable-creates-missing-journal-ref-test" `Quick test_apply_template_tomorrow_dynamic_variable_creates_missing_journal_ref_test;
     Alcotest.test_case "built-in-tag-must-not-convert-page-child-block-to-class-test" `Quick test_built_in_tag_must_not_convert_page_child_block_to_class_test;
