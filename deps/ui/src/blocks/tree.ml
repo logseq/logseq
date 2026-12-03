@@ -611,7 +611,11 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
        match b.Model.block_hl_color with
        | Some c -> [ ("data-hl-color", c) ]
        | None -> [])
-    (let resolved_title = S.title_for uuid b.block_title in
+    (match b.Model.block_asset_type with
+     | Some ext when not (Asset_dom.is_media ext) ->
+         [ Asset_dom.content_view uuid b ]
+     | _ ->
+     let resolved_title = S.title_for uuid b.block_title in
      let native_plain_title =
        if Ui_services.env_paints_caret ()
           && not b.Model.block_is_query
@@ -736,14 +740,14 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
   reactive
     (fun editing ->
       match b.Model.block_asset_type with
-      | Some _ ->
-          (* asset blocks keep the media visible while the block is being
+      | Some ext when Asset_dom.is_media ext ->
+          (* media asset blocks keep the embed visible while the block is being
              edited (cljs renders content + editor inside the same wrap) *)
           column ~key:("ae-" ^ uuid) ~grow:1.
             [ Asset_dom.block_view uuid b
             ; asset_transfer uuid
             ; if editing && editable then editor_el uuid scope else Logseq_el.nothing ]
-      | None -> (
+      | _ -> (
           match b.Model.block_display_type with
           | Some "code" ->
               (* Esc from CodeMirror sets raw-mode (cljs :editor/raw-mode-block)
