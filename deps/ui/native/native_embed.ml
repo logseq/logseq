@@ -432,6 +432,79 @@ let maybe_autoload_plugins () =
     ignore (Plugin_packages.autoload ())
   end
 
+(* Plugin navigation intents resolve to the same routing the app's own
+   chrome uses: main-pane navigation goes through
+   Sidebar_state.navigate_to_page (route-info gating, alias redirects),
+   sidebar intents through Sidebar_state.open_uuid. Title targets need a
+   lookup-ref pull before a sidebar open; entity-id targets cannot route
+   at all (numeric ids are session-local) and are dropped. *)
+let journal_day_of_date s =
+  int_of_string
+    (String.sub s 0 4 ^ String.sub s 5 2 ^ String.sub s 8 2)
+
+let sidebar_open_uuid uuid =
+  match !Sidebar_state.st_ref with
+  | Some st -> Sidebar_state.open_uuid st uuid
+  | None -> ()
+
+let plugin_navigate_uuid uuid ~in_sidebar =
+  if in_sidebar then sidebar_open_uuid uuid
+  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page uuid
+
+let plugin_navigate_journal date ~in_sidebar =
+  let repo = Runtime.repo () in
+  if repo <> "" then
+    ignore
+      (Js.Promise.then_
+         (fun page ->
+           (match Wire.map_get_uuid page "block/uuid" with
+            | Some uuid -> plugin_navigate_uuid uuid ~in_sidebar
+            | None -> ());
+           Js.Promise.resolve ())
+         (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
+            (Wire.Int (journal_day_of_date date))))
+
+let plugin_navigate_title title ~in_sidebar =
+  if in_sidebar then
+    let repo = Runtime.repo () in
+    if repo <> "" then
+      ignore
+        (Js.Promise.then_
+           (fun pulled ->
+             (match Wire.map_get_uuid pulled "block/uuid" with
+              | Some uuid -> sidebar_open_uuid uuid
+              | None -> ());
+             Js.Promise.resolve ())
+           (Runtime.invoke3 "thread-api/pull" (Wire.String repo)
+              (Wire.String "[:block/uuid]")
+              (Wire.Array [ Wire.Keyword "block/title"; Wire.String title ])))
+  else if Runtime.repo () <> "" then Sidebar_state.navigate_to_page title
+
+let plugin_navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar =
+  match target with
+  | Navigate_journal date -> plugin_navigate_journal date ~in_sidebar
+  | Navigate_page (Uuid uuid) | Navigate_block (Uuid uuid) ->
+      plugin_navigate_uuid uuid ~in_sidebar
+  | Navigate_page (Page_name title) -> plugin_navigate_title title ~in_sidebar
+  | Navigate_block (Page_name _) | Navigate_page (Entity_id _)
+  | Navigate_block (Entity_id _) ->
+      ()
+
+let plugin_host_info () =
+  let model = Runtime.model () in
+  Json.Object
+    [ ( "graph"
+      , Json.Object
+          [ ( "name"
+            , Json.String (Option.value model.Model.repo ~default:"") ) ] )
+    ; ( "preferences"
+      , Json.Object [ "dateFormat", Json.String "yyyy-MM-dd" ] )
+    ]
+
+let () =
+  Plugin_broker.navigation_hook := Some plugin_navigation_hook;
+  Plugin_broker.host_info_hook := Some plugin_host_info
+
 let initialize_unlocked ?prefers_dark platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
