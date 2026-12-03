@@ -1983,14 +1983,17 @@ let query_result_rows db ~kind (rows : query_result list list)
       rows_wire
   in
   (* Master calls :view only when the final normalized result has rows. *)
-  let view =
+  let view_fields =
     match normalized_rows, get "view-edn" with
     | (_ :: _), Some (Wire.String edn) when Unicode.trim edn <> "" ->
-        Some
-          (normalize_query_cell
-             (Render_deps.apply_result_transform ~entity_attr edn normalized_rows)
-             db)
-    | _ -> None
+        (try
+           let view = Render_deps.apply_result_transform ~entity_attr edn normalized_rows in
+           [ Wire.keyword "view", normalize_query_cell view db ]
+         with e ->
+           let message, _ = query_exn_message_data e in
+           Worker_log.error "renderer-query-view-failed" [ ("error", message) ];
+           [ Wire.keyword "view-error", Wire.String message ])
+    | _ -> []
   in
   let functions =
     match get "function-macros" with
@@ -2027,7 +2030,7 @@ let query_result_rows db ~kind (rows : query_result list list)
         [ Wire.keyword "function-macros", Wire.Map results ]
     | _ -> []
   in
-  (normalized_rows, view, functions)
+  (normalized_rows, view_fields, functions)
 
 let render_query db key runtime =
   try
@@ -2071,12 +2074,13 @@ let render_query db key runtime =
       execute_query_spec db spec_kvs kind_str query_forms rules_forms
         query_string runtime
     in
-    let rows_wire, view, functions = query_result_rows db ~kind:kind_str rows spec_kvs in
+    let rows_wire, view_fields, functions =
+      query_result_rows db ~kind:kind_str rows spec_kvs in
     ( watch
     , Wire.Map
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]
          @ functions
-         @ (match view with Some v -> [ (Wire.keyword "view", v) ] | None -> [])) )
+         @ view_fields) )
   with e -> (
     (* A user-supplied query can fail in many ways: reader errors on
        incomplete syntax while editing, invalid regex, malformed datalog,

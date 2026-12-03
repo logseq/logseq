@@ -489,6 +489,8 @@ Contracts discovered while porting `components/views.cljs` — they are implicit
 - `[:query spec]` (2) — run a `{{query}}`; `spec` requires `:kind` as a **keyword** `:dsl|datalog` (a string kind is rejected) plus `:query`; allowed extra keys: `current-page-title`, `current-block-uuid`, `today-day` (yyyymmdd int), `remove-block-children?`, `result-transform-edn`, dsl `cards?`, datalog `inputs`/`rules`. Unknown keys → rejected.
 - `[:page-identity name]` (2) — page-name → uuid lookup (used to resolve journal page uuids).
 
+A `[:query spec]` value with a failed custom `:view` keeps `:rows` and carries a string `:view-error` in place of `:view`. Query execution and `:result-transform` failures return empty `:rows` with a top-level `:error` map.
+
 ### `thread-api/get-blocks`
 - Args `[repo [{:id <uuid> :opts {:block-metadata? bool}} ...]]`; response is one **wrapper** `{id, block, children?}` per request — callers must unwrap `:block` (a missing block yields `{id}` only).
 
