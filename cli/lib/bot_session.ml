@@ -94,10 +94,12 @@ let stage state expected result =
 
 let keep state = { next = state; effects = [] }
 
+let same_content left right = String.equal left.legacy_digest right.legacy_digest
+
 let updated_input state input =
   match state.latest with
   | Some latest when input.revision <= latest.revision
-                     || String.equal input.outline_edn latest.outline_edn ->
+                     || same_content input latest ->
       None
   | _ ->
       let ids = Block_ids.of_list input.human_blocks in
@@ -158,7 +160,7 @@ let step state event =
       | Root_unavailable -> keep { state with phase = Waiting_to_publish (expected, result) }
       | Committed cutoff ->
           let latest = current state in
-          if latest.revision > cutoff && latest.outline_edn <> expected.outline_edn then
+          if latest.revision > cutoff && not (same_content latest expected) then
             launch state ~turn:(state.turn + 1) latest
           else keep { state with phase = Idle;
                                  latest = Some { expected with revision = max cutoff latest.revision } }

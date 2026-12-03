@@ -65,7 +65,7 @@ let rec publish bot config bot_page ~root ~(expected : Session.input) (result : 
       let current = List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots in
       let current = Option.map (input revision) current in
       (match current with
-      | Some current when current.outline_edn = expected.outline_edn ->
+      | Some current when Session.same_content current expected ->
           publication_ops bot config bot_page ~root result >>= fun (ops, memory_changed) ->
           Bot_graph.commit config repo ~revision ops >>= fun committed ->
           if committed then (

@@ -34,7 +34,12 @@ type input = {
 (** Complete effective input for the root and its human descendants. Excludes
     Bot-authored content and empty placeholder leaves. Human replies nested
     under a Bot reply still count. IDs in [human_blocks] are block UUIDs.
-    Reaction writes and Bot replies do not advance [revision]. *)
+    Reaction writes, Bot replies and changes to linked page titles do not
+    advance [revision]. *)
+
+val same_content : input -> input -> bool
+(** Compare the human outline using its original digest, independent of the
+    reference labels included in [outline_edn] as model context. *)
 
 type reply = { conclusion : string; details : string list; tasks : string list }
 type turn_result = {
