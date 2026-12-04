@@ -35,8 +35,7 @@ let () =
       in
       let* () = driver.new_page () in
       let* () = driver.run_slash_command "Code block" in
-      let* editor = Driver.until "the visible code editor" (fun () -> textarea ()) in
-      let* _ = request "click" ["target", Driver.obj ["id", Driver.field editor "id"]] in
+      let* () = E2e_driver_native.click_node fixture "the visible code editor" (fun () -> textarea ()) in
       let* _ = Driver.until "the focused code editor"
           (textarea ~matches:(fun node -> Driver.bool node "focused")) in
       let source = "const café = 1;" in

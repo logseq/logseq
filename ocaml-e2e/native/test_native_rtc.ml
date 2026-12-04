@@ -24,10 +24,7 @@ let until ?(timeout_ms = 30_000.) description read =
   in
   poll ()
 
-let click_fields fixture fields =
-  let* _ = request fixture "click" [ "target", Driver.obj fields ] in
-  let* _ = request fixture "wait" [] in
-  Js.Promise.resolve ()
+let click_fields fixture fields = Driver.click_target fixture fields
 
 let click fixture field value = click_fields fixture [ field, value ]
 
@@ -76,12 +73,19 @@ let create_remote_graph fixture driver name =
 
 let download_remote_graph fixture driver name =
   let* () = goto_all_graphs fixture driver in
-  let* row = wait_visible_text ~timeout_ms:60_000. fixture name in
-  let* _ =
-    request fixture "click"
-      [ "target", Driver.obj [ "id", Driver.field row "id" ] ]
+  (* The row can take a while to appear; the click itself re-resolves the
+     row on every attempt so a remount cannot stale the numeric id. *)
+  let* _ = wait_visible_text ~timeout_ms:60_000. fixture name in
+  let* () =
+    Driver.click_node fixture ("remote graph row " ^ name) (fun () ->
+      let* result =
+        request fixture "tree"
+          [ "target", Driver.obj [ "kind", Js.Json.string "text"; "text", Js.Json.string name ]
+          ; "visible", Js.Json.boolean true ]
+      in
+      Js.Promise.resolve
+        (match Driver.list result "nodes" with node :: _ -> Some node | [] -> None))
   in
-  let* _ = request fixture "wait" [] in
   wait_repo fixture ("logseq_db_" ^ name)
 
 let string_contains haystack needle =
