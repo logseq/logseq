@@ -326,7 +326,7 @@
                                            (not (pos? (db-schema/compare-schema-version v* target-version))))
                                   [v updates])))
                             schema-version->updates)
-              result-ks [:tx-data :db-before :db-after :migrate-updates]
+              result-ks [:tx-data :tx-meta :db-before :db-after :migrate-updates]
               *upgrade-result-coll (atom [])]
           (println "DB schema migrated from" version-in-db)
           (doseq [[v m] updates]
