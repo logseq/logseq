@@ -16,14 +16,44 @@ let filename ms ext =
 
 type node = {
   text : string;
+  footnote_definitions : int list;
   kids : node list;
 }
-
 
 type item = {
   level : int;
   text : string;
+  footnote_definitions : int list;
 }
+
+let footnote_definition_close s pos =
+  let n = String.length s in
+  if pos + 2 < n && s.[pos] = '[' && s.[pos + 1] = '^' then begin
+    let rec close i =
+      if i >= n then -1 else if s.[i] = ']' then i else close (i + 1)
+    in
+    let close = close (pos + 2) in
+    if close > pos + 2 && close + 1 < n && s.[close + 1] = ':' then close
+    else -1
+  end
+  else -1
+
+let join_item_parts parts =
+  let text = Buffer.create 128 in
+  let definitions = ref [] in
+  let pos = ref 0 in
+  List.iteri
+    (fun index part ->
+      if index > 0 then begin
+        Buffer.add_char text ' ';
+        incr pos
+      end;
+      if footnote_definition_close part 0 >= 0 then
+        definitions := !pos :: !definitions;
+      Buffer.add_string text part;
+      pos := !pos + String.length part)
+    parts;
+  (Buffer.contents text, !definitions)
 
 let items_of_content ~indent_unit content =
   let u = String.length indent_unit in
@@ -31,8 +61,10 @@ let items_of_content ~indent_unit content =
     match cur with
     | None -> items
     | Some (level, head, extra) ->
-        { level; text = String.concat " " (head :: List.rev extra) }
-        :: items
+        let text, footnote_definitions =
+          join_item_parts (head :: List.rev extra)
+        in
+        { level; text; footnote_definitions } :: items
   in
   let go (items, cur) line =
     if Str_util.trim line = "" then (items, cur)
@@ -48,7 +80,7 @@ let items_of_content ~indent_unit content =
       let la = String.length after in
       if la = 1 && after.[0] = '-' then
         (* bare "-" bullet = empty item *)
-        ({ level; text = "" } :: flush cur items, None)
+        ({ level; text = ""; footnote_definitions = [] } :: flush cur items, None)
       else if la >= 2 && String.sub after 0 2 = "- " then
         ( flush cur items
         , Some (level, String.sub after 2 (la - 2), []) )
@@ -71,7 +103,11 @@ let rec nodes_at depth items =
       else
         let kids, rest' = nodes_at (it.level + 1) rest in
         let siblings, rest'' = nodes_at depth rest' in
-        (({ text = it.text; kids } : node) :: siblings, rest'')
+        (({ text = it.text
+          ; footnote_definitions = it.footnote_definitions
+          ; kids }
+          : node)
+         :: siblings, rest'')
 
 let tree_of_content ~indent_unit content =
   fst (nodes_at 0 (items_of_content ~indent_unit content))
@@ -97,6 +133,63 @@ let esc_attr b s =
 
 let pad b n = Buffer.add_string b (String.make (2 * n) ' ')
 
+(* mldoc serializes inline footnote references as [name] in OPML, while
+   preserving the source caret in a leading footnote definition. *)
+let opml_inline definitions s =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let next_close = Array.make n (-1) in
+  let last_close = ref (-1) in
+  for j = n - 1 downto 0 do
+    if s.[j] = ']' then last_close := j;
+    next_close.(j) <- !last_close
+  done;
+  let definition_start = Array.make n false in
+  List.iter
+    (fun pos -> if pos >= 0 && pos < n then definition_start.(pos) <- true)
+    definitions;
+  let code_delimiter = ref 0 in
+  let backtick_run i =
+    let rec len j = if j < n && s.[j] = '`' then len (j + 1) else j - i in
+    len i
+  in
+  let rec emit i =
+    if i < n then begin
+      if s.[i] = '`' then begin
+        let run = backtick_run i in
+        if !code_delimiter = 0 then code_delimiter := run
+        else if run = !code_delimiter then code_delimiter := 0;
+        Buffer.add_substring b s i run;
+        emit (i + run)
+      end
+      else if
+        !code_delimiter = 0
+        && i + 2 < n
+        && s.[i] = '['
+        && s.[i + 1] = '^'
+        && not definition_start.(i)
+      then begin
+        let close = next_close.(i + 2) in
+        if close > i + 2 then begin
+          Buffer.add_char b '[';
+          Buffer.add_substring b s (i + 2) (close - i - 2);
+          Buffer.add_char b ']';
+          emit (close + 1)
+        end
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
+      else begin
+        Buffer.add_char b s.[i];
+        emit (i + 1)
+      end
+    end
+  in
+  emit 0;
+  Buffer.contents b
+
 let opml ~title ~indent_unit content =
   let roots = tree_of_content ~indent_unit content in
   let b = Buffer.create 1024 in
@@ -107,7 +200,7 @@ let opml ~title ~indent_unit content =
   let rec node depth (n : node) =
     pad b depth;
     Buffer.add_string b "<outline text=\"";
-    esc_attr b n.text;
+    esc_attr b (opml_inline n.footnote_definitions n.text);
     match n.kids with
     | [] -> Buffer.add_string b "\"/>\n"
     | kids ->
@@ -117,7 +210,7 @@ let opml ~title ~indent_unit content =
         Buffer.add_string b "</outline>\n"
   in
   List.iter (node 2) roots;
-  Buffer.add_string b "  </body>\n</opml>\n";
+  Buffer.add_string b "  </body>\n</opml>";
   Buffer.contents b
 
 (* Inline markdown-subset -> html, on already-escaped text — bold,
