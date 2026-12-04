@@ -62,9 +62,63 @@ let fetch_target_titles ids =
          | _ -> None)
     | _ -> None) (Wire.elems wire))
 
-let reaction_refreshes : ((string * string), (int * (unit -> unit)) list) Hashtbl.t =
+type reaction_refresh_entry =
+  { reaction_refresh_id : int
+  ; reaction_refresh_load : unit -> unit
+  ; reaction_refresh_detailed : bool ref
+  }
+
+let reaction_refreshes : ((string * string), reaction_refresh_entry list) Hashtbl.t =
   Hashtbl.create 16
+let reaction_dirty : (string * string, unit) Hashtbl.t = Hashtbl.create 16
 let reaction_refresh_seq = ref 0
+let reaction_sync_started = ref false
+
+let refresh_reaction_entries ?(skip_detailed = false) repo uuid =
+  Option.iter
+    (List.iter (fun entry ->
+       if not (skip_detailed && !(entry.reaction_refresh_detailed)) then
+         entry.reaction_refresh_load ()))
+    (Hashtbl.find_opt reaction_refreshes (repo, uuid))
+
+let refresh_all_reaction_entries repo =
+  Hashtbl.iter
+    (fun (entry_repo, _) entries ->
+       if entry_repo = repo then
+         List.iter
+           (fun entry ->
+              if not !(entry.reaction_refresh_detailed) then
+                entry.reaction_refresh_load ())
+           entries)
+    reaction_refreshes
+
+let reaction_target_uuid key =
+  match Wire.elems key with
+  | [ Wire.Keyword "reactions"; Wire.Uuid uuid ] -> Some uuid
+  | _ -> None
+
+(* One shared reaction watcher replaces a sync subscription for every
+   virtualized row. Rows register only their refresh callback; the first
+   actual reaction load installs the detailed per-row watch. *)
+let ensure_reaction_sync () =
+  if not !reaction_sync_started then begin
+    reaction_sync_started := true;
+    ignore
+      (Runtime.on_sync
+         ~watch:{ Subs_state.w_all = false; w_tags = [ "reactions" ]; w_keys = [] }
+         (fun affected ->
+            let repo = Runtime.repo () in
+            if affected = [] then refresh_all_reaction_entries repo
+            else
+              List.iter
+                (fun key ->
+                   match reaction_target_uuid key with
+                   | Some uuid ->
+                       Hashtbl.replace reaction_dirty (repo, uuid) ();
+                       refresh_reaction_entries ~skip_detailed:true repo uuid
+                   | None -> ())
+                affected))
+  end
 
 let toggle_reaction uuid emoji =
   let repo = Runtime.repo () in
@@ -72,8 +126,7 @@ let toggle_reaction uuid emoji =
     | Some uuid -> Wire.Uuid uuid | None -> Wire.Nil in
   ignore (let* () = Ops.apply_and_refresh
     [ Ops.op "toggle-reaction" [ Wire.Uuid uuid; Wire.String emoji; user ] ] in
-    Option.iter (List.iter (fun (_, refresh) -> refresh ()))
-      (Hashtbl.find_opt reaction_refreshes (repo, uuid));
+    refresh_reaction_entries repo uuid;
     Js.Promise.resolve ())
 
 let open_reaction_picker uuid button_id =
@@ -95,6 +148,36 @@ let reaction_summary wire =
       | Some (Wire.Array names) -> List.map (fun name -> Option.get (Wire.as_string name)) names
       | _ -> invalid_arg "Invalid reaction usernames" in
     emoji, count, selected, names) (Wire.elems wire)
+
+let reaction_summary_of_block (block : Model.block) =
+  let current_user = Rtc_flows.user_uuid () in
+  block.Model.block_reactions
+  |> List.sort (fun (emoji_a, count_a) (emoji_b, count_b) ->
+       match compare count_b count_a with
+       | 0 -> String.compare emoji_a emoji_b
+       | order -> order)
+  |> List.map (fun (emoji, count) ->
+       let reactions_users =
+         List.filter_map
+           (fun (reaction_emoji, author) ->
+              if reaction_emoji = emoji then Some author else None)
+           block.Model.block_reaction_users
+       in
+       let selected =
+         List.exists
+           (fun author ->
+              match current_user, author with
+              | Some current, Some author -> author.Model.author_uuid = Some current
+              | None, None -> true
+              | _ -> false)
+           reactions_users
+       in
+       let names =
+         List.filter_map
+           (fun author -> Option.bind author (fun a -> a.Model.author_name))
+           reactions_users
+       in
+       emoji, count, selected, names)
 
 let reaction_badges uuid reactions =
   match reactions with
@@ -119,17 +202,19 @@ let reaction_badges uuid reactions =
                ~label:(I.t "command.editor/add-reaction") ~icon:(`app "plus")
                ~on_press:(fun _ -> open_reaction_picker uuid ("rx-add-" ^ uuid)) [] ])
 
-let reactions_el uuid : t =
+let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
  Lui_elements.custom (fun ctx parent ->
   if uuid = "" || (Runtime.model ()).Model.repo = None then
     Lui_elements.mount ctx ?parent Logseq_el.nothing
   else
   let repo = Runtime.repo () in
-  let state = Signal.state ctx.Lui_ui.ui_scheduler [] in
+  let state = Signal.state ctx.Lui_ui.ui_scheduler initial_reactions in
   let alive = ref true and generation = ref 0 in
   let subscription = ref None in
-  let load () =
+  let detailed = ref false in
+  let rec load () =
     if !alive && Runtime.repo () = repo then begin
+      ensure_subscription ();
       incr generation;
       let token = !generation in
       let user = match Rtc_flows.user_uuid () with Some id -> Wire.Uuid id | None -> Wire.Nil in
@@ -140,27 +225,40 @@ let reactions_el uuid : t =
             let keys, all = Views_wire.snapshot_slot_watch snapshot key in
             Subs_state.set_watch (Option.get !subscription)
               { Subs_state.w_all = all; w_tags = []; w_keys = keys };
+            Hashtbl.remove reaction_dirty (repo, uuid);
             Runtime.signal_set state (reaction_summary value))
             (Views_db.snapshot_value snapshot key))
-    end in
-  let sub = Runtime.on_sync
-    ~watch:{ Subs_state.w_all = false; w_tags = [];
-      w_keys = [Subs_state.watch_key_uuid "reactions" uuid] }
-    (fun _ -> load ()) in
-  subscription := Some sub;
+    end
+  and ensure_subscription () =
+    match !subscription with
+    | Some _ -> ()
+    | None ->
+        detailed := true;
+        subscription :=
+          Some
+            (Runtime.on_sync
+               ~watch:{ Subs_state.w_all = false; w_tags = [];
+                 w_keys = [Subs_state.watch_key_uuid "reactions" uuid] }
+               (fun _ -> load ()))
+  in
+  ensure_reaction_sync ();
   let id = !reaction_refresh_seq in
   incr reaction_refresh_seq;
   let registry_key = repo, uuid in
+  let entry =
+    { reaction_refresh_id = id; reaction_refresh_load = load
+    ; reaction_refresh_detailed = detailed }
+  in
   let previous = Option.value (Hashtbl.find_opt reaction_refreshes registry_key) ~default:[] in
-  Hashtbl.replace reaction_refreshes registry_key ((id, load) :: previous);
+  Hashtbl.replace reaction_refreshes registry_key (entry :: previous);
   Signal.on_dispose ctx.ui_scope (fun () ->
     alive := false;
-    Runtime.off_sync sub;
-    let remaining = List.filter (fun (other, _) -> other <> id)
+    Option.iter Runtime.off_sync !subscription;
+    let remaining = List.filter (fun other -> other.reaction_refresh_id <> id)
       (Hashtbl.find reaction_refreshes registry_key) in
     if remaining = [] then Hashtbl.remove reaction_refreshes registry_key
     else Hashtbl.replace reaction_refreshes registry_key remaining);
-  load ();
+  if load_initially || Hashtbl.mem reaction_dirty registry_key then load ();
   Lui_elements.mount ctx ?parent (reactive (reaction_badges uuid) (Signal.value state)))
 
 (* Draft ownership survives worker-driven render remounts. *)
@@ -310,7 +408,7 @@ let comment_body ~scope ~area_uuid st (comment : Model.block Signal.signal) =
             | None -> content in
           column ~style_class:"ls-comment-body" ~min_width:0
             (content
-             @ [reactions_el uuid])) comment)
+             @ [reactions_el ~initial_reactions:(reaction_summary_of_block comment) uuid])) comment)
     (Signal.value st)
 
 let comment_actions st (comment : Model.block) =
