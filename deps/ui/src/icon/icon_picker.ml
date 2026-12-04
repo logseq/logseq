@@ -286,12 +286,12 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     | `Heading label ->
       Ui_components.with_props
         [Ui_components.Prop.line_height "16px"; Ui_components.Prop.padding_bottom 4]
-      (box ~height:22 ~min_height:22 ~margin_left:8 ~padding_horizontal:4 ~style_class:"hd"
+      (box ~height:22 ~min_height:22 ~shrink:0. ~margin_left:8 ~padding_horizontal:4 ~style_class:"hd"
         [text ~as_:`Strong ~style_class:"ls-ep-section-title" ~value:label
           ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
           ~foreground:"var(--lx-gray-07, var(--ls-quaternary-background-color, var(--rx-gray-07)))" []])
     | `Cells items ->
-      row ~gap:4 ~height:36 ~min_width:0
+      row ~gap:4 ~height:36 ~min_height:36 ~min_width:0 ~shrink:0.
         ~padding_horizontal:8 (List.map item_btn items)
   in
 
@@ -365,8 +365,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         else section (I.tf "icon/matched-count" [string_of_int (List.length items)]) items
     in
     let static_section (label, rows) =
+      let row_count = List.length rows in
+      let body_height = 8 + (row_count * 36) + (Int.max 0 (row_count - 1) * 4) in
       [render_row (`Heading label);
-       column ~gap:4 ~padding_vertical:4
+       column ~gap:4 ~padding_vertical:4 ~height:body_height ~min_height:body_height ~shrink:0.
          (List.map (fun items -> render_row (`Cells items)) rows)]
     in
     let content =
@@ -379,7 +381,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         | (label, items) :: prefix ->
             let source = Signal.constant sched (List.mapi (fun index row -> index, row) items) in
             column ~grow:1. ~min_height:0 ~gap:0
-              (List.concat_map (fun section -> static_section section @ [box ~height:4 []]) (List.rev prefix)
+              (List.concat_map (fun section -> static_section section @ [box ~height:4 ~min_height:4 ~shrink:0. []]) (List.rev prefix)
                @ [render_row (`Heading label);
                   virtual_list ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
                     ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:44. ~overscan:2
