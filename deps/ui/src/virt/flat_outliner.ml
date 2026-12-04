@@ -16,6 +16,29 @@ let guides ~library (row : P.block_row) =
     (0, []) (List.rev row.ancestors) in
   List.rev reversed
 
+let threading_active_chain projection editing =
+  (* uuids on the path from the root to the editing block — the active
+     thread. Rows scan once per projection/editing change; the cutoff
+     below keeps repaint traffic bounded to actual chain changes. *)
+  (* uuid-only match: editing is a single global state, but its scope is the
+     surface the edit happens in (sidebar, main) while projection rows carry
+     their own scope — requiring both to agree emptied the chain for any
+     edit originating outside the main view *)
+  match editing with
+  | None -> []
+  | Some (e : Editor_state.editing) ->
+      let rec scan = function
+        | [] -> []
+        | P.Block row :: rest ->
+            (match row.block.Model.block_uuid with
+             | Some uuid when uuid = e.uuid ->
+                 List.filter_map (fun a -> a.P.ancestor_block.Model.block_uuid) row.ancestors
+                 @ [uuid]
+             | _ -> scan rest)
+        | _ :: rest -> scan rest
+      in
+      scan (P.rows projection)
+
 let block_of_row = function
   | P.Block block -> block
   | _ -> invalid_arg "Projected row changed its semantic kind"
@@ -69,7 +92,7 @@ let selection_inset row selection =
     row.ancestors
   |> snd
 
-let block_row ~state ~library ~source : t =
+let block_row ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
@@ -160,6 +183,7 @@ let block_row ~state ~library ~source : t =
   let rail_radius = if native_controls then Some 2 else None in
   let projected_row page_title =
     Tree.projected_block_row ~page_title ~extras ~scope:initial.scope ~library
+      ~threading ~active_chain
       ~depth:(reactive (fun row -> (block_of_row row).depth) source)
       ~inherited_query:(reactive (fun row ->
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
@@ -168,8 +192,8 @@ let block_row ~state ~library ~source : t =
         if block.block_ref_count = count then block
         else {block with block_ref_count=count})
         block_source (Signal.value count)) in
-  let projection = state.Outline_viewport_state.projection in
   let route = (Signal.get state.Outline_viewport_state.model).Model.route in
+  let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =
     let row = block_of_row row in
     match P.row_for_key projection row.header_key with
@@ -217,12 +241,33 @@ let block_row ~state ~library ~source : t =
                       ; Ui_components.Prop.inset_top 0.
                       ; Ui_components.Prop.inset_bottom 0. ]
                       (Ui_parts.float_prop Lui_protocol.InsetLeft
-                        ~value:(reactive (fun guide ->
-                          let size = Tree.bullet_size ~library guide.ancestor.ancestor_block in
-                          1.5 +. float_of_int size /. 2. -. float_of_int (size / 2)) guide)
-                        (box ~key:"guide-line" ~width:1
-                          ~style_class:"block-children-indent-guide"
-                          ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))
+                        ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                          (* center the line on the bullet centerline: the box
+                             starts at inset - 2, so the inner offset is
+                             2 - width/2 — a fixed 1.5 was only right for 1px
+                             lines and drifted as threading widened them *)
+                          let width = if config.threading_enabled then
+                              max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                            else 1 in
+                          2. -. float_of_int width /. 2.) threading)
+                        (Ui_parts.int_prop Lui_protocol.WidthValue
+                          ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                            if config.threading_enabled then
+                              max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                            else 1) threading)
+                          (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                            ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain guide ->
+                              let ancestor_uuid = guide.ancestor.ancestor_block.Model.block_uuid in
+                              let active = config.threading_enabled
+                                && (match ancestor_uuid with Some u -> List.mem u chain | None -> false) in
+                              if active then
+                                Option.value config.threading_color
+                                  ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                              else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                              threading active_chain guide)
+                            (box ~key:"guide-line" ~width:1
+                              ~style_class:"block-children-indent-guide"
+                              ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))
                   ; Ui_components.with_props rail_props
                       (box ~key:"guide-rail" ~width:4 ?corner_radius:rail_radius
                         ~style_class:"block-children-left-border"
@@ -232,6 +277,171 @@ let block_row ~state ~library ~source : t =
                            | Some uuid -> ["data-blockid", uuid]
                            | None -> [])) guide)
                         []) ]))))
+      ; (* threading elbow: the horizontal connector from the parent guide
+           line into this row's bullet — the vertical half of the original
+           plugin's rounded elbow coincides with the guide line itself in
+           the flat projection. Row-local like the guides, reactive to the
+           same threading inputs. *)
+        (let depth = List.length initial.ancestors in
+         if depth = 0 then spacer ~key:"elbow-none" []
+         else
+           Ui_components.with_props
+             [ Ui_components.Prop.position `absolute
+             ; Ui_components.Prop.inset_top 13. ]
+             (Ui_parts.float_prop Lui_protocol.InsetLeft
+               ~value:(reactive (fun row ->
+                 let guides = guides ~library (block_of_row row) in
+                 match List.rev guides with
+                 | innermost :: _ -> float_of_int innermost.inset
+                 | [] -> 0.) source)
+               (Ui_parts.int_prop Lui_protocol.WidthValue
+                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
+                   if config.threading_enabled && List.length (block_of_row row).ancestors > 0
+                   then Tree.children_indent - 2
+                   else 0) threading source)
+                 (Ui_parts.int_prop Lui_protocol.HeightValue
+                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                     if config.threading_enabled then
+                       max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                     else 1) threading)
+                   (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                     ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain row ->
+                       (* the original lights a child's elbow when the child
+                          itself is focus-within — the row's own membership in
+                          the active chain, not its parent's: siblings of the
+                          focused block share the parent but keep gray elbows *)
+                       let own_uuid = (block_of_row row).block.Model.block_uuid in
+                       let active = config.threading_enabled
+                         && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                       (* the original only DRAWS the elbow on the active path —
+                          inactive rows show the bare vertical guide and no
+                          horizontal connector at all *)
+                       if active then
+                         Option.value config.threading_color
+                           ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                       else "transparent")
+                       threading active_chain source)
+                     (box ~key:"threading-elbow" ~width:0 ~height:1
+                       ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
+      ; (* rounded corner joint: the original draws the elbow as one element
+           with border-bottom-left-radius. LUI borders are uniform, so the
+           quarter arc is a full ring clipped by an overflow-hidden container:
+           the ring's center sits at the container's top-right corner, leaving
+           exactly the lower-left quarter — vertical in, horizontal out *)
+        (let depth = List.length initial.ancestors in
+         if depth = 0 then spacer ~key:"elbow-corner-none" []
+         else
+           let radius = 10. in
+           let ring =
+             box ~key:"threading-elbow-ring"
+               ~width:(int_of_float (2. *. radius)) ~height:(int_of_float (2. *. radius))
+               ~corner_radius:(int_of_float radius)
+               ~border_width:1
+               ~border_color:"var(--lx-gray-04-alpha, var(--ls-guideline-color))"
+               []
+           in
+           let positioned_ring =
+             Ui_components.with_props
+               [ Ui_components.Prop.position `absolute
+               ; Ui_components.Prop.inset_top (-. radius) ]
+               ring
+           in
+           let width_ring =
+             Ui_parts.int_prop Lui_protocol.BorderWidth
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                 if config.threading_enabled then
+                   max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                 else 0) threading)
+               positioned_ring
+           in
+           let colored_ring =
+             Ui_parts.string_prop Lui_protocol.BorderColorValue
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain row ->
+                 let own_uuid = (block_of_row row).block.Model.block_uuid in
+                 let active = config.threading_enabled
+                   && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                 if active then
+                   Option.value config.threading_color
+                     ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                 else "transparent")
+                 threading active_chain source)
+               width_ring
+           in
+           let clip =
+             Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
+               (box ~key:"threading-elbow-corner"
+                 ~width:(int_of_float radius) ~height:(int_of_float radius)
+                 [ colored_ring ])
+           in
+           let sized =
+             Ui_parts.int_prop Lui_protocol.HeightValue
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                 if config.threading_enabled then int_of_float radius else 0) threading)
+               (Ui_parts.int_prop Lui_protocol.WidthValue
+                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
+                   if config.threading_enabled && List.length (block_of_row row).ancestors > 0
+                   then int_of_float radius else 0) threading source)
+                 clip)
+           in
+           let placed =
+             Ui_parts.float_prop Lui_protocol.InsetLeft
+               ~value:(reactive (fun row ->
+                 let guides = guides ~library (block_of_row row) in
+                 match List.rev guides with
+                 | innermost :: _ -> float_of_int innermost.inset
+                 | [] -> 0.) source)
+               sized
+           in
+           let topped =
+             Ui_parts.float_prop Lui_protocol.InsetTop
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                 if config.threading_enabled then
+                   13. -. radius +. (Option.value config.threading_width ~default:1.) /. 2.
+                 else 0.) threading)
+               placed
+           in
+           Ui_components.with_props
+             [ Ui_components.Prop.position `absolute ]
+             topped)
+      ; (* parent-child connector: child rows paint their ancestor guides only
+           within their own row height — without this segment the line breaks
+           between the parent bullet bottom and the first child row top *)
+        (let depth = List.length initial.ancestors in
+         if initial.block.Model.block_children = [] then spacer ~key:"pc-conn-none" []
+         else
+           let own_uuid = initial.block.Model.block_uuid in
+           Ui_components.with_props
+             [ Ui_components.Prop.position `absolute
+             (* starts around the bullet centerline like the original —
+                10px poked out above the ring, 16px started below it *)
+             ; Ui_components.Prop.inset_top 13.
+             ; Ui_components.Prop.inset_bottom 0. ]
+             (Ui_parts.float_prop Lui_protocol.InsetLeft
+               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
+                 (* where this row's children will paint their innermost guide:
+                    one more indent level plus this block's own guide offset,
+                    then the width-aware centering the guide lines use *)
+                 let width = if config.threading_enabled then
+                     max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                   else 1 in
+                 float_of_int (Tree.children_indent * (depth + 1) + Tree.guide_offset ~library (block_of_row row).block - 2)
+                 +. 2. -. float_of_int width /. 2.) threading source)
+               (Ui_parts.int_prop Lui_protocol.WidthValue
+                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                   if config.threading_enabled then
+                     max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                   else 1) threading)
+                 (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+                     let active = config.threading_enabled
+                       && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                     if active then
+                       Option.value config.threading_color
+                         ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                     else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                     threading active_chain)
+                   (box ~key:"parent-child-connector" ~width:1
+                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)
@@ -259,10 +469,29 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
       ~padding_horizontal
       ~style_class:"blocks-list-wrap" ~data_attrs:["data-level", "0"] []) in
   Outline_viewport_state.register_rows ctx state root;
+  (* threading config and the active thread chain are view-level inputs:
+     rows subscribe read-only, so their disposal never tears down the
+     shared chain computation underneath a sibling still observing it *)
+  let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
+  (* ownership ties lifetime: wrapping a shared input signal in [own] would
+     dispose it with this view — the cutoff/map2 computations are the fresh
+     nodes this view owns, their inputs stay shared *)
+  let threading =
+    own (Signal.cutoff (fun (a : Plugin_protocol.bullet_threading_config) b ->
+      a = b) (Plugin_host.bullet_threading_value ctx.Lui_ui.ui_scheduler)) in
+  let active_chain =
+    own (Signal.cutoff (fun a b -> a = b)
+      (Signal.map2 (fun projection editing ->
+        let chain = threading_active_chain projection editing in
+        (* write-through into the scheduler-shared cell: nested rendering
+           paths observe that stable cell, not this view-local computation *)
+        Runtime.signal_set (Tree.threading_chain_state ctx.Lui_ui.ui_scheduler) chain;
+        chain)
+        state.Outline_viewport_state.projection (S.editing_sig ()))) in
   let mount source =
     let initial = Signal.get source in
     let content = match initial with
-    | P.Block _ -> block_row ~state ~library ~source
+    | P.Block _ -> block_row ~state ~library ~threading ~active_chain ~source
     | P.Header _ -> header ~source:(reactive section_of_row source)
     | P.Footer section ->
         footer ~source:(reactive section_of_row source)

@@ -322,3 +322,76 @@ Lesson: every new wire-visible identifier namespace (surface keys, chrome
 keys, plugin ids) needs an explicit composition rule at every join point —
 the type system does not distinguish them (all plain strings), and three
 independent bugs in one feature all came from confusing them.
+
+## The escaped activation drain — a missing `await` cost hours (2026-12-04)
+
+After merging the bullet-threading branch the ui probe began failing
+deterministically with "surface has no tree": activation completed
+(`invoke end (ok)`) yet zero tree pushes ever reached the broker.
+Multi-hour bisect across the C stub, the wire protocol, the broker and
+the SDK — every single-file revert failed to fix it, and the one apparent
+success (reverting the stub) was noise from a machine contaminated with
+81 zombie db-worker processes. The actual cause was none of those files:
+the *probe plugin itself* had lost the `await` on its `UI.panel(...)`
+registration during a backup/restore cycle, so the surface registration
+and subsequent tree pushes escaped the activation drain — the drain
+finished, the activation context closed, and the late work either never
+reached the host or arrived orphaned. Everything downstream of that was
+silent: no error at the point of the escape, no log when the orphaned
+push was dropped, and `invoke end (ok)` reported health.
+
+Lessons: (1) this is the second time a missing `await` in async view
+code produced a silent activation failure — the SDK/host boundary needs
+to fail loudly when plugin work escapes the drain, because the current
+silence turns a one-line bug into a cross-layer ghost hunt; (2) a bisect
+whose individual reverts all "fail to fix" usually means the culprit
+lives in the one file you keep restoring verbatim from the same backup;
+(3) environmental contamination (zombie daemons holding graph locks)
+invalidates every concurrent experiment — clean the machine before
+bisecting, not after.
+
+## own() on a shared input signal disposes it with the view (2026-12-04)
+
+The bullet-threading render wiring crashed every native test that mounts
+more than one app instance with `cannot observe a disposed signal`. Root
+cause: `own (Signal.cutoff eq (own shared_input))` — the inner `own` tied
+the *shared* cell signal's lifetime to the first view's scope, so tearing
+that view down disposed the shared input underneath every later instance.
+`own` must cover only the fresh computation nodes a view creates, never
+the shared signals it reads. Two adjacent traps surfaced with it: a
+state cell memoized once globally binds the first instance's scheduler
+(per-scheduler memoization is the multi-instance-safe shape), and the
+failure only surfaced because threading is observed by every outliner
+row — plugin-panel-only state never hit it in tests.
+
+Lesson: ownership annotations are lifetime contracts, not bookkeeping —
+before wrapping a signal in `own`, ask who else reads it.
+
+## Rounded corners without per-side borders (bullet threading elbow)
+
+The original plugin draws its elbow as one element with `border-left` + `border-bottom` + `border-bottom-left-radius`. LUI borders are uniform (no per-side control), so a direct port is impossible. Working construction: render a full ring (a box whose corner radius equals half its size, with uniform border) inside an overflow-hidden container one radius wide and tall; position the ring so its center sits exactly at the container's top-right corner. Only the lower-left quarter arc survives the clip — vertical line in, horizontal line out. Negative `inset_top` works fine for the ring placement on both renderers. Two lessons: (1) when a vocabulary primitive is missing, first try composing the clipping/overflow primitives before extending the protocol — the composition is host-portable by construction; (2) deep nested prop-wrapper chains in OCaml are paren-counting hell — bind intermediate elements with `let` and compose them named; the compiler errors for a miscounted paren surface dozens of lines away from the actual mistake.
+
+## Width-dependent centering must be computed from the width
+
+Bullet threading parity work surfaced a systematic bullet-vs-guide
+misalignment: the guide line inner offset was a fixed `1.5`, which centers
+a 1px line inside its 4px hit box — but at threading width 2 the line
+drifted half a pixel right of the bullet centerline, and a first correction
+to `2 - width` overcorrected a full raster pixel left. The centering
+invariant is `offset = 2 - width/2` for a box starting at `inset - 2`.
+Lesson: any centering constant paired with a reactive width must itself be
+reactive on that width, and sub-pixel geometry claims need raster-level
+measurement (PIL on raw captures) — x3 zoom crops invite pixel-phase noise
+that reads as phantom offsets.
+
+## Budgets measure CPU, never wall time inside slices
+
+The quickjs execution budget was accrued with `CLOCK_MONOTONIC` across
+enter/leave slice pairs. A preempted process inflates monotonic deltas
+without the plugin executing a single bytecode, so loaded CI machines
+killed legitimate activations with `Resource_limit` — the probe then
+`failwith`'d on a step expecting success and the whole macOS lane went red.
+`CLOCK_THREAD_CPUTIME_ID` is supported on both macOS (10.12+) and Linux and
+is the correct clock for a CPU budget; the wall-clock deadline stays on
+`CLOCK_MONOTONIC` since it bounds real elapsed time including host
+round-trips.

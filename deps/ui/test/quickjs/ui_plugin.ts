@@ -90,4 +90,5 @@ void logseq.ready(async () => {
       }),
     ])
   })
+  await logseq.Editor.setBulletThreading({ enabled: true, width: 2, color: '#ff8800' })
 })
