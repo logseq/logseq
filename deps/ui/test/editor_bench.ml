@@ -63,6 +63,7 @@ let reset_stats s =
 let wire_bytes = function
   | StringValue s -> String.length s
   | BoolValue _ | IntValue _ | FloatValue _ -> 9
+  | PaintOpsValue ops -> String.length (Lui_paint_ops.encode ops)
 
 (* rough per-op serialized size: discriminant + ids + payload *)
 let op_bytes = function
