@@ -136,10 +136,21 @@ let compute ~parent declarations =
   result
 
 let resolve_layers ~root ~body ~application ~overrides =
-  let root = compute ~parent:(Hashtbl.create 0) root in
-  let application_names = Hashtbl.create (List.length application) in
-  List.iter (fun (name, _) -> Hashtbl.replace application_names name ()) application;
-  let application_overrides, body_overrides = List.partition
-    (fun (name, _) -> Hashtbl.mem application_names name) overrides in
+  let names declarations =
+    let table = Hashtbl.create (List.length declarations) in
+    List.iter (fun (name, _) -> Hashtbl.replace table name ()) declarations;
+    table
+  in
+  let root_names = names root and body_names = names body and application_names = names application in
+  let root_overrides, rest =
+    List.partition (fun (name, _) -> Hashtbl.mem root_names name) overrides
+  in
+  let application_overrides, body_overrides =
+    List.partition
+      (fun (name, _) ->
+        Hashtbl.mem application_names name && not (Hashtbl.mem body_names name))
+      rest
+  in
+  let root = compute ~parent:(Hashtbl.create 0) (root @ root_overrides) in
   let body = compute ~parent:root (body @ body_overrides) in
   compute ~parent:body (application @ application_overrides)

@@ -469,7 +469,7 @@ let push_theme_snapshot (snap : Ui_services.theme_snapshot) =
   let accent = Option.value (Hashtbl.find_opt doc_data "color") ~default:"logseq" in
   let palette = Ui_theme.css_palette (Ui_theme.mode_of_string snap.mode) ~accent in
   let vars = Ui_theme_vars.resolve_layers ~root:palette.root ~body:palette.body
-    ~application:palette.application ~overrides:snap.vars in
+    ~application:palette.application ~overrides:(snap.vars @ snap.palette_overrides) in
   let vars = Hashtbl.fold (fun name value vars -> (name, `String value) :: vars)
     vars [] |> List.sort (fun (a, _) (b, _) -> String.compare a b) in
   request_host "theme-snapshot"

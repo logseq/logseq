@@ -63,6 +63,46 @@ type colors = {
   (* Modal scrim. *)
 }
 
+(** Typed editor/content roles promoted from legacy stylesheet variables.
+    v1 intentionally covers conventional color roles used by the reference
+    themes; compositor/scene/motion roles remain documented gaps. *)
+type editor = {
+  link : string;
+  link_hover : string;
+  heading : string;
+  tag_text : string;
+  tag_background : string;
+  tag_border : string;
+  bullet : string;
+  bullet_border : string;
+  thread : string;
+  quote_text : string;
+  quote_background : string;
+  quote_border : string;
+  inline_code_text : string;
+  inline_code_background : string;
+  code_text : string;
+  code_background : string;
+  code_border : string;
+  code_line_number : string;
+  code_active_line : string;
+  code_language_badge : string;
+  mark_text : string;
+  mark_background : string;
+  checkbox_check : string;
+  checkbox_border : string;
+  checkbox_fill : string;
+  priority : string;
+  timestamp : string;
+  caret : string;
+  block_highlight : string;
+  property_background : string;
+  table_stripe : string;
+  scrollbar_foreground : string;
+  scrollbar_background : string;
+  scrollbar_hover : string;
+}
+
 (** Per-component token slots: surface/text/border plus the row-state
     backgrounds menus and lists need. *)
 type component = {
@@ -86,9 +126,12 @@ type typography = {
   font_family : string;
   font_stack : string;
   (* Authored family followed by platform and missing-glyph fallbacks. *)
+  code_font_family : string;
   root_text_size : string;
   (* 16px document-root baseline, independent of body text size. *)
   line_height : string;
+  title_line_height : string;
+  body_letter_spacing : string;
   page_text_size : string;
   (* 1em — body text. *)
   page_title_size : string;
@@ -114,10 +157,14 @@ type snapshot = {
   colors : colors;
   components : components;
   typography : typography;
+  editor : editor;
   levels : string array;
   (* Six color levels (--color-level-1..6) — raised surface ladder. *)
   vars : (string * string) list;
   (* Derived application custom properties (see module doc). *)
+  palette_overrides : (string * string) list;
+  (* Explicit theme-owned replacements for source palette variables. Empty
+     for the built-in generation; only validated portable themes may use it. *)
 }
 
 val typography : typography
@@ -143,7 +190,20 @@ type css_palette = {
 
 val css_palette : mode -> accent:string -> css_palette
 
+val base_snapshot : mode -> snapshot
 val snapshot : mode -> snapshot
+
+(** Immutable active-theme generation management. Installation swaps one
+    reference atomically; readers never observe partial token state. *)
+val install_theme :
+  theme_id:string -> ?forced_mode:mode ->
+  light_snapshot:snapshot -> dark_snapshot:snapshot -> unit -> unit
+val clear_active_theme : unit -> unit
+val active_theme_id : unit -> string option
+val active_theme_generation : unit -> int
+val effective_mode : mode -> mode
+val editor_defaults : colors -> editor
+val components : colors -> components
 
 val mode_of_string : string -> mode
 

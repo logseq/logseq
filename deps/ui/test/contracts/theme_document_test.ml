@@ -1,0 +1,186 @@
+(* Theme document and theme-kind manifest validation contracts. *)
+
+let check label condition = if not condition then failwith label
+
+let obj entries = Json.Object entries
+let str s = Json.String s
+let num n = Json.Number n
+let arr values = Json.Array (Array.of_list values)
+
+let ref_color token =
+  obj [ "type", str "ref"; "token", str token ]
+
+let valid_document =
+  obj
+    [ "specVersion", num 1.
+    ; "appearance", str "adaptive"
+    ; "shared", obj
+        [ "colors", obj
+            [ "text", obj [ "primary", str "#403f53" ]
+            ; "accent", obj [ "primary", str "#2AA298" ]
+            ]
+        ; "typography", obj
+            [ "body", obj
+                [ "size", obj [ "px", num 16. ]
+                ; "lineHeight", num 1.5
+                ]
+            ]
+        ]
+    ; "modes", obj
+        [ "dark", obj
+            [ "colors", obj
+                [ "text", obj [ "primary", str "#d6deeb" ]
+                ; "editor", obj [ "link", str "#82AAFF" ]
+                ]
+            ]
+        ]
+    ]
+
+let expect_error label expected json =
+  match Theme_document.validate json with
+  | Ok _ -> failwith (label ^ ": unexpectedly valid")
+  | Error error ->
+      let name = Theme_document.error_name error in
+      check (label ^ ": expected " ^ expected ^ ", got " ^ name)
+        (String.length name >= String.length expected
+         && String.sub name 0 (String.length expected) = expected)
+
+let test_valid_merge () =
+  match Theme_document.validate valid_document with
+  | Error error -> failwith ("valid document rejected: " ^ Theme_document.error_detail error)
+  | Ok document ->
+      check "light inherits shared text"
+        (Theme_document.value_at "colors.text.primary" document.Theme_document.light
+         = Some (str "#403f53"));
+      check "dark overrides shared text"
+        (Theme_document.value_at "colors.text.primary" document.Theme_document.dark
+         = Some (str "#d6deeb"));
+      check "dark sparse tree keeps shared accent"
+        (Theme_document.value_at "colors.accent.primary" document.Theme_document.dark
+         = Some (str "#2AA298"))
+
+let test_malformed () =
+  let replace_tokens tokens =
+    obj [ "specVersion", num 1.; "shared", tokens ]
+  in
+  expect_error "unknown token" "theme:unknown-token"
+    (replace_tokens (obj [ "colors", obj [ "text", obj [ "invented", str "#fff" ] ] ]));
+  expect_error "css strings rejected" "theme:invalid-value"
+    (replace_tokens (obj [ "colors", obj [ "text", obj [ "primary", str "var(--evil)" ] ] ]));
+  expect_error "length unit rejected" "theme:invalid-value"
+    (replace_tokens (obj [ "layout", obj [ "blockPadding", obj [ "vw", num 2. ] ] ]));
+  expect_error "asset escape rejected" "theme:invalid-asset"
+    (obj
+       [ "specVersion", num 1.
+       ; "assets", obj
+           [ "fonts", arr
+               [ obj
+                   [ "id", str "bad-font"; "family", str "Bad"
+                   ; "path", str "../bad.woff2"; "weight", num 400.; "style", str "normal" ] ]
+           ; "images", arr []
+           ]
+       ]);
+  let cyclic =
+    obj
+      [ "specVersion", num 1.
+      ; "shared", obj
+          [ "colors", obj
+              [ "accent", obj
+                  [ "primary", ref_color "colors.accent.hover"
+                  ; "hover", ref_color "colors.accent.primary" ] ] ]
+      ]
+  in
+  expect_error "reference cycle rejected" "theme:reference-cycle" cyclic
+
+let manifest_json entries = obj entries
+
+let test_manifest_kind () =
+  let base =
+    [ "id", str "night-owl"; "name", str "Night Owl"; "version", str "1.0.0"
+    ; "kind", str "theme" ]
+  in
+  (match Plugin_manifest.validate (manifest_json base) with
+   | Error error -> failwith ("theme manifest rejected: " ^ Plugin_manifest.error_name error)
+   | Ok manifest ->
+       check "theme entry default"
+         (match manifest.Plugin_manifest.kind with
+          | Plugin_manifest.Theme { entry } -> entry = "theme.json"
+          | _ -> false);
+       check "theme has no main" (manifest.Plugin_manifest.main = ""));
+  (match Plugin_manifest.validate (manifest_json (base @ [ "main", str "main.js" ])) with
+   | Error (Plugin_manifest.Invalid_field "main") -> ()
+   | _ -> failwith "theme manifest accepted main");
+  (match Plugin_manifest.validate
+           (manifest_json (base @ [ "capabilities", arr [ str "editor-read" ] ])) with
+   | Error (Plugin_manifest.Invalid_field "capabilities") -> ()
+   | _ -> failwith "theme manifest accepted capabilities");
+  match Plugin_manifest.validate
+          (manifest_json (base @ [ "capabilities", arr []; "entry", str "theme/theme.json" ])) with
+  | Error error -> failwith ("theme custom entry rejected: " ^ Plugin_manifest.error_name error)
+  | Ok manifest ->
+      check "theme custom entry"
+        (match manifest.Plugin_manifest.kind with
+         | Plugin_manifest.Theme { entry } -> entry = "theme/theme.json"
+         | _ -> false)
+
+
+let test_compile_and_generation () =
+  match Theme_document.validate valid_document with
+  | Error error -> failwith ("valid compile input rejected: " ^ Theme_document.error_name error)
+  | Ok document -> (
+      match Theme_compile.compile document with
+      | Error error -> failwith ("compile failed: " ^ Theme_compile.error_name error)
+      | Ok compiled ->
+          check "compiled light primary" (compiled.Theme_compile.light_snapshot.Ui_theme.colors.foreground = "#403f53");
+          check "compiled dark primary" (compiled.dark_snapshot.Ui_theme.colors.foreground = "#d6deeb");
+          check "compiled dark link" (compiled.dark_snapshot.editor.link = "#82aaff");
+          check "typography compiled" (compiled.light_snapshot.typography.page_text_size = "16px");
+          let before = Ui_theme.active_theme_generation () in
+          Ui_theme.install_theme ~theme_id:"test-theme" ?forced_mode:compiled.forced_mode
+            ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ();
+          check "generation changes atomically" (Ui_theme.active_theme_generation () = before + 1);
+          check "active id" (Ui_theme.active_theme_id () = Some "test-theme");
+          check "snapshot comes from theme" ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#d6deeb");
+          Ui_theme.clear_active_theme ();
+          check "clear restores builtin" ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground <> "#d6deeb"))
+
+
+let rec json_of_yojson (value : Yojson.Safe.t) : Json.t =
+  match value with
+  | `Null -> Json.Null
+  | `Bool b -> Json.Bool b
+  | `Int n -> Json.Number (float_of_int n)
+  | `Float n -> Json.Number n
+  | `String s -> Json.String s
+  | `List items -> Json.Array (Array.of_list (List.map json_of_yojson items))
+  | `Assoc entries -> Json.Object (List.map (fun (k, v) -> (k, json_of_yojson v)) entries)
+  | `Intlit s -> (match float_of_string_opt s with Some n -> Json.Number n | None -> Json.Null)
+
+let read_file path =
+  let path = if Sys.file_exists path then path else Filename.concat "test/contracts" path in
+  let ic = open_in_bin path in
+  Fun.protect ~finally:(fun () -> close_in_noerr ic)
+    (fun () -> really_input_string ic (in_channel_length ic))
+
+(* This fixture is the Night Owl demo package document. Keeping it in the
+   validator suite makes the first real-world port a regression test rather
+   than an example validated only by inspection. *)
+let test_night_owl_fixture () =
+  let json = json_of_yojson (Yojson.Safe.from_string (read_file "night-owl-theme.json")) in
+  match Theme_document.validate json with
+  | Error error -> failwith ("night owl fixture rejected: " ^ Theme_document.error_name error)
+  | Ok document -> (
+      match Theme_compile.compile document with
+      | Error error -> failwith ("night owl compile failed: " ^ Theme_compile.error_name error)
+      | Ok compiled ->
+          check "night owl dark canvas" (compiled.Theme_compile.dark_snapshot.Ui_theme.colors.background = "#011627");
+          check "night owl dark link" (compiled.dark_snapshot.editor.link = "#82aaff");
+          check "night owl light link" (compiled.light_snapshot.editor.link = "#4876d6");
+          check "night owl font size" (compiled.light_snapshot.typography.page_text_size = "1em"))
+
+let () =
+  test_valid_merge ();
+  test_malformed ();
+  test_manifest_kind ();
+  test_compile_and_generation ();
+  test_night_owl_fixture ()

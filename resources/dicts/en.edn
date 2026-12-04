@@ -1928,6 +1928,7 @@
  :settings.general/revision "Revision: {1}"
  :settings.general/theme-dark "dark"
  :settings.general/theme-light "light"
+ :settings.general/portable-theme "Theme package"
  :settings.general/theme-system "system"
 
  :settings.sync-server/clear-success "Sync server URL cleared. Using official Logseq Sync."

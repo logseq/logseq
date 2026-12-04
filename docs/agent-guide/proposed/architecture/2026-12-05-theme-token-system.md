@@ -732,3 +732,26 @@ color, material, spacing and shape tokens carry most theme identity.
 5. Should the host enforce minimum contrast ratios when applying theme tokens,
    or only warn in validation/marketplace review? Enforcement improves
    accessibility but can reject intentional artistic themes.
+
+
+## Implementation status (2026-12-05)
+
+Implemented for the first end-to-end port:
+
+- `kind: "theme"` manifests with default `theme.json` entries, forbidden
+  `main`, and forbidden non-empty capabilities.
+- Strict data-only document validation, including typed colors, bounded
+  lengths and numbers, enums, duplicate/unknown-key rejection, asset path
+  validation, sparse shared+mode merging, reference resolution and cycle
+  detection. Themes never create a QuickJS runtime.
+- Compilation into mode-specific host token snapshots, explicit palette
+  overrides, atomic generation swaps, settings and theme-picker activation,
+  persistence in `plugins/preferences.json`, startup restoration, and
+  disable/uninstall rollback to the built-in generation.
+- The Night Owl package in `plugin-demos/night-owl`, mirrored as a validator
+  fixture in the repository test suite.
+
+Deferred v1 gaps remain asset downloading/registration, compositor scene,
+paint, material and motion application, and the deeper scale-generation
+model. Invalid replacement documents retain the last valid active generation
+by design, but multi-file marketplace asset installation is not yet complete.

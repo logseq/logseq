@@ -164,6 +164,7 @@ scope.
 | Surface | Status | Notes |
 | --- | --- | --- |
 | Light/dark toggle (`t t`) | **parity** | Verified class flip. |
+| Portable theme activation | **new host capability** | Data-only theme packages activate from settings and the themes picker; one active generation is persisted, and disable/uninstall restores built-in tokens. |
 | Wide mode (`t w`) | **parity** | `ls-wide-mode` on `#app-container-wrapper` + `wide-mode` localStorage persist; restored at boot. |
 | Accent/font/document-mode restore | **parity** (code-verified, `boot.ml`) |  |
 

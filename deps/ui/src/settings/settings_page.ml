@@ -245,18 +245,41 @@ let panel ~key ?(style_class="panel-wrap") ?margin_bottom children : t =
   (column ~key ~style_class ~gap:16 ~padding:4 ~min_width:0 ~max_width:600
      ~container_relative_frame:`horizontal ?margin_bottom children))
 
+
+let portable_theme_row () =
+  let themes = Theme_host.list () in
+  let active = Theme_host.list () |> List.find_opt (fun info -> info.Theme_host.active) in
+  let default_button =
+    Ui_components.button ~key:"theme-default" ~text:(T.t "theme/logseq-default")
+      ~variant:`secondary ~selected:(active = None)
+      ~label:(T.t "theme/logseq-default") ~height:32 ~padding_horizontal:12 ~padding_vertical:0
+      ~on_press:(fun _ -> Theme_host.clear ()) []
+  in
+  let theme_button (info : Theme_host.info) =
+    Ui_components.button ~key:("theme-" ^ info.Theme_host.id) ~text:info.name
+      ~variant:`secondary ~selected:info.active ~disabled:(info.disabled || info.error <> None)
+      ~label:info.name ~height:32 ~padding_horizontal:12 ~padding_vertical:0
+      ~on_press:(fun _ -> ignore (Theme_host.activate info.Theme_host.id)) []
+  in
+  C.it_row ~key:"portable-theme" ~cross:`center
+    ~label:(T.t "settings.general/portable-theme")
+    [ row ~key:"portable-theme-buttons" ~gap:8 ~flex_wrap:`wrap
+        (default_button :: List.map theme_button themes) ]
+
 let general_pane ~modal ctx =
   panel ~key:"pane-general"
-    [ version_row ()
-    ; language_row ctx
-    ; theme_row ctx
-    ; editor_font_row ()
+    ([ version_row ()
+     ; language_row ctx
+     ; theme_row ctx
+     ]
+     @ (if Theme_host.list () = [] then [] else [ portable_theme_row () ])
+     @ [ editor_font_row ()
     ; accent_row ~modal
     ; C.edit_link_row ~key:"cfg" ~label:(T.t "settings.general/custom-configuration")
         ~button:(T.t "settings.general/edit-config-edn") ~href:"#/file/logseq%2Fconfig.edn" ()
     ; C.edit_link_row ~key:"css" ~label:(T.t "settings.general/custom-theme")
         ~button:(T.t "settings.general/edit-custom-css") ~href:"#/file/logseq%2Fcustom.css" ()
-    ]
+     ])
 
 (* ---- editor pane ---- *)
 

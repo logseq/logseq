@@ -51,6 +51,11 @@ let with_sidebar f =
   | Some sst -> f sst
   | None -> ()
 
+let display_theme_mode () =
+  match Ui_services.theme_mode () with
+  | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
+  | mode -> mode
+
 let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   { Svs.publishing = Platform.publishing
   ; is_mac = Platform.is_mac
@@ -221,17 +226,30 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; commands = (fun () -> List.map cmd_of (Commands_data.current_table ~desktop:true ()))
   ; plugin_commands =
       (fun () -> List.map cmd_of (Plugin_host.palette_commands ()))
-  ; installed_themes = (fun () -> []) (* Native has no plugin CSS runtime. *)
-  ; selected_theme_url = (fun () -> None)
+  ; installed_themes =
+      (fun () ->
+        List.map
+          (fun (info : Theme_host.info) ->
+            Wire.Map
+              [ Wire.Keyword "name", Wire.String info.name
+              ; Wire.Keyword "pid", Wire.String info.id
+              ; Wire.Keyword "mode", Wire.String (display_theme_mode ())
+              ; Wire.Keyword "url", Wire.String ("portable:" ^ info.id) ])
+          (Theme_host.list ()))
+  ; selected_theme_url =
+      (fun () -> Option.map (fun id -> "portable:" ^ id) (Ui_theme.active_theme_id ()))
   ; select_theme = (fun theme ->
       match Wire.get theme "url" with
       | Some Wire.Nil ->
+          Theme_host.clear ();
           Ui_services.storage_remove "ui/custom-theme";
           Option.iter
             (fun mode ->
               Settings_view.apply_theme_dom mode;
               Ui_services.theme_set_pref mode)
             (Wire.map_get_string theme "mode")
+      | Some (Wire.String url) when String.starts_with ~prefix:"portable:" url ->
+          ignore (Theme_host.activate (String.sub url 9 (String.length url - 9)))
       | _ -> Plugin_host.report_unavailable "selectTheme")
   ; exec_palette_command = Plugin_host.exec_palette_command
   ; hook_app =
@@ -303,14 +321,26 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
           ~select:(fun theme ->
             match Wire.get theme "url" with
             | Some Wire.Nil ->
+                Theme_host.clear ();
                 Ui_services.storage_remove "ui/custom-theme";
                 Option.iter
                   (fun mode ->
                     Settings_view.apply_theme_dom mode;
                     Ui_services.theme_set_pref mode)
                   (Wire.map_get_string theme "mode")
+            | Some (Wire.String url) when String.starts_with ~prefix:"portable:" url ->
+                ignore (Theme_host.activate (String.sub url 9 (String.length url - 9)))
             | _ -> Plugin_host.report_unavailable "selectTheme")
-          ~selected:None ~themes:[] ())
+          ~selected:(Option.map (fun id -> "portable:" ^ id) (Ui_theme.active_theme_id ()))
+          ~themes:(List.map
+                     (fun (info : Theme_host.info) ->
+                       Wire.Map
+                         [ Wire.Keyword "name", Wire.String info.name
+                         ; Wire.Keyword "pid", Wire.String info.id
+                         ; Wire.Keyword "mode", Wire.String (display_theme_mode ())
+                         ; Wire.Keyword "url", Wire.String ("portable:" ^ info.id) ])
+                     (Theme_host.list ()))
+          ())
 
   ; dialogs_open = Dialogs_state.open_
   ; dialogs_close = Dialogs_state.close_named

@@ -32,6 +32,47 @@ type colors = {
   overlay : string;
 }
 
+(* Typed editor/content roles promoted from stylesheet-owned custom
+   properties. v1 covers the roles the reference themes customize most;
+   compositor, scene and motion roles are intentionally not represented
+   here yet. *)
+type editor = {
+  link : string;
+  link_hover : string;
+  heading : string;
+  tag_text : string;
+  tag_background : string;
+  tag_border : string;
+  bullet : string;
+  bullet_border : string;
+  thread : string;
+  quote_text : string;
+  quote_background : string;
+  quote_border : string;
+  inline_code_text : string;
+  inline_code_background : string;
+  code_text : string;
+  code_background : string;
+  code_border : string;
+  code_line_number : string;
+  code_active_line : string;
+  code_language_badge : string;
+  mark_text : string;
+  mark_background : string;
+  checkbox_check : string;
+  checkbox_border : string;
+  checkbox_fill : string;
+  priority : string;
+  timestamp : string;
+  caret : string;
+  block_highlight : string;
+  property_background : string;
+  table_stripe : string;
+  scrollbar_foreground : string;
+  scrollbar_background : string;
+  scrollbar_hover : string;
+}
+
 type component = {
   surface : string;
   foreground : string;
@@ -51,8 +92,11 @@ type components = {
 type typography = {
   font_family : string;
   font_stack : string;
+  code_font_family : string;
   root_text_size : string;
   line_height : string;
+  title_line_height : string;
+  body_letter_spacing : string;
   page_text_size : string;
   page_title_size : string;
   text_header : string;
@@ -69,8 +113,10 @@ type snapshot = {
   colors : colors;
   components : components;
   typography : typography;
+  editor : editor;
   levels : string array;
   vars : (string * string) list;
+  palette_overrides : (string * string) list;
 }
 
 let typography =
@@ -79,8 +125,11 @@ let typography =
       "var(--ls-font-family, var(--lx-font-family)), sans-serif, system-ui, \
        -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', \
        Arial, 'Noto Sans', serif, Apple Color Emoji, Segoe UI Emoji, Segoe UI Symbol"
+  ; code_font_family = "iawriter-mono, Nitti, Menlo, Courier, monospace"
   ; root_text_size = "16px"
   ; line_height = "1.5"
+  ; title_line_height = "1.3"
+  ; body_letter_spacing = "normal"
   ; page_text_size = "1em"
   ; page_title_size = "36px"
   ; text_header = "0.75rem"
@@ -146,6 +195,43 @@ let colors mode =
     ; warning = "#c9a86a"
     ; overlay = "#00000088"
     }
+
+let editor_defaults (c : colors) =
+  { link = c.accent
+  ; link_hover = c.accent_hover
+  ; heading = c.foreground_strong
+  ; tag_text = c.accent
+  ; tag_background = c.background_raised
+  ; tag_border = c.border_soft
+  ; bullet = c.foreground_muted
+  ; bullet_border = c.border
+  ; thread = c.border_soft
+  ; quote_text = c.foreground
+  ; quote_background = c.background_raised
+  ; quote_border = c.border
+  ; inline_code_text = c.foreground
+  ; inline_code_background = c.background_sunken
+  ; code_text = c.foreground
+  ; code_background = c.background_sunken
+  ; code_border = c.border_soft
+  ; code_line_number = c.foreground_muted
+  ; code_active_line = c.background_raised
+  ; code_language_badge = c.background_raised
+  ; mark_text = c.foreground
+  ; mark_background = c.selection
+  ; checkbox_check = c.on_accent
+  ; checkbox_border = c.border
+  ; checkbox_fill = c.accent
+  ; priority = c.warning
+  ; timestamp = c.foreground_muted
+  ; caret = c.accent
+  ; block_highlight = c.background_selected
+  ; property_background = c.background_raised
+  ; table_stripe = c.background_raised
+  ; scrollbar_foreground = c.border
+  ; scrollbar_background = c.background
+  ; scrollbar_hover = c.foreground_muted
+  }
 
 (* --color-level-1..6: raised-surface ladder. Light resolves the radix
    gray steps; dark keeps the vars-classic var(--ls-<name>) chains so accent
@@ -238,7 +324,7 @@ let faded_link_opacity = 0.8
 
 (* canonical-only tokens: elevation/overlay, status colors, component
    slots, and the typography scale *)
-let canonical_vars (c : colors) (cs : components) (t : typography) =
+let canonical_vars (c : colors) (cs : components) (t : typography) (e : editor) =
   let comp name (x : component) =
     [ "--lx-" ^ name ^ "-surface", x.surface
     ; "--lx-" ^ name ^ "-foreground", x.foreground
@@ -257,8 +343,11 @@ let canonical_vars (c : colors) (cs : components) (t : typography) =
   ; "--lx-warning-foreground", c.on_accent
   ; "--lx-font-family", t.font_family
   ; "--lx-font-stack", t.font_stack
+  ; "--lx-code-font-family", t.code_font_family
   ; "--lx-root-text-size", t.root_text_size
   ; "--lx-line-height", t.line_height
+  ; "--lx-title-line-height", t.title_line_height
+  ; "--lx-body-letter-spacing", t.body_letter_spacing
   ; "--lx-text-page", t.page_text_size
   ; "--lx-text-title", t.page_title_size
   ; "--lx-text-header", t.text_header
@@ -269,6 +358,68 @@ let canonical_vars (c : colors) (cs : components) (t : typography) =
   ; "--lx-weight-medium", string_of_int t.weight_medium
   ; "--lx-weight-bold", string_of_int t.weight_bold
   ]
+  @ [ "--lx-editor-link", e.link
+    ; "--lx-editor-link-hover", e.link_hover
+    ; "--lx-editor-heading", e.heading
+    ; "--lx-editor-tag-text", e.tag_text
+    ; "--lx-editor-tag-background", e.tag_background
+    ; "--lx-editor-tag-border", e.tag_border
+    ; "--lx-editor-bullet", e.bullet
+    ; "--lx-editor-bullet-border", e.bullet_border
+    ; "--lx-editor-thread", e.thread
+    ; "--lx-editor-quote-text", e.quote_text
+    ; "--lx-editor-quote-background", e.quote_background
+    ; "--lx-editor-quote-border", e.quote_border
+    ; "--lx-editor-inline-code-text", e.inline_code_text
+    ; "--lx-editor-inline-code-background", e.inline_code_background
+    ; "--lx-editor-code-text", e.code_text
+    ; "--lx-editor-code-background", e.code_background
+    ; "--lx-editor-code-border", e.code_border
+    ; "--lx-editor-code-line-number", e.code_line_number
+    ; "--lx-editor-code-active-line", e.code_active_line
+    ; "--lx-editor-code-language-badge", e.code_language_badge
+    ; "--lx-editor-mark-text", e.mark_text
+    ; "--lx-editor-mark-background", e.mark_background
+    ; "--lx-editor-checkbox-check", e.checkbox_check
+    ; "--lx-editor-checkbox-border", e.checkbox_border
+    ; "--lx-editor-checkbox-fill", e.checkbox_fill
+    ; "--lx-editor-priority", e.priority
+    ; "--lx-editor-timestamp", e.timestamp
+    ; "--lx-editor-caret", e.caret
+    ; "--lx-editor-block-highlight", e.block_highlight
+    ; "--lx-editor-property-background", e.property_background
+    ; "--lx-editor-table-stripe", e.table_stripe
+    ; "--lx-editor-scrollbar-foreground", e.scrollbar_foreground
+    ; "--lx-editor-scrollbar-background", e.scrollbar_background
+    ; "--lx-editor-scrollbar-hover", e.scrollbar_hover
+    (* Canonical mirrors of legacy editor roles. Keeping these in the
+       built-in generation means reverting a theme rewrites every slot a
+       theme could have overridden instead of leaving stale inline values. *)
+    ; "--lx-link-text-color", e.link
+    ; "--lx-link-text-hover-color", e.link_hover
+    ; "--lx-tag-text-color", e.tag_text
+    ; "--ls-tag-text-color", e.tag_text
+    ; "--lx-block-bullet-color", e.bullet
+    ; "--lx-block-bullet-border-color", e.bullet_border
+    ; "--lx-guideline-color", e.thread
+    ; "--lx-page-blockquote-color", e.quote_text
+    ; "--lx-page-blockquote-bg-color", e.quote_background
+    ; "--lx-page-blockquote-border-color", e.quote_border
+    ; "--lx-page-inline-code-color", e.inline_code_text
+    ; "--lx-page-inline-code-bg-color", e.inline_code_background
+    ; "--lx-code-text-color", e.code_text
+    ; "--lx-code-bg-color", e.code_background
+    ; "--lx-page-mark-color", e.mark_text
+    ; "--lx-page-mark-bg-color", e.mark_background
+    ; "--lx-page-checkbox-color", e.checkbox_check
+    ; "--lx-page-checkbox-border-color", e.checkbox_border
+    ; "--lx-block-highlight-color", e.block_highlight
+    ; "--lx-block-properties-background-color", e.property_background
+    ; "--lx-table-tr-even-background-color", e.table_stripe
+    ; "--lx-scrollbar-foreground-color", e.scrollbar_foreground
+    ; "--lx-scrollbar-background-color", e.scrollbar_background
+    ; "--lx-scrollbar-thumb-hover-color", e.scrollbar_hover
+    ]
   @ comp "dialog" cs.dialog
   @ comp "panel" cs.panel
   @ comp "popup" cs.popup
@@ -369,19 +520,56 @@ let css_palette mode ~accent =
   ; body; application
   }
 
-let snapshot mode =
+let base_snapshot mode =
   let c = colors mode in
   let cs = components c in
+  let e = editor_defaults c in
   { mode
   ; colors = c
   ; components = cs
   ; typography
+  ; editor = e
   ; levels = levels mode
   ; vars =
       List.filter (fun (name, _) -> not (stylesheet_owned_var name))
         (ls_vars @ lui_vars c @ canonical_vars c cs
-           typography @ cmdk_vars mode @ checkbox_vars mode @ property_vars mode @ handbook_vars mode)
+           typography e @ cmdk_vars mode @ checkbox_vars mode @ property_vars mode @ handbook_vars mode)
+  ; palette_overrides = []
   }
+
+(* Active portable theme generations are immutable and installed in one
+   reference update. Readers either see the whole previous generation or
+   the whole next generation; there is no per-variable mutation or partial
+   application state. *)
+type installed_theme = {
+  theme_id : string;
+  generation : int;
+  forced_mode : mode option;
+  light_snapshot : snapshot;
+  dark_snapshot : snapshot;
+}
+
+let active_theme = ref None
+let generation_counter = ref 0
+
+let install_theme ~theme_id ?forced_mode ~light_snapshot ~dark_snapshot () =
+  incr generation_counter;
+  active_theme :=
+    Some { theme_id; generation = !generation_counter; forced_mode; light_snapshot; dark_snapshot }
+
+let clear_active_theme () = active_theme := None
+let active_theme_id () = Option.map (fun theme -> theme.theme_id) !active_theme
+let active_theme_generation () = Option.value (Option.map (fun theme -> theme.generation) !active_theme) ~default:0
+
+let effective_mode requested =
+  match !active_theme with
+  | Some { forced_mode = Some mode; _ } -> mode
+  | _ -> requested
+
+let snapshot mode =
+  match !active_theme with
+  | Some theme -> (match mode with Light -> theme.light_snapshot | Dark -> theme.dark_snapshot)
+  | None -> base_snapshot mode
 
 let mode_of_string = function
   | "dark" -> Dark
@@ -391,6 +579,7 @@ let mode_of_string = function
 let to_service (s : snapshot) : Ui_services.theme_snapshot =
   { mode = (match s.mode with Light -> "light" | Dark -> "dark")
   ; vars = s.vars
+  ; palette_overrides = s.palette_overrides
   }
 
 let apply effective =

@@ -73,26 +73,26 @@ let run command_source read_source url_base =
   (* install validation failures *)
   check "invalid json rejected"
     (error_is "manifest:invalid-json"
-       (Plugin_packages.install_files ~manifest_text:"{" ~main_text:command_source));
+       (Plugin_packages.install_files ~theme_text:None ~manifest_text:"{" ~main_text:command_source));
   check "unknown capability rejected"
     (error_is "manifest:unknown-capability"
-       (Plugin_packages.install_files
+       (Plugin_packages.install_files ~theme_text:None
           ~manifest_text:(manifest ~caps:[ "write-everything" ] ())
           ~main_text:command_source));
   check "unknown key rejected"
     (error_is "manifest:unknown-keys"
-       (Plugin_packages.install_files
+       (Plugin_packages.install_files ~theme_text:None
           ~manifest_text:
             {|{"id": "lifecycle-probe", "name": "x", "version": "1", "capabilities": ["editor-command"], "sandbox": "off"}|}
           ~main_text:command_source));
   check "bad id rejected"
     (error_is "manifest:invalid-id"
-       (Plugin_packages.install_files
+       (Plugin_packages.install_files ~theme_text:None
           ~manifest_text:(manifest ~id:"../evil" ())
           ~main_text:command_source));
   check "graph-write without editor-command rejected at load time"
     (match
-       Plugin_packages.install_files
+       Plugin_packages.install_files ~theme_text:None
          ~manifest_text:(manifest ~caps:[ "graph-write" ] ())
          ~main_text:command_source
      with
@@ -109,7 +109,7 @@ let run command_source read_source url_base =
 
   (* happy path: install, scan, autoload *)
   check "install succeeds"
-    (Plugin_packages.install_files ~manifest_text:(manifest ()) ~main_text:command_source
+    (Plugin_packages.install_files ~theme_text:None ~manifest_text:(manifest ()) ~main_text:command_source
      = Ok "lifecycle-probe");
   let scanned = Plugin_packages.scan () in
   check "scan finds one package" (List.length scanned = 1);
@@ -184,7 +184,7 @@ let run command_source read_source url_base =
       {|{"id": "read-probe", "name": "Read probe", "version": "0.0.1", "main": "main.mjs", "capabilities": ["graph-read"]}|}
   in
   check "read install succeeds"
-    (Plugin_packages.install_files ~manifest_text:read_manifest ~main_text:(read_file read_source)
+    (Plugin_packages.install_files ~theme_text:None ~manifest_text:read_manifest ~main_text:(read_file read_source)
      = Ok "read-probe");
   ignore (Plugin_packages.scan ());
   check "read package loads" (task (Plugin_packages.autoload ()) = []);
@@ -195,7 +195,7 @@ let run command_source read_source url_base =
   (* missing main file surfaces as load error, not crash *)
   check "missing main tolerated"
     (match
-       Plugin_packages.install_files
+       Plugin_packages.install_files ~theme_text:None
          ~manifest_text:
            {|{"id": "broken-probe", "name": "Broken", "version": "1", "main": "missing.mjs", "capabilities": ["editor-command"]}|}
          ~main_text:command_source
@@ -216,7 +216,7 @@ let run command_source read_source url_base =
   (* a directory in place of the main module is a load error, never a
      boot-breaking exception *)
   (match
-     Plugin_packages.install_files
+     Plugin_packages.install_files ~theme_text:None
        ~manifest_text:
          {|{"id": "dir-probe", "name": "Dir", "version": "1", "main": "adir.mjs", "capabilities": ["editor-command"]}|}
        ~main_text:command_source
@@ -230,6 +230,31 @@ let run command_source read_source url_base =
        check "directory main surfaces as load error" (List.mem_assoc id errors);
        Plugin_packages.uninstall id
    | Error _ -> failwith "dir install should succeed");
+
+  (* theme packages are data-only: the entry document is validated and
+     cataloged without creating a QuickJS runtime, activation swaps the
+     host token generation, and uninstall returns to the built-in theme. *)
+  let theme_manifest =
+    {|{"id":"night-owl-test","name":"Night Owl Test","version":"1.0.0","kind":"theme"}|}
+  in
+  let theme_document =
+    {|{"specVersion":1,"appearance":"adaptive","shared":{"colors":{"text":{"primary":"#403f53"}}},"modes":{"dark":{"colors":{"text":{"primary":"#d6deeb"},"editor":{"link":"#82AAFF"}}}}}|}
+  in
+  check "theme install succeeds"
+    (Plugin_packages.install_files ~theme_text:(Some theme_document)
+       ~manifest_text:theme_manifest ~main_text:""
+     = Ok "night-owl-test");
+  check "theme autoload clean" (task (Plugin_packages.autoload ()) = []);
+  (match Plugin_packages.find "night-owl-test" with
+   | Some package ->
+       check "theme cataloged without runtime"
+         (package.Plugin_packages.loaded = Some Plugin_packages.Theme)
+   | None -> failwith "theme package missing");
+  check "theme activation succeeds" (Plugin_packages.activate_theme "night-owl-test");
+  check "theme active generation" (Ui_theme.active_theme_id () = Some "night-owl-test");
+  check "theme snapshot applied" ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#d6deeb");
+  Plugin_packages.uninstall "night-owl-test";
+  check "theme uninstall restores builtin" (Ui_theme.active_theme_id () = None);
 
   (* install_from_url downloads the two package files and hot-loads *)
   Plugin_packages.uninstall "lifecycle-probe";
