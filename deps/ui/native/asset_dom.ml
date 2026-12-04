@@ -561,6 +561,14 @@ let video_extension ext =
 let is_media ext =
   image_extension ext || audio_extension ext || video_extension ext
 
+(* shared tree.ml routes whiteboard asset blocks like media; the native
+   host has no webview island runtime yet, so they render as plain file
+   blocks — the predicate only affects routing *)
+let whiteboard_plugin = function
+  | "tldr" -> Some ("logseq-tldraw", "tldraw")
+  | "excalidraw" -> Some ("logseq-excalidraw", "excalidraw")
+  | _ -> None
+
 let media_width (b : Model.block) video =
   Option.value b.Model.block_asset_resize ~default:(if video then 480 else 320)
 
