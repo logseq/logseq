@@ -763,14 +763,18 @@
           deltas)))
 
 (defn- built-in-ref-deltas-allowed?
-  [entity deltas]
+  [db entity deltas]
   (and (seq deltas)
        (not (ldb/private-built-in-page? entity))
        (every? (fn [attr]
                  (if (= :logseq.property.class/properties attr)
                    (ldb/class? entity)
                    (and (db-property/property? attr)
-                        (not (db-property/internal-property? attr)))))
+                        (not (db-property/db-attribute-properties attr))
+                        (not (db-property/read-only-properties attr))
+                        (not= :logseq.property.class/extends attr)
+                        (or (not (db-property/internal-property? attr))
+                            (db-property/public-built-in-property? (d/entity db attr))))))
                (keys deltas))))
 
 (defn ^:api save-block
@@ -784,7 +788,7 @@
                       {:block block})))
     (when-let [entity (d/entity db eid)]
       (when (and (outliner-validate/built-in-entity? entity)
-                 (not (built-in-ref-deltas-allowed? entity deltas)))
+                 (not (built-in-ref-deltas-allowed? db entity deltas)))
         (throw (ex-info "Built-in nodes can't be modified"
                         {:type :notification
                          :payload {:message "Built-in nodes can't be modified"

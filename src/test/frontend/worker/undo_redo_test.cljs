@@ -721,24 +721,29 @@
     (is (map? (worker-undo-redo/redo test-repo)))
     (is (not (attached?)))))
 
-(deftest undo-delete-restores-node-property-value-on-built-in-class-test
+(deftest undo-delete-restores-node-property-values-on-built-in-class-test
   (let [conn (worker-state/get-datascript-conn test-repo)
         target (db-test/find-block-by-content @conn "task")
         target-uuid (:block/uuid target)
         attr :user.property/related-node
         tag :logseq.class/Task
         class-uuid (:block/uuid (d/entity @conn tag))
-        value-uuid #(some-> (d/entity @conn tag) (get attr) :block/uuid)]
+        value-uuid #(some-> (d/entity @conn tag) (get attr) :block/uuid)
+        assignee-uuids #(set (map :block/uuid (:logseq.property/assignee (d/entity @conn tag))))]
     (apply-ops! conn [[:upsert-property [attr {:logseq.property/type :node} {}]]
                       [:class-add-property [class-uuid attr]]
-                      [:set-block-property [class-uuid attr (:db/id target)]]]
+                      [:set-block-property [class-uuid attr (:db/id target)]]
+                      [:set-block-property [class-uuid :logseq.property/assignee [(:db/id target)]]]]
                 (local-tx-meta {}))
     (is (= target-uuid (value-uuid)))
+    (is (= #{target-uuid} (assignee-uuids)))
     (worker-undo-redo/clear-history! test-repo)
     (apply-ops! conn [[:delete-blocks [[target-uuid] {}]]] (local-tx-meta {}))
     (is (nil? (value-uuid)))
+    (is (empty? (assignee-uuids)))
     (is (map? (worker-undo-redo/undo test-repo)))
-    (is (= target-uuid (value-uuid)))))
+    (is (= target-uuid (value-uuid)))
+    (is (= #{target-uuid} (assignee-uuids)))))
 
 (deftest undo-delete-inline-reference-test
   (let [conn (worker-state/get-datascript-conn test-repo)
