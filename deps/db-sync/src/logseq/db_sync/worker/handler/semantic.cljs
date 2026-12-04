@@ -616,7 +616,7 @@
   [db entity page-delete?]
   (if page-delete?
     (let [page-block-ids (map :db/id (:block/_page entity))]
-      (if (outliner-page/today-journal? entity)
+      (if (outliner-page/today-journal-page? entity)
         (set page-block-ids)
         (into #{(:db/id entity)}
               (concat page-block-ids (ldb/get-block-full-children-ids db (:db/id entity))))))
