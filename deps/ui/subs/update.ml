@@ -92,6 +92,7 @@ let effects (action : Action.t) : unit =
            Ui_services.doc_set_title ((!Subs_state.i18n) "import/title")
        | Model.Bug_report -> Ui_services.doc_set_title ((!Subs_state.i18n) "bug-report/title")
        | Model.Bug_report_clipboard -> Ui_services.doc_set_title ((!Subs_state.i18n) "bug-report.inspector/title")
+       | Model.Plugin_page id -> Ui_services.doc_set_title ("Logseq — " ^ id)
        | Model.Library | Model.Not_found _
        | Model.File _ ->
            Ui_services.doc_set_title "Logseq"
@@ -125,6 +126,7 @@ let update (model : t) (action : Action.t) : t =
       ; context_revision = next_context_revision model }
   | Repos_loaded repos -> { model with repos }
   | Page_loaded page ->
+      Subs_state.last_route_page := Some page;
       { model with
         route_page = Some page
       ; page_missing = false

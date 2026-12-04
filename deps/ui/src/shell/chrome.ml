@@ -986,30 +986,42 @@ let main_content (ms : Model.t Signal.signal) : t =
                            host under this .mx-auto; home/margin-less
                            routes keep the flush variant *)
                         match m.route with
-                        | Model.Journals | Model.Home ->
+                        | Model.Journals | Model.Home | Model.Plugin_page _ ->
                             "cp__content-wrap cp__content-wrap--flush"
                         | _ -> "cp__content-wrap")
-                      (box ~key:"content-wrap"
-                         ~data_attrs_signal:
-                           (Signal.map
-                              (fun (m : Model.t) ->
-                                (* cljs div.mx-auto centers the
-                                   content column on margin-less
-                                   routes *)
-                                match m.route with
-                                | Model.Journals | Model.Home -> []
-                                | _ ->
-                                    [ ( "style"
-                                      , "margin-left:auto;margin-right:auto" )
-                                    ])
-                              ms)
-                         [ Page.region ms
-                         ; (* pb-24 scroll breathing room as a typed
-                              spacer — keeps the host/backend-agnostic
-                              bottom gap without a stylesheet rule *)
-                           if_ ~test:(Signal.map not all_pages)
-                             (box ~key:"cw-pad" ~height:96 [])
-                         ])
+                      (reactive
+                         ~equal:(fun (a : Model.t) (b : Model.t) -> a.route = b.route)
+                         (fun (m : Model.t) ->
+                           let data_attrs =
+                             (* cljs div.mx-auto centers the content
+                                column on margin-less routes *)
+                             match m.route with
+                             | Model.Journals | Model.Home | Model.Plugin_page _ -> []
+                             | _ ->
+                                 [ ( "style"
+                                   , "margin-left:auto;margin-right:auto" )
+                                 ]
+                           in
+                           match m.route with
+                           | Model.Plugin_page _ ->
+                               (* full-area webview plugin surfaces need
+                                  an unbroken flex column so the island
+                                  can grow to the viewport; other routes
+                                  keep the plain block wrapper *)
+                               column ~key:"content-wrap" ~grow:1. ~min_height:0
+                                 ~data_attrs
+                                 [ Page.region ms ]
+                           | _ ->
+                               box ~key:"content-wrap" ~data_attrs
+                                 [ Page.region ms
+                                 ; (* pb-24 scroll breathing room as a
+                                      typed spacer — keeps the
+                                      host/backend-agnostic bottom gap
+                                      without a stylesheet rule *)
+                                   if_ ~test:(Signal.map not all_pages)
+                                     (box ~key:"cw-pad" ~height:96 [])
+                                 ])
+                         ms)
                   ]
            ]
        ])))

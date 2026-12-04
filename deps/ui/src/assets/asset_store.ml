@@ -149,8 +149,20 @@ let write_asset ~repo ~name ~u8 =
   | None ->
       Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
-      let* () = ensure_dir p (assets_dir repo) in
+      (* parent of the full path, not just the assets root: plugin asset
+         files can live in subdirectories (whiteboards/x.excalidraw) *)
+      let* () = ensure_dir p (Filename.dirname (asset_path repo name)) in
       pfs_write p (asset_path repo name) u8
+
+(* directory listing inside the assets tree; [path] is assets-relative,
+   "" lists the assets root. Rejects when the directory does not exist —
+   callers treating absence as empty catch at the promise boundary *)
+let list_assets ~repo ~path =
+  match Js.Undefined.toOption window_pfs with
+  | None -> Js.Promise.reject (Failure "window.pfs is not available")
+  | Some p ->
+      let dir = if path = "" then assets_dir repo else asset_path repo path in
+      pfs_readdir p dir
 
 let read_asset ~repo ~name =
   match Js.Undefined.toOption window_pfs with
@@ -168,18 +180,25 @@ let backup_entries ~repo =
       in
       if not exists then Js.Promise.resolve []
       else
-        let* names = pfs_readdir p dir in
-        let* files = Js.Promise.all (Array.map (fun name ->
-            let path = asset_path repo name in
-            let* stat = pfs_stat p path in
-            if stat##type_ <> "file" then Js.Promise.resolve None
-            else
-              let* data = pfs_read p path in
-              let payload = String.init (Js.Typed_array.Uint8Array.length data)
-                  (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
-              Js.Promise.resolve (Some ("assets/" ^ name, payload))) names)
+        (* recursive walk: plugin asset files can live in subdirectories
+           (whiteboards/x.excalidraw) and must be included in backups *)
+        let rec collect rel =
+          let full = if rel = "" then dir else asset_path repo rel in
+          let* names = pfs_readdir p full in
+          let* entries = Js.Promise.all (Array.map (fun name ->
+              let child_rel = if rel = "" then name else rel ^ "/" ^ name in
+              let* stat = pfs_stat p (asset_path repo child_rel) in
+              if stat##type_ = "file" then
+                let* data = pfs_read p (asset_path repo child_rel) in
+                let payload = String.init (Js.Typed_array.Uint8Array.length data)
+                    (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
+                Js.Promise.resolve ["assets/" ^ child_rel, payload]
+              else if stat##type_ = "directory" then collect child_rel
+              else Js.Promise.resolve []) names)
+          in
+          Js.Promise.resolve (List.concat (Array.to_list entries))
         in
-        Js.Promise.resolve (List.filter_map Fun.id (Array.to_list files))
+        collect ""
 
 (* (repo,name) -> object URL, cached so re-renders reuse it; revoked in
    delete_asset *)

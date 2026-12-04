@@ -56,7 +56,8 @@ type surface_descriptor = {
   surface_title : string;
   surface_kind : surface_kind;
 }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
+type asset_encoding = Asset_utf8 | Asset_base64
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -99,6 +100,10 @@ type request =
   | Get_host_info
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
+  | Write_asset of string * asset_encoding * string
+  | Read_asset of string
+  | List_assets of string
+  | Delete_asset of string
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -129,6 +134,10 @@ type reply =
   | Blocks_created of string list
   | Blocks of entity list
   | Page_renamed
+  | Asset_written
+  | Asset_data of Json.t
+  | Asset_entries of Json.t
+  | Asset_deleted
 type error =
   | Invalid_request
   | Unsupported
@@ -150,6 +159,31 @@ let max_calls = 32
    requests. Must match MAX_CALLS in quickjs_stub.c — the stub rejects
    bridge creation otherwise. *)
 let max_activation_calls = 256
+(* asset payloads bypass the generic message budget: a whiteboard scene
+   is a single large JSON document. The cap is on the wire string —
+   base64 payloads included — and is deliberately generous; the host
+   store applies its own quota. *)
+let max_asset_bytes = 8 * 1024 * 1024
+
+(* true UTF-8 byte length of the payload. Melange strings are utf-16
+   code units underneath (charCodeAt semantics, and Char.code keeps the
+   full unit), so String.length undercounts non-ascii text. On the
+   native backend the same string is utf-8 bytes, where multibyte input
+   over-counts — conservative for a resource cap, which is the only
+   consumer. *)
+let utf8_byte_length text =
+  let length = String.length text in
+  let rec loop i acc =
+    if i >= length then acc
+    else
+      let c = Char.code text.[i] in
+      if c < 0x80 then loop (i + 1) (acc + 1)
+      else if c < 0x800 then loop (i + 1) (acc + 2)
+      else if c >= 0xd800 && c <= 0xdbff then loop (i + 2) (acc + 4)
+      else loop (i + 1) (acc + 3)
+  in
+  loop 0 0
+
 let ( let* ) = Result.bind
 
 let valid_utf8 text =
@@ -259,6 +293,24 @@ let surface_descriptor value =
   | _ -> Error Invalid_request
 
 let surface_key descriptor = descriptor.surface_key
+
+(* assets-relative path validation: segments of safe characters, no
+   traversal, no leading slash — the host confines resolution to
+   <graph>/assets/ so a rejected path can never escape the store *)
+let valid_asset_segment segment =
+  let n = String.length segment in
+  n >= 1 && n <= 128 && segment <> "." && segment <> ".."
+  && String.for_all (fun c ->
+       (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+       || c = '-' || c = '_' || c = '.') segment
+
+let valid_asset_path path =
+  let n = String.length path in
+  n >= 1 && n <= 512 && path.[0] <> '/'
+  && List.for_all valid_asset_segment (String.split_on_char '/' path)
+
+(* the empty path lists the assets root — valid only for List_assets *)
+let valid_asset_dir path = path = "" || valid_asset_path path
 let surface_kind_of descriptor = descriptor.surface_kind
 let valid_settings_key key =
   String.length key >= 1 && String.length key <= 64
@@ -666,7 +718,36 @@ let event_kind_of_string = function
   | "graph" -> Ok Event_graph_changed
   | _ -> Error Invalid_request
 
+(* asset writes carry payloads far beyond the generic message budget, so
+   they validate with their own cap instead of validate_value; the other
+   asset operations are small and go through the generic budget *)
+let decode_asset_write value =
+  match value with
+  | Json.Array [|Json.String path; Json.String encoding; Json.String data|]
+    when valid_asset_path path ->
+      (* the payload arrives as decoded text, not bytes — there is no
+         invalid utf-8 to reject at this boundary; the cap is measured
+         in real utf-8 bytes *)
+      if utf8_byte_length data > max_asset_bytes then Error Resource_limit
+      else (
+        match encoding with
+        | "utf8" -> Ok (Write_asset (path, Asset_utf8, data))
+        | "base64" -> Ok (Write_asset (path, Asset_base64, data))
+        | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
+let decode_asset_request operation value =
+  let* () = validate_value value in
+  match operation, value with
+  | 51, Json.Array [|Json.String path|] when valid_asset_path path -> Ok (Read_asset path)
+  | 52, Json.Array [|Json.String path|] when valid_asset_dir path -> Ok (List_assets path)
+  | 53, Json.Array [|Json.String path|] when valid_asset_path path -> Ok (Delete_asset path)
+  | _ -> Error Invalid_request
+
 let decode_request ~operation value =
+  if operation = 50 then decode_asset_write value
+  else if operation = 51 || operation = 52 || operation = 53 then decode_asset_request operation value
+  else
   let* () = validate_value value in
   match operation, value with
   | 0, Json.Array [||] -> Ok Get_editing_context
@@ -794,6 +875,7 @@ let capability_name = function
   | Graph_read -> "graph_read"
   | Db_query -> "db_query"
   | Graph_write -> "graph_write"
+  | Assets -> "assets"
 
 let reply_value = function
   | Editing_context context -> editing_context_value context
@@ -820,6 +902,8 @@ let reply_value = function
   | Blocks_created uuids -> Json.Array (Array.of_list (List.map (fun uuid ->
       Json.Object ["uuid", Json.String uuid]) uuids))
   | Page_renamed -> Json.Bool true
+  | Asset_written | Asset_deleted -> Json.Null
+  | Asset_data value | Asset_entries value -> value
 
 let program actions =
   let rec loop count bytes = function

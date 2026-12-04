@@ -41,7 +41,8 @@ type settings_type = Settings_boolean | Settings_number | Settings_string | Sett
 type settings_entry
 type surface_kind = Panel | Popup
 type surface_descriptor
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
+type asset_encoding = Asset_utf8 | Asset_base64
 type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
 type navigation_target =
   | Navigate_page of identity
@@ -83,6 +84,10 @@ type request =
   | Get_host_info
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
+  | Write_asset of string * asset_encoding * string
+  | Read_asset of string
+  | List_assets of string
+  | Delete_asset of string
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -113,6 +118,10 @@ type reply =
   | Blocks_created of string list
   | Blocks of entity list
   | Page_renamed
+  | Asset_written
+  | Asset_data of Json.t
+  | Asset_entries of Json.t
+  | Asset_deleted
 type action = Insert_text of string | Show_date_picker | Exit_editing
 type error =
   | Invalid_request
@@ -151,6 +160,9 @@ val command_plugin : command_handle -> plugin_id
 val command_generation : command_handle -> int
 val command_metadata : command_handle -> command_descriptor
 val valid_surface_key : string -> bool
+val valid_asset_path : string -> bool
+val valid_asset_dir : string -> bool
+val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
 val surface_key : surface_descriptor -> string
 val surface_kind_of : surface_descriptor -> surface_kind

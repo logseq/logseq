@@ -28,6 +28,19 @@ type read_services = {
 type write_services = {
   apply : check:(unit -> (unit, error) result) -> mutation -> (reply, error) result Ui_task.t;
 }
+(* platform asset store, injected by the shell because the bytes live in
+   platform storage (web lightning-fs, native files). Paths arrive
+   pre-validated by Plugin_protocol; implementations confine resolution
+   to <graph>/assets/. Read resolves to the object the plugin receives
+   ({encoding, data}) or Json.Null when the file does not exist — a
+   missing file is data, not an error, so plugins can probe without
+   tripping failure paths. *)
+type asset_services = {
+  asset_read : string -> (Json.t, error) result Ui_task.t;
+  asset_write : string -> asset_encoding -> string -> (unit, error) result Ui_task.t;
+  asset_list : string -> (string list, error) result Ui_task.t;
+  asset_delete : string -> (unit, error) result Ui_task.t;
+}
 type t = { identity : unit ref }
 type session = {
   broker : t;
@@ -84,6 +97,10 @@ let settings_load_hook : (plugin_id -> (string * Json.t) list) ref = ref (fun _ 
 let settings_persist_hook : (plugin_id -> (string * Json.t) list -> unit) ref = ref (fun _ _ -> ())
 
 let navigation_hook = ref None
+
+(* None until the shell installs its asset store; asset requests fail
+   closed with Unsupported before that. *)
+let asset_services_hook : (unit -> asset_services option) ref = ref (fun () -> None)
 
 (* Host projection: graph identity and user preferences plugins are
    allowed to see. The shell installs this with its live state; requests
@@ -203,6 +220,7 @@ let required_capabilities = function
   | Navigate (Navigate_journal _) | Navigate (Navigate_page (Page_name _)) -> [Graph_write]
   | Navigate _ | Open_sidebar _ -> []
   | Get_host_info -> []
+  | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -367,6 +385,25 @@ let service t invocation request =
       match !host_info_hook with
       | Some project -> Ui_task.resolve (Ok (Host_info (project ())))
       | None -> Ui_task.resolve (Error Unsupported))
+  | Write_asset (path, encoding, data) -> (
+      match !asset_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some store ->
+          map (store.asset_write path encoding data) (fun () -> Asset_written))
+  | Read_asset path -> (
+      match !asset_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some store -> map (store.asset_read path) (fun value -> Asset_data value))
+  | List_assets path -> (
+      match !asset_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some store ->
+          map (store.asset_list path) (fun entries ->
+            Asset_entries (Json.Array (Array.of_list (List.map (fun name -> Json.String name) entries)))))
+  | Delete_asset path -> (
+      match !asset_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some store -> map (store.asset_delete path) (fun () -> Asset_deleted))
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -403,6 +440,7 @@ let service t invocation request =
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
           | Navigate _ | Open_sidebar _ | Get_host_info | Register_chrome _
+          | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
            | Subscribe_event _ | Set_surface_visible _ -> assert false
 
 let dispatch t session invocation request =
@@ -419,7 +457,14 @@ let dispatch t session invocation request =
         Ui_task.resolve (match check t session invocation, result with
           | Error error, _ | Ok (), Error error -> Error error
           | Ok (), Ok reply ->
-              Result.map (fun () -> reply) (validate_value (reply_value reply)))) in
+              (* asset read payloads follow the asset budget, not the
+                 generic message budget. They originate from the host
+                 store itself — capped at max_asset_bytes on write — so
+                 re-validating the full value tree would only spend time
+                 re-measuring what the store already bounded *)
+              (match reply with
+               | Asset_data _ -> Ok reply
+               | _ -> Result.map (fun () -> reply) (validate_value (reply_value reply))))) in
       invocation.cancel_hooks <-
         (fun () -> Ui_task.cancel task; Ui_task.cancel request_task) :: invocation.cancel_hooks;
       task

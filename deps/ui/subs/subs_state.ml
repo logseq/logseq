@@ -330,3 +330,8 @@ let promise_of_task (t : 'a Ui_task.t) : 'a Js.Promise.t =
              Ui_task.resolve ()));
       ignore
         (Ui_task.catch t (fun e -> reject e [@u]; Ui_task.reject e)))
+
+(* last content page the user viewed, regardless of the current
+   route — plugin surfaces have no route_page of their own, yet plugin
+   reads like getCurrentPage expect the page they were opened from *)
+let last_route_page : Model.page option ref = ref None
