@@ -60,6 +60,23 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [ ] Re-render on route change, graph change, settings change, ui-visible change
 - [ ] Images open in a lightbox on click
 
+## Device verification status (2026-12-04, host f168f276a6)
+
+VERIFIED on device: tree renders with REAL measured node sizes (measurement
+feedback loop converges), curved branch-colored connectors, collapse
+toggles hide/show children with layout recompute, node click navigation,
+graph-edit refresh, syntax stripping cases.
+
+HOST BUGS in fix cycle (workflow host-input-fixes): native viewport
+transform applies no visual change (CSS-transform assumption in an SDL
+world), event-callback invocations lack write authority (q-kills-runtime),
+ctrl+p leaks to the host keymap, pen stroke coordinates/painting.
+
+PLUGIN-SIDE FIXED since: settings schema registration (theme selection
+crashed without it), focus edge brightness semantics, left-edge theme dot
+strip, ctrl+alt+m binding (mod+m is macOS minimize), editing owns the
+keyboard over popup capture.
+
 ## Porting notes
 
 - markmap-lib Transformer, d3-flextree, d3-shape linkHorizontal are pure JS — reuse as npm packages bundled with vite.
