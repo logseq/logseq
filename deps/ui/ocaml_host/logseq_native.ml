@@ -2406,7 +2406,27 @@ let () =
           ; scale = (fun () -> !scale_cell)
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
-          ~target ~transparent ()));
+          ~target:(target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+  Plugin_broker.surface_export_png_hook :=
+    (fun plugin surface_key filename ->
+      let plugin_id = Plugin_protocol.plugin_id_value plugin in
+      let filename =
+        if String.ends_with ~suffix:".png" filename then filename
+        else filename ^ ".png"
+      in
+      match
+        Host_webviews.with_passive_paints webviews (fun () ->
+          Host_export_png.render
+            { Host_export_png.store = store_of
+            ; scale = (fun () -> !scale_cell)
+            ; images
+            ; live_rect = (fun id -> Lui_host.layout_rect host id) }
+            ~target:(`Plugin_surface (plugin_id, surface_key)) ~transparent:false ())
+      with
+      | Some (bytes, _, _) ->
+          Ui_services.files_download_binary ~filename ~mime:"image/png" bytes;
+          Ok ()
+      | None -> Error Plugin_protocol.Unsupported);
   Daemon_client.boot_mark "host ready";
   List.iter (fun property ->
     Lui_store.set_extension_prop_mask store ~identifier:"logseq-editor" ~property

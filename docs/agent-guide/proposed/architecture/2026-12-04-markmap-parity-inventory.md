@@ -22,7 +22,7 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [x] `syncCollapsedState`: Logseq collapsed blocks start collapsed in the map (initial state; the setting toggle itself not yet exposed)
 - [ ] `nodeAnchorEnabled` + `nodeAnchorIcon` (default 🟢): clicking anchor navigates back to the block in the main UI
 - [~] Image rendering in nodes: typed portable `ui.image` vocabulary added (http/https plus validated graph-local `asset:<path>` sources), and mark-map extracts the first png/jpg/jpeg/webp markdown image with 50/100 px min/max sizing. Remaining deviations: only one image per block, no lightbox, no `enableRenderImage`/`minRenderImageSize`/`maxRenderImageSize` settings, and asset resolution currently targets the native graph store
-- [~] `replaceLatexMathExpressionEnabled`: typed portable `ui.math` vocabulary added through host KaTeX rendering; mark-map extracts the first `$$...$$`, `$...$`, or equation environment and recognizes display-type math blocks (whose SDK content is bare TeX). Remaining deviations: one formula per block, no setting gate, and formulas are separate node content rather than inline rich markdown
+- [~] `replaceLatexMathExpressionEnabled`: typed portable `ui.math` vocabulary added through host KaTeX rendering; mark-map extracts the first `$$...$$`, `$...$`, or equation environment and recognizes display-type math blocks (whose SDK content is bare TeX). Round 12 root-caused fraction vertical compression to the fixed 40px design-system button height around composite node content; composite plugin buttons now size to content host-side. Remaining deviations: one formula per block, no setting gate, and formulas are separate node content rather than inline rich markdown
 - [x] Node typography matches the original `300 16px/20px sans-serif` through typed `size`/`weight`/`lineHeight` text props
 - [x] Per-node branch-colored underline painted below each node, extending from one pixel before the node to two pixels beyond it
 - [ ] Multi-line blocks get prefix handling (addPrefixToMultipleLinesBlock)
@@ -65,7 +65,7 @@ Important correction to the earlier inventory: numeric depth keys are original b
 
 Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed. Host keyed-canvas re-root corruption (missing new root, stale duplicate labels, close/reopen ghost superposition) is fixed host-side by resolving lensed canvas-child content through stable keys rather than captured child indices; quickjs regression probe is red before/green after, with device re-verification still pending.
 
-- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Pen, Help, and Quit entries. Page View, PNG/SVG export, Namespace/Reference views, and Settings are omitted rather than shown dead: export needs a host capture/export capability, Page/Namespace/Reference view modes need substantial data-model work, and portable settings have no settings-panel surface
+- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Page/Namespace/Reference view selection, Pen, Save as PNG, Help, and Quit entries, plus separators and shortcut chips. Round 12 added the narrow portable `logseq.UI.exportSurfacePng` capability: the host rasterizes the live canvas inside the named surface and uses the normal save-file flow. Export is the current viewport rather than the original's fit-then-capture full-map resizing behavior. SVG remains omitted because the host has no vector-scene serializer; Settings remains omitted because portable plugins have no `showSettingsUI` operation (the original opens Logseq's plugin settings UI); the original "Free" badge is deliberate upstream marketing chrome and is not ported. Shortcut chips are adjacent rather than truly right-aligned because the closed vocabulary has no width/grow control for menu rows
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
 
 ## Themes
@@ -82,7 +82,7 @@ Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimm
 - [x] Line styles ctrl+alt+1/2/3 solid/dashed/dotted implemented plugin-side by geometrically segmenting typed paths (`4`/`1 7` pattern lengths); no paint-op dash vocabulary was added
 - [x] Background layer white/black toggle keys mod+9/mod+0 implemented as a canvas background override while pen mode uses it
 - [~] Undo/redo ctrl+z/ctrl+shift+z + clear `c` implemented; eraser gestures batch their removed elements into one undo/redo action. Undo was a no-op on device before because strokes never committed (same root cause as accumulation) — needs device re-verification
-- [~] Pen toolbar UI implemented as a translucent bottom overlay in the original control order: undo/redo/clear, tool picker, eight circular swatches, white/black background, normalized width slider (mapped and quantized to the original 1..10 range in 0.5px steps), solid/dashed/dotted, close. Remaining deviations: the portable row cannot wrap or stretch explicitly to full width
+- [~] Pen toolbar UI implemented as a translucent bottom overlay in the original control order: undo/redo/clear, tool picker, eight circular swatches, white/black background, normalized width slider (mapped and quantized to the original 1..10 range in 0.5px steps), solid/dashed/dotted, close. Round 12 enlarged the tool affordances and added blue −/+ width steppers beside the slider. Remaining deviations: host-native slider styling cannot be recolored through the closed vocabulary, and the portable row cannot wrap or stretch explicitly to full width
 
 ## Reactivity / lifecycle
 
@@ -156,6 +156,31 @@ triage:
   and palette chrome activations now drain pending editor input/save
   before snapshotting plugin read services; shortcut invocation keeps the
   non-destructive immediate path.
+
+
+## 2026-12-04 round-12 parity pass
+
+Implemented host + plugin:
+
+- composite plugin buttons now use content height instead of the fixed
+  40px plain-control height, removing the layout constraint that crushed
+  fraction numerator/denominator stacking inside mark-map nodes;
+- new narrow portable `logseq.UI.exportSurfacePng(surfaceKey, filename)`
+  operation (operation 54). The broker validates surface ownership and
+  filename shape, the native shell finds the canvas beneath the named
+  plugin surface, reuses the offscreen retained-tree PNG renderer, and
+  invokes the host save-file flow. The renderer now paints exactly the
+  target subtree so popup chrome and overlay controls cannot contaminate
+  exports. There is deliberately no SVG operation yet: no host vector
+  scene serializer exists;
+- mark-map menu gained Save as PNG, separators and shortcut chips. Its
+  pen toolbar gained larger controls and blue width steppers.
+
+Validation: `cd deps/ui && eval $(opam env) && dune build` green;
+`dune runtest test/quickjs` green (78 plugin UI contract cases plus the
+runtime probes); plugin `LOGSEQ_LIBS=~/repos/logseq-plugin-ui/libs npx
+vite build` green. Device re-verification of rendered math geometry and
+the save panel is still pending.
 
 ## Porting notes
 

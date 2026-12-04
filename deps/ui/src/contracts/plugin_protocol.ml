@@ -108,6 +108,7 @@ type request =
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
   | Set_surface_visible of string * bool
+  | Export_surface_png of string * string
   | Set_bullet_threading of bullet_threading_config
   | Register_settings_schema of settings_entry list
   | Get_settings
@@ -140,6 +141,7 @@ type reply =
   | Callback_allocated of int
   | Surface_registered
   | Ui_tree_updated
+  | Surface_exported
   | Settings_schema_registered
   | Settings of Json.t
   | Setting_updated
@@ -790,6 +792,13 @@ let decode_asset_request operation value =
   | 53, Json.Array [|Json.String path|] when valid_asset_path path -> Ok (Delete_asset path)
   | _ -> Error Invalid_request
 
+let valid_export_filename name =
+  let n = String.length name in
+  n >= 1 && n <= 120
+  && String.for_all (fun c ->
+       let code = Char.code c in
+       code >= 32 && c <> '/' && c <> '\\') name
+
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
   else if operation = 51 || operation = 52 || operation = 53 then decode_asset_request operation value
@@ -896,6 +905,9 @@ let decode_request ~operation value =
       Ok (Set_ui_tree (key, tree))
   | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
       Ok (Set_surface_visible (key, visible))
+  | 54, Json.Array [|Json.String key; Json.String filename|]
+    when valid_surface_key key && valid_export_filename filename ->
+      Ok (Export_surface_png (key, filename))
   | 47, Json.Array [|config|] ->
       (match config with
        | Json.Object fields ->
@@ -929,7 +941,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -954,7 +966,7 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Event_subscribed -> Json.Null
+  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Event_subscribed -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value | Host_info value

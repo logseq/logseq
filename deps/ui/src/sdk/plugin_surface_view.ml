@@ -730,6 +730,17 @@ let with_panel_shadow shadow elem =
 
 let optional_positive n = if n > 0 then Some n else None
 
+(* Composite plugin buttons are clickable containers, not fixed-height
+   native text controls. The design-system recipe correctly gives plain
+   buttons a 40px control height, but applying that fixed height to a
+   composed subtree compresses tall content (notably fraction math) into
+   the remaining row space. Composed content must instead establish the
+   button height. *)
+let content_sized_button children elem =
+  if Array.length children > 0 then
+    Ui_components.with_props [ Ui_components.Prop.height_auto ] elem
+  else elem
+
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
   let fire extract args =
@@ -756,16 +767,17 @@ let rec render_signaled dispatch tree_s path node =
            and the label only for plain text buttons *)
         if Array.length children > 0 || icon <> None then ""
         else label in
-      Ui_components.button
-        ~text:visible_text
-        ~variant:(lui_variant variant)
-        ~label
-        ?icon:(Option.map (fun name -> `app name) icon)
-        ~text_alignment:`center
-        ~on_press:(fun () ->
-          fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
-           (Array.to_list children))
+      content_sized_button children
+        (Ui_components.button
+          ~text:visible_text
+          ~variant:(lui_variant variant)
+          ~label
+          ?icon:(Option.map (fun name -> `app name) icon)
+          ~text_alignment:`center
+          ~on_press:(fun () ->
+            fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
+          (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+             (Array.to_list children)))
   | Text_input { value; placeholder; on_submit; _ } ->
       Ui_components.input
         ~text:(reactive (fun tree -> match at_path tree path with
@@ -1087,14 +1099,15 @@ let render dispatch node =
           ?foreground:style.color ?font_family
           ?text_alignment:(text_align_of style.align) []
     | Button { label; on_press; variant; icon; children; _ } ->
-        Ui_components.button
-          ~text:(if Array.length children > 0 || icon <> None then "" else label)
-          ~variant:(lui_variant variant)
-          ~label
-          ?icon:(Option.map (fun name -> `app name) icon)
-          ~text_alignment:`center
-          ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
-          (List.map static (Array.to_list children))
+        content_sized_button children
+          (Ui_components.button
+            ~text:(if Array.length children > 0 || icon <> None then "" else label)
+            ~variant:(lui_variant variant)
+            ~label
+            ?icon:(Option.map (fun name -> `app name) icon)
+            ~text_alignment:`center
+            ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
+            (List.map static (Array.to_list children)))
     | Text_input { value; placeholder; on_change; on_submit } ->
         Ui_components.input ~text:value ~placeholder
           ~on_input:(fun value -> dispatch ~slot:on_change ~args:(json_string "value" value))

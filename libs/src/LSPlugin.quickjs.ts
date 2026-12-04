@@ -184,6 +184,7 @@ export interface QuickjsHost {
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
+  exportSurfacePng(key: string, filename: string): Promise<void>
   setBulletThreading(config: Data): Promise<void>
   useSettingsSchema(schema: Data[]): Promise<void>
   getSettings(): Promise<Data>
@@ -1617,6 +1618,22 @@ export const logseq = surface({
     async setPopupVisible(key: string, visible: boolean): Promise<void> {
       if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
       await call((host) => host.setSurfaceVisible(key, visible))
+    },
+    /* Ask the host to rasterize the live canvas inside one of this
+       plugin's declarative surfaces and offer the PNG through the host's
+       normal save-file flow. The plugin supplies only a display filename;
+       pixels and destination selection stay host-owned. */
+    async exportSurfacePng(key: string, filename: string): Promise<void> {
+      const surface = surfaceKey(key)
+      if (
+        typeof filename !== 'string' ||
+        filename.length === 0 ||
+        filename.length > 120 ||
+        filename.indexOf('/') !== -1 ||
+        filename.indexOf('\\') !== -1
+      )
+        failure('Invalid_request')
+      await call((host) => host.exportSurfacePng(surface, filename))
     },
     /* Popup keyboard input. The host delivers keydown while this plugin's
        popup surface is open and suppresses host shortcuts for that stroke.
