@@ -3755,8 +3755,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; alias = None; title = "Cls"; class_id = 42; icon = Some "ico"; flashcard_class = false }
-         ; { label = "Al"; alias = None; title = "Cls"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
+         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false }
+         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
