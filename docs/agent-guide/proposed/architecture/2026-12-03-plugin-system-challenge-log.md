@@ -706,3 +706,56 @@ the full QuickJS SDK probe and the native `dune build` are green. These
 harnesses prove the ownership/render contracts but not native visual
 geometry, so the four device interactions still merit a final on-device
 pass.
+
+## 2026-12-04 — wheel delivery entry ownership and coalescing
+
+Device repro: open the mark-map popup, move the cursor over the plugin
+canvas, scroll once — the native process died with
+`Invalid_argument("UI services require ownership of the application entry")`.
+
+Root cause: the round8 wiring exposed canvas wheel handlers through
+`data-plugin-canvas-wheel` and made the host hit path invoke
+`Plugin_surface_view.dispatch_wheel` synchronously from raw input
+processing in `logseq_native.ml`. That call ran the canvas wheel handler
+— and with it `dispatch` → `Plugin_read_services.capture_editor` /
+`Plugin_host.invoke_surface_event` — directly on the bare input path,
+outside the application entry. Every other input class reaches the same
+dispatch machinery from inside an entry that already holds ownership:
+pointer events travel through `Native_embed.dispatch_lui`, keys through
+`keyboard_event`/`document_event`, and all of those wrap the dispatch and
+flush in `with_entry_lock`/`with_ordered_input_entry`. The wheel shortcut
+bypassed the runtime event channel entirely, so `(Ui_services.get ()).assert_owner`
+in `Plugin_runner.invoke_event` correctly rejected the entry-less
+invocation — as a fatal `invalid_arg` on the main thread.
+
+Root fix: wheel delivery is now deferred and coalescing inside the
+canvas wheel handler itself (`plugin_surface_view.ml`). A wheel tick no
+longer invokes the plugin at hit-test time; it merges into a per-canvas
+pending accumulator and schedules exactly one trailing delivery through
+the runtime flush deferral, which on native is a zero-delay host timer.
+Host timers enqueue onto the host mailbox, and the mailbox is only ever
+drained inside the entry lock (`pump` and the ordered input entries), so
+delivery lands under exactly the ownership pointer and key events run
+under — the same deferred-delivery contract `Plugin_host.fire_event`
+already documents for broadcast events.
+
+Coalescing semantics (documented choice): wheel is a continuous signal,
+not a counted one — the number of ticks carries no meaning, only how far
+the scroll travelled. At most one delivery is pending per canvas; a burst
+sums `deltaX`/`deltaY` and keeps the latest position and modifiers, with
+world coordinates resolved against the viewport at delivery time. This
+matches the graph-change edge treatment (continuous signals coalesce
+rather than queue) and means rapid successive scrolls can neither
+deadlock the entry nor queue unboundedly behind the plugin runner's FIFO
+invocation channel — one QuickJS invocation per raw tick would have been
+the unbounded-pathology version of the same defect.
+
+Probe evidence: `test/quickjs/ui_probe.ml` gained `wheel_delivery_probe`,
+which mounts a real canvas with `onWheel`, extracts the registered
+`plugin-canvas-wheel-*` key from the runtime data attributes, and drives
+`Plugin_surface_view.dispatch_wheel` through a queueing flush scheduler.
+It asserts delivery is never synchronous, a three-tick burst schedules
+exactly one delivery with summed deltas and latest position transformed
+through the canvas viewport, and a post-drain tick starts a fresh
+unmerged accumulation. `scripts/check-quickjs-sdk.sh` (read, command, UI
+and package probes) and the native `dune build` are green.

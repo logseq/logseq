@@ -788,15 +788,53 @@ let rec render_signaled dispatch tree_s path node =
           match on_wheel with
           | None -> None
           | Some _ ->
+              (* Wheel delivery is deferred and coalescing, never direct.
+                 The native host hit-test path invokes [dispatch_wheel]
+                 synchronously from raw input processing, outside the
+                 application entry — invoking the plugin here would touch
+                 UI services without entry ownership, which is fatal on
+                 native ("UI services require ownership of the application
+                 entry"). Scheduling through the flush deferral instead
+                 delivers the event from the host mailbox drain, which
+                 only ever runs inside the entry lock — the same ownership
+                 pointer and key delivery already run under.
+                 Coalescing is delta-accumulating: at most one delivery is
+                 pending per canvas, a high-frequency scroll burst sums
+                 its deltas and keeps the latest position and modifiers.
+                 Wheel is a continuous signal like graph-change edges —
+                 the count of ticks carries no meaning, only how far the
+                 scroll travelled — so merging can neither lose state nor
+                 queue unboundedly behind the plugin's FIFO invocation
+                 channel the way one invocation per tick would. *)
+              let pending_wheel = ref None in
+              let wheel_scheduled = ref false in
+              let deliver_wheel () =
+                wheel_scheduled := false;
+                match !pending_wheel with
+                | None -> ()
+                | Some (x, y, delta_x, delta_y, ctrl, shift, alt, meta) ->
+                    pending_wheel := None;
+                    if not !disposed then begin
+                      let world_x, world_y =
+                        let offset_x, offset_y, zoom = Runtime.signal_get viewport_st in
+                        ((x -. offset_x) /. zoom, (y -. offset_y) /. zoom)
+                      in
+                      fire (function Canvas canvas -> canvas.on_wheel | _ -> None)
+                        (wheel_args ~x:world_x ~y:world_y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta)
+                    end
+              in
               Some
                 (register_wheel_handler ctx.Lui_ui.ui_scope
                    (fun ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta ->
-                     let world_x, world_y =
-                       let offset_x, offset_y, zoom = Runtime.signal_get viewport_st in
-                       ((x -. offset_x) /. zoom, (y -. offset_y) /. zoom)
-                     in
-                     fire (function Canvas canvas -> canvas.on_wheel | _ -> None)
-                       (wheel_args ~x:world_x ~y:world_y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta)))
+                     pending_wheel := Some
+                       (match !pending_wheel with
+                        | Some (_, _, acc_x, acc_y, _, _, _, _) ->
+                            (x, y, acc_x +. delta_x, acc_y +. delta_y, ctrl, shift, alt, meta)
+                        | None -> (x, y, delta_x, delta_y, ctrl, shift, alt, meta));
+                     if not !wheel_scheduled then begin
+                       wheel_scheduled := true;
+                       (!Runtime.schedule_flush) deliver_wheel
+                     end))
         in
         let on_pointer_down (detail : Lui_protocol.pointer_detail) =
           if pan_enabled then

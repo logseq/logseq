@@ -142,6 +142,88 @@ let wheel_registration_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let wheel_delivery_probe application scheduler =
+  let scope = Signal.scope "wheel-delivery-probe" in
+  let context = Lui_ui.context application scope in
+  let canvas =
+    match probe_canvas [] with
+    | Plugin_ui.Canvas canvas ->
+        Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
+    | _ -> assert false
+  in
+  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree_state = Signal.state scheduler tree in
+  let dispatched = ref [] in
+  let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let key =
+    match
+      List.filter_map
+        (fun attr ->
+          if String.starts_with ~prefix:"data-plugin-canvas-wheel\x1f" attr then
+            Some (String.sub attr 25 (String.length attr - 25))
+          else None)
+        (runtime_keys application root)
+    with
+    | [key] -> key
+    | _ -> failwith "wheel delivery probe: canvas wheel key missing"
+  in
+  (* wheel delivery must be deferred (entry ownership on native comes from
+     the mailbox drain, never the raw input call) and delta-coalescing: a
+     burst merges into one delivery instead of queueing one plugin
+     invocation per tick. The queueing scheduler models the host deferral;
+     the production wiring executes it inside the entry lock. *)
+  let queued = ref [] in
+  let flush_backup = !Runtime.schedule_flush in
+  Runtime.schedule_flush := (fun callback -> queued := callback :: !queued);
+  let wheel dx dy x y =
+    check "wheel key still registered"
+      (Plugin_surface_view.dispatch_wheel key ~x ~y ~delta_x:dx ~delta_y:dy
+         ~ctrl:false ~shift:false ~alt:false ~meta:false)
+  in
+  wheel 1. 4. 30. 40.;
+  wheel 2. 5. 32. 42.;
+  wheel 3. 6. 34. 44.;
+  check "wheel delivery is deferred, never synchronous" (!dispatched = []);
+  check "burst schedules exactly one delivery" (List.length !queued = 1);
+  List.iter (fun callback -> callback ()) !queued;
+  queued := [];
+  let field name args =
+    match args with
+    | Json.Object fields -> (
+        match List.assoc_opt name fields with
+        | Some (Json.Number n) -> n
+        | _ -> failwith ("wheel arg missing number field " ^ name))
+    | _ -> failwith "wheel args are not an object"
+  in
+  (match !dispatched with
+   | [args] ->
+       check "coalesced wheel sums deltas"
+         (field "deltaX" args = 6. && field "deltaY" args = 15.);
+       check "coalesced wheel keeps latest position"
+         (field "x" args = (34. -. 10.) /. 2. && field "y" args = (44. -. 0.) /. 2.)
+   | _ -> failwith "wheel burst must deliver exactly one merged event");
+  (* a tick after the drain starts a fresh accumulation *)
+  dispatched := [];
+  wheel 7. 8. 50. 60.;
+  List.iter (fun callback -> callback ()) !queued;
+  queued := [];
+  (match !dispatched with
+   | [args] ->
+       check "post-drain wheel delivers unmerged deltas"
+         (field "deltaX" args = 7. && field "deltaY" args = 8.)
+   | _ -> failwith "post-drain wheel must deliver exactly one event");
+  Runtime.schedule_flush := flush_backup;
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
 let math_render_probe application scheduler =
   let scope = Signal.scope "math-render-probe" in
   let context = Lui_ui.context application scope in
@@ -253,6 +335,7 @@ let run path =
   Runtime.schedule_flush := (fun callback -> callback ());
   canvas_reconcile_probe application scheduler;
   wheel_registration_probe application scheduler;
+  wheel_delivery_probe application scheduler;
   math_render_probe application scheduler;
   let id = success (plugin_id "ui-probe") in
   let source = source path in
