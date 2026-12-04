@@ -887,6 +887,13 @@ export const ui = surface({
   progress(value: unknown): UiTree {
     return frozenNode('progress', { value })
   },
+  /* host-rendered outliner block embed: the host renders and edits the
+     block with the sidebar machinery — plugins never reimplement block
+     rendering */
+  block(props: { uuid: unknown; editable?: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['uuid', 'editable'], 'block')
+    return frozenNode('block', props as UiProps)
+  },
 })
 
 function registerChromeContribution(
