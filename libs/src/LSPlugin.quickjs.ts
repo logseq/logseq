@@ -1243,7 +1243,7 @@ async function registerSurfaceWithKind(
   if (typeof copy.width === 'number') surface.width = copy.width
   if (typeof copy.height === 'number') surface.height = copy.height
   if (typeof copy.chrome === 'string') surface.chrome = copy.chrome
-  await call((host) => host.registerSurface(surface))
+  await call((host) => host.registerSurface(surface as unknown as UiSurfaceDescriptor))
   panelBindings.set(key, view)
   const pending = new Map<string, UiEventHandler>()
   const tree = await serializeUiTree(await view(), 0, [key], pending)
