@@ -288,8 +288,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           ~foreground:"var(--lx-gray-07, var(--ls-quaternary-background-color, var(--rx-gray-07)))" []])
     | `Cells items ->
       row ~gap:4 ~height:36 ~min_width:0
-        ~foreground_signal:(reactive (fun s ->
-          Option.value s.preset ~default:"inherit") sv)
         ~padding_horizontal:8 (List.map item_btn items)
   in
 
@@ -389,6 +387,8 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     let content =
       if s.tab = Tab_all && String.trim s.q = "" then
         scroll ~grow:1. ~min_height:0 ~padding:0
+          ~foreground_signal:(reactive (fun s ->
+            Option.value s.preset ~default:"inherit") sv)
           [column ~gap:0 (List.concat_map static_section rows)]
       else
         match List.rev rows with
@@ -401,6 +401,8 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
             if Lui_ui.host context = Lui_protocol.GenericHost then
               let groups = Array.mapi (fun index rows -> index, rows) (Array.of_list (chunks 6 items)) in
               scroll ~grow:1. ~min_height:0 ~padding:0
+                ~foreground_signal:(reactive (fun s ->
+                  Option.value s.preset ~default:"inherit") sv)
                 [ column ~gap:0
                     (sections
                      @ [ Virt_list.list ~key_of:(fun (index, _) -> string_of_int index)
@@ -416,6 +418,8 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
             else
               let source = Signal.constant sched (List.mapi (fun index row -> index, row) items) in
               column ~grow:1. ~min_height:0 ~gap:0
+                ~foreground_signal:(reactive (fun s ->
+                  Option.value s.preset ~default:"inherit") sv)
                 (sections
                  @ [virtual_list ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
                       ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:44. ~overscan:2
