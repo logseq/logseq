@@ -15,9 +15,7 @@
   cheshire/cheshire
   {:mvn/version "6.2.0"}}
  :pods
- {clj-kondo/clj-kondo {:version "2026.04.15"}
-  org.babashka/fswatcher {:version "0.0.7"}
-  org.babashka/go-sqlite3 {:version "0.3.13"}}
+ {clj-kondo/clj-kondo {:version "2026.04.15"}}
  :tasks
  {dev:desktop-watch
   logseq.tasks.dev.desktop/watch
@@ -231,11 +229,17 @@
   lint:worker-and-frontend-separate
   logseq.tasks.dev.lint/worker-and-frontend-separate
 
+  -nbb:load-fswatcher
+  {:requires ([babashka.pods :as pods])
+   :task (pods/load-pod 'org.babashka/fswatcher "0.0.7")}
+
   nbb:watch
-  logseq.bb-tasks.nbb.watch/watch
+  {:depends [-nbb:load-fswatcher]
+   :task (apply (requiring-resolve 'logseq.bb-tasks.nbb.watch/watch) *command-line-args*)}
 
   nbb:portal-watch
-  logseq.bb-tasks.nbb.watch/portal-watch
+  {:depends [-nbb:load-fswatcher]
+   :task (apply (requiring-resolve 'logseq.bb-tasks.nbb.watch/portal-watch) *command-line-args*)}
 
   lang:list
   logseq.tasks.lang/list-langs

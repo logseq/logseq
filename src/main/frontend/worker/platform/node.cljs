@@ -9,6 +9,7 @@
             [clojure.string :as string]
             [cognitect.transit :as transit]
             [logseq.cli.root-dir :as root-dir]
+            [logseq.common.graph :as common-graph]
             [logseq.common.graph-dir :as graph-dir]
             [logseq.common.defkeywords :refer [defkeyword]]
             [logseq.db-worker.daemon :as daemon]
@@ -88,7 +89,8 @@
   (let [dir? #(and % (.isDirectory %))]
     (p/let [entries (fs/readdir data-dir #js {:withFileTypes true})
             db-dirs (->> entries
-                         (filter dir?))
+                         (filter dir?)
+                         (remove #(common-graph/snapshot-import-dir? data-dir (.-name ^js %))))
             graph-names (map (fn [dirent]
                                (graph-dir/decode-canonical-graph-dir-key (.-name dirent)))
                              db-dirs)]
@@ -473,16 +475,24 @@
                  (.closeSync ^js @collection*)
                  nil)})))
 
-(defn- install-opfs-pool
-  [data-dir _sqlite pool-name]
-  (p/let [repo-dir-path (repo-dir data-dir pool-name)
-          _ (ensure-dir! repo-dir-path)
-          ^js pool (js-obj)]
-    (set! (.-repoDir pool) repo-dir-path)
+(defn- storage-pool
+  [directory temporary?]
+  (let [^js pool #js {:repoDir directory :temporary temporary?}]
     (set! (.-getCapacity pool) (fn [] 1))
     (set! (.-pauseVfs pool) (fn [] nil))
     (set! (.-unpauseVfs pool) (fn [] nil))
     pool))
+
+(defn- install-opfs-pool
+  [data-dir _sqlite pool-name]
+  (let [directory (repo-dir data-dir pool-name)]
+    (p/let [_ (ensure-dir! directory)]
+      (storage-pool directory false))))
+
+(defn- install-temp-pool
+  [_sqlite _pool-name]
+  (p/let [directory (fs/mkdtemp (node-path/join (os/tmpdir) "logseq-sync-"))]
+    (storage-pool directory true)))
 
 (defn- export-file
   [pool path]
@@ -500,12 +510,14 @@
 (defn- remove-vfs!
   [write-guard-fn ^js pool]
   (when pool
-    (p/let [_ (when write-guard-fn (write-guard-fn))
-            directory (.-repoDir pool)
-            entries (fs/readdir directory)]
-      (p/all (map (fn [entry]
-                    (fs/rm (node-path/join directory entry) #js {:recursive true :force true}))
-                  (array-seq entries))))))
+    (let [directory (.-repoDir pool)]
+      (if (.-temporary pool)
+        (fs/rm directory #js {:recursive true :force true})
+        (p/let [_ (when write-guard-fn (write-guard-fn))
+                entries (fs/readdir directory)]
+          (p/all (map (fn [entry]
+                        (fs/rm (node-path/join directory entry) #js {:recursive true :force true}))
+                      (array-seq entries))))))))
 
 (defn- read-text!
   [data-dir path]
@@ -714,7 +726,7 @@
                               (if-let [f (get result k)] (assoc result k (wrap f)) result))
                             m ks))]
     (cond-> (-> platform
-                (update :storage wrap-keys [:install-opfs-pool :import-db :remove-vfs! :write-text!
+                (update :storage wrap-keys [:install-opfs-pool :install-temp-pool :import-db :remove-vfs! :write-text!
                                             :write-text-atomic! :delete-file! :asset-write-bytes! :asset-delete!])
                 (update :sqlite wrap-keys [:open-db :backup-db])
                 (assoc ::drain-writes! (fn []
@@ -759,6 +771,7 @@
              :owner-source owner-source}
        :storage {:install-opfs-pool (fn [sqlite-module pool-name]
                                       (install-opfs-pool data-dir sqlite-module pool-name))
+                 :install-temp-pool install-temp-pool
                  :list-graphs (fn [] (list-graphs data-dir))
                  :db-exists? (fn [graph] (db-exists? data-dir graph))
                  :resolve-db-path (fn [_repo pool path]

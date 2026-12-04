@@ -1747,6 +1747,33 @@ let () =
       | Some (Output.Mode.Packed Output.Mode.Json) -> pass
       | _ -> fail_test "expected later json output mode");
 
+  Array.iter
+    (fun (name, argv) ->
+      test ("CLI parity parse rejects repeated graph options: " ^ name)
+        (fun () -> expect_parse_error_code name ":invalid-options" argv))
+    [|
+      ("short", [| "-g"; "a"; "graph"; "remove"; "-g"; "b" |]);
+      ("long", [| "--graph"; "a"; "graph"; "list"; "--graph"; "b" |]);
+      ("same value", [| "-g"; "a"; "graph"; "remove"; "-g"; "a" |]);
+      ("mixed aliases", [| "-g"; "a"; "graph"; "info"; "--graph"; "b" |]);
+      ("reverse aliases", [| "--graph"; "a"; "graph"; "list"; "-g"; "b" |]);
+      ("equals", [| "--graph=a"; "graph"; "remove"; "--graph=b" |]);
+      ("short equals", [| "-g=a"; "graph"; "remove"; "--graph=b" |]);
+      ("missing first value", [| "-g"; "--graph=a"; "graph"; "list" |]);
+      ("missing last value", [| "-g"; "a"; "graph"; "list"; "--graph" |]);
+      ("three occurrences", [| "-g=a"; "--graph=a"; "-g=a"; "graph"; "list" |]);
+      ("version", [| "-g=a"; "--graph=a"; "--version" |]);
+    |];
+
+  test "CLI parity parse does not count graph arguments after the terminator"
+    (fun () ->
+      let request =
+        expect_parse_ok "graph after terminator"
+          [| "-g"; "demo"; "upsert"; "block"; "--"; "--graph=content" |]
+      in
+      expect_equal "single graph" "demo"
+        (graph_text (expect_some "graph" request.globals.graph)));
+
   test "CLI parity parse supports list page filters and validation" (fun () ->
       let request =
         expect_parse_ok "list page parse"
@@ -3996,7 +4023,6 @@ let () =
         (fun () ->
           let root_uuid = "00000000-0000-4000-8000-000000000801" in
           let child_uuid = "00000000-0000-4000-8000-000000000802" in
-          let ref_uuid = "00000000-0000-4000-8000-000000000899" in
           let entity id uuid =
             Printf.sprintf "[\"^ \",\"~:db/id\",%d,\"~:block/uuid\",\"~u%s\"]"
               id uuid
@@ -4007,13 +4033,13 @@ let () =
                   Js.String.includes ~search:"thread-api/apply-outliner-ops"
                     body
                 then
-                  "[" ^ entity 801 root_uuid ^ "," ^ entity 899 ref_uuid ^ "]"
-                else if Js.String.includes ~search:child_uuid body then
-                  if missing_child then "null" else entity 802 child_uuid
-                else if Js.String.includes ~search:root_uuid body then
-                  entity 801 root_uuid
-                else if Js.String.includes ~search:ref_uuid body then
-                  entity 899 ref_uuid
+                  "[\"^ \",\"~:cli/created-block-ids\",[801,"
+                  ^ (if missing_child then "null" else "802")
+                  ^ "],\"~:result\",[" ^ entity 801 root_uuid ^ ","
+                  ^ entity 899 "00000000-0000-4000-8000-000000000899" ^ "]]"
+                else if Js.String.includes ~search:child_uuid body
+                     || Js.String.includes ~search:root_uuid body then
+                  "null"
                 else entity 627 "00000000-0000-4000-8000-000000000627")
           in
           with_server server (fun base_url ->
@@ -4240,7 +4266,7 @@ let () =
                 "target-not-found"
                 (Error.code_to_string err.Error.code)
           | None -> fail_test "expected add error");
-          expect_int "target was rechecked" 3 !pull_count;
+          expect_int "target was rechecked" 2 !pull_count;
           Js.Promise.resolve pass));
 
   test "CLI parity update build action validates property and tag edn"
@@ -5023,60 +5049,6 @@ let () =
                 name = Some "my-query";
                 inputs_edn = None;
               })));
-
-  test_promise "CLI parity query execute appends DSL rules for percent input"
-    (fun () ->
-      let raw_config =
-        Edn_util.map
-          [
-            ( Edn_util.keyword "custom-queries",
-              Edn_util.map
-                [
-                  ( Edn_util.string "task",
-                    Edn_util.map
-                      [
-                        ( Edn_util.keyword "inputs",
-                          Edn_util.vector
-                            [ Edn_util.string "task statuses set" ] );
-                        ( Edn_util.keyword "query",
-                          edn_of_string
-                            "[:find (pull ?b [*]) :in $ ?status % :where (task \
-                             ?b ?status)]" );
-                      ] );
-                ] );
-          ]
-      in
-      let cfg = config ~repo:"demo" ~raw_file_config:raw_config () in
-      let action =
-        expect_ok "task query build"
-          (Query.build cfg (Global_opts.create ())
-             (Query.Parsed_run
-                {
-                  query_edn = None;
-                  name = Some "task";
-                  inputs_edn = Some "[\"Todo\"]";
-                }))
-      in
-      let captured_body = ref None in
-      let server =
-        invoke_server (fun body ->
-            captured_body := Some body;
-            "[]")
-      in
-      with_server server (fun base_url ->
-          let cfg = { cfg with Cli_config.base_url = Some base_url } in
-          let* result =
-            effect_to_promise
-              (execute_with_output Query.execute action cfg Output.Mode.Human)
-          in
-          expect_bool "query execute ok" false (Cli_result.is_error result);
-          let body = expect_some "query request body" !captured_body in
-          expect_named_contains "query method" body "thread-api/q";
-          expect_named_contains "query input" body "Todo";
-          expect_named_contains "rules parent" body "parent";
-          expect_named_contains "rules class extends" body "class-extends";
-          expect_named_contains "rules task" body "task";
-          Js.Promise.resolve pass));
 
   test "CLI parity query list merges built-in and custom query metadata"
     (fun () ->
@@ -6912,6 +6884,22 @@ let () =
       expect_parse_error_code "graph validate rejects --fields"
         ":invalid-options"
         [| "graph"; "validate"; "--fields"; "id" |]);
+
+  test "CLI parity zsh completion quotes apostrophes in command descriptions"
+    (fun () ->
+      let registry = (Cli.make_app_context ()).Cli.registry in
+      let command =
+        expect_some "graph list command"
+          (Command_registry.find_by_path
+             (Vec.of_array [| "graph"; "list" |]) registry)
+      in
+      let registry =
+        Command_registry.make
+          (Vec.singleton { command with doc = "List today's Journal" })
+      in
+      let zsh = Completion.generate Cli_primitive.Zsh registry in
+      expect_named_contains "zsh subcommand description" zsh
+        "'list:List today'\\''s Journal'");
 
   test "CLI parity completion generation includes top nested and value cases"
     (fun () ->

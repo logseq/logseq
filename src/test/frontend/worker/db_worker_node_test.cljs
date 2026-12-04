@@ -9,6 +9,7 @@
             [frontend.worker.db-core :as db-core]
             [frontend.worker.db-worker-node :as db-worker-node]
             [frontend.worker.platform.node :as platform-node]
+            [frontend.worker.sync.download :as sync-download]
             [goog.object :as gobj]
             [logseq.cli.root-dir :as cli-root]
             [logseq.cli.server :as cli-server]
@@ -1811,3 +1812,22 @@
                           (is (= "sync close failed" (.-message error)))
                           (is (= ["thread-api/db-sync-stop" "thread-api/close-db"] @calls))))
                (p/finally done)))))
+
+(deftest close-bound-repo-awaits-snapshot-cleanup-before-closing
+  (async done
+    (let [calls (atom [])
+          cleanup (p/deferred)
+          proxy #js {:remoteInvoke (fn [method _]
+                                     (swap! calls conj method)
+                                     (p/resolved (ldb/write-transit-str nil)))}]
+      (-> (p/with-redefs [sync-download/close-import-state-for-repo! (fn [repo]
+                                                                     (swap! calls conj repo)
+                                                                     cleanup)]
+            (let [closing (#'db-worker-node/<close-bound-repo! proxy "demo")]
+              (p/let [_ (p/delay 0)]
+                (is (= ["thread-api/db-sync-stop" "demo"] @calls))
+                (p/resolve! cleanup true)
+                (p/let [_ closing]
+                  (is (= ["thread-api/db-sync-stop" "demo" "thread-api/close-db"] @calls))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))

@@ -1398,7 +1398,10 @@ let lookup_of_tag = function
 let apply_outliner_ops config repo ops =
   Transport.thread_api_apply_outliner_ops config ~repo
     ~ops:(Edn_util.vector_t_vec ops)
-    ~options:(Edn_util.map_t_vec Vec.empty)
+    ~options:(Edn_util.map_t_vec
+      (if Vec.length ops > 1 then
+         Vec.singleton (kw "outliner-op", kw "apply-outliner-ops")
+       else Vec.empty))
 
 let create_tag_page config repo name =
   let op =
@@ -2641,16 +2644,14 @@ let execute_create_property mode invoke_config repo name schema =
             Edn_util.map_vec
               (Vec.of_array [| (kw "property-name", Edn_util.string name) |])
       in
-      bind (upsert_property invoke_config repo ~opts ident schema) (fun _ ->
-          bind (pull_property_by_name invoke_config repo name property_selector)
-            (fun property ->
-              match Option.bind (first_entity property) id_of_entity with
-              | Some id -> pure (ok_property_ids mode (Vec.singleton id))
-              | None ->
-                  pure
-                    (Cli_result.error ~command:Command_id.Upsert_property mode
-                       (Error.make Error.Property_not_found
-                          "property not found after upsert")))))
+      bind (upsert_property invoke_config repo ~opts ident schema) (fun response ->
+          match Option.bind (Edn_util.get response "result") id_of_entity with
+          | Some id -> pure (ok_property_ids mode (Vec.singleton id))
+          | None ->
+              pure
+                (Cli_result.error ~command:Command_id.Upsert_property mode
+                   (Error.make Error.Property_not_found
+                      "property not found after upsert"))))
 
 let execute_update_property mode invoke_config repo id schema =
   let open Cli_effect in
@@ -2686,7 +2687,7 @@ let save_block_title invoke_config repo uuid content =
     Edn_util.vector_vec
       (Vec.of_array
          [|
-           kw "save-block";
+           kw "logseq.outliner/save-block-input";
            Edn_util.vector_vec
              (Vec.of_array [| block; Edn_util.map_vec Vec.empty |]);
          |])
