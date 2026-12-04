@@ -209,15 +209,12 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
   let item_btn (it : item) : t =
     (* ls-emoji-cell is the regression test's icon-button locator; the
        .its/.icons-row button chrome moved to the typed props *)
-    let cell ?font_size ?fg ?ff ~cls ~key ~label ~tooltip ~on_press child : t =
+    let cell ?font_size ?ff ~cls ~key ~label ~tooltip ~on_press child : t =
       Ui_components.with_props
         ([ ( Ui_components.Prop.hover_background
                "var(--lx-gray-03, var(--ls-menu-hover-color, \
                   hsl(var(--muted))))" )
          ]
-         @ (match fg with
-            | Some c -> [ Ui_components.Prop.foreground c ]
-            | None -> [])
          @ (match ff with
             | Some f -> [ Ui_components.Prop.font_family f ]
             | None -> [])
@@ -241,7 +238,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           (Logseq_emoji.el ~name:id ())
     | Tabler_item (display, kebab) ->
         cell ~cls:"ls-emoji-cell" ~key:("t-" ^ icon_id display) ~label:display
-          ~fg:(Option.value (get ()).preset ~default:"inherit")
           ~tooltip:(icon_id display)
           ~on_press:(fun _ ->
             choose (Tabler (icon_id display, (get ()).preset)))
@@ -292,6 +288,8 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           ~foreground:"var(--lx-gray-07, var(--ls-quaternary-background-color, var(--rx-gray-07)))" []])
     | `Cells items ->
       row ~gap:4 ~height:36 ~min_width:0
+        ~foreground_signal:(reactive (fun s ->
+          Option.value s.preset ~default:"inherit") sv)
         ~padding_horizontal:8 (List.map item_btn items)
   in
 
@@ -396,15 +394,34 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         match List.rev rows with
         | [] -> column ~grow:1. []
         | (label, items) :: prefix ->
-            let source = Signal.constant sched (List.mapi (fun index row -> index, row) items) in
-            column ~grow:1. ~min_height:0 ~gap:0
-              (List.concat_map (fun section -> static_section section @ [box ~height:4 []]) (List.rev prefix)
-               @ [render_row (`Heading label);
-                  virtual_list ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
-                    ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:44. ~overscan:2
-                    [virtual_rows ~source ~key:fst ~cmp:Int.compare
-                      ~mount:(fun row -> box ~height:44 ~padding_vertical:4
-                        [reactive (fun (_, items) -> render_row (`Cells items)) row]) ()]])
+            let sections =
+              List.concat_map (fun section -> static_section section @ [box ~height:4 []]) (List.rev prefix)
+              @ [render_row (`Heading label)]
+            in
+            if Lui_ui.host context = Lui_protocol.GenericHost then
+              let groups = Array.mapi (fun index rows -> index, rows) (Array.of_list (chunks 6 items)) in
+              scroll ~grow:1. ~min_height:0 ~padding:0
+                [ column ~gap:0
+                    (sections
+                     @ [ Virt_list.list ~key_of:(fun (index, _) -> string_of_int index)
+                           ~estimate_size:(fun _ -> 264.) ~initial_rows:2 ~overscan:2
+                           ~render:(fun (_, rows) ->
+                             column ~gap:0
+                               (List.map
+                                  (fun items ->
+                                    box ~height:44 ~padding_vertical:4
+                                      [render_row (`Cells items)])
+                                  rows))
+                           groups ]) ]
+            else
+              let source = Signal.constant sched (List.mapi (fun index row -> index, row) items) in
+              column ~grow:1. ~min_height:0 ~gap:0
+                (sections
+                 @ [virtual_list ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
+                      ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:44. ~overscan:2
+                      [virtual_rows ~source ~key:fst ~cmp:Int.compare
+                        ~mount:(fun row -> box ~height:44 ~padding_vertical:4
+                          [reactive (fun (_, items) -> render_row (`Cells items)) row]) ()]])
     in
     (* Master parity: tab footer band (40px) on top, search band below
        it (~38px offset), body padded under both (96px). *)
