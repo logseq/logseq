@@ -71,6 +71,14 @@ type reaction_refresh_entry =
 let reaction_refreshes : ((string * string), reaction_refresh_entry list) Hashtbl.t =
   Hashtbl.create 16
 let reaction_dirty : (string * string, unit) Hashtbl.t = Hashtbl.create 16
+
+(* Latest snapshot result per target. Page-tree data can lag a local
+   toggle across a virtual-list remount, so a freshly remounted row starts
+   from this value instead of the stale block summary. *)
+let reaction_cache :
+  ((string * string), (string * int * bool * string list) list) Hashtbl.t =
+  Hashtbl.create 16
+
 let reaction_refresh_seq = ref 0
 let reaction_sync_started = ref false
 
@@ -81,17 +89,6 @@ let refresh_reaction_entries ?(skip_detailed = false) repo uuid =
          entry.reaction_refresh_load ()))
     (Hashtbl.find_opt reaction_refreshes (repo, uuid))
 
-let refresh_all_reaction_entries repo =
-  Hashtbl.iter
-    (fun (entry_repo, _) entries ->
-       if entry_repo = repo then
-         List.iter
-           (fun entry ->
-              if not !(entry.reaction_refresh_detailed) then
-                entry.reaction_refresh_load ())
-           entries)
-    reaction_refreshes
-
 let reaction_target_uuid key =
   match Wire.elems key with
   | [ Wire.Keyword "reactions"; Wire.Uuid uuid ] -> Some uuid
@@ -99,7 +96,10 @@ let reaction_target_uuid key =
 
 (* One shared reaction watcher replaces a sync subscription for every
    virtualized row. Rows register only their refresh callback; the first
-   actual reaction load installs the detailed per-row watch. *)
+   actual reaction load installs the detailed per-row watch. Reaction
+   transactions emit target-specific keys; an empty affected list is the
+   generic conservative fallback used by ordinary edit operations, so it
+   must not fan out into one snapshot request per visible row. *)
 let ensure_reaction_sync () =
   if not !reaction_sync_started then begin
     reaction_sync_started := true;
@@ -108,8 +108,7 @@ let ensure_reaction_sync () =
          ~watch:{ Subs_state.w_all = false; w_tags = [ "reactions" ]; w_keys = [] }
          (fun affected ->
             let repo = Runtime.repo () in
-            if affected = [] then refresh_all_reaction_entries repo
-            else
+            if affected <> [] then
               List.iter
                 (fun key ->
                    match reaction_target_uuid key with
@@ -208,7 +207,12 @@ let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
     Lui_elements.mount ctx ?parent Logseq_el.nothing
   else
   let repo = Runtime.repo () in
-  let state = Signal.state ctx.Lui_ui.ui_scheduler initial_reactions in
+  let initial =
+    Option.value
+      (Hashtbl.find_opt reaction_cache (repo, uuid))
+      ~default:initial_reactions
+  in
+  let state = Signal.state ctx.Lui_ui.ui_scheduler initial in
   let alive = ref true and generation = ref 0 in
   let subscription = ref None in
   let detailed = ref false in
@@ -226,7 +230,9 @@ let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
             Subs_state.set_watch (Option.get !subscription)
               { Subs_state.w_all = all; w_tags = []; w_keys = keys };
             Hashtbl.remove reaction_dirty (repo, uuid);
-            Runtime.signal_set state (reaction_summary value))
+            let reactions = reaction_summary value in
+            Hashtbl.replace reaction_cache (repo, uuid) reactions;
+            Runtime.signal_set state reactions)
             (Views_db.snapshot_value snapshot key))
     end
   and ensure_subscription () =
