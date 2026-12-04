@@ -483,3 +483,42 @@ Integration surprises worth recording:
 - Apple admission values need a per-type decoder in the contract test —
   the paint-ops entry fell through to the default double cast and failed
   CI on exactly one test out of 265.
+
+## 2026-12-04 — input plumbing and the frame-event rediscovery
+
+- KEY DISCOVERY: Apple frame reporting already existed on lui main
+  (LUIFrameReporter.swift, ownership-fenced, producer-overlap aware) —
+  discovered only AFTER a frame-event agent was already launched. The
+  mission shrank from "build on four platforms" to "mirror the existing
+  contract on web/SDL/Android". Lesson: before scoping cross-platform
+  infra work, check what main already has — the SDK line's divergence
+  means main carries things the working branch does not.
+- Viewport state ownership: host owns the pan/zoom transform (native
+  feel), plugin owns the props (initial/authoritative on re-render).
+  The protocol hazard: any unrelated plugin re-render with stale
+  viewport props resets the user's pan position. Resolution pattern:
+  plugin mirrors onViewport events into plain (non-reactive) variables
+  and always renders with the latest values; reactive state only bumps
+  when the plugin itself drives the viewport (zoom keys). Writing
+  viewport to reactive state directly would re-serialize the tree at
+  pan gesture frame rate.
+- Escape key cannot be intercepted first by plugins: key delivery is
+  async through the quickjs bridge, so host-default popup dismissal
+  always happens. Plugin-visible consequence: `q` is the reliable
+  close binding, esc is host-owned.
+- Toolbar-click blurs editing before the plugin invocation snapshots
+  editor state, so getCurrentBlock-based block mode fails through
+  mouse entry points. Keyboard shortcuts never blur — matches the
+  original plugin, whose primary entry IS a keybinding. Mouse-entry
+  block mode needs a host editing-grace-window (not yet implemented).
+- DB-graph properties reach plugins namespaced, not as raw user keys —
+  property checks must tolerate key-shape variation
+  (`markMapDisplay` matched case-insensitively across key shapes).
+- Hit-testing anomaly on native: clicks behind/around overlays can
+  fall through the experimental native window and foreground other
+  apps (observed twice with Safari). Uninvestigated; possibly
+  overlay-window hit-region related.
+- Disk pressure is a real constraint with multiple lui worktrees and
+  opam switches: the frame-event agent hit ENOSPC during swift build,
+  leaving Apple/Android compile verification incomplete. Budget
+  ~1GB per active lui worktree plus build dirs.
