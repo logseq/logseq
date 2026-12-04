@@ -728,26 +728,40 @@ let whiteboard_plugin = function
 let whiteboard_block uuid ext (b : Model.block) : t =
   match whiteboard_plugin ext with
   | None -> file_block uuid b
-  | Some (plugin_id, bundle) ->
+  | Some (plugin_id, _bundle) ->
+   Lui_elements.scoped (fun context ->
       let scene = uuid ^ "." ^ ext in
-      let src =
-        "plugins/" ^ bundle ^ "/index.html?scene="
-        ^ scene
-      in
       let open_editor _ =
+        let cover =
+          match b.Model.block_cover with
+          | Some c -> "/" ^ c ^ ".png"
+          | None -> ""
+        in
         Ui_services.nav_set_hash
-          (Runtime.nav_hash ("#/plugin/" ^ plugin_id ^ "/" ^ scene))
+          (Runtime.nav_hash ("#/plugin/" ^ plugin_id ^ "/" ^ scene ^ cover))
+      in
+      (* static cover image — the plugin exports the png alongside every
+         scene save; before the first edit the file is empty and the
+         preview shows a blank framed area *)
+      let body =
+        match b.Model.block_cover with
+        | Some cover_uuid ->
+            let file = cover_uuid ^ ".png" in
+            let st = asset_url_sig ~mime:"image/png" cover_uuid file context in
+            Logseq_el.el ~key:("wbi-" ^ uuid) ~tag:"img"
+              ~attrs_signal_v:
+                (Logseq_el.attrs_signal (Signal.value st) (fun u ->
+                     [ "src", u
+                     ; "style",
+                       "width:100%;max-height:320px;object-fit:contain;display:block;background:var(--ls-secondary-background-color);min-height:120px;border-radius:6px"
+                     ; "draggable", "false" ]))
+              []
+        | None ->
+            box ~key:("wbp-" ^ uuid) ~min_height:120 ~main:`center ~cross:`center
+              [ text ~key:("wbpt-" ^ uuid) ~value:ext ~style_class:"whiteboard-preview-empty" [] ]
       in
       Ui_parts.pressable ~on_press:open_editor
-        (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview"
-           [ Logseq_el.el ~key:("wbf-" ^ uuid) ~tag:"iframe"
-               ~attrs:
-                 [ "src", src
-                 ; "sandbox", "allow-scripts"
-                 ; "style",
-                   "border:0;width:100%;height:320px;display:block;pointer-events:none"
-                 ; "title", b.Model.block_title ]
-               [] ])
+        (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))
 
 let content_view uuid (b : Model.block) : t =
   match b.Model.block_asset_type with

@@ -4099,6 +4099,7 @@ let check_asset_upload upload =
   if not (asset_upload_current upload) then failwith "Asset upload activation ended"
 
 let insert_uploaded_assets upload save_ops blocks =
+  if blocks = [] then Js.Promise.resolve () else
   let* () = Ops.apply_and_refresh ~opts:(Ops.op_opts "insert-blocks")
       (save_ops @ [Ops.insert_blocks ~bottom:(not upload.upload_sibling)
         ~replace_empty_target:upload.upload_empty blocks upload.upload_target
@@ -4178,13 +4179,40 @@ let create_whiteboard_asset ext =
              | true -> upload.upload_target
              | false -> Ui_services.env_random_uuid ()
            in
+           let cover_uuid = Ui_services.env_random_uuid () in
            let empty = u8_of_binary "" in
            let* checksum = Platform.sha256_hex empty in
            let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
            let* () = Platform.pfs_ensure_dir pfs dir in
-           let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) empty in
-           Js.Promise.resolve
-             [ asset_block_map ~uuid ~title:ext ~ext ~size:0 ~checksum ]))
+           (* write the empty scene/cover only for a freshly generated
+              uuid — when the empty editing block is reused it may already
+              be a saved whiteboard (slash typed inside it), and an empty
+              write would erase the drawing. The plugins treat a missing
+              scene as a blank board, so no file is needed either way *)
+           let* () =
+             if upload.upload_empty then Js.Promise.resolve ()
+             else
+               let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) empty in
+               Platform.pfs_write_file pfs (dir ^ "/" ^ cover_uuid ^ ".png") empty
+           in
+           (* the cover is a real asset block (child of the whiteboard, hidden
+              in the tree) so the png syncs through the asset checksum
+              machinery; logseq.property/cover links it for the preview *)
+           let cover =
+             asset_block_map ~uuid:cover_uuid ~title:"cover" ~ext:"png" ~size:0 ~checksum
+           in
+           let block = asset_block_map ~uuid ~title:ext ~ext ~size:0 ~checksum in
+           let block =
+             match block with
+             | Wire.Map entries ->
+                 Wire.Map
+                   (( Wire.Keyword "logseq.property/cover"
+                    , Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid cover_uuid ] )
+                   :: (Wire.Keyword "block/children", Wire.List [ cover ])
+                   :: entries)
+             | other -> other
+           in
+           Js.Promise.resolve [ block ]))
          |> Js.Promise.then_ (fun () ->
                 (* the empty editing block became the asset — an asset
                    block has no text to edit, and staying in edit mode
