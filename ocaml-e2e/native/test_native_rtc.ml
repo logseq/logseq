@@ -184,6 +184,21 @@ let assert_page_absent fixture title =
   let* _ = request fixture "wait" [] in
   Js.Promise.resolve ()
 
+
+let set_rtc fixture running =
+  let* _ = request fixture "rtc" [ "running", Js.Json.boolean running ] in
+  let* _ = request fixture "wait" [] in
+  Js.Promise.resolve ()
+
+
+let native_client fixture driver : Shared_rtc.client =
+  { driver
+  ; with_driver = (fun f -> f driver)
+  ; rtc_stop = (fun () -> set_rtc fixture false)
+  ; rtc_start = (fun () -> set_rtc fixture true)
+  ; wait_rtc_idle = (fun () -> wait_rtc_idle fixture)
+  }
+
 let () =
   Fest.Promise.test "native-rtc-two-client-block-sync" (fun () ->
     Native_fixture.with_host (fun fixture1 ->
@@ -295,3 +310,13 @@ let () =
       let* () = wait_rtc_idle fixture1 in
       let* () = assert_page_absent fixture1 new_name in
       assert_page_absent fixture2 new_name))
+
+let shared_rtc_test name scenario =
+  Fest.Promise.test name (fun () ->
+    with_rtc_pair (fun fixture1 fixture2 driver1 driver2 ->
+      scenario
+        (native_client fixture1 driver1)
+        (native_client fixture2 driver2)))
+
+let () = shared_rtc_test "shared-rtc-offline-reconnect-sync" Shared_rtc.offline_reconnect
+let () = shared_rtc_test "shared-rtc-concurrent-offline-converges" Shared_rtc.concurrent_offline_converges

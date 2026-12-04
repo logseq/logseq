@@ -137,7 +137,8 @@ let open_last_block env =
   let* () =
     Pw.click_l (Pw.q env ".page-blocks-inner .block-content >> nth=-1")
   in
-  Pw.wait_for env ~timeout:5000. ".editor-wrapper textarea"
+  let* () = Pw.wait_for env ~timeout:5000. ".editor-wrapper textarea" in
+  Util.move_cursor_to_end env
 
 let open_page_reference env title =
   let title_text = Js.Json.stringify (Js.Json.string title) in
@@ -266,6 +267,41 @@ let wait_for_image_asset env =
   let* () = Pw.eval_js env "navigator.locks.request('logseq_lock', () => {})" in
   Js.Promise.resolve id
 
+let edit_block_by_text env block_text =
+  let* page_name = Ls_page.get_page_name env in
+  let* tree =
+    Api.ls_api_call env "editor.getPageBlocksTree" [| Js.Json.string page_name |]
+  in
+  let matches node =
+    Api.get_string node "content" = Some block_text
+    || Api.get_string node "title" = Some block_text
+  in
+  let rec find node =
+    if matches node then Api.get_string node "uuid"
+    else
+      match Api.get_list node "children" with
+      | None -> None
+      | Some children ->
+          Array.fold_left
+            (fun found child -> match found with Some _ -> found | None -> find child)
+            None children
+  in
+  let uuid =
+    match Js.Json.decodeArray tree with
+    | Some blocks ->
+        Array.fold_left
+          (fun found child -> match found with Some _ -> found | None -> find child)
+          None blocks
+    | None -> None
+  in
+  match uuid with
+  | None -> Js.Promise.reject (Failure ("No block found for " ^ block_text))
+  | Some uuid ->
+      let* _ = Api.ls_api_call env "editor.editBlock" [| Api.str uuid |] in
+      let* editing = Util.wait_editing_uuid env in
+      if editing = Some uuid then Util.move_cursor_to_end env
+      else Js.Promise.reject (Failure ("editBlock did not focus " ^ uuid))
+
 let of_env env =
   let tree () =
     let* page_name = Ls_page.get_page_name env in
@@ -304,10 +340,7 @@ let of_env env =
   ; wait_for_tagged_object = (fun ~block_text ->
       Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
         (Pw.q env ".page-tabs #virtuoso-item-list") block_text))
-  ; open_block = (fun ~block_text ->
-      let text = Js.Json.stringify (Js.Json.string block_text) in
-      Pw.click env ("#main-content-container .page-blocks-inner .block-content"
-                    ^ " :text-is(" ^ text ^ "):not(a *)"))
+  ; open_block = (fun ~block_text -> edit_block_by_text env block_text)
   ; add_query_text_filter = add_query_text_filter env
   ; set_query_view = set_query_view env
   ; wait_for_query_results = wait_for_query_results env
