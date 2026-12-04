@@ -1838,6 +1838,87 @@ let () =
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
 
+  (* ---- db-worker-node-import-file-graph-table-preserved ---- *)
+  (* Regression: markdown pipe tables inside quotes were dropped wholesale
+     by ast->text ("Ignored ast node"), losing the whole table on import. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-table-preserved"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-table" in
+      let repo = "logseq_db_import_table_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let journal_content =
+        "- https://gnet.host/blog/announcing-gnet-v2/\n\
+         \t- #+BEGIN_QUOTE\n\
+         \t  some event handlers, details in the table below:\n\
+         \t  \n\
+         \t  |Old event handler|New event handler|Note|\n\
+         \t  |:-:|:-:|:-:|\n\
+         \t  |OnInitComplete|OnBoot||\n\
+         \t  |PreWrite|-|Deprecated|\n\
+         \t  #+END_QUOTE\n"
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "journals/2026_08_08.md"
+              ; "file/content", str journal_content ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* table_result =
+         invoke d.host d.port "thread-api/q"
+           (q_args repo title_query [ str "OnInitComplete" ])
+       in
+       let str_contains s text =
+         let rec contains_at i =
+           if i + String.length text > String.length s then false
+           else if String.sub s i (String.length text) = text then true
+           else contains_at (i + 1)
+         in
+         contains_at 0
+       in
+       let contains_title rsub text =
+         List.exists
+           (fun item ->
+             match Wire.as_seq item with
+             | Wire.String s :: _ -> str_contains s text
+             | _ -> (match item with Wire.String s -> str_contains s text | _ -> false))
+           (wire_list rsub)
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       (* the table survives as pipe-table text inside the quote block *)
+       let* all_titles =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str "[:find ?t :where [?e :block/title ?t]]" ] ]
+       in
+       Fest.expect
+       |> Fest.equal (contains_title all_titles "OnInitComplete") true;
+       Fest.expect
+       |> Fest.equal (contains_title all_titles "New event handler") true;
+       ignore table_result;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
   (* ---- db-worker-node-import-db-binary ---- *)
   Fest.Promise.test "db-worker-node-import-db-binary" (fun () ->
       let daemon_a = ref None in

@@ -2437,6 +2437,38 @@ let rec ast_to_text (ast_block : value) (options : options) : string =
          [ "$$"; str_opt_of (nth 1 items) |> Option.value ~default:""; "$$" ]
        | Some "List" ->
          extract_block_list options (coll_items (nth 1 items)) false
+       | Some "Table" ->
+         (* mldoc tables carry no markdown source text, so render the cells
+            back to pipe-table syntax instead of dropping the whole node *)
+         let m = nth 1 items in
+         let cell_text cell =
+           let s =
+             String.concat "" (List.concat_map extract (coll_items cell))
+             |> Unicode.trim
+           in
+           let s = Common_util.str_replace_all s "|" "\\|" in
+           Common_util.str_replace_all s "\n" " "
+         in
+         let row_text row =
+           "| "
+           ^ String.concat " | " (List.map cell_text (coll_items row))
+           ^ " |"
+         in
+         let header = coll_items (Option.value ~default:Nil (Clj_value.map_get_opt m "header")) in
+         let groups = coll_items (Option.value ~default:Nil (Clj_value.map_get_opt m "groups")) in
+         let col_count = List.length header in
+         let lines =
+           (if header = [] then []
+            else
+              [ row_text (Vector header)
+              ; "| "
+                ^ String.concat " | " (List.init col_count (fun _ -> "---"))
+                ^ " |" ])
+           @ List.concat_map
+               (fun group -> List.map row_text (coll_items group))
+               groups
+         in
+         [ "\n"; String.concat "\n" lines ]
        | _ ->
          options.log_fn
            [ kw "ast->text"; strv "Ignored ast node"; kw "node"; node ];
