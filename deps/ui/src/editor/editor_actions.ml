@@ -4181,9 +4181,9 @@ let create_whiteboard_asset ext =
              | false -> Ui_services.env_random_uuid ()
            in
            let cover_uuid = Ui_services.env_random_uuid () in
-           created := Some (uuid, cover_uuid);
            let empty = u8_of_binary "" in
            let* checksum = Platform.sha256_hex empty in
+           created := Some (uuid, cover_uuid, checksum);
            let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
            let* () = Platform.pfs_ensure_dir pfs dir in
            (* write the empty scene/cover only for a freshly generated
@@ -4200,18 +4200,8 @@ let create_whiteboard_asset ext =
            (* the cover is a real asset block (child of the whiteboard, hidden
               in the tree) so the png syncs through the asset checksum
               machinery; logseq.property/cover links it for the preview *)
-           let cover =
-             asset_block_map ~uuid:cover_uuid ~title:"cover" ~ext:"png" ~size:0 ~checksum
-           in
-           let block = asset_block_map ~uuid ~title:ext ~ext ~size:0 ~checksum in
-           let block =
-             match block with
-             | Wire.Map entries ->
-                 Wire.Map
-                   ((Wire.Keyword "block/children", Wire.List [ cover ]) :: entries)
-             | other -> other
-           in
-           Js.Promise.resolve [ block ]))
+           Js.Promise.resolve
+             [ asset_block_map ~uuid ~title:ext ~ext ~size:0 ~checksum ]))
          |> Js.Promise.then_ (fun () ->
                 (* the empty editing block became the asset — an asset
                    block has no text to edit, and staying in edit mode
@@ -4222,12 +4212,21 @@ let create_whiteboard_asset ext =
                    validates the asset ref; unknown attrs baked into an
                    insert-blocks tx are silently dropped *)
                 (match !created with
-                 | Some (uuid, cover_uuid) ->
-                     (* ref-type property values cross the wire as entity
-                        ids — resolve the cover block's db/id by its uuid,
-                        then declare the property and link it in one batch *)
+                 | Some (uuid, cover_uuid, checksum) ->
+                     (* nested block/children in insert-blocks input is not
+                        supported by the worker — insert the cover as a
+                        child of the whiteboard in its own op first, then
+                        resolve its db/id and link it *)
                      ignore
-                       ((let* w =
+                       ((let* () =
+                           Ops.apply_and_refresh
+                             ~opts:(Ops.op_opts "insert-blocks")
+                             [ Ops.insert_blocks ~bottom:true
+                                 [ asset_block_map ~uuid:cover_uuid ~title:"cover"
+                                     ~ext:"png" ~size:0 ~checksum ]
+                                 uuid ~sibling:false ]
+                         in
+                         let* w =
                            Runtime.invoke3 "thread-api/pull"
                              (Wire.String upload.upload_repo)
                              (Wire.String "[:db/id]")
