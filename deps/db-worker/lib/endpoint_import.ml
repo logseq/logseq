@@ -553,8 +553,28 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        in
        mark_import_active repo;
        Eff.finally
-         (Gp_exporter.export_file_graph conn conn config_file files options
-          >>= fun result ->
+         (Eff.catch
+            (Eff.map (fun r -> Some r)
+               (Gp_exporter.export_file_graph conn conn config_file files
+                  options))
+            (fun e ->
+              if e = Gp_exporter.Import_cancelled then Eff.error e
+              else
+                (* A catastrophic failure outside the per-file isolation
+                   (post-pass phases, pipeline internals) must not throw away
+                   everything already transacted: keep the partial graph and
+                   report the failure instead of raising into an unlink. *)
+                let msg =
+                  "Import stopped early with error:\n" ^ Printexc.to_string e
+                in
+                Worker_log.error "import-file-graph-stopped-early"
+                  [ ("error", Printexc.to_string e) ];
+                notifications :=
+                  [ ("msg", Datascript.String msg)
+                  ; ("level", Datascript.Keyword "error") ]
+                  :: !notifications;
+                Eff.pure None)
+          >>= fun result_opt ->
        set_import_ui_state [ "graph/importing-state"; "step" ]
          (Keyword "validating");
        set_import_ui_state [ "graph/importing-state"; "label" ]
@@ -565,7 +585,9 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
        Eff.pure
             (terminal_import_result run_id
-               (compact_import_result result (List.rev !notifications)
+               (compact_import_result
+                  (match result_opt with Some r -> r | None -> [])
+                  (List.rev !notifications)
                   validation)))
          (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"

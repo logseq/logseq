@@ -6616,6 +6616,9 @@ let read_and_copy_asset_files (asset_files_in : BM.t list)
            , Map
                [ (kw "path", String path)
                ; (kw "error", String (Printexc.to_string error)) ]) ];
+       options.import_state.ignored_assets :=
+         [ ("path", String path); ("reason", kw "asset-copy-failed") ]
+         :: !(options.import_state.ignored_assets);
        Eff.pure ())
   in
   if asset_files = [] then Eff.pure ()
