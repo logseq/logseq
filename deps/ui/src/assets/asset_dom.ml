@@ -763,9 +763,23 @@ let whiteboard_block uuid ext (b : Model.block) : t =
       (* static cover image — the plugin exports the png alongside every
          scene save; before the first edit the file is empty and the
          preview shows a blank framed area *)
+      (* before the first drawing export the cover png is empty — show a
+         framed placeholder instead of a blank image *)
+      let placeholder () =
+        Logseq_el.el ~key:("wbph-" ^ uuid) ~tag:"div"
+          ~attrs:
+            [ "style",
+              "min-height:120px;display:flex;align-items:center;justify-content:center;border:1.5px dashed var(--ls-border-color);border-radius:6px;color:var(--ls-secondary-text-color);font-size:13px;background:var(--ls-secondary-background-color)" ]
+          ~text:(I18n.t "asset/whiteboard-empty-preview") []
+      in
+      let cover_empty =
+        match b.Model.block_cover_size with
+        | Some n -> n <= 0
+        | None -> true
+      in
       let body =
-        match b.Model.block_cover with
-        | Some cover_uuid ->
+        match b.Model.block_cover, cover_empty with
+        | Some cover_uuid, false ->
             let file = cover_uuid ^ ".png" in
             let st = asset_url_sig ~mime:"image/png" cover_uuid file context in
             Logseq_el.el ~key:("wbi-" ^ uuid) ~tag:"img"
@@ -776,9 +790,7 @@ let whiteboard_block uuid ext (b : Model.block) : t =
                        "width:100%;max-height:320px;object-fit:contain;display:block;background:var(--ls-secondary-background-color);min-height:120px;border-radius:6px"
                      ; "draggable", "false" ]))
               []
-        | None ->
-            box ~key:("wbp-" ^ uuid) ~min_height:120 ~main:`center ~cross:`center
-              [ text ~key:("wbpt-" ^ uuid) ~value:ext ~style_class:"whiteboard-preview-empty" [] ]
+        | _ -> placeholder ()
       in
       Ui_parts.pressable ~on_press:open_editor
         (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))
