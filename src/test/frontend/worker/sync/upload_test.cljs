@@ -146,13 +146,12 @@
                   (is false (str error))))
                (p/finally done)))))
 
-(deftest upload-graph-uses-remote-encryption-for-resumed-graph-test
+(deftest upload-graph-rejects-resumed-encryption-mismatch-test
   (async done
          (let [source-conn (d/create-conn db-schema/schema)
                calls* (atom [])]
            (-> (p/with-redefs [sync-upload/http-base-url (fn [] "https://sync.example.test")
                                worker-state/get-datascript-conn (fn [_repo] source-conn)
-                               worker-util/post-message (fn [& _] nil)
                                sync-crypt/graph-e2ee? (fn [_repo] false)
                                sync-upload/create-remote-graph!
                                (fn [_repo _opts]
@@ -161,30 +160,18 @@
                                sync-crypt/<ensure-graph-aes-key
                                (fn [_repo graph-id]
                                  (swap! calls* conj [:ensure-aes-key graph-id])
-                                 (p/resolved :remote-aes-key))
-                               sync-checksum/recompute-checksum (fn [_db] "checksum")
-                               client-op/update-local-checksum (fn [& _] nil)
-                               sync-upload/<prepare-upload-temp-sqlite!
-                               (fn [_repo _graph-id _source-conn aes-key _update-progress]
-                                 (swap! calls* conj [:prepare aes-key])
-                                 (p/resolved {:db :empty-upload-db}))
-                               sync-upload/count-kvs-rows (fn [db]
-                                                            (when-not (= :empty-upload-db db)
-                                                              (throw (js/Error. "unexpected upload db")))
-                                                            0)
-                               sync-upload/fetch-kvs-rows (fn [_db _last-addr _limit] [])
-                               sync-apply/clear-pending-txs! (fn [_repo] nil)
-                               client-op/reset-local-tx (fn [_repo] nil)
-                               client-op/add-all-exists-asset-as-ops (fn [_repo] nil)
-                               sync-temp-sqlite/<cleanup-temp-sqlite! (fn [_temp] (p/resolved nil))]
+                                 (p/resolved :remote-aes-key))]
                  (sync-upload/upload-graph! "repo-1"))
-               (p/then (fn [{:keys [graph-id]}]
-                         (is (= "existing-graph" graph-id))
-                         (is (= [[:ensure-aes-key "existing-graph"]
-                                 [:prepare :remote-aes-key]]
-                                @calls*))))
+               (p/then (fn [_]
+                         (is false "expected encryption mismatch error")))
                (p/catch (fn [error]
-                          (is false (str "unexpected error: " error))))
+                          (is (= "graph-e2ee-mismatch" (ex-message error)))
+                          (is (= {:repo "repo-1"
+                                  :graph-id "existing-graph"
+                                  :requested-graph-e2ee? false
+                                  :remote-graph-e2ee? true}
+                                 (ex-data error)))
+                          (is (empty? @calls*))))
                (p/finally done)))))
 
 (deftest create-remote-graph-creates-new-remote-graph-when-no-remote-match-test

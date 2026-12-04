@@ -368,6 +368,11 @@
         (p/let [requested-graph-e2ee? (normalize-graph-e2ee? (sync-crypt/graph-e2ee? repo))
                 {:keys [graph-id graph-e2ee?]} (create-remote-graph! repo {:graph-e2ee? requested-graph-e2ee?
                                                                            :graph-ready-for-use? false})]
+          (when (not= requested-graph-e2ee? graph-e2ee?)
+            (fail-fast :db-sync/graph-e2ee-mismatch {:repo repo
+                                                     :graph-id graph-id
+                                                     :requested-graph-e2ee? requested-graph-e2ee?
+                                                     :remote-graph-e2ee? graph-e2ee?}))
           (p/let [aes-key (when graph-e2ee?
                             (sync-crypt/<ensure-graph-aes-key repo graph-id))
                   _ (when (and graph-e2ee? (nil? aes-key))
