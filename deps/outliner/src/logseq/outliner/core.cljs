@@ -11,6 +11,9 @@
             [logseq.db :as ldb]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
+            [logseq.db.frontend.malli-schema :as db-malli-schema]
+            [logseq.db.frontend.property :as db-property]
+            [logseq.db.frontend.property.type :as db-property-type]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as sqlite-create-graph]
             [logseq.outliner.datascript :as ds]
@@ -729,7 +732,14 @@
     (into []
           (mapcat (fn [[attr {:keys [add retract titles]}]]
                     (let [property (d/entity db attr)
-                          add-ids (ref-ids add)
+                          many? (db-property/many? property)
+                          validate-value (last (get db-property-type/built-in-validation-schemas
+                                                    (:logseq.property/type property)))
+                          add-ids (cond->> (ref-ids add)
+                                    validate-value
+                                    (filterv (fn [id]
+                                               (db-malli-schema/validate-property-value
+                                                db validate-value [property (if many? [id] id)]))))
                           retract-ids (ref-ids retract)
                           single-value-id (:db/id (get entity attr))
                           [expected-title restored-title] titles]
@@ -741,7 +751,7 @@
                                           (= expected-title (:v (first (d/datoms db :eavt eid :block/title))))
                                           (= (count add) (count add-ids))))
                                  (or (empty? add) (seq add-ids))
-                                 (or (= :db.cardinality/many (:db/cardinality property))
+                                 (or many?
                                      (and (nil? single-value-id) (empty? retract))
                                      (some #{single-value-id} retract-ids)
                                      (some #{single-value-id} add-ids)))
@@ -751,6 +761,17 @@
                           (and (string? restored-title) (not= restored-title expected-title))
                           (conj [:db/add eid :block/title restored-title]))))))
           deltas)))
+
+(defn- built-in-ref-deltas-allowed?
+  [entity deltas]
+  (and (seq deltas)
+       (not (ldb/private-built-in-page? entity))
+       (every? (fn [attr]
+                 (if (= :logseq.property.class/properties attr)
+                   (ldb/class? entity)
+                   (and (db-property/property? attr)
+                        (not (db-property/internal-property? attr)))))
+               (keys deltas))))
 
 (defn ^:api save-block
   "Save the `block`."
@@ -763,8 +784,7 @@
                       {:block block})))
     (when-let [entity (d/entity db eid)]
       (when (and (outliner-validate/built-in-entity? entity)
-                 (not (and (ldb/class? entity)
-                           (= [:logseq.property.class/properties] (keys deltas)))))
+                 (not (built-in-ref-deltas-allowed? entity deltas)))
         (throw (ex-info "Built-in nodes can't be modified"
                         {:type :notification
                          :payload {:message "Built-in nodes can't be modified"

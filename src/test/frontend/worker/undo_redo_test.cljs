@@ -721,6 +721,25 @@
     (is (map? (worker-undo-redo/redo test-repo)))
     (is (not (attached?)))))
 
+(deftest undo-delete-restores-node-property-value-on-built-in-class-test
+  (let [conn (worker-state/get-datascript-conn test-repo)
+        target (db-test/find-block-by-content @conn "task")
+        target-uuid (:block/uuid target)
+        attr :user.property/related-node
+        tag :logseq.class/Task
+        class-uuid (:block/uuid (d/entity @conn tag))
+        value-uuid #(some-> (d/entity @conn tag) (get attr) :block/uuid)]
+    (apply-ops! conn [[:upsert-property [attr {:logseq.property/type :node} {}]]
+                      [:class-add-property [class-uuid attr]]
+                      [:set-block-property [class-uuid attr (:db/id target)]]]
+                (local-tx-meta {}))
+    (is (= target-uuid (value-uuid)))
+    (worker-undo-redo/clear-history! test-repo)
+    (apply-ops! conn [[:delete-blocks [[target-uuid] {}]]] (local-tx-meta {}))
+    (is (nil? (value-uuid)))
+    (is (map? (worker-undo-redo/undo test-repo)))
+    (is (= target-uuid (value-uuid)))))
+
 (deftest undo-delete-inline-reference-test
   (let [conn (worker-state/get-datascript-conn test-repo)
         {:keys [child-uuid parent-uuid]} (seed-page-parent-child!)
@@ -773,6 +792,27 @@
     (let [entity (d/entity @conn holder)]
       (is (= page-uuid (:block/uuid (get entity single))))
       (is (= #{target-uuid page-uuid} (set (map :block/uuid (get entity multiple))))))))
+
+(deftest undo-delete-skips-values-invalid-for-current-property-type-test
+  (let [conn (worker-state/get-datascript-conn test-repo)
+        {:keys [child-uuid]} (seed-page-parent-child!)
+        target (db-test/find-block-by-content @conn "task")
+        target-uuid (:block/uuid target)
+        attr :user.property/related-node
+        holder [:block/uuid child-uuid]]
+    (apply-ops! conn [[:upsert-property [attr {:logseq.property/type :node} {}]]
+                      [:set-block-property [child-uuid attr (:db/id target)]]]
+                (local-tx-meta {}))
+    (is (= target-uuid (:block/uuid (get (d/entity @conn holder) attr))))
+    (worker-undo-redo/clear-history! test-repo)
+    (apply-ops! conn [[:delete-blocks [[target-uuid] {}]]] (local-tx-meta {}))
+    ;; This change is outside the local undo stack.
+    (apply-ops! conn [[:upsert-property [attr {:logseq.property/type :date} {}]]]
+                {:gen-undo-ops? false})
+    (is (= :date (:logseq.property/type (d/entity @conn attr))))
+    (is (map? (worker-undo-redo/undo test-repo)))
+    (is (some? (d/entity @conn [:block/uuid target-uuid])))
+    (is (nil? (get (d/entity @conn holder) attr)))))
 
 (deftest replay-ref-delta-preserves-cleared-single-value-test
   (let [conn (worker-state/get-datascript-conn test-repo)
