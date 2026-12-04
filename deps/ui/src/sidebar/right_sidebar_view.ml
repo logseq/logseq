@@ -856,7 +856,7 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
    inner key is the tree structural fingerprint — a re-render that only
    changes values updates reactive props in place (a focused input keeps
    focus), while a shape change remounts just this panel. *)
-let plugin_surface_panel surface_s =
+let plugin_surface_panel ?(fill = false) surface_s =
   let open Lui_elements in
   let surface = Signal.get surface_s in
   let key = surface.Plugin_host.surface_id ^ "/" ^
@@ -869,7 +869,10 @@ let plugin_surface_panel surface_s =
         ignore
           (Plugin_host.invoke_surface_event ~writes ~id:surface.Plugin_host.surface_id
              ~slot ~args services reads) in
-  column ~key:("plugin-surface-" ^ key) ~corner_radius:6 ~margin_bottom:8
+  column ~key:("plugin-surface-" ^ key) ~corner_radius:6 ~margin_bottom:(if fill then 0 else 8)
+    ?grow:(if fill then Some 1. else None)
+    ?min_width:(if fill then Some 0 else None)
+    ?min_height:(if fill then Some 0 else None)
     ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
     ~style_class:"sidebar-item content color-level item-type-plugin"
     ~accessibility_identifier:("sbi-plugin-" ^ key)
@@ -892,6 +895,9 @@ let plugin_surface_panel surface_s =
             let tree_s = Logseq_el.own ctx
               (Signal.map (fun (_, tree) -> tree) entry) in
             box ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4
+              ?grow:(if fill then Some 1. else None)
+              ?min_width:(if fill then Some 0 else None)
+              ?min_height:(if fill then Some 0 else None)
               [ Plugin_surface_view.render_signaled dispatch tree_s [] tree ]))
     ]
 
@@ -927,21 +933,62 @@ let plugin_popup_overlay ctx =
            fraction size (mindmaps and other canvas-scale content) instead
            float centered over the window at that size — a 300px anchored
            popover makes them unusable. *)
+        let pixel fraction viewport =
+          int_of_float (Float.round (viewport *. fraction)) in
+        let static_width =
+          match width_fraction with
+          | Some fraction -> Some (pixel fraction (Ui_services.dom_viewport_width ()))
+          | None when not sized -> Some 300
+          | None -> None in
+        let static_height =
+          match height_fraction with
+          | Some fraction -> Some (pixel fraction (Ui_services.dom_viewport_height ()))
+          | None -> None in
+        (* Sized popups are point-positioned rather than Cover-positioned.
+           Cover is a fullscreen surface mode: its child is stretched by
+           platform popup rules and then laid out before the reactive size
+           props land, which is exactly how the mindmap became a wide but
+           content-height blank strip. A point target makes the declared
+           size authoritative at creation; the signal recenters it if the
+           viewport itself changes. *)
+        let target, target_signal =
+          if sized then
+            let centered =
+              Logseq_el.own scope_ctx
+                (Signal.map2
+                   (fun viewport_width viewport_height ->
+                     let width =
+                       match width_fraction with
+                       | Some fraction -> viewport_width *. fraction
+                       | None -> Float.min 300. (viewport_width *. 0.8) in
+                     let height =
+                       match height_fraction with
+                       | Some fraction -> viewport_height *. fraction
+                       | None -> Float.min 240. (viewport_height *. 0.8) in
+                     At (Float.max 0. ((viewport_width -. width) /. 2.),
+                         Float.max 0. ((viewport_height -. height) /. 2.)))
+                   (Ui_services.viewport_width_signal
+                      ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)
+                   (Ui_services.viewport_height_signal
+                      ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)) in
+            None, Some centered
+          else
+            match Plugin_host.popup_anchor_target id chrome_key with
+            | Some target ->
+                Some (Anchor { side = `below; source = Target target;
+                  align = `end_; offset = 4.; align_offset = 0. }), None
+            | None -> Some Cover, None in
         let frame =
           popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
             ~role:`dialog
-            ~target:(match sized, Plugin_host.popup_anchor_target id chrome_key with
-              | false, Some target ->
-                  Anchor { side = `below; source = Target target;
-                    align = `end_; offset = 4.; align_offset = 0. }
-              | _ -> Cover)
-            ?width:(if sized then None else Some 300)
+            ?target ?target_signal
+            ?width:static_width ?height:static_height
             ~padding:8 ~border_width:1
             ~border_color:"var(--ls-border-color, hsl(var(--border)))"
             ~corner_radius:8
             ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
             ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
-            [ plugin_surface_panel
+            [ plugin_surface_panel ~fill:sized
                 (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
         in
         let frame =

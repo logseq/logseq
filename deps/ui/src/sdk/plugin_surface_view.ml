@@ -511,6 +511,28 @@ let rec scale_node zoom node =
     | Spacer _ -> node
     | Canvas _ -> node
 
+(* Canvas surfaces are viewport content, not inline content: every
+   container on the ancestor chain must participate in flexible layout or
+   the canvas' own [grow]/100% frame has no definite space to fill. The
+   closed plugin vocabulary has no grow property, so the host infers the
+   propagation structurally — containers whose subtree carries a canvas
+   grow, while sibling chrome keeps its intrinsic size. *)
+let rec subtree_has_canvas node =
+  let open Plugin_ui in
+  let children nodes = Array.exists subtree_has_canvas nodes in
+  match node with
+  | Canvas _ -> true
+  | Column column -> children column.children
+  | Row row -> children row.children
+  | Grid grid -> children grid.children
+  | Button button -> children button.children
+  | Scroll scroll -> subtree_has_canvas scroll.child
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Divider | Spacer _
+  | Progress _ | Block _ -> false
+
+let flex_fill filled =
+  if filled then (Some 1., Some 0, Some 0) else (None, None, None)
+
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
   let fire extract args =
@@ -572,18 +594,24 @@ let rec render_signaled dispatch tree_s path node =
         []
   | Link { label; url_target } -> link ~url:url_target ~text:label []
   | Column { gap; padding; cross; background; children } ->
-      column ~gap ~padding ?cross:(cross_align_of cross) ?background
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      column ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
   | Row { gap; padding; cross; background; children } ->
-      row ~gap ~padding ?cross:(cross_align_of cross) ?background
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      row ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
   | Grid { columns; gap; padding; children } ->
-      grid ~columns ~gap ~padding
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      grid ~columns ~gap ~padding ?grow ?min_width ?min_height
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
-  | Scroll { child } -> scroll [render_signaled dispatch tree_s (path @ [0]) child]
+  | Scroll { child } ->
+      let grow, min_width, min_height = flex_fill (subtree_has_canvas child) in
+      scroll ?grow ?min_width ?min_height
+        [render_signaled dispatch tree_s (path @ [0]) child]
   | Divider -> divider []
   | Spacer { size } -> (
       match size with

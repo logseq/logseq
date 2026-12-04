@@ -30,8 +30,8 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [~] Pan/zoom: host-native drag-pan on canvas + viewport transform landed (dc08e2764c); wheel zoom NOT yet host-side; autofit approximated (plugin cannot know canvas pixel size — fit targets 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is now near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
 - [x] Click node circle toggles collapse/expand of children — circle button at node right edge (open/filled), layout recomputes
 - [ ] `space` fit; `shift+space` fit aligning left edge; `shift+g` fit aligning right edge
-- [~] Focus navigation keys implemented (h/l/j/k/p/n/b/,/.); dimming applies to CONNECTORS only — node label dimming blocked on button text-color vocabulary gap
-- [x] Vim navigation keys + shift/arrow viewport pan — implemented via logseq.UI.onKey
+- [~] Vim expansion keys corrected against the reference: h/l collapse/expand one whole depth level, j/k collapse/expand one node step; shift/arrow viewport pan — implemented via logseq.UI.onKey, awaiting device re-verification
+- [~] Focus movement remains on the reference keys p/n/b/,/.; dimming now covers connectors AND node label text so the focused subtree is objectively visible, awaiting device re-verification
 - [x] zoom/fit/depth-collapse keys implemented (fit is approximate, see pan/zoom)
 - [x] `r`/backtick reload + `q` close implemented (q-close runtime kill root-caused 2026-12-04: plugin called nonexistent SDK method `setSurfaceVisible` — fail-fast proxy threw Unsupported and crash-closed the runtime; fixed to `setPopupVisible`, host path proven servicable by regression probe); esc closes the popup host-side but the plugin cannot intercept it first (documented v1 limitation of async key delivery)
 - [ ] `ctrl/cmd+b` toggle help sidebar? `shift+/` help overlay
@@ -74,8 +74,13 @@ stroke accumulation (keyed canvas child reconciliation — mid-gesture
 panel remounts killed the pointer capture so strokes never committed),
 getCurrentPageBlocksTree flakiness (route_page fallback to
 last_route_page, matching current_page), popup sizing (surface descriptor
-viewport fractions; markmap requests 0.92×0.9). All pending device
-re-verification.
+viewport fractions; markmap requests 0.92×0.9). Follow-up root-cause
+pass the same day: sized popups are now point-positioned at their
+authoritative fractional frame instead of Cover fullscreen plus
+post-mount resizing, canvas ancestor containers propagate flexible
+space, first-open no longer starts a graph read inside plugin
+activation, and vim keys match the reference expansion semantics. All
+pending device re-verification.
 
 PLUGIN-SIDE FIXED since: settings schema registration (theme selection
 crashed without it), focus edge brightness semantics, left-edge theme dot

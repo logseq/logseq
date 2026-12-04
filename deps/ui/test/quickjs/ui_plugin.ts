@@ -7,7 +7,16 @@ void logseq.ready(async () => {
   ])
   await logseq.App.registerToolbarItem(
     { key: 'probe-toolbar', label: 'Probe toolbar', icon: 'calendar' },
-    () => []
+    () => {
+      /* first-open regression shape: even when the chrome handler itself
+         returns void, the data-read continuation it fires must remain
+         inside the invocation drain and be able to push the final tree */
+      const open = async (): Promise<void> => {
+        await logseq.Editor.getCurrentPageBlocksTree()
+        text.value = 'opened'
+      }
+      void open()
+    }
   )
   await logseq.App.registerShortcut(
     { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'mod+shift+k' },

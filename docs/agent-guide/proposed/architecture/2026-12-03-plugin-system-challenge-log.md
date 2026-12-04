@@ -577,3 +577,41 @@ root causes and resolutions:
   implemented — the native popover has no resize affordance yet; the
   declarative size request covers the parity need since the original
   opens near-fullscreen.
+
+## 2026-12-04 — fractional popup frames, first-open activation reads, vim semantics
+
+The final mark-map device triage corrected three different layers that
+had been conflated because all three presented as "the popup does not
+work":
+
+- The blank near-fullscreen popup was not a data failure. Sized popups
+  still used the popover's Cover target, a fullscreen surface mode, and
+  fractional width/height were only reactive props written after mount;
+  platform popup layout therefore produced a wide but content-height
+  strip. Even with the right outer frame, the plugin canvas could not
+  fill it because intermediate row/column/scroll containers had no grow
+  or zero minimum dimensions. The host now gives sized popups an
+  authoritative point target and creation-time fractional dimensions,
+  keeps unsized popups on the original 300px anchor path, and
+  structurally propagates flexible space through containers that carry
+  a canvas subtree. The harness does not render native flex geometry, so
+  this fix is build-verified but still needs device visual confirmation.
+- First-open Loading was a plugin lifecycle defect, not proof that async
+  chrome continuations lose their host context. The ui_probe now
+  exercises exactly the fire-and-forget async continuation shape and the
+  final tree push is accepted. The real ordering hazard was the mark-map
+  activation preload: it started graph reads while startup was still
+  settling; when one never settled, activation never completed, the
+  first chrome invocation stayed queued behind it, and the already
+  registered surface remained at Loading. The port now matches the
+  reference behavior and fetches when the map is opened rather than
+  during activation. This is the strongest available static/probe
+  explanation, but a device rerun is still required because the harness
+  uses an already warm worker and cannot reproduce a startup read that
+  never settles.
+- h/l/j/k were never focus-movement keys in the reference plugin. Its
+  hotkeys use h/l to move expansion one depth level outward/inward and
+  k/j to collapse/expand one node step; focus movement is p/n/b/,/. .
+  The port now implements those expansion semantics and keeps focus on
+  the reference keys. Connector-only dimming was also objectively too
+  subtle, so focused-subtree dimming now reaches node label text as well.

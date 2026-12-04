@@ -298,6 +298,16 @@ let run path =
   check "host-side settings write re-renders with fresh values" (host_value_visible ());
   check "host-side value visible" (text_is "count:20 text:g:testgraph enabled:false label:host" (tree_of ()));
 
+  (* first-open regression shape: the toolbar handler performs an async
+     editor read and only then writes view state. The invocation must
+     retain its host context through that whole continuation so the final
+     tree push is accepted rather than dropped as context-free. *)
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  Plugin_host.invoke_chrome_toolbar ~id:"ui-probe" ~key:"probe-toolbar";
+  spin (fun () -> text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
+  check "async chrome read can push the resulting tree"
+    (text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
+
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
   print_endline "ui probe ok"
