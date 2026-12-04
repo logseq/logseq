@@ -212,6 +212,30 @@ let () =
     (obj ["type", str "row"; "background", str "red;evil"; "children", Json.Array [||]]) false;
   check_decode "canvas unknown key rejected"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "html", str "evil"]) false;
+  check_decode "text typography line height and weight"
+    (obj ["type", str "text"; "content", str "x"; "size", num 16.; "weight", num 300.; "lineHeight", num 20.]) true;
+  check_decode "circle valid"
+    (obj ["type", str "circle"; "diameter", num 16.; "fill", str "#ffffff"; "stroke", str "#334455"; "strokeWidth", num 1.5]) true;
+  check_decode "circle bad fill rejected"
+    (obj ["type", str "circle"; "diameter", num 16.; "fill", str "red;evil"]) false;
+  check_decode "slider normalized valid"
+    (obj ["type", str "slider"; "value", num 0.5; "label", str "width"; "onChange", cb 12.]) true;
+  check_decode "slider out of range rejected"
+    (obj ["type", str "slider"; "value", num 1.5; "label", str "width"; "onChange", cb 12.]) false;
+  check_decode "overlay with aligned child valid"
+    (obj ["type", str "overlay"; "alignment", str "center"; "children", Json.Array [|
+       obj ["type", str "text"; "content", str "base"];
+       obj ["type", str "align"; "alignment", str "bottom-trailing";
+         "child", obj ["type", str "text"; "content", str "floating"]];
+     |]]) true;
+  check_decode "overlay empty rejected"
+    (obj ["type", str "overlay"; "children", Json.Array [||]]) false;
+  check_decode "hoverable valid"
+    (obj ["type", str "hoverable"; "opacity", num 0.5; "onHover", cb 13.;
+       "child", obj ["type", str "text"; "content", str "x"]]) true;
+  check_decode "hoverable opacity rejected"
+    (obj ["type", str "hoverable"; "opacity", num 2.; "onHover", cb 13.;
+       "child", obj ["type", str "text"; "content", str "x"]]) false;
   (* depth cap: build nesting deeper than max_depth *)
   (let rec nest depth acc =
      if depth = 0 then obj ["type", str "text"; "content", str "leaf"]

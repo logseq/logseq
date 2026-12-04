@@ -52,7 +52,7 @@ let rec find_text node =
   | _ -> None
 
 let probe_style =
-  { Plugin_ui.size = None; weight = None; color = None; mono = false; align = None }
+  { Plugin_ui.size = None; weight = None; line_height = None; color = None; mono = false; align = None }
 
 let probe_text content = Plugin_ui.Text { content; style = probe_style }
 
@@ -337,6 +337,18 @@ let run path =
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
   math_render_probe application scheduler;
+  (match Plugin_protocol.surface_descriptor
+      (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";
+        "kind", Json.String "popup"; "chrome", Json.String "frameless"]) with
+   | Ok descriptor ->
+       check "frameless surface descriptor"
+         (Plugin_protocol.surface_chrome_of descriptor = Plugin_protocol.Frameless)
+   | Error _ -> failwith "frameless surface descriptor rejected");
+  (match Plugin_protocol.surface_descriptor
+      (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";
+        "kind", Json.String "popup"; "chrome", Json.String "bare"]) with
+   | Error _ -> check "invalid surface chrome rejected" true
+   | Ok _ -> failwith "invalid surface chrome accepted");
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which

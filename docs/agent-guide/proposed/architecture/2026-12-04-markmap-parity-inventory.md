@@ -9,7 +9,7 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [ ] Command palette: `Open Full Markmap` (keybinding `keyBindings.openMarkmapFull`)
 - [x] Slash command `/Markmap` → opens the map; the existing open path roots at the current editing block when an editing context exists
 - [ ] Block context menu item `Markmap` → block mode
-- [ ] Pagebar toolbar button (tournament icon, mirrored) → toggles open
+- [~] Pagebar toolbar button (tournament icon) → toggles open; horizontal mirroring of the icon is still missing because the typed icon vocabulary has no transform/flip prop (low-priority host gap)
 - [x] Two modes: editing a block when opening roots the map at its subtree; otherwise whole page
 - [ ] Trigger logic: if invoked while editing or with a selection, opens block mode rooted at current block; otherwise full page
 
@@ -23,13 +23,15 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [ ] `nodeAnchorEnabled` + `nodeAnchorIcon` (default 🟢): clicking anchor navigates back to the block in the main UI
 - [~] Image rendering in nodes: typed portable `ui.image` vocabulary added (http/https plus validated graph-local `asset:<path>` sources), and mark-map extracts the first png/jpg/jpeg/webp markdown image with 50/100 px min/max sizing. Remaining deviations: only one image per block, no lightbox, no `enableRenderImage`/`minRenderImageSize`/`maxRenderImageSize` settings, and asset resolution currently targets the native graph store
 - [~] `replaceLatexMathExpressionEnabled`: typed portable `ui.math` vocabulary added through host KaTeX rendering; mark-map extracts the first `$$...$$`, `$...$`, or equation environment and recognizes display-type math blocks (whose SDK content is bare TeX). Remaining deviations: one formula per block, no setting gate, and formulas are separate node content rather than inline rich markdown
+- [x] Node typography matches the original `300 16px/20px sans-serif` through typed `size`/`weight`/`lineHeight` text props
+- [x] Per-node branch-colored underline painted below each node, extending from one pixel before the node to two pixels beyond it
 - [ ] Multi-line blocks get prefix handling (addPrefixToMultipleLinesBlock)
 
 ## Interaction / navigation keys
 
-- [~] Pan/zoom: host-native drag-pan, viewport transform and typed canvas wheel delivery implemented; wheel hit testing now converts logical pointer coordinates into the host scene's scaled coordinates before dispatch. Mark-map zooms around the pointer with wheel deltas. Pinch-specific delivery is not separate (platform pinch reaches wheel/modifier input only where SDL reports it that way); autofit is approximate because the plugin cannot know the canvas pixel size (fit targets a 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
-- [x] Click node circle toggles collapse/expand of children — circle button at node right edge (open/filled), layout recomputes
-- [~] zoom/fit/depth/help controls implemented — docked in rows/panels rather than the original floating positions (overlay positioning gap)
+- [~] Pan/zoom: host-native drag-pan, viewport transform and typed canvas wheel delivery implemented; wheel hit testing now converts logical pointer coordinates into the host scene's scaled coordinates before dispatch. Mark-map zooms around the pointer with wheel deltas; the wheel sign was corrected so trackpad/mouse scroll-up zooms in. Pinch-specific delivery is not separate (platform pinch reaches wheel/modifier input only where SDL reports it that way); autofit is approximate because the plugin cannot know the canvas pixel size (fit targets a 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is now a full-viewport frameless overlay (`width: 1`, `height: 1`, `chrome: "frameless"`) like the original; user-drag resizing and truly display-sized browser-window behavior remain host-dependent
+- [x] Click node circle toggles collapse/expand of children — now a drawn 12px vector circle at the node right edge: radius 6, 1.5px branch-colored stroke, white fill expanded and branch-colored fill collapsed; layout recomputes
+- [~] zoom/fit controls implemented as the original vertical bottom-right column (bottom/right inset, 2px gap, plus/minus/fit, no pen button); approximate because device verification is pending. Depth controls remain keys/menu-less; help is a surface replacement rather than a floating modal
 
 ### Audited keymap parity (reference `src/stores/markmap.ts` + `src/components/Help.vue`, master ffdcfc58)
 
@@ -63,23 +65,24 @@ Important correction to the earlier inventory: numeric depth keys are original b
 
 Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed. Host keyed-canvas re-root corruption (missing new root, stale duplicate labels, close/reopen ghost superposition) is fixed host-side by resolving lensed canvas-child content through stable keys rather than captured child indices; quickjs regression probe is red before/green after, with device re-verification still pending.
 
+- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Page View, Pen, Help, and Quit entries. PNG/SVG export, Namespace/Reference views, and Settings are omitted rather than shown dead: export needs a host capture/export capability, the view modes need substantial data-model work, and portable settings have no settings-panel surface
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
 
 ## Themes
 
-- [~] 16 themes with exact tailwind values implemented, dots + random down the left edge — deviation: no hover-reveal (needs hover events)
+- [~] 16 themes with exact tailwind values implemented down the left edge as circular 16px painted swatches in the original 200/700 swatch shades, refresh at top and reset at bottom; hover reveal is implemented through typed `ui.hoverable` pointer enter/leave events. Device hit-area verification is pending because an opacity-0 strip must still receive the first hover
 - [x] Text color auto-derived per background (themeList mapping)
 - [x] manual pick persists via Settings API (markmapTheme); `auto` follows host theme and `mod+b` resets to it
 - [ ] `enableBlurBackground` backdrop blur
 
 ## Pen overlay (ctrl+p)
 
-- [~] drauu-style freehand drawing layer above the map: modes draw/line/rectangle/ellipse/arrow implemented (keys d/f/r/t/a); stylus (pressure input) and eraseLine not portable yet. Stroke accumulation fixed host-side 2026-12-04: keyed canvas child reconciliation keeps the canvas element (and its pointer capture) mounted across mid-gesture tree pushes — needs device re-verification
-- [~] Colors mod+1-8 (black/red/orange/yellow/green/blue/purple/brown) implemented; brush size `alt+=`/`alt+-` not yet
-- [ ] Line styles ctrl+alt+1/2/3 solid/dashed/dotted (dash support is a paint-op vocabulary gap)
-- [ ] Background layer white/black toggle keys mod+9/mod+0
-- [~] Undo/redo ctrl+z/ctrl+shift+z + clear `c` implemented; undo was a no-op on device because strokes never committed (same root cause as accumulation) — needs device re-verification
-- [~] Pen toolbar UI: compact control-row form (colors join the row while pen is active) rather than the original's floating toolbar
+- [~] drauu-style freehand drawing layer above the map: modes stylus/draw/line/rectangle/ellipse/arrow/eraseLine implemented (keys s/d/f/r/t/a/e). `stylus` shares the non-pressure stylus path because the portable pointer event carries no pressure. `eraseLine` follows drauu whole-element semantics approximately: strokes whose polyline segments intersect the eraser movement are removed as one batched undoable gesture. Stroke accumulation fixed host-side 2026-12-04: keyed canvas child reconciliation keeps the canvas element (and its pointer capture) mounted across mid-gesture tree pushes — needs device re-verification
+- [x] Exact drauu colors mod+1-8 (`#000000 #ed153d #ed9a26 #ede215 #30bd20 #2656bf #c24aed #bf6b26`) implemented; default brush is yellow size 5; brush size `alt+=`/`alt+-` adjusts in 0.5px steps clamped to the original 1..10 range
+- [x] Line styles ctrl+alt+1/2/3 solid/dashed/dotted implemented plugin-side by geometrically segmenting typed paths (`4`/`1 7` pattern lengths); no paint-op dash vocabulary was added
+- [x] Background layer white/black toggle keys mod+9/mod+0 implemented as a canvas background override while pen mode uses it
+- [~] Undo/redo ctrl+z/ctrl+shift+z + clear `c` implemented; eraser gestures batch their removed elements into one undo/redo action. Undo was a no-op on device before because strokes never committed (same root cause as accumulation) — needs device re-verification
+- [~] Pen toolbar UI implemented as a translucent bottom overlay in the original control order: undo/redo/clear, tool picker, eight circular swatches, white/black background, normalized width slider (mapped and quantized to the original 1..10 range in 0.5px steps), solid/dashed/dotted, close. Remaining deviations: the portable row cannot wrap or stretch explicitly to full width
 
 ## Reactivity / lifecycle
 
@@ -91,6 +94,10 @@ Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimm
 Implemented in host + plugin: `ui.image`/`ui.math` closed-vocabulary nodes, canvas `onWheel` callbacks in canvas-world coordinates, portable `command-palette` chrome contributions, mark-map image/math extraction, wheel zoom around the pointer, command-palette registration and slash-command registration. Theme auto-follow was already present and is now explicitly documented in the portable SDK (`getHostInfo().preferences.themeMode` plus `onThemeModeChanged`).
 
 Designed-but-deferred gaps: block context menu contribution is still absent because portable chrome callbacks receive no invocation payload and therefore cannot know the clicked block uuid; wiring points are `popups_state.ml` block-context construction, `plugin_runner.ml` chrome invocation, and a typed event-args extension to `Register_chrome`/invocation. Image lightbox, settings-gated rendering, multi-image/multi-formula inline layout, pinch-specific events, and configurable command keybindings remain open.
+
+## 2026-12-04 UI parity implementation pass
+
+Implemented host vocabulary additions (all typed, closed and general-purpose): text `lineHeight`, vector `circle`, normalized `slider`, `overlay`/`align` floating placement, `hoverable` pointer enter/leave, and popup surface `chrome: "frameless"`. The port uses them for the bottom-right zoom column, left-edge theme strip, bottom control menu, bottom pen toolbar, drawn collapse circles, exact node typography and full-window frameless presentation. Contract coverage now includes the new nodes and frameless descriptor parsing; the quickjs probe suite remains green. Device verification of the exact visual geometry and first-open behavior is still pending in this pass.
 
 ## Device verification status (2026-12-04, host f168f276a6)
 

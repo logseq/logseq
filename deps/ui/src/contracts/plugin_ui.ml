@@ -17,10 +17,22 @@ type color = string (* semantic token name or #rrggbb/#rrggbbaa literal *)
 type text_style = {
   size : float option;
   weight : int option; (* 100..900 *)
+  line_height : float option; (* logical px *)
   color : color option;
   mono : bool;
   align : string option; (* "start" | "center" | "end" — default host start *)
 }
+
+type overlay_alignment =
+  | Top_leading
+  | Top
+  | Top_trailing
+  | Leading
+  | Center
+  | Trailing
+  | Bottom_leading
+  | Bottom
+  | Bottom_trailing
 
 (* Event targets are opaque callback slot references. Ownership is not
    part of the wire form: a tree arrives from exactly one plugin, so every
@@ -78,6 +90,26 @@ type node =
   | Math of { tex : string; display : bool }
     (* host-typeset KaTeX math; the host owns the platform rendering
        pipeline and falls back to source text when typesetting fails *)
+  | Circle of {
+      diameter : int;
+      fill : color;
+      stroke : color option;
+      stroke_width : float;
+    }
+    (* vector circle primitive for color swatches, collapse affordances and
+       other compact indicators; geometry is host-painted, never text *)
+  | Slider of { value : float; label : string; on_change : callback_ref }
+    (* normalized 0..1 scalar input; callers own any mapping into their
+       domain units so the host control stays platform-native *)
+  | Overlay of { alignment : overlay_alignment; children : node array }
+    (* first child is the layout base; later children float above it
+       without affecting layout. Aligned children choose their own edge or
+       corner, others use the overlay's default alignment. *)
+  | Aligned of { alignment : overlay_alignment; child : node }
+  | Hoverable of { child : node; opacity : float; on_hover : callback_ref }
+    (* pointer-enter/leave wrapper. Opacity is ordinary reactive tree data,
+       so a plugin can implement hover-reveal without learning pointer
+       coordinates or owning platform input state. *)
   | Column of { gap : int; padding : int; cross : string option; background : color option; children : node array }
   | Row of { gap : int; padding : int; cross : string option; background : color option; children : node array }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
@@ -188,6 +220,36 @@ let valid_image_source s =
 let valid_dimension = function
   | Json.Number n when Float.floor n = n && n >= 1. && n <= 4096. -> Some (int_of_float n)
   | _ -> None
+
+let overlay_alignment_of_string = function
+  | "top-leading" -> Some Top_leading
+  | "top" -> Some Top
+  | "top-trailing" -> Some Top_trailing
+  | "leading" -> Some Leading
+  | "center" -> Some Center
+  | "trailing" -> Some Trailing
+  | "bottom-leading" -> Some Bottom_leading
+  | "bottom" -> Some Bottom
+  | "bottom-trailing" -> Some Bottom_trailing
+  | _ -> None
+
+let decode_alignment key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.String value) -> (
+      match overlay_alignment_of_string value with
+      | Some alignment -> Ok alignment
+      | None -> Error (Invalid_field key))
+  | _ -> Error (Invalid_field key)
+
+let decode_optional_alignment key default obj =
+  match List.assoc_opt key obj with
+  | None -> Ok default
+  | Some _ -> decode_alignment key obj
+
+let decode_number key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.Number value) when value = value -> Ok value
+  | _ -> Error (Invalid_field key)
 
 let keys obj = List.map fst obj
 
@@ -430,7 +492,7 @@ and decode_kind budget depth kind obj =
   in
   match kind with
   | "text" ->
-      finish [ "content"; "size"; "weight"; "color"; "mono"; "align" ]
+      finish [ "content"; "size"; "weight"; "lineHeight"; "color"; "mono"; "align" ]
         (match get_string "content" obj with
          | None -> Error (Invalid_field "content")
          | Some content ->
@@ -438,6 +500,7 @@ and decode_kind budget depth kind obj =
                {
                  size = (match List.assoc_opt "size" obj with Some (Json.Number n) -> Some n | _ -> None);
                  weight = (match List.assoc_opt "weight" obj with Some (Json.Number n) -> Some (int_of_float n) | _ -> None);
+                 line_height = (match List.assoc_opt "lineHeight" obj with Some (Json.Number n) when n > 0. && n <= 512. -> Some n | _ -> None);
                  color = (match List.assoc_opt "color" obj with Some (Json.String c) -> Some c | _ -> None);
                  mono = (match List.assoc_opt "mono" obj with Some (Json.Bool b) -> b | _ -> false);
                align = (match List.assoc_opt "align" obj with
@@ -490,6 +553,75 @@ and decode_kind budget depth kind obj =
                let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                Ok (Grid { columns; gap; padding; children }))
+  | "circle" ->
+      finish [ "diameter"; "fill"; "stroke"; "strokeWidth" ]
+        (match valid_dimension (match List.assoc_opt "diameter" obj with Some value -> value | None -> Json.Null),
+               get_string "fill" obj,
+               List.assoc_opt "stroke" obj,
+               List.assoc_opt "strokeWidth" obj with
+         | Some diameter, Some fill, stroke_json, width_json
+           when valid_color fill && diameter <= 512 -> (
+             let stroke =
+               match stroke_json with
+               | None -> Ok None
+               | Some (Json.String color) when valid_color color -> Ok (Some color)
+               | Some (Json.String color) -> Error (Invalid_color color)
+               | Some _ -> Error (Invalid_field "stroke")
+             in
+             let stroke_width =
+               match width_json with
+               | None -> Ok 1.
+               | Some (Json.Number width) when width > 0. && width <= 64. -> Ok width
+               | Some _ -> Error (Invalid_field "strokeWidth")
+             in
+             match stroke, stroke_width with
+             | Ok stroke, Ok stroke_width -> Ok (Circle { diameter; fill; stroke; stroke_width })
+             | Error error, _ | _, Error error -> Error error)
+         | None, _, _, _ -> Error (Invalid_field "diameter")
+         | _, None, _, _ -> Error (Invalid_field "fill")
+         | _, Some fill, _, _ when not (valid_color fill) -> Error (Invalid_color fill)
+         | _ -> Error (Invalid_field "circle"))
+  | "slider" ->
+      finish [ "value"; "label"; "onChange" ]
+        (match decode_number "value" obj, get_string "label" obj, get_callback "onChange" obj with
+         | Ok value, Some label, Ok (Some on_change) when value >= 0. && value <= 1. ->
+             Ok (Slider { value; label; on_change })
+         | Ok _, Some _, Ok (Some _) -> Error (Invalid_field "value")
+         | Ok _, Some _, Ok None -> Error (Invalid_field "onChange")
+         | Error error, _, _ | _, _, Error error -> Error error
+         | _, None, _ -> Error (Invalid_field "label"))
+  | "overlay" ->
+      finish [ "alignment"; "children" ]
+        (match decode_optional_alignment "alignment" Center obj, decode_children budget depth obj with
+         | Ok alignment, Ok children when Array.length children > 0 ->
+             Ok (Overlay { alignment; children })
+         | Ok _, Ok _ -> Error (Invalid_field "children")
+         | Error error, _ | _, Error error -> Error error)
+  | "align" ->
+      finish [ "alignment"; "child" ]
+        (match decode_alignment "alignment" obj, List.assoc_opt "child" obj with
+         | Ok alignment, Some child_json -> (
+             match decode_node budget (depth + 1) child_json with
+             | Ok child -> Ok (Aligned { alignment; child })
+             | Error error -> Error error)
+         | Ok _, None -> Error (Invalid_field "child")
+         | Error error, _ -> Error error)
+  | "hoverable" ->
+      finish [ "child"; "opacity"; "onHover" ]
+        (match List.assoc_opt "child" obj, get_callback "onHover" obj with
+         | Some child_json, Ok (Some on_hover) -> (
+             let opacity =
+               match List.assoc_opt "opacity" obj with
+               | None -> Ok 1.
+               | Some (Json.Number value) when value >= 0. && value <= 1. -> Ok value
+               | Some _ -> Error (Invalid_field "opacity")
+             in
+             match opacity, decode_node budget (depth + 1) child_json with
+             | Ok opacity, Ok child -> Ok (Hoverable { child; opacity; on_hover })
+             | Error error, _ | _, Error error -> Error error)
+         | Some _, Ok None -> Error (Invalid_field "onHover")
+         | Some _, Error error -> Error error
+         | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
       finish [ "gap"; "padding"; "cross"; "background"; "children" ]
         (match decode_children budget depth obj, background_of () with
@@ -621,14 +753,18 @@ let decode json = decode_node (ref max_nodes) 0 json
    this to validate slots and the host to dispatch events *)
 let rec callbacks node =
   match node with
-  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ -> []
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ | Circle _ -> []
   | Button button -> [ button.on_press ]
+  | Slider slider -> [ slider.on_change ]
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
   | Checkbox checkbox -> [ checkbox.on_toggle ]
   | Column column -> List.concat_map callbacks (Array.to_list column.children)
   | Row row -> List.concat_map callbacks (Array.to_list row.children)
   | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)
+  | Overlay overlay -> List.concat_map callbacks (Array.to_list overlay.children)
+  | Aligned aligned -> callbacks aligned.child
+  | Hoverable hoverable -> hoverable.on_hover :: callbacks hoverable.child
   | Scroll scroll -> callbacks scroll.child
   | Canvas canvas ->
       let child_callbacks = function

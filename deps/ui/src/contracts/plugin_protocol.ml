@@ -51,10 +51,12 @@ type settings_entry = {
   settings_default : Json.t option;
 }
 type surface_kind = Panel | Popup
+type surface_chrome = Framed | Frameless
 type surface_descriptor = {
   surface_key : string;
   surface_title : string;
   surface_kind : surface_kind;
+  surface_chrome : surface_chrome;
   (* optional popup size as a fraction of the host viewport, in (0, 1].
      Absent means the host default: small anchored popovers for toolbar
      popups. Plugins with canvas-scale content (mindmaps, calendars sized
@@ -308,16 +310,22 @@ let surface_descriptor value =
                 | Some (Json.Number n) when n > 0. && n <= 1. -> Ok (Some n)
                 | Some _ -> Error Invalid_request
               in
-              match fraction "width", fraction "height" with
-              | Ok width, Ok height ->
+              let chrome =
+                match Json.get "chrome" value with
+                | None | Some (Json.String "framed") -> Ok Framed
+                | Some (Json.String "frameless") -> Ok Frameless
+                | Some _ -> Error Invalid_request
+              in
+              match fraction "width", fraction "height", chrome with
+              | Ok width, Ok height, Ok chrome ->
                   let kind =
                     match kind with
                     | Some (Json.String "popup") -> Popup
                     | _ -> Panel
                   in
                   Ok { surface_key = key; surface_title = title; surface_kind = kind;
-                       surface_width = width; surface_height = height }
-              | Error error, _ | _, Error error -> Error error)
+                       surface_chrome = chrome; surface_width = width; surface_height = height }
+              | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
@@ -342,6 +350,7 @@ let valid_asset_path path =
 (* the empty path lists the assets root — valid only for List_assets *)
 let valid_asset_dir path = path = "" || valid_asset_path path
 let surface_kind_of descriptor = descriptor.surface_kind
+let surface_chrome_of descriptor = descriptor.surface_chrome
 let surface_width_of descriptor = descriptor.surface_width
 let surface_height_of descriptor = descriptor.surface_height
 let valid_settings_key key =

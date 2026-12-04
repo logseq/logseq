@@ -214,6 +214,10 @@ export interface UiSurfaceDescriptor {
      canvas-scale surfaces (mindmaps) request a near-fullscreen overlay. */
   readonly width?: number
   readonly height?: number
+  /* framed surfaces carry the host popover title/header, border and padding;
+     frameless is for full-window overlay experiences whose content owns all
+     visual chrome. The surface title remains accessibility metadata. */
+  readonly chrome?: 'framed' | 'frameless'
 }
 
 export type UiEventHandler = (args: Data) => unknown
@@ -878,10 +882,10 @@ function frozenNode(kind: string, props: UiProps): UiTree {
 
 export const ui = surface({
   text(
-    props: string | { content: unknown; size?: unknown; weight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
+    props: string | { content: unknown; size?: unknown; weight?: unknown; lineHeight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
   ): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
-    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'color', 'mono', 'align'], 'text')
+    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'], 'text')
     return frozenNode('text', props as UiProps)
   },
   button(props: {
@@ -945,6 +949,49 @@ export const ui = surface({
     )
       failure('Invalid_request')
     return frozenNode('grid', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  },
+  /* host-painted vector circle primitive for compact swatches and
+     affordances. Geometry is logical pixels before canvas scaling. */
+  circle(props: {
+    diameter: unknown
+    fill: unknown
+    stroke?: unknown
+    strokeWidth?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['diameter', 'fill', 'stroke', 'strokeWidth'], 'circle')
+    return frozenNode('circle', props as UiProps)
+  },
+  /* normalized 0..1 scalar input; callers map it into their own units. */
+  slider(props: {
+    value: unknown
+    label: unknown
+    onChange: UiEventHandler
+  }): UiTree {
+    checkedKeys(props as UiProps, ['value', 'label', 'onChange'], 'slider')
+    if (typeof props.onChange !== 'function') failure('Invalid_request')
+    return frozenNode('slider', props as UiProps)
+  },
+  /* first child is the layout base; later children float over it. Wrap
+     floating children in ui.align to choose an edge or corner. */
+  overlay(props: { alignment?: unknown; children?: unknown[] } | unknown[], children?: unknown[]): UiTree {
+    if (Array.isArray(props)) return frozenNode('overlay', { children: props })
+    checkedKeys(props as UiProps, ['alignment', 'children'], 'overlay')
+    return frozenNode('overlay', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  },
+  align(props: { alignment: unknown; child: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['alignment', 'child'], 'align')
+    return frozenNode('align', props as UiProps)
+  },
+  /* pointer-enter/leave wrapper for hover-reveal chrome. The callback
+     receives {hovered:boolean}; opacity is ordinary reactive tree data. */
+  hoverable(props: {
+    child: unknown
+    opacity?: unknown
+    onHover: UiEventHandler
+  }): UiTree {
+    checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'], 'hoverable')
+    if (typeof props.onHover !== 'function') failure('Invalid_request')
+    return frozenNode('hoverable', props as UiProps)
   },
   scroll(child: unknown): UiTree {
     return frozenNode('scroll', { child })
@@ -1165,7 +1212,7 @@ async function registerSurfaceWithKind(
 ): Promise<void> {
   if (typeof view !== 'function') failure('Invalid_request')
   const copy = data(descriptor)
-  const allowedKeys = ['key', 'title', 'width', 'height']
+  const allowedKeys = ['key', 'title', 'width', 'height', 'chrome']
   if (
     !copy ||
     typeof copy !== 'object' ||
@@ -1178,7 +1225,8 @@ async function registerSurfaceWithKind(
     (copy.width !== undefined &&
       (typeof copy.width !== 'number' || copy.width <= 0 || copy.width > 1)) ||
     (copy.height !== undefined &&
-      (typeof copy.height !== 'number' || copy.height <= 0 || copy.height > 1))
+      (typeof copy.height !== 'number' || copy.height <= 0 || copy.height > 1)) ||
+    (copy.chrome !== undefined && copy.chrome !== 'framed' && copy.chrome !== 'frameless')
   )
     failure('Invalid_request')
   if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
@@ -1190,9 +1238,11 @@ async function registerSurfaceWithKind(
     kind: string
     width?: number
     height?: number
+    chrome?: string
   }
   if (typeof copy.width === 'number') surface.width = copy.width
   if (typeof copy.height === 'number') surface.height = copy.height
+  if (typeof copy.chrome === 'string') surface.chrome = copy.chrome
   await call((host) => host.registerSurface(surface))
   panelBindings.set(key, view)
   const pending = new Map<string, UiEventHandler>()

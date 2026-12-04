@@ -856,7 +856,7 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
    inner key is the tree structural fingerprint — a re-render that only
    changes values updates reactive props in place (a focused input keeps
    focus), while a shape change remounts just this panel. *)
-let plugin_surface_panel ?(fill = false) surface_s =
+let plugin_surface_panel ?(fill = false) ?(frameless = false) surface_s =
   let open Lui_elements in
   let surface = Signal.get surface_s in
   let key = surface.Plugin_host.surface_id ^ "/" ^
@@ -876,11 +876,13 @@ let plugin_surface_panel ?(fill = false) surface_s =
     ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
     ~style_class:"sidebar-item content color-level item-type-plugin"
     ~accessibility_identifier:("sbi-plugin-" ^ key)
-    [ row ~key:("psh-" ^ key) ~padding_horizontal:12 ~padding_vertical:8
-        ~cross:`center
-        [ text ~role:`headline
-            ~value:(Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor) [] ]
-    ; keyed
+    ((if frameless then []
+     else
+       [ row ~key:("psh-" ^ key) ~padding_horizontal:12 ~padding_vertical:8
+           ~cross:`center
+           [ text ~role:`headline
+               ~value:(Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor) [] ] ])
+    @ [ keyed
         ~source:(reactive
           (fun current ->
              match current.Plugin_host.surface_tree with
@@ -901,11 +903,15 @@ let plugin_surface_panel ?(fill = false) surface_s =
                  it has no flexible parent. Popup filling needs a real
                  column here; the unsized sidebar path keeps the historical
                  box layout. *)
-              column ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4
+              column ~key:("psb-" ^ key)
+                ~padding_horizontal:(if frameless then 0 else 12)
+                ~padding_vertical:(if frameless then 0 else 4)
                 ~grow:1. ~min_width:0 ~min_height:0 content
             else
-              box ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4 content))
-    ]
+              box ~key:("psb-" ^ key)
+                ~padding_horizontal:(if frameless then 0 else 12)
+                ~padding_vertical:(if frameless then 0 else 4) content))
+    ])
 
 let plugin_popup_overlay ctx =
   let open Lui_elements in
@@ -932,6 +938,7 @@ let plugin_popup_overlay ctx =
         let descriptor = surface.Plugin_host.surface_descriptor in
         let width_fraction = Plugin_protocol.surface_width_of descriptor in
         let height_fraction = Plugin_protocol.surface_height_of descriptor in
+        let frameless = Plugin_protocol.surface_chrome_of descriptor = Plugin_protocol.Frameless in
         let sized = width_fraction <> None || height_fraction <> None in
         (* anchored below the toolbar button that opened it — same
            placement as the original v-calendar popup; the popover
@@ -989,12 +996,13 @@ let plugin_popup_overlay ctx =
             ~role:`dialog
             ?target ?target_signal
             ?width:static_width ?height:static_height
-            ~padding:8 ~border_width:1
+            ~padding:(if frameless then 0 else 8)
+            ~border_width:(if frameless then 0 else 1)
             ~border_color:"var(--ls-border-color, hsl(var(--border)))"
-            ~corner_radius:8
+            ~corner_radius:(if frameless then 0 else 8)
             ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
             ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
-            [ plugin_surface_panel ~fill:sized
+            [ plugin_surface_panel ~fill:sized ~frameless
                 (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
         in
         let frame =
@@ -1021,9 +1029,11 @@ let plugin_popup_overlay ctx =
                         ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)))
                 frame
         in
-        Ui_components.with_props
-          [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
-          frame))
+        if frameless then frame
+        else
+          Ui_components.with_props
+            [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
+            frame))
 
 let plugin_surfaces ctx =
   let open Lui_elements in

@@ -68,6 +68,30 @@ let cross_align_of = function
   | Some "start" -> Some `start
   | _ -> None
 
+let overlay_align_of (alignment : Plugin_ui.overlay_alignment) =
+  match alignment with
+  | Plugin_ui.Top_leading -> `top_leading
+  | Top -> `top
+  | Top_trailing -> `top_trailing
+  | Leading -> `leading
+  | Center -> `center
+  | Trailing -> `trailing
+  | Bottom_leading -> `bottom_leading
+  | Bottom -> `bottom
+  | Bottom_trailing -> `bottom_trailing
+
+let overlay_alignment_name (alignment : Plugin_ui.overlay_alignment) =
+  match alignment with
+  | Plugin_ui.Top_leading -> "top-leading"
+  | Top -> "top"
+  | Top_trailing -> "top-trailing"
+  | Leading -> "leading"
+  | Center -> "center"
+  | Trailing -> "trailing"
+  | Bottom_leading -> "bottom-leading"
+  | Bottom -> "bottom"
+  | Bottom_trailing -> "bottom-trailing"
+
 let lui_variant = function
   | Plugin_ui.Default -> `default
   | Primary -> `primary
@@ -88,6 +112,7 @@ let rec fingerprint node buffer =
       chr 'T';
       opt flt style.size; chr ',';
       opt num style.weight; chr ',';
+      opt flt style.line_height; chr ',';
       opt color style.color; chr ',';
       str (if style.mono then "1" else "0"); chr ',';
       opt str style.align
@@ -116,6 +141,19 @@ let rec fingerprint node buffer =
       chr 'X';
       num (String.length tex); chr ':'; str tex;
       str (if display then "1" else "0")
+  | Circle { diameter; fill; stroke; stroke_width } ->
+      chr 'O'; num diameter; chr ','; color fill; chr ',';
+      opt color stroke; chr ','; flt stroke_width
+  | Slider { label; _ } ->
+      chr 'V'; num (String.length label); chr ':'; str label
+  | Overlay { alignment; children } ->
+      chr 'Z'; str (overlay_alignment_name alignment); chr ',';
+      num (Array.length children);
+      Array.iter (fun child -> chr ';'; fingerprint child buffer) children
+  | Aligned { alignment; child } ->
+      chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
+  | Hoverable { child; _ } ->
+      chr 'H'; fingerprint child buffer
   | Column { gap; padding; cross; background; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ',';
@@ -234,9 +272,13 @@ let rec at_path root path =
           at_path row.children.(index) rest
       | Child_index index, Grid grid when index >= 0 && index < Array.length grid.children ->
           at_path grid.children.(index) rest
+      | Child_index index, Overlay overlay when index >= 0 && index < Array.length overlay.children ->
+          at_path overlay.children.(index) rest
       | Child_index index, Button button when index >= 0 && index < Array.length button.children ->
           at_path button.children.(index) rest
       | Child_index 0, Scroll scroll -> at_path scroll.child rest
+      | Child_index 0, Aligned aligned -> at_path aligned.child rest
+      | Child_index 0, Hoverable hoverable -> at_path hoverable.child rest
       | Canvas_key key, Canvas canvas -> (
           match
             Array.find_opt
@@ -326,6 +368,38 @@ let block_embed path uuid editable =
             | Some b -> b
             | None -> assert false) (Signal.value cell)) in
         Tree.block_row_sig ~scope ~editable ~library:false block_signal)))
+
+(* circle geometry uses the standard four-cubic approximation. Fill and
+   stroke share one closed subpath; painting remains a host vector op even
+   when the circle is nested inside a declarative button. *)
+let circle_commands diameter : Lui_elements.paint_path_command list =
+  let radius = float_of_int diameter /. 2. in
+  let kappa = 0.5522847498307936 *. radius in
+  let cx = radius and cy = radius in
+  [ Move_to (cx +. radius, cy)
+  ; Cubic_to
+      (cx +. radius, cy +. kappa, cx +. kappa, cy +. radius, cx, cy +. radius)
+  ; Cubic_to
+      (cx -. kappa, cy +. radius, cx -. radius, cy +. kappa, cx -. radius, cy)
+  ; Cubic_to
+      (cx -. radius, cy -. kappa, cx -. kappa, cy -. radius, cx, cy -. radius)
+  ; Cubic_to
+      (cx +. kappa, cy -. radius, cx +. radius, cy -. kappa, cx +. radius, cy)
+  ; Close ]
+
+let circle_element diameter fill stroke stroke_width =
+  let commands = circle_commands diameter in
+  let fill_op = Lui_elements.fill_path ~commands ~color:fill in
+  let ops =
+    match stroke with
+    | Some stroke when stroke_width > 0. ->
+        [ fill_op
+        ; Lui_elements.stroke_path ~commands ~color:stroke ~width:stroke_width ~cap:`round ~join:`round ]
+    | _ -> [ fill_op ]
+  in
+  Ui_components.with_props
+    [ Ui_components.Prop.pointer_enabled false ]
+    (Lui_elements.paint ~width:(max 1 diameter) ~height:(max 1 diameter) ~ops [])
 
 (* [render_signaled dispatch tree_s path node] renders [node] — the shape
    at mount time — binding lensed props reactively into [tree_s]. Paths
@@ -570,9 +644,15 @@ let rec scale_node zoom node =
           { text with
             style =
               { text.style with
-                size = Option.map (fun size -> size *. zoom) text.style.size } }
+                size = Option.map (fun size -> size *. zoom) text.style.size
+              ; line_height = Option.map (fun line_height -> line_height *. zoom) text.style.line_height } }
+    | Circle circle ->
+        Circle
+          { circle with
+            diameter = scaled_px zoom circle.diameter
+          ; stroke_width = circle.stroke_width *. zoom }
     | Button button -> Button { button with children = children button.children }
-    | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Math _ -> node
+    | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Math _ | Slider _ -> node
     | Image image ->
         let scaled = Option.map (scaled_px zoom) in
         Image
@@ -601,6 +681,9 @@ let rec scale_node zoom node =
             gap = scaled_px zoom grid.gap
           ; padding = scaled_px zoom grid.padding
           ; children = children grid.children }
+    | Overlay overlay -> Overlay { overlay with children = children overlay.children }
+    | Aligned aligned -> Aligned { aligned with child = scale_node zoom aligned.child }
+    | Hoverable hoverable -> Hoverable { hoverable with child = scale_node zoom hoverable.child }
     | Scroll scroll -> Scroll { child = scale_node zoom scroll.child }
     | Spacer { size = Px n } -> Spacer { size = Px (scaled_px zoom n) }
     | Spacer _ -> node
@@ -620,10 +703,13 @@ let rec subtree_has_canvas node =
   | Column column -> children column.children
   | Row row -> children row.children
   | Grid grid -> children grid.children
+  | Overlay overlay -> children overlay.children
   | Button button -> children button.children
+  | Aligned aligned -> subtree_has_canvas aligned.child
+  | Hoverable hoverable -> subtree_has_canvas hoverable.child
   | Scroll scroll -> subtree_has_canvas scroll.child
   | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Divider | Spacer _
-  | Progress _ | Block _ -> false
+  | Progress _ | Block _ | Circle _ | Slider _ -> false
 
 let flex_fill filled =
   if filled then (Some 1., Some 0, Some 0) else (None, None, None)
@@ -637,11 +723,12 @@ let rec render_signaled dispatch tree_s path node =
   match node with
   | Text { content; style } ->
       let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
+      let line_height = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.line_height in
       let font_family = if style.mono then Some "monospace" else None in
       text
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Text text) -> text.content | _ -> content) tree_s)
-        ?font_size ?font_weight:style.weight ?foreground:style.color ?font_family
+        ?font_size ?font_weight:style.weight ?line_height ?foreground:style.color ?font_family
         ?text_alignment:(text_align_of style.align)
         []
   | Button { label; variant; icon; children; _ } ->
@@ -691,6 +778,42 @@ let rec render_signaled dispatch tree_s path node =
   | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
       image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
   | Math { tex; display } -> Logseq_katex.el ~block:false ~display ~tex ()
+  | Circle { diameter; fill; stroke; stroke_width } ->
+      circle_element diameter fill stroke stroke_width
+  | Slider { value; label; _ } ->
+      slider
+        ~value:(reactive (fun tree -> match at_path tree path with
+          | Some (Slider slider) -> slider.value | _ -> value) tree_s)
+        ~label
+        ~on_change:(fun next ->
+          fire (function Slider slider -> Some slider.on_change | _ -> None)
+            (Json.Object ["value", Json.Number next]))
+        []
+  | Overlay { alignment; children } ->
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      overlay ~alignment:(overlay_align_of alignment) ?grow ?min_width ?min_height
+        (List.mapi
+           (fun index child ->
+             let rendered = render_signaled dispatch tree_s (path @ [Child_index index]) child in
+             if index = 0 then rendered
+             else
+               match child with
+               | Aligned aligned -> align (overlay_align_of aligned.alignment) rendered
+               | _ -> rendered)
+           (Array.to_list children))
+  | Aligned { child; _ } ->
+      render_signaled dispatch tree_s (path @ [Child_index 0]) child
+  | Hoverable { child; opacity; _ } ->
+      box
+        ~opacity:(reactive (fun tree -> match at_path tree path with
+          | Some (Hoverable hoverable) -> hoverable.opacity | _ -> opacity) tree_s)
+        ~on_pointer_enter:(fun () ->
+          fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
+            (json_bool "hovered" true))
+        ~on_pointer_leave:(fun () ->
+          fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
+            (json_bool "hovered" false))
+        [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
   | Column { gap; padding; cross; background; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       column ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
@@ -936,8 +1059,9 @@ let render dispatch node =
     match node with
     | Text { content; style } ->
         let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
+        let line_height = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.line_height in
         let font_family = if style.mono then Some "monospace" else None in
-        text ~value:content ?font_size ?font_weight:style.weight
+        text ~value:content ?font_size ?font_weight:style.weight ?line_height
           ?foreground:style.color ?font_family
           ?text_alignment:(text_align_of style.align) []
     | Button { label; on_press; variant; icon; children; _ } ->
@@ -964,6 +1088,29 @@ let render dispatch node =
     | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
         image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
     | Math { tex; display } -> Logseq_katex.el ~block:false ~display ~tex ()
+    | Circle { diameter; fill; stroke; stroke_width } ->
+        circle_element diameter fill stroke stroke_width
+    | Slider { value; label; on_change } ->
+        slider ~value ~label
+          ~on_change:(fun next -> dispatch ~slot:on_change ~args:(Json.Object ["value", Json.Number next]))
+          []
+    | Overlay { alignment; children } ->
+        overlay ~alignment:(overlay_align_of alignment)
+          (List.mapi
+             (fun index child ->
+               let rendered = static child in
+               if index = 0 then rendered
+               else
+                 match child with
+                 | Aligned aligned -> align (overlay_align_of aligned.alignment) rendered
+                 | _ -> rendered)
+             (Array.to_list children))
+    | Aligned { child; _ } -> static child
+    | Hoverable { child; opacity; on_hover } ->
+        box ~opacity
+          ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
+          ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
+          [static child]
     | Column { gap; padding; cross; background; children } ->
         column ~gap ~padding ?cross:(cross_align_of cross) ?background (List.map static (Array.to_list children))
     | Row { gap; padding; cross; background; children } ->
