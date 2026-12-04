@@ -763,34 +763,45 @@ let whiteboard_block uuid ext (b : Model.block) : t =
       (* static cover image — the plugin exports the png alongside every
          scene save; before the first edit the file is empty and the
          preview shows a blank framed area *)
-      (* before the first drawing export the cover png is empty — show a
-         framed placeholder instead of a blank image *)
-      let placeholder () =
-        Logseq_el.el ~key:("wbph-" ^ uuid) ~tag:"div"
+      (* the cover png starts as an empty file — the browser cannot decode
+         it, the img fires error and stays invisible behind the placeholder;
+         after the first export it fires load and swaps in. No db size
+         decoding: the element itself knows whether the image exists *)
+      let placeholder ~overlay key =
+        Logseq_el.el ~key ~tag:"div"
           ~attrs:
             [ "style",
-              "min-height:120px;display:flex;align-items:center;justify-content:center;border:1.5px dashed var(--ls-border-color);border-radius:6px;color:var(--ls-secondary-text-color);font-size:13px;background:var(--ls-secondary-background-color)" ]
+              (if overlay then "position:absolute;inset:0;" else "min-height:120px;")
+              ^ "display:flex;align-items:center;justify-content:center;border:1.5px dashed var(--ls-border-color);border-radius:6px;color:var(--ls-secondary-text-color);font-size:13px;background:var(--ls-secondary-background-color)" ]
           ~text:(I18n.t "asset/whiteboard-empty-preview") []
       in
-      let cover_empty =
-        match b.Model.block_cover_size with
-        | Some n -> n <= 0
-        | None -> true
-      in
       let body =
-        match b.Model.block_cover, cover_empty with
-        | Some cover_uuid, false ->
+        match b.Model.block_cover with
+        | Some cover_uuid ->
             let file = cover_uuid ^ ".png" in
             let st = asset_url_sig ~mime:"image/png" cover_uuid file context in
-            Logseq_el.el ~key:("wbi-" ^ uuid) ~tag:"img"
-              ~attrs_signal_v:
-                (Logseq_el.attrs_signal (Signal.value st) (fun u ->
-                     [ "src", u
-                     ; "style",
-                       "width:100%;max-height:320px;object-fit:contain;display:block;background:var(--ls-secondary-background-color);min-height:120px;border-radius:6px"
-                     ; "draggable", "false" ]))
-              []
-        | _ -> placeholder ()
+            let status = Signal.state context.Lui_ui.ui_scheduler `loading in
+            let combined =
+              Signal.map2 (fun u s -> u, s) (Signal.value st) (Signal.value status)
+            in
+            let img =
+              Logseq_el.el ~key:("wbi-" ^ uuid) ~tag:"img"
+                ~events:"load error"
+                ~on_dom_event:(fun name _payload ->
+                  Runtime.signal_set status (if name = "load" then `ok else `broken))
+                ~attrs_signal_v:
+                  (Logseq_el.attrs_signal combined (fun (u, s) ->
+                       [ "src", u
+                       ; "style",
+                         (if s = `ok then "visibility:visible;" else "visibility:hidden;")
+                         ^ "width:100%;max-height:320px;object-fit:contain;display:block;background:var(--ls-secondary-background-color);min-height:120px;border-radius:6px"
+                       ; "draggable", "false" ]))
+                []
+            in
+            Logseq_el.el ~key:("wbc-" ^ uuid) ~tag:"div"
+              ~attrs:[ "style", "position:relative" ]
+              [ img; placeholder ~overlay:true ("wbph-" ^ uuid) ]
+        | None -> placeholder ~overlay:false ("wbph-" ^ uuid)
       in
       Ui_parts.pressable ~on_press:open_editor
         (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))

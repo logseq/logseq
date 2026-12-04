@@ -437,10 +437,6 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
            | Some (Wire.Bool true) -> Some (min (level + 1) 6)
            | _ -> None))
   ; block_default_collapsed = false
-  ; block_cover_size =
-      (match Wire.get w "logseq.property/cover" with
-       | Some v -> Wire.map_get_int v "logseq.property.asset/size"
-       | None -> None)
   ; block_cover =
       (match Wire.get w "logseq.property/cover" with
        | Some v ->
