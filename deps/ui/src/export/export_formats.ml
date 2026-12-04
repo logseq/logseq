@@ -238,13 +238,54 @@ let inline_html s =
     || (c >= '0' && c <= '9')
     || c = '-' || c = '_'
   in
+  let wrapped_start_at open_ close i =
+    if has open_ i then begin
+      let lo = String.length open_ in
+      let j = find_from close (i + lo) in
+      j > i + lo
+    end
+    else false
+  in
+  let bracket_link_start_at i =
+    if i < n && s.[i] = '[' then begin
+      let j = find_from "](" (i + 1) in
+      if j > i + 1 then begin
+        let k = find_from ")" (j + 2) in
+        k > j + 2
+      end
+      else false
+    end
+    else false
+  in
+  let image_link_start_at i =
+    if has "![" i then begin
+      let j = find_from "](" (i + 2) in
+      if j > i + 2 then begin
+        let k = find_from ")" (j + 2) in
+        k > j + 2
+      end
+      else false
+    end
+    else false
+  in
+  let footnote_ref_start_at i =
+    if has "[^" i then begin
+      let j = find_from "]" (i + 2) in
+      j > i + 2
+    end
+    else false
+  in
   let markup_start_at i =
     if i >= n then false
     else
-      has "[[" i || has "![" i || has "[^" i || s.[i] = '['
-      || has "**" i || has "__" i || has "~~" i || has "++" i
-      || has "^^" i || has "$$" i || has "{{" i || has "_{" i
-      || has "^{" i || s.[i] = '`' || s.[i] = '*' || s.[i] = '_'
+      wrapped_start_at "[[" "]]" i || image_link_start_at i
+      || footnote_ref_start_at i || bracket_link_start_at i
+      || wrapped_start_at "**" "**" i || wrapped_start_at "__" "__" i
+      || wrapped_start_at "~~" "~~" i || wrapped_start_at "++" "++" i
+      || wrapped_start_at "^^" "^^" i || wrapped_start_at "$$" "$$" i
+      || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
+      || wrapped_start_at "^{" "}" i || wrapped_start_at "`" "`" i
+      || wrapped_start_at "*" "*" i || wrapped_start_at "_" "_" i
       || (s.[i] = '#' && i + 1 < n && is_word s.[i + 1])
   in
   let skip_markup_separator i =
