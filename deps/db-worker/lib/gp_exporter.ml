@@ -3127,14 +3127,22 @@ let update_asset_links_in_block_title (block_title : string)
     (fun acc (asset_name, asset_uuid) ->
       let re =
         Regexp.compile
-          ("!?\\[[^\\]]*?\\]\\([^\\)]*?"
+          ("!?\\[([^\\]]*?)\\]\\([^\\)]*?"
            ^ Common_util.escape_regex_chars asset_name
            ^ "\\)(\\{[^}]*\\})?")
       in
       let new_title =
         Regexp.replace_all re
-          ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ ->
-            Page_ref.to_page_ref asset_uuid)
+          ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
+            (* keep any alt text after the embed ref — converting the link
+               to a bare [[uuid]] would silently discard it *)
+            let alt =
+              match groups.(1) with
+              | Some a -> Unicode.trim a
+              | None -> ""
+            in
+            if alt = "" then Page_ref.to_page_ref asset_uuid
+            else Page_ref.to_page_ref asset_uuid ^ " " ^ alt)
           acc
       in
       if Common_util.str_includes new_title asset_name then

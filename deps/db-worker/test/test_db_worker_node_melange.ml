@@ -1919,6 +1919,74 @@ let () =
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
 
+  (* ---- db-worker-node-import-file-graph-asset-alt-text ---- *)
+  (* Regression: embedded asset alt text was silently discarded when the
+     markdown link was rewritten to a [[uuid]] block ref. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-asset-alt-text"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-alt" in
+      let repo = "logseq_db_import_alt_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "assets/this-is-the-file-name.pdf"
+              ; "file/content", str "fake-pdf-bytes" ]
+          ; kvs
+              [ "path", str "pages/Home.md"
+              ; ( "file/content"
+                , str
+                    "- ![This is the alt text](../assets/this-is-the-file-name.pdf)\n" ) ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* all_titles =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str "[:find ?t :where [?e :block/title ?t]]" ] ]
+       in
+       let str_contains s text =
+         let rec contains_at i =
+           if i + String.length text > String.length s then false
+           else if String.sub s i (String.length text) = text then true
+           else contains_at (i + 1)
+         in
+         contains_at 0
+       in
+       let has_alt =
+         List.exists
+           (fun item ->
+             match Wire.as_seq item with
+             | Wire.String s :: _ -> str_contains s "This is the alt text"
+             | _ -> (match item with
+                 | Wire.String s -> str_contains s "This is the alt text"
+                 | _ -> false))
+           (wire_list all_titles)
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       Fest.expect |> Fest.equal has_alt true;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
   (* ---- db-worker-node-import-db-binary ---- *)
   Fest.Promise.test "db-worker-node-import-db-binary" (fun () ->
       let daemon_a = ref None in
