@@ -43,6 +43,11 @@ let read_file path =
   Fun.protect ~finally:(fun () -> close_in ic)
     (fun () -> really_input_string ic (in_channel_length ic))
 
+let write_file path contents =
+  let oc = open_out_bin path in
+  Fun.protect ~finally:(fun () -> close_out_noerr oc)
+    (fun () -> output_string oc contents)
+
 let manifest ?(id = "lifecycle-probe") ?(caps = [ "editor-command"; "editor-read" ]) () =
   let caps = String.concat "," (List.map (fun c -> "\"" ^ c ^ "\"") caps) in
   Printf.sprintf
@@ -262,6 +267,17 @@ let run command_source read_source url_base =
      = Ok "night-owl-test");
   check "theme update autoload clean" (task (Plugin_packages.autoload ()) = []);
   check "active theme update swaps generation"
+    ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#ffffff");
+  let theme_path =
+    Filename.concat
+      (Filename.concat (Filename.concat (Daemon_client.root_dir ()) "plugins") "night-owl-test")
+      "theme.json"
+  in
+  write_file theme_path {|{"specVersion":1,"shared":{"colors":{"text":{"invented":"#fff"}}}}|};
+  let reload_errors = task (Plugin_packages.check_reload ()) in
+  check "invalid theme update reported"
+    (List.exists (fun (id, _) -> id = "night-owl-test") reload_errors);
+  check "invalid theme update keeps previous generation"
     ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#ffffff");
   Plugin_packages.uninstall "night-owl-test";
   check "theme uninstall restores builtin" (Ui_theme.active_theme_id () = None);
