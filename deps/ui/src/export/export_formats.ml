@@ -246,18 +246,16 @@ let html ~indent_unit content =
     pad b depth;
     Buffer.add_string b "<li>";
     Buffer.add_string b (inline_html n.text);
+    Buffer.add_string b "</li>\n";
     match n.kids with
-    | [] -> Buffer.add_string b "</li>\n"
+    | [] -> ()
     | kids ->
-        Buffer.add_char b '\n';
-        pad b (depth + 1);
-        Buffer.add_string b "<ul>\n";
-        List.iter (node (depth + 2)) kids;
-        pad b (depth + 1);
-        Buffer.add_string b "</ul>\n";
         pad b depth;
-        Buffer.add_string b "</li>\n"
+        Buffer.add_string b "<ul>\n";
+        List.iter (node (depth + 1)) kids;
+        pad b depth;
+        Buffer.add_string b "</ul>\n"
   in
   List.iter (node 1) roots;
-  Buffer.add_string b "</ul>\n";
+  Buffer.add_string b "</ul>";
   Buffer.contents b
