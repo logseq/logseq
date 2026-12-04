@@ -2865,13 +2865,20 @@ let () =
          | Some (scroll, grab) when Lui_store.mem store scroll ->
              Some (scrollbar_apply scroll grab y)
          | _ -> scrollbar_drag := None; Some [])
-    | Input.Button_up (_, y, Input.Left, _) when !scrollbar_drag <> None ->
+    | Input.Button_up (x, y, Input.Left, _) when !scrollbar_drag <> None ->
         let state = !scrollbar_drag in
         scrollbar_drag := None;
-        (match state with
-         | Some (scroll, grab) when Lui_store.mem store scroll ->
-             Some (scrollbar_apply scroll grab y)
-         | _ -> Some [])
+        let scroll_actions =
+          match state with
+          | Some (scroll, grab) when Lui_store.mem store scroll ->
+              scrollbar_apply scroll grab y
+          | _ -> []
+        in
+        let pointer_actions =
+          Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects
+            (Input.Move (x, y))
+        in
+        Some (scroll_actions @ pointer_actions)
     | Input.Button_down (_, _, (Input.Middle | Input.Right), _, _) when !scrollbar_drag <> None ->
         scrollbar_drag := None;
         Some []
