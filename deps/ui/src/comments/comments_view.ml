@@ -272,7 +272,7 @@ let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
 
 (* Draft ownership survives worker-driven render remounts. *)
 let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~asset_target ~initial
-    ?on_cancel ?(show_cancel = true) ~on_saved prepare : t =
+    ?on_cancel ?(show_cancel = true) ~on_saved ?placeholder prepare : t =
  Lui_elements.scoped (fun ctx ->
   let draft = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope draft_slot initial in
   let busy = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope saving_slot None in
@@ -383,7 +383,24 @@ let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~
   (row ~style_class:"ls-comment-box" ~gap:8 ~cross:`start ~min_width:0
     [ column ~grow:1. ~min_width:0 ~min_height:34
         ~on_appear:activate ~padding_horizontal:7 ~padding_vertical:5
-        [Editor_surface.mount ~owner uuid scope]
+        [ overlay
+            ([Editor_surface.mount ~owner uuid scope]
+             @ match placeholder with
+               | None -> []
+               | Some placeholder ->
+                   [ if_ ~test:(reactive (fun content editing ->
+                         content = ""
+                         && (match editing with
+                             | Some (e : Editor_state.editing)
+                               when e.Editor_state.uuid = uuid && e.scope = scope
+                                    && e.owner = Editor_state.Explicit_draft owner ->
+                                 (e.Editor_state.model).Edit_model.source = "" && not (Edit_model.composing e.Editor_state.model)
+                             | _ -> true))
+                         (Signal.value draft) (Editor_state.editing_sig ()))
+                       (align `top_leading
+                          (box ~inert:true
+                             [ text ~font_size:"0.875rem" ~line_height:"24px" ~font_weight:400
+                                 ~foreground:"var(--ls-secondary-text-color)" ~value:placeholder [] ])) ]) ]
     ; row ~style_class:"ls-comment-box-actions" ~gap:4 ~cross:`center
         ((match on_cancel, show_cancel with
           | Some _, true ->
@@ -532,6 +549,7 @@ let add_box ~scope area_uuid : t =
           editor_box ~area_uuid ~scope ~asset_target:area_uuid
             ~activation ~current_activation:(fun () -> Runtime.signal_get opened = Some activation)
             ~initial:(load_draft area_uuid) ~show_cancel:false
+            ~placeholder:(I.t "block.comments/placeholder")
             ~on_cancel:(fun () ->
               if Runtime.signal_get opened = Some activation then Runtime.signal_set opened None)
             ~on_saved:(fun () -> ())
@@ -545,6 +563,7 @@ let add_box ~scope area_uuid : t =
         | None ->
           Ui_components.button ~variant:`ghost ~style_class:"ls-comment-reply-placeholder"
             ~min_height:34 ~padding_horizontal:7 ~padding_vertical:5 ~main:`start
+            ~text_alignment:`start
             ~on_appear:(fun _ ->
               if Comments_ops.take_reply_focus_request area_uuid then
                 open_reply ())
@@ -621,6 +640,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
             typography "0.75rem" 400
               (Ui_components.button ~variant:`ghost ~style_class:"ls-comments-summary"
                 ~min_height:30 ~padding_horizontal:10 ~padding_vertical:5 ~main:`start
+                ~text_alignment:`start
                 ~text:(collapsed_label block)
                 ~on_press:(fun _ -> Editor_state.set_collapsed ~scope uuid false) [])
           else header ~scope st block (List.length (comments_of block))) blocks (Editor_state.collapse_sig ())
