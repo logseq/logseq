@@ -64,8 +64,28 @@ let rec take n xs =
   | 0, _ | _, [] -> []
   | n, x :: tl -> x :: take (n - 1) tl
 
-(* cljs search-tabler-icons: fuzzy-search over the display names *)
-let search_icons q = Fuzzy.fuzzy_search ~extract:fst ~limit:100 (icon_items ()) q
+let prepared_icon_items = lazy (
+  Array.map
+    (fun ((display, _name) as item) -> (item, Fuzzy.prepare display))
+    Icon_picker_names.items)
+
+(* cljs search-tabler-icons: fuzzy-search over the display names. The
+   normalized haystacks are stable picker inventory data; computing them
+   for every keystroke blocked typing in the native host. *)
+let search_icons q =
+  let query = Fuzzy.prepare q in
+  Array.to_list (Lazy.force prepared_icon_items)
+  |> List.filter_map (fun ((_, prepared) as entry) ->
+         let score = Fuzzy.score_prepared query prepared in
+         if score > 0.0 then Some (entry, score) else None)
+  |> List.stable_sort (fun (_, a) (_, b) -> Float.compare b a)
+  |> (fun xs ->
+       let rec take_matches n = function
+         | [] -> []
+         | ((item, _), _) :: tl when n > 0 -> item :: take_matches (n - 1) tl
+         | _ -> []
+       in
+       take_matches 100 xs)
 
 (* ---------- frequently used (storage :ui/ls-icons-used) ---------- *)
 
@@ -129,6 +149,24 @@ let preset_color () = Ui_services.storage_get "ls-icon-color-preset"
 type item =
   | Emoji_item of string * string
   | Tabler_item of string * string (* display name, kebab svg name *)
+
+let rec chunks n xs =
+  match xs with
+  | [] -> []
+  | _ -> (
+      let rec split acc i rest =
+        match i, rest with
+        | 0, _ | _, [] -> (List.rev acc, rest)
+        | _, x :: tl -> split (x :: acc) (i - 1) tl
+      in
+      match split [] n xs with
+      | row, rest -> row :: chunks n rest)
+
+let emoji_items entries = List.map (fun (id, name) -> Emoji_item (id, name)) entries
+let tabler_items entries = List.map (fun (display, name) -> Tabler_item (display, name)) entries
+
+let emoji_inventory_rows = lazy (chunks 9 (emoji_items (Emoji_mart.all_emojis ())))
+let tabler_inventory_rows = lazy (chunks 9 (tabler_items (Array.to_list Icon_picker_names.items)))
 
 let tab_name = function
   | Tab_all -> "all"
@@ -247,19 +285,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
              ~style_class:("ui__icon ti ls-icon-" ^ display) [])
   in
 
-  let rec chunks n xs =
-    match xs with
-    | [] -> []
-    | _ -> (
-        let rec split acc i rest =
-          match i, rest with
-          | 0, _ | _, [] -> (List.rev acc, rest)
-          | _, x :: tl -> split (x :: acc) (i - 1) tl
-        in
-        match split [] n xs with
-        | row, rest -> row :: chunks n rest)
-  in
-
   (* Keep item data in the source, and construct cells only for the live
      viewport. Leaving rows release their scopes, tooltips and DOM nodes. *)
   let section label items =
@@ -273,8 +298,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       | Some (display, name) -> Tabler_item (display, name)
       | None -> Tabler_item (name, Icons.kebab name))
   in
-  let emoji_items entries = List.map (fun (id, name) -> Emoji_item (id, name)) entries in
-  let tabler_items entries = List.map (fun (display, name) -> Tabler_item (display, name)) entries in
   let used_section items =
     if items = [] then [] else section (I.t "ui/frequently-used") items
   in
@@ -282,12 +305,12 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     | `Heading label ->
       Ui_components.with_props
         [Ui_components.Prop.line_height "16px"; Ui_components.Prop.padding_bottom 4]
-      (box ~height:22 ~min_height:22 ~margin_left:8 ~padding_horizontal:4 ~style_class:"hd"
+      (box ~height:22 ~min_height:22 ~shrink:0. ~margin_left:8 ~padding_horizontal:4 ~style_class:"hd"
         [text ~as_:`Strong ~style_class:"ls-ep-section-title" ~value:label
           ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
           ~foreground:"var(--lx-gray-07, var(--ls-quaternary-background-color, var(--rx-gray-07)))" []])
     | `Cells items ->
-      row ~gap:4 ~height:36 ~min_width:0
+      row ~gap:4 ~height:36 ~min_height:36 ~min_width:0 ~shrink:0.
         ~padding_horizontal:8 (List.map item_btn items)
   in
 
@@ -368,11 +391,9 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           (if emoji_only then
              used_section (List.filter (function Emoji_item _ -> true | _ -> false) (used_item_data ()))
            else [])
-          @ section (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())])
-              (emoji_items (Emoji_mart.all_emojis ()))
+          @ [ (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())], Lazy.force emoji_inventory_rows) ]
         | Tab_icon ->
-          section (I.tf "icon/icons-count" [string_of_int Icon_picker_names.inventory_count])
-            (tabler_items (icon_items ()))
+          [ (I.tf "icon/icons-count" [string_of_int Icon_picker_names.inventory_count], Lazy.force tabler_inventory_rows) ]
       else
         let icons = if s.tab = Tab_emoji then [] else tabler_items (search_icons s.q) in
         let items = emoji_items s.emoji_results @ icons in
@@ -380,8 +401,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         else section (I.tf "icon/matched-count" [string_of_int (List.length items)]) items
     in
     let static_section (label, rows) =
+      let row_count = List.length rows in
+      let body_height = 8 + (row_count * 36) + (Int.max 0 (row_count - 1) * 4) in
       [render_row (`Heading label);
-       column ~gap:4 ~padding_vertical:4
+       column ~gap:4 ~padding_vertical:4 ~height:body_height ~min_height:body_height ~shrink:0.
          (List.map (fun items -> render_row (`Cells items)) rows)]
     in
     let content =
@@ -395,26 +418,22 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         | [] -> column ~grow:1. []
         | (label, items) :: prefix ->
             let sections =
-              List.concat_map (fun section -> static_section section @ [box ~height:4 []]) (List.rev prefix)
+              List.concat_map (fun section -> static_section section @ [box ~height:4 ~min_height:4 ~shrink:0. []]) (List.rev prefix)
               @ [render_row (`Heading label)]
             in
             if Lui_ui.host context = Lui_protocol.GenericHost then
-              let groups = Array.mapi (fun index rows -> index, rows) (Array.of_list (chunks 6 items)) in
+              let row_data = Array.mapi (fun index items -> index, items) (Array.of_list items) in
               scroll ~grow:1. ~min_height:0 ~padding:0
                 ~foreground_signal:(reactive (fun s ->
                   Option.value s.preset ~default:"inherit") sv)
                 [ column ~gap:0
                     (sections
                      @ [ Virt_list.list ~key_of:(fun (index, _) -> string_of_int index)
-                           ~estimate_size:(fun _ -> 264.) ~initial_rows:2 ~overscan:2
-                           ~render:(fun (_, rows) ->
-                             column ~gap:0
-                               (List.map
-                                  (fun items ->
-                                    box ~height:44 ~padding_vertical:4
-                                      [render_row (`Cells items)])
-                                  rows))
-                           groups ]) ]
+                           ~estimate_size:(fun _ -> 44.) ~initial_rows:8 ~overscan:2
+                           ~render:(fun (_, items) ->
+                             box ~height:44 ~padding_vertical:4
+                               [render_row (`Cells items)])
+                           row_data ]) ]
             else
               let source = Signal.constant sched (List.mapi (fun index row -> index, row) items) in
               column ~grow:1. ~min_height:0 ~gap:0
