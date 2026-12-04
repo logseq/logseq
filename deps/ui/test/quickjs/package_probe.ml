@@ -253,6 +253,16 @@ let run command_source read_source url_base =
   check "theme activation succeeds" (Plugin_packages.activate_theme "night-owl-test");
   check "theme active generation" (Ui_theme.active_theme_id () = Some "night-owl-test");
   check "theme snapshot applied" ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#d6deeb");
+  let updated_theme_document =
+    {|{"specVersion":1,"appearance":"adaptive","shared":{"colors":{"text":{"primary":"#403f53"}}},"modes":{"dark":{"colors":{"text":{"primary":"#ffffff"}}}}}|}
+  in
+  check "theme update install succeeds"
+    (Plugin_packages.install_files ~theme_text:(Some updated_theme_document)
+       ~manifest_text:theme_manifest ~main_text:""
+     = Ok "night-owl-test");
+  check "theme update autoload clean" (task (Plugin_packages.autoload ()) = []);
+  check "active theme update swaps generation"
+    ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#ffffff");
   Plugin_packages.uninstall "night-owl-test";
   check "theme uninstall restores builtin" (Ui_theme.active_theme_id () = None);
 

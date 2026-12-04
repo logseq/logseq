@@ -206,6 +206,19 @@ let validate_theme_package pkg entry =
                | Error error -> Error (Theme_compile.error_name error)))
     with _ -> Error "theme:invalid-json"
 
+(* ---------- portable theme activation ---------- *)
+
+let requested_theme_mode () =
+  match Ui_services.theme_mode () with
+  | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
+  | mode -> mode
+
+let reapply_theme () = Settings_view.apply_theme_dom (requested_theme_mode ())
+
+let install_active_theme id compiled =
+  Ui_theme.install_theme ~theme_id:id ?forced_mode:compiled.Theme_compile.forced_mode
+    ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ()
+
 let load_package pkg =
   let open Plugin_manifest in
   let manifest = pkg.manifest in
@@ -226,6 +239,15 @@ let load_package pkg =
             Hashtbl.replace theme_catalog manifest.id compiled;
             pkg.loaded <- Some Theme;
             pkg.load_error <- None;
+            (* A successfully validated replacement is a new immutable
+               generation. If this package is the active preference, install
+               and repaint that generation as part of the same load outcome;
+               failed validation never reaches this point, so the previous
+               active generation remains visible. *)
+            if active_theme_pref () = Some manifest.id then begin
+              install_active_theme manifest.id compiled;
+              reapply_theme ()
+            end;
             Ui_task.resolve (Ok ()))
     | Headless | Webview _ ->
     let main_path = Filename.concat pkg.dir manifest.main in
@@ -363,19 +385,6 @@ let rec load_all pkgs errors =
           in
           load_all rest errors)
 
-(* ---------- portable theme activation ---------- *)
-
-let requested_theme_mode () =
-  match Ui_services.theme_mode () with
-  | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
-  | mode -> mode
-
-let reapply_theme () = Settings_view.apply_theme_dom (requested_theme_mode ())
-
-let install_active_theme id compiled =
-  Ui_theme.install_theme ~theme_id:id ?forced_mode:compiled.Theme_compile.forced_mode
-    ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ()
-
 let activate_theme id =
   match find id, Hashtbl.find_opt theme_catalog id with
   | Some pkg, Some compiled
@@ -437,14 +446,6 @@ let check_reload () =
         else begin
           unload_package pkg;
           Ui_task.bind (load_package pkg) (fun result ->
-              (match result, active_theme_pref (), Hashtbl.find_opt theme_catalog id with
-               | Ok (), Some active_id, Some compiled when active_id = id ->
-                   (* a valid update is one immutable generation swap; an
-                      invalid document never reaches the catalog, so the
-                      previously active generation stays visible *)
-                   install_active_theme id compiled;
-                   reapply_theme ()
-               | _ -> ());
               let errors =
                 match result with
                 | Ok () -> errors
