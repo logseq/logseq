@@ -186,6 +186,14 @@ let handle_incoming (data : Js.Json.t) (source : Js.Json.t) =
       | _ -> ())
   | _ -> ()
 
+(* the ready source must be the contentWindow of a host-rendered iframe
+   whose src is this plugin's entry — otherwise any frame in the page
+   could post a forged ready envelope, rebind the plugin's transport to
+   itself and wipe its event subscriptions *)
+let frame_owns_source : Js.Json.t -> string -> bool =
+  [%mel.raw
+    "function (source, entry) { var frames = document.querySelectorAll('iframe'); for (var i = 0; i < frames.length; i++) { if (frames[i].contentWindow === source) { var src = frames[i].getAttribute('src') || ''; return src === entry || src.slice(-(entry.length + 1)) === '/' + entry; } } return false; }"]
+
 (* ready needs the raw event source — the frame window becomes the
    reply/event transport for that instance *)
 let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
@@ -200,13 +208,15 @@ let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
           match Hashtbl.find_opt instances id with
           | None -> ()
           | Some instance ->
-              (* a fresh frame is always a new subscription lifecycle:
-                 the previous frame (if any) can never receive events
-                 again, so release its subscriptions before the new one
-                 subscribes — otherwise remounting collides with the
-                 zombie registrations and the plugin errors out *)
-              Plugin_broker.clear_events instance.broker instance.session;
-              bind_source id source)
+              if frame_owns_source source instance.entry then begin
+                (* a fresh frame is always a new subscription lifecycle:
+                   the previous frame (if any) can never receive events
+                   again, so release its subscriptions before the new one
+                   subscribes — otherwise remounting collides with the
+                   zombie registrations and the plugin errors out *)
+                Plugin_broker.clear_events instance.broker instance.session;
+                bind_source id source
+              end)
       | _ -> ())
   | _ -> ()
 
