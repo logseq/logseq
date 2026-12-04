@@ -605,6 +605,26 @@ let mime_of_ext ext =
   | "pdf" -> "application/pdf"
   | _ -> "application/octet-stream"
 
+(* plugin writes (scene/cover saves) rewrite asset files in place —
+   re-resolve the object url for any mounted sig whose file stem matches *)
+let () =
+  Asset_store.on_asset_written := (fun ~repo:r ~name ->
+    if r = repo () then
+      match String.index_opt name '.' with
+      | Some i when i > 0 ->
+          let stem = String.sub name 0 i in
+          (match Hashtbl.find_opt asset_url_sigs stem with
+           | Some st ->
+               let mime = mime_of_ext (String.sub name (i + 1) (String.length name - i - 1)) in
+               ignore
+                 ((let ( let* ) p f = Js.Promise.then_ f p in
+                   let* url = Asset_store.object_url ~repo:r ~name ~mime in
+                   Runtime.signal_set st url;
+                   Js.Promise.resolve ())
+                  |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+           | None -> ())
+      | _ -> ())
+
 let asset_url_sig ~mime uuid file context =
   match Hashtbl.find_opt asset_url_sigs uuid with
   | Some st -> st
