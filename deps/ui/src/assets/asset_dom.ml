@@ -755,7 +755,10 @@ let whiteboard_block uuid ext (b : Model.block) : t =
         let cover =
           match b.Model.block_cover with
           | Some c -> "/" ^ c ^ ".png"
-          | None -> ""
+          | None -> (
+              match Hashtbl.find_opt Runtime.whiteboard_cover_hints uuid with
+              | Some c -> "/" ^ c ^ ".png"
+              | None -> "")
         in
         Ui_services.nav_set_hash
           (Runtime.nav_hash ("#/plugin/" ^ plugin_id ^ "/" ^ scene ^ cover))

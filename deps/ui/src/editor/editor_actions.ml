@@ -4183,6 +4183,7 @@ let create_whiteboard_asset ext =
            let cover_uuid = Ui_services.env_random_uuid () in
            let empty = u8_of_binary "" in
            let* checksum = Platform.sha256_hex empty in
+           Hashtbl.replace Runtime.whiteboard_cover_hints uuid cover_uuid;
            created := Some (uuid, cover_uuid, checksum);
            let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
            let* () = Platform.pfs_ensure_dir pfs dir in
