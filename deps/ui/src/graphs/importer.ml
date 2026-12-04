@@ -299,6 +299,39 @@ let prepare_file_graph_import ~invalid_config files =
   let* entries = read_files [] entries in
   Js.Promise.resolve (config, entries, List.rev ignored)
 
+(* Per-file failure surfacing: the terminal result carries the exporter's
+   error notifications ("Import failed on <path> ...") and the first capped
+   ignored-file entries, so the user can see which file failed and why. *)
+let import_issue_details result =
+  let notification_msgs =
+    match Wire.get result "notifications" with
+    | Some (Wire.Array items) ->
+      List.filter_map (fun item -> Wire.map_get_string item "msg") items
+    | _ -> []
+  in
+  let file_lines key =
+    match Wire.get result key with
+    | Some (Wire.Array items) ->
+      List.filter_map
+        (fun item ->
+          match Wire.map_get_string item "path" with
+          | Some path ->
+            let reason =
+              match Option.bind (Wire.get item "reason") Wire.as_keyword with
+              | Some reason -> reason
+              | None -> "ignored"
+            in
+            Some (path ^ " · " ^ reason)
+          | None -> None)
+        items
+    | _ -> []
+  in
+  let lines =
+    notification_msgs @ file_lines "ignored-files-detail"
+    @ file_lines "ignored-assets-detail"
+  in
+  match lines with [] -> None | _ -> Some (String.concat "\n" lines)
+
 let run_file_graph_import repo config files =
   let previous_repo = (Runtime.model ()).Model.repo in
   let attaching = ref false in
@@ -323,7 +356,13 @@ let run_file_graph_import repo config files =
      | Import_success -> ()
      | Import_warning ->
          partial := true;
-         Toast.warning (T.t "import/partial-import-warning")
+         Toast.warning (T.t "import/partial-import-warning");
+         (match import_issue_details result with
+          | Some details ->
+              Dialogs_state.ask ~title:(T.t "import/partial-import-warning")
+                ~desc:"" ~details ~autofocus_confirm:false
+                ~on_confirm:(fun () -> ()) ()
+          | None -> ())
      | Import_failure ->
          let status map =
            match Option.bind (Wire.get map "status") Wire.as_keyword with
@@ -337,6 +376,12 @@ let run_file_graph_import repo config files =
                | Some n -> string_of_int n | None -> "missing")
               (match Wire.get result "validation" with
                | Some validation -> status validation | None -> "missing"));
+         (match import_issue_details result with
+          | Some details ->
+              Dialogs_state.ask ~title:(T.t "import/import-error")
+                ~desc:"" ~details ~autofocus_confirm:false
+                ~on_confirm:(fun () -> ()) ()
+          | None -> ());
          import_error "Directory import did not complete");
     attaching := false;
     (* A persisted graph must be visible even if navigation is interrupted. *)

@@ -6168,18 +6168,33 @@ let export_doc_files (conn : conn) (raw_doc_files : BM.t list)
        match get_string f "path" with
        | Some path ->
          check_import_cancelled options;
-         import_hls_linked_pdf_assets path options
-         >>= fun tx ->
-         if tx = [] then Eff.pure ()
-         else (
-           let db = Datascript.db conn in
-           let ops = List.map (bm_tx_op db) tx in
-           let report =
-             Db_tx.transact ~tx_meta:(imported_tx_meta (Some path)) conn ops
-           in
-           save_from_bm_tx tx options;
-           options.on_tx_report report;
-           Eff.pure ())
+         (import_hls_linked_pdf_assets path options
+          >>= fun tx ->
+          if tx = [] then Eff.pure ()
+          else (
+            let db = Datascript.db conn in
+            let ops = List.map (bm_tx_op db) tx in
+            let report =
+              Db_tx.transact ~tx_meta:(imported_tx_meta (Some path)) conn ops
+            in
+            save_from_bm_tx tx options;
+            options.on_tx_report report;
+            Eff.pure ()))
+         |> Fun.flip Eff.catch (fun error ->
+            options.notify_user
+              [ ( "msg"
+                , String
+                    ("Import failed on " ^ path ^ " with error:\n"
+                     ^ Printexc.to_string error) )
+              ; ("level", kw "error")
+              ; ( "ex-data"
+                , Map
+                    [ (kw "path", String path)
+                    ; (kw "error", String (Printexc.to_string error)) ]) ];
+            options.import_state.ignored_files :=
+              [ ("path", String path); ("reason", kw "export-failed") ]
+              :: !(options.import_state.ignored_files);
+            Eff.pure ())
        | None -> Eff.pure ())
      annotation_files
    >>= fun () ->

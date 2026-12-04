@@ -389,13 +389,27 @@ let compact_import_result ?(preview = false) (result : BM.t) (notifications : BM
            | _ -> false)
          files)
   in
+  let cap xs =
+    (* Terminal results stay bounded: enough entries for the user to act on,
+       full lists are still available in scan/preview mode. *)
+    if List.length xs > 20 then
+      let rec take n = function
+        | x :: rest when n > 0 -> x :: take (n - 1) rest
+        | _ -> []
+      in
+      take 20 xs
+    else xs
+  in
   let details =
     if preview then
       [ "ignored-files-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_files)
       ; "ignored-assets-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_assets)
       ; "ignored-properties-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_props)
       ; "validation-errors-detail", Wire.Array validation_errors ]
-    else []
+    else
+      [ "ignored-files-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_files))
+      ; "ignored-assets-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_assets))
+      ; "ignored-properties-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_props)) ]
   in
   Wire.kw_map
     ([ ("org-file-count", Wire.Int org_file_count)
