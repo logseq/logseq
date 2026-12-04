@@ -704,7 +704,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         Sidebar_state.favorite_drop_at st ~source x y
     | _ -> ()
   in
-  let finish_drag_at x y shift =
+  let finish_drag_at x y =
     (match !origin, p.Model.page_uuid with
      | Some (repo, _, start_y), Some source when !dragged ->
          Sidebar_state.favorite_drop_at st ~source x y;
@@ -727,13 +727,12 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
          let commit_preview = inside_sidebar && row_target <> None in
          Sidebar_state.finish_favorite_drag st ~repo ~source ~to_end
            ~commit_preview
-     | Some (repo, _, _), _ when not !dragged && Runtime.repo () = repo ->
-         go_page shift
      | _ -> ());
     origin := None;
     clear_drag_listeners ()
   in
   let cancel_drag () =
+    dragged := true;
     origin := None;
     clear_drag_listeners ();
     Runtime.signal_set st.Sidebar_state.favorite_drop None
@@ -747,15 +746,19 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         (Ui_services.get ()).dom.subscribe_window_event name handler
       in
       drag_unsubscribes :=
-        [ subscribe "pointermove" (fun ev -> drag_move_at ev.x ev.y)
+        [ subscribe "pointermove" (fun ev ->
+            if ev.buttons land 1 <> 0 then drag_move_at ev.x ev.y
+            else cancel_drag ())
         ; subscribe "pointerup" (fun ev ->
             if ev.Ui_services.button = 0 then
-              finish_drag_at ev.x ev.y ev.shift)
+              finish_drag_at ev.x ev.y)
         ; subscribe "pointercancel" (fun _ -> cancel_drag ())
+        ; subscribe "blur" (fun _ -> cancel_drag ())
+        ; subscribe "keydown" (fun ev ->
+            if ev.key = Some "Escape" then cancel_drag ())
         ]
     end
   in
-  let drag_cancel _ = cancel_drag () in
   let lp_ref =
     match p.Model.page_uuid with
     | Some u -> u
@@ -795,7 +798,16 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     else trigger
   in
   Lui_elements.scoped (fun ctx ->
-  Signal.on_unmount ctx.Lui_ui.ui_scope cancel_drag;
+  let scope = ctx.Lui_ui.ui_scope in
+  Signal.on_unmount scope cancel_drag;
+  let in_pointer_order handle detail =
+    (* The native host queues window events and dispatches typed presses
+       synchronously. Use the same queue so a press cannot overtake motion. *)
+    if native && not recent then
+      Ui_services.timers_later ~ms:0 (fun () ->
+        if not (Signal.scope_is_disposed scope) then handle detail)
+    else handle detail
+  in
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let on_hover value =
     if native then Some (fun _ -> Signal.set hovered value) else None
@@ -818,16 +830,17 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
       ?on_pointer_enter:(on_hover true) ?on_pointer_leave:(on_hover false)
       ~data_attrs:[("tabindex", "0")]
     [ navigation_opacity
-        (arm_press ~on_press_detail:(fun ev ->
-             match ev with
-             | d ->
-                 (* Captured Favorites complete through PointerUp. *)
-                 if recent then go_page (d.Lui_protocol.modifiers land 2 <> 0))
-          (box ~style_class:"sidebar-page-navigation" ~pointer_capture:(not recent)
+        (* Window listeners finish reorders, leaving the row's press target
+           available for clicks that did not become a drag. *)
+        (arm_press ~on_press_detail:(in_pointer_order (fun d ->
+             if (recent || not !dragged)
+                && Option.for_all (fun (repo, _, _) -> Runtime.repo () = repo) !origin then
+               go_page (d.Lui_protocol.modifiers land 2 <> 0)))
+          (box ~style_class:"sidebar-page-navigation"
             ~data_attrs:
               [ ("data-lp-ref", lp_ref)
               ; ("data-lp-recent", if recent then "1" else "0") ]
-            ~on_pointer_down:drag_down ~on_pointer_cancel:drag_cancel
+            ~on_pointer_down:(in_pointer_order drag_down)
             [ row ~cross:`center ~main:`space_between
            ~style_class:"link-item group"
            ~background:(reactive (function
