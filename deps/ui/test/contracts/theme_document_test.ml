@@ -208,10 +208,38 @@ let test_scale_alias_cycle () =
   in
   expect_error "mutual scale step cycle rejected" "theme:reference-cycle" mutual
 
+
+(* Regression: a mode overriding a shared length with a different unit
+   deep-merged both unit keys into one object, which validate_length then
+   rejected — valid themes never loaded. Leaf values replace atomically. *)
+let test_mode_unit_replacement () =
+  let doc =
+    obj
+      [ "specVersion", num 1.
+      ; "shared", obj
+          [ "typography", obj [ "body", obj [ "size", obj [ "px", num 16. ] ] ] ]
+      ; "modes", obj
+          [ "dark", obj
+              [ "typography", obj [ "body", obj [ "size", obj [ "em", num 1.1 ] ] ] ] ]
+      ]
+  in
+  match Theme_document.validate doc with
+  | Error error ->
+      failwith ("mode unit replacement rejected: " ^ Theme_document.error_name error
+                ^ " — " ^ Theme_document.error_detail error)
+  | Ok document ->
+      check "dark size replaces rather than merges"
+        (Theme_document.value_at "typography.body.size" document.Theme_document.dark
+         = Some (obj [ "em", num 1.1 ]));
+      check "light keeps shared size"
+        (Theme_document.value_at "typography.body.size" document.Theme_document.light
+         = Some (obj [ "px", num 16. ]))
+
 let () =
   test_valid_merge ();
   test_malformed ();
   test_manifest_kind ();
   test_compile_and_generation ();
   test_night_owl_fixture ();
-  test_scale_alias_cycle ()
+  test_scale_alias_cycle ();
+  test_mode_unit_replacement ()

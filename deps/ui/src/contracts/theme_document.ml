@@ -684,21 +684,32 @@ let validate_references tree =
           loop [] exprs)
 
 
-let rec merge_json base override =
-  match base, override with
-  | Json.Object base_entries, Json.Object override_entries ->
-      let rec apply entries = function
-        | [] -> entries
-        | (key, value) :: rest ->
-            let entries =
-              match List.assoc_opt key entries with
-              | Some old -> (key, merge_json old value) :: List.remove_assoc key entries
-              | None -> entries @ [ key, value ]
-            in
-            apply entries rest
-      in
-      Json.Object (apply base_entries override_entries)
-  | _, override -> override
+(* Mode trees merge over the shared tree schema-aware: group positions
+   merge per key, but a leaf value is atomic. A mode that changes a shared
+   length from {"px": 16} to {"em": 1.1} must replace the value — deep
+   merging object leaves would retain both unit keys, and every leaf
+   validator rightfully rejects that chimera, so valid themes never
+   loaded. *)
+let rec merge_tokens schema base override =
+  match schema with
+  | Leaf _ -> override
+  | Group fields -> (
+      match base, override with
+      | Json.Object base_entries, Json.Object override_entries ->
+          let rec apply entries = function
+            | [] -> entries
+            | (key, value) :: rest ->
+                let entries =
+                  match List.assoc_opt key entries, List.assoc_opt key fields with
+                  | Some old, Some child_schema ->
+                      (key, merge_tokens child_schema old value) :: List.remove_assoc key entries
+                  | Some _, None -> (key, value) :: List.remove_assoc key entries
+                  | None, _ -> entries @ [ key, value ]
+                in
+                apply entries rest
+          in
+          Json.Object (apply base_entries override_entries)
+      | _ -> override)
 
 let validate_font_asset entries =
   let* () = require_keys "assets.fonts" [ "id"; "family"; "path"; "weight"; "style" ] entries in
@@ -825,7 +836,7 @@ let validate json =
     in
     let mode_tree name =
       match List.assoc_opt name mode_entries with
-      | Some tree -> merge_json shared tree
+      | Some tree -> merge_tokens token_schema shared tree
       | None -> shared
     in
     let light = mode_tree "light" in
