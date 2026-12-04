@@ -98,14 +98,14 @@
     (outliner-page/delete! conn target-uuid)
     (is (true? (recycle/restore! conn target-uuid)))
     (let [link (d/entity @conn link-id)]
-      (is (= title (:block/raw-title link)))
+      (is (= title (:v (first (d/datoms @conn :eavt link-id :block/title)))))
       (is (= [target-uuid] (mapv :block/uuid (:block/refs link)))))))
 
 (deftest permanent-delete-unlinks-recycled-namespace-pages
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "Host"}
                 :blocks [{:block/title "Link"}]}])
-        [_ child-uuid] (outliner-page/create! conn "Parent/Child" {:split-namespace? true})
+        [_ child-uuid] (outliner-page/create! conn "Parent/R&D $& Notes" {:split-namespace? true})
         child (d/entity @conn [:block/uuid child-uuid])
         parent-uuid (:block/uuid (:block/parent child))
         link-id (:db/id (db-test/find-block-by-content @conn "Link"))
@@ -114,7 +114,7 @@
     (outliner-page/delete! conn parent-uuid)
     (is (true? (recycle/permanently-delete! conn parent-uuid)))
     (is (nil? (d/entity @conn [:block/uuid child-uuid])))
-    (is (= "See Child" (:block/raw-title (d/entity @conn link-id))))))
+    (is (= "See R&D $& Notes" (:v (first (d/datoms @conn :eavt link-id :block/title)))))))
 
 (deftest retrying-restore-keeps-the-restored-page-in-its-namespace
   (let [conn (db-test/create-conn-with-blocks [])
