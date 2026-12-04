@@ -187,19 +187,26 @@
         (swap! conn assoc :max-tx max-tx))
       conn)))
 
-(defn- reload-conn-from-storage!
+(defn reload-conn-from-storage!
+  "Reloads a stored connection in place, preserving listeners. Call after any
+  enclosing storage transaction has rolled back. Returns nil for an in-memory conn."
+  [conn]
+  (when-some [storage (storage/storage @conn)]
+    (let [restored (or (restore-storage-conn storage)
+                       (throw (ex-info "Stored connection has no root to restore" {})))]
+      (swap! (:atom conn) merge (select-keys @(:atom restored) [:db :tx-tail :db-last-stored])))))
+
+(defn- recover-from-store-failure!
   "A store that throws, in any storage and at any point, leaves the in-memory
   db ahead of or apart from what the storage holds. Its b-tree nodes can be
   marked as stored without their rows on disk, so the next store would write
   a root that points at missing rows, and its tail bookkeeping no longer
   matches the stored root. Continue from what the storage holds."
   [conn]
-  (when-some [storage (storage/storage @conn)]
-    (try
-      (when-some [restored (restore-storage-conn storage)]
-        (swap! (:atom conn) merge (select-keys @(:atom restored) [:db :tx-tail :db-last-stored])))
-      (catch :default e
-        (log/error :reload-conn-from-storage-failed {:error (str e)})))))
+  (try
+    (reload-conn-from-storage! conn)
+    (catch :default e
+      (log/error :reload-conn-from-storage-failed {:error (str e)}))))
 
 (defn- transact-reloading-on-failure!
   "d/transact! for a write that skips the pipeline. d/transact! stores before it
@@ -212,7 +219,7 @@
       (when (and (not (identical? db @conn))
                  (not (:skip-store? @conn))
                  (not (:skip-store? tx-meta)))
-        (reload-conn-from-storage! conn))
+        (recover-from-store-failure! conn))
       (throw e))))
 
 (defn- transact-sync
@@ -241,7 +248,7 @@
                   (try
                     (dc/store-after-transact! conn tx-report)
                     (catch :default e
-                      (reload-conn-from-storage! conn)
+                      (recover-from-store-failure! conn)
                       (throw e)))
                   (dc/run-callbacks conn tx-report)
                   tx-report)
@@ -428,7 +435,7 @@
           (catch :default e
             ;; Continue from the storage, not from db-before: the failed store
             ;; can have marked nodes db-before shares as stored
-            (reload-conn-from-storage! conn)
+            (recover-from-store-failure! conn)
             (vreset! *stored? true)
             (throw e)))
         (vreset! *stored? true)
