@@ -293,7 +293,12 @@
     (apply merge m)))
 
 (defn- convert-page-if-journal-impl
-  "Convert journal file name to user' custom date format"
+  "Convert journal file name to user' custom date format.
+
+  File graphs keep `:block/name` on the default formatter so journal refs stay
+  findable when the configured formatter changes. DB graphs override name in
+  `page-name-string->map` (and the worker pipeline) to the current title-format;
+  lookup of older names still goes through `:block/journal-day`."
   [original-page-name date-formatter & {:keys [export-to-db-graph?]}]
   (when original-page-name
     (let [page-name (common-util/page-name-sanity-lc original-page-name)
