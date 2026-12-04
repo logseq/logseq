@@ -388,7 +388,15 @@ let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~
              @ match placeholder with
                | None -> []
                | Some placeholder ->
-                   [ if_ ~test:(reactive (fun content -> content = "") (Signal.value draft))
+                   [ if_ ~test:(reactive (fun content editing ->
+                         content = ""
+                         && (match editing with
+                             | Some (e : Editor_state.editing)
+                               when e.Editor_state.uuid = uuid && e.scope = scope
+                                    && e.owner = Editor_state.Explicit_draft owner ->
+                                 (e.Editor_state.model).Edit_model.source = "" && not (Edit_model.composing e.Editor_state.model)
+                             | _ -> true))
+                         (Signal.value draft) (Editor_state.editing_sig ()))
                        (align `top_leading
                           (box ~inert:true
                              [ text ~font_size:"0.875rem" ~line_height:"24px" ~font_weight:400
