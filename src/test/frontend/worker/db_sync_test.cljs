@@ -8,7 +8,9 @@
    [datascript.storage :as ds-storage]
    [frontend.common.crypt :as crypt]
    [frontend.test.noise :as test-noise]
+   [frontend.worker.db-core :as db-core]
    [frontend.worker.db-listener :as db-listener]
+   [frontend.worker.db.migrate :as db-migrate]
    [frontend.worker-common.util :as worker-util]
    [frontend.worker.handler.page :as worker-page]
    [frontend.worker.pipeline :as worker-pipeline]
@@ -3422,6 +3424,51 @@
               (#'sync-handler/apply-tx-entry! server-conn tx-entry))
             (is (= (sync-checksum/recompute-checksum @conn)
                    (sync-checksum/recompute-checksum @server-conn)))))))))
+
+(deftest journal-title-migration-survives-sync-rebase-test
+  (async done
+    (let [conn (db-test/create-conn-with-blocks [{:page {:build/journal 20241216}}])
+          journal-id (:db/id (ldb/get-journal-page-by-day @conn 20241216))
+          updated-at 1734393600000
+          client-ops-conn (new-client-ops-db)
+          server-sql (make-storage-sql)]
+      (d/transact! conn [[:db/add journal-id :block/title "Dec 16th, 2024"]
+                         [:db/add journal-id :block/name "dec 16th, 2024"]
+                         [:db/retract journal-id :block/created-at]
+                         [:db/add journal-id :block/updated-at updated-at]
+                         [:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd"]
+                         [:db/add :logseq.kv/schema-version :kv/value {:major 65 :minor 35}]])
+      (let [server-conn (d/conn-from-datoms (d/datoms @conn :eavt) (d/schema @conn)
+                                           {:storage (sync-storage/new-sqlite-storage server-sql)})
+            server #js {:sql server-sql :conn server-conn :schema-ready true}]
+        (-> (with-datascript-conns
+              conn client-ops-conn
+              (fn []
+                ;; Graph startup queues migration reports before attaching its listeners.
+                (d/unlisten! conn ::listen-db)
+                (p/let [_ (#'db-core/<handle-migrate-result-local-txs! test-repo (db-migrate/migrate conn))
+                        _ (is (= #{:db-migrate} (set (map :outliner-op (sync-apply/pending-txs test-repo)))))
+                        _ (#'sync-apply/apply-remote-txs! test-repo nil
+                                                        [{:tx-data [{:db/ident :logseq.kv/graph-remote?
+                                                                     :kv/value true}]}])]
+                  (let [entries (mapv (fn [{:keys [tx tx-id outliner-op]}]
+                                        {:tx (sqlite-util/write-transit-str tx)
+                                         :tx-id tx-id
+                                         :outliner-op outliner-op})
+                                      (sync-apply/pending-txs test-repo))
+                        response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                                   (sync-handler/handle-tx-batch! server nil entries 0))]
+                    (is (= "tx/batch/ok" (:type response)) (pr-str (:error-detail response)))
+                    (is (= "2024-12-16" (:block/title (d/entity @server-conn journal-id))))
+                    (doseq [db [@conn @server-conn]]
+                      (let [journal (d/entity db journal-id)]
+                        (is (= updated-at (:block/created-at journal)))
+                        (is (= updated-at (:block/updated-at journal)))))))))
+            (p/catch (fn [error] (is false (str error))))
+            (p/finally (fn []
+                         (.close client-ops-conn)
+                         (.close server-sql)
+                         (done))))))))
 
 (deftest snapshot-roundtrip-first-page-and-block-after-upload-keeps-server-checksum-in-sync-test
   (testing "freshly uploaded graph storage roundtrip keeps the first page/block tx in sync"

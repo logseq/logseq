@@ -296,12 +296,10 @@
        (not= :batch-import-edn (:outliner-op tx-meta))))
 
 (defn- tx-meta-outliner-op
-  [tx-meta]
-  (if (= :fix (:original-outliner-op tx-meta))
-    :fix
-    (or (:outliner-op tx-meta)
-        (when (:db-migrate? tx-meta)
-          :db-migrate))))
+  [{:keys [original-outliner-op outliner-op db-migrate?]}]
+  (if (contains? #{:fix :db-migrate} original-outliner-op)
+    original-outliner-op
+    (or outliner-op (when db-migrate? :db-migrate))))
 
 (defn- apply-tx-meta
   [remote-tx]
