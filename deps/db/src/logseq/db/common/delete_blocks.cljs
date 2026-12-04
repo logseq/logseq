@@ -24,16 +24,14 @@
                             replacement))))
 
 (defn- build-retracted-tx
-  ([retracted-blocks]
-   (build-retracted-tx retracted-blocks #{}))
-  ([retracted-blocks extra-retract-ids]
+  [retracted-blocks extra-retract-ids skip-ref-title-rewrite?]
   (let [refs (->> (mapcat (fn [block] (:block/_refs block)) retracted-blocks)
                   (common-util/distinct-by :db/id))
         retract-ids (into (set (map :db/id retracted-blocks)) extra-retract-ids)]
     (mapcat
      (fn [ref]
        (let [id (:db/id ref)
-             replaced-title (when-not (contains? retract-ids id)
+             replaced-title (when-not (or skip-ref-title-rewrite? (contains? retract-ids id))
                               (when-let [raw-title (entity-plus/lookup-kv-then-entity ref :block/raw-title)]
                                 (reduce
                                  (fn [raw-title block]
@@ -47,7 +45,7 @@
                   replaced-title
                   (conj [:db/add id :block/title replaced-title]))]
          tx))
-     refs))))
+     refs)))
 
 (defn- block-entity?
   [entity]
@@ -222,7 +220,7 @@
     txs))
 
 (defn- direct-cleanup-tx
-  [entities]
+  [entities skip-ref-title-rewrite?]
   (let [retracted-ref-targets (filter #(or (block-entity? %)
                                            (and (entity-util/page? %)
                                                 (entity-util/recycled? %)))
@@ -252,12 +250,12 @@
                                           history-entities)
                                  (keep :db/id)
                                  set)
-        retracted-tx (build-retracted-tx retracted-ref-targets cleanup-retract-ids)
+        retracted-tx (build-retracted-tx retracted-ref-targets cleanup-retract-ids skip-ref-title-rewrite?)
         delete-views (map (fn [view] [:db/retractEntity (:db/id view)]) view-entities)]
     (vec (concat retracted-tx delete-views retracted-history-self-tx retract-history-tx retract-reactions-tx))))
 
 (defn- build-cleanup-tx
-  [db txs]
+  [db txs skip-ref-title-rewrite?]
   (let [initial-entities (concat (retracted-entities db txs)
                                  (property-history-ref-retracted-entities db txs))]
     (loop [pending-entities initial-entities
@@ -266,12 +264,12 @@
       (if-let [entities (seq (remove #(contains? seen-ids (:db/id %))
                                      pending-entities))]
         (let [seen-ids' (into seen-ids (map :db/id) entities)
-              next-tx (direct-cleanup-tx entities)]
+              next-tx (direct-cleanup-tx entities skip-ref-title-rewrite?)]
           (recur (retracted-entities db next-tx) seen-ids' (into cleanup-tx next-tx)))
         (distinct cleanup-tx)))))
 
 (defn update-refs-history
   "When an entity is deleted, related property history, views and reactions
    are deleted"
-  [db txs _opts]
-  (seq (build-cleanup-tx db txs)))
+  [db txs {:keys [skip-ref-title-rewrite?]}]
+  (seq (build-cleanup-tx db txs skip-ref-title-rewrite?)))
