@@ -199,7 +199,14 @@ let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
       | Some (Json.String "logseq-plugin"), Some (Json.String "ready"), Some (Json.String id) -> (
           match Hashtbl.find_opt instances id with
           | None -> ()
-          | Some _instance -> bind_source id source)
+          | Some instance ->
+              (* a fresh frame is always a new subscription lifecycle:
+                 the previous frame (if any) can never receive events
+                 again, so release its subscriptions before the new one
+                 subscribes — otherwise remounting collides with the
+                 zombie registrations and the plugin errors out *)
+              Plugin_broker.clear_events instance.broker instance.session;
+              bind_source id source)
       | _ -> ())
   | _ -> ()
 
@@ -233,7 +240,12 @@ let name instance = instance.name
 let detach id =
   match Hashtbl.find_opt instances id with
   | None -> ()
-  | Some _instance -> unbind_source id
+  | Some instance ->
+      unbind_source id;
+      (* a detached frame can never receive events again; release the
+         subscriptions so a remount subscribes cleanly instead of being
+         rejected as a duplicate *)
+      Plugin_broker.clear_events instance.broker instance.session
 
 (* ---------- web wiring ---------- *)
 

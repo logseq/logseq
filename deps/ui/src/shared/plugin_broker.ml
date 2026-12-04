@@ -151,6 +151,13 @@ let events t session =
   require_owner t session;
   session.events
 
+(* a transport that can no longer deliver events must release the
+   session's subscriptions — webview instances use this on detach so a
+   remounted frame can subscribe afresh instead of colliding with its
+   own undeliverable registrations *)
+let clear_events t session =
+  if session_current t session then session.events <- []
+
 let chrome_callback t session ~key =
   require_owner t session;
   if session.closed then Error Cancelled
