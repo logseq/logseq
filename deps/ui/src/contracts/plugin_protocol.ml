@@ -62,7 +62,7 @@ type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
   | Navigate_journal of string
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -723,6 +723,7 @@ let event_kind_of_string = function
   | "settings" -> Ok Event_settings_changed
   | "theme" -> Ok Event_theme_changed
   | "graph" -> Ok Event_graph_changed
+  | "key" -> Ok Event_key
   | _ -> Error Invalid_request
 
 (* asset writes carry payloads far beyond the generic message budget, so

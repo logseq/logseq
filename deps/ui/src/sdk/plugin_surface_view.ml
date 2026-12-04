@@ -71,14 +71,14 @@ let rec fingerprint node buffer =
       chr 'L';
       num (String.length label); chr ':'; str label;
       num (String.length url_target); chr ':'; str url_target
-  | Column { gap; padding; cross; children } ->
+  | Column { gap; padding; cross; background; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
-      opt str cross; chr ',';
+      opt str cross; chr ','; opt color background; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; cross; children } ->
+  | Row { gap; padding; cross; background; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
-      opt str cross; chr ',';
+      opt str cross; chr ','; opt color background; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
@@ -98,8 +98,10 @@ let rec fingerprint node buffer =
       chr 'K';
       num (String.length uuid); chr ':'; str uuid;
       str (if editable then "1" else "0")
-  | Canvas { children; on_viewport } ->
+  | Canvas { children; background; offset_x; offset_y; scale; on_pointer; on_viewport } ->
       chr 'N';
+      opt color background; chr ','; flt offset_x; chr ','; flt offset_y; chr ','; flt scale; chr ',';
+      str (match on_pointer with Some _ -> "1" | None -> "0");
       str (match on_viewport with Some _ -> "1" | None -> "0");
       num (Array.length children);
       Array.iter
@@ -247,7 +249,7 @@ let positioned_element x y elem =
     elem
 
 let positioned_canvas_node key x y elem =
-  positioned_element x y (box ~key [elem])
+  positioned_element x y (box ~key ~style_class:"plugin-canvas-child" [elem])
 
 (* connector paint: the typed vector paint primitive. Commands are
    authored relative to the path origin; the paint element is sized to
@@ -302,11 +304,44 @@ let path_paint_element origin_x origin_y commands stroke stroke_width =
              [ Ui_components.Prop.pointer_enabled false ]
              (Lui_elements.paint ~width ~height ~ops [])) ]
 
-let canvas_container children =
+let canvas_container ?background ?on_pointer_down ?on_pointer_move ?on_pointer_up children =
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.overflow `hidden ]
-    (box ~grow:1. ~container_relative_frame:`both children)
+    (box ~grow:1. ~container_relative_frame:`both ?background
+       ~style_class:"plugin-canvas" ~pointer_capture:true
+       ?on_pointer_down ?on_pointer_move ?on_pointer_up children)
+
+let canvas_pointer_args phase previous detail =
+  let open Lui_protocol in
+  let delta_x, delta_y =
+    match previous with
+    | Some (x, y) -> detail.x -. x, detail.y -. y
+    | None -> 0., 0.
+  in
+  Json.Object
+    [ "type", Json.String phase
+    ; "x", Json.Number detail.x
+    ; "y", Json.Number detail.y
+    ; "deltaX", Json.Number delta_x
+    ; "deltaY", Json.Number delta_y
+    ; "button", Json.Number (float_of_int detail.button)
+    ; "ctrl", Json.Bool (detail.modifiers land 1 <> 0)
+    ; "shift", Json.Bool (detail.modifiers land 2 <> 0)
+    ; "meta", Json.Bool (detail.modifiers land 4 <> 0)
+    ; "alt", Json.Bool false ]
+
+let viewport_args viewport =
+  let offset_x, offset_y, scale = viewport in
+  Json.Object
+    [ "offsetX", Json.Number offset_x
+    ; "offsetY", Json.Number offset_y
+    ; "scale", Json.Number scale ]
+
+let viewport_transform_style (offset_x, offset_y, scale) =
+  [ "style", Printf.sprintf
+      "transform:translate(%.6gpx,%.6gpx) scale(%.6g);transform-origin:0 0;position:absolute;left:0;top:0"
+      offset_x offset_y scale ]
 
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
@@ -368,12 +403,12 @@ let rec render_signaled dispatch tree_s path node =
             (json_bool "checked" checked))
         []
   | Link { label; url_target } -> link ~url:url_target ~text:label []
-  | Column { gap; padding; cross; children } ->
-      column ~gap ~padding ?cross:(cross_align_of cross)
+  | Column { gap; padding; cross; background; children } ->
+      column ~gap ~padding ?cross:(cross_align_of cross) ?background
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
-  | Row { gap; padding; cross; children } ->
-      row ~gap ~padding ?cross:(cross_align_of cross)
+  | Row { gap; padding; cross; background; children } ->
+      row ~gap ~padding ?cross:(cross_align_of cross) ?background
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
            (Array.to_list children))
   | Grid { columns; gap; padding; children } ->
@@ -392,19 +427,63 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Progress progress) -> progress.value | _ -> value) tree_s)
         []
-  | Canvas { children; on_viewport = _ } ->
-      let rendered =
-        Array.to_list children
-        |> List.mapi (fun index child ->
-             match child with
-             | Canvas_node { key; x; y; child } ->
-                 [ positioned_canvas_node key x y
-                     (render_signaled dispatch tree_s (path @ [index]) child) ]
-             | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
-                 path_paint_element x y commands stroke stroke_width)
-        |> List.concat
-      in
-      canvas_container rendered
+  | Canvas { children; background; offset_x; offset_y; scale; _ } ->
+      Lui_elements.scoped (fun ctx ->
+        let scheduler = ctx.Lui_ui.ui_scheduler in
+        let viewport_st = Signal.state scheduler (offset_x, offset_y, scale) in
+        let viewport_s = Signal.value viewport_st in
+        let last_pointer = ref None in
+        let pan_start = ref None in
+        let fire_pointer phase detail =
+          let previous = !last_pointer in
+          last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
+          fire (function Canvas canvas -> canvas.on_pointer | _ -> None)
+            (canvas_pointer_args phase previous detail)
+        in
+        let fire_viewport () =
+          fire (function Canvas canvas -> canvas.on_viewport | _ -> None)
+            (viewport_args (Runtime.signal_get viewport_st))
+        in
+        let on_pointer_down detail =
+          last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
+          pan_start := Some (detail.x, detail.y, Runtime.signal_get viewport_st);
+          fire_pointer "down" detail
+        and on_pointer_move detail =
+          let previous = !last_pointer in
+          last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
+          (match !pan_start with
+           | Some (start_x, start_y, (start_offset_x, start_offset_y, start_scale))
+             when detail.target_class = "plugin-canvas" ->
+               Runtime.signal_set viewport_st
+                 ( start_offset_x +. (detail.x -. start_x)
+                 , start_offset_y +. (detail.y -. start_y)
+                 , start_scale );
+               fire_viewport ()
+           | Some _ | None -> ());
+          fire (function Canvas canvas -> canvas.on_pointer | _ -> None)
+            (canvas_pointer_args "move" previous detail)
+        and on_pointer_up detail =
+          pan_start := None;
+          fire_pointer "up" detail
+        in
+        let rendered =
+          Array.to_list children
+          |> List.mapi (fun index child ->
+               match child with
+               | Canvas_node { key; x; y; child } ->
+                   [ positioned_canvas_node key x y
+                       (render_signaled dispatch tree_s (path @ [index]) child) ]
+               | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                   path_paint_element x y commands stroke stroke_width)
+          |> List.concat
+        in
+        let world =
+          box ~data_attrs:(reactive viewport_transform_style viewport_s) rendered
+        in
+        match background with
+        | Some background ->
+            canvas_container ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up [world]
+        | None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up [world])
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
@@ -442,10 +521,10 @@ let render dispatch node =
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
     | Link { label; url_target } -> link ~url:url_target ~text:label []
-    | Column { gap; padding; cross; children } ->
-        column ~gap ~padding ?cross:(cross_align_of cross) (List.map static (Array.to_list children))
-    | Row { gap; padding; cross; children } ->
-        row ~gap ~padding ?cross:(cross_align_of cross) (List.map static (Array.to_list children))
+    | Column { gap; padding; cross; background; children } ->
+        column ~gap ~padding ?cross:(cross_align_of cross) ?background (List.map static (Array.to_list children))
+    | Row { gap; padding; cross; background; children } ->
+        row ~gap ~padding ?cross:(cross_align_of cross) ?background (List.map static (Array.to_list children))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
     | Scroll { child } -> scroll [static child]
@@ -456,7 +535,7 @@ let render dispatch node =
         | Fraction f -> spacer ~grow:f []
         | Hug -> spacer [])
     | Progress { value } -> progress ~value []
-    | Canvas { children; on_viewport = _ } ->
+    | Canvas { children; background; _ } ->
         let rendered =
           Array.to_list children
           |> List.map (fun child ->
@@ -467,7 +546,9 @@ let render dispatch node =
                    path_paint_element x y commands stroke stroke_width)
           |> List.concat
         in
-        canvas_container rendered
+        (match background with
+         | Some background -> canvas_container ~background rendered
+         | None -> canvas_container rendered)
     | Block { uuid; editable } -> block_embed [] uuid editable
   in
   static node

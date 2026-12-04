@@ -156,6 +156,18 @@ let () =
     (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", cb 7.]) true;
   check_decode "canvas viewport malformed callback"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", str "hack"]) false;
+  check_decode "canvas input props valid"
+    (obj ["type", str "canvas"; "children", Json.Array [||];
+       "background", str "accent-1"; "offsetX", num 12.5; "offsetY", num (-4.);
+       "scale", num 1.25; "onPointer", cb 6.]) true;
+  check_decode "canvas rejects zero scale"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "scale", num 0.]) false;
+  check_decode "canvas pointer malformed callback"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "onPointer", str "hack"]) false;
+  check_decode "container background valid"
+    (obj ["type", str "column"; "background", str "#223344"; "children", Json.Array [||]]) true;
+  check_decode "container background invalid"
+    (obj ["type", str "row"; "background", str "red;evil"; "children", Json.Array [||]]) false;
   check_decode "canvas unknown key rejected"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "html", str "evil"]) false;
   (* depth cap: build nesting deeper than max_depth *)

@@ -62,8 +62,8 @@ type node =
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
   | Link of { label : string; url_target : string }
-  | Column of { gap : int; padding : int; cross : string option; children : node array }
-  | Row of { gap : int; padding : int; cross : string option; children : node array }
+  | Column of { gap : int; padding : int; cross : string option; background : color option; children : node array }
+  | Row of { gap : int; padding : int; cross : string option; background : color option; children : node array }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
   | Scroll of { child : node }
   | Divider
@@ -75,6 +75,11 @@ type node =
        sidebar uses — plugins never reimplement block rendering *)
   | Canvas of {
       children : canvas_child array;
+      background : color option;
+      offset_x : float;
+      offset_y : float;
+      scale : float;
+      on_pointer : callback_ref option;
       on_viewport : callback_ref option;
     }
     (* drawing surface with its own top-left-origin coordinate space.
@@ -365,6 +370,13 @@ and decode_canvas_children budget depth obj =
   | _ -> Error (Invalid_field "children")
 
 and decode_kind budget depth kind obj =
+  let background_of () =
+    match List.assoc_opt "background" obj with
+    | None -> Ok None
+    | Some (Json.String color) when valid_color color -> Ok (Some color)
+    | Some (Json.String color) -> Error (Invalid_color color)
+    | Some _ -> Error (Invalid_field "background")
+  in
   let finish allowed node_result =
     match unknown_keys ("type" :: allowed) obj with
     | [] -> node_result
@@ -433,17 +445,17 @@ and decode_kind budget depth kind obj =
                let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                Ok (Grid { columns; gap; padding; children }))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "children" ]
-        (match decode_children budget depth obj with
-         | Error error -> Error error
-         | Ok children ->
+      finish [ "gap"; "padding"; "cross"; "background"; "children" ]
+        (match decode_children budget depth obj, background_of () with
+         | Error error, _ | _, Error error -> Error error
+         | Ok children, Ok background ->
              let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let cross = (match List.assoc_opt "cross" obj with
                | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
                | _ -> None) in
-             if kind = "column" then Ok (Column { gap; padding; cross; children })
-             else Ok (Row { gap; padding; cross; children }))
+             if kind = "column" then Ok (Column { gap; padding; cross; background; children })
+             else Ok (Row { gap; padding; cross; background; children }))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -505,10 +517,25 @@ and decode_kind budget depth kind obj =
          | Some _ -> Error (Invalid_field "uuid")
          | None -> Error (Invalid_field "uuid"))
   | "canvas" ->
-      finish [ "children"; "onViewport" ]
-        (match get_callback "onViewport" obj, decode_canvas_children budget depth obj with
-         | Ok on_viewport, Ok children -> Ok (Canvas { children; on_viewport })
-         | Error error, _ | _, Error error -> Error error)
+      let viewport_number key default validate =
+        match List.assoc_opt key obj with
+        | None -> Ok default
+        | Some (Json.Number value) when validate value -> Ok value
+        | Some _ -> Error (Invalid_field key)
+      in
+      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "onPointer"; "onViewport" ]
+        (match get_callback "onViewport" obj, get_callback "onPointer" obj,
+               decode_canvas_children budget depth obj, background_of (),
+               viewport_number "offsetX" 0. valid_canvas_coordinate,
+               viewport_number "offsetY" 0. valid_canvas_coordinate,
+               viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.) with
+         | Ok on_viewport, Ok on_pointer, Ok children, Ok background,
+           Ok offset_x, Ok offset_y, Ok scale ->
+             Ok (Canvas { children; background; offset_x; offset_y; scale; on_pointer; on_viewport })
+         | Error error, _, _, _, _, _, _ | _, Error error, _, _, _, _, _
+         | _, _, Error error, _, _, _, _ | _, _, _, Error error, _, _, _
+         | _, _, _, _, Error error, _, _ | _, _, _, _, _, Error error, _
+         | _, _, _, _, _, _, Error error -> Error error)
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
@@ -531,5 +558,6 @@ let rec callbacks node =
         | Canvas_node positioned -> callbacks positioned.child
         | Canvas_path _ -> []
       in
-      (match canvas.on_viewport with Some slot -> [ slot ] | None -> [])
+      (match canvas.on_pointer with Some slot -> [ slot ] | None -> [])
+      @ (match canvas.on_viewport with Some slot -> [ slot ] | None -> [])
       @ List.concat_map child_callbacks (Array.to_list canvas.children)

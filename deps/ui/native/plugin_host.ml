@@ -52,7 +52,17 @@ let fire_route_changed (_ : Model.route) = ()
    cycle; the shape must match Sdk_api.api_fn *)
 let api_methods = []
 
-let setup () = ()
+let popup_keydown_hook = ref (fun (_ : Js.Json.t) -> ())
+let key_listener_installed = ref false
+
+let setup () =
+  if not !key_listener_installed then begin
+    key_listener_installed := true;
+    (* capture phase: a plugin popup owns the keyboard while open, so
+       plugin strokes never fall through to editor/global shortcuts *)
+    Platform.add_document_listener ~capture:true "keydown" (fun event ->
+      !popup_keydown_hook event)
+  end
 
 let palette_commands () : Commands_data.cmd list = []
 
@@ -405,6 +415,42 @@ let rec fire_event ?only kind args =
               let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
               Plugin_runner.fire_event runner kind ~args services reads)) 0)
   end
+
+let json_string_field event key =
+  match getf event key with
+  | value -> (match Js.Json.decodeString value with Some value -> value | None -> "")
+
+let json_bool_field event key =
+  match Js.Json.decodeBoolean (getf event key) with
+  | Some value -> value
+  | None -> false
+
+let popup_keydown event =
+  match !(Popup_visible.st) with
+  | None -> ()
+  | Some cell -> (
+      match Runtime.signal_get cell with
+      | Some (plugin_id, _, _) ->
+          let key = json_string_field event "key" in
+          let args =
+            Json.Object
+              [ "key", Json.String key
+              ; "code", Json.String (json_string_field event "code")
+              ; "shift", Json.Bool (json_bool_field event "shiftKey")
+              ; "ctrl", Json.Bool (json_bool_field event "ctrlKey")
+              ; "alt", Json.Bool (json_bool_field event "altKey")
+              ; "meta", Json.Bool (json_bool_field event "metaKey")
+              ; "repeat", Json.Bool (json_bool_field event "repeat") ]
+          in
+          fire_event ~only:plugin_id Plugin_protocol.Event_key args;
+          (* The QuickJS invocation cannot synchronously return a consume
+             flag. Escape is therefore delivered to both sides: it is not
+             prevented here, so the host popover/default key path can still
+             close the popup while the plugin receives the same stroke. *)
+          if key <> "Escape" then Platform.request_prevent ()
+      | None -> ())
+
+let () = popup_keydown_hook := popup_keydown
 
 let fire_theme_mode_changed mode =
   fire_event Plugin_protocol.Event_theme_changed

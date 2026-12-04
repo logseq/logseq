@@ -210,6 +210,32 @@ export interface UiSurfaceDescriptor {
 }
 
 export type UiEventHandler = (args: Data) => unknown
+export interface UiKeyEvent {
+  readonly key: string
+  readonly code: string
+  readonly shift: boolean
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly meta: boolean
+  readonly repeat: boolean
+}
+export interface UiPointerEvent {
+  readonly type: 'down' | 'move' | 'up' | 'cancel'
+  readonly x: number
+  readonly y: number
+  readonly deltaX: number
+  readonly deltaY: number
+  readonly button: number
+  readonly shift: boolean
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly meta: boolean
+}
+export interface UiViewport {
+  readonly offsetX: number
+  readonly offsetY: number
+  readonly scale: number
+}
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
   readonly type: 'node' | 'path'
@@ -870,14 +896,14 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; background?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; background?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -907,14 +933,22 @@ export const ui = surface({
      paths. Children come from ui.positioned/ui.path so paths cannot escape
      the canvas coordinate space. */
   canvas(
-    props: { children?: unknown[]; onViewport?: UiEventHandler } | unknown[],
+    props: {
+      children?: unknown[]
+      background?: unknown
+      offsetX?: unknown
+      offsetY?: unknown
+      scale?: unknown
+      onPointer?: UiEventHandler
+      onViewport?: UiEventHandler
+    } | unknown[],
     children?: unknown[]
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
-    checkedKeys(props as UiProps, ['children', 'onViewport'], 'canvas')
+    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'onPointer', 'onViewport'], 'canvas')
     if (
-      props.onViewport !== undefined &&
-      typeof props.onViewport !== 'function'
+      (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
+      (props.onPointer !== undefined && typeof props.onPointer !== 'function')
     )
       failure('Invalid_request')
     return frozenNode('canvas', {
@@ -1033,13 +1067,14 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'settings' | 'theme' | 'graph'
+type EventKind = 'settings' | 'theme' | 'graph' | 'key'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   settings: [],
   theme: [],
   graph: [],
+  key: [],
 }
-const eventSubscribed: Record<EventKind, boolean> = { settings: false, theme: false, graph: false }
+const eventSubscribed: Record<EventKind, boolean> = { settings: false, theme: false, graph: false, key: false }
 
 function onHostEvent(
   kind: EventKind,
@@ -1458,6 +1493,13 @@ export const logseq = surface({
     async setPopupVisible(key: string, visible: boolean): Promise<void> {
       if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
       await call((host) => host.setSurfaceVisible(key, visible))
+    },
+    /* Popup keyboard input. The host delivers keydown while this plugin's
+       popup surface is open and suppresses host shortcuts for that stroke.
+       Delivery is asynchronous through the QuickJS event bridge, so Escape
+       also performs its host default (popup dismissal) in v1. */
+    onKey(handler: (event: UiKeyEvent) => unknown): Promise<void> {
+      return onHostEvent('key', handler as (payload: Record<string, unknown>) => unknown)
     },
   }),
   App: surface({

@@ -43,7 +43,7 @@ type surface_kind = Panel | Popup
 type surface_descriptor
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
 type asset_encoding = Asset_utf8 | Asset_base64
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
