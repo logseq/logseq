@@ -23,7 +23,6 @@ for dir in "$demos"/*/; do
   rm -rf "static/plugins/$plugin"
   mkdir -p "static/plugins/$plugin"
   cp -r "$dir/dist/." "static/plugins/$plugin/"
-  cp "$dir/manifest.json" "static/plugins/$plugin/manifest.json"
   plugins="$plugins\"$plugin\", "
 done
 printf '{ "plugins": [%s] }\n' "${plugins%, }" > static/plugins/index.json
