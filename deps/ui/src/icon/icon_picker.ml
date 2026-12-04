@@ -422,18 +422,22 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
               @ [render_row (`Heading label)]
             in
             if Lui_ui.host context = Lui_protocol.GenericHost then
-              let row_data = Array.mapi (fun index items -> index, items) (Array.of_list items) in
+              let groups = Array.mapi (fun index rows -> index, rows) (Array.of_list (chunks 4 items)) in
               scroll ~grow:1. ~min_height:0 ~padding:0
                 ~foreground_signal:(reactive (fun s ->
                   Option.value s.preset ~default:"inherit") sv)
                 [ column ~gap:0
                     (sections
                      @ [ Virt_list.list ~key_of:(fun (index, _) -> string_of_int index)
-                           ~estimate_size:(fun _ -> 44.) ~initial_rows:8 ~overscan:2
-                           ~render:(fun (_, items) ->
-                             box ~height:44 ~padding_vertical:4
-                               [render_row (`Cells items)])
-                           row_data ]) ]
+                           ~estimate_size:(fun _ -> 176.) ~initial_rows:2 ~overscan:2
+                           ~render:(fun (_, rows) ->
+                             column ~gap:0
+                               (List.map
+                                  (fun items ->
+                                    box ~height:44 ~padding_vertical:4
+                                      [render_row (`Cells items)])
+                                  rows))
+                           groups ]) ]
             else
               let source = Signal.constant sched (List.mapi (fun index row -> index, row) items) in
               column ~grow:1. ~min_height:0 ~gap:0

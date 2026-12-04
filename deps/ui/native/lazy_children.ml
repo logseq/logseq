@@ -107,7 +107,7 @@ let lazy_children ~key ~uuid ~min_height ~render : t =
   let near_sig = (Signal.value (near)) in
   register_force ctx uuid near;
   (Virt_list.lazy_row ~node_key:key ~style_class:"block-children" ~key:uuid
-    ~estimate_size:(fun _ -> min_height) near near_sig (render ())))
+    ~estimate_size:(fun _ -> min_height) near near_sig render))
 
 (* Parse the uuids array out of a batched lazy-mount payload. *)
 let uuids_of_payload payload =
@@ -181,7 +181,7 @@ let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
              let near_sig = Logseq_el.own row_ctx (Signal.value near) in
              let node = Lui_elements.mount row_ctx (Virt_list.lazy_row ~node_key:uuid ~key:uuid ~estimate_size:(fun _ -> estimate_height b)
                ~pinned:(fun () -> pinned uuid)
-               near near_sig (mount bs)) in
+               near near_sig (fun () -> mount bs)) in
              on_scroll_target row_ctx uuid (fun () ->
                let node = Lui_runtime.canonical_node row_ctx.Lui_ui.ui_application node in
                Dom_ext.el_scroll_into_view
