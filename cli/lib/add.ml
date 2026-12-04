@@ -672,6 +672,7 @@ let insert_opts = function
              (kw "sibling?", Edn_util.bool false);
              (kw "bottom?", Edn_util.bool true);
              (kw "keep-uuid?", Edn_util.bool true);
+             (kw "replace-empty-target?", Edn_util.bool false);
              (kw "outliner-op", kw "insert-blocks");
            |])
   | First_child ->
@@ -688,6 +689,7 @@ let insert_opts = function
            [|
              (kw "sibling?", Edn_util.bool true);
              (kw "keep-uuid?", Edn_util.bool true);
+             (kw "replace-empty-target?", Edn_util.bool false);
              (kw "outliner-op", kw "insert-blocks");
            |])
 
