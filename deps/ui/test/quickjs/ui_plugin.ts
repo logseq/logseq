@@ -16,6 +16,10 @@ void logseq.ready(async () => {
         text.value = 'opened'
       }
       void open()
+      /* Surface export is intentionally fire-and-forget here, matching
+         mark-map's menu action: the host operation must complete without
+         requiring the plugin to keep its event invocation open. */
+      void logseq.UI.exportSurfacePng('main', 'probe.png')
     }
   )
   await logseq.App.registerShortcut(

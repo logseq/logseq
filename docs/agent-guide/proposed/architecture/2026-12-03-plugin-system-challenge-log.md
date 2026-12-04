@@ -759,3 +759,54 @@ exactly one delivery with summed deltas and latest position transformed
 through the canvas viewport, and a post-drain tick starts a fresh
 unmerged accumulation. `scripts/check-quickjs-sdk.sh` (read, command, UI
 and package probes) and the native `dune build` are green.
+
+## 2026-12-04 — PNG export surface lookup used reload-only keys
+
+Device repro: in mark-map's control menu, clicking Save as PNG immediately
+closed the popup, removed the plugin toolbar entry, produced no save dialog or
+file, and logged `invoke end (Unsupported)` followed by
+`runtime closed: Unsupported`.
+
+The first two failure hypotheses were false. The plugin bundle and
+`libs/src/LSPlugin.quickjs.ts` both contained `UI.exportSurfacePng`; the QuickJS
+host object exposed `exportSurfacePng` as operation 54; the protocol decoder,
+reply variant and broker service were present; and the manifest's
+`editor-command` grant satisfied the broker capability gate. The Unsupported was
+therefore not an SDK-vocabulary or manifest failure.
+
+Root cause: round12's renderer tried to find the mounted surface by scanning the
+retained store for `key = plugin-surface-<plugin>/<surface>`. LUI positional keys
+are reconciliation-only reload metadata: `Lui_ui.key` writes
+`runtime_reload_keys`, not a `KeyValue` scene property, so the scan never found a
+popup surface. `Host_export_png.render` returned `None`, the shell mapped that to
+`Unsupported`, and the plugin's fire-and-forget promise rejection was unhandled,
+which killed the QuickJS runtime and removed the surface/chrome. The correct
+queryable identity already existed on the surface container:
+`accessibility-identifier = sbi-plugin-<plugin>/<surface>`. The renderer now uses
+that identifier and then selects the descendant `plugin-canvas` as before.
+
+This is the same structural lesson as the wheel-handler regression: runtime
+metadata needed by the host must be a queryable scene/data property, never a
+reload key. It is also why surface-level harnesses must drive the operation in
+the plugin's real fire-and-forget shape. `test/quickjs/ui_probe.ml` now installs
+an exporter hook, invokes the toolbar callback whose handler calls
+`void logseq.UI.exportSurfacePng('main', 'probe.png')`, verifies that the hook
+receives exactly that plugin/surface/filename triple, and verifies that the
+runtime remains current and error-free. The plugin additionally catches and logs
+export rejection so a future platform export failure cannot become an unhandled
+rejection that kills the runtime; this is defense in depth, not the root fix.
+
+Destination decision: upstream mark-map uses the browser download flow for PNG
+(and SVG). The native host's normal save-file dialog is the equivalent host-owned
+destination, so export does not write into graph assets. SVG remains documented
+rather than implemented: upstream serializes a live browser SVG DOM, whereas the
+portable host canvas is typed paint plus native widgets and the retained scene
+lowers text to glyph bitmaps. There is no faithful cheap vector-scene serializer
+to expose as `exportSurfaceSvg` yet.
+
+Validation: `cd deps/ui && eval $(opam env) && dune build` green;
+`ocaml_host/host_requests_test.exe` green, including a direct retained-store
+regression for accessibility-identifier surface lookup;
+`deps/ui/scripts/check-quickjs-sdk.sh` green, including the new fire-and-forget
+export probe. Device verification of the actual save dialog and pixels remains
+pending because this pass is harness-level.

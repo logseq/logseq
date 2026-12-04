@@ -30,17 +30,19 @@ let node_has_class store id wanted =
   | None -> false
   | Some classes -> List.mem wanted (String.split_on_char ' ' classes)
 
-(* A portable plugin surface mounts under the deterministic key
-   plugin-surface-<plugin>/<surface>; its canvas child is the exportable
-   content. Returning the canvas rather than the surface deliberately
+(* A portable plugin surface carries the deterministic accessibility
+   identifier sbi-plugin-<plugin>/<surface>. The positional key with the
+   same text is reload-only reconciliation metadata and never reaches the
+   retained store, so it cannot be used to find the mounted surface.
+   The canvas child is the exportable content: returning it deliberately
    excludes panel chrome and overlay controls from the image. *)
 let find_plugin_surface_canvas store plugin surface_key =
-  let wanted_key = "plugin-surface-" ^ plugin ^ "/" ^ surface_key in
+  let wanted_identifier = "sbi-plugin-" ^ plugin ^ "/" ^ surface_key in
   let surface = ref 0 in
   Lui_store.iter_preorder store (fun id ->
       if !surface = 0 then
-        match Lui_store.string_prop store id "key" with
-        | Some key when key = wanted_key -> surface := id
+        match Lui_store.string_prop store id "accessibility-identifier" with
+        | Some identifier when identifier = wanted_identifier -> surface := id
         | _ -> ());
   if !surface = 0 then None
   else begin

@@ -10,6 +10,19 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Root)
+    ; CreateNode (2, Box)
+    ; InsertChild (1, 2, 0)
+    ; SetProp (2, AccessibilityIdentifier, StringValue "sbi-plugin-mark-map/main")
+    ; CreateNode (3, Box)
+    ; InsertChild (2, 3, 0)
+    ; SetProp (3, StyleClass, StringValue "plugin-canvas") ];
+  check "Plugin surface export uses the queryable accessibility identifier"
+    (Host_export_png.find_plugin_surface_canvas store "mark-map" "main" = Some 3)
+
+let () =
   check
     "The linked LUI SDK lacks menu-trigger background support. Refresh it with \
      deps/ui/scripts/install-opam-deps.sh in the active opam switch and check \

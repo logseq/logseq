@@ -582,12 +582,26 @@ let run path =
   (* first-open regression shape: the toolbar handler performs an async
      editor read and only then writes view state. The invocation must
      retain its host context through that whole continuation so the final
-     tree push is accepted rather than dropped as context-free. *)
+     tree push is accepted rather than dropped as context-free. The same
+     callback fire-and-forgets a surface export, matching the mark-map
+     menu; the operation must reach the installed host exporter even
+     though the plugin does not await it. *)
+  let exported = ref [] in
+  Plugin_broker.surface_export_png_hook :=
+    (fun plugin key filename ->
+      exported := (Plugin_protocol.plugin_id_value plugin, key, filename) :: !exported;
+      Ok ());
   spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
   Plugin_host.invoke_chrome_toolbar ~id:"ui-probe" ~key:"probe-toolbar";
   spin (fun () -> text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
   check "async chrome read can push the resulting tree"
     (text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
+  spin (fun () -> !exported <> []);
+  check "fire-and-forget surface export reaches host operation"
+    (List.mem ("ui-probe", "main", "probe.png") !exported);
+  check "runtime survives fire-and-forget surface export"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

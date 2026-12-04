@@ -65,7 +65,7 @@ Important correction to the earlier inventory: numeric depth keys are original b
 
 Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed. Host keyed-canvas re-root corruption (missing new root, stale duplicate labels, close/reopen ghost superposition) is fixed host-side by resolving lensed canvas-child content through stable keys rather than captured child indices; quickjs regression probe is red before/green after, with device re-verification still pending.
 
-- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Page/Namespace/Reference view selection, Pen, Save as PNG, Help, and Quit entries, plus separators and shortcut chips. Round 12 added the narrow portable `logseq.UI.exportSurfacePng` capability: the host rasterizes the live canvas inside the named surface and uses the normal save-file flow. Export is the current viewport rather than the original's fit-then-capture full-map resizing behavior. SVG remains omitted because the host has no vector-scene serializer; Settings remains omitted because portable plugins have no `showSettingsUI` operation (the original opens Logseq's plugin settings UI); the original "Free" badge is deliberate upstream marketing chrome and is not ported. Shortcut chips are adjacent rather than truly right-aligned because the closed vocabulary has no width/grow control for menu rows
+- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Page/Namespace/Reference view selection, Pen, Save as PNG, Help, and Quit entries, plus separators and shortcut chips. Round 12 added the narrow portable `logseq.UI.exportSurfacePng` capability: the host rasterizes the live canvas inside the named surface and uses the normal save-file flow (matching the original's browser download destination semantics rather than writing graph assets). Round 13 root-fixed the device crash: surface lookup now uses the queryable accessibility identifier rather than LUI reload-only keys, and the plugin handles export rejection so a future host failure cannot kill the runtime. Export is the current viewport rather than the original's fit-then-capture full-map resizing behavior. SVG remains omitted because the original serializes a live browser DOM SVG while the portable host canvas is a native typed-paint/widget tree; the retained scene lowers text to glyph bitmaps and has no vector-scene serializer, so a faithful SVG operation is not cheap; Settings remains omitted because portable plugins have no `showSettingsUI` operation (the original opens Logseq's plugin settings UI); the original "Free" badge is deliberate upstream marketing chrome and is not ported. Shortcut chips are adjacent rather than truly right-aligned because the closed vocabulary has no width/grow control for menu rows
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
 
 ## Themes
@@ -188,3 +188,31 @@ the save panel is still pending.
 - Drawing lands on the typed paint ops surface (canvas contract); node measurement uses the layout feedback loop (2026-12-04-plugin-canvas-layout-feedback.md).
 - Pen overlay reuses the same paint ops surface with pointer input events — requires pointer-event support in the canvas contract (check gap before implementing).
 - The help overlay and theme dots are ordinary declarative UI, no new vocabulary needed.
+
+## 2026-12-04 round-13 export crash fix
+
+Device failure: Save as PNG closed the popup, removed the toolbar entry, emitted
+`invoke end (Unsupported)` / `runtime closed: Unsupported`, and produced no file.
+The SDK method, manifest capability, opcode registration and broker dispatch were
+all present. The failing host path was the renderer's surface lookup: it searched
+the retained store for the LUI positional `key` `plugin-surface-<plugin>/<surface>`,
+but positional keys are reload-only reconciliation metadata and are never emitted
+as queryable store properties (the same lesson as the wheel-handler regression).
+The renderer now finds the surface through its queryable accessibility identifier
+`sbi-plugin-<plugin>/<surface>`, then rasterizes the `plugin-canvas` subtree.
+
+The operation intentionally saves through the platform save-file flow. This is the
+native equivalent of the upstream browser download used by the original plugin; it
+does not write into graph assets. SVG remains unimplemented rather than adding a
+dead button: upstream serializes a live browser SVG DOM, while the portable canvas
+is native typed paint plus host widgets and the retained render scene lowers text to
+glyph bitmaps, so there is currently no faithful cheap vector serializer.
+
+Harness evidence: `host_requests_test` directly checks that the retained-store
+surface lookup resolves `sbi-plugin-mark-map/main` to its `plugin-canvas` child.
+The QuickJS UI probe now drives `exportSurfacePng` in the same
+fire-and-forget shape as the menu action and verifies that the operation reaches the
+host hook with `("ui-probe", "main", "probe.png")` while the runtime stays alive.
+`cd deps/ui && eval $(opam env) && dune build` and
+`deps/ui/scripts/check-quickjs-sdk.sh` are green. Device save-dialog verification is
+still pending.
