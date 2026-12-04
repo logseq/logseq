@@ -717,10 +717,43 @@ let pdf_block uuid (b : Model.block) : t =
      (text ~key:("pdf-" ^ uuid) ~value:b.Model.block_title
          [])))
 
+(* whiteboard asset types map to their webview-island plugin — the
+   trust model is the pdf/media embed one: the host decides how an
+   asset type renders, the plugin never leaves its sandbox *)
+let whiteboard_plugin = function
+  | "tldr" -> Some ("logseq-tldraw", "tldraw")
+  | "excalidraw" -> Some ("logseq-excalidraw", "excalidraw")
+  | _ -> None
+
+let whiteboard_block uuid ext (b : Model.block) : t =
+  match whiteboard_plugin ext with
+  | None -> file_block uuid b
+  | Some (plugin_id, bundle) ->
+      let scene = uuid ^ "." ^ ext in
+      let src =
+        "plugins/" ^ bundle ^ "/index.html?scene="
+        ^ scene
+      in
+      let open_editor _ =
+        Ui_services.nav_set_hash
+          (Runtime.nav_hash ("#/plugin/" ^ plugin_id ^ "/" ^ scene))
+      in
+      Ui_parts.pressable ~on_press:open_editor
+        (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview"
+           [ Logseq_el.el ~key:("wbf-" ^ uuid) ~tag:"iframe"
+               ~attrs:
+                 [ "src", src
+                 ; "sandbox", "allow-scripts"
+                 ; "style",
+                   "border:0;width:100%;height:320px;display:block;pointer-events:none"
+                 ; "title", b.Model.block_title ]
+               [] ])
+
 let content_view uuid (b : Model.block) : t =
   match b.Model.block_asset_type with
   | Some ext when is_image ext -> image_block uuid b
   | Some "pdf" -> pdf_block uuid b
+  | Some ext when whiteboard_plugin ext <> None -> whiteboard_block uuid ext b
   | _ -> file_block uuid b
 
 (* whole asset branch — .asset-block-wrap replaces .block-content inside

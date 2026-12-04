@@ -656,6 +656,10 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
           , Desc_key "editor.slash/calculator-desc", cmd "calculator"
         ; "editor.slash/upload-asset", "upload"
           , Desc_key "editor.slash/upload-asset-desc", cmd "upload"
+        ; "editor.slash/tldraw", "whiteboard"
+          , Desc_key "editor.slash/tldraw-desc", cmd "tldraw"
+        ; "editor.slash/excalidraw", "whiteboard"
+          , Desc_key "editor.slash/excalidraw-desc", cmd "excalidraw"
         ; "class.built-in/template", "template"
           , Desc_key "editor.slash/template-desc", Switch Template_search
         ; "editor.slash/embed-html", "htmlEmbed", Desc_none

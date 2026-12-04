@@ -192,7 +192,7 @@ let handle_incoming (data : Js.Json.t) (source : Js.Json.t) =
    itself and wipe its event subscriptions *)
 let frame_owns_source : Js.Json.t -> string -> bool =
   [%mel.raw
-    "function (source, entry) { var frames = document.querySelectorAll('iframe'); for (var i = 0; i < frames.length; i++) { if (frames[i].contentWindow === source) { var src = frames[i].getAttribute('src') || ''; return src === entry || src.slice(-(entry.length + 1)) === '/' + entry; } } return false; }"]
+    "function (source, entry) { var frames = document.querySelectorAll('iframe'); for (var i = 0; i < frames.length; i++) { if (frames[i].contentWindow === source) { var src = (frames[i].getAttribute('src') || '').split('?')[0]; return src === entry || src.slice(-(entry.length + 1)) === '/' + entry; } } return false; }"]
 
 (* ready needs the raw event source — the frame window becomes the
    reply/event transport for that instance *)

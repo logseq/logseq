@@ -4163,6 +4163,39 @@ let u8_of_binary s =
     s;
   u8
 
+(* slash-created whiteboards (ADR 2026-12-04-webview-island-plugins.md):
+   the scene file starts empty — both reference plugins treat an absent
+   or empty scene as a blank board and autosave real content on the
+   first edit. The asset block follows the same shape as uploaded
+   assets, so deletion/backup/sync behave uniformly *)
+let create_whiteboard_asset ext =
+  match capture_asset_upload (), Platform.pfs_handle () with
+  | Some upload, Some pfs ->
+      ignore
+        ((commit_prepared_asset_upload upload (fun upload ->
+           let uuid =
+             match upload.upload_empty with
+             | true -> upload.upload_target
+             | false -> Ui_services.env_random_uuid ()
+           in
+           let empty = u8_of_binary "" in
+           let* checksum = Platform.sha256_hex empty in
+           let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
+           let* () = Platform.pfs_ensure_dir pfs dir in
+           let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) empty in
+           Js.Promise.resolve
+             [ asset_block_map ~uuid ~title:ext ~ext ~size:0 ~checksum ]))
+         |> Js.Promise.then_ (fun () ->
+                (* the empty editing block became the asset — an asset
+                   block has no text to edit, and staying in edit mode
+                   would hide the preview behind the textarea *)
+                exit_edit ~select:false;
+                Js.Promise.resolve ())
+         |> Js.Promise.catch (fun error ->
+                Ui_services.log_error ("Whiteboard creation failed", error);
+                Js.Promise.resolve ()))
+  | _ -> ()
+
 let save_one_asset upload pfs ~first
     (f : Ui_services.file) =
   let repo = upload.upload_repo in

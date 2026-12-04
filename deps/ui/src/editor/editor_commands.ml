@@ -1568,6 +1568,8 @@ let run_editor_cmd uuid command from to_ =
       open_cal (Cal_prop ("logseq.property/scheduled", "")) uuid caret
   | "deadline" ->
       open_cal (Cal_prop ("logseq.property/deadline", "")) uuid caret
+  | "tldraw" -> Editor_actions.create_whiteboard_asset "tldr"
+  | "excalidraw" -> Editor_actions.create_whiteboard_asset "excalidraw"
   | "quote" -> set_props ~caret uuid "logseq.property.node/display-type" (W.Keyword "quote")
   | "math-block" -> set_props ~caret uuid "logseq.property.node/display-type" (W.Keyword "math")
   | "code-block" -> upsert_type_block ~exit:true ~caret uuid "code"
