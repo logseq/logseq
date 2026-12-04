@@ -3,8 +3,10 @@
             [datascript.core :as d]
             [logseq.common.config :as common-config]
             [logseq.common.util :as common-util]
+            [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
             [logseq.db.test.helper :as db-test]
+            [logseq.outliner.core :as outliner-core]
             [logseq.outliner.op :as outliner-op]
             [logseq.outliner.page :as outliner-page]
             [logseq.outliner.recycle :as recycle]))
@@ -82,6 +84,72 @@
       (is (nil? (:block/parent page')))
       (is (nil? (:logseq.property/deleted-at page')))
       (is (nil? (:logseq.property.recycle/original-parent page'))))))
+
+(deftest restoring-a-recycled-page-preserves-existing-links
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Target"}}
+               {:page {:block/title "Host"}
+                :blocks [{:block/title "Link"}]}])
+        target (ldb/get-page @conn "Target")
+        target-uuid (:block/uuid target)
+        link-id (:db/id (db-test/find-block-by-content @conn "Link"))
+        title (str "See " (page-ref/->page-ref target-uuid))]
+    (ldb/transact! conn [{:db/id link-id :block/title title :block/refs #{(:db/id target)}}])
+    (outliner-page/delete! conn target-uuid)
+    (is (true? (recycle/restore! conn target-uuid)))
+    (let [link (d/entity @conn link-id)]
+      (is (= title (:block/raw-title link)))
+      (is (= [target-uuid] (mapv :block/uuid (:block/refs link)))))))
+
+(deftest permanent-delete-unlinks-recycled-namespace-pages
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Host"}
+                :blocks [{:block/title "Link"}]}])
+        [_ child-uuid] (outliner-page/create! conn "Parent/Child" {:split-namespace? true})
+        child (d/entity @conn [:block/uuid child-uuid])
+        parent-uuid (:block/uuid (:block/parent child))
+        link-id (:db/id (db-test/find-block-by-content @conn "Link"))
+        title (str "See " (page-ref/->page-ref child-uuid))]
+    (ldb/transact! conn [{:db/id link-id :block/title title :block/refs #{(:db/id child)}}])
+    (outliner-page/delete! conn parent-uuid)
+    (is (true? (recycle/permanently-delete! conn parent-uuid)))
+    (is (nil? (d/entity @conn [:block/uuid child-uuid])))
+    (is (= "See Child" (:block/raw-title (d/entity @conn link-id))))))
+
+(deftest retrying-restore-keeps-the-restored-page-in-its-namespace
+  (let [conn (db-test/create-conn-with-blocks [])
+        [_ child-uuid] (outliner-page/create! conn "Parent/Child" {:split-namespace? true})
+        child-ref [:block/uuid child-uuid]
+        parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)]
+    (outliner-page/delete! conn child-uuid)
+    (is (true? (recycle/restore! conn child-uuid)))
+    (is (nil? (recycle/restore! conn child-uuid)))
+    (is (= parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)))))
+
+(deftest restoring-a-block-uses-its-original-parents-current-page
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Origin"}
+                :blocks [{:block/title "Parent"
+                          :build/children [{:block/title "Child"
+                                            :build/children [{:block/title "Asset"
+                                                              :build/tags #{:logseq.class/Asset}
+                                                              :build/properties {:logseq.property.asset/type "pdf"
+                                                                                 :logseq.property.asset/checksum "abc"
+                                                                                 :logseq.property.asset/size 42}}]}]}]}
+               {:page {:block/title "Destination"}}])
+        parent-id (:db/id (db-test/find-block-by-content @conn "Parent"))
+        child (db-test/find-block-by-content @conn "Child")
+        child-uuid (:block/uuid child)
+        asset-id (:db/id (db-test/find-block-by-content @conn "Asset"))
+        destination (ldb/get-page @conn "Destination")]
+    (outliner-core/delete-blocks! conn [child] {:cut? true})
+    (is (some? (:logseq.property/deleted-at (d/entity @conn [:block/uuid child-uuid]))))
+    (outliner-core/move-blocks! conn [(d/entity @conn parent-id)] destination {:sibling? false})
+    (is (true? (recycle/restore! conn child-uuid)))
+    (let [child' (d/entity @conn [:block/uuid child-uuid])]
+      (is (= parent-id (-> child' :block/parent :db/id)))
+      (is (= (:db/id destination) (-> child' :block/page :db/id)))
+      (is (= (:db/id destination) (-> (d/entity @conn asset-id) :block/page :db/id))))))
 
 (deftest permanently-delete-recycled-page-removes-page-and-descendants
   (let [conn (db-test/create-conn-with-blocks
