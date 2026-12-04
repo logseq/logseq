@@ -343,10 +343,18 @@
                                                      :match-count (count matching-graphs)})
 
           (= 1 (count matching-graphs))
-          (let [existing-graph (first matching-graphs)]
+          (let [existing-graph (first matching-graphs)
+                remote-graph-e2ee? (normalize-graph-e2ee? (:graph-e2ee? existing-graph))
+                requested-graph-e2ee? (normalize-graph-e2ee? graph-e2ee?)]
             (if (false? (:graph-ready-for-use? existing-graph))
-              (p/let [_ (sync-crypt/<preflight-upload-e2ee! repo (:graph-e2ee? existing-graph))]
-                (persist-upload-graph-identity! repo (:graph-id existing-graph) (:graph-e2ee? existing-graph)))
+              (do
+                (when (not= requested-graph-e2ee? remote-graph-e2ee?)
+                  (fail-fast :db-sync/graph-e2ee-mismatch {:repo repo
+                                                           :graph-id (:graph-id existing-graph)
+                                                           :requested-graph-e2ee? requested-graph-e2ee?
+                                                           :remote-graph-e2ee? remote-graph-e2ee?}))
+                (p/let [_ (sync-crypt/<preflight-upload-e2ee! repo remote-graph-e2ee?)]
+                  (persist-upload-graph-identity! repo (:graph-id existing-graph) remote-graph-e2ee?)))
               (fail-upload-graph-already-exists! repo {:graph-name target-graph-name})))
 
           :else

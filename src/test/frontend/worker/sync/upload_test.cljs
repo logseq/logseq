@@ -153,10 +153,20 @@
            (-> (p/with-redefs [sync-upload/http-base-url (fn [] "https://sync.example.test")
                                worker-state/get-datascript-conn (fn [_repo] source-conn)
                                sync-crypt/graph-e2ee? (fn [_repo] false)
-                               sync-upload/create-remote-graph!
-                               (fn [_repo _opts]
-                                 (p/resolved {:graph-id "existing-graph"
-                                              :graph-e2ee? true}))
+                               sync-upload/list-remote-graphs!
+                               (fn []
+                                 (p/resolved [{:graph-id "existing-graph"
+                                               :graph-name "repo-1"
+                                               :graph-e2ee? true
+                                               :graph-ready-for-use? false}]))
+                               sync-crypt/<preflight-upload-e2ee!
+                               (fn [_repo graph-e2ee?]
+                                 (swap! calls* conj [:preflight graph-e2ee?])
+                                 (p/resolved nil))
+                               sync-upload/persist-upload-graph-identity!
+                               (fn [_repo graph-id graph-e2ee?]
+                                 (swap! calls* conj [:persist graph-id graph-e2ee?])
+                                 {:graph-id graph-id :graph-e2ee? graph-e2ee?})
                                sync-crypt/<ensure-graph-aes-key
                                (fn [_repo graph-id]
                                  (swap! calls* conj [:ensure-aes-key graph-id])
