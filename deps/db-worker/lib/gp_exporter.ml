@@ -5723,11 +5723,77 @@ let imported_tx_meta (file : string option) : tx_meta =
       | None -> [])
   @ [ ("logseq.graph-parser.exporter/new-graph?", Bool true) ]
 
+(* A strict [:block/uuid u] lookup-ref whose target neither exists in db
+   nor is minted by this tx aborts the whole transact with "Nothing found
+   for entity id" — and with it the entire file. Forward references (a
+   ((uuid)) block-ref pointing into a file imported later) are meant to
+   upsert placeholder entities instead, so rewrite the unresolvable lookup
+   into its uuid-attr entity form before transact. *)
+let rewrite_dangling_uuid_refs (db : db) (tx_ops : tx_op list) : tx_op list =
+  let minted = Hashtbl.create 63 in
+  let rec scan_te (te : tx_entity) =
+    List.iter
+      (fun (a, tv) ->
+        (if a = "block/uuid" then
+           match tv with
+           | One_value (Uuid u) -> Hashtbl.replace minted u ()
+           | One_value (String u) -> Hashtbl.replace minted u ()
+           | _ -> ());
+        scan_tv tv)
+      te.attrs
+  and scan_tv (tv : tx_value) =
+    match tv with
+    | One_entity te -> scan_te te
+    | Many_entities tes -> List.iter scan_te tes
+    | _ -> ()
+  in
+  let scan_op = function
+    | Entity te -> scan_te te
+    | _ -> ()
+  in
+  List.iter scan_op tx_ops;
+  let uuid_of_lookup = function
+    | Lookup_ref ("block/uuid", Uuid u) -> Some u
+    | Lookup_ref ("block/uuid", String u) -> Some u
+    | _ -> None
+  in
+  let resolvable u =
+    Hashtbl.mem minted u
+    || Option.is_some (Datascript.entity db (Lookup_ref ("block/uuid", Uuid u)))
+  in
+  let rec rewrite_te (te : tx_entity) : tx_entity =
+    let db_id, prefix_attrs =
+      match te.db_id with
+      | Some r ->
+        (match uuid_of_lookup r with
+         | Some u when not (resolvable u) ->
+           (None, [ ("block/uuid", One_value (Uuid u)) ])
+         | _ -> (te.db_id, []))
+      | None -> (te.db_id, [])
+    in
+    { db_id
+    ; attrs =
+        prefix_attrs
+        @ List.map (fun (a, tv) -> (a, rewrite_tv tv)) te.attrs }
+  and rewrite_tv (tv : tx_value) : tx_value =
+    match tv with
+    | One_entity te -> One_entity (rewrite_te te)
+    | Many_entities tes -> Many_entities (List.map rewrite_te tes)
+    | _ -> tv
+  in
+  List.map
+    (fun op ->
+      match op with
+      | Entity te -> Entity (rewrite_te te)
+      | _ -> op)
+    tx_ops
+
 let transact_imported_ops (conn : conn) (tx : tx_op list) (meta : tx_meta)
     (options : options) : tx_report option =
   match tx with
   | [] -> None
   | _ ->
+    let tx = rewrite_dangling_uuid_refs (Datascript.db conn) tx in
     let report = Db_tx.transact ~tx_meta:meta conn tx in
     save_from_ops tx options;
     Some report
@@ -5739,7 +5805,9 @@ let transact_imported_maps (conn : conn) (maps : BM.t list) (meta : tx_meta)
   | _ ->
     let db = Datascript.db conn in
     let ops = List.map (bm_tx_op db) maps in
-    let report = Db_tx.transact ~tx_meta:meta conn ops in
+    let report =
+      Db_tx.transact ~tx_meta:meta conn (rewrite_dangling_uuid_refs db ops)
+    in
     save_from_bm_tx maps options;
     Some report
 
@@ -5973,7 +6041,8 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
        if tx' = [] then None
        else begin
          let report =
-           Db_tx.transact ~tx_meta:(imported_tx_meta (Some file)) conn tx'
+           Db_tx.transact ~tx_meta:(imported_tx_meta (Some file)) conn
+             (rewrite_dangling_uuid_refs (Datascript.db conn) tx')
          in
          save_from_ops tx' options;
          Some report
@@ -6175,7 +6244,8 @@ let export_doc_files (conn : conn) (raw_doc_files : BM.t list)
             let db = Datascript.db conn in
             let ops = List.map (bm_tx_op db) tx in
             let report =
-              Db_tx.transact ~tx_meta:(imported_tx_meta (Some path)) conn ops
+              Db_tx.transact ~tx_meta:(imported_tx_meta (Some path)) conn
+                (rewrite_dangling_uuid_refs db ops)
             in
             save_from_bm_tx tx options;
             options.on_tx_report report;

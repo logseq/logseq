@@ -1779,6 +1779,65 @@ let () =
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
 
+  (* ---- db-worker-node-import-file-graph-dangling-block-ref ---- *)
+  (* Regression: a ((uuid)) block-ref whose target is missing — whether
+     because the defining file failed to import or never existed — must
+     not abort the whole import with "Nothing found for entity id"; the
+     ref degrades to a placeholder instead. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-dangling-block-ref"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-dangling-ref" in
+      let repo = "logseq_db_import_dangling_" ^ random_suffix () in
+      let missing_uuid = "658d002d-b615-4176-8be5-269641a2f92d" in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "pages/Home.md"
+              ; ( "file/content"
+                , str
+                    ("- references ((" ^ missing_uuid ^ ")) a missing block\n"
+                     ^ "- {{embed ((" ^ missing_uuid ^ "))}}\n") ) ]
+          ; kvs
+              [ "path", str "pages/Other.md"
+              ; "file/content", str "- unrelated block\n" ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* page_result =
+         invoke d.host d.port "thread-api/q"
+           (q_args repo title_query [ str "unrelated block" ])
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       Fest.expect
+       |> Fest.equal
+            (match Wire.get "status" result with
+             | Some (Wire.Keyword s) ->
+                 s = "completed" || s = "completed-with-errors"
+             | _ -> false)
+            true;
+       Fest.expect |> Fest.equal (seq_nonempty page_result) true;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
   (* ---- db-worker-node-import-db-binary ---- *)
   Fest.Promise.test "db-worker-node-import-db-binary" (fun () ->
       let daemon_a = ref None in
