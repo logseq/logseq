@@ -178,9 +178,40 @@ let test_night_owl_fixture () =
           check "night owl light link" (compiled.light_snapshot.editor.link = "#4876d6");
           check "night owl font size" (compiled.light_snapshot.typography.page_text_size = "1em"))
 
+(* Regression: a scale step referencing itself through the short alias
+   (accent.1 instead of scales.accent.1) passed validation because the
+   dependency edges never matched the canonical step paths, then looped
+   forever in compile_color on the UI thread. *)
+let test_scale_alias_cycle () =
+  let scale steps =
+    obj
+      [ "specVersion", num 1.
+      ; "shared", obj [ "scales", obj [ "accent", arr steps ] ]
+      ]
+  in
+  let self_step =
+    ref_color "accent.1" :: List.init 11 (fun _ -> str "#2aa298")
+  in
+  expect_error "self-referencing scale step alias rejected" "theme:reference-cycle"
+    (scale self_step);
+  let mutual_a =
+    ref_color "neutral.1" :: List.init 11 (fun _ -> str "#2aa298")
+  and mutual_b =
+    ref_color "scales.accent.1" :: List.init 11 (fun _ -> str "#1d3b53")
+  in
+  let mutual =
+    obj
+      [ "specVersion", num 1.
+      ; "shared", obj
+          [ "scales", obj [ "accent", arr mutual_a; "neutral", arr mutual_b ] ]
+      ]
+  in
+  expect_error "mutual scale step cycle rejected" "theme:reference-cycle" mutual
+
 let () =
   test_valid_merge ();
   test_malformed ();
   test_manifest_kind ();
   test_compile_and_generation ();
-  test_night_owl_fixture ()
+  test_night_owl_fixture ();
+  test_scale_alias_cycle ()

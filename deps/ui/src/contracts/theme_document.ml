@@ -611,26 +611,42 @@ let rec token_color_exprs prefix schema json acc =
         acc entries
   | _ -> acc
 
+(* Reference tokens may use the short scale-step alias (accent.1) while
+   expression paths are always canonical (scales.accent.1). Cycle detection
+   must compare one canonical form: an alias edge that never matches a
+   canonical path is invisible to the DFS, yet the compiler resolves both
+   forms — so an unchecked alias cycle passes validation and then loops
+   forever during compilation on the UI thread. *)
+let canonical_ref_token token =
+  match String.split_on_char '.' token with
+  | [ scale; step ]
+    when List.mem scale [ "neutral"; "neutralAlpha"; "accent"; "accentAlpha" ] -> (
+      match int_of_string_opt step with
+      | Some step when step >= 1 && step <= 12 -> "scales." ^ token
+      | _ -> token)
+  | _ -> token
+
 let validate_references tree =
   let exprs = token_color_exprs "" token_schema tree [] in
+  let refs_of expr = List.map canonical_ref_token (collect_color_refs expr []) in
   let edges =
     List.concat_map
       (fun (path, expr) ->
         List.filter_map
           (fun token -> if token = path then None else Some (path, token))
-          (collect_color_refs expr []))
+          (refs_of expr))
       exprs
   in
   let direct =
     List.filter_map
       (fun (path, expr) ->
-        if List.mem path (collect_color_refs expr []) then Some path else None)
+        if List.mem path (refs_of expr) then Some path else None)
       exprs
   in
   let invalid =
     List.filter
       (fun token -> not (schema_has_color_path token))
-      (List.concat_map (fun (_, expr) -> collect_color_refs expr []) exprs)
+      (List.concat_map (fun (_, expr) -> refs_of expr) exprs)
   in
   match invalid with
   | token :: _ -> Error (Invalid_reference token)
