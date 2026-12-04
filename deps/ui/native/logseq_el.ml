@@ -458,6 +458,11 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
       (StringValue "horizontal");
     Lui_ui.extension_property context node "flex-wrap"
       (StringValue "wrap"));
+  (* table rows lay their cells out horizontally — the web DOM gets this
+     from the tr display type, which extension nodes do not carry *)
+  if tag = "tr" then
+    Lui_ui.extension_property context node "orientation"
+      (StringValue "horizontal");
   if attrs <> [] then
     Lui_ui.extension_property context node "attrs"
       (StringValue (attrs_json attrs));
