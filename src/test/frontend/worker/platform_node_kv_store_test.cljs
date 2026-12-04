@@ -49,12 +49,19 @@
 
 (deftest kv-store-write-leaves-no-temp-files-test
   (async done
-    (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-tmp")]
+    (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-tmp")
+          kv-path (node-path/join root-dir "kv-store.json")
+          posix? (not= "win32" (.-platform js/process))]
       (-> (p/let [kv (<kv root-dir)
-                  _ ((:set! kv) "k" "v")]
+                  _ ((:set! kv) "k" "v")
+                  _ (when posix? (fs/chmodSync kv-path 8r600))
+                  _ ((:set! kv) "k" "updated")]
             (is (not-any? #(re-find #"^\.kv-store\.json\.tmp-" %) (js->clj (fs/readdirSync root-dir)))
                 "The write replaced kv-store.json and left no temp file")
-            (is (fs/existsSync (node-path/join root-dir "kv-store.json"))))
+            (is (fs/existsSync kv-path))
+            (when posix?
+              (is (zero? (bit-and 8r077 (.-mode (fs/statSync kv-path))))
+                  "Replacing a credentials file keeps it owner-only")))
           (p/catch (fn [e]
                      (is false (str "unexpected error: " e))))
           (p/finally done)))))

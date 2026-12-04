@@ -727,7 +727,8 @@
                          lock-path
                          (fn []
                            (p/let [state (<read-state)
-                                   _ (fs/writeFile tmp-path (serialize-kv-state (assoc state k value)) "utf8")]
+                                   _ (fs/writeFile tmp-path (serialize-kv-state (assoc state k value))
+                                                   #js {:encoding "utf8" :flag "wx" :mode 8r600})]
                              (fs/rename tmp-path kv-path))))))]
     {:get (fn [k]
             (-> (p/let [state (<read-state)]
