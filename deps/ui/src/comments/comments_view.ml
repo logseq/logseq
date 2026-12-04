@@ -421,7 +421,7 @@ let comment_body ~scope ~area_uuid st (comment : Model.block Signal.signal) =
                   ~load_initially:(not comment.block_reactions_loaded) uuid])) comment)
     (Signal.value st)
 
-let comment_actions ~(hover : bool Signal.state) st (comment : Model.block) =
+let comment_actions ~(hover : bool Signal.state) ~(focus_within : bool Signal.state) st (comment : Model.block) =
   let uuid = Option.value comment.block_uuid ~default:"" in
   let action id icon label callback =
     Ui_components.icon_button ~key:id ~accessibility_identifier:id ~variant:`ghost
@@ -429,7 +429,9 @@ let comment_actions ~(hover : bool Signal.state) st (comment : Model.block) =
       ~label ~tooltip:label ~icon ~on_press:(fun _ -> callback ()) [] in
   if Ui_services.env_publishing () then Logseq_el.nothing else
   row ~style_class:"ls-comment-actions" ~gap:1 ~cross:`center
-    ~opacity:(reactive (fun h -> if h then 1. else 0.) (Signal.value hover))
+    ~on_focus_within:(Runtime.signal_set focus_within)
+    ~opacity:(reactive (fun h f -> if h || f then 1. else 0.)
+      (Signal.value hover) (Signal.value focus_within))
     ~padding:3 ~margin_right:8 ~corner_radius:14 ~border_width:1
     ~border_color:"var(--lx-gray-04-alpha, var(--rx-gray-04-alpha))"
     ~background:"var(--ls-primary-background-color)"
@@ -484,6 +486,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value (Signal.get comment).block_uuid ~default:"" in
   let hover = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let focus_within = Signal.state ctx.Lui_ui.ui_scheduler false in
   overlay ~key:("comment-" ^ uuid) ~min_width:0
     ~accessibility_identifier:("comment-" ^ uuid)
     ~on_pointer_enter:(fun _ ->
@@ -513,7 +516,7 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
                   typography "0.75rem" 600 (text ~value:name [])) author))
                @ time_children)) comment
         ; comment_body ~scope ~area_uuid st comment ]])
-    ; reactive (fun comment -> align `top_trailing (comment_actions ~hover st comment)) comment ])
+    ; reactive (fun comment -> align `top_trailing (comment_actions ~hover ~focus_within st comment)) comment ])
 
 let add_box ~scope area_uuid : t =
  Lui_elements.scoped (fun ctx ->
