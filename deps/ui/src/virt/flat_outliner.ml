@@ -432,6 +432,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
       (Signal.map2 (fun projection editing ->
         threading_active_chain projection editing)
         state.Outline_viewport_state.projection (S.editing_sig ()))) in
+  Tree.register_threading_chain ctx.Lui_ui.ui_scheduler active_chain;
   let mount source =
     let initial = Signal.get source in
     let content = match initial with

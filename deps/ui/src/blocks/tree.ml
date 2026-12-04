@@ -189,8 +189,32 @@ let native_collapse_rail_props =
   ; Ui_components.Prop.hover_opacity 0.7
   ; Ui_components.Prop.pressed_opacity 1. ]
 
+(* the active threading chain is view-independent state (the editing block
+   and its ancestors) but computed from the main flat projection — the flat
+   outliner publishes it per scheduler so nested rendering paths (sidebar,
+   embeds, previews) observe the same chain without a projection of their
+   own. Config comes from the plugin host's per-scheduler cells. *)
+let chain_cells : (Signal.scheduler * string list Signal.signal) list ref = ref []
+
+let register_threading_chain owner chain =
+  chain_cells := (owner, chain) :: !chain_cells
+
+let threading_inputs owner =
+  let config = Plugin_host.bullet_threading_value owner in
+  let chain =
+    match List.find_opt (fun (scheduler, _) -> scheduler == owner) !chain_cells with
+    | Some (_, cell) -> cell
+    | None ->
+        let empty = Signal.constant owner [] in
+        chain_cells := (owner, empty) :: !chain_cells;
+        empty
+  in
+  (config, chain)
+
 let children_container ?on_toggle ~library uuid
     (bs : Model.block Signal.signal) content =
+ Lui_elements.scoped (fun ctx ->
+  let threading_config, threading_chain = threading_inputs ctx.Lui_ui.ui_scheduler in
   let guide_left b =
     let size = bullet_size ~library b in
     float_of_int (guide_offset ~library b)
@@ -230,10 +254,23 @@ let children_container ?on_toggle ~library uuid
           ; Ui_components.Prop.inset_top 0.
           ; Ui_components.Prop.inset_bottom 0. ]
           (Ui_parts.float_prop Lui_protocol.InsetLeft ~value:(reactive guide_left bs)
-            (box ~key:("guide-" ^ uuid) ~style_class:"block-children-indent-guide"
-              ~width:1
-              ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))
-      ; content ]))
+            (Ui_parts.int_prop Lui_protocol.WidthValue
+              ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                if config.threading_enabled then
+                  max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                else 1) threading_config)
+              (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+                  let active = config.threading_enabled && List.mem uuid chain in
+                  if active then
+                    Option.value config.threading_color
+                      ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                  else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                  threading_config threading_chain)
+                (box ~key:("guide-" ^ uuid) ~style_class:"block-children-indent-guide"
+                  ~width:1
+                  ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))
+      ; content ])))
 
 let heading_attrs (b : Model.block) =
   match block_heading_lvl b with
@@ -273,6 +310,15 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
     (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
+  (* flat rows pass threading inputs explicitly; nested rendering paths
+     (sidebar, embeds, previews) fall back to the per-scheduler registry *)
+  let threading, active_chain =
+    match threading, active_chain with
+    | Some _, Some _ -> threading, active_chain
+    | _ ->
+        let config, chain = threading_inputs ctx.Lui_ui.ui_scheduler in
+        (Some config, Some chain)
+  in
   let order_list = b.Model.block_order_list = Some "number" in
   let bullet_cls =
     "bullet-container cursor"
