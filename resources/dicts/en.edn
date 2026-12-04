@@ -127,6 +127,7 @@
  :asset/unmute "Unmute"
  :asset/uploading "Uploading"
  :asset/video-volume "Video volume"
+ :asset/whiteboard-empty-preview "Empty whiteboard — click to edit"
 
  :block/children-label "Block children"
  :block/click-to-fix-query "Click to fix query: {1}"

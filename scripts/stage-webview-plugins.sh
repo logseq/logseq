@@ -5,17 +5,26 @@
 # a sibling checkout) or builds them there first when missing.
 set -eu
 demos="${PLUGIN_DEMOS_DIR:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)/plugin-demos}"
-if [ ! -d "$demos/excalidraw" ]; then
+if [ ! -d "$demos/.git" ]; then
   # reproducible packaging: fetch the pinned plugin sources rather than
   # depending on a hand-maintained sibling checkout
   git clone --depth 1 https://github.com/logseq/plugin-demos "$demos"
 fi
-if [ ! -f "$demos/excalidraw/dist/index.html" ] || [ ! -f "$demos/tldraw/dist/index.html" ]; then
+# build whatever plugins the demos repo carries when artifacts are missing
+if ! ls "$demos"/*/dist/index.html >/dev/null 2>&1; then
   (cd "$demos" && sh build-webview.sh)
 fi
-for plugin in excalidraw tldraw; do
+# the bundled set is just what the directory scan finds — the host
+# learns everything else from the manifests at runtime
+plugins=""
+for dir in "$demos"/*/; do
+  plugin="$(basename "$dir")"
+  [ -f "$dir/manifest.json" ] || continue
+  [ -f "$dir/dist/index.html" ] || continue
   rm -rf "static/plugins/$plugin"
   mkdir -p "static/plugins/$plugin"
-  cp -r "$demos/$plugin/dist/." "static/plugins/$plugin/"
+  cp -r "$dir/dist/." "static/plugins/$plugin/"
+  plugins="$plugins\"$plugin\", "
 done
+printf '{ "plugins": [%s] }\n' "${plugins%, }" > static/plugins/index.json
 echo "staged webview plugins into static/plugins/"

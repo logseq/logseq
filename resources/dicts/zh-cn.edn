@@ -125,6 +125,7 @@
  :asset/transfer-placeholder "{1}资源..."
  :asset/uploading "上传中"
  :asset/video-volume "视频音量"
+ :asset/whiteboard-empty-preview "空白白板 — 点击编辑"
 
  :block/children-label "子块"
  :block/click-to-fix-query "点击修复查询：{1}"
