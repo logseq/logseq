@@ -242,6 +242,11 @@ let file_item (path, (file : Ui_services.file)) =
    only path + timestamps; the worker pulls each file lazily through the
    read-import-file ui-request, which this table answers. Keeps UI-thread
    memory flat for large graphs (thousands of pages + binary assets). *)
+(* file handles are keyed by path in one shared table, so a second import
+   starting mid-import would overwrite the first import's handles and mix
+   graph contents — serialize imports instead *)
+let import_in_progress = ref false
+
 let import_file_handles : (string, Ui_services.file) Hashtbl.t =
   Hashtbl.create 257
 
@@ -385,10 +390,12 @@ let run_file_graph_import repo config files =
     if Hashtbl.mem import_cancellations repo then
       import_error "Import cancelled";
     stage := "import worker files";
+    import_in_progress := true;
     let* result =
       Runtime.invoke "thread-api/import-file-graph"
         [ Wire.String repo; config; files; Wire.Map [] ]
     in
+    import_in_progress := false;
     clear_import_file_handles ();
     (match import_terminal result with
      | Import_success -> ()
@@ -431,6 +438,7 @@ let run_file_graph_import repo config files =
     Js.Promise.resolve (not !partial)
   in
   run |> Js.Promise.catch (fun _error ->
+      import_in_progress := false;
       clear_import_file_handles ();
       let cancelled = Hashtbl.mem import_cancellations repo in
       if not cancelled then begin
@@ -676,7 +684,7 @@ let directory_preview_details report ignored =
 let scanning_directory = ref false
 
 let preview_file_graph (first : Ui_services.file) files =
-  if not !scanning_directory then begin
+  if not !scanning_directory && not !import_in_progress then begin
     scanning_directory := true;
     let scanning_key = "import-directory-scan" in
     let invalid_config = ref false in
