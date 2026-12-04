@@ -755,3 +755,39 @@ Deferred v1 gaps remain asset downloading/registration, compositor scene,
 paint, material and motion application, and the deeper scale-generation
 model. Invalid replacement documents retain the last valid active generation
 by design, but multi-file marketplace asset installation is not yet complete.
+
+## Status update (2026-12-05, pipeline gap fixes)
+
+Device verification on the first port exposed four pipeline gaps, plus three
+validator/compiler defects in review. All seven are now fixed:
+
+- The LUI dependency pin matches the value-type adaptation the branch
+  carries (`PaintOpsValue`/frame events from the measure-feedback line).
+- The plugins manager enumerates theme packages: the Installed tab lists
+  every package in the store with kind badge, validation-error state,
+  enable/disable switch, activate action for themes and uninstall with
+  confirmation; the category chip counts include portable packages. Themes
+  never had a QuickJS instance, so the runner-based enumeration used before
+  was structurally blind to them.
+- Validation failures are no longer silent: a malformed `theme.json`
+  produces a host log entry with the precise validation failure (stable
+  machine-readable code plus the structured error detail), the manager card
+  shows the error, and the settings theme row shows an error line per
+  rejected package instead of only a disabled button.
+- Uninstall semantics are complete: removing the package directory while
+  running is detected by the hot-reload scan and treated as an uninstall —
+  the active theme reverts to built-in and the preference is cleared.
+  Startup restoration clears the preference when the active theme package
+  is missing, so restoring the directory cannot silently reactivate it. A
+  present-but-broken package keeps its preference so fixing the document
+  hot-reloads into activation.
+- Cyclic scale references through the short step alias (`accent.1` for
+  `scales.accent.1`) are hard validation errors; previously they passed
+  validation and looped the compiler on the UI thread.
+- Mode overrides replace leaf values atomically instead of deep-merging
+  them, so a mode changing a shared length's unit no longer produces an
+  invalid two-unit chimera.
+- References to omitted built-in color roles resolve through the host
+  defaults for every schema color path, including `rgb()`/`rgba()` host
+  strings (focus rings, faint borders); previously they raised out of
+  compilation.
