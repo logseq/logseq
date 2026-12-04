@@ -1954,6 +1954,33 @@ let () =
     let bounds = Host_interaction.content_bounds ~store:(store_of ()) ~rect_of:engine_rect id in
     Hashtbl.replace content_bounds id bounds; bounds
   in
+  let rec clip_paint_ancestors id frame =
+    match Lui_store.parent (store_of ()) id with
+    | None -> frame
+    | Some parent ->
+        let kind = Lui_store.kind (store_of ()) parent in
+        let frame =
+          if Lui_paint.clips kind (store_of ()) parent then
+            Lui_scene.rect_intersect frame (shifted_rect parent)
+          else frame
+        in
+        if Lui_paint.popup_kind kind then frame
+        else clip_paint_ancestors parent frame
+  in
+  let rec clipped_before_scroll id =
+    match Lui_store.parent (store_of ()) id with
+    | None -> false
+    | Some parent ->
+        let kind = Lui_store.kind (store_of ()) parent in
+        if Lui_window.Ui.scrollable (store_of ()) parent then false
+        else if
+          (match Lui_store.string_prop (store_of ()) parent "overflow" with
+           | Some ("hidden" | "clip") -> true
+           | _ -> false)
+        then true
+        else if Lui_paint.popup_kind kind then false
+        else clipped_before_scroll parent
+  in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
@@ -1962,12 +1989,15 @@ let () =
       | "virtual-list" ->
           (match Lui_host.layout_virtual_extent (Option.get !host_cell) id with
            | Some extent ->
-               let viewport =
-                 match Lui_host.layout_virtual_view (Option.get !host_cell) id with
-                 | Some (_, visible) -> visible
-                 | None -> (engine_rect id).Lui_scene.h
-               in
-               Float.max 0. (extent -. viewport)
+               let rect = engine_rect id in
+               if rect.Lui_scene.h +. 1. < extent || clipped_before_scroll id then
+                 let viewport =
+                   match Lui_host.layout_virtual_view (Option.get !host_cell) id with
+                   | Some (_, visible) -> visible
+                   | None -> rect.Lui_scene.h
+                 in
+                 Float.max 0. (extent -. viewport)
+               else 0.
            | None -> y)
       | _ -> y
     in
@@ -2464,7 +2494,9 @@ let () =
       if er.Lui_scene.h < 1. || er.Lui_scene.w < 1. then
         Some (0., vh *. 0.62)
       else
-        let clip = Lui_scene.rect_intersect shifted frame in
+        let clip =
+          clip_paint_ancestors id (Lui_scene.rect_intersect shifted frame)
+        in
         Some
           ( (* Mount rows at the new pixel offset on the first DPI relayout. *)
             (Ui.scroll_offset ui id *. scroll_scale_ratio ())
