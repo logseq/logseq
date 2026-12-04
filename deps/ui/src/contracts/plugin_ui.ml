@@ -62,6 +62,22 @@ type node =
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
   | Link of { label : string; url_target : string }
+  | Image of {
+      image_source : string;
+      alt : string;
+      width : int option;
+      height : int option;
+      min_width : int option;
+      min_height : int option;
+      max_width : int option;
+      max_height : int option;
+    }
+    (* raster/vector image content. [image_source] is either an http(s)
+       URL or asset:<path>, where path is confined to the open graph's
+       asset store by the same validation as plugin asset reads. *)
+  | Math of { tex : string; display : bool }
+    (* host-typeset KaTeX math; the host owns the platform rendering
+       pipeline and falls back to source text when typesetting fails *)
   | Column of { gap : int; padding : int; cross : string option; background : color option; children : node array }
   | Row of { gap : int; padding : int; cross : string option; background : color option; children : node array }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
@@ -81,6 +97,7 @@ type node =
       scale : float;
       pan_enabled : bool;
       on_pointer : callback_ref option;
+      on_wheel : callback_ref option;
       on_viewport : callback_ref option;
       on_measure : callback_ref option;
     }
@@ -150,6 +167,27 @@ let valid_color s =
 let valid_url s =
   (String.starts_with ~prefix:"https://" s || String.starts_with ~prefix:"http://" s)
   && String.length s <= 2048 && not (String.exists (fun c -> c = ' ' || Char.code c < 32) s)
+
+let valid_asset_segment segment =
+  let n = String.length segment in
+  n >= 1 && n <= 128 && segment <> "." && segment <> ".."
+  && String.for_all (fun c ->
+       (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+       || c = '-' || c = '_' || c = '.') segment
+
+let valid_image_source s =
+  if valid_url s then true
+  else
+    match String.split_on_char ':' s with
+    | "asset" :: rest when rest <> [] ->
+        let path = String.concat ":" rest in
+        String.length path <= 512 && path.[0] <> '/'
+        && List.for_all valid_asset_segment (String.split_on_char '/' path)
+    | _ -> false
+
+let valid_dimension = function
+  | Json.Number n when Float.floor n = n && n >= 1. && n <= 4096. -> Some (int_of_float n)
+  | _ -> None
 
 let keys obj = List.map fst obj
 
@@ -509,6 +547,34 @@ and decode_kind budget depth kind obj =
              else Error Invalid_url
          | Some _, None -> Error (Invalid_field "url")
          | None, _ -> Error (Invalid_field "label"))
+  | "image" ->
+      let dimension key =
+        match List.assoc_opt key obj with
+        | None -> Ok None
+        | Some value -> (
+            match valid_dimension value with
+            | Some value -> Ok (Some value)
+            | None -> Error (Invalid_field key))
+      in
+      finish [ "url"; "alt"; "width"; "height"; "minWidth"; "minHeight"; "maxWidth"; "maxHeight" ]
+        (match get_string "url" obj, dimension "width", dimension "height",
+               dimension "minWidth", dimension "minHeight", dimension "maxWidth", dimension "maxHeight" with
+         | Some image_source, Ok width, Ok height, Ok min_width, Ok min_height, Ok max_width, Ok max_height
+           when valid_image_source image_source ->
+             let alt = match get_string "alt" obj with Some alt -> alt | None -> "" in
+             Ok (Image { image_source; alt; width; height; min_width; min_height; max_width; max_height })
+         | Some _, Error error, _, _, _, _, _ | Some _, _, Error error, _, _, _, _
+         | Some _, _, _, Error error, _, _, _ | Some _, _, _, _, Error error, _, _
+         | Some _, _, _, _, _, Error error, _ | Some _, _, _, _, _, _, Error error -> Error error
+         | Some source, _, _, _, _, _, _ when not (valid_image_source source) -> Error Invalid_url
+         | None, _, _, _, _, _, _ -> Error (Invalid_field "url")
+         | _ -> Error (Invalid_field "image"))
+  | "math" ->
+      finish [ "tex"; "display" ]
+        (match get_string "tex" obj with
+         | Some tex when String.length tex > 0 ->
+             Ok (Math { tex; display = (match List.assoc_opt "display" obj with Some (Json.Bool value) -> value | _ -> false) })
+         | Some _ | None -> Error (Invalid_field "tex"))
   | "progress" ->
       finish [ "value" ]
         (match List.assoc_opt "value" obj with
@@ -531,22 +597,22 @@ and decode_kind budget depth kind obj =
         | Some (Json.Number value) when validate value -> Ok value
         | Some _ -> Error (Invalid_field key)
       in
-      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "onPointer"; "onViewport"; "onMeasure" ]
+      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "onPointer"; "onWheel"; "onViewport"; "onMeasure" ]
         (match get_callback "onViewport" obj, get_callback "onPointer" obj,
-               get_callback "onMeasure" obj,
+               get_callback "onWheel" obj, get_callback "onMeasure" obj,
                decode_canvas_children budget depth obj, background_of (),
                viewport_number "offsetX" 0. valid_canvas_coordinate,
                viewport_number "offsetY" 0. valid_canvas_coordinate,
                viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.),
                get_bool "panEnabled" true obj with
-         | Ok on_viewport, Ok on_pointer, Ok on_measure, Ok children, Ok background,
+         | Ok on_viewport, Ok on_pointer, Ok on_wheel, Ok on_measure, Ok children, Ok background,
            Ok offset_x, Ok offset_y, Ok scale, Ok pan_enabled ->
-             Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_viewport; on_measure })
-         | Error error, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _
-         | _, _, Error error, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _
-         | _, _, _, _, Error error, _, _, _, _ | _, _, _, _, _, Error error, _, _, _
-         | _, _, _, _, _, _, Error error, _, _ | _, _, _, _, _, _, _, Error error, _
-         | _, _, _, _, _, _, _, _, Error error -> Error error)
+             Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_wheel; on_viewport; on_measure })
+         | Error error, _, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _, _
+         | _, _, Error error, _, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _, _
+         | _, _, _, _, Error error, _, _, _, _, _ | _, _, _, _, _, Error error, _, _, _, _
+         | _, _, _, _, _, _, Error error, _, _, _ | _, _, _, _, _, _, _, Error error, _, _
+         | _, _, _, _, _, _, _, _, Error error, _ | _, _, _, _, _, _, _, _, _, Error error -> Error error)
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
@@ -555,7 +621,7 @@ let decode json = decode_node (ref max_nodes) 0 json
    this to validate slots and the host to dispatch events *)
 let rec callbacks node =
   match node with
-  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Block _ -> []
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ -> []
   | Button button -> [ button.on_press ]
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
@@ -570,6 +636,7 @@ let rec callbacks node =
         | Canvas_path _ -> []
       in
       (match canvas.on_pointer with Some slot -> [ slot ] | None -> [])
+      @ (match canvas.on_wheel with Some slot -> [ slot ] | None -> [])
       @ (match canvas.on_viewport with Some slot -> [ slot ] | None -> [])
       @ (match canvas.on_measure with Some slot -> [ slot ] | None -> [])
       @ List.concat_map child_callbacks (Array.to_list canvas.children)

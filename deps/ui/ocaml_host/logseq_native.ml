@@ -2879,6 +2879,37 @@ let () =
             [ Focus_changed 0 ]
         | _ -> []
       end else
+      let plugin_wheel_owned input =
+        let dispatch delta_x delta_y ctrl shift alt meta =
+          let x, y = Ui.pointer ui in
+          let scale = !scale_cell in
+          let rec find_canvas = function
+            | [] -> None
+            | node :: rest -> (
+                match Lui_store.string_prop store node "key" with
+                | Some key when String.starts_with ~prefix:"plugin-canvas-wheel-" key -> Some (node, key)
+                | _ -> find_canvas rest)
+          in
+          match find_canvas (hit_path ~spatial:(spatial_index ()) store rects ~x ~y) with
+          | None -> false
+          | Some (node, key) ->
+              let r = Rects.get rects node in
+              Plugin_surface_view.dispatch_wheel key
+                ~x:(x -. (r.Lui_scene.x /. scale))
+                ~y:(y -. (r.Lui_scene.y /. scale))
+                ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta
+        in
+        match input with
+        | Input.Wheel (delta_x, delta_y) -> dispatch delta_x delta_y false false false false
+        | Input.Wheel_mods (delta_x, delta_y, mods) ->
+            dispatch delta_x delta_y mods.Input.ctrl mods.Input.shift mods.Input.alt mods.Input.meta
+        | _ -> false
+      in
+      if plugin_wheel_owned input then begin
+        on_component_input ();
+        invalidate_component_paint ();
+        []
+      end else
       match input with
       | Input.Key_down (key, mods, false) when selection_bar_owns_escape key mods ->
           (* The selection action bar is app-controlled chrome, not a modal

@@ -65,6 +65,7 @@ let probe_canvas children =
     ; scale = 1.
     ; pan_enabled = false
     ; on_pointer = None
+    ; on_wheel = None
     ; on_viewport = None
     ; on_measure = None }
 

@@ -1,7 +1,7 @@
 type plugin_id
 type callback_id
 type command_descriptor
-type chrome_kind = Chrome_toolbar | Chrome_shortcut
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
 type chrome_descriptor
 type command_handle
 type editing_context

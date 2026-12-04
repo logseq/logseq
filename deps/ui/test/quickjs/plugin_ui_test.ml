@@ -74,6 +74,23 @@ let () =
     (obj ["type", str "link"; "label", str "x"; "url", str "https://example.com"]) true;
   check_decode "link javascript scheme rejected"
     (obj ["type", str "link"; "label", str "x"; "url", str "javascript:alert(1)"]) false;
+  check_decode "image https valid"
+    (obj ["type", str "image"; "url", str "https://example.com/a.png";
+       "width", num 100.; "maxHeight", num 100.]) true;
+  check_decode "image graph asset valid"
+    (obj ["type", str "image"; "url", str "asset:diagrams/a.png"; "alt", str "diagram"]) true;
+  check_decode "image traversal rejected"
+    (obj ["type", str "image"; "url", str "asset:../secret.png"]) false;
+  check_decode "image javascript scheme rejected"
+    (obj ["type", str "image"; "url", str "javascript:alert(1)"]) false;
+  check_decode "image fractional dimension rejected"
+    (obj ["type", str "image"; "url", str "https://example.com/a.png"; "width", num 1.5]) false;
+  check_decode "math valid"
+    (obj ["type", str "math"; "tex", str "x^2"; "display", Json.Bool false]) true;
+  check_decode "math missing tex"
+    (obj ["type", str "math"]) false;
+  check_decode "math unknown key rejected"
+    (obj ["type", str "math"; "tex", str "x"; "html", str "evil"]) false;
   check_decode "text-input change required"
     (obj ["type", str "text-input"]) false;
   check_decode "text-input full"
@@ -169,6 +186,10 @@ let () =
     (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", cb 7.]) true;
   check_decode "canvas viewport malformed callback"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", str "hack"]) false;
+  check_decode "canvas wheel callback valid"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "onWheel", cb 10.]) true;
+  check_decode "canvas wheel malformed callback"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "onWheel", str "hack"]) false;
   check_decode "canvas measure callback valid"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "onMeasure", cb 9.]) true;
   check_decode "canvas measure malformed callback"

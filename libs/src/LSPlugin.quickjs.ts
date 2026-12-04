@@ -238,6 +238,18 @@ export interface UiPointerEvent {
   readonly alt: boolean
   readonly meta: boolean
 }
+export interface UiWheelEvent {
+  /* canvas-world coordinates, matching UiPointerEvent x/y; deltas are
+     host wheel units with the platform's native sign convention */
+  readonly x: number
+  readonly y: number
+  readonly deltaX: number
+  readonly deltaY: number
+  readonly shift: boolean
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly meta: boolean
+}
 export interface UiViewport {
   readonly offsetX: number
   readonly offsetY: number
@@ -958,16 +970,18 @@ export const ui = surface({
       scale?: unknown
       panEnabled?: boolean
       onPointer?: UiEventHandler
+      onWheel?: UiEventHandler
       onViewport?: UiEventHandler
       onMeasure?: UiMeasureHandler
     } | unknown[],
     children?: unknown[]
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
-    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'onPointer', 'onViewport', 'onMeasure'], 'canvas')
+    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'], 'canvas')
     if (
       (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
       (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
+      (props.onWheel !== undefined && typeof props.onWheel !== 'function') ||
       (props.onMeasure !== undefined && typeof props.onMeasure !== 'function') ||
       (props.panEnabled !== undefined && typeof props.panEnabled !== 'boolean')
     )
@@ -1004,6 +1018,29 @@ export const ui = surface({
     )
     return Object.freeze({ type: 'path', ...(props as UiProps) }) as UiCanvasChild
   },
+  /* raster/vector image. url is http(s), or asset:<path> for a file in
+     the open graph's asset store (for example asset:photo.png). Dimension
+     props are logical pixels before canvas scaling; min/max constraints
+     mirror CSS image sizing while preserving the host's aspect handling. */
+  image(props: {
+    url: unknown
+    alt?: unknown
+    width?: unknown
+    height?: unknown
+    minWidth?: unknown
+    minHeight?: unknown
+    maxWidth?: unknown
+    maxHeight?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'], 'image')
+    return frozenNode('image', props as UiProps)
+  },
+  /* host-typeset KaTeX math. display=true uses displayMode; the host
+     owns platform rendering and may fall back to source text. */
+  math(props: { tex: unknown; display?: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['tex', 'display'], 'math')
+    return frozenNode('math', props as UiProps)
+  },
   /* host-rendered outliner block embed: the host renders and edits the
      block with the sidebar machinery — plugins never reimplement block
      rendering */
@@ -1014,7 +1051,7 @@ export const ui = surface({
 })
 
 function registerChromeContribution(
-  kind: 'toolbar' | 'shortcut',
+  kind: 'toolbar' | 'shortcut' | 'command-palette',
   descriptor: { key: string; label: string; icon?: string; binding?: string },
   handler: () => unknown
 ): Promise<void> {
@@ -1572,6 +1609,15 @@ export const logseq = surface({
     ): Promise<void> {
       return registerChromeContribution('shortcut', descriptor, handler)
     },
+    /* Register a command-palette entry. Palette invocation uses the same
+       activation-time callback lifecycle as toolbar and shortcut chrome;
+       host-reserved keybindings are a separate shortcut contribution. */
+    registerCommandPalette(
+      descriptor: { key: string; label: string },
+      handler: () => unknown
+    ): Promise<void> {
+      return registerChromeContribution('command-palette', descriptor, handler)
+    },
     /* Change notifications: the callback fires when the plugin's own
        settings are written, when the effective theme mode flips, or
        (rate-limited) when graph data changes. The payload is advisory;
@@ -1586,8 +1632,10 @@ export const logseq = surface({
       return onHostEvent('graph', handler)
     },
     /* Host projection: graph identity and user preferences the host
-       chooses to expose. Shape is host-owned; unknown or missing keys
-       must be tolerated by plugins. */
+       chooses to expose. `preferences.themeMode` is 'light' or 'dark'
+       when the host exposes app-theme state; use onThemeModeChanged to
+       follow subsequent switches. Shape is host-owned; unknown or
+       missing keys must be tolerated by plugins. */
     async getHostInfo(): Promise<Record<string, unknown>> {
       const value = data(await call((host) => host.getHostInfo()))
       if (!value || typeof value !== 'object' || Array.isArray(value))

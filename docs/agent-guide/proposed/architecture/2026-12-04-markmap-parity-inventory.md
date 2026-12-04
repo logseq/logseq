@@ -5,9 +5,9 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 
 ## Entry points
 
-- [ ] Command palette: `Open Markmap` (configurable keybinding, default from settings `keyBindings.openMarkmap`)
+- [~] Command palette: portable `command-palette` chrome contribution implemented host-side and the plugin registers `Markmap: open mindmap mode`; original configurable keybinding settings (`keyBindings.openMarkmap`) are still missing
 - [ ] Command palette: `Open Full Markmap` (keybinding `keyBindings.openMarkmapFull`)
-- [ ] Slash command `/Markmap` → block mode on current block
+- [x] Slash command `/Markmap` → opens the map; the existing open path roots at the current editing block when an editing context exists
 - [ ] Block context menu item `Markmap` → block mode
 - [ ] Pagebar toolbar button (tournament icon, mirrored) → toggles open
 - [x] Two modes: editing a block when opening roots the map at its subtree; otherwise whole page
@@ -21,13 +21,13 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [x] Logseq syntax stripping/parsing in block content — ported with exact regex semantics; async block-ref content resolution (fetching referenced block text) not yet ported
 - [x] `syncCollapsedState`: Logseq collapsed blocks start collapsed in the map (initial state; the setting toggle itself not yet exposed)
 - [ ] `nodeAnchorEnabled` + `nodeAnchorIcon` (default 🟢): clicking anchor navigates back to the block in the main UI
-- [ ] Image rendering in nodes, gated by `enableRenderImage` with `minRenderImageSize`/`maxRenderImageSize`
-- [ ] `replaceLatexMathExpressionEnabled`: latex rendering in nodes
+- [~] Image rendering in nodes: typed portable `ui.image` vocabulary added (http/https plus validated graph-local `asset:<path>` sources), and mark-map extracts the first png/jpg/jpeg/webp markdown image with 50/100 px min/max sizing. Remaining deviations: only one image per block, no lightbox, no `enableRenderImage`/`minRenderImageSize`/`maxRenderImageSize` settings, and asset resolution currently targets the native graph store
+- [~] `replaceLatexMathExpressionEnabled`: typed portable `ui.math` vocabulary added through host KaTeX rendering; mark-map extracts the first `$$...$$` or equation environment. Remaining deviations: one formula per block, no setting gate, and formulas are separate node content rather than inline rich markdown
 - [ ] Multi-line blocks get prefix handling (addPrefixToMultipleLinesBlock)
 
 ## Interaction / navigation keys
 
-- [~] Pan/zoom: host-native drag-pan on canvas + viewport transform landed (dc08e2764c); wheel zoom NOT yet host-side; autofit is approximate because the plugin cannot know the canvas pixel size (fit targets a 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
+- [~] Pan/zoom: host-native drag-pan, viewport transform and typed canvas wheel delivery implemented; mark-map zooms around the pointer with wheel deltas. Pinch-specific delivery is not separate (platform pinch reaches wheel/modifier input only where SDL reports it that way); autofit is approximate because the plugin cannot know the canvas pixel size (fit targets a 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
 - [x] Click node circle toggles collapse/expand of children — circle button at node right edge (open/filled), layout recomputes
 - [~] zoom/fit/depth/help controls implemented — docked in rows/panels rather than the original floating positions (overlay positioning gap)
 
@@ -85,6 +85,12 @@ Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimm
 
 - [ ] Re-render on route change, graph change, settings change, ui-visible change
 - [ ] Images open in a lightbox on click
+
+## 2026-12-04 parity enhancement pass
+
+Implemented in host + plugin: `ui.image`/`ui.math` closed-vocabulary nodes, canvas `onWheel` callbacks in canvas-world coordinates, portable `command-palette` chrome contributions, mark-map image/math extraction, wheel zoom around the pointer, command-palette registration and slash-command registration. Theme auto-follow was already present and is now explicitly documented in the portable SDK (`getHostInfo().preferences.themeMode` plus `onThemeModeChanged`).
+
+Designed-but-deferred gaps: block context menu contribution is still absent because portable chrome callbacks receive no invocation payload and therefore cannot know the clicked block uuid; wiring points are `popups_state.ml` block-context construction, `plugin_runner.ml` chrome invocation, and a typed event-args extension to `Register_chrome`/invocation. Image lightbox, settings-gated rendering, multi-image/multi-formula inline layout, pinch-specific events, and configurable command keybindings remain open.
 
 ## Device verification status (2026-12-04, host f168f276a6)
 

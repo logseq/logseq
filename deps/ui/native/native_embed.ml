@@ -52,6 +52,10 @@ let enqueue_batch batch =
 
 let current_app : (Model.t, Action.t) Lui_app.reducer_app option ref = ref None
 
+let () =
+  Plugin_surface_view.asset_url_hook := (fun path ->
+    Platform_native.resource_url (Asset_store.asset_path (Runtime.repo ()) path))
+
 (* ---------- document queries over the LUI extension tree ----------
 
    Element snapshots carry the same shape a native DOM snapshot

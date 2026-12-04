@@ -64,9 +64,6 @@ let setup () =
       !popup_keydown_hook event)
   end
 
-let palette_commands () : Commands_data.cmd list = []
-
-let exec_palette_command (_cid : string) = report_unavailable "execPaletteCommand"
 
 let jobj pairs = Js.Json.object_ (Js.Dict.fromList pairs)
 let jstr_ s = Js.Json.string s
@@ -670,6 +667,33 @@ let invoke_chrome_toolbar ~id ~key =
 let invoke_chrome_toolbar_click ~id ~key =
   toggle_popup id key;
   invoke_chrome_toolbar ~id ~key
+
+(* Portable command-palette contributions reuse chrome callbacks. They
+   reuse the legacy plugin command id shape so cmdk needs no special UI. *)
+let palette_commands () : Commands_data.cmd list =
+  List.filter_map
+    (fun item ->
+      let descriptor = item.chrome_descriptor in
+      if Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_command_palette then
+        Some
+          { Commands_data.id = "plugin." ^ item.chrome_plugin_id ^ "/" ^ Plugin_protocol.chrome_key descriptor
+          ; label = Plugin_protocol.chrome_label_of descriptor
+          ; i18n = false
+          ; dev = false
+          ; sc = Commands_data.Unbound
+          }
+      else None)
+    (portable_chrome_items ())
+
+let exec_palette_command (cid : string) =
+  if String.starts_with ~prefix:"plugin." cid then
+    let rest = String.sub cid 7 (String.length cid - 7) in
+    match String.rindex_opt rest '/' with
+    | Some i ->
+        let id = String.sub rest 0 i in
+        let key = String.sub rest (i + 1) (String.length rest - i - 1) in
+        invoke_chrome_toolbar ~id ~key
+    | None -> ()
 
 (* Single-stroke chord match against shortcut-kind contributions,
    canonicalized exactly like the host keymap (sorted modifiers, ctrl

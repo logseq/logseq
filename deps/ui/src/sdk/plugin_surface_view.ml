@@ -16,6 +16,40 @@ open Lui_elements
 
 type dispatch = slot:int -> args:Json.t -> unit
 
+(* graph-local image resolution is platform host state: native maps
+   asset:<path> onto its served resource URL; web keeps the portable
+   scheme as a last-resort URL because plugin surfaces are native-first. *)
+let asset_url_hook : (string -> string) ref = ref (fun path -> "asset:" ^ path)
+
+let image_url source =
+  if String.starts_with ~prefix:"asset:" source then
+    !asset_url_hook (String.sub source 6 (String.length source - 6))
+  else source
+
+type wheel_handler =
+  x:float -> y:float -> delta_x:float -> delta_y:float ->
+  ctrl:bool -> shift:bool -> alt:bool -> meta:bool -> unit
+
+let wheel_handlers : (string, wheel_handler) Hashtbl.t = Hashtbl.create 8
+let next_wheel_key = ref 0
+
+let register_wheel_handler scope handler =
+  incr next_wheel_key;
+  let key = "plugin-canvas-wheel-" ^ string_of_int !next_wheel_key in
+  Hashtbl.replace wheel_handlers key handler;
+  Signal.on_dispose scope (fun () ->
+    match Hashtbl.find_opt wheel_handlers key with
+    | Some current when current == handler -> Hashtbl.remove wheel_handlers key
+    | Some _ | None -> ());
+  key
+
+let dispatch_wheel key ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta =
+  match Hashtbl.find_opt wheel_handlers key with
+  | Some handler ->
+      handler ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta;
+      true
+  | None -> false
+
 let json_string key value = Json.Object [key, Json.String value]
 let json_bool key value = Json.Object [key, Json.Bool value]
 
@@ -71,6 +105,17 @@ let rec fingerprint node buffer =
       chr 'L';
       num (String.length label); chr ':'; str label;
       num (String.length url_target); chr ':'; str url_target
+  | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
+      chr 'R';
+      num (String.length image_source); chr ':'; str image_source; chr ',';
+      num (String.length alt); chr ':'; str alt; chr ',';
+      opt num width; chr ','; opt num height; chr ',';
+      opt num min_width; chr ','; opt num min_height; chr ',';
+      opt num max_width; chr ','; opt num max_height
+  | Math { tex; display } ->
+      chr 'X';
+      num (String.length tex); chr ':'; str tex;
+      str (if display then "1" else "0")
   | Column { gap; padding; cross; background; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ',';
@@ -98,7 +143,7 @@ let rec fingerprint node buffer =
       chr 'K';
       num (String.length uuid); chr ':'; str uuid;
       str (if editable then "1" else "0")
-  | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_viewport; on_measure } ->
+  | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_wheel; on_viewport; on_measure } ->
       (* canvas children are deliberately EXCLUDED: they reconcile through
          the keyed collection inside the canvas renderer, so a child
          update (a pen stroke gaining points mid-gesture) never remounts
@@ -111,6 +156,7 @@ let rec fingerprint node buffer =
       opt color background; chr ','; flt offset_x; chr ','; flt offset_y; chr ','; flt scale; chr ',';
       str (if pan_enabled then "1" else "0"); chr ',';
       str (match on_pointer with Some _ -> "1" | None -> "0");
+      str (match on_wheel with Some _ -> "1" | None -> "0");
       str (match on_viewport with Some _ -> "1" | None -> "0");
       str (match on_measure with Some _ -> "1" | None -> "0")
 
@@ -411,11 +457,11 @@ let path_paint_element_viewport ctx viewport_s origin_x origin_y commands stroke
              [ Ui_components.Prop.pointer_enabled false ]
              (Lui_elements.paint ~width ~height ~ops [])) ]
 
-let canvas_container ?background ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
+let canvas_container ?key ?background ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.overflow `hidden ]
-    (box ~grow:1. ~container_relative_frame:`both ?background
+    (box ?key ~grow:1. ~container_relative_frame:`both ?background
        ~style_class:"plugin-canvas" ~pointer_capture:true
        ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children)
 
@@ -449,6 +495,17 @@ let viewport_args viewport =
     [ "offsetX", Json.Number offset_x
     ; "offsetY", Json.Number offset_y
     ; "scale", Json.Number scale ]
+
+let wheel_args ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta =
+  Json.Object
+    [ "x", Json.Number x
+    ; "y", Json.Number y
+    ; "deltaX", Json.Number delta_x
+    ; "deltaY", Json.Number delta_y
+    ; "ctrl", Json.Bool ctrl
+    ; "shift", Json.Bool shift
+    ; "alt", Json.Bool alt
+    ; "meta", Json.Bool meta ]
 
 let measurement_json (frame : Lui_elements.frame) =
   Json.Object
@@ -510,7 +567,17 @@ let rec scale_node zoom node =
               { text.style with
                 size = Option.map (fun size -> size *. zoom) text.style.size } }
     | Button button -> Button { button with children = children button.children }
-    | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ -> node
+    | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Math _ -> node
+    | Image image ->
+        let scaled = Option.map (scaled_px zoom) in
+        Image
+          { image with
+            width = scaled image.width
+          ; height = scaled image.height
+          ; min_width = scaled image.min_width
+          ; min_height = scaled image.min_height
+          ; max_width = scaled image.max_width
+          ; max_height = scaled image.max_height }
     | Column column ->
         Column
           { column with
@@ -550,7 +617,7 @@ let rec subtree_has_canvas node =
   | Grid grid -> children grid.children
   | Button button -> children button.children
   | Scroll scroll -> subtree_has_canvas scroll.child
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Divider | Spacer _
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ -> false
 
 let flex_fill filled =
@@ -616,6 +683,9 @@ let rec render_signaled dispatch tree_s path node =
             (json_bool "checked" checked))
         []
   | Link { label; url_target } -> link ~url:url_target ~text:label []
+  | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
+      image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
+  | Math { tex; display } -> Logseq_katex.el ~block:false ~display ~tex ()
   | Column { gap; padding; cross; background; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       column ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
@@ -646,7 +716,7 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Progress progress) -> progress.value | _ -> value) tree_s)
         []
-  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; _ } ->
+  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_wheel; _ } ->
       Lui_elements.scoped (fun ctx ->
         let scheduler = ctx.Lui_ui.ui_scheduler in
         let viewport_st = Signal.state scheduler (offset_x, offset_y, scale) in
@@ -708,6 +778,20 @@ let rec render_signaled dispatch tree_s path node =
         let fire_viewport () =
           fire (function Canvas canvas -> canvas.on_viewport | _ -> None)
             (viewport_args (Runtime.signal_get viewport_st))
+        in
+        let wheel_key =
+          match on_wheel with
+          | None -> None
+          | Some _ ->
+              Some
+                (register_wheel_handler ctx.Lui_ui.ui_scope
+                   (fun ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta ->
+                     let world_x, world_y =
+                       let offset_x, offset_y, zoom = Runtime.signal_get viewport_st in
+                       ((x -. offset_x) /. zoom, (y -. offset_y) /. zoom)
+                     in
+                     fire (function Canvas canvas -> canvas.on_wheel | _ -> None)
+                       (wheel_args ~x:world_x ~y:world_y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta)))
         in
         let on_pointer_down (detail : Lui_protocol.pointer_detail) =
           if pan_enabled then
@@ -789,10 +873,14 @@ let rec render_signaled dispatch tree_s path node =
                       | element :: _ -> element
                       | [] -> spacer [])) ]
         in
-        match background with
-        | Some background ->
+        match background, wheel_key with
+        | Some background, Some key ->
+            canvas_container ~key ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+        | Some background, None ->
             canvas_container ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
-        | None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
+        | None, Some key ->
+            canvas_container ~key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+        | None, None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
@@ -830,6 +918,9 @@ let render dispatch node =
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
     | Link { label; url_target } -> link ~url:url_target ~text:label []
+    | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
+        image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
+    | Math { tex; display } -> Logseq_katex.el ~block:false ~display ~tex ()
     | Column { gap; padding; cross; background; children } ->
         column ~gap ~padding ?cross:(cross_align_of cross) ?background (List.map static (Array.to_list children))
     | Row { gap; padding; cross; background; children } ->

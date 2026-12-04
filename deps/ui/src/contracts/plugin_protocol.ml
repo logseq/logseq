@@ -1,7 +1,7 @@
 type plugin_id = string
 type callback_id = { owner : int; slot : int }
 type command_descriptor = { key : string; label : string }
-type chrome_kind = Chrome_toolbar | Chrome_shortcut
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
 type chrome_descriptor = {
   chrome_kind : chrome_kind;
   chrome_key : string;
@@ -473,6 +473,7 @@ let chrome_descriptor value =
             let chrome_kind =
               if kind = "toolbar" then Some Chrome_toolbar
               else if kind = "shortcut" then Some Chrome_shortcut
+              else if kind = "command-palette" then Some Chrome_command_palette
               else None in
             match chrome_kind with
             | None -> Error Invalid_request
@@ -483,7 +484,7 @@ let chrome_descriptor value =
                   Error Invalid_request
                 else if (match icon with Some i -> not (valid_icon i) | None -> false) then
                   Error Invalid_request
-                else if chrome_kind = Chrome_toolbar && binding <> None then
+                else if (chrome_kind = Chrome_toolbar || chrome_kind = Chrome_command_palette) && binding <> None then
                   Error Invalid_request
                 else
                   Ok { chrome_kind; chrome_key = key; chrome_label = label; chrome_binding = binding; chrome_icon = icon })
@@ -495,7 +496,10 @@ let chrome_kind_of descriptor = descriptor.chrome_kind
 let chrome_label_of descriptor = descriptor.chrome_label
 let chrome_binding_of descriptor = descriptor.chrome_binding
 let chrome_icon_of descriptor = descriptor.chrome_icon
-let chrome_kind_name = function Chrome_toolbar -> "toolbar" | Chrome_shortcut -> "shortcut"
+let chrome_kind_name = function
+  | Chrome_toolbar -> "toolbar"
+  | Chrome_shortcut -> "shortcut"
+  | Chrome_command_palette -> "command-palette"
 
 let editing_context ~block_uuid ~text =
   let uuid_valid = String.length block_uuid = 36 &&
