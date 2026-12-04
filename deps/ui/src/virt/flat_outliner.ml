@@ -397,6 +397,42 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
            Ui_components.with_props
              [ Ui_components.Prop.position `absolute ]
              topped)
+      ; (* parent-child connector: child rows paint their ancestor guides only
+           within their own row height — without this segment the line breaks
+           between the parent bullet bottom and the first child row top *)
+        (let depth = List.length initial.ancestors in
+         if initial.block.Model.block_children = [] then spacer ~key:"pc-conn-none" []
+         else
+           let own_uuid = initial.block.Model.block_uuid in
+           Ui_components.with_props
+             [ Ui_components.Prop.position `absolute
+             ; Ui_components.Prop.inset_top 16.
+             ; Ui_components.Prop.inset_bottom 0. ]
+             (Ui_parts.float_prop Lui_protocol.InsetLeft
+               ~value:(reactive (fun row ->
+                 (* where this row's children will paint their innermost guide:
+                    one more indent level plus this block's own guide offset,
+                    then the same centering arithmetic the guide lines use *)
+                 let b = (block_of_row row).block in
+                 let size = Tree.bullet_size ~library b in
+                 float_of_int (Tree.children_indent * (depth + 1) + Tree.guide_offset ~library b - 2)
+                 +. 1.5 +. float_of_int size /. 2. -. float_of_int (size / 2)) source)
+               (Ui_parts.int_prop Lui_protocol.WidthValue
+                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
+                   if config.threading_enabled then
+                     max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
+                   else 1) threading)
+                 (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+                     let active = config.threading_enabled
+                       && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                     if active then
+                       Option.value config.threading_color
+                         ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                     else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                     threading active_chain)
+                   (box ~key:"parent-child-connector" ~width:1
+                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)

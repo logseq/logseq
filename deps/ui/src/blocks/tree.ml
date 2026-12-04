@@ -591,7 +591,14 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
                                    else Ui_components.block_bullet_ring)
                                    threading active_chain)
                                  (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                                   ~value:(reactive color_of threading active_chain)
+                                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+                                     (* active bullets in the original are ring-like: light
+                                        center, colored edge — a solid disk reads too heavy
+                                        at this size *)
+                                     if config.Plugin_protocol.threading_enabled && List.mem uuid chain then
+                                       "transparent"
+                                     else color_of config chain)
+                                     threading active_chain)
                                    bullet_el)
                            | _ -> bullet_el))
                 ]))
