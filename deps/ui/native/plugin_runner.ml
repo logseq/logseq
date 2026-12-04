@@ -202,7 +202,7 @@ let has_subscription runner kind =
   List.exists (fun (subscribed, _) -> subscribed = kind)
     (Plugin_broker.events runner.broker runner.session)
 
-let fire_event runner kind ~args services reads =
+let fire_event ?writes runner kind ~args services reads =
   (* fire-and-forget fan-out to the plugin's own subscriptions of this
      kind. Graph edges are a continuous signal — one is always followed
      by another data change — so they drop under contention instead of
@@ -221,7 +221,7 @@ let fire_event runner kind ~args services reads =
         kind = Event_graph_changed
         && List.exists (fun (queued_slot, _, _, _, _, _) -> queued_slot = slot) runner.queued_events in
       if not (contended && kind = Event_graph_changed && already_queued) then
-        ignore (invoke_event runner ~slot ~args services reads)
+        ignore (invoke_event ?writes runner ~slot ~args services reads)
     end)
     (Plugin_broker.events runner.broker runner.session)
 

@@ -412,8 +412,8 @@ let rec fire_event ?only kind args =
           match Plugin_protocol.plugin_id id with
           | Error _ -> ()
           | Ok pid ->
-              let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
-              Plugin_runner.fire_event runner kind ~args services reads)) 0)
+              let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+              Plugin_runner.fire_event ~writes runner kind ~args services reads)) 0)
   end
 
 let json_string_field event key =
@@ -456,7 +456,10 @@ let popup_keydown event =
                flag. Escape is therefore delivered to both sides: it is not
                prevented here, so the host popover/default key path can still
                close the popup while the plugin receives the same stroke. *)
-            if key <> "Escape" then Platform.request_prevent ()
+            if key <> "Escape" then begin
+              Platform.request_prevent ();
+              Platform.request_stop ()
+            end
           end
       | None -> ())
 
