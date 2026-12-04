@@ -21,6 +21,8 @@
 
 (defonce ^:private *snapshot-asset-downloads (atom #{}))
 
+;; Each in-flight download buffers its full response before decoding and writing.
+(def ^:private snapshot-asset-download-parallelism 4)
 (def ^:private remote-asset-download-parallelism 10)
 
 (defn graph-aes-key
@@ -546,7 +548,7 @@
   [repo graph-id]
   (if-let [conn (worker-state/get-datascript-conn repo)]
     (<download-remote-assets-if-missing!
-     repo graph-id (remote-asset-download-candidates @conn) 1)
+     repo graph-id (remote-asset-download-candidates @conn) snapshot-asset-download-parallelism)
     (p/rejected (ex-info "datascript connection not found"
                          {:repo repo
                           :graph-id graph-id}))))
