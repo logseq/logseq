@@ -201,7 +201,7 @@
 
       parent-valid?
       {:parent original-parent
-       :page original-page
+       :page (if (ldb/page? original-parent) original-parent (:block/page original-parent))
        :order (or (:logseq.property.recycle/original-order root)
                   (restore-order original-parent))}
 
@@ -251,7 +251,8 @@
 
 (defn ^:api restore-tx-data
   [db root]
-  (when-let [{:keys [parent page order parent-pending?]} (restore-target db root)]
+  (when-let [{:keys [parent page order parent-pending?]} (when (ldb/recycled? root)
+                                                        (restore-target db root))]
     (let [subtree (when-not (ldb/page? root)
                     (block-subtree db root))
           clear-structure [[:db/retract (:db/id root) :block/parent]
