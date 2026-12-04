@@ -1703,7 +1703,10 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   in
                   S.open_cm_edit st ~scope ~ax ~atop ~abot ~block_id:id
               | Some id, _
+                (* Table rows reuse .ls-block for selection identity, but
+                   master exposes no block context menu there. *)
                 when Ui_services.env_native_block_controls ()
+                     && el.Ui_services.closest ".ls-table-row" = None
                      && not (el.Ui_services.editable ()) ->
                   ev.Ui_services.prevent_default ();
                   ev.Ui_services.stop_propagation ();
