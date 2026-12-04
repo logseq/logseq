@@ -770,6 +770,7 @@ let whiteboard_block uuid ext (b : Model.block) : t =
       let placeholder_style pos =
         pos
         ^ "align-items:center;justify-content:center;border:1.5px dashed var(--ls-border-color);border-radius:6px;color:var(--ls-secondary-text-color);font-size:13px;background:var(--ls-secondary-background-color)"
+      in
       let placeholder_static key =
         Logseq_el.el ~key ~tag:"div"
           ~attrs:
