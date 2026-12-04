@@ -522,3 +522,58 @@ Integration surprises worth recording:
   opam switches: the frame-event agent hit ENOSPC during swift build,
   leaving Apple/Android compile verification incomplete. Budget
   ~1GB per active lui worktree plus build dirs.
+
+## 2026-12-04 — popup input, pen strokes, page reads, surface sizing
+
+Device verification of the mark-map port exposed four coupled failures;
+root causes and resolutions:
+
+- q-close killing the runtime with Unsupported was NOT a host invocation
+  defect. The host path is servicable end to end (writes flow into event
+  invocations since 3d7f02bafe, Set_surface_visible needs no write
+  authority, and the quickjs withHost drain keeps event-invoked host
+  requests inside the invocation). The actual root cause was SDK-side:
+  the plugin called `logseq.UI.setSurfaceVisible`, which does not exist —
+  the SDK surfaces are fail-fast proxies, so reading the missing method
+  throws PluginError(Unsupported), the event invocation fails, the
+  runtime crash-closes, and session teardown closes the popup — exactly
+  the observed "popup closes, then runtime dies with Unsupported". The
+  portable API is `logseq.UI.setPopupVisible`. Lesson: when a plugin dies
+  with an error code that "cannot happen" host-side, check the SDK proxy
+  failure paths first — they surface host error vocabulary for SDK
+  authoring mistakes. A regression probe in test/quickjs now drives a
+  surface-visibility mutation from inside an event callback and asserts
+  the runtime survives.
+- Pen strokes vanishing + ctrl+z doing nothing are ONE defect, and it is
+  host-side: path commands were part of the canvas structural
+  fingerprint, so every in-progress stroke flush (every 6 pointer moves)
+  remounted the entire panel — including the canvas native view holding
+  the pointer capture — mid-gesture. The up event then never reached the
+  plugin, the stroke never committed, and the next down replaced the
+  in-progress stroke: earlier strokes "disappeared" and the undo stack
+  stayed empty. The synthetic probe harness never reproduces this because
+  it fires pointer events without native gesture capture — a useful
+  reminder that headless greens do not prove gesture-path correctness.
+  Fix: canvas children no longer contribute to the surface fingerprint;
+  they reconcile through a keyed collection (key = child key +
+  non-lensed content fingerprint), so a child update mounts or updates
+  only that child while the canvas element — and its pointer capture —
+  survives. Position lenses follow children by key rather than index.
+- getCurrentPageBlocksTree flakiness: the read required the capture-time
+  route_page, but navigation settling and non-page routes leave it empty
+  exactly when a popup interacts. current_page already fell back to
+  Subs_state.last_route_page (installed for exactly this purpose — plugin
+  surfaces have no route of their own); the blocks-tree read did not. It
+  now uses the same fallback. Chosen over capturing page identity at
+  surface-open time because the read must also serve later invocations
+  (refresh keys, graph-change events) where "the page the user is looking
+  at" remains the right answer — matching the original plugin semantics.
+- Popup sizing: the popover was hardcoded to 300px anchored below the
+  toolbar button — unusable for a mindmap. The surface descriptor now
+  carries optional width/height viewport fractions in (0, 1] (contract,
+  SDK, host rendering): sized surfaces float centered over the window at
+  that fraction of the viewport, unsized popups keep the small anchored
+  behavior (journals-calendar unaffected). User-drag resizing is not
+  implemented — the native popover has no resize affordance yet; the
+  declarative size request covers the parity need since the original
+  opens near-fullscreen.
