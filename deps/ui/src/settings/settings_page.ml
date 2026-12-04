@@ -261,10 +261,23 @@ let portable_theme_row () =
       ~label:info.name ~height:32 ~padding_horizontal:12 ~padding_vertical:0
       ~on_press:(fun _ -> ignore (Theme_host.activate info.Theme_host.id)) []
   in
+  let error_rows =
+    themes
+    |> List.filter_map (fun (info : Theme_host.info) ->
+           match info.error with
+           | None -> None
+           | Some error ->
+               Some
+                 (text ~key:("theme-err-" ^ info.id) ~font_size:"0.75rem"
+                    ~foreground:"hsl(var(--destructive))"
+                    ~value:(info.name ^ ": " ^ error) []))
+  in
   C.it_row ~key:"portable-theme" ~cross:`center
     ~label:(T.t "settings.general/portable-theme")
-    [ row ~key:"portable-theme-buttons" ~gap:8 ~flex_wrap:`wrap
-        (default_button :: List.map theme_button themes) ]
+    [ column ~key:"portable-theme-stack" ~gap:4
+        ([ row ~key:"portable-theme-buttons" ~gap:8 ~flex_wrap:`wrap
+             (default_button :: List.map theme_button themes) ]
+         @ error_rows) ]
 
 let general_pane ~modal ctx =
   panel ~key:"pane-general"

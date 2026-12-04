@@ -187,7 +187,12 @@ let validate_theme_package pkg entry =
     try
       let json = Sdk_json.of_js (Js.Json.parseExn (read_file path)) in
       match Theme_document.validate json with
-      | Error error -> Error (Theme_document.error_name error)
+      | Error error ->
+          (* keep the stable machine-readable code prefix and append the
+             structured validation detail — the bare code alone ("theme:
+             invalid-value") hides which token actually failed *)
+          Error
+            (Theme_document.error_name error ^ " — " ^ Theme_document.error_detail error)
       | Ok document ->
           let missing_asset =
             let files =
@@ -234,6 +239,11 @@ let load_package pkg =
         match validate_theme_package pkg entry with
         | Error error ->
             pkg.load_error <- Some error;
+            (* a malformed theme.json must never fail silently: the host log
+               carries the precise validation failure, same channel other
+               host diagnostics use *)
+            Ui_services.log_error_message
+              (Printf.sprintf "theme package %s rejected: %s" manifest.id error);
             Ui_task.resolve (Error error)
         | Ok compiled ->
             Hashtbl.replace theme_catalog manifest.id compiled;

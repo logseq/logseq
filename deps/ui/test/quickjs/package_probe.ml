@@ -279,6 +279,18 @@ let run command_source read_source url_base =
     (List.exists (fun (id, _) -> id = "night-owl-test") reload_errors);
   check "invalid theme update keeps previous generation"
     ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#ffffff");
+  check "invalid theme error carries validation detail"
+    (match List.assoc_opt "night-owl-test" reload_errors with
+     | Some error ->
+         let rec contains i =
+           let needle = "unknown token" in
+           let n = String.length needle in
+           if i + n > String.length error then false
+           else if String.sub error i n = needle then true
+           else contains (i + 1)
+         in
+         contains 0
+     | None -> false);
   Plugin_packages.uninstall "night-owl-test";
   check "theme uninstall restores builtin" (Ui_theme.active_theme_id () = None);
   check "theme uninstall clears preference"
