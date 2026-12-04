@@ -6270,6 +6270,10 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           Ui_services.nav_set_hash (Runtime.nav_hash path));
         Some input_reply
+    | Rtc running ->
+        Native_embed.with_entry_lock (fun () ->
+          if running then Rtc_ops.start (Runtime.repo ()) else Rtc_ops.stop ());
+        Some input_reply
     | Wait (after_frame, _) ->
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
         then Some input_reply

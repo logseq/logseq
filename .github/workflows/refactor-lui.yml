@@ -308,6 +308,12 @@ jobs:
           pnpm install --ignore-workspace --frozen-lockfile
           pnpm build:node-adapter
 
+      - name: Run shared Web RTC lane
+        working-directory: ocaml-e2e
+        run: |
+          node parallel-runner.mjs test_rtc_shared_basic --rtc-retries 0 --timeout 180 \
+            --log-dir "$RUNNER_TEMP/web-shared-rtc"
+
       - name: Run Web RTC large-paste shard
         working-directory: ocaml-e2e
         run: |

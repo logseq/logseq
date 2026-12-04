@@ -166,8 +166,11 @@ let rename_current_page fixture driver new_name =
   let* _ = request fixture "type" [ "text", Js.Json.string new_name ] in
   let* _ = request fixture "wait" [] in
   let* () = driver.E2e_driver.press_key "Enter" in
-  let* _ = wait_visible_text fixture new_name in
-  Js.Promise.resolve ()
+  until ("current page title " ^ new_name) (fun () ->
+    let* current = state fixture in
+    match Driver.optional current "page" with
+    | Some page when Driver.string page "title" = new_name -> Js.Promise.resolve (Some ())
+    | _ -> Js.Promise.resolve None)
 
 let delete_current_page fixture =
   let* () = click_identifier fixture "toolbar-dots-btn" in
@@ -183,6 +186,21 @@ let assert_page_absent fixture title =
   let* _ = request fixture "key" [ "key", Js.Json.string "Escape" ] in
   let* _ = request fixture "wait" [] in
   Js.Promise.resolve ()
+
+
+let set_rtc fixture running =
+  let* _ = request fixture "rtc" [ "running", Js.Json.boolean running ] in
+  let* _ = request fixture "wait" [] in
+  Js.Promise.resolve ()
+
+
+let native_client fixture driver : Shared_rtc.client =
+  { driver
+  ; with_driver = (fun f -> f driver)
+  ; rtc_stop = (fun () -> set_rtc fixture false)
+  ; rtc_start = (fun () -> set_rtc fixture true)
+  ; wait_rtc_idle = (fun () -> wait_rtc_idle fixture)
+  }
 
 let () =
   Fest.Promise.test "native-rtc-two-client-block-sync" (fun () ->
@@ -295,3 +313,13 @@ let () =
       let* () = wait_rtc_idle fixture1 in
       let* () = assert_page_absent fixture1 new_name in
       assert_page_absent fixture2 new_name))
+
+let shared_rtc_test name scenario =
+  Fest.Promise.test name (fun () ->
+    with_rtc_pair (fun fixture1 fixture2 driver1 driver2 ->
+      scenario
+        (native_client fixture1 driver1)
+        (native_client fixture2 driver2)))
+
+let () = shared_rtc_test "shared-rtc-offline-reconnect-sync" Shared_rtc.offline_reconnect
+let () = shared_rtc_test "shared-rtc-concurrent-offline-converges" Shared_rtc.concurrent_offline_converges
