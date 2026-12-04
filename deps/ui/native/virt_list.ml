@@ -73,7 +73,9 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
         visibility_changed false;
         if not (pinned ()) then Signal.set near false
       end)
-    [if_ ~test:ns (reactive (fun _ -> render_child ()) ns)]))
+    [if_ ~test:ns
+       (Lui_elements.custom (fun child_ctx child_parent ->
+          Lui_elements.mount child_ctx ?parent:child_parent (render_child ())))]))
 
 let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ?(estimate_size = fun _ -> 32.) ?(initial_rows = -1) ?(list_attrs = [])
