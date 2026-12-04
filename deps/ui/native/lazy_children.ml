@@ -225,6 +225,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
   let mounted = Hashtbl.create 32 in
   let measured = Hashtbl.create 64 in
+  let chunk_estimates : (int, Outliner_projection.row array * float) Hashtbl.t = Hashtbl.create 8 in
   let previous_row_count = ref 0 in
   let last_page_request = ref None in
   let requested = Signal.state ctx.ui_scheduler None in
@@ -243,9 +244,10 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     let corrections = Hashtbl.create 4 in
     Hashtbl.filter_map_inplace (fun id height ->
       match Outliner_projection.indexed_row projection id with
-      | Some {chunk=Some chunk; _} ->
+      | Some ({chunk=Some chunk; row} as indexed) ->
+          ignore indexed;
           let previous = Option.value (Hashtbl.find_opt corrections chunk) ~default:0. in
-          Hashtbl.replace corrections chunk (previous +. (height -. estimate_block_height));
+          Hashtbl.replace corrections chunk (previous +. (height -. estimate_height row));
           Some height
       | Some _ -> Some height
       | None -> None) measured;
@@ -286,7 +288,20 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
       visit id row height in
     let visit_chunk (chunk : Outliner_projection.body_chunk) =
       let correction = Option.value (Hashtbl.find_opt corrections chunk.id) ~default:0. in
-      let height = Float.fma (float (Array.length chunk.entries)) estimate_block_height correction in
+      (* Bulk-priced chunks must use the same content-aware estimates as
+         individually visited rows, or distant multi-line rows skew every
+         position below them and the preload window lands off-target.
+         Entries arrays are physically shared across splices that do not
+         touch the chunk, so the cache validates by identity. *)
+      let estimated =
+        match Hashtbl.find_opt chunk_estimates chunk.id with
+        | Some (entries, sum) when entries == chunk.entries -> sum
+        | _ ->
+            let sum = Array.fold_left (fun acc row -> acc +. estimate_height row) 0. chunk.entries in
+            Hashtbl.replace chunk_estimates chunk.id (chunk.entries, sum);
+            sum
+      in
+      let height = estimated +. correction in
       let first = offsets.offset in
       let last = first +. height in
       if (first >= bounds.stop || last <= bounds.start)
@@ -375,16 +390,8 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                      changed := true)
             | _ -> ()) mounted;
           (* Keep a preload band on both sides and ignore small shifts
-             within that band. The frame reports logical coordinates.
-             Unmeasured rows price at the flat estimate (~32px), but
-             quotes, code blocks and tables run 2-3x taller, so a band
-             sized only by the estimate leaves visible content inside
-             gaps — the window must reach well past the viewport to
-             cover the height-estimate error accumulated across
-             unmeasured runs. Two viewports each side keeps mounted
-             rows bounded while covering fast paging. *)
-          let band = height *. 2. in
-          let start = max 0. (-. y -. band) and stop = max 0. (height -. y +. band) in
+             within that band. The frame reports logical coordinates. *)
+          let start = max 0. (-. y -. 112.) and stop = max 0. (height -. y +. 176.) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
           let bounds_changed =
