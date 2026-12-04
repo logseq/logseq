@@ -220,7 +220,43 @@ let requested_theme_mode () =
 
 let reapply_theme () = Settings_view.apply_theme_dom (requested_theme_mode ())
 
+(* ---------- theme font registration ---------- *)
+
+(* Platform hooks wired by the host at startup. Fonts are immutable
+   package files tied to the generation, so registration is exactly
+   scoped to the activation: switching or clearing the theme unregisters
+   the previous generation's files. Platforms without per-file
+   unregistration degrade to process-lifetime registration — documented
+   in the platform layer. *)
+let register_font_files_hook : (string list -> unit) ref = ref (fun _ -> ())
+let unregister_font_files_hook : (string list -> unit) ref = ref (fun _ -> ())
+
+let active_font_files : string list ref = ref []
+
+let sync_font_registration files =
+  let previous = !active_font_files in
+  if files <> previous then begin
+    if previous <> [] then !unregister_font_files_hook previous;
+    if files <> [] then !register_font_files_hook files;
+    active_font_files := files
+  end
+
+let theme_font_files id compiled =
+  match Hashtbl.find_opt packages id with
+  | Some pkg ->
+      List.map
+        (fun font -> Filename.concat pkg.dir font.Theme_document.font_path)
+        compiled.Theme_compile.fonts
+  | None -> []
+
+let clear_theme_generation () =
+  sync_font_registration [];
+  Ui_theme.clear_active_theme ()
+
 let install_active_theme id compiled =
+  (* Registration precedes installation so the first paint of the new
+     generation already resolves the theme families. *)
+  sync_font_registration (theme_font_files id compiled);
   Ui_theme.install_theme ~theme_id:id ?forced_mode:compiled.Theme_compile.forced_mode
     ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ()
 
@@ -381,7 +417,7 @@ let scan () =
              directory silently reactivates it. *)
           if active_theme_pref () = Some id then begin
             write_active_theme_pref None;
-            Ui_theme.clear_active_theme ();
+            clear_theme_generation ();
             reapply_theme ()
           end
       | None -> ())
@@ -418,7 +454,7 @@ let activate_theme id =
 
 let clear_active_theme () =
   write_active_theme_pref None;
-  Ui_theme.clear_active_theme ();
+  clear_theme_generation ();
   reapply_theme ()
 
 let restore_active_theme () =
@@ -435,8 +471,8 @@ let restore_active_theme () =
              A present-but-broken package keeps its preference instead:
              fixing the document hot-reloads into activation. *)
           if find id = None then write_active_theme_pref None;
-          Ui_theme.clear_active_theme ())
-  | None -> Ui_theme.clear_active_theme ()
+          clear_theme_generation ())
+  | None -> clear_theme_generation ()
 
 (* Startup entry: scan the store and hot-load every enabled package.
    Safe to call again after a manual rescan; already-loaded packages are
@@ -498,7 +534,7 @@ let set_disabled id disabled =
        if disabled then begin
          unload_package pkg;
          if active_theme_pref () = Some id then begin
-           Ui_theme.clear_active_theme ();
+           clear_theme_generation ();
            reapply_theme ()
          end
        end else begin
@@ -635,7 +671,7 @@ let uninstall id =
   Hashtbl.remove theme_catalog id;
   if active_theme_pref () = Some id then begin
     write_active_theme_pref None;
-    Ui_theme.clear_active_theme ();
+    clear_theme_generation ();
     reapply_theme ()
   end;
   write_prefs (List.filter (fun x -> x <> id) (read_prefs ()));

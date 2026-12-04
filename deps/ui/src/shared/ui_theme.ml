@@ -34,8 +34,7 @@ type colors = {
 
 (* Typed editor/content roles promoted from stylesheet-owned custom
    properties. v1 covers the roles the reference themes customize most;
-   compositor, scene and motion roles are intentionally not represented
-   here yet. *)
+   motion roles are intentionally not represented here yet. *)
 type editor = {
   link : string;
   link_hover : string;
@@ -72,6 +71,30 @@ type editor = {
   scrollbar_background : string;
   scrollbar_hover : string;
 }
+
+(* Scene/compositor layer behind the application canvas. Values are
+   concrete resolved colors (hex, alpha-carrying when translucent).
+   The renderer-owned paint kinds are exactly the ones the scene graph
+   can composite; radial gradients and image wallpapers parse into the
+   same typed slots but degrade to [Wallpaper_none] in hosts without a
+   radial/image scene primitive rather than being approximated. *)
+type wallpaper =
+  | Wallpaper_none
+  | Wallpaper_solid of string
+  | Wallpaper_linear of (float * string) array
+  | Wallpaper_radial of (float * string) array
+  | Wallpaper_image of string
+
+(* The scene is the bottom of the compositing stack: the wallpaper
+   paints the window behind everything, the veil dims it, and the
+   application canvas (colors.background) composites on top with
+   whatever alpha it carries. *)
+type scene = {
+  wallpaper : wallpaper;
+  veil : string option;
+}
+
+let empty_scene = { wallpaper = Wallpaper_none; veil = None }
 
 type component = {
   surface : string;
@@ -114,6 +137,7 @@ type snapshot = {
   components : components;
   typography : typography;
   editor : editor;
+  scene : scene;
   levels : string array;
   vars : (string * string) list;
   palette_overrides : (string * string) list;
@@ -529,6 +553,7 @@ let base_snapshot mode =
   ; components = cs
   ; typography
   ; editor = e
+  ; scene = empty_scene
   ; levels = levels mode
   ; vars =
       List.filter (fun (name, _) -> not (stylesheet_owned_var name))

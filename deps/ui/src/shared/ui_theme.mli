@@ -65,7 +65,7 @@ type colors = {
 
 (** Typed editor/content roles promoted from legacy stylesheet variables.
     v1 intentionally covers conventional color roles used by the reference
-    themes; compositor/scene/motion roles remain documented gaps. *)
+    themes; motion roles remain documented gaps. *)
 type editor = {
   link : string;
   link_hover : string;
@@ -102,6 +102,28 @@ type editor = {
   scrollbar_background : string;
   scrollbar_hover : string;
 }
+
+(** Scene/compositor layer behind the application canvas. Colors are
+    concrete resolved hex values, alpha-carrying when translucent.
+    Radial gradients and image wallpapers are typed but degrade to
+    [Wallpaper_none] in hosts without the matching scene primitive —
+    they are never approximated by a flatter paint. *)
+type wallpaper =
+  | Wallpaper_none
+  | Wallpaper_solid of string
+  | Wallpaper_linear of (float * string) array
+  | Wallpaper_radial of (float * string) array
+  | Wallpaper_image of string
+
+(** Bottom of the compositing stack: the wallpaper paints the window
+    behind everything, the veil dims it, and the application canvas
+    (colors.background) composites on top with its own alpha. *)
+type scene = {
+  wallpaper : wallpaper;
+  veil : string option;
+}
+
+val empty_scene : scene
 
 (** Per-component token slots: surface/text/border plus the row-state
     backgrounds menus and lists need. *)
@@ -158,6 +180,7 @@ type snapshot = {
   components : components;
   typography : typography;
   editor : editor;
+  scene : scene;
   levels : string array;
   (* Six color levels (--color-level-1..6) — raised surface ladder. *)
   vars : (string * string) list;

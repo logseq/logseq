@@ -791,3 +791,63 @@ validator/compiler defects in review. All seven are now fixed:
   defaults for every schema color path, including `rgb()`/`rgba()` host
   strings (focus rings, faint borders); previously they raised out of
   compilation.
+
+## Status update (2026-12-05, font registration and scene compositor)
+
+The two fidelity-defining host runtime gaps are now implemented for the SDL
+native host:
+
+- **Plugin font registration.** Theme font assets are no longer merely
+  existence-checked during validation: the compiled generation carries its
+  font asset list, and the package store registers the files with the
+  platform font system exactly while the generation is active. Registration
+  precedes snapshot installation so the first paint of a new generation
+  already resolves the theme families through the same named-family lookup
+  the built-in fonts use; switching or clearing the theme unregisters the
+  previous generation's files. On macOS this is exact process-scoped
+  CoreText registration and unregistration per file
+  (`CTFontManagerRegisterFontsForURL`/`CTFontManagerUnregisterFontsForURL`).
+  On Linux registration goes through fontconfig per file, and on Windows
+  through the DirectWrite custom font collection; neither platform API
+  offers removal, so there the files stay resolvable for the process
+  lifetime — invisible in practice because an inactive generation's
+  typography never references those families, unless two themes pin the
+  same family name to different files. Asset installation over HTTP still
+  rejects font-bearing packages (`theme:asset-install-unsupported`); the
+  registration path covers packages present in the store directory.
+
+- **Scene/compositor tokens.** Snapshots now carry a typed scene:
+  `wallpaper` (solid / linear-gradient / radial-gradient / image) and
+  `veil`, compiled from `scene.wallpaper.paint` and `scene.veil` with full
+  reference/mix resolution. In the native compositor the scene paints at
+  the bottom of the display list — below every application op — once per
+  frame inside the render pipeline, so every renderer (Metal, GL, CPU,
+  Cocoa tiles) composites it identically: the wallpaper fills the window,
+  the alpha-carrying veil dims it, and the application canvas and surfaces
+  composite on top with whatever alpha the theme gives them. Alpha
+  compositing of surface colors needed no new machinery: the scene graph's
+  fills already blend over what was painted before, and the canvas token
+  flows through the existing color pipeline as an alpha-carrying hex.
+  Linear multi-stop gradients paint exactly as piecewise two-stop bands
+  along the vertical axis (the document model carries no direction token).
+  The overlay/caret cache keys on the theme generation, so generation and
+  mode swaps repaint the scene.
+
+Honest deferrals, with the exact primitive each one needs:
+
+- **Radial-gradient and image wallpapers** compile into their typed slots
+  but paint nothing in the SDL compositor: `Lui_scene.paint` has no radial
+  or bitmap primitive for fills (`Solid`/`Linear`/`Oklab`/`Stripes` only).
+  They are never approximated by a flatter paint; adding them means a new
+  radial/bitmap fill kind in lui's scene model.
+- **Backdrop blur/saturate/brightness on materials** remains deferred. The
+  primitive exists — `lui_plugin_glass` ships a backdrop-blur scene effect
+  with GPU shaders and a CPU twin — but materials are per-surface scene
+  effects that must be emitted interleaved in the display list by lui's
+  paint pipeline when a surface declares the material, which is a lui-side
+  paint-layer hook, not something the host can inject from outside the
+  op stream. Translucent material colors already composite correctly
+  without it.
+- **Wallpaper blur/overscan/scale and position/size for image paints** are
+  deferred with the image primitive. `materials.*` tokens and `motion.*`
+  tokens still validate but do not drive rendering yet.

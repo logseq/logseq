@@ -11,6 +11,11 @@ type compiled = {
   forced_mode : Ui_theme.mode option;
   light_snapshot : Ui_theme.snapshot;
   dark_snapshot : Ui_theme.snapshot;
+  (* Font assets the typography tokens resolve against. Paths are
+     relative to the package directory; the platform package store
+     registers them with the font system while the generation is
+     active. *)
+  fonts : Theme_document.font_asset list;
 }
 
 let error_name = function
@@ -569,6 +574,62 @@ let compile_mode mode document tree =
    | None -> ());
   if body_family <> typography.font_family then
     palette := add_override !palette "--ls-font-family" body_family;
+  (* Scene layer: the wallpaper paint resolves to concrete colors here,
+     even for the kinds the native compositor cannot yet paint — the
+     snapshot keeps them typed so each host degrades honestly instead of
+     guessing. *)
+  let wallpaper =
+    match Theme_document.value_at "scene.wallpaper.paint" tree with
+    | None -> Ui_theme.Wallpaper_none
+    | Some paint_json -> (
+        match paint_json with
+        | Json.Object entries -> (
+            let stops () =
+              match List.assoc_opt "stops" entries with
+              | Some (Json.Array stops) ->
+                  Array.to_list stops
+                  |> List.filter_map (fun stop_json ->
+                         match stop_json with
+                         | Json.Object stop -> (
+                             match List.assoc_opt "color" stop, List.assoc_opt "offset" stop with
+                             | Some color_json, Some (Json.Number offset) -> (
+                                 match compile_color mode base tree color_json with
+                                 | Ok color -> Some (offset, hex_of_rgba color)
+                                 | Error _ -> None)
+                             | _ -> None)
+                         | _ -> None)
+                  |> Array.of_list
+              | _ -> [||]
+            in
+            match List.assoc_opt "type" entries with
+            | Some (Json.String "solid") -> (
+                match List.assoc_opt "color" entries with
+                | Some color_json -> (
+                    match compile_color mode base tree color_json with
+                    | Ok color -> Ui_theme.Wallpaper_solid (hex_of_rgba color)
+                    | Error _ -> Ui_theme.Wallpaper_none)
+                | None -> Ui_theme.Wallpaper_none)
+            | Some (Json.String "linear-gradient") ->
+                let stops = stops () in
+                if Array.length stops >= 2 then Ui_theme.Wallpaper_linear stops
+                else Ui_theme.Wallpaper_none
+            | Some (Json.String "radial-gradient") ->
+                let stops = stops () in
+                if Array.length stops >= 2 then Ui_theme.Wallpaper_radial stops
+                else Ui_theme.Wallpaper_none
+            | Some (Json.String "image") -> (
+                match List.assoc_opt "asset" entries with
+                | Some (Json.String id) -> Ui_theme.Wallpaper_image id
+                | _ -> Ui_theme.Wallpaper_none)
+            | _ -> Ui_theme.Wallpaper_none)
+        | _ -> Ui_theme.Wallpaper_none)
+  in
+  let veil =
+    match optional_color mode base tree "scene.veil" with
+    | Ok (Some color) -> Some (hex_of_rgba color)
+    | _ -> None
+  in
+  let scene = { Ui_theme.wallpaper; veil } in
   let canonical =
     [ "--lx-editor-link", e.link; "--lx-editor-link-hover", e.link_hover
     ; "--lx-editor-heading", e.heading; "--lx-editor-tag-text", e.tag_text
@@ -614,14 +675,15 @@ let compile_mode mode document tree =
     ]
   in
   Ok
-    { base with
-      colors = c
-    ; typography = t
-    ; editor = e
-    ; components = Ui_theme.components c
-    ; vars = base.vars @ canonical
-    ; palette_overrides = List.rev !palette
-    }
+    ( { base with
+        colors = c
+      ; typography = t
+      ; editor = e
+      ; scene
+      ; components = Ui_theme.components c
+      ; vars = base.vars @ canonical
+      ; palette_overrides = List.rev !palette
+      } )
 
 let compile document =
   let forced_mode =
@@ -632,4 +694,4 @@ let compile document =
   in
   let* light_snapshot = compile_mode Ui_theme.Light document document.Theme_document.light in
   let* dark_snapshot = compile_mode Ui_theme.Dark document document.Theme_document.dark in
-  Ok { forced_mode; light_snapshot; dark_snapshot }
+  Ok { forced_mode; light_snapshot; dark_snapshot; fonts = document.Theme_document.fonts }

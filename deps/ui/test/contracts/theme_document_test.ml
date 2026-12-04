@@ -145,6 +145,99 @@ let test_compile_and_generation () =
           check "clear restores builtin" ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground <> "#d6deeb"))
 
 
+(* The scene/compositor tokens compile into typed snapshot slots: the
+   wallpaper paint resolves references to concrete colors, the veil keeps
+   its alpha, and font assets travel with the compiled generation so the
+   package store can register them while it is active. *)
+let test_scene_compile () =
+  let document =
+    obj
+      [ "specVersion", num 1.
+      ; "appearance", str "adaptive"
+      ; "assets", obj
+          [ "fonts", arr
+              [ obj
+                  [ "id", str "writer-mono"; "family", str "Writer Mono"
+                  ; "path", str "fonts/writer-mono.ttf"; "weight", num 400.; "style", str "normal" ] ]
+          ; "images", arr []
+          ]
+      ; "shared", obj
+          [ "colors", obj [ "accent", obj [ "primary", str "#2AA298" ] ]
+          ; "typography", obj
+              [ "body", obj [ "font", obj [ "asset", str "writer-mono"; "fallback", str "monospace" ] ] ]
+          ]
+      ; "modes", obj
+          [ "dark", obj
+              [ "scene", obj
+                  [ "wallpaper", obj
+                      [ "paint", obj
+                          [ "type", str "linear-gradient"
+                          ; "stops", arr
+                              [ obj [ "color", str "#011627"; "offset", num 0. ]
+                              ; obj [ "color", ref_color "colors.accent.primary"; "offset", num 1. ] ]
+                          ]
+                      ]
+                  ; "veil", obj [ "type", str "mix"; "color", str "#000000"; "with", str "transparent"; "ratio", num 0.3 ]
+                  ]
+              ]
+          ]
+      ]
+  in
+  match Theme_document.validate document with
+  | Error error -> failwith ("scene document rejected: " ^ Theme_document.error_detail error)
+  | Ok validated -> (
+      match Theme_compile.compile validated with
+      | Error error -> failwith ("scene compile failed: " ^ Theme_compile.error_name error)
+      | Ok compiled ->
+          check "linear wallpaper compiles"
+            (match compiled.Theme_compile.dark_snapshot.Ui_theme.scene.wallpaper with
+             | Ui_theme.Wallpaper_linear stops ->
+                 Array.length stops = 2 && snd stops.(1) = "#2aa298"
+             | _ -> false);
+          check "veil keeps alpha"
+            (compiled.dark_snapshot.scene.veil = Some "#0000004d");
+          check "light without wallpaper stays empty"
+            (compiled.light_snapshot.scene.wallpaper = Ui_theme.Wallpaper_none
+             && compiled.light_snapshot.scene.veil = None);
+          check "font assets travel with the generation"
+            (match compiled.fonts with
+             | [ font ] ->
+                 font.Theme_document.font_path = "fonts/writer-mono.ttf"
+                 && font.font_family = "Writer Mono"
+             | _ -> false);
+          check "font asset resolves the body family"
+            (compiled.light_snapshot.typography.font_family = "Writer Mono");
+          (* radial gradients compile into their own typed slot: the paint
+             is never approximated, hosts without the primitive degrade to
+             no wallpaper instead *)
+          let radial =
+            obj
+              [ "specVersion", num 1.
+              ; "shared", obj
+                  [ "scene", obj
+                      [ "wallpaper", obj
+                          [ "paint", obj
+                              [ "type", str "radial-gradient"
+                              ; "stops", arr
+                                  [ obj [ "color", str "#011627"; "offset", num 0. ]
+                                  ; obj [ "color", str "#151a13"; "offset", num 1. ] ]
+                              ]
+                          ]
+                      ]
+                  ]
+              ]
+          in
+          (match Theme_document.validate radial with
+           | Error error -> failwith ("radial document rejected: " ^ Theme_document.error_detail error)
+           | Ok radial_document -> (
+               match Theme_compile.compile radial_document with
+               | Error error -> failwith ("radial compile failed: " ^ Theme_compile.error_name error)
+               | Ok radial_compiled ->
+                   check "radial wallpaper stays typed"
+                     (match radial_compiled.Theme_compile.light_snapshot.Ui_theme.scene.wallpaper with
+                      | Ui_theme.Wallpaper_radial stops -> Array.length stops = 2
+                      | _ -> false))))
+
 let rec json_of_yojson (value : Yojson.Safe.t) : Json.t =
   match value with
   | `Null -> Json.Null
@@ -268,6 +361,7 @@ let () =
   test_malformed ();
   test_manifest_kind ();
   test_compile_and_generation ();
+  test_scene_compile ();
   test_night_owl_fixture ();
   test_scale_alias_cycle ();
   test_mode_unit_replacement ();
