@@ -1,6 +1,7 @@
 (ns frontend.worker.platform-node-kv-store-test
   "kv-store.json is shared by the workers of every open graph"
   (:require ["fs" :as fs]
+            ["fs/promises" :as fs-promises]
             ["path" :as node-path]
             [cljs.test :refer [async deftest is]]
             [frontend.test.node-helper :as node-helper]
@@ -51,18 +52,78 @@
     (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-tmp")]
       (-> (p/let [kv (<kv root-dir)
                   _ ((:set! kv) "k" "v")]
-            (is (= ["kv-store.json"]
-                   (filter #(re-find #"kv-store" %) (js->clj (fs/readdirSync root-dir))))
+            (is (not-any? #(re-find #"^\.kv-store\.json\.tmp-" %) (js->clj (fs/readdirSync root-dir)))
                 "The write replaced kv-store.json and left no temp file")
             (is (fs/existsSync (node-path/join root-dir "kv-store.json"))))
           (p/catch (fn [e]
                      (is false (str "unexpected error: " e))))
           (p/finally done)))))
 
+(deftest kv-store-keeps-both-writes-when-a-writer-pauses-before-rename
+  (async done
+    (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-paused")
+          destination (node-path/resolve root-dir "kv-store.json")
+          rename (.-rename fs-promises)
+          pause-first? (atom true)
+          paused (p/deferred)
+          resume (p/deferred)]
+      (set! (.-rename fs-promises)
+            (fn [from to]
+              (if (and (= destination to) (compare-and-set! pause-first? true false))
+                (do (p/resolve! paused true)
+                    (p/then resume #(rename from to)))
+                (rename from to))))
+      (-> (p/let [writer (<kv root-dir)
+                  peer (<kv root-dir)
+                  [first-write] [((:set! writer) "first" "a")]
+                  _ (p/timeout paused 2000)
+                  _ (p/delay 5100)
+                  [second-write] [((:set! peer) "second" "b")]
+                  _ (p/delay 200)
+                  peer-value ((:get peer) "second")
+                  _ (is (nil? peer-value) "A paused writer still owns the write lock")
+                  _ (p/resolve! resume true)
+                  _ (p/all [first-write second-write])
+                  reopened (<kv root-dir)
+                  values (p/all (map (:get reopened) ["first" "second"]))]
+            (is (= ["a" "b"] values) "Reopening preserves both acknowledged writes"))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally (fn []
+                       (set! (.-rename fs-promises) rename)
+                       (p/resolve! resume true)
+                       (done)))))))
+
+(deftest kv-store-keeps-existing-keys-when-a-write-cannot-read-them
+  (async done
+    (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-read-error")
+          kv-path (node-path/resolve root-dir "kv-store.json")
+          read-file (.-readFile fs-promises)
+          failure (doto (js/Error. "Injected read I/O failure") (aset "code" "EIO"))]
+      (-> (p/let [writer (<kv root-dir)
+                  _ ((:set! writer) "existing" "kept")
+                  _ (set! (.-readFile fs-promises)
+                          (fn [path & args]
+                            (if (= kv-path path)
+                              (p/rejected failure)
+                              (apply read-file path args))))
+                  rejected (-> ((:set! writer) "next" "pending")
+                               (p/then (constantly nil))
+                               (p/catch (fn [error] {:error error}))
+                               (p/finally #(set! (.-readFile fs-promises) read-file)))
+                  reopened (<kv root-dir)
+                  after-failure (p/all (map (:get reopened) ["existing" "next"]))
+                  _ ((:set! writer) "next" "retry")
+                  after-retry (p/all (map (:get reopened) ["existing" "next"]))]
+            (is (identical? failure (:error rejected)))
+            (is (= ["kept" nil] after-failure))
+            (is (= ["kept" "retry"] after-retry)))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
 (deftest kv-store-keeps-every-key-of-overlapping-writers-test
   (async done
     ;; Each platform has its own kv-store, as the worker of each graph process
-    ;; does, so only the lock file orders their writes
+    ;; does, so only the shared SQLite lock orders their writes
     (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-writers")
           writer-keys (fn [writer] (map #(str "writer-" writer "-key-" %) (range 5)))]
       (-> (p/let [kvs (p/all (repeatedly 4 #(<kv root-dir)))
@@ -72,43 +133,7 @@
                   kv-reopened (<kv root-dir)
                   all-keys (mapcat writer-keys (range 4))
                   values (p/all (map (:get kv-reopened) all-keys))]
-            (is (= all-keys values) "Every key of every writer is in the file")
-            (is (not (fs/existsSync (node-path/join root-dir "kv-store.json.lock")))
-                "The writers released the lock file"))
-          (p/catch (fn [e]
-                     (is false (str "unexpected error: " e))))
-          (p/finally done)))))
-
-(deftest kv-store-write-waits-for-a-held-lock-test
-  (async done
-    (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-held-lock")
-          lock-path (node-path/join root-dir "kv-store.json.lock")]
-      (-> (p/let [kv (<kv root-dir)
-                  _ (fs/writeFileSync lock-path "other process")
-                  ;; In a vector so that p/let does not wait for the write here
-                  [write] [((:set! kv) "k" "v")]
-                  _ (p/delay 200)
-                  value-while-locked ((:get kv) "k")
-                  _ (fs/rmSync lock-path)
-                  _ write
-                  value ((:get kv) "k")]
-            (is (nil? value-while-locked) "The write waits while another process holds the lock")
-            (is (= "v" value) "The write runs once the lock is released"))
-          (p/catch (fn [e]
-                     (is false (str "unexpected error: " e))))
-          (p/finally done)))))
-
-(deftest kv-store-write-removes-a-stale-lock-test
-  (async done
-    (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-stale-lock")
-          lock-path (node-path/join root-dir "kv-store.json.lock")
-          minute-ago (/ (- (js/Date.now) 60000) 1000)]
-      (-> (p/let [kv (<kv root-dir)
-                  _ (fs/writeFileSync lock-path "dead process")
-                  _ (fs/utimesSync lock-path minute-ago minute-ago)
-                  _ ((:set! kv) "k" "v")
-                  value ((:get kv) "k")]
-            (is (= "v" value) "A lock left by a dead process does not block the write"))
+            (is (= all-keys values) "Every key of every writer is in the file"))
           (p/catch (fn [e]
                      (is false (str "unexpected error: " e))))
           (p/finally done)))))
