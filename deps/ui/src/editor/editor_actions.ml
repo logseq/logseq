@@ -4226,7 +4226,15 @@ let create_whiteboard_asset ext =
                      ignore
                        (Ops.apply_and_refresh
                           ~opts:(Ops.op_opts "set-block-property")
-                          [ Ops.set_block_property uuid "logseq.property/cover"
+                          [ Ops.op "upsert-property"
+                              [ Wire.Keyword "logseq.property/cover"
+                              ; Wire.Map
+                                  [ Wire.Keyword "type", Wire.Keyword "asset"
+                                  ; Wire.Keyword "hide?", Wire.Bool true ]
+                              ; Wire.Map
+                                  [ Wire.Keyword "property-name"
+                                  , Wire.String "cover" ] ]
+                          ; Ops.set_block_property uuid "logseq.property/cover"
                               (Wire.Array
                                  [ Wire.Keyword "block/uuid"; Wire.Uuid cover_uuid ]) ])
                  | None -> ());
