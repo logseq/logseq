@@ -439,3 +439,47 @@ viewport event is emitted. A related layout constraint is explicit: the
 canvas fills its layout box (`container_relative_frame: both`), so the host
 layout must give that box a height; the v1 contract has no canvas width or
 height fields.
+
+## 2026-12-04 — vector paint primitive lands cross-platform; SDK-line integration hell
+
+The typed vector paint primitive is now real on all four backends
+(lui#526): flattened self-contained stroke/fill ops over
+move/line/cubic/close, structured JSON on the wire rather than SVG strings.
+Web replays into declarative SVG, Apple into SwiftUI `Path`, Android into
+Compose `Canvas` (clipped to bounds), and the native SDL backend — the one
+the logseq desktop app actually uses — scan-converts cubic paths to
+pixel-row coverage spans at paint time, so the CPU rasterizer blends them
+directly and every GPU backend compiles them through the existing
+rectangle instance pipeline without per-backend curve shaders.
+
+Integration surprises worth recording:
+
+- The pin dance is the bottleneck, not the code. logseq deps/ui pins LUI
+  to a moving experimental branch tip (currently a perf branch carrying
+  webview host APIs like `zoom_shortcut`), NOT main. The paint branch
+  forked off main, so neither branch alone compiles logseq anymore: paint
+  needed the merge of #525 plus the SDK-line merge (37 vs 25 divergent
+  commits). Resolution was a three-way merge branch
+  `devin/lui-vector-paint-sdk`; install-opam-deps.sh now pins that merge
+  commit. Every future LUI feature branch faces the same tax until the
+  SDK line and main reconverge.
+- opam pin by branch ref does not reliably re-resolve upstream movement —
+  `opam reinstall` reported "synchronised (no changes)" while the branch
+  had moved; verify the actual commit in `.opam-switch/sources/lui` after
+  every repin.
+- The schema codegen has a circular gate: the generator refuses to run
+  when apple admission is stale, but admission can only be exported from
+  a successful build, and the build fails when generated files lack the
+  new entries. Break the cycle by temporarily disabling the staleness
+  `fail()` in tooling/generate_component_schema.mjs, generating,
+  restoring, building, then exporting admission — in that order.
+- diff3 conflict style in the lui repo (the `|||||||` base marker) breaks
+  naive regex-based union mergers that only handle two-way markers.
+- `LUI_WRITE_WIRE_FIXTURE=1 dune exec test/test_lui_wire.exe` regenerates
+  the canonical wire fixture — never hand-edit that one-line JSON.
+- The plugin_fetch loopback test failures on this machine are
+  environmental: the python http.server child cannot serve in this
+  sandboxed setup even in isolation; CI passes them. Don't chase them.
+- Apple admission values need a per-type decoder in the contract test —
+  the paint-ops entry fell through to the default double cast and failed
+  CI on exactly one test out of 265.
