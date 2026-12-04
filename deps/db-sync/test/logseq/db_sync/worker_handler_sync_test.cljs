@@ -3495,6 +3495,40 @@
      :child-a-uuid child-a-uuid
      :child-b-uuid child-b-uuid}))
 
+(deftest tx-batch-delete-preserves-client-title-and-surviving-refs-test
+  (let [sql (test-sql/make-sql)
+        conn (storage/open-conn sql)
+        self #js {:sql sql :conn conn :schema-ready true}
+        {:keys [page-uuid parent-uuid child-a-uuid child-b-uuid]} (seed-page-with-block-tree! conn)
+        source [:block/uuid child-b-uuid]
+        target [:block/uuid child-a-uuid]
+        retained-refs [[:block/uuid parent-uuid] [:block/uuid page-uuid]]
+        old-title "[\"~bAAAAAAAAAAAAAAAA\",\"~bAAAAAAAAAAAAAAAAAAAAAAAA\"]"
+        new-title "[\"~bBBBBBBBBBBBBBBBB\",\"~bBBBBBBBBBBBBBBBBBBBBBBBB\"]"
+        _ (d/transact! conn [{:db/id source :block/title old-title
+                              :block/refs (conj retained-refs target)}])
+        db-before @conn
+        t-before (storage/get-t sql)
+        operations (concat [[:db.fn/retractAttribute source :block/refs]
+                            [:db/add source :block/title new-title]
+                            [:db/add source :block/updated-at 1775549093573]]
+                           (map (fn [ref] [:db/add source :block/refs ref]) retained-refs)
+                           [[:db/retractEntity target]
+                            [:db/add [:block/uuid page-uuid] :block/updated-at 1775549093573]])
+        entry {:tx-id (random-uuid)
+               :tx (protocol/tx->transit operations)
+               :outliner-op :delete-blocks}
+        response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                   (sync-handler/handle-tx-batch! self nil [entry] t-before))
+        [echo] (storage/fetch-tx-since sql t-before)]
+    (is (= "tx/batch/ok" (:type response)))
+    (when (is (= (inc t-before) (:t echo)))
+      (doseq [db [@conn (d/db-with db-before (protocol/transit->tx (:tx echo)))]]
+        (let [block (d/entity db source)]
+          (is (nil? (d/entity db target)))
+          (is (= new-title (:block/title block)))
+          (is (= #{parent-uuid page-uuid} (into #{} (map :block/uuid) (:block/refs block)))))))))
+
 (deftest tx-batch-stale-retract-block-includes-current-descendants-test
   (testing "stale block retract should still delete descendants attached in current db"
     (let [sql (test-sql/make-sql)

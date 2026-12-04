@@ -32,8 +32,9 @@
     (mapcat
      (fn [ref]
        (let [id (:db/id ref)
+             raw-title (:block/raw-title ref)
              replaced-title (when-not (contains? retract-ids id)
-                              (when-let [raw-title (:block/raw-title ref)]
+                              (when raw-title
                                 (reduce
                                  (fn [raw-title block]
                                    (replace-ref-with-deleted-block-title block raw-title))
@@ -43,7 +44,8 @@
                  (mapcat
                   (fn [block]
                     [[:db/retract (:db/id ref) :block/refs (:db/id block)]]) retracted-blocks)
-                  replaced-title
+                  ;; An unchanged title from db-before can overwrite a client update.
+                  (and replaced-title (not= raw-title replaced-title))
                   (conj [:db/add id :block/title replaced-title]))]
          tx))
      refs))))
