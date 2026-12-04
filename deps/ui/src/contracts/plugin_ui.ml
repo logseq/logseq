@@ -54,6 +54,10 @@ type node =
   | Divider
   | Spacer of { size : length }
   | Progress of { value : float } (* 0..1 *)
+  | Block of { uuid : string; editable : bool }
+    (* host-rendered outliner block embed: the plugin names a block by
+       uuid, the host renders and edits it with the same machinery the
+       sidebar uses — plugins never reimplement block rendering *)
 
 (* Later vocabulary, added with the reference plugins that need it:
    list/table selection models, image, and the canvas drawing surface
@@ -310,6 +314,16 @@ and decode_kind budget depth kind obj =
         (match List.assoc_opt "value" obj with
          | Some (Json.Number v) when v >= 0. && v <= 1. -> Ok (Progress { value = v })
          | _ -> Error (Invalid_field "value"))
+  | "block" ->
+      finish [ "uuid"; "editable" ]
+        (match get_string "uuid" obj with
+         | Some uuid when String.length uuid = 36 ->
+             Ok (Block {
+               uuid;
+               editable = (match List.assoc_opt "editable" obj with
+                 | Some (Json.Bool b) -> b | None -> true | _ -> false) })
+         | Some _ -> Error (Invalid_field "uuid")
+         | None -> Error (Invalid_field "uuid"))
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
@@ -318,7 +332,7 @@ let decode json = decode_node (ref max_nodes) 0 json
    this to validate slots and the host to dispatch events *)
 let rec callbacks node =
   match node with
-  | Text _ | Divider | Spacer _ | Progress _ | Link _ -> []
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Block _ -> []
   | Button button -> [ button.on_press ]
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])

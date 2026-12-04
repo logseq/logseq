@@ -94,6 +94,10 @@ let rec fingerprint node buffer =
       | Fraction f -> flt f
       | Hug -> chr 'h')
   | Progress _ -> chr 'P'
+  | Block { uuid; editable } ->
+      chr 'K';
+      num (String.length uuid); chr ':'; str uuid;
+      str (if editable then "1" else "0")
 
 let fingerprint_string node =
   let buffer = Buffer.create 256 in
@@ -116,6 +120,69 @@ let rec at_path root path =
           at_path button.children.(index) rest
       | Scroll scroll when index = 0 -> at_path scroll.child rest
       | _ -> None)
+
+(* host outliner embed: the plugin names a block, the host loads the
+   subtree once, keeps it fresh through sync broadcasts, and renders it
+   with the same machinery the sidebar uses — editing included. The embed
+   registers its scope as an editor block source so selection/collapse
+   semantics match every other embedded surface. *)
+let block_embed path uuid editable =
+  Lui_elements.scoped (fun ctx ->
+    let scheduler = ctx.Lui_ui.ui_scheduler in
+    let cell = Signal.state scheduler None in
+    let scope =
+      "plugin-block-" ^ uuid ^ "-"
+      ^ String.concat "-" (List.map string_of_int path) in
+    let loaded_uuids = ref [uuid] in
+    let reload () =
+      let open Js.Promise in
+      ignore
+        (Runtime.invoke2 "thread-api/get-blocks" (Wire.String (Runtime.repo ()))
+           (Wire.Array
+              [ Wire.Map
+                  [ Wire.String "id", Wire.Uuid uuid
+                  ; Wire.String "opts", Wire.Map
+                      [ Wire.Keyword "children?", Wire.Bool true
+                      ; Wire.Keyword "include-collapsed-children?", Wire.Bool true ] ] ])
+        |> then_ (fun w ->
+               (match Wire.elems w with
+                | [ pair ] -> (
+                    match Wire.block_of_pair pair with
+                    | Some blk ->
+                        let b =
+                          match Decode.nest_get_blocks pair with
+                          | Some wire -> Decode.block_of_wire wire
+                          | None -> Decode.block_of_wire blk in
+                        let rec collect (b : Model.block) acc =
+                          let acc =
+                            match b.Model.block_uuid with
+                            | Some u -> u :: acc | None -> acc in
+                          List.fold_right collect (Editor_state.children_of b) acc
+                        in
+                        loaded_uuids := collect b [];
+                        Runtime.signal_set cell (Some b)
+                    | None -> ())
+                | _ -> ());
+               resolve ())) in
+    reload ();
+    let sub = Runtime.on_sync (fun affected ->
+      if affected = [] then reload ()
+      else
+        let hit uuid = List.mem (Subs_state.watch_key_uuid "entity" uuid) affected in
+        if List.exists hit !loaded_uuids then reload ()) in
+    Editor_state.add_block_source ~scope ~kind:Editor_state.Outliner (fun () ->
+      match Signal.get (Signal.value cell) with Some b -> [ b ] | None -> []);
+    Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+      Runtime.off_sync sub;
+      Editor_state.remove_block_source ~scope);
+    let test = Logseq_el.own ctx (Signal.map Option.is_some (Signal.value cell)) in
+    if_ ~test
+      (Lui_elements.scoped (fun ctx2 ->
+        let block_signal =
+          Logseq_el.own ctx2 (Signal.map (function
+            | Some b -> b
+            | None -> assert false) (Signal.value cell)) in
+        Tree.block_row_sig ~scope ~editable ~library:false block_signal)))
 
 (* [render_signaled dispatch tree_s path node] renders [node] — the shape
    at mount time — binding lensed props reactively into [tree_s]. Paths
@@ -215,6 +282,10 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Progress progress) -> progress.value | _ -> value) tree_s)
         []
+  | Block { uuid; editable } ->
+      (* the embed is host state, not tree data: it survives structural
+         remounts of sibling content keyed only by position in the tree *)
+      block_embed path uuid editable
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =
@@ -262,5 +333,6 @@ let render dispatch node =
         | Fraction f -> spacer ~grow:f []
         | Hug -> spacer [])
     | Progress { value } -> progress ~value []
+    | Block { uuid; editable } -> block_embed [] uuid editable
   in
   static node

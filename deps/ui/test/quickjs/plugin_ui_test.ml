@@ -69,6 +69,18 @@ let () =
     (obj ["type", str "progress"; "value", num 1.5]) false;
   check_decode "progress valid"
     (obj ["type", str "progress"; "value", num 0.5]) true;
+  check_decode "block embed valid"
+    (obj ["type", str "block"; "uuid", str "00000000-0000-0000-0000-000000000099"]) true;
+  check_decode "block embed read-only"
+    (obj ["type", str "block"; "uuid", str "00000000-0000-0000-0000-000000000099";
+       "editable", Json.Bool false]) true;
+  check_decode "block embed missing uuid"
+    (obj ["type", str "block"]) false;
+  check_decode "block embed malformed uuid"
+    (obj ["type", str "block"; "uuid", str "not-a-uuid"]) false;
+  check_decode "block embed unknown key"
+    (obj ["type", str "block"; "uuid", str "00000000-0000-0000-0000-000000000099";
+       "html", str "evil"]) false;
   check_decode "scroll child"
     (obj ["type", str "scroll"; "child", obj ["type", str "text"; "content", str "x"]]) true;
   check_decode "spacer px"
