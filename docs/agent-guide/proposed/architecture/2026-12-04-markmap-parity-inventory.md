@@ -65,7 +65,7 @@ Important correction to the earlier inventory: numeric depth keys are original b
 
 Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed. Host keyed-canvas re-root corruption (missing new root, stale duplicate labels, close/reopen ghost superposition) is fixed host-side by resolving lensed canvas-child content through stable keys rather than captured child indices; quickjs regression probe is red before/green after, with device re-verification still pending.
 
-- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Page View, Pen, Help, and Quit entries. PNG/SVG export, Namespace/Reference views, and Settings are omitted rather than shown dead: export needs a host capture/export capability, the view modes need substantial data-model work, and portable settings have no settings-panel surface
+- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Pen, Help, and Quit entries. Page View, PNG/SVG export, Namespace/Reference views, and Settings are omitted rather than shown dead: export needs a host capture/export capability, Page/Namespace/Reference view modes need substantial data-model work, and portable settings have no settings-panel surface
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
 
 ## Themes
