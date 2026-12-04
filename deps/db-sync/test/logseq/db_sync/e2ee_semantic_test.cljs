@@ -1,6 +1,7 @@
 (ns logseq.db-sync.e2ee-semantic-test
   (:require [cljs.test :refer [async deftest is]]
             [datascript.core :as d]
+            [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
             [logseq.db-sync.index :as index]
             [logseq.db-sync.protocol :as protocol]
@@ -121,6 +122,68 @@
                 (is (= 204 (.-status deleted)))
                 (doseq [id [parent target source]]
                   (is (nil? (d/entity @conn [:block/uuid id]))))))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
+(deftest encrypted-api-delete-protects-referenced-comment-replies-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Page")
+                page-name (<encrypt key "page")
+                [_ page] (outliner-page/create! conn page-title
+                                                {:encrypted-title? true :encrypted-name page-name})
+                target (random-uuid)
+                thread (random-uuid)
+                reply (random-uuid)
+                source (random-uuid)
+                value (<encrypt key "Content")
+                source-title (<encrypt key (str "[[" reply "]]"))
+                now (js/Date.now)
+                block {:block/title value :block/page [:block/uuid page] :block/parent [:block/uuid page]
+                       :block/created-at now :block/updated-at now}]
+          (d/transact! conn [{:db/ident :logseq.class/Comments :block/uuid (random-uuid)}
+                             (assoc block :block/uuid target :block/order "a0")
+                             (assoc block :db/id "thread" :block/uuid thread :block/order "a1"
+                                    :block/tags #{:logseq.class/Comments}
+                                    :logseq.property.comments/blocks #{[:block/uuid target]})
+                             (assoc block :block/uuid reply :block/order "a0" :block/parent "thread")
+                             (assoc block :block/uuid source :block/order "a2" :block/title source-title
+                                    :block/refs [[:block/uuid reply]])])
+          (p/let [response (sync/handle-http (self conn) (request (str "/semantic/blocks/" target) "DELETE" nil))]
+            (is (= 409 (.-status response)))
+            (is (some? (d/entity @conn [:block/uuid target])))
+            (is (= reply (-> (d/entity @conn [:block/uuid source]) :block/refs first :block/uuid)))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
+(deftest encrypted-api-delete-can-truncate-a-referenced-todays-journal-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Journal")
+                page-name (<encrypt key "journal")
+                [_ page] (outliner-page/create! conn page-title
+                                                {:encrypted-title? true :encrypted-name page-name})
+                [_ other] (outliner-page/create! conn "Other page" {})
+                child (random-uuid)
+                source (random-uuid)
+                child-title (<encrypt key "A")
+                source-title (<encrypt key (str "[[" page "]]"))
+                now (js/Date.now)]
+          (d/transact! conn [[:db/add [:block/uuid page] :block/journal-day
+                             (date-time-util/ms->journal-day (js/Date.))]
+                            {:block/uuid child :block/title child-title :block/order "a0"
+                             :block/created-at now :block/updated-at now
+                             :block/page [:block/uuid page] :block/parent [:block/uuid page]}
+                            {:block/uuid source :block/title source-title :block/order "a0"
+                             :block/created-at now :block/updated-at now
+                             :block/page [:block/uuid other] :block/parent [:block/uuid other]
+                             :block/refs [[:block/uuid page]]}])
+          (p/let [response (sync/handle-http (self conn) (request (str "/semantic/pages/" page) "DELETE" nil))]
+            (is (= 204 (.-status response)))
+            (is (nil? (d/entity @conn [:block/uuid child])))
+            (is (= page (-> (d/entity @conn [:block/uuid source]) :block/refs first :block/uuid)))))
         (p/catch #(is false (str %)))
         (p/finally done))))
 

@@ -100,6 +100,12 @@
               (when-not skip-ref-title-rewrite? (db-refs->page page))
               page-tx))))
 
+(defn today-journal?
+  "Whether deleting the page only clears its blocks."
+  [page]
+  (when-let [day (:block/journal-day page)]
+    (= (date-time-util/ms->journal-day (js/Date.)) day)))
+
 (defn delete!
   "Deletes a page. Returns true if able to delete page. If unable to delete,
   calls error-handler fn and returns false.
@@ -113,9 +119,7 @@
   (assert (uuid? page-uuid) (str ::delete! " wrong page-uuid: " (if page-uuid page-uuid "nil")))
   (when page-uuid
     (when-let [page (d/entity @conn [:block/uuid page-uuid])]
-      (let [today-page? (when-let [day (:block/journal-day page)]
-                          (= (date-time-util/ms->journal-day (js/Date.)) day))
-            tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
+      (let [tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
                              {:outliner-op :delete-page
                               :deleted-page (:block/title page)
                               :persist-op? persist-op?}
@@ -132,7 +136,7 @@
             (error-handler {:msg "Built-in page cannot be deleted"})
             false)
 
-          today-page?
+          (today-journal? page)
           (let [tx-data (build-page-retract-tx @conn page {:today-page? true})]
             (when (seq tx-data)
               (ldb/transact! conn tx-data tx-meta))

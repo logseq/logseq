@@ -612,21 +612,33 @@
        :transform-tx-meta (fn [_] @metadata))
       @result)))
 
-(defn- externally-referenced-tree?
-  [db root]
-  (let [root-id (:db/id root)
-        tree-ids (into #{root-id}
-                       (concat (ldb/get-block-full-children-ids db root-id)
-                               (map :db/id (:block/_page root))))]
+(defn- deletion-ids
+  [db entity page-delete?]
+  (if page-delete?
+    (let [page-block-ids (map :db/id (:block/_page entity))]
+      (if (outliner-page/today-journal? entity)
+        (set page-block-ids)
+        (into #{(:db/id entity)}
+              (concat page-block-ids (ldb/get-block-full-children-ids db (:db/id entity))))))
+    ;; Use the outliner plan because deleting blocks can also retract comment threads.
+    (into #{}
+          (keep (fn [tx]
+                  (when (and (vector? tx) (= :db/retractEntity (first tx)))
+                    (second tx))))
+          (:tx-data (outliner-core/delete-blocks db [entity] {})))))
+
+(defn- externally-referenced-deletion?
+  [db entity page-delete?]
+  (let [ids (deletion-ids db entity page-delete?)]
     (some (fn [id]
-            (some #(not (contains? tree-ids (:e %)))
+            (some #(not (contains? ids (:e %)))
                   (d/datoms db :avet :block/refs id)))
-          tree-ids)))
+          ids)))
 
 (defn- delete-response!
   [{:keys [^js self conn e2ee? handler]} entity page-delete?]
   ;; The server can see indexed references but cannot inspect their encrypted source text.
-  (if (and e2ee? (externally-referenced-tree? @conn entity))
+  (if (and e2ee? (externally-referenced-deletion? @conn entity page-delete?))
     (http/error-response "cannot delete a referenced entity from an E2EE graph" 409)
     (let [opts {:skip-ref-title-rewrite? e2ee?}
           deleted? (if page-delete?
