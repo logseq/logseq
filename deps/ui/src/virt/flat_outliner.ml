@@ -20,6 +20,10 @@ let threading_active_chain projection editing =
   (* uuids on the path from the root to the editing block — the active
      thread. Rows scan once per projection/editing change; the cutoff
      below keeps repaint traffic bounded to actual chain changes. *)
+  (* uuid-only match: editing is a single global state, but its scope is the
+     surface the edit happens in (sidebar, main) while projection rows carry
+     their own scope — requiring both to agree emptied the chain for any
+     edit originating outside the main view *)
   match editing with
   | None -> []
   | Some (e : Editor_state.editing) ->
@@ -27,7 +31,7 @@ let threading_active_chain projection editing =
         | [] -> []
         | P.Block row :: rest ->
             (match row.block.Model.block_uuid with
-             | Some uuid when uuid = e.uuid && row.scope = e.scope ->
+             | Some uuid when uuid = e.uuid ->
                  List.filter_map (fun a -> a.P.ancestor_block.Model.block_uuid) row.ancestors
                  @ [uuid]
              | _ -> scan rest)
