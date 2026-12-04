@@ -593,10 +593,30 @@
   (not= (:logseq.property.journal/title-format (d/entity db-before :logseq.class/Journal))
         (:logseq.property.journal/title-format (d/entity db-after :logseq.class/Journal))))
 
+(defn- created-or-restored-journal-ids
+  "Journals created (`:block/journal-day` added) or restored from Recycle
+  (`:logseq.property/deleted-at` retracted). Recycle restore keeps the old
+  title/name pair; those stored values must be rewritten to the current
+  title-format so every view shows the same heading."
+  [{:keys [db-after tx-data]}]
+  (into #{}
+        (keep (fn [{:keys [e a added]}]
+                (when (or (and added (= a :block/journal-day))
+                          (and (not added) (= a :logseq.property/deleted-at)))
+                  (let [ent (d/entity db-after e)]
+                    (when (and ent (ldb/journal? ent))
+                      e)))))
+        tx-data))
+
 (defn- journal-title-format-tx
+  "Rewrite stored journal title/name when the preferred format changes, and
+  also when a journal is created or restored so recycle/create cannot leave a
+  stale default-format name behind."
   [{:keys [db-after] :as tx-report}]
-  (when (journal-title-format-changed? tx-report)
-    (db-journal/title-format-tx db-after)))
+  (if (journal-title-format-changed? tx-report)
+    (db-journal/title-format-tx db-after)
+    (when-let [ids (not-empty (created-or-restored-journal-ids tx-report))]
+      (db-journal/title-format-tx db-after ids))))
 
 (defn- ensure-journal-page-protected-attrs-not-updated!
   [{:keys [db-before db-after tx-data] :as tx-report}]

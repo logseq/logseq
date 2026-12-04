@@ -136,6 +136,22 @@
     (is (= {:block/name "project"}
            (:block/namespace (gp-block/page-name->map "project/child" nil false "yyyy/MM/dd"))))))
 
+(deftest db-graph-journal-map-uses-configured-formatter
+  (testing "DB graphs store journal :block/name in the configured format"
+    (let [conn (db-test/create-conn)
+          _ (d/transact! conn [[:db/add :logseq.class/Journal
+                                :logseq.property.journal/title-format "dd-MM-yyyy"]])
+          journal (gp-block/page-name->map "Dec 4th, 2026" @conn true "dd-MM-yyyy"
+                                          {:skip-existing-page-check? true})]
+      (is (= 20261204 (:block/journal-day journal)))
+      (is (= "04-12-2026" (:block/title journal)))
+      (is (= "04-12-2026" (:block/name journal)))))
+  (testing "file-graph maps keep the default formatter as the lookup name"
+    (let [journal (gp-block/page-name->map "Dec 4th, 2026" nil false "dd-MM-yyyy")]
+      (is (= 20261204 (:block/journal-day journal)))
+      (is (= "04-12-2026" (:block/title journal)))
+      (is (= "dec 4th, 2026" (:block/name journal))))))
+
 (deftest existing-journal-reference-reuses-stored-identity-test
   (testing "a legacy journal name is not rewritten while parsing a reference"
     (let [conn (db-test/create-conn-with-blocks
