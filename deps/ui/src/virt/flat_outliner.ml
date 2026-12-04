@@ -307,10 +307,13 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                        let own_uuid = (block_of_row row).block.Model.block_uuid in
                        let active = config.threading_enabled
                          && (match own_uuid with Some u -> List.mem u chain | None -> false) in
+                       (* the original only DRAWS the elbow on the active path —
+                          inactive rows show the bare vertical guide and no
+                          horizontal connector at all *)
                        if active then
                          Option.value config.threading_color
                            ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                       else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                       else "transparent")
                        threading active_chain source)
                      (box ~key:"threading-elbow" ~width:0 ~height:1
                        ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
@@ -354,7 +357,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                  if active then
                    Option.value config.threading_color
                      ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                 else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
+                 else "transparent")
                  threading active_chain source)
                width_ring
            in
