@@ -194,22 +194,24 @@ let native_collapse_rail_props =
    outliner publishes it per scheduler so nested rendering paths (sidebar,
    embeds, previews) observe the same chain without a projection of their
    own. Config comes from the plugin host's per-scheduler cells. *)
-let chain_cells : (Signal.scheduler * string list Signal.signal) list ref = ref []
+(* one stable state cell per scheduler: the flat outliner writes the chain
+   it derives from its projection, nested paths read. Signal identity must
+   not depend on which view happens to be mounted — an earlier design
+   published the flat view's chain signal itself, and nested rows kept
+   observing the stale cell after navigation remounted the publisher *)
+let chain_cells : (Signal.scheduler * string list Signal.state) list ref = ref []
 
-let register_threading_chain owner chain =
-  chain_cells := (owner, chain) :: !chain_cells
+let threading_chain_state owner =
+  match List.find_opt (fun (scheduler, _) -> scheduler == owner) !chain_cells with
+  | Some (_, cell) -> cell
+  | None ->
+      let cell = Signal.state owner [] in
+      chain_cells := (owner, cell) :: !chain_cells;
+      cell
 
 let threading_inputs owner =
   let config = Plugin_host.bullet_threading_value owner in
-  let chain =
-    match List.find_opt (fun (scheduler, _) -> scheduler == owner) !chain_cells with
-    | Some (_, cell) -> cell
-    | None ->
-        let empty = Signal.constant owner [] in
-        chain_cells := (owner, empty) :: !chain_cells;
-        empty
-  in
-  (config, chain)
+  (config, Signal.value (threading_chain_state owner))
 
 let children_container ?on_toggle ~library uuid
     (bs : Model.block Signal.signal) content =

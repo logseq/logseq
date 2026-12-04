@@ -434,9 +434,12 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
   let active_chain =
     own (Signal.cutoff (fun a b -> a = b)
       (Signal.map2 (fun projection editing ->
-        threading_active_chain projection editing)
+        let chain = threading_active_chain projection editing in
+        (* write-through into the scheduler-shared cell: nested rendering
+           paths observe that stable cell, not this view-local computation *)
+        Runtime.signal_set (Tree.threading_chain_state ctx.Lui_ui.ui_scheduler) chain;
+        chain)
         state.Outline_viewport_state.projection (S.editing_sig ()))) in
-  Tree.register_threading_chain ctx.Lui_ui.ui_scheduler active_chain;
   let mount source =
     let initial = Signal.get source in
     let content = match initial with
