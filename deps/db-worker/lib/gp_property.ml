@@ -241,6 +241,20 @@ let clock_ms y mo d h mi =
 let parse_clock_entries (content : string) : clock_entry list =
   let grp m i = match m.Regexp.groups.(i) with Some g -> g | None -> "" in
   let opt_grp m i = m.Regexp.groups.(i) in
+  let in_logbook_lines =
+    let rec collect acc in_drawer = function
+      | [] -> List.rev acc
+      | line :: rest ->
+        let upper = Unicode.uppercase (Unicode.trim line) in
+        if Common_util.str_starts_with upper ":LOGBOOK:" then
+          collect acc true rest
+        else if in_drawer && Common_util.str_starts_with upper ":END:" then
+          collect acc false rest
+        else if in_drawer then collect (line :: acc) true rest
+        else collect acc false rest
+    in
+    collect [] false (split_lines content)
+  in
   List.filter_map
     (fun line ->
       if not (Common_util.str_starts_with (Unicode.trim line) "CLOCK:") then None
@@ -267,7 +281,7 @@ let parse_clock_entries (content : string) : clock_entry list =
             | None -> None
           in
           Some { ce_start_ms = start_ms; ce_end_ms = end_ms; ce_printed_minutes = printed })
-    (split_lines content)
+    in_logbook_lines
 
 (* property/remove-logbook *)
 let remove_logbook (content : string) : string =
