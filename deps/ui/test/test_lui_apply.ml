@@ -622,6 +622,11 @@ let test_icon_palette_search_lifecycle () =
   and previous_flush = !Runtime.app_flush
   and previous_pending = !Runtime.flush_pending
   and previous_preset = Ui_services.storage_get "ls-icon-color-preset" in
+  let window_obj : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
+  let previous_timeout : Js.Json.t = Stub_dom.get_field window_obj "setTimeout" in
+  let timers = Queue.create () in
+  Stub_dom.set_field window_obj "setTimeout" (fun callback _ ->
+    Queue.add callback timers; Queue.length timers);
   (* Validate every runtime operation with the real Web retained store;
      DOM event synthesis is covered by the browser acceptance flow. *)
   let backend = { (Lui_web.backend renderer) with Wv.apply_batch = (fun batch ->
@@ -637,6 +642,7 @@ let test_icon_palette_search_lifecycle () =
   Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
   Runtime.flush_pending := false;
   let cleanup () =
+    Stub_dom.set_field window_obj "setTimeout" previous_timeout;
     ignore (Lui_app.dispose app);
     Runtime.schedule_flush := previous_schedule;
     Runtime.app_flush := previous_flush;
@@ -662,6 +668,11 @@ let test_icon_palette_search_lifecycle () =
       ignore (Lui_app.flush app) in
     let send event =
       ignore (Lui_app.dispatch_event app event);
+      ignore (Lui_app.flush app);
+      window 0 12;
+      Runtime.flush_pending := false in
+    let flush_timers () =
+      while not (Queue.is_empty timers) do Queue.take timers () done;
       ignore (Lui_app.flush app);
       window 0 12;
       Runtime.flush_pending := false in
@@ -691,6 +702,7 @@ let test_icon_palette_search_lifecycle () =
       send (Wv.Press preset);
       let search = find (fun _ node -> Store.standard_kind node = Some Wv.SearchField) in
       send (Wv.TextChanged (search, "star"));
+      flush_timers ();
       check "real web icon search survives closing its color palette"
         (Hashtbl.fold (fun id _ found -> found || prop id Wv.AccessibilityLabel = Some (Wv.StringValue "Star"))
           renderer.T.web_store.T.retained_nodes false);
