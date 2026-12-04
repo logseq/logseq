@@ -4223,20 +4223,37 @@ let create_whiteboard_asset ext =
                    insert-blocks tx are silently dropped *)
                 (match !created with
                  | Some (uuid, cover_uuid) ->
+                     (* ref-type property values cross the wire as entity
+                        ids — resolve the cover block's db/id by its uuid,
+                        then declare the property and link it in one batch *)
                      ignore
-                       (Ops.apply_and_refresh
-                          ~opts:(Ops.op_opts "set-block-property")
-                          [ Ops.op "upsert-property"
-                              [ Wire.Keyword "logseq.property/cover"
-                              ; Wire.Map
-                                  [ Wire.Keyword "logseq.property/type", Wire.Keyword "asset"
-                                  ; Wire.Keyword "logseq.property/hide?", Wire.Bool true ]
-                              ; Wire.Map
-                                  [ Wire.Keyword "property-name"
-                                  , Wire.String "cover" ] ]
-                          ; Ops.set_block_property uuid "logseq.property/cover"
-                              (Wire.Array
-                                 [ Wire.Keyword "block/uuid"; Wire.Uuid cover_uuid ]) ])
+                       ((let* w =
+                           Runtime.invoke3 "thread-api/pull"
+                             (Wire.String upload.upload_repo)
+                             (Wire.String "[:db/id]")
+                             (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid cover_uuid ])
+                         in
+                         match Wire.get w "db/id" with
+                         | Some (Wire.Int eid) ->
+                             Ops.apply_and_refresh
+                               ~opts:(Ops.op_opts "set-block-property")
+                               [ Ops.op "upsert-property"
+                                   [ Wire.Keyword "logseq.property/cover"
+                                   ; Wire.Map
+                                       [ Wire.Keyword "logseq.property/type", Wire.Keyword "asset"
+                                       ; Wire.Keyword "logseq.property/hide?", Wire.Bool true ]
+                                   ; Wire.Map
+                                       [ Wire.Keyword "property-name"
+                                       , Wire.String "cover" ] ]
+                               ; Ops.set_block_property uuid "logseq.property/cover"
+                                   (Wire.Int eid) ]
+                         | _ ->
+                             Ui_services.log_error
+                               ("Cover block missing after insert", Wire.String cover_uuid);
+                             Js.Promise.resolve ())
+                       |> Js.Promise.catch (fun error ->
+                              Ui_services.log_error ("Cover property link failed", error);
+                              Js.Promise.resolve ()))
                  | None -> ());
                 Js.Promise.resolve ())
          |> Js.Promise.catch (fun error ->
