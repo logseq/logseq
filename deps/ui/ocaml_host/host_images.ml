@@ -28,8 +28,9 @@ type t={cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
 
 let source_of_url url =
   if Native_katex.is_resource_url url then
-    let png = Option.bind (Native_katex.resource_of_url url) (fun (tex, display) ->
-      Host_math.png_bytes ~dark:(Theme_vars.current_dark ()) ~tex ~display) in
+    let png = Option.bind (Native_katex.resource_of_url url) (fun (resource : Native_katex.resource) ->
+      Host_math.png_bytes ?ink:resource.ink ?font_size:resource.font_size
+        ~dark:(Theme_vars.current_dark ()) ~tex:resource.tex ~display:resource.display ()) in
     Loaders.Bytes (Option.value png ~default:Bytes.empty)
   else
     let uri = Uri.of_string url in

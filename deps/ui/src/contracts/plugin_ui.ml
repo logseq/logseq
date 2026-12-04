@@ -87,7 +87,7 @@ type node =
     (* raster/vector image content. [image_source] is either an http(s)
        URL or asset:<path>, where path is confined to the open graph's
        asset store by the same validation as plugin asset reads. *)
-  | Math of { tex : string; display : bool }
+  | Math of { tex : string; display : bool; color : color option; font_size : float option }
     (* host-typeset KaTeX math; the host owns the platform rendering
        pipeline and falls back to source text when typesetting fails *)
   | Circle of {
@@ -110,8 +110,28 @@ type node =
     (* pointer-enter/leave wrapper. Opacity is ordinary reactive tree data,
        so a plugin can implement hover-reveal without learning pointer
        coordinates or owning platform input state. *)
-  | Column of { gap : int; padding : int; cross : string option; background : color option; children : node array }
-  | Row of { gap : int; padding : int; cross : string option; background : color option; children : node array }
+  | Column of {
+      gap : int;
+      padding : int;
+      cross : string option;
+      background : color option;
+      border_color : color option;
+      border_width : int;
+      corner_radius : int;
+      shadow : bool;
+      children : node array;
+    }
+  | Row of {
+      gap : int;
+      padding : int;
+      cross : string option;
+      background : color option;
+      border_color : color option;
+      border_width : int;
+      corner_radius : int;
+      shadow : bool;
+      children : node array;
+    }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
   | Scroll of { child : node }
   | Divider
@@ -478,6 +498,14 @@ and decode_canvas_children budget depth obj =
   | _ -> Error (Invalid_field "children")
 
 and decode_kind budget depth kind obj =
+  let bounded_int key maximum default =
+    match List.assoc_opt key obj with
+    | None -> Ok default
+    | Some (Json.Number value)
+      when Float.is_finite value && Float.floor value = value && value >= 0. && value <= float_of_int maximum ->
+        Ok (int_of_float value)
+    | Some _ -> Error (Invalid_field key)
+  in
   let background_of () =
     match List.assoc_opt "background" obj with
     | None -> Ok None
@@ -623,17 +651,28 @@ and decode_kind budget depth kind obj =
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "background"; "children" ]
-        (match decode_children budget depth obj, background_of () with
-         | Error error, _ | _, Error error -> Error error
-         | Ok children, Ok background ->
+      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "children" ]
+        (match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
+               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj with
+         | Error error, _, _, _, _ | _, Error error, _, _, _ | _, _, Error error, _, _
+         | _, _, _, Error error, _ | _, _, _, _, Error error -> Error error
+         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow ->
              let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let cross = (match List.assoc_opt "cross" obj with
                | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
                | _ -> None) in
-             if kind = "column" then Ok (Column { gap; padding; cross; background; children })
-             else Ok (Row { gap; padding; cross; background; children }))
+             let border_color =
+               match List.assoc_opt "borderColor" obj with
+               | None -> None
+               | Some (Json.String color) when valid_color color -> Some color
+               | _ -> None in
+             (match List.assoc_opt "borderColor" obj with
+              | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
+              | Some _ when border_color = None -> Error (Invalid_field "borderColor")
+              | _ ->
+                  if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })
+                  else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -702,10 +741,22 @@ and decode_kind budget depth kind obj =
          | None, _, _, _, _, _, _ -> Error (Invalid_field "url")
          | _ -> Error (Invalid_field "image"))
   | "math" ->
-      finish [ "tex"; "display" ]
+      finish [ "tex"; "display"; "color"; "fontSize" ]
         (match get_string "tex" obj with
          | Some tex when String.length tex > 0 ->
-             Ok (Math { tex; display = (match List.assoc_opt "display" obj with Some (Json.Bool value) -> value | _ -> false) })
+             let color = match List.assoc_opt "color" obj with
+               | None -> Ok None
+               | Some (Json.String value) when valid_color value -> Ok (Some value)
+               | Some (Json.String value) -> Error (Invalid_color value)
+               | Some _ -> Error (Invalid_field "color") in
+             let font_size = match List.assoc_opt "fontSize" obj with
+               | None -> Ok None
+               | Some (Json.Number value) when Float.is_finite value && value >= 4. && value <= 256. -> Ok (Some value)
+               | Some _ -> Error (Invalid_field "fontSize") in
+             (match color, font_size with
+              | Ok color, Ok font_size ->
+                  Ok (Math { tex; display = (match List.assoc_opt "display" obj with Some (Json.Bool value) -> value | _ -> false); color; font_size })
+              | Error error, _ | _, Error error -> Error error)
          | Some _ | None -> Error (Invalid_field "tex"))
   | "progress" ->
       finish [ "value" ]

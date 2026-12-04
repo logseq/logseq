@@ -498,7 +498,8 @@ let emit_glyph t scene ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
 
 let math_image_source store id =
   if Lui_store.kind store id = "image" then
-    Option.bind (Lui_store.string_prop store id "url") Native_katex.resource_of_url
+    Option.map (fun (resource : Native_katex.resource) -> resource.tex, resource.display)
+      (Option.bind (Lui_store.string_prop store id "url") Native_katex.resource_of_url)
   else None
 
 let inline_span_kind kind =
@@ -554,7 +555,7 @@ let inline_object_ascent store node height (metrics : Lui_text.metrics) =
         (match Native_katex.layout ~tex ~display:false with
          | Ok layout ->
              let padded_ascent =
-               Native_katex.raster_pad +. layout.height *. Native_katex.raster_unit
+               Native_katex.raster_pad +. layout.height *. Native_katex.raster_unit ()
              in
              height *. padded_ascent /.
                Native_katex.raster_extent (layout.height +. layout.depth)

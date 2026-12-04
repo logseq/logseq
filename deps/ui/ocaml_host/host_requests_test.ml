@@ -80,7 +80,7 @@ let () =
     ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "Before ")
     ; CreateNode (3, Image); SetProp (3, WidthValue, IntValue width)
     ; SetProp (3, HeightValue, IntValue height)
-    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex ~display:false ~dark:false))
+    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex ~display:false ~dark:false ()))
     ; CreateNode (4, Text); SetProp (4, TextValue, StringValue " after")
     ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (1, 4, 2) ];
   let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
@@ -102,7 +102,7 @@ let () =
     ; SetProp (2, TextValue, StringValue (String.concat "" (List.init 10 (fun _ -> "words with space "))))
     ; CreateNode (3, Image); SetProp (3, WidthValue, IntValue 22)
     ; SetProp (3, HeightValue, IntValue 19)
-    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex:"x^2" ~display:false ~dark:false))
+    ; SetProp (3, UrlValue, StringValue (Native_katex.resource_url ~tex:"x^2" ~display:false ~dark:false ()))
     ; CreateNode (4, Text); SetProp (4, TextValue, StringValue " z")
     ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (1, 4, 2) ];
   let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
@@ -901,7 +901,7 @@ let () =
 
 let () =
   let image =
-    match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false with
+    match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false () with
     | Some bytes ->
         Result.fold ~ok:Fun.id ~error:failwith (Host_image.decode bytes)
     | None -> failwith "Native inline math should produce PNG bytes"

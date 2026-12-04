@@ -137,10 +137,11 @@ let rec fingerprint node buffer =
       opt num width; chr ','; opt num height; chr ',';
       opt num min_width; chr ','; opt num min_height; chr ',';
       opt num max_width; chr ','; opt num max_height
-  | Math { tex; display } ->
+  | Math { tex; display; color = math_color; font_size } ->
       chr 'X';
       num (String.length tex); chr ':'; str tex;
-      str (if display then "1" else "0")
+      str (if display then "1" else "0");
+      opt color math_color; chr ','; opt (fun value -> str (string_of_float value)) font_size
   | Circle { diameter; fill; stroke; stroke_width } ->
       chr 'O'; num diameter; chr ','; color fill; chr ',';
       opt color stroke; chr ','; flt stroke_width
@@ -154,14 +155,16 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { gap; padding; cross; background; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
-      opt str cross; chr ','; opt color background; chr ',';
+      opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
+      num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; cross; background; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
-      opt str cross; chr ','; opt color background; chr ',';
+      opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
+      num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
@@ -652,7 +655,9 @@ let rec scale_node zoom node =
             diameter = scaled_px zoom circle.diameter
           ; stroke_width = circle.stroke_width *. zoom }
     | Button button -> Button { button with children = children button.children }
-    | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Math _ | Slider _ -> node
+    | Math math ->
+        Math { math with font_size = Some ((Option.value math.font_size ~default:15.) *. zoom) }
+    | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
     | Image image ->
         let scaled = Option.map (scaled_px zoom) in
         Image
@@ -668,12 +673,16 @@ let rec scale_node zoom node =
           { column with
             gap = scaled_px zoom column.gap
           ; padding = scaled_px zoom column.padding
+          ; border_width = scaled_px zoom column.border_width
+          ; corner_radius = scaled_px zoom column.corner_radius
           ; children = children column.children }
     | Row row ->
         Row
           { row with
             gap = scaled_px zoom row.gap
           ; padding = scaled_px zoom row.padding
+          ; border_width = scaled_px zoom row.border_width
+          ; corner_radius = scaled_px zoom row.corner_radius
           ; children = children row.children }
     | Grid grid ->
         Grid
@@ -713,6 +722,13 @@ let rec subtree_has_canvas node =
 
 let flex_fill filled =
   if filled then (Some 1., Some 0, Some 0) else (None, None, None)
+
+let plugin_panel_shadow = "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)"
+
+let with_panel_shadow shadow elem =
+  if shadow then Ui_components.with_props [ Ui_components.Prop.shadow plugin_panel_shadow ] elem else elem
+
+let optional_positive n = if n > 0 then Some n else None
 
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
@@ -777,7 +793,7 @@ let rec render_signaled dispatch tree_s path node =
   | Link { label; url_target } -> link ~url:url_target ~text:label []
   | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
       image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
-  | Math { tex; display } -> Logseq_katex.el ~block:false ~display ~tex ()
+  | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
   | Circle { diameter; fill; stroke; stroke_width } ->
       circle_element diameter fill stroke stroke_width
   | Slider { value; label; _ } ->
@@ -814,16 +830,22 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { gap; padding; cross; background; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
-      column ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
-        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
-           (Array.to_list children))
-  | Row { gap; padding; cross; background; children } ->
+      with_panel_shadow shadow
+        (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
+           ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+           ?grow ?min_width ?min_height
+           (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+              (Array.to_list children)))
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
-      row ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
-        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
-           (Array.to_list children))
+      with_panel_shadow shadow
+        (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
+           ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+           ?grow ?min_width ?min_height
+           (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+              (Array.to_list children)))
   | Grid { columns; gap; padding; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
@@ -1087,7 +1109,7 @@ let render dispatch node =
     | Link { label; url_target } -> link ~url:url_target ~text:label []
     | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
         image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
-    | Math { tex; display } -> Logseq_katex.el ~block:false ~display ~tex ()
+    | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
     | Circle { diameter; fill; stroke; stroke_width } ->
         circle_element diameter fill stroke stroke_width
     | Slider { value; label; on_change } ->
@@ -1111,10 +1133,16 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { gap; padding; cross; background; children } ->
-        column ~gap ~padding ?cross:(cross_align_of cross) ?background (List.map static (Array.to_list children))
-    | Row { gap; padding; cross; background; children } ->
-        row ~gap ~padding ?cross:(cross_align_of cross) ?background (List.map static (Array.to_list children))
+    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+        with_panel_shadow shadow
+          (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
+             ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             (List.map static (Array.to_list children)))
+    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+        with_panel_shadow shadow
+          (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
+             ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             (List.map static (Array.to_list children)))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
     | Scroll { child } -> scroll [static child]

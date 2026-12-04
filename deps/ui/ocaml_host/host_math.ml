@@ -125,17 +125,29 @@ let draw_svg image ink ~unit ~pad ~layout_height (item : Native_katex.svg_item) 
         done
   end
 
-let png_bytes_with_ink ~dark ~tex ~display =
+let ink_of_hex value =
+  let digit c =
+    if c >= '0' && c <= '9' then Char.code c - Char.code '0'
+    else if c >= 'a' && c <= 'f' then 10 + Char.code c - Char.code 'a'
+    else if c >= 'A' && c <= 'F' then 10 + Char.code c - Char.code 'A'
+    else -1 in
+  if String.length value = 7 && value.[0] = '#' then
+    let pair index = (digit value.[index] * 16) + digit value.[index + 1] in
+    let r = pair 1 and g = pair 3 and b = pair 5 in
+    if r >= 0 && g >= 0 && b >= 0 then Some { r; g; b } else None
+  else None
+
+let png_bytes_with_ink ?ink ?(font_size = Native_katex.default_font_size) ~dark ~tex ~display () =
   match Native_katex.layout ~tex ~display with
   | Error _ -> None
   | Ok layout ->
-      let unit = Native_katex.raster_unit in
+      let unit = Native_katex.raster_unit ~font_size () in
       let pad = Native_katex.raster_pad in
-      let width = int_of_float (Native_katex.raster_extent layout.width) in
-      let height = int_of_float (Native_katex.raster_extent (layout.height +. layout.depth)) in
+      let width = int_of_float (Native_katex.raster_extent ~font_size layout.width) in
+      let height = int_of_float (Native_katex.raster_extent ~font_size (layout.height +. layout.depth)) in
       let image = Image.create_rgb ~alpha:true ~max_val:255 width height in
       Image.fill_rgb ~alpha:0 image 0 0 0;
-      let ink = if dark then { r = 235; g = 235; b = 235 } else { r = 32; g = 32; b = 32 } in
+      let ink = match Option.bind ink ink_of_hex with Some value -> value | None -> if dark then { r = 235; g = 235; b = 235 } else { r = 32; g = 32; b = 32 } in
       List.iter (fun item ->
         match item with
         | Native_katex.Text value -> draw_text image ink ~unit ~pad ~layout_height:layout.height value
@@ -153,14 +165,15 @@ let png_bytes_with_ink ~dark ~tex ~display =
 
 let png_cache = Hashtbl.create 64
 
-let png_bytes ~dark ~tex ~display =
-  let key = (dark, tex, display) in
+let png_bytes ?ink ?font_size ~dark ~tex ~display () =
+  let font_size = Option.value font_size ~default:Native_katex.default_font_size in
+  let key = (dark, tex, display, ink, int_of_float (font_size *. 1000.)) in
   Mutex.lock raster_mutex;
   Fun.protect ~finally:(fun () -> Mutex.unlock raster_mutex) (fun () ->
     match Hashtbl.find_opt png_cache key with
     | Some encoded -> Some encoded
     | None ->
-        let encoded = png_bytes_with_ink ~dark ~tex ~display in
+        let encoded = png_bytes_with_ink ?ink ~font_size ~dark ~tex ~display () in
         (match encoded with
          | Some bytes ->
              if Hashtbl.length png_cache >= 128 then Hashtbl.reset png_cache;
@@ -174,7 +187,8 @@ let pointer_hit ~store ~rect_of ~text_layout ~scale ~node ~x ~y =
       List.assoc_opt Logseq_katex.source_attr (Lui_protocol.data_attrs_decode raw))
   in
   let formula id =
-    Option.bind (Lui_store.string_prop store id "url") Native_katex.resource_of_url in
+    Option.map (fun (resource : Native_katex.resource) -> resource.tex, resource.display)
+      (Option.bind (Lui_store.string_prop store id "url") Native_katex.resource_of_url) in
   let inline_formula id =
     if source_kind id = Some "inline" then formula id else None in
   let classes id =

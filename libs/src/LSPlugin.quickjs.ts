@@ -929,14 +929,14 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; background?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown; background?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -1084,8 +1084,8 @@ export const ui = surface({
   },
   /* host-typeset KaTeX math. display=true uses displayMode; the host
      owns platform rendering and may fall back to source text. */
-  math(props: { tex: unknown; display?: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['tex', 'display'], 'math')
+  math(props: { tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'], 'math')
     return frozenNode('math', props as UiProps)
   },
   /* host-rendered outliner block embed: the host renders and edits the

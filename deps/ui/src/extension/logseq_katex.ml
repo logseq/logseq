@@ -39,7 +39,7 @@ let source_of_element (_ : Ui_services.el) : (string * bool) option = None
 (* cljs extensions/latex: .latex-inline (inline) / .latex (block) with
    class "initial", a generated #ls-katex-* id, and an .opacity-0 child
    holding the raw tex; render_libs resolves the mount by id. *)
-let el ?key ?display_row:(_ = false) ?source_formula:(_ = false) ~block ~display ~tex () : Lui_elements.t =
+let el ?key ?display_row:(_ = false) ?source_formula:(_ = false) ?color:_color ?font_size:_font_size ~block ~display ~tex () : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   Render_libs.ensure ();
   let id = "ls-katex-" ^ Ui_services.env_random_uuid () in

@@ -187,22 +187,25 @@ let layout ~tex ~display =
 
 (* KaTeX applies a 1.21em root font-size in browser CSS. Match that scale
    here because layout metrics are expressed in root ems. *)
-let body_size = 15. *. 1.21
+let default_font_size = 15.
+let body_size ?(font_size = default_font_size) () = font_size *. 1.21
 
-let raster_unit = 2. *. body_size
+let raster_unit ?(font_size = default_font_size) () = 2. *. body_size ~font_size ()
 let raster_pad = 4.
-let raster_extent extent = Float.ceil (extent *. raster_unit +. 2. *. raster_pad)
+let raster_extent ?(font_size = default_font_size) extent =
+  Float.ceil (extent *. raster_unit ~font_size () +. 2. *. raster_pad)
 
-let logical_size layout =
-  ( int_of_float (Float.ceil (layout.width *. body_size)) + 4
-  , int_of_float (Float.ceil ((layout.height +. layout.depth) *. body_size)) + 4
-  , int_of_float (Float.round (layout.depth *. body_size)) )
+let logical_size ?(font_size = default_font_size) layout =
+  let body = body_size ~font_size () in
+  ( int_of_float (Float.ceil (layout.width *. body)) + 4
+  , int_of_float (Float.ceil ((layout.height +. layout.depth) *. body)) + 4
+  , int_of_float (Float.round (layout.depth *. body)) )
 
 (* Convert normalized image coordinates to the same padded backing
    bitmap coordinates used by Host_math. *)
-let source_offset_at layout ~x ~y =
+let source_offset_at ?(font_size = default_font_size) layout ~x ~y =
   let position value extent =
-    (value *. raster_extent extent -. raster_pad) /. raster_unit
+    (value *. raster_extent ~font_size extent -. raster_pad) /. raster_unit ~font_size ()
   in
   let x = position x layout.width in
   let y = layout.height -. position y (layout.height +. layout.depth) in
@@ -221,17 +224,42 @@ let source_offset_at layout ~x ~y =
 let resource_prefix = "logseq-math:"
 let is_resource_url = String.starts_with ~prefix:resource_prefix
 
-let resource_url ~tex ~display ~dark =
-  Printf.sprintf "%s%s:%s:%s" resource_prefix (if display then "1" else "0")
-    (if dark then "1" else "0")
-    (Uri.pct_encode ~component:`Query_value tex)
+type resource = {
+  tex : string;
+  display : bool;
+  ink : string option;
+  font_size : float option;
+}
+
+let resource_url ?ink ?font_size ~tex ~display ~dark () =
+  let ink = match ink with
+    | Some value -> value
+    | None -> if dark then "#ebebeb" else "#202020" in
+  let size = int_of_float (Float.round ((Option.value font_size ~default:default_font_size) *. 1000.)) in
+  Printf.sprintf "%s%s:%d:%s:%s" resource_prefix (if display then "1" else "0")
+    size ink (Uri.pct_encode ~component:`Query_value tex)
 
 let resource_of_url url =
   let i = String.length resource_prefix in
   let n = String.length url in
   let flag c = c = '0' || c = '1' in
-  if is_resource_url url && n > i + 4
-     && flag url.[i] && url.[i + 1] = ':'
-     && flag url.[i + 2] && url.[i + 3] = ':'
-  then Some (Uri.pct_decode (String.sub url (i + 4) (n - i - 4)), url.[i] = '1')
+  if is_resource_url url && n > i + 4 && flag url.[i] && url.[i + 1] = ':' then
+    match String.index_from_opt url (i + 2) ':' with
+    | None -> None
+    | Some size_end -> (
+        match String.index_from_opt url (size_end + 1) ':' with
+        | None -> None
+        | Some ink_end ->
+            let size = int_of_string_opt (String.sub url (i + 2) (size_end - i - 2)) in
+            let ink = String.sub url (size_end + 1) (ink_end - size_end - 1) in
+            let tex_start = ink_end + 1 in
+            (match size with
+             | Some size when size >= 4000 && size <= 256000 && String.length ink = 7 && ink.[0] = '#' ->
+                 Some {
+                   tex = Uri.pct_decode (String.sub url tex_start (n - tex_start));
+                   display = url.[i] = '1';
+                   ink = Some ink;
+                   font_size = Some (float size /. 1000.);
+                 }
+             | _ -> None))
   else None

@@ -246,10 +246,14 @@ let math_render_probe application scheduler =
                          ; padding = 0
                          ; cross = None
                          ; background = None
+                         ; border_color = None
+                         ; border_width = 0
+                         ; corner_radius = 0
+                         ; shadow = false
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
-                              ; Plugin_ui.Math { tex = "E=mc^2"; display = false }
-                              ; Plugin_ui.Math { tex = "x^2"; display = true } |] } |] } } ]
+                              ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
+                              ; Plugin_ui.Math { tex = "x^2"; display = true; color = None; font_size = None } |] } |] } } ]
   in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
