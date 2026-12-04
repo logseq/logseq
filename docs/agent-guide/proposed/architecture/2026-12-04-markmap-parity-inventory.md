@@ -27,31 +27,57 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 
 ## Interaction / navigation keys
 
-- [~] Pan/zoom: host-native drag-pan on canvas + viewport transform landed (dc08e2764c); wheel zoom NOT yet host-side; autofit approximated (plugin cannot know canvas pixel size — fit targets 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is now near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
+- [~] Pan/zoom: host-native drag-pan on canvas + viewport transform landed (dc08e2764c); wheel zoom NOT yet host-side; autofit is approximate because the plugin cannot know the canvas pixel size (fit targets a 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
 - [x] Click node circle toggles collapse/expand of children — circle button at node right edge (open/filled), layout recomputes
-- [ ] `space` fit; `shift+space` fit aligning left edge; `shift+g` fit aligning right edge
-- [~] Vim expansion keys corrected against the reference: h/l collapse/expand one whole depth level, j/k collapse/expand one node step; shift/arrow viewport pan — implemented via logseq.UI.onKey, awaiting device re-verification
-- [~] Focus movement remains on the reference keys p/n/b/,/.; dimming now covers connectors AND node label text so the focused subtree is objectively visible, awaiting device re-verification
-- [x] zoom/fit/depth-collapse keys implemented (fit is approximate, see pan/zoom)
-- [x] `r`/backtick reload + `q` close implemented (q-close runtime kill root-caused 2026-12-04: plugin called nonexistent SDK method `setSurfaceVisible` — fail-fast proxy threw Unsupported and crash-closed the runtime; fixed to `setPopupVisible`, host path proven servicable by regression probe); esc closes the popup host-side but the plugin cannot intercept it first (documented v1 limitation of async key delivery)
-- [ ] `ctrl/cmd+b` toggle help sidebar? `shift+/` help overlay
-- [ ] `cmd+[` / `cmd+]` invoke host history back/forward
+- [~] zoom/fit/depth/help controls implemented — docked in rows/panels rather than the original floating positions (overlay positioning gap)
+
+### Audited keymap parity (reference `src/stores/markmap.ts` + `src/components/Help.vue`, master ffdcfc58)
+
+Important correction to the earlier inventory: numeric depth keys are original behavior. `0` and `1`-`5` perform hide-all then expand-to-level, and `9` expands all; they are not portable additions.
+
+| Key | Exact original semantics | Port verdict |
+| --- | --- | --- |
+| `space` | `mm.fit()` | [~] implemented, approximate viewport size |
+| `shift+space` | fit and align left when wide / top when tall | [~] implemented with the same aspect rule, approximate viewport size |
+| `shift+g` | fit and align right when wide / bottom when tall | [~] implemented with the same aspect rule, approximate viewport size |
+| `0` | set level 0 and fold the displayed root | [x] fixed; previously incorrectly reused for fit |
+| `1`-`5` | hide all, then expand exactly to that level | [x] parity; keys collapse nodes at or beyond the level |
+| `9` | show the whole displayed tree and set level to total | [x] parity |
+| `=` / `-` | rescale by `1.25` / `0.8` | [x] parity |
+| `h` | decrement the explicit expansion level (clamped at 0), hide all, expand to it | [x] fixed; no longer inferred from the visible frontier, so manual toggles do not resync it |
+| `l` | increment the explicit expansion level (clamped at total), hide all, expand to it | [x] fixed; same explicit-level semantics |
+| `j` | unfold the first folded node in pre-order traversal | [x] parity |
+| `k` | fold the first expanded node found by reverse-child post-order traversal | [x] parity |
+| arrows / `shift+hjkl` | pan viewport by 100 px in the corresponding direction | [x] fixed from 80 px to 100 px |
+| `.` | focus in: re-root the displayed markmap at the FIRST child of the current displayed root, remember the parent and sibling pointer, expand that child subtree, decrement total/current level | [x] fixed; the port now re-roots instead of dimming or moving a focus selection |
+| `b` | focus out: restore the most recent parent as displayed root, restore its sibling pointer, expand it, increment total/current level | [x] fixed |
+| `,` | reset to the original tree root, clear the focus stack, expand it, restore original total/current level | [x] fixed; `.` and `,` had been inverted relative to the reference |
+| `n` / `p` | only meaningful after focus-in: display next/previous sibling under the innermost remembered parent; does NOT expand or otherwise mutate folds | [x] fixed; no effect before focus-in, matching the reference |
+| `` ` `` | click the random-theme control | [x] fixed; previously incorrectly reloaded the graph |
+| `mod+b` | click the reset-theme control: leave manual theme mode and follow the Logseq theme | [x] implemented through host theme projection/events; `auto` is persisted because portable settings cannot delete a written key |
+| `esc` / `q` | close the mindmap | [x] `q` closes explicitly; Escape still depends on host popover dismissal because key delivery is asynchronous |
+| `mod+[` / `mod+]` | invoke external commands `logseq.go/backward` / `logseq.go/forward` | [x] implemented through new portable `logseq.App.navigateBack/Forward` host requests |
+| `?` (`shift+/`) | toggle the help modal; the broad key handler is gated while open, but the separately registered `.` / `,` focus keys and history keys still fire | [~] implemented as a popup-wide keybinding panel, not a floating modal scrim (surface vocabulary gap); key gating matches, including that reference quirk |
+| `r` | registered in the broad hotkeys string but has NO switch case, so it is a dead no-op in the reference | [x] parity restored by removing the port's extra reload binding |
+| `shift+1` / `shift+2` / `shift+3` | switch page / namespace / linked-reference views | [ ] still missing; view modes are outside the current portable data model |
+
+Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed.
+
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
-- [~] zoom in/out/fit controls implemented — docked in the top row rather than bottom-right (overlay positioning gap)
 
 ## Themes
 
-- [~] 16 themes with exact tailwind values implemented, dots + random in a top row — deviation: no hover-reveal (needs hover events), docked top instead of left edge
-- [ ] Text color auto-derived per background (themeList mapping)
-- [~] manual pick persists via Settings API (markmapTheme); `auto` host-theme following not yet wired
+- [~] 16 themes with exact tailwind values implemented, dots + random down the left edge — deviation: no hover-reveal (needs hover events)
+- [x] Text color auto-derived per background (themeList mapping)
+- [x] manual pick persists via Settings API (markmapTheme); `auto` follows host theme and `mod+b` resets to it
 - [ ] `enableBlurBackground` backdrop blur
 
 ## Pen overlay (ctrl+p)
 
-- [~] drauu-style freehand drawing layer above the map: modes draw/line/rectangle/ellipse/arrow implemented (keys d/l/t/r/a); stylus (pressure input) and eraseLine not portable yet. Stroke accumulation fixed host-side 2026-12-04: keyed canvas child reconciliation keeps the canvas element (and its pointer capture) mounted across mid-gesture tree pushes — needs device re-verification
-- [~] Colors 1-8 (black/red/orange/yellow/green/blue/purple/brown) implemented; brush size `alt+=`/`alt+-` not yet
+- [~] drauu-style freehand drawing layer above the map: modes draw/line/rectangle/ellipse/arrow implemented (keys d/f/r/t/a); stylus (pressure input) and eraseLine not portable yet. Stroke accumulation fixed host-side 2026-12-04: keyed canvas child reconciliation keeps the canvas element (and its pointer capture) mounted across mid-gesture tree pushes — needs device re-verification
+- [~] Colors mod+1-8 (black/red/orange/yellow/green/blue/purple/brown) implemented; brush size `alt+=`/`alt+-` not yet
 - [ ] Line styles ctrl+alt+1/2/3 solid/dashed/dotted (dash support is a paint-op vocabulary gap)
-- [ ] Background layer white/black toggle keys 9/0
+- [ ] Background layer white/black toggle keys mod+9/mod+0
 - [~] Undo/redo ctrl+z/ctrl+shift+z + clear `c` implemented; undo was a no-op on device because strokes never committed (same root cause as accumulation) — needs device re-verification
 - [~] Pen toolbar UI: compact control-row form (colors join the row while pen is active) rather than the original's floating toolbar
 

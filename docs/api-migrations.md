@@ -996,3 +996,14 @@ Graph restores verify each entry's CRC-32 before writing its contents. A
 checksum mismatch in `db.sqlite` fails the restore. A mismatch in an
 attachment is reported as skipped. Verification yields between chunks so
 the app can process input while checking large entries.
+
+## Plugin navigation history requests
+
+QuickJS plugins can call `logseq.App.navigateBack()` and
+`logseq.App.navigateForward()`. These requests invoke the host's existing
+navigation-history operations, equivalent to the `go/backward` and
+`go/forward` commands. They resolve with no value after the host accepts
+the request; they do not report whether history existed for either
+direction. Older hosts reject the calls as `Unsupported`, so plugins that
+target those hosts must treat history navigation as unavailable rather
+than emulating it themselves.

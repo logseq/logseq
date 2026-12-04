@@ -190,6 +190,8 @@ export interface QuickjsHost {
   updateSetting(key: string, value: Data): Promise<void>
   navigate(target: Data): Promise<void>
   openInSidebar(target: Data): Promise<void>
+  navigateBack(): Promise<void>
+  navigateForward(): Promise<void>
   getHostInfo(): Promise<Data>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
@@ -1543,6 +1545,14 @@ export const logseq = surface({
     },
     openInSidebar(target: unknown): Promise<void> {
       return call((host) => host.openInSidebar(navigationTarget(target) as Data))
+    },
+    /* Browser-style navigation history. These are the portable equivalent
+       of Logseq's go/backward and go/forward command invocations. */
+    navigateBack(): Promise<void> {
+      return call((host) => host.navigateBack())
+    },
+    navigateForward(): Promise<void> {
+      return call((host) => host.navigateForward())
     },
     /* Chrome contributions are activation-time registrations, same
        lifecycle as editor commands: the callback slot is stashed by the

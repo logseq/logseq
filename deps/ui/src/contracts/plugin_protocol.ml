@@ -112,6 +112,8 @@ type request =
   | Update_setting of string * Json.t
   | Navigate of navigation_target
   | Open_sidebar of navigation_target
+  | Navigate_backward
+  | Navigate_forward
   | Get_host_info
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
@@ -907,12 +909,14 @@ let decode_request ~operation value =
   | 40, Json.Array [|Json.String key; value|] when valid_settings_key key ->
       let* () = validate_value value in Ok (Update_setting (key, value))
   | 43, Json.Array [||] -> Ok Get_host_info
+  | 48, Json.Array [||] -> Ok Navigate_backward
+  | 49, Json.Array [||] -> Ok Navigate_forward
   | (41 | 42) as operation, Json.Array [|target|] ->
       let* target = navigation_target target in
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

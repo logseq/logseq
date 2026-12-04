@@ -88,6 +88,8 @@ type request =
   | Update_setting of string * Json.t
   | Navigate of navigation_target
   | Open_sidebar of navigation_target
+  | Navigate_backward
+  | Navigate_forward
   | Get_host_info
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
