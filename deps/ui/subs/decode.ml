@@ -406,6 +406,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   ; block_icon = Node_icon.own w
   ; block_tag_icons = Node_icon.inherited tag_entries
   ; block_reactions = reactions_of_wire w
+  ; block_reactions_loaded = Wire.get w "block.temp/reactions" <> None
   ; block_reaction_users = reaction_users_of_wire w
   ; block_created_by = comment_author_of_wire w
   ; block_created_at =

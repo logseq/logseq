@@ -1151,7 +1151,8 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~lib
         if acknowledge_insert then Hashtbl.remove optimistic_reaction_rows uuid;
         [ Comments_view.reactions_el
             ~initial_reactions:(Comments_view.reaction_summary_of_block b)
-            ~load_initially:acknowledge_insert uuid ]
+            ~load_initially:(acknowledge_insert || not b.Model.block_reactions_loaded)
+            uuid ]
   in
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
@@ -1537,7 +1538,8 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
                | None -> Logseq_el.nothing
                | Some _ ->
                    Comments_view.reactions_el
-                     ~initial_reactions:(Comments_view.reaction_summary_of_block b) uuid)
+                     ~initial_reactions:(Comments_view.reaction_summary_of_block b)
+                     ~load_initially:(not b.Model.block_reactions_loaded) uuid)
             ]
         ]
     ; Properties_area.block_area ~scope:"reference" ~uuid

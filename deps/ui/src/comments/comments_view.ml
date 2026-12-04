@@ -414,7 +414,8 @@ let comment_body ~scope ~area_uuid st (comment : Model.block Signal.signal) =
             | None -> content in
           column ~style_class:"ls-comment-body" ~min_width:0
             (content
-             @ [reactions_el ~initial_reactions:(reaction_summary_of_block comment) uuid])) comment)
+             @ [reactions_el ~initial_reactions:(reaction_summary_of_block comment)
+                  ~load_initially:(not comment.block_reactions_loaded) uuid])) comment)
     (Signal.value st)
 
 let comment_actions st (comment : Model.block) =
