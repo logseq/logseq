@@ -223,7 +223,7 @@ type clock_entry =
 
 let clock_line_re =
   Regexp.compile
-    "CLOCK:[^\\[]*\\[(\\d{4})-(\\d{2})-(\\d{2})[^\\d]*(\\d{2}):(\\d{2})\\](?:--\\[(\\d{4})-(\\d{2})-(\\d{2})[^\\d]*(\\d{2}):(\\d{2})\\])?(?:[ \\t]*=>[ \\t]*(\\d+):(\\d{2}))?"
+    "CLOCK:[^\\[]*\\[(\\d{4})-(\\d{2})-(\\d{2})[^\\d]*(\\d{2}):(\\d{2})(?::\\d{2})?\\](?:--\\[(\\d{4})-(\\d{2})-(\\d{2})[^\\d]*(\\d{2}):(\\d{2})(?::\\d{2})?\\])?(?:[ \\t]*=>[ \\t]*(\\d+):(\\d{2}))?"
 
 let clock_ms y mo d h mi =
   let y = int_of_string y and mo = int_of_string mo and d = int_of_string d in
