@@ -1105,6 +1105,73 @@
         "Closed-value sort must follow :block/order, not title.")
     (is (= (set (result-titles conn result)) #{"Doing" "Todo" "Done"}))))
 
+(deftest get-view-data-class-objects-filters-match-property-defaults-test
+  ;; A task with no stored status shows its default, Todo. Tag tables filtered
+  ;; stored datoms only, so "Status is Todo" dropped that task and "Status is
+  ;; empty" kept it, while the same table grouped by Status listed it under Todo.
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:user.property/flag {:logseq.property/type :checkbox
+                                                 :build/properties {:logseq.property/scalar-default-value true}}}
+               :pages-and-blocks
+               [{:page {:block/title "doing" :build/tags [:logseq.class/Task]
+                        :build/properties {:logseq.property/status :logseq.property/status.doing
+                                           :user.property/flag false}}}
+                {:page {:block/title "defaults" :build/tags [:logseq.class/Task]}}]})
+        class-id (:db/id (d/entity @conn :logseq.class/Task))
+        view-id (create-view-id conn :class-objects :view-for-id class-id)
+        todo-uuid (:block/uuid (d/entity @conn :logseq.property/status.todo))
+        filtered (fn [& clauses]
+                   (result-titles conn
+                                  (db-view/get-view-data @conn view-id
+                                                         {:view-feature-type :class-objects
+                                                          :view-for-id class-id
+                                                          :sorting [{:id :block/title :asc? true}]
+                                                          :filters {:or? false :filters (vec clauses)}})))]
+    (is (= ["defaults"] (filtered [:logseq.property/status :is #{todo-uuid}]))
+        "A ref default (Status Todo) matches like a stored value.")
+    (is (= ["doing"] (filtered [:logseq.property/status :is-not #{todo-uuid}])))
+    (is (= [] (filtered [:logseq.property/status :is :empty]))
+        "A row that shows its default is not empty.")
+    (is (= ["defaults" "doing"] (filtered [:logseq.property/status :is-not :empty])))
+    (is (= ["doing"] (filtered [:user.property/flag :is false])))
+    (is (= ["defaults"] (filtered [:user.property/flag :is true]))
+        "A checkbox's scalar default matches like a stored value.")))
+
+(deftest get-view-data-class-objects-sorts-and-filters-by-number-default-test
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:user.property/score {:logseq.property/type :number
+                                                  :build/properties {:logseq.property/default-value 5}}}
+               :classes {:Topic {:build/class-properties [:user.property/score]}
+                         :Other {}}
+               :pages-and-blocks
+               [{:page {:block/title "high" :build/tags [:Topic]
+                        :build/properties {:user.property/score 9}}}
+                {:page {:block/title "default" :build/tags [:Topic]}}
+                {:page {:block/title "low" :build/tags [:Topic]
+                        :build/properties {:user.property/score 1}}}
+                {:page {:block/title "other" :build/tags [:Other]}}]})
+        view-data (fn [class-ident option]
+                    (let [class-id (:db/id (d/entity @conn class-ident))
+                          view-id (create-view-id conn :class-objects :view-for-id class-id)]
+                      (result-titles conn
+                                     (db-view/get-view-data @conn view-id
+                                                            (merge {:view-feature-type :class-objects
+                                                                    :view-for-id class-id
+                                                                    :sorting [{:id :block/title :asc? true}]}
+                                                                   option)))))]
+    (is (= ["low" "default" "high"]
+           (view-data :user.class/Topic {:sorting [{:id :user.property/score :asc? true}]}))
+        "A row with only the default sorts by it instead of as missing.")
+    (is (= ["high" "default" "low"]
+           (view-data :user.class/Topic {:sorting [{:id :user.property/score :asc? false}]})))
+    (is (= ["default" "high"]
+           (view-data :user.class/Topic {:filters {:or? false
+                                                   :filters [[:user.property/score :number-gt 3]]}})))
+    (is (= ["other"]
+           (view-data :user.class/Other {:filters {:or? false
+                                                   :filters [[:user.property/score :is :empty]]}}))
+        "A default declared by Topic doesn't apply to rows outside Topic.")))
+
 (deftest get-view-data-all-pages-title-filter-and-sort-test
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
