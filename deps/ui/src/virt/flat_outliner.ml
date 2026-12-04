@@ -406,10 +406,9 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
            let own_uuid = initial.block.Model.block_uuid in
            Ui_components.with_props
              [ Ui_components.Prop.position `absolute
-             (* starts inside the bullet ring center like the original —
-                the connector overlaps the lower half of the bullet rather
-                than beginning underneath it *)
-             ; Ui_components.Prop.inset_top 10.
+             (* starts around the bullet centerline like the original —
+                10px poked out above the ring, 16px started below it *)
+             ; Ui_components.Prop.inset_top 13.
              ; Ui_components.Prop.inset_bottom 0. ]
              (Ui_parts.float_prop Lui_protocol.InsetLeft
                ~value:(reactive (fun row ->
