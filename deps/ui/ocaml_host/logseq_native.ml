@@ -2886,11 +2886,12 @@ let () =
           let rec find_canvas = function
             | [] -> None
             | node :: rest -> (
-                match Lui_store.string_prop store node "key" with
-                | Some key when String.starts_with ~prefix:"plugin-canvas-wheel-" key -> Some (node, key)
-                | _ -> find_canvas rest)
+                match Lui_query.data_attr store node "data-plugin-canvas-wheel" with
+                | Some key -> Some (node, key)
+                | None -> find_canvas rest)
           in
-          match find_canvas (hit_path ~spatial:(spatial_index ()) store rects ~x ~y) with
+          match find_canvas (hit_path ~spatial:(spatial_index ()) store rects
+            ~x:(x *. scale) ~y:(y *. scale)) with
           | None -> false
           | Some (node, key) ->
               let r = Rects.get rects node in

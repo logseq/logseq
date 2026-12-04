@@ -652,3 +652,57 @@ that removed keys are absent from the runtime canvas, survivor order is
 correct, the updated text appears, and removed labels do not. Before the
 fix it failed with `surviving canvas key updates lensed text after
 reindexing`; after the fix the complete ui probe is green.
+
+## 2026-12-04 — wheel hit coordinates, palette visibility, math extraction, editor drain
+
+The next mark-map device triage separated four symptoms that all sat at
+the host/plugin boundary:
+
+- Wheel input was generated, but the plugin canvas never owned it. SDL
+  reaches `native_window.ml` as `Wheel_mods`, and `logseq_native.ml` had
+  a plugin-canvas dispatch path. Two independent wiring defects stopped
+  it. First, the renderer stored the handler identity through LUI's
+  reload-only `key`; reload keys are reconciliation metadata, not
+  queryable scene properties, so the host hit path could never find the
+  `plugin-canvas-wheel-*` string it was looking for. The canvas now also
+  exposes the handler identity in `data-plugin-canvas-wheel`, which the
+  native hit path reads. The regression probe is red before that change
+  and green after. Second, `Ui.pointer` is logical window geometry while
+  hit-test rectangles are scaled scene geometry; the wheel path now
+  multiplies by the scale before `hit_path`, like every ordinary pointer
+  path, while keeping the callback's local point in logical canvas
+  coordinates for conversion to canvas-world coordinates.
+- Command-palette activation was not a lost invocation. The device log
+  already showed invocation and tree pushes because `exec_palette_command`
+  called the same chrome callback path as toolbar activation. What it did
+  not call was `toggle_popup`, the separate visibility transition that
+  toolbar clicks perform before invocation. Palette execution now toggles
+  an unambiguous single popup surface for the target plugin, then invokes
+  the contribution. Plugins with several popups still own visibility
+  explicitly through `setPopupVisible`; guessing among multiple surfaces
+  would be worse than no automatic toggle.
+- Raw TeX in a plugin node was not a missing host math renderer. A
+  regression probe mounts a realistic canvas/button/column subtree with
+  inline and display `ui.math` children and asserts two `logseq-math:`
+  image resources plus no raw-source text node. The extraction gap was
+  plugin-side: Logseq display-type math blocks expose bare TeX content
+  with `:logseq.property.node/display-type = "math"` rather than
+  `$$...$$` delimiters, and inline single-dollar math was not recognized.
+  The port now extracts both forms and passes the correct display flag.
+- The post-edit first-open empty tree was an editor lifecycle race, not
+  a route fallback gap. Toolbar mousedown only schedules blur commit;
+  palette/menu activation can likewise happen while input or structure
+  work is still queued. Invoking immediately snapshots read services
+  before the save has reached the worker, so a newly edited page can
+  truthfully answer with no committed blocks. Chrome activations that
+  originate outside the editor now run through
+  `Editor_actions.after_pending_input` before capturing plugin read
+  services. Keyboard shortcut invocation intentionally keeps the old
+  immediate path because it does not blur the editor and block mode must
+  retain the live editing context.
+
+Probe/build evidence: the QuickJS UI probe covers canvas math rendering;
+the full QuickJS SDK probe and the native `dune build` are green. These
+harnesses prove the ownership/render contracts but not native visual
+geometry, so the four device interactions still merit a final on-device
+pass.

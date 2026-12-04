@@ -5,7 +5,7 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 
 ## Entry points
 
-- [~] Command palette: portable `command-palette` chrome contribution implemented host-side and the plugin registers `Markmap: open mindmap mode`; original configurable keybinding settings (`keyBindings.openMarkmap`) are still missing
+- [~] Command palette: portable `command-palette` chrome contribution implemented host-side and the plugin registers `Markmap: open mindmap mode`; palette activation now toggles the plugin's unambiguous popup surface like toolbar activation. Original configurable keybinding settings (`keyBindings.openMarkmap`) are still missing
 - [ ] Command palette: `Open Full Markmap` (keybinding `keyBindings.openMarkmapFull`)
 - [x] Slash command `/Markmap` → opens the map; the existing open path roots at the current editing block when an editing context exists
 - [ ] Block context menu item `Markmap` → block mode
@@ -22,12 +22,12 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [x] `syncCollapsedState`: Logseq collapsed blocks start collapsed in the map (initial state; the setting toggle itself not yet exposed)
 - [ ] `nodeAnchorEnabled` + `nodeAnchorIcon` (default 🟢): clicking anchor navigates back to the block in the main UI
 - [~] Image rendering in nodes: typed portable `ui.image` vocabulary added (http/https plus validated graph-local `asset:<path>` sources), and mark-map extracts the first png/jpg/jpeg/webp markdown image with 50/100 px min/max sizing. Remaining deviations: only one image per block, no lightbox, no `enableRenderImage`/`minRenderImageSize`/`maxRenderImageSize` settings, and asset resolution currently targets the native graph store
-- [~] `replaceLatexMathExpressionEnabled`: typed portable `ui.math` vocabulary added through host KaTeX rendering; mark-map extracts the first `$$...$$` or equation environment. Remaining deviations: one formula per block, no setting gate, and formulas are separate node content rather than inline rich markdown
+- [~] `replaceLatexMathExpressionEnabled`: typed portable `ui.math` vocabulary added through host KaTeX rendering; mark-map extracts the first `$$...$$`, `$...$`, or equation environment and recognizes display-type math blocks (whose SDK content is bare TeX). Remaining deviations: one formula per block, no setting gate, and formulas are separate node content rather than inline rich markdown
 - [ ] Multi-line blocks get prefix handling (addPrefixToMultipleLinesBlock)
 
 ## Interaction / navigation keys
 
-- [~] Pan/zoom: host-native drag-pan, viewport transform and typed canvas wheel delivery implemented; mark-map zooms around the pointer with wheel deltas. Pinch-specific delivery is not separate (platform pinch reaches wheel/modifier input only where SDL reports it that way); autofit is approximate because the plugin cannot know the canvas pixel size (fit targets a 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
+- [~] Pan/zoom: host-native drag-pan, viewport transform and typed canvas wheel delivery implemented; wheel hit testing now converts logical pointer coordinates into the host scene's scaled coordinates before dispatch. Mark-map zooms around the pointer with wheel deltas. Pinch-specific delivery is not separate (platform pinch reaches wheel/modifier input only where SDL reports it that way); autofit is approximate because the plugin cannot know the canvas pixel size (fit targets a 720x480 estimate); `autofitEnabled` setting not yet wired. Popup is near-fullscreen (0.92×0.9 viewport fraction) like the original's overlay — user-drag resizing not available in the native popover
 - [x] Click node circle toggles collapse/expand of children — circle button at node right edge (open/filled), layout recomputes
 - [~] zoom/fit/depth/help controls implemented — docked in rows/panels rather than the original floating positions (overlay positioning gap)
 
@@ -121,6 +121,34 @@ PLUGIN-SIDE FIXED since: settings schema registration (theme selection
 crashed without it), focus edge brightness semantics, left-edge theme dot
 strip, ctrl+alt+m binding (mod+m is macOS minimize), editing owns the
 keyboard over popup capture.
+
+## 2026-12-04 device-verified bug-fix pass
+
+Fixed end-to-end after the host `4d969d462e` / plugin `455c4aa9` device
+triage:
+
+- wheel delivery: SDL already emitted wheel input, but canvas ownership
+  was impossible because the handler identity lived only in LUI's
+  reconciliation-only reload key rather than a queryable scene attribute;
+  the hit test also compared logical pointer coordinates with scaled
+  scene rectangles. The canvas now exposes a typed wheel data attribute,
+  the host scales the hit-test point, and dispatch sends delta, modifier,
+  and local pointer position to the registered callback.
+- palette activation: command-palette execution invoked the chrome
+  callback but never toggled popup visibility. Palette activation now
+  shares the single-popup visibility toggle used by toolbar clicks, then
+  invokes after the editor input queue drains.
+- math nodes: the host `ui.math` renderer is probe-verified to produce a
+  `logseq-math:` image resource rather than fallback text. The raw-text
+  symptom was plugin-side content extraction: display-type math blocks
+  carry bare TeX under `:logseq.property.node/display-type = "math"` and
+  inline `$...$` was not extracted. The port now recognizes both forms
+  and preserves display mode.
+- post-edit first open: toolbar/palette activation could capture the
+  editor before the deferred blur's save had reached the worker. Mouse
+  and palette chrome activations now drain pending editor input/save
+  before snapshotting plugin read services; shortcut invocation keeps the
+  non-destructive immediate path.
 
 ## Porting notes
 

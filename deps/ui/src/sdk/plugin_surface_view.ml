@@ -457,12 +457,17 @@ let path_paint_element_viewport ctx viewport_s origin_x origin_y commands stroke
              [ Ui_components.Prop.pointer_enabled false ]
              (Lui_elements.paint ~width ~height ~ops [])) ]
 
-let canvas_container ?key ?background ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
+let canvas_container ?key ?background ?wheel_key ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
+  let data_attrs =
+    match wheel_key with
+    | Some key -> [ "data-plugin-canvas-wheel", key ]
+    | None -> []
+  in
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.overflow `hidden ]
     (box ?key ~grow:1. ~container_relative_frame:`both ?background
-       ~style_class:"plugin-canvas" ~pointer_capture:true
+       ~style_class:"plugin-canvas" ~pointer_capture:true ~data_attrs
        ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children)
 
 let canvas_pointer_args phase previous x y detail =
@@ -875,11 +880,11 @@ let rec render_signaled dispatch tree_s path node =
         in
         match background, wheel_key with
         | Some background, Some key ->
-            canvas_container ~key ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+            canvas_container ~key ~wheel_key:key ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | Some background, None ->
             canvas_container ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, Some key ->
-            canvas_container ~key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+            canvas_container ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural

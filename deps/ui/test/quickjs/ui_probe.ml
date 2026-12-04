@@ -88,6 +88,104 @@ let runtime_texts application root =
   in
   List.rev (walk root [])
 
+let runtime_keys application root =
+  let rec walk node acc =
+    let acc =
+      match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+      | Some properties -> (
+          match Lui_protocol.Property_map.find_opt Lui_protocol.DataAttrs properties with
+          | Some (Lui_protocol.StringValue value) -> value :: acc
+          | _ -> acc)
+      | None -> acc
+    in
+    List.fold_left (fun acc child -> walk child acc) acc
+      (Lui_runtime.children application node)
+  in
+  List.rev (walk root [])
+
+let runtime_urls application root =
+  let rec walk node acc =
+    let acc =
+      match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+      | Some properties -> (
+          match Lui_protocol.Property_map.find_opt Lui_protocol.UrlValue properties with
+          | Some (Lui_protocol.StringValue value) -> value :: acc
+          | _ -> acc)
+      | None -> acc
+    in
+    List.fold_left (fun acc child -> walk child acc) acc
+      (Lui_runtime.children application node)
+  in
+  List.rev (walk root [])
+
+let wheel_registration_probe application scheduler =
+  let scope = Signal.scope "wheel-registration-probe" in
+  let context = Lui_ui.context application scope in
+  let canvas =
+    match probe_canvas [] with
+    | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
+    | _ -> assert false
+  in
+  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree_state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  check "canvas wheel handler key reaches the native hit-test surface"
+    (List.exists (String.starts_with ~prefix:"data-plugin-canvas-wheel\x1fplugin-canvas-wheel-") (runtime_keys application root));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
+let math_render_probe application scheduler =
+  let scope = Signal.scope "math-render-probe" in
+  let context = Lui_ui.context application scope in
+  let tree =
+    probe_canvas
+      [ Plugin_ui.Canvas_node
+          { key = "math"
+          ; x = 0.
+          ; y = 0.
+          ; measure = false
+          ; child =
+              Plugin_ui.Button
+                { label = "math node"
+                ; on_press = 0
+                ; variant = Plugin_ui.Ghost
+                ; icon = None
+                ; children =
+                    [| Plugin_ui.Column
+                         { gap = 4
+                         ; padding = 0
+                         ; cross = None
+                         ; background = None
+                         ; children =
+                             [| Plugin_ui.Text { content = " "; style = probe_style }
+                              ; Plugin_ui.Math { tex = "E=mc^2"; display = false }
+                              ; Plugin_ui.Math { tex = "x^2"; display = true } |] } |] } } ]
+  in
+  let tree_state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  check "plugin math typesets through the host image resource"
+    (List.length (List.filter (String.starts_with ~prefix:"logseq-math:") (runtime_urls application root)) = 2);
+  check "plugin math does not render raw source text"
+    (not (List.mem "E=mc^2" (runtime_texts application root)));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
 let canvas_reconcile_probe application scheduler =
   let scope = Signal.scope "canvas-reconcile-probe" in
   let context = Lui_ui.context application scope in
@@ -154,6 +252,8 @@ let run path =
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
   canvas_reconcile_probe application scheduler;
+  wheel_registration_probe application scheduler;
+  math_render_probe application scheduler;
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which

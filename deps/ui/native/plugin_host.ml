@@ -600,7 +600,7 @@ let write_portable_setting ~id key value =
   | None -> false
 
 
-let toggle_popup id chrome_key =
+let toggle_popup ?chrome_key id =
   match !(Popup_visible.st) with
   | None -> ()
   | Some cell ->
@@ -624,7 +624,7 @@ let toggle_popup id chrome_key =
            Runtime.signal_set cell
              (match current with
               | Some (open_id, open_key, _) when open_id = id && open_key = key -> None
-              | _ -> Some (id, key, Some chrome_key));
+              | _ -> Some (id, key, chrome_key));
            bump ()
        | _ -> ())
 
@@ -657,16 +657,27 @@ let popup_anchor_target id chrome_key =
       Some "plugin-toolbar-plugins-manager"
 
 
-let invoke_chrome_toolbar ~id ~key =
+let invoke_chrome_toolbar_now ~id ~key =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
       let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_chrome ~writes ~id ~key services reads)
 
+let invoke_chrome_toolbar = invoke_chrome_toolbar_now
+
+let invoke_chrome_toolbar_after_editor_drain ~id ~key =
+  ignore
+    (Editor_actions.after_pending_input (fun () ->
+       invoke_chrome_toolbar_now ~id ~key;
+       Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("plugin chrome editor drain failed", error);
+          Js.Promise.resolve ()))
+
 let invoke_chrome_toolbar_click ~id ~key =
-  toggle_popup id key;
-  invoke_chrome_toolbar ~id ~key
+  toggle_popup ~chrome_key:key id;
+  invoke_chrome_toolbar_after_editor_drain ~id ~key
 
 (* Portable command-palette contributions reuse chrome callbacks. They
    reuse the legacy plugin command id shape so cmdk needs no special UI. *)
@@ -692,7 +703,8 @@ let exec_palette_command (cid : string) =
     | Some i ->
         let id = String.sub rest 0 i in
         let key = String.sub rest (i + 1) (String.length rest - i - 1) in
-        invoke_chrome_toolbar ~id ~key
+        toggle_popup id;
+        invoke_chrome_toolbar_after_editor_drain ~id ~key
     | None -> ()
 
 (* Single-stroke chord match against shortcut-kind contributions,

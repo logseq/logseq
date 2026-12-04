@@ -54,6 +54,12 @@ let cases = [
     {|export async function run(host) { const c = await host.getEditingContext();
       return [{kind:"insertText",text:c.text},{kind:"showDatePicker"}]; }|}
     (Ok [Insert_text "portable 中文 🦉"; Show_date_picker]);
+  case "latex regex semantics"
+    {|export function run() {
+      const display=/\$\$([^$]+?)\$\$/.exec('$$E=mc^2$$');
+      const inline=/(?<![$\\])\$([^$\n]+?)\$(?!\$)/.exec('a $x^2$ b');
+      return [{kind:"insertText",text:(display&&display[1])+'|'+(inline&&inline[1])}]; }|}
+    (Ok [Insert_text "E=mc^2|x^2"]);
   case "no blocking shared-memory intrinsics"
     {|export function run() { if (typeof Atomics !== "undefined" ||
       typeof SharedArrayBuffer !== "undefined") throw new Error("blocking intrinsic"); return []; }|}
