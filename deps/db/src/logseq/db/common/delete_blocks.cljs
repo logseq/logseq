@@ -12,15 +12,16 @@
   [block ref-raw-title]
   (let [block-content (if (entity-util/asset? block)
                         ""
-                        (:block/title block))]
+                        (:block/title block))
+        replacement (constantly block-content)]
     (some-> ref-raw-title
             (string/replace (re-pattern (common-util/format "(?i){{embed \\(\\(%s\\)\\)\\s?}}" (str (:block/uuid block))))
-                            block-content)
+                            replacement)
 
             (string/replace (block-ref/->block-ref (str (:block/uuid block)))
-                            block-content)
+                            replacement)
             (string/replace (page-ref/->page-ref (str (:block/uuid block)))
-                            block-content))))
+                            replacement))))
 
 (defn- build-retracted-tx
   [retracted-blocks extra-retract-ids skip-ref-title-rewrite?]
@@ -31,7 +32,7 @@
      (fn [ref]
        (let [id (:db/id ref)
              replaced-title (when-not (or skip-ref-title-rewrite? (contains? retract-ids id))
-                              (when-let [raw-title (:block/raw-title ref)]
+                              (when-let [raw-title (entity-plus/lookup-kv-then-entity ref :block/raw-title)]
                                 (reduce
                                  (fn [raw-title block]
                                    (replace-ref-with-deleted-block-title block raw-title))
