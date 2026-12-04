@@ -527,7 +527,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                           if not focused then begin
                             Option.iter (fun input -> input.Ui_services.focus ())
                               (Ui_services.dom_query ".cp__emoji-icon-picker input");
-                            if attempt < 8 then focus_attempt (attempt + 1)
+                            if attempt < 20 then focus_attempt (attempt + 1)
                           end)
                         (if attempt = 0 then 0 else 32))
                     in
