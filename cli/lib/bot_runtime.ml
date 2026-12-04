@@ -11,7 +11,6 @@ type t = {
 }
 
 let digest text = Digest.string text |> Digest.to_hex
-let memory_name bot = "bot-memory/" ^ bot.name
 let warn bot message = prerr_endline ("[bot " ^ bot.name ^ "] " ^ message)
 
 let input revision (root : Bot_graph.node) =
@@ -45,7 +44,7 @@ let publication_ops bot config bot_page ~root (result : Session.turn_result) =
   match result.memory with
   | [] -> Cli_effect.pure (reply_ops, false)
   | title :: children ->
-      Bot_graph.memory config bot.repo bot.name >>= fun (page, nodes) ->
+      Bot_graph.memory config bot.repo ~bot_page >>= fun (page, nodes) ->
       if digest (Bot_graph.outline nodes) <> result.memory_revision then
         Cli_effect.pure (reply_ops, true)
       else
@@ -54,7 +53,7 @@ let publication_ops bot config bot_page ~root (result : Session.turn_result) =
           | Some (page : Bot_graph.page) -> (page.uuid, Vec.empty)
           | None ->
               let uuid = Add.generate_uuid () in
-              (uuid, Vec.singleton (Add.create_page_op (memory_name bot) uuid))
+              (uuid, Vec.singleton (Bot_graph.create_memory_page_op ~bot_page uuid))
         in
         let memory_ops =
           Bot_graph.append_ops ~bot_page ~target ~uuid:result.memory_id
@@ -84,7 +83,7 @@ let rec publish bot config bot_page ~root ~(expected : Session.input) (result : 
           Bot_graph.commit config repo ~revision ops >>= fun committed ->
           if committed then (
             if memory_changed then
-              warn bot ("Memory changed during the turn. Preserved [[" ^ memory_name bot ^ "]].");
+              warn bot "Memory page changed during the turn. Skipped saving new memory.";
             Cli_effect.pure (Session.Committed revision))
           else publish bot config bot_page ~root ~expected result
       | _ ->
@@ -181,7 +180,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
             event outcome)
         in
         let launch () =
-          Bot_graph.memory config bot.repo bot.name >>= fun (_, nodes) ->
+          Bot_graph.memory config bot.repo ~bot_page >>= fun (_, nodes) ->
           if not (current ()) then Cli_effect.pure ()
           else if not (Manager.is_eligible !manager session) then (
             finish (Session.Start_deferred run);

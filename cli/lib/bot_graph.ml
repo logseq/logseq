@@ -167,22 +167,26 @@ let revision config repo =
   query config repo "[:find ?rev . :in $ :where [(get $ :max-tx) ?rev]]" []
   |> Cli_effect.map (fun result -> Option.get (Edn_util.as_int64 result))
 
-let memory config repo name =
+let create_memory_page_op ~(bot_page : page) uuid =
+  (* The namespace resolver accepts a UUID for the root, so a same-named
+     tag or page cannot shadow the registered Bot page. *)
+  Add.create_page_op (bot_page.uuid ^ "/memory") uuid
+
+let memory config repo ~(bot_page : page) =
   query config repo
-    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name :where
-      [?p :block/name ?name] [?p :block/parent ?parent]
-      [?parent :block/name \"bot-memory\"] [?p :block/tags ?class]
-      [?class :db/ident :logseq.class/Page]
-      (not [?parent :logseq.property/deleted-at _])
+    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?bot :where
+      [?p :block/parent ?bot] [?p :block/name \"memory\"]
+      [?p :block/tags :logseq.class/Page]
+      (not [?bot :logseq.property/deleted-at _])
       (not [?p :logseq.property/deleted-at _])]"
-    [ Edn_util.string name ]
+    [ Edn_util.int64 bot_page.id ]
   >>= fun result ->
   match values result with
   | [] -> Cli_effect.pure (None, [])
   | [ value ] ->
       let page = page value in
       Cli_effect.map (fun nodes -> (Some page, nodes)) (children config repo page)
-  | _ -> failwith ("More than one active page matches [[bot-memory/" ^ name ^ "]]")
+  | _ -> failwith "More than one active memory page under the Bot page"
 
 let is_empty_leaf node =
   node.children = []
