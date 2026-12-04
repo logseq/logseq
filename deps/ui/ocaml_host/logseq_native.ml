@@ -3106,7 +3106,40 @@ let () =
     Lui_store.bool_prop store node "pointer-capture" in
   let rec apply_action = function
     | Dispatch ev ->
-      (match ev with
+      (* LUI pointer details are window-space logical positions. Plugin
+         canvas callbacks deliberately expose canvas-local coordinates, so
+         translate details targeted at the canvas before dispatching them
+         into the UI runtime. Captured moves retain the same target and use
+         the same conversion even when the pointer leaves the canvas. *)
+      let local_canvas_detail node detail =
+        if Lui_store.string_prop store node "style-class" = Some "plugin-canvas"
+        then begin
+          let r = Rects.get rects node in
+          let scale = !scale_cell in
+          { detail with
+            Lui_protocol.x = detail.Lui_protocol.x -. (r.Lui_scene.x /. scale)
+          ; y = detail.Lui_protocol.y -. (r.Lui_scene.y /. scale) }
+        end
+        else detail
+      in
+      let raw_ev = ev in
+      let ev =
+        match ev with
+        | Lui_protocol.PointerDown (node, detail) ->
+            Lui_protocol.PointerDown (node, local_canvas_detail node detail)
+        | PointerMove (node, detail) ->
+            PointerMove (node, local_canvas_detail node detail)
+        | PointerUp (node, detail) ->
+            PointerUp (node, local_canvas_detail node detail)
+        | PointerCancel (node, detail) ->
+            PointerCancel (node, local_canvas_detail node detail)
+        | _ -> ev
+      in
+      (* Capture bookkeeping must keep the host's original window-space
+         detail. Cancellation re-enters dispatch through this same
+         translation, so storing the already-localized detail would
+         subtract the canvas origin twice. *)
+      (match raw_ev with
        | Lui_protocol.PointerDown (node, detail)
          when detail.button = 0 ->
            captured_pointer :=

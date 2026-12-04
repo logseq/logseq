@@ -202,8 +202,12 @@ let block_embed path uuid editable =
                         in
                         loaded_uuids := collect b [];
                         Runtime.signal_set cell (Some b)
-                    | None -> ())
-                | _ -> ());
+                    | None ->
+                        loaded_uuids := [uuid];
+                        Runtime.signal_set cell None)
+                | _ ->
+                    loaded_uuids := [uuid];
+                    Runtime.signal_set cell None);
                resolve ())) in
     reload ();
     let sub = Runtime.on_sync (fun affected ->
@@ -319,25 +323,67 @@ let path_paint_element origin_x origin_y commands stroke stroke_width =
              [ Ui_components.Prop.pointer_enabled false ]
              (Lui_elements.paint ~width ~height ~ops [])) ]
 
-let canvas_container ?background ?on_pointer_down ?on_pointer_move ?on_pointer_up children =
+let scale_command factor (command : Plugin_ui.path_command) : Plugin_ui.path_command =
+  match command with
+  | Move_to { x; y } -> Move_to { x = x *. factor; y = y *. factor }
+  | Line_to { x; y } -> Line_to { x = x *. factor; y = y *. factor }
+  | Cubic_to { x1; y1; x2; y2; x; y } ->
+      Cubic_to
+        { x1 = x1 *. factor; y1 = y1 *. factor
+        ; x2 = x2 *. factor; y2 = y2 *. factor
+        ; x = x *. factor; y = y *. factor }
+
+let scaled_commands factor commands = Array.map (scale_command factor) commands
+
+let path_paint_element_viewport ctx viewport_s origin_x origin_y commands stroke stroke_width =
+  match path_bbox commands with
+  | None -> []
+  | Some (minx, miny, maxx, maxy) ->
+      let margin = (stroke_width /. 2.) +. 1. in
+      let local_x = minx -. margin and local_y = miny -. margin in
+      let width = max 1 (int_of_float (Float.ceil (maxx -. minx +. (2. *. margin)))) in
+      let height = max 1 (int_of_float (Float.ceil (maxy -. miny +. (2. *. margin)))) in
+      let ops =
+        [ Lui_elements.stroke_path
+            ~commands:(Array.to_list commands |> List.map (shift_command local_x local_y))
+            ~color:stroke ~width:stroke_width ~cap:`round ~join:`round ]
+      in
+      let x_signal =
+        Logseq_el.own ctx
+          (Signal.map
+             (fun (offset_x, _, _) -> offset_x +. origin_x +. local_x)
+             viewport_s)
+      in
+      let y_signal =
+        Logseq_el.own ctx
+          (Signal.map
+             (fun (_, offset_y, _) -> offset_y +. origin_y +. local_y)
+             viewport_s)
+      in
+      [ positioned_element_signal x_signal y_signal
+          (Ui_components.with_props
+             [ Ui_components.Prop.pointer_enabled false ]
+             (Lui_elements.paint ~width ~height ~ops [])) ]
+
+let canvas_container ?background ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.overflow `hidden ]
     (box ~grow:1. ~container_relative_frame:`both ?background
        ~style_class:"plugin-canvas" ~pointer_capture:true
-       ?on_pointer_down ?on_pointer_move ?on_pointer_up children)
+       ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children)
 
-let canvas_pointer_args phase previous detail =
+let canvas_pointer_args phase previous x y detail =
   let open Lui_protocol in
   let delta_x, delta_y =
     match previous with
-    | Some (x, y) -> detail.x -. x, detail.y -. y
+    | Some (px, py) -> x -. px, y -. py
     | None -> 0., 0.
   in
   Json.Object
     [ "type", Json.String phase
-    ; "x", Json.Number detail.x
-    ; "y", Json.Number detail.y
+    ; "x", Json.Number x
+    ; "y", Json.Number y
     ; "deltaX", Json.Number delta_x
     ; "deltaY", Json.Number delta_y
     ; "button", Json.Number (float_of_int detail.button)
@@ -346,17 +392,17 @@ let canvas_pointer_args phase previous detail =
     ; "meta", Json.Bool (detail.modifiers land 4 <> 0)
     ; "alt", Json.Bool false ]
 
+let world_point viewport detail =
+  let offset_x, offset_y, scale = viewport in
+  ( (detail.Lui_protocol.x -. offset_x) /. scale
+  , (detail.Lui_protocol.y -. offset_y) /. scale )
+
 let viewport_args viewport =
   let offset_x, offset_y, scale = viewport in
   Json.Object
     [ "offsetX", Json.Number offset_x
     ; "offsetY", Json.Number offset_y
     ; "scale", Json.Number scale ]
-
-let viewport_transform_style (offset_x, offset_y, scale) =
-  [ "style", Printf.sprintf
-      "transform:translate(%.6gpx,%.6gpx) scale(%.6g);transform-origin:0 0;position:absolute;left:0;top:0"
-      offset_x offset_y scale ]
 
 let measurement_json (frame : Lui_elements.frame) =
   Json.Object
@@ -383,6 +429,56 @@ let canvas_node_position_axis tree path index axis fallback =
       | Plugin_ui.Canvas_path _ -> fallback)
   | _ -> fallback
 
+let scaled_px zoom n =
+  if zoom = 1. then n
+  else max 0 (int_of_float (Float.floor ((float_of_int n *. zoom) +. 0.5)))
+
+(* The native backend has no subtree affine transform. Because the plugin
+   vocabulary is closed data, canvas zoom is instead applied as geometry:
+   positions, vector commands, stroke widths, text sizes and declarative
+   layout metrics are scaled before layout. Text is therefore shaped and
+   rasterized at the scaled font size rather than bitmap-scaled. Host
+   widgets with private intrinsic metrics (plain button chrome, inputs,
+   checkbox glyphs, progress bars and block embeds) cannot be reached
+   through the closed vocabulary and keep their native control metrics;
+   their composed text and container geometry still scale. *)
+let rec scale_node zoom node =
+  let open Plugin_ui in
+  if zoom = 1. then node
+  else
+    let children nodes = Array.map (scale_node zoom) nodes in
+    match node with
+    | Text text ->
+        Text
+          { text with
+            style =
+              { text.style with
+                size = Option.map (fun size -> size *. zoom) text.style.size } }
+    | Button button -> Button { button with children = children button.children }
+    | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ -> node
+    | Column column ->
+        Column
+          { column with
+            gap = scaled_px zoom column.gap
+          ; padding = scaled_px zoom column.padding
+          ; children = children column.children }
+    | Row row ->
+        Row
+          { row with
+            gap = scaled_px zoom row.gap
+          ; padding = scaled_px zoom row.padding
+          ; children = children row.children }
+    | Grid grid ->
+        Grid
+          { grid with
+            gap = scaled_px zoom grid.gap
+          ; padding = scaled_px zoom grid.padding
+          ; children = children grid.children }
+    | Scroll scroll -> Scroll { child = scale_node zoom scroll.child }
+    | Spacer { size = Px n } -> Spacer { size = Px (scaled_px zoom n) }
+    | Spacer _ -> node
+    | Canvas _ -> node
+
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
   let fire extract args =
@@ -391,7 +487,7 @@ let rec render_signaled dispatch tree_s path node =
     | None -> () in
   match node with
   | Text { content; style } ->
-      let font_size = Option.map (fun n -> string_of_int (int_of_float n) ^ "px") style.size in
+      let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
       let font_family = if style.mono then Some "monospace" else None in
       text
         ~value:(reactive (fun tree -> match at_path tree path with
@@ -493,6 +589,13 @@ let rec render_signaled dispatch tree_s path node =
           else Hashtbl.clear pending_frames
         in
         let note_measurement key (frame : Lui_elements.frame) =
+          let offset_x, offset_y, zoom = Runtime.signal_get viewport_st in
+          let frame =
+            { Lui_elements.x = (frame.x -. offset_x) /. zoom
+            ; y = (frame.y -. offset_y) /. zoom
+            ; width = frame.width /. zoom
+            ; height = frame.height /. zoom }
+          in
           let changed =
             match Hashtbl.find_opt measured_frames key with
             | Some previous -> previous <> frame
@@ -513,23 +616,24 @@ let rec render_signaled dispatch tree_s path node =
           end
         in
         let fire_pointer phase detail =
+          let x, y = world_point (Runtime.signal_get viewport_st) detail in
           let previous = !last_pointer in
-          last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
+          last_pointer := Some (x, y);
           fire (function Canvas canvas -> canvas.on_pointer | _ -> None)
-            (canvas_pointer_args phase previous detail)
+            (canvas_pointer_args phase previous x y detail)
         in
         let fire_viewport () =
           fire (function Canvas canvas -> canvas.on_viewport | _ -> None)
             (viewport_args (Runtime.signal_get viewport_st))
         in
-        let on_pointer_down detail =
-          last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
+        let on_pointer_down (detail : Lui_protocol.pointer_detail) =
           if pan_enabled then
             pan_start := Some (detail.x, detail.y, Runtime.signal_get viewport_st);
           fire_pointer "down" detail
-        and on_pointer_move detail =
+        and on_pointer_move (detail : Lui_protocol.pointer_detail) =
+          let x, y = world_point (Runtime.signal_get viewport_st) detail in
           let previous = !last_pointer in
-          last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
+          last_pointer := Some (x, y);
           (match !pan_start with
            | Some (start_x, start_y, (start_offset_x, start_offset_y, start_scale))
              when pan_enabled && detail.target_class = "plugin-canvas" ->
@@ -540,10 +644,14 @@ let rec render_signaled dispatch tree_s path node =
                fire_viewport ()
            | Some _ | None -> ());
           fire (function Canvas canvas -> canvas.on_pointer | _ -> None)
-            (canvas_pointer_args "move" previous detail)
-        and on_pointer_up detail =
+            (canvas_pointer_args "move" previous x y detail)
+        and on_pointer_up (detail : Lui_protocol.pointer_detail) =
           pan_start := None;
           fire_pointer "up" detail
+        and on_pointer_cancel (detail : Lui_protocol.pointer_detail) =
+          pan_start := None;
+          last_pointer := None;
+          fire_pointer "cancel" detail
         in
         let rendered =
           Array.to_list children
@@ -552,32 +660,32 @@ let rec render_signaled dispatch tree_s path node =
                | Canvas_node { key; x; y; measure; child } ->
                    let x_signal =
                      Logseq_el.own ctx
-                       (Signal.map
-                          (fun tree -> canvas_node_position_axis tree path index `x x)
-                          tree_s)
+                       (Signal.map2
+                          (fun tree (offset_x, _, zoom) ->
+                            offset_x +. (canvas_node_position_axis tree path index `x x *. zoom))
+                          tree_s viewport_s)
                    in
                    let y_signal =
                      Logseq_el.own ctx
-                       (Signal.map
-                          (fun tree -> canvas_node_position_axis tree path index `y y)
-                          tree_s)
+                       (Signal.map2
+                          (fun tree (_, offset_y, zoom) ->
+                            offset_y +. (canvas_node_position_axis tree path index `y y *. zoom))
+                          tree_s viewport_s)
                    in
                    let on_frame =
                      if measure then Some (note_measurement key) else None
                    in
                    [ positioned_canvas_node_signal ?on_frame key x_signal y_signal
-                       (render_signaled dispatch tree_s (path @ [index]) child) ]
+                       (render_signaled dispatch tree_s (path @ [index]) (scale_node scale child)) ]
                | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
-                   path_paint_element x y commands stroke stroke_width)
+                   path_paint_element_viewport ctx viewport_s (x *. scale) (y *. scale)
+                     (scaled_commands scale commands) stroke (stroke_width *. scale))
           |> List.concat
-        in
-        let world =
-          box ~data_attrs:(reactive viewport_transform_style viewport_s) rendered
         in
         match background with
         | Some background ->
-            canvas_container ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up [world]
-        | None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up [world])
+            canvas_container ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+        | None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
@@ -589,7 +697,7 @@ let render dispatch node =
     let open Plugin_ui in
     match node with
     | Text { content; style } ->
-        let font_size = Option.map (fun n -> string_of_int (int_of_float n) ^ "px") style.size in
+        let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
         let font_family = if style.mono then Some "monospace" else None in
         text ~value:content ?font_size ?font_weight:style.weight
           ?foreground:style.color ?font_family
@@ -629,15 +737,18 @@ let render dispatch node =
         | Fraction f -> spacer ~grow:f []
         | Hug -> spacer [])
     | Progress { value } -> progress ~value []
-    | Canvas { children; background; _ } ->
+    | Canvas { children; background; offset_x; offset_y; scale; _ } ->
         let rendered =
           Array.to_list children
           |> List.map (fun child ->
                match child with
                | Canvas_node { key; x; y; child; _ } ->
-                   [ positioned_canvas_node key x y (static child) ]
+                   [ positioned_canvas_node key
+                       (offset_x +. (x *. scale)) (offset_y +. (y *. scale))
+                       (static (scale_node scale child)) ]
                | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
-                   path_paint_element x y commands stroke stroke_width)
+                   path_paint_element (offset_x +. (x *. scale)) (offset_y +. (y *. scale))
+                     (scaled_commands scale commands) stroke (stroke_width *. scale))
           |> List.concat
         in
         (match background with
