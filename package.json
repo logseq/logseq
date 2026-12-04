@@ -78,7 +78,7 @@
     "cli:e2e": "bb dev:cli-e2e",
     "cli:e2e:skip-build": "bb dev:cli-e2e --skip-build",
     "app:serve": "node scripts/serve-static.mjs",
-    "ui:build": "cd deps/db-worker && opam exec -- dune build js_api && cd ../ui && opam exec -- dune build js_app && ../../node_modules/.bin/vite build",
+    "ui:build": "sh scripts/stage-webview-plugins.sh && cd deps/db-worker && opam exec -- dune build js_api && cd ../ui && opam exec -- dune build js_app && ../../node_modules/.bin/vite build",
     "ui:dune-watch": "cd deps/ui && opam exec -- dune build js_app --watch",
     "ui:vite-watch": "cd deps/ui && ../../node_modules/.bin/vite build --watch",
     "ui:native:experimental:build": "python3 deps/ui/ocaml_host/build.py",

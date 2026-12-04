@@ -15,6 +15,7 @@ type route =
   | Plugins (* cljs /plugins — plugins marketplace page *)
   | Login (* cljs /login — user login page *)
   | File of string (* cljs /file/:path — raw file editor (config.edn etc.) *)
+  | Plugin_page of string (* webview-island plugin surface, #/plugin/<id> *)
   | Not_found of string
 
 type icon = Node_icon.t =

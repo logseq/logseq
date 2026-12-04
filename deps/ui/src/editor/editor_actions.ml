@@ -3411,6 +3411,7 @@ module History_ui = struct
       | Model.Plugins -> "plugins", []
       | Model.Login -> "login", []
       | Model.File path -> "file", ["path", Wire.String path]
+      | Model.Plugin_page id -> "plugin", ["id", Wire.String id]
       | Model.Not_found path -> "not-found", ["path", Wire.String path] in
     map (("route-data", map ["to", Wire.Keyword destination;
       "path-params", map parameters; "query-params", Wire.Nil]) :: !sidebar_snapshot ())

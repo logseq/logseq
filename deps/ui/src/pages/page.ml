@@ -11,6 +11,11 @@
 open Promise_ext
 open Lui_elements
 
+(* webview islands are web/Electron-only — the native build compiles this
+   file but not the webview modules, so the surface registers itself
+   through this hook instead of a compile-time dependency *)
+let webview_view_hook : (id:string -> t) option ref = ref None
+
 module S = Editor_state
 
 let dom = Logseq_el.el
@@ -1460,6 +1465,12 @@ let region (ms : Model.t Signal.signal) : t =
           (* cljs plugins/plugins-page — reuse dialog body as full page *)
           column ~key:"plugins-route" ~grow:1. ~padding:16
             [ Plugins_view.body ms ]
+      | Model.Ready, Model.Plugin_page id -> (
+          match !webview_view_hook with
+          | Some view ->
+              column ~key:"webview-plugin-route" ~grow:1. ~min_height:0
+                [ view ~id ]
+          | None -> column ~key:"webview-plugin-route" [])
       | Model.Ready, Model.Login ->
           (* cljs login/page wraps page-impl in pt-10 *)
           (Ui_components.with_props

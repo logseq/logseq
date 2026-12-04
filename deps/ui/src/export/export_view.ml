@@ -15,19 +15,19 @@ let in_structured st =
 let st_sig ctx = Signal.value (S.st ctx)
 
 (* visibility:hidden parity — the option keeps its layout slot when the
-   fmt tab hides it (cljs inline style -> .invisible class signal) *)
+   format tab hides it. Opacity plus inertness is the typed equivalent on
+   backends that do not implement utility CSS visibility. *)
 let shown ctx show (elem : t) : t =
-  Ui_parts.class_signal (st_sig ctx)
-    (fun (st : S.t) -> if show st then "" else "invisible")
-    elem
+  box
+    ~opacity:(reactive (fun (st : S.t) -> if show st then 1. else 0.) (st_sig ctx))
+    ~inert:(reactive (fun (st : S.t) -> not (show st)) (st_sig ctx))
+    [ elem ]
 
 (* shui/checkbox -> checkbox kind; the kind draws its own check
    indicator, so the cljs check svg child is gone *)
 let checkbox ctx ~key ~show ~on ~on_toggle ?text () =
-  Ui_parts.class_signal (st_sig ctx)
-    (fun (st : S.t) ->
-      "ui__checkbox" ^ if show st then "" else " invisible")
-    (Ui_components.checkbox ~key
+  shown ctx show
+    (Ui_components.checkbox ~key ~style_class:"ui__checkbox"
        ~checked:(reactive on (st_sig ctx))
        ~on_toggle:(fun _ -> on_toggle ())
        ?text [])

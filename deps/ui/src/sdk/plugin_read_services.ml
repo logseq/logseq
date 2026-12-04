@@ -697,7 +697,12 @@ let capture_editor ~id =
     | None, [] -> immediate (fun () -> Ok None)
   in
   let current_page () =
-    match snapshot.Model.repo, snapshot.Model.route_page with
+    let route_page =
+      match snapshot.Model.route_page with
+      | Some _ as page -> page
+      | None -> !(Subs_state.last_route_page)
+    in
+    match snapshot.Model.repo, route_page with
     | Some repo, Some page ->
         (match page.Model.page_uuid with
          | Some uuid ->
