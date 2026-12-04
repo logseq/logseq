@@ -244,12 +244,12 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                         ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
                           (* center the line on the bullet centerline: the box
                              starts at inset - 2, so the inner offset is
-                             2 - width — a fixed 1.5 was only right for 1px
-                             lines and drifted right as threading widened them *)
+                             2 - width/2 — a fixed 1.5 was only right for 1px
+                             lines and drifted as threading widened them *)
                           let width = if config.threading_enabled then
                               max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
                             else 1 in
-                          2. -. float_of_int width) threading)
+                          2. -. float_of_int width /. 2.) threading)
                         (Ui_parts.int_prop Lui_protocol.WidthValue
                           ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
                             if config.threading_enabled then
@@ -425,7 +425,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                      max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
                    else 1 in
                  float_of_int (Tree.children_indent * (depth + 1) + Tree.guide_offset ~library (block_of_row row).block - 2)
-                 +. 2. -. float_of_int width) threading source)
+                 +. 2. -. float_of_int width /. 2.) threading source)
                (Ui_parts.int_prop Lui_protocol.WidthValue
                  ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
                    if config.threading_enabled then
