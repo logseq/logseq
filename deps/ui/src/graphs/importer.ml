@@ -285,6 +285,9 @@ let read_import_file_content (path : string) =
             Ui_task.resolve Wire.Nil))
 
 let () = Ui_requests.register_read_import_file read_import_file_content
+(* the desktop scan runs in a short-lived worker outside the main transport;
+   its lazy reads are resolved on that worker directly *)
+let () = Worker_client.scan_read_import_file := Some read_import_file_content
 
 type import_terminal = Import_success | Import_warning | Import_failure
 

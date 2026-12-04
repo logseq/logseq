@@ -280,7 +280,3 @@ let init () =
           Runtime.send (Action.Toast_dismiss_key key);
           Runtime.flush ()
       | None -> ())
-
-(* the desktop scan worker (a short-lived worker outside the main transport)
-   forwards its ui-requests through the same handler *)
-let () = Worker_client.scan_ui_request_forward := Ui_requests.handle
