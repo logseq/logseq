@@ -100,7 +100,7 @@
               (when-not skip-ref-title-rewrite? (db-refs->page page))
               page-tx))))
 
-(defn today-journal?
+(defn ^:api today-journal-page?
   "Whether deleting the page only clears its blocks."
   [page]
   (when-let [day (:block/journal-day page)]
@@ -136,7 +136,7 @@
             (error-handler {:msg "Built-in page cannot be deleted"})
             false)
 
-          (today-journal? page)
+          (today-journal-page? page)
           (let [tx-data (build-page-retract-tx @conn page {:today-page? true})]
             (when (seq tx-data)
               (ldb/transact! conn tx-data tx-meta))
