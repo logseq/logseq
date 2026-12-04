@@ -28,6 +28,15 @@
     (with-env {"DB_SYNC_PORT" "9123"}
       #(is (= 7777 (:port (config/normalize-config {:port 7777})))))))
 
+
+(deftest normalize-config-host-test
+  (testing "DB_SYNC_HOST configures the bind address"
+    (with-env {"DB_SYNC_HOST" "127.0.0.1"}
+      #(is (= "127.0.0.1" (:host (config/normalize-config {}))))))
+  (testing "an empty DB_SYNC_HOST counts as unset"
+    (with-env {"DB_SYNC_HOST" ""}
+      #(is (nil? (:host (config/normalize-config {})))))))
+
 (defn- throws? [f]
   (try
     (f)

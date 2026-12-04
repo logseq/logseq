@@ -19,6 +19,7 @@ const server = spawn('node', [adapter], {
     ...process.env,
     NODE_PATH: path.join(repo, 'deps/db-sync/node_modules') + (process.env.NODE_PATH ? `:${process.env.NODE_PATH}` : ''),
     DB_SYNC_PORT: '8787',
+    DB_SYNC_HOST: '127.0.0.1',
     DB_SYNC_DATA_DIR: dataDir,
     COGNITO_ISSUER: 'https://cognito-idp.us-east-2.amazonaws.com/us-east-2_kAqZcxIeM',
     COGNITO_CLIENT_ID: '1qi1uijg8b6ra70nejvbptis0q',
