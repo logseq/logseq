@@ -1,8 +1,12 @@
 (ns logseq.db-sync.worker-handler-index-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require ["fs" :as fs]
+            ["os" :as os]
+            ["path" :as node-path]
+            [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
+            [logseq.db-sync.node.storage :as storage]
             [logseq.db-sync.worker.auth :as auth]
             [logseq.db-sync.worker.handler.index :as index-handler]
             [promesa.core :as p]))
@@ -227,34 +231,46 @@
                           (is false (str error))
                           (done)))))))
 
-(deftest graphs-delete-supports-node-delete-hook-without-do-namespace-test
+(deftest graphs-delete-requires-manager-or-owner-test
   (async done
-         (let [request (js/Request. "http://localhost/graphs/graph-1" #js {:method "DELETE"})
-               url (js/URL. (.-url request))
-               hook-calls* (atom [])]
-           (-> (p/with-redefs [index/<user-has-access-to-graph? (fn [_db _graph-id _user-id]
-                                                                  (p/resolved true))
-                               index/<graph-delete-metadata! (fn [_db _graph-id]
-                                                               (p/resolved true))
-                               index/<graph-delete-index-entry! (fn [_db _graph-id]
-                                                                  (p/resolved true))]
-                 (p/let [resp (index-handler/handle {:db :db
-                                                     :env #js {"DB_SYNC_DELETE_GRAPH"
-                                                               (fn [graph-id]
-                                                                 (swap! hook-calls* conj graph-id)
-                                                                 (p/resolved true))}
-                                                     :request request
-                                                     :url url
-                                                     :claims #js {"sub" "user-1"}
-                                                     :route {:handler :graphs/delete
-                                                             :path-params {:graph-id "graph-1"}}})
-                         text (.text resp)
-                         body (js->clj (js/JSON.parse text) :keywordize-keys true)]
-                   (is (= 200 (.-status resp)))
-                   (is (= {:graph-id "graph-1" :deleted true} body))
-                   (is (= ["graph-1"] @hook-calls*))))
-               (p/then (fn []
-                         (done)))
-               (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))))))
+         (let [dir (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-graph-delete-"))
+               ^js db (storage/open-index-db dir)
+               deleted-graphs (atom [])
+               env #js {"DB_SYNC_DELETE_GRAPH" (fn [graph-id]
+                                                 (swap! deleted-graphs conj graph-id)
+                                                 (p/resolved true))}
+               <delete (fn [graph-id user-id]
+                         (let [url (js/URL. (str "http://localhost/graphs/" graph-id))
+                               request (js/Request. url #js {:method "DELETE"})]
+                           (index-handler/handle {:db db
+                                                  :env env
+                                                  :request request
+                                                  :url url
+                                                  :claims #js {"sub" user-id}
+                                                  :route {:handler :graphs/delete
+                                                          :path-params {:graph-id graph-id}}})))]
+           (-> (p/let [_ (index/<index-init! db)
+                       _ (index/<index-upsert! db "graph-1" "Graph 1" "owner" nil false)
+                       _ (index/<index-upsert! db "graph-2" "Graph 2" "owner" nil false)
+                       _ (index/<graph-member-upsert! db "graph-1" "member" "member" "owner")
+                       _ (index/<graph-member-upsert! db "graph-1" "manager" "manager" "owner")
+                       member-response (<delete "graph-1" "member")
+                       member-role (index/<graph-member-role db "graph-1" "member")
+                       _ (do
+                           (is (= 403 (.-status member-response)))
+                           (is (= "member" member-role))
+                           (is (empty? @deleted-graphs)))
+                       manager-response (<delete "graph-1" "manager")
+                       manager-body (.json manager-response)
+                       owner-response (<delete "graph-2" "owner")
+                       owner-body (.json owner-response)]
+                 (is (= 200 (.-status manager-response)))
+                 (is (= {"graph-id" "graph-1" "deleted" true} (js->clj manager-body)))
+                 (is (= 200 (.-status owner-response)))
+                 (is (= {"graph-id" "graph-2" "deleted" true} (js->clj owner-body)))
+                 (is (= ["graph-1" "graph-2"] @deleted-graphs)))
+               (p/finally (fn []
+                            (.close db)
+                            (.rmSync fs dir #js {:recursive true :force true})))
+               (p/catch #(is false (str %)))
+               (p/finally done)))))
