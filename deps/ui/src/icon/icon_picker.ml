@@ -302,17 +302,36 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         ; pal_open = false })
   in
 
+  let search_debounce = Ui_services.timers_debounce 200 in
+  let pending_query = ref "" in
+  let pending_gen = ref 0 in
+  let run_search () =
+    let g = !pending_gen in
+    if !alive && g = !gen then begin
+      let v = !pending_query in
+      update (fun s -> { s with q = v });
+      if (get ()).tab = Tab_icon then
+        update (fun s -> { s with emoji_results = [] })
+      else
+        Emoji_mart.search v (fun entries ->
+            if !alive && g = !gen then
+              update (fun s -> { s with emoji_results = entries }))
+    end
+  in
+
   let on_input v =
     let v = String.trim v in
     gen := !gen + 1;
-    let g = !gen in
-    update (fun s -> { s with q = v });
-    if v = "" || (get ()).tab = Tab_icon then
-      update (fun s -> { s with emoji_results = [] })
-    else
-      Emoji_mart.search v (fun entries ->
-          if !alive && g = !gen then
-            update (fun s -> { s with emoji_results = entries }))
+    if v = "" then begin
+      update (fun s -> { s with q = v; emoji_results = [] })
+    end else begin
+      (* cljs debounces the search state by 200ms. The input keeps its
+         typed text locally; applying the query on every keystroke makes
+         the native picker reconcile the whole result window while typing. *)
+      pending_query := v;
+      pending_gen := !gen;
+      search_debounce run_search
+    end
   in
 
   let set_preset c =
