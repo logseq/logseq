@@ -20,6 +20,9 @@ let cubic x1 y1 x2 y2 x y =
     "x2", num x2; "y2", num y2; "x", num x; "y", num y]
 let positioned key x y child =
   obj ["type", str "node"; "key", str key; "x", num x; "y", num y; "child", child]
+let positioned_measure key x y measure child =
+  obj ["type", str "node"; "key", str key; "x", num x; "y", num y;
+    "measure", Json.Bool measure; "child", child]
 let canvas_path key commands =
   obj ["type", str "path"; "key", str key; "x", num 0.; "y", num 0.;
     "commands", Json.Array commands; "stroke", str "#334455"; "strokeWidth", num 2.]
@@ -109,6 +112,16 @@ let () =
        positioned "block" 0. 0.
          (obj ["type", str "block"; "uuid", str "00000000-0000-0000-0000-000000000099"])
      |]]) true;
+  check_decode "canvas positioned measure flag"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned_measure "root" 0. 0. true
+         (obj ["type", str "text"; "content", str "root"])
+     |]]) true;
+  check_decode "canvas positioned rejects non-boolean measure"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       obj ["type", str "node"; "key", str "root"; "x", num 0.; "y", num 0.;
+         "measure", str "yes"; "child", obj ["type", str "text"; "content", str "root"]]
+     |]]) false;
   check_decode "canvas path with line and cubic"
     (obj ["type", str "canvas"; "children", Json.Array [|
        canvas_path "edge" [| move 0. 0.; line 100. 40.; cubic 120. 40. 140. 80. 160. 80. |]
@@ -156,6 +169,14 @@ let () =
     (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", cb 7.]) true;
   check_decode "canvas viewport malformed callback"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", str "hack"]) false;
+  check_decode "canvas measure callback valid"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "onMeasure", cb 9.]) true;
+  check_decode "canvas measure malformed callback"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "onMeasure", str "hack"]) false;
+  check_decode "canvas panEnabled false valid"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "panEnabled", Json.Bool false]) true;
+  check_decode "canvas rejects non-boolean panEnabled"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "panEnabled", num 0.]) false;
   check_decode "canvas input props valid"
     (obj ["type", str "canvas"; "children", Json.Array [||];
        "background", str "accent-1"; "offsetX", num 12.5; "offsetY", num (-4.);
@@ -181,11 +202,11 @@ let () =
     (obj ["type", str "column"; "children",
       Json.Array (Array.make 600 (obj ["type", str "divider"]))]) false;
   (match Plugin_ui.decode
-     (obj ["type", str "canvas"; "onViewport", cb 7.; "children", Json.Array [|
+     (obj ["type", str "canvas"; "onViewport", cb 7.; "onMeasure", cb 9.; "children", Json.Array [|
         positioned "button" 0. 0.
           (obj ["type", str "button"; "label", str "go"; "onPress", cb 8.])
       |]]) with
-   | Ok tree when Plugin_ui.callbacks tree = [7; 8] ->
+   | Ok tree when Plugin_ui.callbacks tree = [7; 9; 8] ->
        incr pass_count; Printf.printf "PASS canvas callbacks enumerated\n%!"
    | Ok tree ->
        failwith ("canvas callbacks enumerated: unexpected slots "

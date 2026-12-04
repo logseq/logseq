@@ -98,20 +98,25 @@ let rec fingerprint node buffer =
       chr 'K';
       num (String.length uuid); chr ':'; str uuid;
       str (if editable then "1" else "0")
-  | Canvas { children; background; offset_x; offset_y; scale; on_pointer; on_viewport } ->
+  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_viewport; on_measure } ->
       chr 'N';
       opt color background; chr ','; flt offset_x; chr ','; flt offset_y; chr ','; flt scale; chr ',';
+      str (if pan_enabled then "1" else "0"); chr ',';
       str (match on_pointer with Some _ -> "1" | None -> "0");
       str (match on_viewport with Some _ -> "1" | None -> "0");
+      str (match on_measure with Some _ -> "1" | None -> "0");
       num (Array.length children);
       Array.iter
         (fun child ->
           chr ';';
           match child with
-          | Canvas_node { key; x; y; child } ->
+          | Canvas_node { key; measure; child; _ } ->
               chr 'n';
               num (String.length key); chr ':'; str key; chr ',';
-              flt x; chr ','; flt y; chr ',';
+              str (if measure then "1" else "0"); chr ',';
+              (* x/y are lensed into the mounted wrapper: coordinate-only
+                 relayouts update in place instead of remounting the node
+                 and retriggering measurement. *)
               fingerprint child buffer
           | Canvas_path { key; x; y; commands; stroke; stroke_width } ->
               chr 'p';
@@ -248,8 +253,18 @@ let positioned_element x y elem =
     ; Ui_components.Prop.inset_top y ]
     elem
 
-let positioned_canvas_node key x y elem =
-  positioned_element x y (box ~key ~style_class:"plugin-canvas-child" [elem])
+let positioned_element_signal x_signal y_signal elem =
+  Ui_components.with_signal_props
+    [ Ui_components.Prop.s_inset_left x_signal
+    ; Ui_components.Prop.s_inset_top y_signal ]
+    (Ui_components.with_props [ Ui_components.Prop.position `absolute ] elem)
+
+let positioned_canvas_node ?on_frame key x y elem =
+  positioned_element x y (box ~key ~style_class:"plugin-canvas-child" ?on_frame [elem])
+
+let positioned_canvas_node_signal ?on_frame key x_signal y_signal elem =
+  positioned_element_signal x_signal y_signal
+    (box ~key ~style_class:"plugin-canvas-child" ?on_frame [elem])
 
 (* connector paint: the typed vector paint primitive. Commands are
    authored relative to the path origin; the paint element is sized to
@@ -343,6 +358,31 @@ let viewport_transform_style (offset_x, offset_y, scale) =
       "transform:translate(%.6gpx,%.6gpx) scale(%.6g);transform-origin:0 0;position:absolute;left:0;top:0"
       offset_x offset_y scale ]
 
+let measurement_json (frame : Lui_elements.frame) =
+  Json.Object
+    [ "x", Json.Number frame.x
+    ; "y", Json.Number frame.y
+    ; "width", Json.Number frame.width
+    ; "height", Json.Number frame.height ]
+
+let measurements_args measurements =
+  Json.Object
+    [ "measurements"
+    , Json.Object
+        (List.map
+           (fun (key, frame) -> key, measurement_json frame)
+           measurements) ]
+
+let canvas_node_position_axis tree path index axis fallback =
+  match at_path tree path with
+  | Some (Plugin_ui.Canvas canvas)
+    when index >= 0 && index < Array.length canvas.children -> (
+      match canvas.children.(index) with
+      | Plugin_ui.Canvas_node positioned -> (
+          match axis with `x -> positioned.x | `y -> positioned.y)
+      | Plugin_ui.Canvas_path _ -> fallback)
+  | _ -> fallback
+
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
   let fire extract args =
@@ -427,13 +467,51 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Progress progress) -> progress.value | _ -> value) tree_s)
         []
-  | Canvas { children; background; offset_x; offset_y; scale; _ } ->
+  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; _ } ->
       Lui_elements.scoped (fun ctx ->
         let scheduler = ctx.Lui_ui.ui_scheduler in
         let viewport_st = Signal.state scheduler (offset_x, offset_y, scale) in
         let viewport_s = Signal.value viewport_st in
         let last_pointer = ref None in
         let pan_start = ref None in
+        let disposed = ref false in
+        Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> disposed := true);
+        let measured_frames = Hashtbl.create 8 in
+        let pending_frames = Hashtbl.create 8 in
+        let measure_scheduled = ref false in
+        let flush_measurements () =
+          measure_scheduled := false;
+          if (not !disposed) && Hashtbl.length pending_frames > 0 then begin
+            let measurements =
+              Hashtbl.fold (fun key frame acc -> (key, frame) :: acc) pending_frames []
+              |> List.sort (fun (a, _) (b, _) -> String.compare a b)
+            in
+            Hashtbl.clear pending_frames;
+            fire (function Canvas canvas -> canvas.on_measure | _ -> None)
+              (measurements_args measurements)
+          end
+          else Hashtbl.clear pending_frames
+        in
+        let note_measurement key (frame : Lui_elements.frame) =
+          let changed =
+            match Hashtbl.find_opt measured_frames key with
+            | Some previous -> previous <> frame
+            | None -> true
+          in
+          (* Loop guard: only real frame deltas enter the batch. A plugin
+             relayout that converges (same frame after re-measurement)
+             therefore produces no further onMeasure event. Batches are
+             flushed once through the host scheduler rather than once per
+             node event. *)
+          if changed then begin
+            Hashtbl.replace measured_frames key frame;
+            Hashtbl.replace pending_frames key frame;
+            if not !measure_scheduled then begin
+              measure_scheduled := true;
+              (!Runtime.schedule_flush) flush_measurements
+            end
+          end
+        in
         let fire_pointer phase detail =
           let previous = !last_pointer in
           last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
@@ -446,14 +524,15 @@ let rec render_signaled dispatch tree_s path node =
         in
         let on_pointer_down detail =
           last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
-          pan_start := Some (detail.x, detail.y, Runtime.signal_get viewport_st);
+          if pan_enabled then
+            pan_start := Some (detail.x, detail.y, Runtime.signal_get viewport_st);
           fire_pointer "down" detail
         and on_pointer_move detail =
           let previous = !last_pointer in
           last_pointer := Some (detail.Lui_protocol.x, detail.Lui_protocol.y);
           (match !pan_start with
            | Some (start_x, start_y, (start_offset_x, start_offset_y, start_scale))
-             when detail.target_class = "plugin-canvas" ->
+             when pan_enabled && detail.target_class = "plugin-canvas" ->
                Runtime.signal_set viewport_st
                  ( start_offset_x +. (detail.x -. start_x)
                  , start_offset_y +. (detail.y -. start_y)
@@ -470,8 +549,23 @@ let rec render_signaled dispatch tree_s path node =
           Array.to_list children
           |> List.mapi (fun index child ->
                match child with
-               | Canvas_node { key; x; y; child } ->
-                   [ positioned_canvas_node key x y
+               | Canvas_node { key; x; y; measure; child } ->
+                   let x_signal =
+                     Logseq_el.own ctx
+                       (Signal.map
+                          (fun tree -> canvas_node_position_axis tree path index `x x)
+                          tree_s)
+                   in
+                   let y_signal =
+                     Logseq_el.own ctx
+                       (Signal.map
+                          (fun tree -> canvas_node_position_axis tree path index `y y)
+                          tree_s)
+                   in
+                   let on_frame =
+                     if measure then Some (note_measurement key) else None
+                   in
+                   [ positioned_canvas_node_signal ?on_frame key x_signal y_signal
                        (render_signaled dispatch tree_s (path @ [index]) child) ]
                | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
                    path_paint_element x y commands stroke stroke_width)
@@ -540,7 +634,7 @@ let render dispatch node =
           Array.to_list children
           |> List.map (fun child ->
                match child with
-               | Canvas_node { key; x; y; child } ->
+               | Canvas_node { key; x; y; child; _ } ->
                    [ positioned_canvas_node key x y (static child) ]
                | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
                    path_paint_element x y commands stroke stroke_width)

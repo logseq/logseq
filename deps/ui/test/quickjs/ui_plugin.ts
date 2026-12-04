@@ -88,6 +88,15 @@ void logseq.ready(async () => {
           text.value = 'g:' + String(graph && graph.name)
         },
       }),
+      ui.canvas({ panEnabled: false, onMeasure: () => {} }, [
+        ui.positioned({
+          key: 'measured',
+          x: 0,
+          y: 0,
+          measure: true,
+          child: ui.text('measure me'),
+        }),
+      ]),
     ])
   })
   await logseq.Editor.setBulletThreading({ enabled: true, width: 2, color: '#ff8800' })

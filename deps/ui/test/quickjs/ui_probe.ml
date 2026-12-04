@@ -133,7 +133,17 @@ let run path =
   let initial = tree_of () in
   check "initial tree renders count zero" (text_is "count:0 text: enabled:true label:def" initial);
   let children = children_of initial in
-  check "six root children" (Array.length children = 6);
+  check "seven root children" (Array.length children = 7);
+  check "canvas measurement contract decoded"
+    (match children.(6) with
+     | Plugin_ui.Canvas canvas ->
+         (not canvas.pan_enabled) && Option.is_some canvas.on_measure
+         && Array.length canvas.children = 1
+         && (match canvas.children.(0) with
+             | Plugin_ui.Canvas_node positioned ->
+                 positioned.key = "measured" && positioned.measure
+             | Plugin_ui.Canvas_path _ -> false)
+     | _ -> false);
   check "grid child renders seven columns"
     (match children.(4) with
      | Plugin_ui.Grid grid -> grid.columns = 7 && Array.length grid.children = 7

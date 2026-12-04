@@ -79,15 +79,17 @@ type node =
       offset_x : float;
       offset_y : float;
       scale : float;
+      pan_enabled : bool;
       on_pointer : callback_ref option;
       on_viewport : callback_ref option;
+      on_measure : callback_ref option;
     }
     (* drawing surface with its own top-left-origin coordinate space.
        Every child is explicitly positioned; declarative subtrees and
        connector paths compose in document order. *)
 
 and canvas_child =
-  | Canvas_node of { key : string; x : float; y : float; child : node }
+  | Canvas_node of { key : string; x : float; y : float; measure : bool; child : node }
   | Canvas_path of {
       key : string;
       x : float;
@@ -170,6 +172,12 @@ let get_callback key obj =
       | Some (Json.Number slot) when valid_slot slot -> Ok (Some (int_of_float slot))
       | _ -> Error Invalid_callback)
   | Some _ -> Error Invalid_callback
+
+let get_bool key default obj =
+  match List.assoc_opt key obj with
+  | None -> Ok default
+  | Some (Json.Bool value) -> Ok value
+  | Some _ -> Error (Invalid_field key)
 
 let decode_length = function
   | Json.Number n when n >= 0. && n <= 100000. -> Ok (Px (int_of_float n))
@@ -310,15 +318,15 @@ and decode_canvas_child budget depth json =
         in
         match Json.get "type" json with
         | Some (Json.String "node") -> (
-            match unknown_keys [ "type"; "key"; "x"; "y"; "child" ] obj with
+            match unknown_keys [ "type"; "key"; "x"; "y"; "measure"; "child" ] obj with
             | [] -> (
-                match position () with
-                | Error error -> Error error
-                | Ok (key, x, y) -> (
+                match position (), get_bool "measure" false obj with
+                | Error error, _ | _, Error error -> Error error
+                | Ok (key, x, y), Ok measure -> (
                     match List.assoc_opt "child" obj with
                     | Some child_json -> (
                         match decode_node budget (depth + 1) child_json with
-                        | Ok child -> Ok (Canvas_node { key; x; y; child })
+                        | Ok child -> Ok (Canvas_node { key; x; y; measure; child })
                         | Error error -> Error error)
                     | None -> Error (Invalid_field "child")))
             | extra -> Error (Unknown_keys extra))
@@ -523,19 +531,22 @@ and decode_kind budget depth kind obj =
         | Some (Json.Number value) when validate value -> Ok value
         | Some _ -> Error (Invalid_field key)
       in
-      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "onPointer"; "onViewport" ]
+      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "onPointer"; "onViewport"; "onMeasure" ]
         (match get_callback "onViewport" obj, get_callback "onPointer" obj,
+               get_callback "onMeasure" obj,
                decode_canvas_children budget depth obj, background_of (),
                viewport_number "offsetX" 0. valid_canvas_coordinate,
                viewport_number "offsetY" 0. valid_canvas_coordinate,
-               viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.) with
-         | Ok on_viewport, Ok on_pointer, Ok children, Ok background,
-           Ok offset_x, Ok offset_y, Ok scale ->
-             Ok (Canvas { children; background; offset_x; offset_y; scale; on_pointer; on_viewport })
-         | Error error, _, _, _, _, _, _ | _, Error error, _, _, _, _, _
-         | _, _, Error error, _, _, _, _ | _, _, _, Error error, _, _, _
-         | _, _, _, _, Error error, _, _ | _, _, _, _, _, Error error, _
-         | _, _, _, _, _, _, Error error -> Error error)
+               viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.),
+               get_bool "panEnabled" true obj with
+         | Ok on_viewport, Ok on_pointer, Ok on_measure, Ok children, Ok background,
+           Ok offset_x, Ok offset_y, Ok scale, Ok pan_enabled ->
+             Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_viewport; on_measure })
+         | Error error, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _
+         | _, _, Error error, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _
+         | _, _, _, _, Error error, _, _, _, _ | _, _, _, _, _, Error error, _, _, _
+         | _, _, _, _, _, _, Error error, _, _ | _, _, _, _, _, _, _, Error error, _
+         | _, _, _, _, _, _, _, _, Error error -> Error error)
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
@@ -560,4 +571,5 @@ let rec callbacks node =
       in
       (match canvas.on_pointer with Some slot -> [ slot ] | None -> [])
       @ (match canvas.on_viewport with Some slot -> [ slot ] | None -> [])
+      @ (match canvas.on_measure with Some slot -> [ slot ] | None -> [])
       @ List.concat_map child_callbacks (Array.to_list canvas.children)

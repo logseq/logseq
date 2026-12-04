@@ -236,6 +236,16 @@ export interface UiViewport {
   readonly offsetY: number
   readonly scale: number
 }
+export interface UiMeasuredNode {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+export interface UiMeasureEvent {
+  readonly measurements: Readonly<Record<string, UiMeasuredNode>>
+}
+export type UiMeasureHandler = (event: UiMeasureEvent) => unknown
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
   readonly type: 'node' | 'path'
@@ -939,16 +949,20 @@ export const ui = surface({
       offsetX?: unknown
       offsetY?: unknown
       scale?: unknown
+      panEnabled?: boolean
       onPointer?: UiEventHandler
       onViewport?: UiEventHandler
+      onMeasure?: UiMeasureHandler
     } | unknown[],
     children?: unknown[]
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
-    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'onPointer', 'onViewport'], 'canvas')
+    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'onPointer', 'onViewport', 'onMeasure'], 'canvas')
     if (
       (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
-      (props.onPointer !== undefined && typeof props.onPointer !== 'function')
+      (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
+      (props.onMeasure !== undefined && typeof props.onMeasure !== 'function') ||
+      (props.panEnabled !== undefined && typeof props.panEnabled !== 'boolean')
     )
       failure('Invalid_request')
     return frozenNode('canvas', {
@@ -960,9 +974,12 @@ export const ui = surface({
     key: unknown
     x: unknown
     y: unknown
+    measure?: boolean
     child: unknown
   }): UiCanvasChild {
-    checkedKeys(props as UiProps, ['key', 'x', 'y', 'child'], 'positioned')
+    checkedKeys(props as UiProps, ['key', 'x', 'y', 'measure', 'child'], 'positioned')
+    if (props.measure !== undefined && typeof props.measure !== 'boolean')
+      failure('Invalid_request')
     return Object.freeze({ type: 'node', ...(props as UiProps) }) as UiCanvasChild
   },
   path(props: {

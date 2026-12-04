@@ -249,10 +249,12 @@ module Prop : sig
   val max_height_viewport : float -> t
   val inset : float -> t
   val inset_top : float -> t
+  val s_inset_top : float Signal.signal -> s
   val inset_right : float -> t
   val inset_bottom : float -> t
   val collision_padding : float -> t
   val inset_left : float -> t
+  val s_inset_left : float Signal.signal -> s
   val accessibility_label : string -> t
   val s_accessibility_label : string Signal.signal -> s
   val flex_wrap : [ `nowrap | `wrap ] -> t
@@ -372,10 +374,12 @@ end = struct
   let max_height_viewport v = flt MaxHeightViewport v
   let inset v = flt Inset v
   let inset_top v = flt InsetTop v
+  let s_inset_top v = Sbind (InsetTop, v, fun f -> FloatValue f)
   let inset_right v = flt InsetRight v
   let inset_bottom v = flt InsetBottom v
   let collision_padding v = flt CollisionPadding v
   let inset_left v = flt InsetLeft v
+  let s_inset_left v = Sbind (InsetLeft, v, fun f -> FloatValue f)
   let accessibility_label v = str AccessibilityLabel v
   let s_accessibility_label v = sstr AccessibilityLabel v
 

@@ -3148,6 +3148,7 @@ let () =
         | PointerEnter _ -> "PointerEnter"
         | PointerLeave _ -> "PointerLeave"
         | ContextMenuPress _ -> "ContextMenuPress"
+        | FrameChanged _ -> "FrameChanged"
         | Load _ -> "Load"
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
       in
