@@ -3271,6 +3271,7 @@ let () =
         | ContextMenuPress _ -> "ContextMenuPress"
         | Load _ -> "Load"
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
+        | FrameChanged _ -> "FrameChanged"
       in
       let node = Lui_protocol.event_node ev in
       (match Lui_store.string_prop store node "style-class" with

@@ -287,6 +287,7 @@ end = struct
     | IntValue v -> Lui_ui.int_property ctx node prop v
     | FloatValue v -> Lui_ui.float_property ctx node prop v
     | BoolValue v -> Lui_ui.bool_property ctx node prop v
+    | PaintOpsValue _ as v -> Lui_ui.value_property ctx node prop v
 
   let set_signal ctx node (Sbind (prop, src, enc)) =
     Lui_ui.value_property_signal ctx node prop (Signal.map enc src)

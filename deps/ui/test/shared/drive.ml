@@ -167,6 +167,7 @@ module Model = struct
     | BoolValue b -> string_of_bool b
     | IntValue i -> string_of_int i
     | FloatValue f -> string_of_float f
+    | PaintOpsValue _ -> "<paint-ops>"
 
   (* Interesting props to show in dumps / failures. *)
   let describe t node =
