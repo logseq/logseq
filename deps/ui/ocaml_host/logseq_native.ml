@@ -2822,7 +2822,77 @@ let () =
     && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
     && selection_bar_chrome_active ()
   in
-  let handle_input input =
+  let scrollbar_drag = ref None in
+  let scrollbar_metrics scroll =
+    let cap = Ui.scroll_cap ui scroll in
+    let r = shifted_rect scroll in
+    let _, top, _, bottom = content_box scroll in
+    let extent = Float.min 1. (r.Lui_scene.h /. Float.max 0.001 (bottom -. top)) in
+    if cap <= 0.001 || extent >= 1. then None
+    else
+      let thumb =
+        Float.max (Lui_theme.scrollbar_min_thumb *. !scale_cell) (r.Lui_scene.h *. extent)
+      in
+      Some (r, thumb, cap)
+  in
+  let scrollbar_hit x y =
+    let sx = x *. !scale_cell and sy = y *. !scale_cell in
+    let gutter = (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. !scale_cell in
+    hit_path ~spatial:(spatial_index ()) store rects ~x:sx ~y:sy
+    |> List.find_opt (fun scroll ->
+      Ui.scrollable store scroll
+      &&
+      match scrollbar_metrics scroll with
+      | Some (r, _, _) ->
+          sx >= r.Lui_scene.x +. r.Lui_scene.w -. gutter
+          && sx <= r.Lui_scene.x +. r.Lui_scene.w
+          && sy >= r.Lui_scene.y && sy <= r.Lui_scene.y +. r.Lui_scene.h
+      | None -> false)
+  in
+  let scrollbar_apply scroll grab y =
+    match scrollbar_metrics scroll with
+    | Some (r, thumb, cap) ->
+        let usable = Float.max 1. (r.Lui_scene.h -. thumb) in
+        let ratio = (y *. !scale_cell -. r.Lui_scene.y -. grab) /. usable in
+        let target = Float.max 0. (Float.min cap (ratio *. cap)) in
+        Ui.scroll_to ui store scroll target
+    | None -> []
+  in
+  let handle_scrollbar_input input =
+    match input with
+    | Input.Move (_, y) when !scrollbar_drag <> None ->
+        (match !scrollbar_drag with
+         | Some (scroll, grab) when Lui_store.mem store scroll ->
+             Some (scrollbar_apply scroll grab y)
+         | _ -> scrollbar_drag := None; Some [])
+    | Input.Button_up (_, y, Input.Left, _) when !scrollbar_drag <> None ->
+        let state = !scrollbar_drag in
+        scrollbar_drag := None;
+        (match state with
+         | Some (scroll, grab) when Lui_store.mem store scroll ->
+             Some (scrollbar_apply scroll grab y)
+         | _ -> Some [])
+    | Input.Button_down (_, _, (Input.Middle | Input.Right), _, _) when !scrollbar_drag <> None ->
+        scrollbar_drag := None;
+        Some []
+    | Input.Button_down (x, y, Input.Left, _, _) ->
+        (match scrollbar_hit x y with
+         | None -> None
+         | Some scroll ->
+             (match scrollbar_metrics scroll with
+              | None -> None
+              | Some (r, thumb, cap) ->
+                  let dy = y *. !scale_cell -. r.Lui_scene.y in
+                  let usable = Float.max 1. (r.Lui_scene.h -. thumb) in
+                  let top = usable *. Ui.scroll_offset ui scroll /. cap in
+                  let grab =
+                    if dy >= top && dy <= top +. thumb then dy -. top else thumb /. 2.
+                  in
+                  scrollbar_drag := Some (scroll, grab);
+                  Some (scrollbar_apply scroll grab y)))
+    | _ -> None
+  in
+  let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
          Native_embed.with_entry_lock Editor_keys.cancel_pending_vertical
@@ -2969,6 +3039,11 @@ let () =
             | _ -> true) actions
         else actions
       | _ -> Ui.handle ~on_component_input ui store rects input
+  in
+  let handle_input input =
+    match handle_scrollbar_input input with
+    | Some actions -> actions
+    | None -> handle_input_without_scrollbar input
   in
   (* Swift spine contract stand-in: the Swift host fires "lazy-mount"
      on row spacers scrolling into view and "virt-end" when a virt list
