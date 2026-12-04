@@ -5,7 +5,7 @@
 # a sibling checkout) or builds them there first when missing.
 set -eu
 demos="${PLUGIN_DEMOS_DIR:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)/plugin-demos}"
-if [ ! -d "$demos/excalidraw" ]; then
+if [ ! -d "$demos/.git" ]; then
   # reproducible packaging: fetch the pinned plugin sources rather than
   # depending on a hand-maintained sibling checkout
   git clone --depth 1 https://github.com/logseq/plugin-demos "$demos"
