@@ -213,6 +213,62 @@ let remove_properties ?marker (format : string) (content : string) : string =
     String.concat "\n" lines
   else content
 
+(* clock entries inside logbook drawers — parsed before removal so the
+   db importer can optionally rebuild task-time history (off by default) *)
+
+type clock_entry =
+  { ce_start_ms : int64
+  ; ce_end_ms : int64 option
+  ; ce_printed_minutes : int option }
+
+let clock_line_re =
+  Regexp.compile
+    "CLOCK:[^\\[]*\\[(\\d{4})-(\\d{2})-(\\d{2})[^\\d]*(\\d{2}):(\\d{2})\\](?:--\\[(\\d{4})-(\\d{2})-(\\d{2})[^\\d]*(\\d{2}):(\\d{2})\\])?(?:[ \\t]*=>[ \\t]*(\\d+):(\\d{2}))?"
+
+let clock_ms y mo d h mi =
+  let y = int_of_string y and mo = int_of_string mo and d = int_of_string d in
+  let h = int_of_string h and mi = int_of_string mi in
+  (* days-from-civil (Howard Hinnant) -> unix ms, utc *)
+  let y' = if mo <= 2 then y - 1 else y in
+  let era = (if y' >= 0 then y' else y' - 399) / 400 in
+  let yoe = y' - (era * 400) in
+  let mp = (mo + 9) mod 12 in
+  let doy = (153 * mp + 2) / 5 + d - 1 in
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy in
+  let days = era * 146097 + doe - 719468 in
+  Int64.(add (mul (of_int days) 86400000L) (of_int ((h * 3600000) + (mi * 60000))))
+
+let parse_clock_entries (content : string) : clock_entry list =
+  let grp m i = match m.Regexp.groups.(i) with Some g -> g | None -> "" in
+  let opt_grp m i = m.Regexp.groups.(i) in
+  List.filter_map
+    (fun line ->
+      if not (Common_util.str_starts_with (Unicode.trim line) "CLOCK:") then None
+      else
+        match Regexp.exec clock_line_re line with
+        | None -> Some { ce_start_ms = -1L; ce_end_ms = None; ce_printed_minutes = None }
+        | Some m ->
+          let start_ms =
+            try clock_ms (grp m 1) (grp m 2) (grp m 3) (grp m 4) (grp m 5)
+            with _ -> -1L
+          in
+          let end_ms =
+            match opt_grp m 6 with
+            | Some _ ->
+              (try Some (clock_ms (grp m 6) (grp m 7) (grp m 8) (grp m 9) (grp m 10))
+               with _ -> None)
+            | None -> None
+          in
+          let printed =
+            match opt_grp m 11 with
+            | Some hh ->
+              (try Some (int_of_string hh * 60 + int_of_string (grp m 12))
+               with _ -> None)
+            | None -> None
+          in
+          Some { ce_start_ms = start_ms; ce_end_ms = end_ms; ce_printed_minutes = printed })
+    (split_lines content)
+
 (* property/remove-logbook *)
 let remove_logbook (content : string) : string =
   let lines = split_lines content in

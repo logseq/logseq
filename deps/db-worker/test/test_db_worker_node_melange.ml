@@ -2063,6 +2063,88 @@ let () =
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
 
+  (* ---- db-worker-node-import-file-graph-clock-history ---- *)
+  (* Regression: OG CLOCK/logbook entries were stripped without conversion,
+     losing years of tracked time. With import-task-clock-history? on, clock
+     intervals become status-history events. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-clock-history"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-clock" in
+      let repo = "logseq_db_import_clock_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let journal =
+        "- DONE task with clocks\n"
+        ^ "  :LOGBOOK:\n"
+        ^ "  CLOCK: [2023-01-01 Sun 10:00]--[2023-01-01 Sun 11:00] =>  1:00\n"
+        ^ "  CLOCK: [2023-01-01 Sun 13:00]--[2023-01-01 Sun 14:30] =>  1:30\n"
+        ^ "  :END:\n"
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs [ "path", str "journals/2023_01_01.md"; "file/content", str journal ] ]
+      in
+      let user_opts_on =
+        kvs
+          [ ( "user-options"
+            , Wire.Map [ Wire.Keyword "import-task-clock-history?", Wire.Bool true ] ) ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* _ =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; user_opts_on ]
+       in
+       let* history_rows =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str
+                   "[:find ?ca ?st :where [?h :logseq.property.history/property :logseq.property/status] [?h :block/created-at ?ca] [?h :logseq.property.history/ref-value ?s] [?s :db/ident ?st]]" ] ]
+       in
+       let rows =
+         List.filter_map
+           (fun item ->
+             match Wire.as_seq item with
+             | [ ca; st ] ->
+               let ca_ms =
+                 match ca with
+                 | Wire.Int n -> Some (Int64.of_int n)
+                 | Wire.Int64 n -> Some n
+                 | Wire.Float f -> Some (Int64.of_float f)
+                 | Wire.Date_ms n -> Some n
+                 | _ -> None
+               in
+               let st_str =
+                 match st with
+                 | Wire.String s -> Some s
+                 | Wire.Keyword s -> Some s
+                 | _ -> None
+               in
+               (match ca_ms, st_str with
+                | Some c, Some s -> Some (c, s)
+                | _ -> None)
+             | _ -> None)
+           (wire_list history_rows)
+         |> List.sort compare
+       in
+       let statuses = List.map snd rows in
+       Fest.expect |> Fest.equal (List.length rows) 4;
+       Fest.expect
+       |> Fest.equal (String.concat "," statuses)
+            "logseq.property/status.doing,logseq.property/status.todo,logseq.property/status.doing,logseq.property/status.done";
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
   (* ---- db-worker-node-import-db-binary ---- *)
   Fest.Promise.test "db-worker-node-import-db-binary" (fun () ->
       let daemon_a = ref None in

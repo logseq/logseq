@@ -236,6 +236,8 @@ let decode_user_options (m : BM.t) : Gp_exporter.user_options =
        | Some _ -> str_list "property-parent-classes"
        | None -> d.property_parent_classes)
   ; convert_all_tags = bool_opt "convert-all-tags?" d.convert_all_tags
+  ; import_clock_history =
+      bool_opt "import-task-clock-history?" d.import_clock_history
   ; remove_inline_tags =
       bool_opt "remove-inline-tags?" d.remove_inline_tags
   ; extract_code_snippets =

@@ -158,6 +158,7 @@ type user_options =
   ; property_classes : string list
   ; property_parent_classes : string list
   ; convert_all_tags : bool
+  ; import_clock_history : bool
   ; remove_inline_tags : bool
   ; extract_code_snippets : bool }
 
@@ -166,6 +167,7 @@ let default_user_options () : user_options =
   ; property_classes = []
   ; property_parent_classes = []
   ; convert_all_tags = true
+  ; import_clock_history = false
   ; remove_inline_tags = true
   ; extract_code_snippets = false }
 
@@ -186,6 +188,7 @@ type options =
   ; upstream_properties : (string, BM.t) Hashtbl.t
   ; classes_tx : BM.t list ref
   ; custom_status_tx : BM.t list ref
+  ; clock_history_tx : BM.t list ref
   ; journal_created_ats : (string, Time.epoch_ms) Hashtbl.t
   ; current_journal_created_at : Time.epoch_ms option
   ; preserve_empty_property_block_uuids : (string, unit) Hashtbl.t
@@ -232,6 +235,7 @@ let default_options () : options =
   ; upstream_properties = Hashtbl.create 31
   ; classes_tx = ref []
   ; custom_status_tx = ref []
+  ; clock_history_tx = ref []
   ; journal_created_ats = Hashtbl.create 63
   ; current_journal_created_at = None
   ; preserve_empty_property_block_uuids = Hashtbl.create 31
@@ -1100,6 +1104,90 @@ let update_block_marker (block : BM.t) (db : db) (options : options) : BM.t =
     let block =
       BM.put block "block/tags"
         (List (collv (getv block "block/tags") @ [ kw "logseq.class/Task" ]))
+    in
+    let block =
+      if options.user_options.import_clock_history then begin
+        match getv block "block.temp/clock-entries" with
+        | Some (List entries) when entries <> [] ->
+          let read_entry (v : value) =
+            match v with
+            | Map _ ->
+              let bm = bm_of_value (Some v) in
+              let num k =
+                match get_string bm k with _ -> (
+                match BM.attr_value bm k with
+                | Some (Int64 n) -> Some n
+                | Some (Float f) -> Some (Int64.of_float f)
+                | _ -> None)
+              in
+              (match num "start" with
+               | Some start when start >= 0L ->
+                 let printed =
+                   match num "printed" with
+                   | Some mins -> Some (Int64.mul mins 60000L)
+                   | None -> None
+                 in
+                 Some (start, num "end", printed)
+               | _ ->
+                 options.import_state.ignored_properties :=
+                   [ "reason", strv "malformed clock entry skipped"
+                   ; "path", strv "clock-history" ]
+                   :: !(options.import_state.ignored_properties);
+                 None)
+            | _ -> None
+          in
+          let intervals =
+            List.sort compare (List.filter_map read_entry entries)
+          in
+          let n = List.length intervals in
+          let block_uuid = getv block "block/uuid" in
+          let history_ev status_ref at_ms =
+            Db_property_build.block_with_timestamps
+              [ "block/uuid", uuidv (squuid ())
+              ; "block/created-at", Int64 at_ms
+              ; "logseq.property.history/ref-value", status_ref
+              ; "logseq.property.history/property", kw "logseq.property/status"
+              ; ( "logseq.property.history/block"
+                , match block_uuid with
+                  | Some u -> vec [ kw "block/uuid"; u ]
+                  | None -> Nil ) ]
+          in
+          let doing = kw "logseq.property/status.doing" in
+          let todo = kw "logseq.property/status.todo" in
+          let txs = ref [] in
+          List.iteri
+            (fun i (start, end_opt, printed) ->
+              let is_last = i = n - 1 in
+              match end_opt with
+              | Some end_ms ->
+                let effective_end =
+                  match printed with
+                  | Some dur -> Int64.add start dur
+                  | None -> end_ms
+                in
+                txs := !txs @ [ history_ev doing start ];
+                let close_status =
+                  if is_last then
+                    match getv block "logseq.property/status" with
+                    | Some v when v <> doing -> v
+                    | _ -> todo
+                  else todo
+                in
+                txs := !txs @ [ history_ev close_status effective_end ]
+              | None ->
+                if is_last then
+                  txs := !txs @ [ history_ev doing start ]
+                else
+                  options.import_state.ignored_properties :=
+                    [ "reason", strv "non-final open clock entry skipped"
+                    ; "path", strv "clock-history" ]
+                    :: !(options.import_state.ignored_properties))
+            intervals;
+          options.clock_history_tx := !(options.clock_history_tx) @ !txs;
+          BM.dissoc block [ "block.temp/clock-entries" ]
+        | _ -> block
+      end
+      else BM.dissoc block [ "block.temp/clock-entries" ]
     in
     BM.dissoc block [ "block/marker" ]
 
@@ -4325,7 +4413,9 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
     |> (fun b -> update_block_priority b options)
     |> update_block_heading
     |> (fun b -> add_missing_timestamps_opts options b)
-    |> fun b -> BM.dissoc b [ "block/format"; "block.temp/ast-blocks" ]
+    |> fun b ->
+       BM.dissoc b
+         [ "block/format"; "block.temp/ast-blocks"; "block.temp/clock-entries" ]
   in
   let embed_links = collv (getv block' "block.temp/embed-links") in
   let final_block, code_children = handle_code_blocks (BM.dissoc block' ["block.temp/embed-links"]) options in
@@ -5272,6 +5362,7 @@ let build_tx_options (options : options) : options =
   ; upstream_properties = Hashtbl.create 31
   ; classes_tx = ref []
   ; custom_status_tx = ref []
+  ; clock_history_tx = ref []
   ; journal_created_ats = Hashtbl.create 63
   ; current_journal_created_at = None
   ; preserve_empty_property_block_uuids = Hashtbl.create 31
@@ -5933,7 +6024,7 @@ let build_file_import_main_tx (db : db) (pages_tx'' : BM.t list)
     (page_properties_tx : BM.t list)
     (property_page_properties_tx : BM.t list) (classes_tx : BM.t list)
     (classes_tx' : tx_op list) (custom_status_tx : BM.t list)
-    (blocks_tx : BM.t list) : tx_op list =
+    (clock_history_tx : BM.t list) (blocks_tx : BM.t list) : tx_op list =
   let pages_index =
     distinct
       (List.filter_map
@@ -5953,6 +6044,7 @@ let build_file_import_main_tx (db : db) (pages_tx'' : BM.t list)
   @ bm_ops custom_status_tx
   @ bm_ops blocks_index
   @ bm_ops blocks_tx
+  @ bm_ops clock_history_tx
 
 (* track-placeholder-ref-uuids! — cljs ~2938; collects uuid targets of
    [:block/uuid _] refs so later passes can detect unresolved placeholders *)
@@ -6091,6 +6183,7 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
        @ clean.cl_retract_tx
      in
      let custom_status_tx = !(tx_options.custom_status_tx) in
+     let clock_history_tx = !(tx_options.clock_history_tx) in
      let main_tx_start =
        if options.log_fn != noop_log_fn then Some (Import_profile.now_ms ())
        else None
@@ -6098,7 +6191,7 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
      let tx' =
        build_file_import_main_tx db clean.cl_pages_tx
          pt.pt_page_properties_tx split.sp_property_page_properties_tx
-         classes_tx classes_tx' custom_status_tx blocks_tx
+         classes_tx classes_tx' custom_status_tx clock_history_tx blocks_tx
      in
      log_phase_ms options "main-tx" main_tx_start
        [ ("file", String file); ("tx-count", Int64 (Int64.of_int (List.length tx'))) ];
