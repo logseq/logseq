@@ -190,8 +190,11 @@
                  (.destroy socket)))))
       (p/let [_ (js/Promise.
                  (fn [resolve]
-                   (.listen server (:port cfg)
-                            (fn [] (resolve nil)))))
+                   (if-let [host (:host cfg)]
+                     (.listen server (:port cfg) host
+                              (fn [] (resolve nil)))
+                     (.listen server (:port cfg)
+                              (fn [] (resolve nil))))))
               address (.address server)
               port (if (number? address) address (.-port address))
               base-url (or (:base-url cfg) (str "http://localhost:" port))]

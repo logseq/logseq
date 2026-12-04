@@ -9,6 +9,7 @@ type command =
   | Click of selector list
   | Type of string
   | Keypress of string * string list
+  | Navigate of string
   | Wait of int option * float
 
 exception Request_error of string * string
@@ -64,6 +65,7 @@ let parse line =
         | Some (`List values) -> List.map string values
         | Some _ -> invalid "Expected an array of modifiers" in
       Keypress (string (required "key"), modifiers)
+  | "navigate" -> Navigate (string (required "path"))
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";
@@ -241,9 +243,16 @@ let state (model : Model.t) ~route ~frame =
     "text", `String e.buffer; "caret", `Int e.model.caret;
     "anchor", json_option json_int e.model.anchor]) (Editor_state.editing ()) in
   let phase = match model.phase with Booting -> "booting" | Ready -> "ready" | Failed _ -> "failed" in
+  let rtc = json_option (fun (r : Model.rtc) -> `Assoc [
+    "localTx", json_option json_int r.rtc_local_tx;
+    "remoteTx", json_option json_int r.rtc_remote_tx;
+    "pendingLocal", `Int r.rtc_pending_local;
+    "pendingServer", `Int r.rtc_pending_server;
+    "pendingAsset", `Int r.rtc_pending_asset]) model.rtc in
   `Assoc [
     "frame", `Int frame; "phase", `String phase;
     "repo", json_option json_string model.repo; "route", `String route;
+    "rtc", rtc;
     "page", json_option page model.route_page;
     "journals", `List (List.map page model.journals);
     "rightSidebarOpen", `Bool model.right_sidebar_open;

@@ -6266,6 +6266,10 @@ let () =
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
         Some input_reply
+    | Navigate path ->
+        Native_embed.with_entry_lock (fun () ->
+          Ui_services.nav_set_hash (Runtime.nav_hash path));
+        Some input_reply
     | Wait (after_frame, _) ->
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
         then Some input_reply

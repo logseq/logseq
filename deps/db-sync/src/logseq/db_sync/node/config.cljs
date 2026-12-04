@@ -12,6 +12,7 @@
 (defn config-from-env []
   (let [env (.-env js/process)]
     {:port (when-let [v (env-value env "DB_SYNC_PORT")] (parse-int v 8080))
+     :host (env-value env "DB_SYNC_HOST")
      :base-url (env-value env "DB_SYNC_BASE_URL")
      :data-dir (or (env-value env "DB_SYNC_DATA_DIR") "data/db-sync")
      :storage-driver (or (env-value env "DB_SYNC_STORAGE_DRIVER") "sqlite")
@@ -23,7 +24,7 @@
      :cognito-jwks-url (env-value env "COGNITO_JWKS_URL")}))
 
 (def ^:private allowed-config-keys
-  [:port :base-url :data-dir :storage-driver :assets-driver :log-level :asset-link-secret
+  [:port :host :base-url :data-dir :storage-driver :assets-driver :log-level :asset-link-secret
    :cognito-issuer :cognito-client-id :cognito-jwks-url])
 
 (defn normalize-config [overrides]

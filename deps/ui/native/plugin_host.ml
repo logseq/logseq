@@ -86,6 +86,30 @@ let close_popup () =
        | None -> ())
 
 
+let default_threading_config : Plugin_protocol.bullet_threading_config =
+  { threading_enabled = false; threading_width = None; threading_color = None }
+
+(* threading state is memoized per scheduler: a single global cell would
+   bind the first mounting instance's scheduler, and a later instance in
+   the same process (tests, reload) would observe a disposed signal *)
+let latest_threading_config = ref default_threading_config
+let threading_cells :
+  (Signal.scheduler * Plugin_protocol.bullet_threading_config Signal.state) list ref = ref []
+
+let bullet_threading_value owner =
+  match List.find_opt (fun (scheduler, _) -> scheduler == owner) !threading_cells with
+  | Some (_, cell) -> Signal.value cell
+  | None ->
+      let cell = Signal.state owner !latest_threading_config in
+      threading_cells := (owner, cell) :: !threading_cells;
+      Signal.value cell
+
+let () =
+  Plugin_broker.bullet_threading_hook := (fun config ->
+    latest_threading_config := config;
+    List.iter (fun (_, cell) -> Runtime.signal_set cell config) !threading_cells;
+    bump ())
+
 let () = Plugin_broker.surface_change_hook := bump
 
 let () =
@@ -581,8 +605,8 @@ let invoke_chrome_toolbar ~id ~key =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
-      let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
-      ignore (invoke_chrome ~id ~key services reads)
+      let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+      ignore (invoke_chrome ~writes ~id ~key services reads)
 
 let invoke_chrome_toolbar_click ~id ~key =
   toggle_popup id key;

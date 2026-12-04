@@ -41,7 +41,7 @@ typedef struct Bridge {
     int error, interrupted, active, epoch, next_request, calls;
     size_t source_limit, message_limit, string_limit;
     int node_limit, depth_limit;
-    double deadline, wall_deadline, execution;
+    double deadline, wall_deadline, execution, cpu_before;
     Pending pending[MAX_CALLS];
     struct Bridge *retired_next;
 } Bridge;
@@ -52,6 +52,16 @@ static Bridge *retired;
 static double monotonic(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
+/* the execution budget must be thread CPU time, not wall time inside the
+   slice: a preempted process inflates monotonic measurements without the
+   plugin executing a single bytecode, and loaded CI machines killed
+   legitimate activations */
+static double thread_cpu(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
     return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
 }
 
@@ -100,7 +110,8 @@ static void clear_exception(Bridge *bridge) {
 static int interrupt(JSRuntime *runtime, void *opaque) {
     Bridge *bridge = opaque;
     (void)runtime;
-    if (monotonic() >= bridge->deadline) {
+    if (monotonic() >= bridge->deadline ||
+        bridge->execution + (thread_cpu() - bridge->cpu_before) >= 0.1) {
         bridge->interrupted = 1;
         return 1;
     }
@@ -109,13 +120,14 @@ static int interrupt(JSRuntime *runtime, void *opaque) {
 
 static double enter(Bridge *bridge, double slice) {
     double now = monotonic();
-    bridge->deadline = fmin(now + slice,
-        fmin(bridge->wall_deadline, now + fmax(0, 0.1 - bridge->execution)));
+    bridge->cpu_before = thread_cpu();
+    bridge->deadline = fmin(now + slice, bridge->wall_deadline);
     return now;
 }
 
 static void leave(Bridge *bridge, double before) {
-    bridge->execution += monotonic() - before;
+    (void)before;
+    bridge->execution += thread_cpu() - bridge->cpu_before;
     if (bridge->interrupted || bridge->execution >= 0.1 ||
         monotonic() >= bridge->wall_deadline)
         bridge->error = RESOURCE;
@@ -615,6 +627,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
         {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
         {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2},
+        {"setBulletThreading", 47, 1},
         {"subscribeEvent", 45, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;

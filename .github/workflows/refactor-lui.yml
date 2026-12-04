@@ -325,6 +325,9 @@ jobs:
       - name: Run shared Linux native editor lane
         run: xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
+      - name: Run native RTC lane
+        run: xvfb-run -a -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
+
       - name: Check bundled image runtimes
         run: |
           output="$RUNNER_TEMP/logseq-native-package"
