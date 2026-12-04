@@ -171,9 +171,9 @@ let index_of s sub =
   in
   if m = 0 then Some 0 else scan 0
 
-let score oquery ostr =
-  let query = search_normalize (clean_str (utf8_bytes oquery)) in
-  let original_s = search_normalize (clean_str (utf8_bytes ostr)) in
+let prepare text = search_normalize (clean_str (utf8_bytes text))
+
+let score_prepared query original_s =
   let qlen = String.length query and slen = String.length original_s in
   let rec loop qi si mult score' =
     if qi >= qlen then
@@ -194,6 +194,8 @@ let score oquery ostr =
       else loop qi next_text 1. (score' -. 0.1)
   in
   loop 0 0 1. 0.
+
+let score oquery ostr = score_prepared (prepare oquery) (prepare ostr)
 
 (* cljs fuzzy-search-multi: max score over the extract fns, keep score>
    0, stable sort by score desc, take `limit` *)
