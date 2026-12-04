@@ -2733,6 +2733,11 @@ let link_url_second (x : value) : value option =
 let ast_link_is_asset (config : (attr * value) list) (x : value) : bool =
   match link_url_second x with
   | Some (String s) ->
+    let s =
+      if Common_util.str_starts_with s "file:" then
+        String.sub s 5 (String.length s - 5)
+      else s
+    in
     Common_config.local_relative_asset s
     || Common_util.str_ends_with s ".pdf"
   | Some ((Map _) as m) ->
@@ -3145,6 +3150,27 @@ let update_asset_links_in_block_title (block_title : string)
             else Page_ref.to_page_ref asset_uuid ^ " " ^ alt)
           acc
       in
+      (* org links are [[path]] / [[file:path]] / [[path][desc]] — the
+         markdown pattern above never matches them, which left org asset
+         links broken and their assets unreferenced *)
+      let org_re =
+        Regexp.compile
+          ("\\[\\[(?:file:)?[^\\]]*?"
+           ^ Common_util.escape_regex_chars asset_name
+           ^ "(?:\\]\\[([^\\]]*)\\])?\\]\\]")
+      in
+      let new_title =
+        Regexp.replace_all org_re
+          ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
+            let desc =
+              match groups.(1) with
+              | Some d -> Unicode.trim d
+              | None -> ""
+            in
+            if desc = "" then Page_ref.to_page_ref asset_uuid
+            else Page_ref.to_page_ref asset_uuid ^ " " ^ desc)
+          new_title
+      in
       if Common_util.str_includes new_title asset_name then
         ignored_assets
           := !ignored_assets
@@ -3545,7 +3571,12 @@ let resolve_asset_data (asset_link : value)
               (match path_v with
                | Some (String s) when windows_drive_path (Some s) ->
                  (Some s, Some ("file://" ^ s), Common_path.filename s)
-               | _ -> (str_opt_of (Option.value ~default:Nil path_v), None, None))))
+               | _ ->
+                 ( (match str_opt_of (Option.value ~default:Nil path_v) with
+                    | Some sp when Common_util.str_starts_with sp "file:" ->
+                      Some (String.sub sp 5 (String.length sp - 5))
+                    | other -> other)
+                 , None, None ))))
   in
   let last_seg (s : string option) : string option =
     match s with

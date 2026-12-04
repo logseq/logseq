@@ -103,6 +103,9 @@ let read_import_asset_payload (file : BM.t) : string option Eff.t =
   match import_file_payload (BM.attr_value file "asset/payload") with
   | Some p -> Eff.pure (Some p)
   | None ->
+    (match BM.attr_value file "file/content" with
+     | Some (String c) -> Eff.pure (Some c)
+     | _ ->
     if
       (match bm_get_string file "fs-path" with
        | Some _ -> true
@@ -123,7 +126,7 @@ let read_import_asset_payload (file : BM.t) : string option Eff.t =
          request_import_file file
          |> Eff.map (fun resolved ->
             import_file_payload (BM.attr_value resolved "asset/payload"))
-       | None -> Eff.pure None)
+       | None -> Eff.pure None))
 
 (* <read-and-copy-import-asset — payload -> checksum + edn-handler ->
    assets[asset-name] + asset write unless pdf-annotation *)

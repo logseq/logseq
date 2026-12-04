@@ -1987,6 +1987,82 @@ let () =
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
 
+  (* ---- db-worker-node-import-file-graph-org-asset-link ---- *)
+  (* Regression: org-mode asset links ([[../assets/x.png]]) were not
+     rewritten to block refs, leaving broken links and unreferenced
+     assets. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-org-asset-link"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-org-asset" in
+      let repo = "logseq_db_import_org_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "assets/image.png"
+              ; "file/content", str "fake-png-bytes" ]
+          ; kvs
+              [ "path", str "pages/pictures.org"
+              ; ( "file/content"
+                , str "* Image test\n[[../assets/image.png]]\n" ) ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* all_titles =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str "[:find ?t :where [?e :block/title ?t]]" ] ]
+       in
+       let str_contains s text =
+         let rec contains_at i =
+           if i + String.length text > String.length s then false
+           else if String.sub s i (String.length text) = text then true
+           else contains_at (i + 1)
+         in
+         contains_at 0
+       in
+       let titles =
+         List.filter_map
+           (fun item ->
+             match Wire.as_seq item with
+             | Wire.String s :: _ -> Some s
+             | _ -> (match item with Wire.String s -> Some s | _ -> None))
+           (wire_list all_titles)
+       in
+       let broken =
+         List.exists (fun s -> str_contains s "[[../assets/image.png]]") titles
+       in
+       let has_embed =
+         List.exists
+           (fun s ->
+             str_contains s "[[" && not (str_contains s "assets/image.png"))
+           titles
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       Fest.expect |> Fest.equal broken false;
+       Fest.expect |> Fest.equal has_embed true;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
   (* ---- db-worker-node-import-db-binary ---- *)
   Fest.Promise.test "db-worker-node-import-db-binary" (fun () ->
       let daemon_a = ref None in
