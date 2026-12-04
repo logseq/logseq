@@ -534,11 +534,14 @@
     (let [data (if (de/entity? this)
                  (assoc (.-kv ^js this) :db/id (:db/id this))
                  this)
-          data' (remove-disallowed-inline-classes db data)
-          {:keys [block page-txs]} (resolve-page-refs db
-                                                       (dissoc data' :block/children :block/meta :block/unordered
-                                                               :block.temp/ast-title :block.temp/ast-body :block/level
-                                                               :block.temp/load-status :block.temp/has-children?))
+          data' (cond->> data
+                  (not encrypted-title?) (remove-disallowed-inline-classes db))
+          data' (dissoc data' :block/children :block/meta :block/unordered
+                        :block.temp/ast-title :block.temp/ast-body :block/level
+                        :block.temp/load-status :block.temp/has-children?)
+          {:keys [block page-txs]} (if encrypted-title?
+                                    {:block data'}
+                                    (resolve-page-refs db data'))
           collapse-or-expand? (= outliner-op :collapse-expand-blocks)
           m* (cond->
               (fix-tag-ids block db)
@@ -549,7 +552,8 @@
           eid (or db-id (when block-uuid [:block/uuid block-uuid]))
           block-entity (d/entity db eid)
           page? (ldb/page? block-entity)
-          m* (if (and (:block/title m*)
+          m* (if (and (not encrypted-title?)
+                      (:block/title m*)
                       (not (:logseq.property.node/display-type block-entity)))
                (update m* :block/title common-util/clear-markdown-heading)
                m*)
@@ -567,7 +571,8 @@
                                 (common-util/page-name-sanity-lc (:block/title m*)))]
                 (assoc m* :block/name page-name))
               m*)
-          _ (when (and ;; page or object changed?
+          _ (when (and (not encrypted-title?)
+                   ;; page or object changed?
                    (or (ldb/page? block-entity) (ldb/object? block-entity))
                    (:block/title m)
                    (not= (:block/title m) (:block/title block-entity)))
@@ -601,7 +606,8 @@
         (when-not collapse-or-expand?
           (update-page-when-save-block db *txs-state block-entity))
         ;; Remove orphaned refs from block
-        (when (and (:block/title m) (not= (:block/title m) (:block/title block-entity)))
+        (when (and (not encrypted-title?)
+                   (:block/title m) (not= (:block/title m) (:block/title block-entity)))
           (remove-orphaned-refs-when-save db *txs-state block-entity m)))
 
       ;; handle others txs
@@ -612,7 +618,7 @@
         (swap! *txs-state conj
                (dissoc m :db/other-tx)))
 
-      (when (and (:block/tags block-entity) block-entity)
+      (when (and (not encrypted-title?) (:block/tags block-entity) block-entity)
         (let [;; delete tags when title changed
               tx-data (remove-tags-when-title-changed block-entity (:block/title m))]
           (when (seq tx-data)
@@ -1449,7 +1455,7 @@
   | Option | Description |
   |--------|-------------|
   | `:cut?` | Recycle selections containing assets so existing references survive the move. |"
-  [db blocks {:keys [cut?] :as opts}]
+  [db blocks {:keys [cut? skip-ref-title-rewrite?] :as opts}]
   (let [top-level-blocks (filter-top-level-blocks db blocks delete-covers-selected-ancestor?)
         non-consecutive? (and (> (count top-level-blocks) 1) (seq (ldb/get-non-consecutive-blocks db top-level-blocks)))
         top-level-blocks* (get-top-level-blocks top-level-blocks non-consecutive?)
@@ -1505,7 +1511,8 @@
                               (distinct)
                               (keep #(page-updated-at-tx db %)))
                      top-level-blocks)))))
-    {:tx-data @txs-state}))
+    (cond-> {:tx-data @txs-state}
+      skip-ref-title-rewrite? (assoc :tx-meta {:skip-ref-title-rewrite? true}))))
 
 (defn- move-to-original-position?
   [blocks target-block sibling? non-consecutive-blocks?]
