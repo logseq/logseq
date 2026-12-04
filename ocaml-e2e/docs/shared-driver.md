@@ -102,19 +102,31 @@ an interactive Windows desktop. Clipboard setup and real input/UI
 Automation smoke coverage require separate Windows work. The existing
 Windows release job packages Electron with a native DB worker.
 
-## Native RTC readiness
+## Native RTC lane
 
-The native desktop initializes the RTC flows and the native worker
-implements sync. The existing Web RTC tests use the local db-sync adapter
-and a browser init script to set the server URL and test session.
-Native startup restores credentials through the OS credential store.
-The native fixture has no isolated account provisioning or two-client
-sync fixture. A native RTC lane needs a supported way to give two
-disposable profiles test credentials, point both at the local server,
-and observe a change made in one host arriving in the other. Web RTC
-remains the end-to-end sync lane for validated browser coverage; see the
-next section. Do not add a native RTC lane until the native path is
-validated on the host.
+The Linux native RTC lane runs two isolated SDL hosts against the local
+db-sync node adapter. Each host receives a disposable profile, the local
+sync server URL, and test-only credentials through fixture environment
+variables. The scenario uses the real all-graphs UI to create a non-E2EE
+remote graph on the first host, downloads it on the second host, and then
+verifies block edits in both directions through semantic block readbacks.
+It uses the RTC journal position and pending counts exposed by protocol
+v1 to wait for quiescence instead of fixed sleeps.
+
+Build the native host, worker, db-sync node adapter, and test runner
+first, then run from the repository root on a private X display:
+
+```sh
+opam exec -- dune build --root ocaml-e2e @native/test_native
+xvfb-run -a -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
+```
+
+The runner owns the temporary db-sync server and removes its data when it
+exits. Set `LOGSEQ_NATIVE_E2E_KEEP=1` only when debugging to preserve the
+server data and native fixture directories. Web RTC remains the broader
+browser sync matrix; this lane is the native two-client smoke contract.
+macOS can reuse the same fixture once its packaged host is validated with
+the lane, but Windows still lacks a supported native transport.
 
 ## Run the Linux X11 input smoke
 
