@@ -587,7 +587,12 @@ export interface IEditorProxy extends Record<string, any> {
    */
   registerHighlightContextMenuItem: (
     label: string,
-    action: SimpleCommandCallback,
+    action: SimpleCommandCallback<{
+      pdfUuid?: BlockUUID
+      pdfUrl?: string
+      pageNumber?: number
+      highlightBlockUuid?: BlockUUID
+    }>,
     opts?: {
       clearSelection: boolean
     }

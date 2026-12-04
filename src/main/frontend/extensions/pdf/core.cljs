@@ -240,9 +240,17 @@
              (state/get-plugins-commands-with-type :highlight-context-menu-item)]
          [:li.item {:key         key
                     :data-action "hook"
-                    :on-click    #(let [highlight (if (fn? highlight) (highlight) highlight)]
+                    :on-click    #(let [{:keys [page] annotation-id :id highlight-content :content}
+                                        (if (fn? highlight) (highlight) highlight)
+                                        pdf-uuid (.-$pdfUuid viewer)
+                                        pdf-url (.-$pdfUrl viewer)]
                                     (commands/exec-plugin-simple-command!
-                                     pid {:key key :content (:content highlight) :point point} action)
+                                     pid (cond-> {:key key :content highlight-content :point point}
+                                           page (assoc "pageNumber" page)
+                                           pdf-uuid (assoc "pdfUuid" pdf-uuid)
+                                           pdf-url (assoc "pdfUrl" pdf-url)
+                                           annotation-id (assoc "highlightBlockUuid" annotation-id))
+                                     action)
 
                                     (when (true? (:clearSelection extras))
                                       (pdf-utils/clear-all-selection)))}
@@ -789,7 +797,7 @@
        :add-hl! add-hl!})]))
 
 (hsx/defc ^:large-vars/data-var pdf-viewer
-  [_url ^js pdf-document {:keys [identity filename pdf-current initial-hls initial-page initial-scale initial-error]} ops]
+  [url ^js pdf-document {:keys [identity filename pdf-current initial-hls initial-page initial-scale initial-error]} ops]
   (let [*el-ref (hooks/create-ref)
         [state, set-state!] (hooks/use-state {:viewer nil :bus nil :link nil :el nil})
         [ano-state, set-ano-state!] (hooks/use-state {:loaded-pages []})
@@ -814,6 +822,9 @@
              in-system-win?   (boolean (.closest el ".is-system-window"))]
 
          (set! (.-$groupIdentity viewer) identity)
+         (set! (.-$pdfUuid viewer) (get-in pdf-current [:block :block/uuid]))
+         (when (and (string? url) (re-find #"(?i)^https?://" url))
+           (set! (.-$pdfUrl viewer) url))
          (set! (.-$inSystemWindow viewer) in-system-win?)
          (. link-service setDocument pdf-document)
          (. link-service setViewer viewer)
