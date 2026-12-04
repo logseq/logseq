@@ -370,3 +370,28 @@ before wrapping a signal in `own`, ask who else reads it.
 ## Rounded corners without per-side borders (bullet threading elbow)
 
 The original plugin draws its elbow as one element with `border-left` + `border-bottom` + `border-bottom-left-radius`. LUI borders are uniform (no per-side control), so a direct port is impossible. Working construction: render a full ring (a box whose corner radius equals half its size, with uniform border) inside an overflow-hidden container one radius wide and tall; position the ring so its center sits exactly at the container's top-right corner. Only the lower-left quarter arc survives the clip — vertical line in, horizontal line out. Negative `inset_top` works fine for the ring placement on both renderers. Two lessons: (1) when a vocabulary primitive is missing, first try composing the clipping/overflow primitives before extending the protocol — the composition is host-portable by construction; (2) deep nested prop-wrapper chains in OCaml are paren-counting hell — bind intermediate elements with `let` and compose them named; the compiler errors for a miscounted paren surface dozens of lines away from the actual mistake.
+
+## Width-dependent centering must be computed from the width
+
+Bullet threading parity work surfaced a systematic bullet-vs-guide
+misalignment: the guide line inner offset was a fixed `1.5`, which centers
+a 1px line inside its 4px hit box — but at threading width 2 the line
+drifted half a pixel right of the bullet centerline, and a first correction
+to `2 - width` overcorrected a full raster pixel left. The centering
+invariant is `offset = 2 - width/2` for a box starting at `inset - 2`.
+Lesson: any centering constant paired with a reactive width must itself be
+reactive on that width, and sub-pixel geometry claims need raster-level
+measurement (PIL on raw captures) — x3 zoom crops invite pixel-phase noise
+that reads as phantom offsets.
+
+## Budgets measure CPU, never wall time inside slices
+
+The quickjs execution budget was accrued with `CLOCK_MONOTONIC` across
+enter/leave slice pairs. A preempted process inflates monotonic deltas
+without the plugin executing a single bytecode, so loaded CI machines
+killed legitimate activations with `Resource_limit` — the probe then
+`failwith`'d on a step expecting success and the whole macOS lane went red.
+`CLOCK_THREAD_CPUTIME_ID` is supported on both macOS (10.12+) and Linux and
+is the correct clock for a CPU budget; the wall-clock deadline stays on
+`CLOCK_MONOTONIC` since it bounds real elapsed time including host
+round-trips.
