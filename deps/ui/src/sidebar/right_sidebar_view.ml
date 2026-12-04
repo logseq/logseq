@@ -916,26 +916,61 @@ let plugin_popup_overlay ctx =
     ~cmp:String.compare
     ~mount:(fun entry ->
       Lui_elements.scoped (fun scope_ctx ->
-        let (id, _key, chrome_key), _surface = Signal.get entry in
+        let (id, _key, chrome_key), surface = Signal.get entry in
+        let descriptor = surface.Plugin_host.surface_descriptor in
+        let width_fraction = Plugin_protocol.surface_width_of descriptor in
+        let height_fraction = Plugin_protocol.surface_height_of descriptor in
+        let sized = width_fraction <> None || height_fraction <> None in
         (* anchored below the toolbar button that opened it — same
            placement as the original v-calendar popup; the popover
-           dismisses on outside clicks *)
-        Ui_components.with_props
-          [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
-          (popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
+           dismisses on outside clicks. Surfaces that declare a viewport
+           fraction size (mindmaps and other canvas-scale content) instead
+           float centered over the window at that size — a 300px anchored
+           popover makes them unusable. *)
+        let frame =
+          popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
             ~role:`dialog
-            ~target:(match Plugin_host.popup_anchor_target id chrome_key with
-              | Some target ->
+            ~target:(match sized, Plugin_host.popup_anchor_target id chrome_key with
+              | false, Some target ->
                   Anchor { side = `below; source = Target target;
                     align = `end_; offset = 4.; align_offset = 0. }
-              | None -> Cover)
-            ~width:300 ~padding:8 ~border_width:1
+              | _ -> Cover)
+            ?width:(if sized then None else Some 300)
+            ~padding:8 ~border_width:1
             ~border_color:"var(--ls-border-color, hsl(var(--border)))"
             ~corner_radius:8
             ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
             ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
             [ plugin_surface_panel
-                (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ])))
+                (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
+        in
+        let frame =
+          match width_fraction with
+          | None -> frame
+          | Some fraction ->
+              Ui_parts.int_prop Lui_protocol.WidthValue
+                ~value_signal:(Logseq_el.own scope_ctx
+                  (Signal.map
+                     (fun viewport -> int_of_float (Float.round (viewport *. fraction)))
+                     (Ui_services.viewport_width_signal
+                        ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)))
+                frame
+        in
+        let frame =
+          match height_fraction with
+          | None -> frame
+          | Some fraction ->
+              Ui_parts.int_prop Lui_protocol.HeightValue
+                ~value_signal:(Logseq_el.own scope_ctx
+                  (Signal.map
+                     (fun viewport -> int_of_float (Float.round (viewport *. fraction)))
+                     (Ui_services.viewport_height_signal
+                        ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)))
+                frame
+        in
+        Ui_components.with_props
+          [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
+          frame))
 
 let plugin_surfaces ctx =
   let open Lui_elements in

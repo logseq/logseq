@@ -207,6 +207,11 @@ export interface SettingSchemaEntry {
 export interface UiSurfaceDescriptor {
   readonly key: string
   readonly title: string
+  /* optional popup size as a fraction of the host viewport, in (0, 1].
+     Popups without it stay small and anchored below the toolbar button;
+     canvas-scale surfaces (mindmaps) request a near-fullscreen overlay. */
+  readonly width?: number
+  readonly height?: number
 }
 
 export type UiEventHandler = (args: Data) => unknown
@@ -1121,21 +1126,34 @@ async function registerSurfaceWithKind(
 ): Promise<void> {
   if (typeof view !== 'function') failure('Invalid_request')
   const copy = data(descriptor)
+  const allowedKeys = ['key', 'title', 'width', 'height']
   if (
     !copy ||
     typeof copy !== 'object' ||
     Array.isArray(copy) ||
-    Object.keys(copy).length !== 2 ||
+    Object.keys(copy).some((key) => !allowedKeys.includes(key)) ||
     typeof copy.key !== 'string' ||
     typeof copy.title !== 'string' ||
     !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
-    !copy.title.length
+    !copy.title.length ||
+    (copy.width !== undefined &&
+      (typeof copy.width !== 'number' || copy.width <= 0 || copy.width > 1)) ||
+    (copy.height !== undefined &&
+      (typeof copy.height !== 'number' || copy.height <= 0 || copy.height > 1))
   )
     failure('Invalid_request')
   if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
     failure('Resource_limit')
   const key = copy.key as string
-  const surface = { key, title: copy.title as string, kind }
+  const surface = { key, title: copy.title as string, kind } as {
+    key: string
+    title: string
+    kind: string
+    width?: number
+    height?: number
+  }
+  if (typeof copy.width === 'number') surface.width = copy.width
+  if (typeof copy.height === 'number') surface.height = copy.height
   await call((host) => host.registerSurface(surface))
   panelBindings.set(key, view)
   const pending = new Map<string, UiEventHandler>()

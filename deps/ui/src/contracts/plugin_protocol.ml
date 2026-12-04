@@ -55,6 +55,14 @@ type surface_descriptor = {
   surface_key : string;
   surface_title : string;
   surface_kind : surface_kind;
+  (* optional popup size as a fraction of the host viewport, in (0, 1].
+     Absent means the host default: small anchored popovers for toolbar
+     popups. Plugins with canvas-scale content (mindmaps, calendars sized
+     by the user rather than by an anchor) request a large surface here —
+     the original web plugins opened as near-fullscreen overlays, and a
+     300px anchored popover makes them unusable. *)
+  surface_width : float option;
+  surface_height : float option;
 }
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
 type asset_encoding = Asset_utf8 | Asset_base64
@@ -291,10 +299,23 @@ let surface_descriptor value =
       | Some (Json.String key), Some (Json.String title)
         when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
           match Json.get "kind" value with
-          | None | Some (Json.String "panel") ->
-              Ok { surface_key = key; surface_title = title; surface_kind = Panel }
-          | Some (Json.String "popup") ->
-              Ok { surface_key = key; surface_title = title; surface_kind = Popup }
+          | None | Some (Json.String "panel") | Some (Json.String "popup") as kind -> (
+              let fraction name =
+                match Json.get name value with
+                | None -> Ok None
+                | Some (Json.Number n) when n > 0. && n <= 1. -> Ok (Some n)
+                | Some _ -> Error Invalid_request
+              in
+              match fraction "width", fraction "height" with
+              | Ok width, Ok height ->
+                  let kind =
+                    match kind with
+                    | Some (Json.String "popup") -> Popup
+                    | _ -> Panel
+                  in
+                  Ok { surface_key = key; surface_title = title; surface_kind = kind;
+                       surface_width = width; surface_height = height }
+              | Error error, _ | _, Error error -> Error error)
           | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
@@ -319,6 +340,8 @@ let valid_asset_path path =
 (* the empty path lists the assets root — valid only for List_assets *)
 let valid_asset_dir path = path = "" || valid_asset_path path
 let surface_kind_of descriptor = descriptor.surface_kind
+let surface_width_of descriptor = descriptor.surface_width
+let surface_height_of descriptor = descriptor.surface_height
 let valid_settings_key key =
   String.length key >= 1 && String.length key <= 64
   && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')

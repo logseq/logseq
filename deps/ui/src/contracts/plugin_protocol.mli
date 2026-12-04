@@ -173,6 +173,8 @@ val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
 val surface_key : surface_descriptor -> string
 val surface_kind_of : surface_descriptor -> surface_kind
+val surface_width_of : surface_descriptor -> float option
+val surface_height_of : surface_descriptor -> float option
 val surface_title : surface_descriptor -> string
 val settings_key : settings_entry -> string
 val settings_title : settings_entry -> string
