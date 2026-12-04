@@ -302,6 +302,36 @@ let read_task repo path =
             Js.Promise.resolve ())
           (Asset_store.read_asset ~repo ~name:path))))
 
+(* asset sync keys off checksum datoms: after every plugin write the
+   owning asset block's checksum/size must be updated in the db or the
+   rewrite never uploads. Best-effort — a missing owning block (picker
+   boards, non-asset files) silently skips *)
+let update_asset_checksum repo path (u8 : Js.Typed_array.Uint8Array.t) =
+  match String.index_opt path '.' with
+  | Some i when i >= 36 ->
+      let stem = String.sub path 0 i in
+      if String.length stem = 36 then begin
+        let u8len = Js.Typed_array.Uint8Array.length u8 in
+        ignore
+          ((let ( let* ) p f = Js.Promise.then_ f p in
+            let* checksum = Asset_store.sha256_hex u8 in
+            let op name args = Wire.Array [ Wire.Keyword name; Wire.Array args ] in
+            let* _r = Runtime.invoke3 "thread-api/apply-outliner-ops"
+              (Wire.String repo)
+              (Wire.Array
+                 [ op "set-block-property"
+                     [ Wire.Uuid stem; Wire.Keyword "logseq.property.asset/checksum"
+                     ; Wire.String checksum ]
+                 ; op "set-block-property"
+                     [ Wire.Uuid stem; Wire.Keyword "logseq.property.asset/size"
+                     ; Wire.Int u8len ] ])
+              (Wire.Map [ Wire.Keyword "outliner-op", Wire.Keyword "asset-write" ])
+            in
+            Js.Promise.resolve ())
+           |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+      end
+  | _ -> ()
+
 let write_task repo path encoding data =
   let raw =
     match encoding with
@@ -313,8 +343,14 @@ let write_task repo path encoding data =
       (Js.Promise.catch
         (fun _ -> resolve (Error Plugin_protocol.Runtime_failure); Js.Promise.resolve ())
         (Js.Promise.then_
-          (fun () -> resolve (Ok ()); Js.Promise.resolve ())
-          (Asset_store.write_asset ~repo ~name:path ~u8:(Str_util.binary_to_u8 raw)))))
+          (fun () ->
+            resolve (Ok ());
+            Js.Promise.resolve ())
+          (let u8 = Str_util.binary_to_u8 raw in
+           let ( let* ) p f = Js.Promise.then_ f p in
+           let* () = Asset_store.write_asset ~repo ~name:path ~u8 in
+           update_asset_checksum repo path u8;
+           Js.Promise.resolve ()))))
 
 let delete_task repo path =
   Ui_task.create (fun ~resolve ~reject:_ ->
