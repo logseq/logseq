@@ -625,7 +625,7 @@
                         (is false (str "unexpected error: " error))))
              (p/finally done))))
 
-(deftest download-remote-assets-if-missing-bounds-download-concurrency-test
+(deftest remote-asset-downloads-bound-concurrency-test
   (async done
          (let [repo "asset-prefetch-repo"
                graph-id "graph-1"
@@ -633,31 +633,36 @@
                                    {:asset-uuid (random-uuid)
                                     :asset-type "png"})
                                  (range 12))
+               conn (d/create-conn db-schema/schema)
                active-downloads (atom 0)
                max-active-downloads (atom 0)
-               download-calls (atom [])]
+               expected {:total 12 :downloaded 12 :skipped-existing 0 :failed 0}]
+           (ldb/transact! conn
+                          (into [{:db/ident :logseq.class/Asset}]
+                                (map (fn [{:keys [asset-uuid asset-type]}]
+                                       {:block/uuid asset-uuid
+                                        :block/tags #{:logseq.class/Asset}
+                                        :logseq.property.asset/type asset-type
+                                        :logseq.property.asset/remote-metadata {:type asset-type}}))
+                                candidates))
            (-> (p/with-redefs [platform/current (fn [] {})
+                               worker-state/get-datascript-conn (constantly conn)
                                platform/asset-stat
                                (fn [_platform _repo _file-name]
                                  (p/resolved nil))
                                sync-assets/download-remote-asset!
-                               (fn [repo' graph-id' asset-uuid asset-type]
-                                 (swap! download-calls conj [repo' graph-id' asset-uuid asset-type])
+                               (fn [_repo _graph-id _asset-uuid _asset-type]
                                  (let [active (swap! active-downloads inc)]
                                    (swap! max-active-downloads max active))
                                  (p/let [_ (p/delay 20)]
-                                   (swap! active-downloads dec)
-                                   nil))]
-                 (sync-assets/download-remote-assets-if-missing!
-                  repo graph-id candidates))
-               (p/then (fn [result]
-                         (is (= {:total 12
-                                 :downloaded 12
-                                 :skipped-existing 0
-                                 :failed 0}
-                                result))
-                         (is (= 12 (count @download-calls)))
-                         (is (= 10 @max-active-downloads))))
+                                   (swap! active-downloads dec)))]
+                 (p/let [snapshot (sync-assets/download-missing-remote-assets! repo graph-id)
+                         _ (is (= 4 @max-active-downloads))
+                         _ (reset! max-active-downloads 0)
+                         incremental (sync-assets/download-remote-assets-if-missing! repo graph-id candidates)]
+                   (is (= expected snapshot))
+                   (is (= expected incremental))
+                   (is (= 10 @max-active-downloads))))
                (p/catch (fn [error]
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))
