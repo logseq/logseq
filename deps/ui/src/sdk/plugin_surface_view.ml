@@ -202,7 +202,14 @@ let block_embed path uuid editable =
     let sub = Runtime.on_sync (fun affected ->
       if affected = [] then reload ()
       else
-        let hit uuid = List.mem (Subs_state.watch_key_uuid "entity" uuid) affected in
+        (* entity keys cover datoms on the blocks themselves; children
+           keys cover membership — inserting a child never touches the
+           parent's entity datoms (children is a reverse ref), so the
+           worker emits [:children parent-uuid] instead *)
+        let hit uuid =
+          List.mem (Subs_state.watch_key_uuid "entity" uuid) affected
+          || List.mem (Subs_state.watch_key_uuid "children" uuid) affected
+        in
         if List.exists hit !loaded_uuids then reload ()) in
     Editor_state.add_block_source ~scope ~kind:Editor_state.Outliner (fun () ->
       match Signal.get (Signal.value cell) with Some b -> [ b ] | None -> []);
