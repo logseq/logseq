@@ -999,7 +999,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                              | Model.Journals | Model.Home | Model.Plugin_page _ -> []
                              | _ ->
                                  [ ( "style"
-                                   , "margin-left:auto;margin-right:auto" )
+                                   , "width:100%;margin-left:auto;margin-right:auto" )
                                  ]
                            in
                            match m.route with

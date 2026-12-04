@@ -134,6 +134,15 @@ let install_saved_auth tokens =
   auth_tokens := tokens
 
 let restore_auth () =
+  (* Isolated native E2E profiles cannot use the OS credential store.
+     An explicit fixture variable is the supported test-only provisioning
+     path; production startup never sets it. *)
+  match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_AUTH_JSON" with
+  | Some text ->
+      load_state ();
+      install_saved_auth (parse_auth_record text);
+      Js.Promise.resolve (Ok ())
+  | _ ->
   (let* stored = read_saved_auth ~interactive:false in
    load_state ();
    (match stored with

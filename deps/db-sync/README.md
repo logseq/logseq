@@ -154,6 +154,7 @@ pnpm test:node-adapter
 | Variable | Purpose |
 | --- | --- |
 | DB_SYNC_PORT | HTTP server port |
+| DB_SYNC_HOST | Optional HTTP server bind address; use `127.0.0.1` for local-only test servers |
 | DB_SYNC_BASE_URL | External base URL for asset links |
 | DB_SYNC_ADMIN_TOKEN | Admin-only token (header `x-db-sync-admin-token`): passes the graph access check on sync and asset routes, and the operator graph deletion endpoints |
 | DB_SYNC_DATA_DIR | Data directory for sqlite + assets |

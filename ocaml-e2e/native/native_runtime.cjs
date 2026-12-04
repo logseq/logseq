@@ -1,12 +1,35 @@
 const { execFile, spawn } = require('node:child_process');
 const { constants, accessSync, closeSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readdirSync, realpathSync, rmSync } = require('node:fs');
+  openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
 const { createConnection } = require('node:net');
 const { join, resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 
 const runFile = promisify(execFile);
+
+
+function base64Url(value) {
+  return Buffer.from(JSON.stringify(value)).toString('base64')
+    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function testAuthJson() {
+  const now = Math.floor(Date.now() / 1000);
+  const token = base64Url({ alg: 'RS256', typ: 'JWT', kid: 'e2e' }) + '.' + base64Url({
+    sub: '302246b1-72ed-4d45-b531-e5f2e119dd75',
+    'cognito:username': 'e2etest',
+    email: 'e2etest@example.com',
+    iss: 'https://cognito-idp.us-east-2.amazonaws.com/us-east-2_kAqZcxIeM',
+    aud: '1qi1uijg8b6ra70nejvbptis0q',
+    token_use: 'id', iat: now, exp: now + 86400 * 30,
+  }) + '.ZmFrZXNpZw';
+  return JSON.stringify({
+    'id-token': token,
+    'access-token': token,
+    'refresh-token': 'e2e-local-refresh-token',
+  });
+}
 
 function request({ socketPath }, op, fields) {
   return new Promise((resolve, reject) => {
@@ -195,6 +218,9 @@ async function withHost(run) {
           LOGSEQ_NAV_STATE: '',
           LOGSEQ_DB_WORKER_BIN: workerBin,
           LOGSEQ_NO_LOGIN_DAEMON: '1',
+          ...(process.env.LOGSEQ_NATIVE_E2E_SYNC_URL
+            ? { LOGSEQ_NATIVE_TEST_AUTH_JSON: testAuthJson() }
+            : {}),
         },
       }));
       fixture.hostPid = host.child.pid;
@@ -223,6 +249,11 @@ async function withHost(run) {
   };
   try {
     for (const leaf of ['root', 'graphs', 'state']) mkdirSync(join(dir, leaf), { mode: 0o700 });
+    if (process.env.LOGSEQ_NATIVE_E2E_SYNC_URL) {
+      writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
+        'sync-server-url': process.env.LOGSEQ_NATIVE_E2E_SYNC_URL,
+      }), { mode: 0o600 });
+    }
     await start();
     return await run(fixture);
   } catch (error) {
@@ -239,7 +270,8 @@ async function withHost(run) {
       await stop(fixture.clipboard);
     } finally {
       await stop(host, { group: true });
-      rmSync(dir, { recursive: true, force: true });
+      if (!process.env.LOGSEQ_NATIVE_E2E_KEEP) rmSync(dir, { recursive: true, force: true });
+      else console.error(`kept native fixture ${dir}`);
     }
   }
 }
