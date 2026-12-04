@@ -4229,8 +4229,8 @@ let create_whiteboard_asset ext =
                           [ Ops.op "upsert-property"
                               [ Wire.Keyword "logseq.property/cover"
                               ; Wire.Map
-                                  [ Wire.Keyword "type", Wire.Keyword "asset"
-                                  ; Wire.Keyword "hide?", Wire.Bool true ]
+                                  [ Wire.Keyword "logseq.property/type", Wire.Keyword "asset"
+                                  ; Wire.Keyword "logseq.property/hide?", Wire.Bool true ]
                               ; Wire.Map
                                   [ Wire.Keyword "property-name"
                                   , Wire.String "cover" ] ]
