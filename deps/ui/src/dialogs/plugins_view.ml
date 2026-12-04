@@ -578,36 +578,104 @@ let portable_setting_control ~id entry value : t =
               | _ -> write (Json.String text_value))
             [] ]
 
-let portable_plugin_card ~key info : t =
-  let id = info.Plugin_host.info_id in
-  let status =
-    if info.Plugin_host.info_alive then []
-    else
-      [ text ~key:"err" ~font_size:"0.75rem" ~foreground:"hsl(var(--destructive))"
-          ~value:(match info.Plugin_host.info_error with
-            | Some error -> "crashed: " ^ Plugin_protocol.error_name error
-            | None -> "stopped")
-          [] ]
+(* Installed portable package card: one card per package in the native
+   store, themes included — themes never have a QuickJS instance, so the
+   runner-based enumeration alone made them invisible here. Disable and
+   uninstall go through the same store operations the lifecycle owns, so
+   the active theme reverts to built-in exactly like the design doc's
+   uninstall semantics. *)
+let portable_package_card ~key (info : Package_host.info) : t =
+  let id = info.Package_host.id in
+  let runtime =
+    List.find_opt (fun pi -> pi.Plugin_host.info_id = id)
+      (Plugin_host.portable_plugin_infos ())
   in
-  column ~key ~style_class:"cp__plugins-portable-card" ~gap:6 ~padding:8
-    ([ text ~key:"name" ~value:id ~font_weight:600 ~font_size:"0.875rem" [] ]
-     @ status
-     @ (if not info.Plugin_host.info_alive then []
-        else List.map (fun (entry, value) ->
-          portable_setting_control ~id entry value)
-          info.Plugin_host.info_settings))
+  let settings =
+    match runtime with
+    | Some pi when pi.Plugin_host.info_alive && not info.disabled ->
+        List.map (fun (entry, value) -> portable_setting_control ~id entry value)
+          pi.Plugin_host.info_settings
+    | _ -> []
+  in
+  let status =
+    (match info.error with
+     | Some error ->
+         [ text ~key:"err" ~font_size:"0.75rem" ~foreground:"hsl(var(--destructive))"
+             ~value:error [] ]
+     | None -> [])
+    @ (match runtime with
+       | Some pi when not pi.Plugin_host.info_alive ->
+           [ text ~key:"crash" ~font_size:"0.75rem" ~foreground:"hsl(var(--destructive))"
+               ~value:(match pi.Plugin_host.info_error with
+                 | Some error -> "crashed: " ^ Plugin_protocol.error_name error
+                 | None -> "stopped")
+               [] ]
+       | _ -> [])
+  in
+  Ui_components.plugin_card ~key ~classes:""
+    (column ~key:"r" ~gap:6 ~padding:8
+       ([ row ~key:"h" ~cross:`center ~gap:8
+            [ text ~key:"t" ~value:(if info.name = "" then id else info.name)
+                ~font_weight:700 ~font_size:"0.875rem" []
+            ; Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
+                (text ~key:"v" ~font_size:"0.75rem" ~value:info.version [])
+            ; Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
+                (text ~key:"kind" ~font_size:"0.75rem"
+                   ~value:(t (if info.is_theme then "nav/themes" else "nav/plugins")) [])
+            ; box ~grow:1. []
+            ; row ~key:"ctl" ~cross:`center ~gap:8
+                ([ (if info.is_theme then
+                     if info.active then
+                       text ~key:"active" ~font_size:"0.75rem"
+                         ~foreground:"var(--ls-link-text-color)"
+                         ~value:(t "plugin/enabled") []
+                     else
+                       Ui_components.button ~key:"activate" ~text:(t "theme/activate")
+                         ~size:`sm ~variant:`ghost
+                         ~disabled:(info.disabled || info.error <> None)
+                         ~label:(t "theme/activate") ~height:24 ~padding_horizontal:8
+                         ~on_press:(fun _ -> ignore (Theme_host.activate id)) []
+                   else spacer ~key:"no-activate" [])
+                 ; Ui_components.button ~key:"uninstall" ~text:(t "plugin/uninstall")
+                     ~size:`sm ~variant:`ghost ~label:(t "plugin/uninstall")
+                     ~height:24 ~padding_horizontal:8
+                     ~on_press:(fun _ ->
+                       Dialogs_state.ask ~title:""
+                         ~desc:(I18n.tf "plugin/delete-alert" [ info.name ])
+                         ~on_confirm:(fun () -> Package_host.uninstall id) ())
+                     []
+                 ; switch_btn ~checked:(not info.disabled)
+                     ~on_toggle:(fun on -> Package_host.set_disabled id (not on))
+                 ])
+            ] ]
+        @ (if info.description = "" then []
+           else
+             [ Ui_components.with_props [ Ui_components.Prop.opacity 0.7 ]
+                 (paragraph ~key:"desc" ~font_size:"0.75rem" ~value:info.description []) ])
+        @ status
+        @ settings))
 
-let portable_section ~key : t =
+let portable_section ~key ~search ~cat : t =
   reactive
     (fun _dirty ->
-      match Plugin_host.portable_plugin_infos () with
+      let packages =
+        Package_host.list ()
+        |> List.filter (fun (info : Package_host.info) ->
+               (match cat with
+                | "themes" -> info.is_theme
+                | _ -> not info.is_theme)
+               && (search = ""
+                   || I18n.contains_ci info.name search
+                   || I18n.contains_ci info.description search
+                   || I18n.contains_ci info.id search))
+      in
+      match packages with
       | [] -> spacer ~key:(key ^ "-none") []
       | infos ->
           column ~key:(key ^ "-list") ~gap:8
-            (text ~key:"pp-h" ~value:(t "nav/plugins") ~font_weight:700 []
-             :: List.mapi (fun i info ->
-                  portable_plugin_card ~key:("pp-" ^ string_of_int i) info)
-                infos))
+            (List.mapi (fun i info ->
+               portable_package_card ~key:("pp-" ^ string_of_int i) info)
+               infos))
     (Plugin_host.dirty_value (Signal.scheduler ()))
 
 let installed_panel ~key ~search ~cat ~search_st ~cat_st =
@@ -646,13 +714,22 @@ let installed_panel ~key ~search ~cat ~search_st ~cat_st =
   in
   let n_themes = List.length (List.filter Fun.id all) in
   let n_plugins = List.length all - n_themes in
+  (* portable store packages count toward the category chips — a theme
+     package has no runner instance and no webPkg, so without this the
+     chips read Plugins (0) Themes (0) with themes installed *)
+  let portable = Package_host.list () in
+  let n_portable_themes =
+    List.length (List.filter (fun (info : Package_host.info) -> info.is_theme) portable)
+  in
+  let n_themes = n_themes + n_portable_themes in
+  let n_plugins = n_plugins + List.length portable - n_portable_themes in
   column ~key ~style_class:"cp__plugins-installed" ~gap:8
     [ control_tabs ~key:(key ^ "-tabs") ~search_st ~cat_st
         ~nums:(Some (n_plugins, n_themes)) []
     ; (match !webview_section_hook with
        | Some section -> section ~key:(key ^ "-webview")
        | None -> box ~key:(key ^ "-webview-none") [])
-    ; portable_section ~key:(key ^ "-portable")
+    ; portable_section ~key:(key ^ "-portable") ~search ~cat
     ; list_wrap ~key:(key ^ "-list") (List.map installed_card plugins)
     ]
 

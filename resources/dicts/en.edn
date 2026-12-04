@@ -2052,6 +2052,7 @@
  :sync.personal-access-token.permission/read "Read"
  :sync.personal-access-token.permission/write "Write"
 
+ :theme/activate "Activate"
  :theme/logseq-default "Logseq Default theme"
  :theme/switch-to "Switch to {1} theme"
 
