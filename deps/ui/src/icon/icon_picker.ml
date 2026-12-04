@@ -485,10 +485,26 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                     ("sr-" ^ tab_name s.tab ^ "-" ^ string_of_int s.reset)
                   ~height:32 ~font_size:"14px" ~line_height:"1" ~pad_left:32 ~borderless:true ~autofocus:true
                   ~on_appear:(fun _ ->
-                    ignore (Ui_services.timers_timeout (fun () ->
-                      if !alive && (get ()).reset = s.reset then
-                        Option.iter (fun input -> input.Ui_services.focus ())
-                          (Ui_services.dom_query ".cp__emoji-icon-picker input")) 0))
+                    (* Popup activation can steal the initial autofocus;
+                       retry briefly until this input owns it. *)
+                    let rec focus_attempt attempt =
+                      ignore (Ui_services.timers_timeout (fun () ->
+                        if !alive && (get ()).reset = s.reset then
+                          let focused =
+                            match Ui_services.dom_query ".cp__emoji-icon-picker input",
+                                  Ui_services.dom_active_element () with
+                            | Some input, Some active ->
+                                input.token = active.token || input.contains active
+                            | _ -> false
+                          in
+                          if not focused then begin
+                            Option.iter (fun input -> input.Ui_services.focus ())
+                              (Ui_services.dom_query ".cp__emoji-icon-picker input");
+                            if attempt < 8 then focus_attempt (attempt + 1)
+                          end)
+                        (if attempt = 0 then 0 else 32))
+                    in
+                    focus_attempt 0)
                   ~background:
                     "var(--lx-gray-03, var(--ls-tertiary-background-color, var(--rx-gray-03)))"
                   ~focus_background:
