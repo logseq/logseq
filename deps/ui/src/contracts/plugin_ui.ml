@@ -30,6 +30,21 @@ type callback_ref = int
 
 type button_variant = Default | Primary | Outline | Ghost | Destructive
 
+(* Path geometry is typed data. Plugins never supply SVG path strings:
+   the host owns both the coordinate semantics and the concrete paint
+   primitive on each platform. *)
+type path_command =
+  | Move_to of { x : float; y : float }
+  | Line_to of { x : float; y : float }
+  | Cubic_to of {
+      x1 : float;
+      y1 : float;
+      x2 : float;
+      y2 : float;
+      x : float;
+      y : float;
+    }
+
 type node =
   | Text of { content : string; style : text_style }
   | Button of {
@@ -58,10 +73,28 @@ type node =
     (* host-rendered outliner block embed: the plugin names a block by
        uuid, the host renders and edits it with the same machinery the
        sidebar uses — plugins never reimplement block rendering *)
+  | Canvas of {
+      children : canvas_child array;
+      on_viewport : callback_ref option;
+    }
+    (* drawing surface with its own top-left-origin coordinate space.
+       Every child is explicitly positioned; declarative subtrees and
+       connector paths compose in document order. *)
+
+and canvas_child =
+  | Canvas_node of { key : string; x : float; y : float; child : node }
+  | Canvas_path of {
+      key : string;
+      x : float;
+      y : float;
+      commands : path_command array;
+      stroke : color;
+      stroke_width : float;
+    }
 
 (* Later vocabulary, added with the reference plugins that need it:
-   list/table selection models, image, and the canvas drawing surface
-   (lines/rects/paths) for calendars, mind maps and heatmaps. *)
+   list/table selection models and images for calendars, mind maps and
+   heatmaps. *)
 
 type error =
   | Not_an_object
@@ -91,6 +124,8 @@ let max_depth = 64
 let max_nodes = 4096
 let max_string = 64 * 1024
 let max_children = 512
+let max_path_commands = 256
+let max_canvas_coordinate = 1e6
 
 let valid_color s =
   let n = String.length s in
@@ -143,6 +178,76 @@ let decode_length = function
   | Json.Null -> Ok Hug
   | _ -> Error Invalid_length
 
+let valid_canvas_key s =
+  let n = String.length s in
+  n > 0 && n <= 128
+  && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) s)
+
+let valid_canvas_coordinate n =
+  n = n && abs_float n <= max_canvas_coordinate
+
+let get_coordinate key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.Number n) when valid_canvas_coordinate n -> Some n
+  | _ -> None
+
+let decode_path_command json =
+  let coordinate key obj =
+    match get_coordinate key obj with
+    | Some value -> Ok value
+    | None -> Error (Invalid_field key)
+  in
+  match json with
+  | Json.Object obj -> (
+      match Json.get "type" json with
+      | Some (Json.String "move") -> (
+          match unknown_keys [ "type"; "x"; "y" ] obj with
+          | [] -> (
+              match coordinate "x" obj, coordinate "y" obj with
+              | Ok x, Ok y -> Ok (Move_to { x; y })
+              | Error error, _ | _, Error error -> Error error)
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "line") -> (
+          match unknown_keys [ "type"; "x"; "y" ] obj with
+          | [] -> (
+              match coordinate "x" obj, coordinate "y" obj with
+              | Ok x, Ok y -> Ok (Line_to { x; y })
+              | Error error, _ | _, Error error -> Error error)
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "cubic") -> (
+          match unknown_keys [ "type"; "x1"; "y1"; "x2"; "y2"; "x"; "y" ] obj with
+          | [] -> (
+              match coordinate "x1" obj, coordinate "y1" obj,
+                    coordinate "x2" obj, coordinate "y2" obj,
+                    coordinate "x" obj, coordinate "y" obj with
+              | Ok x1, Ok y1, Ok x2, Ok y2, Ok x, Ok y ->
+                  Ok (Cubic_to { x1; y1; x2; y2; x; y })
+              | _ -> Error (Invalid_field "commands"))
+          | extra -> Error (Unknown_keys extra))
+      | _ -> Error (Invalid_field "commands"))
+  | _ -> Error (Invalid_field "commands")
+
+let decode_path_commands budget json =
+  match json with
+  | Json.Array items
+    when Array.length items >= 1 && Array.length items <= max_path_commands -> (
+      let rec loop index acc =
+        if index = Array.length items then Ok (Array.of_list (List.rev acc))
+        else if !budget <= 0 then Error Resource_limit
+        else (
+          budget := !budget - 1;
+          match decode_path_command items.(index) with
+          | Ok command -> loop (index + 1) (command :: acc)
+          | Error error -> Error error)
+      in
+      match loop 0 [] with
+      | Error error -> Error error
+      | Ok commands -> (
+          match commands.(0) with
+          | Move_to _ -> Ok commands
+          | _ -> Error (Invalid_field "commands")))
+  | _ -> Error (Invalid_field "commands")
+
 (* [with_budget] counts nodes against a shared budget reference so deeply
    nested or wide trees fail closed instead of consuming renderer memory *)
 let rec decode_node budget depth json =
@@ -183,6 +288,81 @@ and decode_children_opt budget depth obj =
   match List.assoc_opt "children" obj with
   | None -> Ok [||]
   | Some _ -> decode_children budget depth obj
+
+and decode_canvas_child budget depth json =
+  if !budget <= 0 then Error Resource_limit
+  else
+    match json with
+    | Json.Object obj -> (
+        budget := !budget - 1;
+        let position () =
+          match get_string "key" obj, get_coordinate "x" obj, get_coordinate "y" obj with
+          | Some key, Some x, Some y when valid_canvas_key key -> Ok (key, x, y)
+          | Some _, Some _, Some _ -> Error (Invalid_field "key")
+          | None, _, _ -> Error (Invalid_field "key")
+          | _, None, _ -> Error (Invalid_field "x")
+          | _, _, None -> Error (Invalid_field "y")
+        in
+        match Json.get "type" json with
+        | Some (Json.String "node") -> (
+            match unknown_keys [ "type"; "key"; "x"; "y"; "child" ] obj with
+            | [] -> (
+                match position () with
+                | Error error -> Error error
+                | Ok (key, x, y) -> (
+                    match List.assoc_opt "child" obj with
+                    | Some child_json -> (
+                        match decode_node budget (depth + 1) child_json with
+                        | Ok child -> Ok (Canvas_node { key; x; y; child })
+                        | Error error -> Error error)
+                    | None -> Error (Invalid_field "child")))
+            | extra -> Error (Unknown_keys extra))
+        | Some (Json.String "path") -> (
+            match unknown_keys [ "type"; "key"; "x"; "y"; "commands"; "stroke"; "strokeWidth" ] obj with
+            | [] -> (
+                match position () with
+                | Error error -> Error error
+                | Ok (key, x, y) -> (
+                    match List.assoc_opt "commands" obj,
+                          get_string "stroke" obj,
+                          List.assoc_opt "strokeWidth" obj with
+                    | Some commands_json, Some stroke, Some (Json.Number stroke_width)
+                      when valid_color stroke && stroke_width > 0. && stroke_width <= 64. -> (
+                        match decode_path_commands budget commands_json with
+                        | Ok commands ->
+                            Ok (Canvas_path { key; x; y; commands; stroke; stroke_width })
+                        | Error error -> Error error)
+                    | Some _, Some stroke, Some _
+                      when not (valid_color stroke) -> Error (Invalid_color stroke)
+                    | Some _, Some _, Some _ -> Error (Invalid_field "strokeWidth")
+                    | Some _, None, _ -> Error (Invalid_field "stroke")
+                    | None, _, _ -> Error (Invalid_field "commands")
+                    | _, _, None -> Error (Invalid_field "strokeWidth")))
+            | extra -> Error (Unknown_keys extra))
+        | _ -> Error (Invalid_field "type"))
+    | _ -> Error Not_an_object
+
+and decode_canvas_children budget depth obj =
+  match List.assoc_opt "children" obj with
+  | Some (Json.Array items) ->
+      if Array.length items > max_children then Error Resource_limit
+      else
+        let child_key = function
+          | Canvas_node positioned -> positioned.key
+          | Canvas_path path -> path.key
+        in
+        let rec loop index acc keys =
+          if index = Array.length items then Ok (Array.of_list (List.rev acc))
+          else
+            match decode_canvas_child budget depth items.(index) with
+            | Error error -> Error error
+            | Ok child ->
+                let key = child_key child in
+                if List.mem key keys then Error (Invalid_field "key")
+                else loop (index + 1) (child :: acc) (key :: keys)
+        in
+        loop 0 [] []
+  | _ -> Error (Invalid_field "children")
 
 and decode_kind budget depth kind obj =
   let finish allowed node_result =
@@ -324,6 +504,11 @@ and decode_kind budget depth kind obj =
                  | Some (Json.Bool b) -> b | None -> true | _ -> false) })
          | Some _ -> Error (Invalid_field "uuid")
          | None -> Error (Invalid_field "uuid"))
+  | "canvas" ->
+      finish [ "children"; "onViewport" ]
+        (match get_callback "onViewport" obj, decode_canvas_children budget depth obj with
+         | Ok on_viewport, Ok children -> Ok (Canvas { children; on_viewport })
+         | Error error, _ | _, Error error -> Error error)
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
@@ -341,3 +526,10 @@ let rec callbacks node =
   | Row row -> List.concat_map callbacks (Array.to_list row.children)
   | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)
   | Scroll scroll -> callbacks scroll.child
+  | Canvas canvas ->
+      let child_callbacks = function
+        | Canvas_node positioned -> callbacks positioned.child
+        | Canvas_path _ -> []
+      in
+      (match canvas.on_viewport with Some slot -> [ slot ] | None -> [])
+      @ List.concat_map child_callbacks (Array.to_list canvas.children)

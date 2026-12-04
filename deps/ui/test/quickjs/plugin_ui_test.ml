@@ -13,6 +13,16 @@ let obj kvs = Json.Object kvs
 let str s = Json.String s
 let num n = Json.Number n
 let cb slot = obj ["slot", num slot]
+let move x y = obj ["type", str "move"; "x", num x; "y", num y]
+let line x y = obj ["type", str "line"; "x", num x; "y", num y]
+let cubic x1 y1 x2 y2 x y =
+  obj ["type", str "cubic"; "x1", num x1; "y1", num y1;
+    "x2", num x2; "y2", num y2; "x", num x; "y", num y]
+let positioned key x y child =
+  obj ["type", str "node"; "key", str key; "x", num x; "y", num y; "child", child]
+let canvas_path key commands =
+  obj ["type", str "path"; "key", str key; "x", num 0.; "y", num 0.;
+    "commands", Json.Array commands; "stroke", str "#334455"; "strokeWidth", num 2.]
 
 let () =
   check_decode "simple text"
@@ -85,6 +95,69 @@ let () =
     (obj ["type", str "scroll"; "child", obj ["type", str "text"; "content", str "x"]]) true;
   check_decode "spacer px"
     (obj ["type", str "spacer"; "size", num 12.]) true;
+  check_decode "canvas empty"
+    (obj ["type", str "canvas"; "children", Json.Array [||]]) true;
+  check_decode "canvas missing children"
+    (obj ["type", str "canvas"]) false;
+  check_decode "canvas positioned node"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned "root" 10.5 20.
+         (obj ["type", str "text"; "content", str "root"])
+     |]]) true;
+  check_decode "canvas positioned block embed"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned "block" 0. 0.
+         (obj ["type", str "block"; "uuid", str "00000000-0000-0000-0000-000000000099"])
+     |]]) true;
+  check_decode "canvas path with line and cubic"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "edge" [| move 0. 0.; line 100. 40.; cubic 120. 40. 140. 80. 160. 80. |]
+     |]]) true;
+  check_decode "canvas path requires initial move"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "edge" [| line 100. 40. |]
+     |]]) false;
+  check_decode "canvas path rejects unknown command"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "edge" [| obj ["type", str "quadratic"; "x", num 1.; "y", num 2.] |]
+     |]]) false;
+  check_decode "canvas path rejects incomplete cubic"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "edge" [| move 0. 0.; obj ["type", str "cubic"; "x1", num 1.; "y1", num 2.] |]
+     |]]) false;
+  check_decode "canvas positioned rejects out-of-range x"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned "root" 10000001. 0.
+         (obj ["type", str "text"; "content", str "root"])
+     |]]) false;
+  check_decode "canvas positioned rejects empty key"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned "" 0. 0.
+         (obj ["type", str "text"; "content", str "root"])
+     |]]) false;
+  check_decode "canvas rejects duplicate child keys"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned "same" 0. 0. (obj ["type", str "text"; "content", str "a"]);
+       positioned "same" 10. 0. (obj ["type", str "text"; "content", str "b"])
+     |]]) false;
+  check_decode "canvas path rejects bad stroke color"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       obj ["type", str "path"; "key", str "edge"; "x", num 0.; "y", num 0.;
+         "commands", Json.Array [| move 0. 0.; line 1. 1. |];
+         "stroke", str "red;evil"; "strokeWidth", num 2.]
+     |]]) false;
+  check_decode "canvas path rejects zero stroke width"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       obj ["type", str "path"; "key", str "edge"; "x", num 0.; "y", num 0.;
+         "commands", Json.Array [| move 0. 0.; line 1. 1. |];
+         "stroke", str "#334455"; "strokeWidth", num 0.]
+     |]]) false;
+  check_decode "canvas viewport callback valid"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", cb 7.]) true;
+  check_decode "canvas viewport malformed callback"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "onViewport", str "hack"]) false;
+  check_decode "canvas unknown key rejected"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "html", str "evil"]) false;
   (* depth cap: build nesting deeper than max_depth *)
   (let rec nest depth acc =
      if depth = 0 then obj ["type", str "text"; "content", str "leaf"]
@@ -95,4 +168,16 @@ let () =
   check_decode "children cap enforced"
     (obj ["type", str "column"; "children",
       Json.Array (Array.make 600 (obj ["type", str "divider"]))]) false;
+  (match Plugin_ui.decode
+     (obj ["type", str "canvas"; "onViewport", cb 7.; "children", Json.Array [|
+        positioned "button" 0. 0.
+          (obj ["type", str "button"; "label", str "go"; "onPress", cb 8.])
+      |]]) with
+   | Ok tree when Plugin_ui.callbacks tree = [7; 8] ->
+       incr pass_count; Printf.printf "PASS canvas callbacks enumerated\n%!"
+   | Ok tree ->
+       failwith ("canvas callbacks enumerated: unexpected slots "
+                 ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
+   | Error error ->
+       failwith ("canvas callbacks enumerated: " ^ Plugin_ui.error_name error));
   Printf.printf "plugin ui contract ok (%d cases)\n%!" !pass_count

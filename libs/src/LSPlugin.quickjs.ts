@@ -211,6 +211,22 @@ export interface UiSurfaceDescriptor {
 
 export type UiEventHandler = (args: Data) => unknown
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
+export type UiCanvasChild = {
+  readonly type: 'node' | 'path'
+  readonly [key: string]: unknown
+}
+export type UiPathCommand =
+  | { readonly type: 'move'; readonly x: number; readonly y: number }
+  | { readonly type: 'line'; readonly x: number; readonly y: number }
+  | {
+      readonly type: 'cubic'
+      readonly x1: number
+      readonly y1: number
+      readonly x2: number
+      readonly y2: number
+      readonly x: number
+      readonly y: number
+    }
 
 export class PluginError extends Error {
   constructor(readonly code: ErrorCode) {
@@ -886,6 +902,49 @@ export const ui = surface({
   },
   progress(value: unknown): UiTree {
     return frozenNode('progress', { value })
+  },
+  /* drawing surface for positioned declarative content and typed connector
+     paths. Children come from ui.positioned/ui.path so paths cannot escape
+     the canvas coordinate space. */
+  canvas(
+    props: { children?: unknown[]; onViewport?: UiEventHandler } | unknown[],
+    children?: unknown[]
+  ): UiTree {
+    if (Array.isArray(props)) return frozenNode('canvas', { children: props })
+    checkedKeys(props as UiProps, ['children', 'onViewport'], 'canvas')
+    if (
+      props.onViewport !== undefined &&
+      typeof props.onViewport !== 'function'
+    )
+      failure('Invalid_request')
+    return frozenNode('canvas', {
+      ...(props as UiProps),
+      children: children ?? (props as UiProps).children,
+    })
+  },
+  positioned(props: {
+    key: unknown
+    x: unknown
+    y: unknown
+    child: unknown
+  }): UiCanvasChild {
+    checkedKeys(props as UiProps, ['key', 'x', 'y', 'child'], 'positioned')
+    return Object.freeze({ type: 'node', ...(props as UiProps) }) as UiCanvasChild
+  },
+  path(props: {
+    key: unknown
+    x: unknown
+    y: unknown
+    commands: readonly UiPathCommand[]
+    stroke: unknown
+    strokeWidth: unknown
+  }): UiCanvasChild {
+    checkedKeys(
+      props as UiProps,
+      ['key', 'x', 'y', 'commands', 'stroke', 'strokeWidth'],
+      'path'
+    )
+    return Object.freeze({ type: 'path', ...(props as UiProps) }) as UiCanvasChild
   },
   /* host-rendered outliner block embed: the host renders and edits the
      block with the sidebar machinery — plugins never reimplement block

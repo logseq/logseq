@@ -395,3 +395,47 @@ killed legitimate activations with `Resource_limit` — the probe then
 is the correct clock for a CPU budget; the wall-clock deadline stays on
 `CLOCK_MONOTONIC` since it bounds real elapsed time including host
 round-trips.
+
+## Canvas vector paint is a platform primitive gap (2026-12-05)
+
+The typed positioning half of the plugin canvas already exists: LUI carries
+`position` and per-edge insets as real properties (exposed in this repo by
+`deps/ui/src/shared/ui_parts.ml`), so canvas children can be absolutely
+positioned portably inside a relative, clipped box. Vector paint does not.
+`Lui_elements.box` has uniform borders and fills but no path/canvas kind,
+and `overlay` positions by named alignments rather than coordinates.
+
+Platform investigation:
+
+- Web/Melange has real SVG construction only inside the application-icon
+  resolver (`lui/platform/web/melange/widgets/lui_web_widgets.ml`: it uses
+  `createElementNS` for icon shapes). That code is not an element primitive
+  and cannot be reused for scene graph paint without a new host feature.
+- The generic raw-DOM extension whitelist contains `canvas`, `svg`, and
+  `path` (`lui/platform/web/melange/extensions/lui_web_dom_ext.ml`), but its
+  adapter creates every tag with plain `Document.createElement`, not the SVG
+  namespace, and exposes attributes/text/events only. It has no canvas
+  context or paint-command channel, so it is not a working portable vector
+  primitive.
+- Apple already ships SVG *icon* support through SwiftDraw
+  (`LUIHostQueries.swift` validates registered SVG data and
+  `LUISwiftUIRoot.swift` renders registered SVG icons), but there is no
+  exposed wire/schema node for application-authored paths. Android likewise
+  shows no `Canvas`/`CustomPaint` draw hook in the LUI platform sources.
+
+Conclusion: correct cubic paint needs a typed LUI path primitive implemented
+per platform; it cannot be honestly completed inside the plugin renderer
+alone. The v1 plugin canvas therefore accepts typed move/line/cubic data in
+the contract (so the wire vocabulary is stable) but paints only straight
+line segments, as thin rotated boxes. Cubic commands advance the current
+point and paint nothing: they are not approximated with polylines and no
+curves are faked. Even the straight-line rotation is a web inline-style
+escape because LUI has no transform property; native vector paint remains
+host-platform work.
+
+Pan/zoom is deliberately out of scope for v1: the viewport is fixed at the
+canvas origin, `onViewport` is decoded and enumerated for future use but no
+viewport event is emitted. A related layout constraint is explicit: the
+canvas fills its layout box (`container_relative_frame: both`), so the host
+layout must give that box a height; the v1 contract has no canvas width or
+height fields.

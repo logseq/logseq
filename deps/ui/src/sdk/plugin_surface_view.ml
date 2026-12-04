@@ -98,6 +98,36 @@ let rec fingerprint node buffer =
       chr 'K';
       num (String.length uuid); chr ':'; str uuid;
       str (if editable then "1" else "0")
+  | Canvas { children; on_viewport } ->
+      chr 'N';
+      str (match on_viewport with Some _ -> "1" | None -> "0");
+      num (Array.length children);
+      Array.iter
+        (fun child ->
+          chr ';';
+          match child with
+          | Canvas_node { key; x; y; child } ->
+              chr 'n';
+              num (String.length key); chr ':'; str key; chr ',';
+              flt x; chr ','; flt y; chr ',';
+              fingerprint child buffer
+          | Canvas_path { key; x; y; commands; stroke; stroke_width } ->
+              chr 'p';
+              num (String.length key); chr ':'; str key; chr ',';
+              flt x; chr ','; flt y; chr ',';
+              color stroke; chr ','; flt stroke_width; chr ',';
+              num (Array.length commands);
+              Array.iter
+                (fun command ->
+                  chr ';';
+                  match command with
+                  | Move_to { x; y } -> chr 'm'; flt x; chr ','; flt y
+                  | Line_to { x; y } -> chr 'l'; flt x; chr ','; flt y
+                  | Cubic_to { x1; y1; x2; y2; x; y } ->
+                      chr 'c'; flt x1; chr ','; flt y1; chr ',';
+                      flt x2; chr ','; flt y2; chr ','; flt x; chr ','; flt y)
+                commands)
+        children
 
 let fingerprint_string node =
   let buffer = Buffer.create 256 in
@@ -119,6 +149,10 @@ let rec at_path root path =
       | Button button when index >= 0 && index < Array.length button.children ->
           at_path button.children.(index) rest
       | Scroll scroll when index = 0 -> at_path scroll.child rest
+      | Canvas canvas when index >= 0 && index < Array.length canvas.children -> (
+          match canvas.children.(index) with
+          | Canvas_node { child; _ } -> at_path child rest
+          | Canvas_path _ -> None)
       | _ -> None)
 
 (* host outliner embed: the plugin names a block, the host loads the
@@ -197,6 +231,69 @@ let slot_at tree path extract =
   match at_path tree path with
   | Some node_at_path -> extract node_at_path
   | None -> None
+
+let positioned_element x y elem =
+  Ui_components.with_props
+    [ Ui_components.Prop.position `absolute
+    ; Ui_components.Prop.inset_left x
+    ; Ui_components.Prop.inset_top y ]
+    elem
+
+let positioned_canvas_node key x y elem =
+  positioned_element x y (box ~key [elem])
+
+(* v1 connector paint: straight segments made from thin rotated boxes.
+   Cubic commands update the current point but paint nothing — no polyline
+   approximation, because that would silently fake the plugin's geometry.
+   LUI has no rotation prop, so the transform is the documented web inline
+   style escape; native vector paint needs a real LUI path primitive. *)
+let line_segment x1 y1 x2 y2 stroke stroke_width =
+  let dx = x2 -. x1 in
+  let dy = y2 -. y1 in
+  let length = sqrt ((dx *. dx) +. (dy *. dy)) in
+  if length <= 0.001 then None
+  else
+    let thickness = max 1 (int_of_float (Float.round stroke_width)) in
+    let width = max 1 (int_of_float (Float.round length)) in
+    let angle = atan2 dy dx *. 180. /. (4. *. atan 1.) in
+    let transform =
+      Printf.sprintf "transform:rotate(%.6gdeg);transform-origin:0 50%%" angle
+    in
+    Some
+      (positioned_element x1 (y1 -. (float_of_int thickness /. 2.))
+         (Ui_components.with_props
+            [ Ui_components.Prop.pointer_enabled false ]
+            (box ~width ~height:thickness ~corner_radius:thickness
+               ~background:stroke ~data_attrs:[ "style", transform ] [])))
+
+let straight_path_elements origin_x origin_y commands stroke stroke_width =
+  let current = ref None in
+  Array.to_list commands
+  |> List.filter_map (function
+       | Plugin_ui.Move_to { x; y } ->
+           current := Some (x, y);
+           None
+       | Plugin_ui.Line_to { x; y } -> (
+           match !current with
+           | Some (start_x, start_y) ->
+               let segment =
+                 line_segment (origin_x +. start_x) (origin_y +. start_y)
+                   (origin_x +. x) (origin_y +. y) stroke stroke_width
+               in
+               current := Some (x, y);
+               segment
+           | None ->
+               current := Some (x, y);
+               None)
+       | Plugin_ui.Cubic_to { x; y; _ } ->
+           current := Some (x, y);
+           None)
+
+let canvas_container children =
+  Ui_components.with_props
+    [ Ui_components.Prop.position `relative
+    ; Ui_components.Prop.overflow `hidden ]
+    (box ~grow:1. ~container_relative_frame:`both children)
 
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
@@ -282,6 +379,19 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Progress progress) -> progress.value | _ -> value) tree_s)
         []
+  | Canvas { children; on_viewport = _ } ->
+      let rendered =
+        Array.to_list children
+        |> List.mapi (fun index child ->
+             match child with
+             | Canvas_node { key; x; y; child } ->
+                 [ positioned_canvas_node key x y
+                     (render_signaled dispatch tree_s (path @ [index]) child) ]
+             | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                 straight_path_elements x y commands stroke stroke_width)
+        |> List.concat
+      in
+      canvas_container rendered
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
@@ -333,6 +443,18 @@ let render dispatch node =
         | Fraction f -> spacer ~grow:f []
         | Hug -> spacer [])
     | Progress { value } -> progress ~value []
+    | Canvas { children; on_viewport = _ } ->
+        let rendered =
+          Array.to_list children
+          |> List.map (fun child ->
+               match child with
+               | Canvas_node { key; x; y; child } ->
+                   [ positioned_canvas_node key x y (static child) ]
+               | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                   straight_path_elements x y commands stroke stroke_width)
+          |> List.concat
+        in
+        canvas_container rendered
     | Block { uuid; editable } -> block_embed [] uuid editable
   in
   static node
