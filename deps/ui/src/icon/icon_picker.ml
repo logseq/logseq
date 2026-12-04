@@ -602,7 +602,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         [ hd
         ; reactive
             ~equal:(fun (a : pstate) b ->
-              a.q = b.q && a.tab = b.tab && a.preset = b.preset
+              a.q = b.q && a.tab = b.tab
               && a.emoji_results = b.emoji_results)
             content_view sv
         ; ft ]))))
