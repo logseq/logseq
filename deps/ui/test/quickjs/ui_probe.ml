@@ -133,7 +133,7 @@ let run path =
   let initial = tree_of () in
   check "initial tree renders count zero" (text_is "count:0 text: enabled:true label:def" initial);
   let children = children_of initial in
-  check "seven root children" (Array.length children = 7);
+  check "eight root children" (Array.length children = 8);
   check "canvas measurement contract decoded"
     (match children.(6) with
      | Plugin_ui.Canvas canvas ->
@@ -154,9 +154,9 @@ let run path =
         button.on_press, input.on_change, checkbox.on_toggle, nav.on_press
     | _ -> failwith "unexpected child kinds" in
 
-  let services, reads = Plugin_read_services.capture ~id in
+  let services, reads, writes = Plugin_read_services.capture_editor ~id in
   let fire slot args =
-    match task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot ~args services reads) with
+    match task (Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads) with
     | Ok _ -> ()
     | Error error -> failwith ("event: " ^ error_name error) in
 
@@ -185,18 +185,96 @@ let run path =
   check "sidebar page navigation recorded"
     (List.mem (Plugin_protocol.Navigate_page (Plugin_protocol.Page_name "contents"), true) !navigated);
 
+
+  (* pen overlay regression (mark-map device failure): strokes committed
+     through pointer-event invocations must ACCUMULATE in the pushed tree —
+     starting or completing a new stroke must not drop earlier ones *)
+  let pen_paths node =
+    match children_of node |> fun ch -> ch.(7) with
+    | Plugin_ui.Canvas canvas ->
+        List.length (List.filter (fun child -> match child with
+          | Plugin_ui.Canvas_path _ -> true
+          | Plugin_ui.Canvas_node _ -> false) (Array.to_list canvas.children))
+    | _ -> -1 in
+  let pen_slot =
+    match children_of (tree_of ()) |> fun ch -> ch.(7) with
+    | Plugin_ui.Canvas canvas -> (
+        match canvas.on_pointer with
+        | Some slot -> slot
+        | None -> failwith "pen canvas has no on_pointer")
+    | _ -> failwith "child 7 is not the pen canvas" in
+  check "pen canvas starts empty" (pen_paths (tree_of ()) = 0);
+  let pointer phase x y =
+    fire pen_slot
+      (Json.Object
+        [ "type", Json.String phase
+        ; "x", Json.Number x
+        ; "y", Json.Number y
+        ; "deltaX", Json.Number 0.
+        ; "deltaY", Json.Number 0. ]) in
+  (* stroke one: down, several moves, up — the commit lands on up *)
+  pointer "down" 10. 10.;
+  pointer "move" 20. 15.;
+  pointer "move" 30. 20.;
+  pointer "up" 40. 25.;
+  spin (fun () -> pen_paths (tree_of ()) = 1);
+  check "first stroke committed" (pen_paths (tree_of ()) = 1);
+  (* stroke two: the earlier stroke must survive the new stroke's
+     in-progress flushes AND its commit *)
+  pointer "down" 100. 100.;
+  pointer "move" 110. 105.;
+  check "first stroke survives second stroke start" (pen_paths (tree_of ()) = 2);
+  pointer "move" 120. 110.;
+  pointer "up" 130. 115.;
+  spin (fun () -> pen_paths (tree_of ()) = 2);
+  check "both strokes committed" (pen_paths (tree_of ()) = 2);
+  (* ctrl+z through the key-event subscription path pops the last stroke *)
+  Plugin_runner.fire_event ~writes runner.Plugin_host.runner Plugin_protocol.Event_key
+    ~args:(Json.Object
+      [ "key", Json.String "z"
+      ; "code", Json.String "KeyZ"
+      ; "shift", Json.Bool false
+      ; "ctrl", Json.Bool true
+      ; "alt", Json.Bool false
+      ; "meta", Json.Bool false
+      ; "repeat", Json.Bool false ])
+    services reads;
+  spin (fun () -> pen_paths (tree_of ()) = 1);
+  check "ctrl+z undoes the last stroke" (pen_paths (tree_of ()) = 1);
+  (* q-close regression (device: runtime died with Unsupported): a surface
+     visibility mutation issued from inside an event callback must be
+     servicable and the runtime must survive *)
+  Plugin_runner.fire_event ~writes runner.Plugin_host.runner Plugin_protocol.Event_key
+    ~args:(Json.Object
+      [ "key", Json.String "q"
+      ; "code", Json.String "KeyQ"
+      ; "shift", Json.Bool false
+      ; "ctrl", Json.Bool false
+      ; "alt", Json.Bool false
+      ; "meta", Json.Bool false
+      ; "repeat", Json.Bool false ])
+    services reads;
+  (* events are FIFO: the press behind the q event only completes if the
+     q invocation itself did not kill the runtime *)
+  fire press_slot Json.Null;
+  check "runtime survives event-callback surface mutation"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
+  check "plugin still interactive after q-close mutation"
+    (text_is "count:12 text:g:testgraph enabled:false label:set" (tree_of ()));
+
   (* rapid user-driven events must queue and all land: a burst of presses
      exercises the busy/queued flush path that kills runtimes on device *)
   let burst = List.init 8 (fun _ ->
     observe (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:press_slot ~args:Json.Null services reads)) in
   List.iter (fun pending -> ignore (await pending)) burst;
-  spin (fun () -> text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
-  check "burst of rapid presses all land" (text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
+  spin (fun () -> text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
+  check "burst of rapid presses all land" (text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
 
   let invalid =
     task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
   check "unknown slot rejected" (invalid = Error Invalid_request);
-  check "plugin survives invalid slot" (text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
+  check "plugin survives invalid slot" (text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
 
   (* host-side settings write — the plugins manager path: the write must
      land in the session AND deliver the settings-changed event, whose
@@ -218,7 +296,7 @@ let run path =
         | parts -> List.exists (fun part -> part = "label:host") parts) in
   spin host_value_visible;
   check "host-side settings write re-renders with fresh values" (host_value_visible ());
-  check "host-side value visible" (text_is "count:19 text:g:testgraph enabled:false label:host" (tree_of ()));
+  check "host-side value visible" (text_is "count:20 text:g:testgraph enabled:false label:host" (tree_of ()));
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

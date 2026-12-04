@@ -98,48 +98,71 @@ let rec fingerprint node buffer =
       chr 'K';
       num (String.length uuid); chr ':'; str uuid;
       str (if editable then "1" else "0")
-  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_viewport; on_measure } ->
+  | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_viewport; on_measure } ->
+      (* canvas children are deliberately EXCLUDED: they reconcile through
+         the keyed collection inside the canvas renderer, so a child
+         update (a pen stroke gaining points mid-gesture) never remounts
+         the canvas element itself. Remounting the canvas mid-gesture
+         kills the native view holding the pointer capture — the up event
+         then never reaches the plugin, the stroke never commits, and the
+         next down replaces the in-progress stroke (observed on device as
+         earlier strokes vanishing and undo having nothing to pop). *)
       chr 'N';
       opt color background; chr ','; flt offset_x; chr ','; flt offset_y; chr ','; flt scale; chr ',';
       str (if pan_enabled then "1" else "0"); chr ',';
       str (match on_pointer with Some _ -> "1" | None -> "0");
       str (match on_viewport with Some _ -> "1" | None -> "0");
-      str (match on_measure with Some _ -> "1" | None -> "0");
-      num (Array.length children);
-      Array.iter
-        (fun child ->
-          chr ';';
-          match child with
-          | Canvas_node { key; measure; child; _ } ->
-              chr 'n';
-              num (String.length key); chr ':'; str key; chr ',';
-              str (if measure then "1" else "0"); chr ',';
-              (* x/y are lensed into the mounted wrapper: coordinate-only
-                 relayouts update in place instead of remounting the node
-                 and retriggering measurement. *)
-              fingerprint child buffer
-          | Canvas_path { key; x; y; commands; stroke; stroke_width } ->
-              chr 'p';
-              num (String.length key); chr ':'; str key; chr ',';
-              flt x; chr ','; flt y; chr ',';
-              color stroke; chr ','; flt stroke_width; chr ',';
-              num (Array.length commands);
-              Array.iter
-                (fun command ->
-                  chr ';';
-                  match command with
-                  | Move_to { x; y } -> chr 'm'; flt x; chr ','; flt y
-                  | Line_to { x; y } -> chr 'l'; flt x; chr ','; flt y
-                  | Cubic_to { x1; y1; x2; y2; x; y } ->
-                      chr 'c'; flt x1; chr ','; flt y1; chr ',';
-                      flt x2; chr ','; flt y2; chr ','; flt x; chr ','; flt y)
-                commands)
-        children
+      str (match on_measure with Some _ -> "1" | None -> "0")
 
 let fingerprint_string node =
   let buffer = Buffer.create 256 in
   fingerprint node buffer;
   Buffer.contents buffer
+
+(* per-child keyed identity: the child's stable key PLUS everything the
+   renderer cannot lens in place. A content change therefore remounts
+   only that child inside the keyed collection — the canvas element and
+   its sibling children (including any native view mid-pointer-capture)
+   are undisturbed. Node x/y stay excluded: coordinate-only relayouts
+   flow through the lensed position signals. *)
+let canvas_child_key (child : Plugin_ui.canvas_child) =
+  match child with
+  | Plugin_ui.Canvas_node positioned -> positioned.key
+  | Plugin_ui.Canvas_path path -> path.key
+
+let canvas_child_identity (child : Plugin_ui.canvas_child) =
+  let buffer = Buffer.create 128 in
+  (match child with
+   | Plugin_ui.Canvas_node { key; measure; child; _ } ->
+       Buffer.add_char buffer 'n';
+       Buffer.add_string buffer key; Buffer.add_char buffer ',';
+       Buffer.add_string buffer (if measure then "1" else "0");
+       Buffer.add_char buffer ',';
+       fingerprint child buffer
+   | Plugin_ui.Canvas_path { key; x; y; commands; stroke; stroke_width } ->
+       let num n = Buffer.add_string buffer (string_of_int n) in
+       let flt v = Buffer.add_string buffer (string_of_float v) in
+       Buffer.add_char buffer 'p';
+       Buffer.add_string buffer key; Buffer.add_char buffer ',';
+       flt x; Buffer.add_char buffer ',';
+       flt y; Buffer.add_char buffer ',';
+       Buffer.add_string buffer stroke; Buffer.add_char buffer ',';
+       flt stroke_width; Buffer.add_char buffer ',';
+       num (Array.length commands);
+       Array.iter
+         (fun (command : Plugin_ui.path_command) ->
+           Buffer.add_char buffer ';';
+           match command with
+           | Move_to { x; y } ->
+               Buffer.add_char buffer 'm'; flt x; Buffer.add_char buffer ','; flt y
+           | Line_to { x; y } ->
+               Buffer.add_char buffer 'l'; flt x; Buffer.add_char buffer ','; flt y
+           | Cubic_to { x1; y1; x2; y2; x; y } ->
+               Buffer.add_char buffer 'c'; flt x1; Buffer.add_char buffer ','; flt y1;
+               Buffer.add_char buffer ','; flt x2; Buffer.add_char buffer ','; flt y2;
+               Buffer.add_char buffer ','; flt x; Buffer.add_char buffer ','; flt y)
+         commands);
+  (canvas_child_key child, Buffer.contents buffer)
 
 let rec at_path root path =
   let open Plugin_ui in
@@ -419,14 +442,23 @@ let measurements_args measurements =
            (fun (key, frame) -> key, measurement_json frame)
            measurements) ]
 
-let canvas_node_position_axis tree path index axis fallback =
+(* keyed lookup: canvas children reconcile by their stable key, so the
+   position lens must follow the child across index shifts caused by
+   siblings mounting or unmounting (pen strokes append and pop at the
+   end, collapse toggles add and remove node subtrees) *)
+let canvas_node_position_axis tree path key axis fallback =
   match at_path tree path with
-  | Some (Plugin_ui.Canvas canvas)
-    when index >= 0 && index < Array.length canvas.children -> (
-      match canvas.children.(index) with
-      | Plugin_ui.Canvas_node positioned -> (
+  | Some (Plugin_ui.Canvas canvas) -> (
+      match
+        Array.find_opt
+          (fun child -> match child with
+            | Plugin_ui.Canvas_node positioned -> positioned.key = key
+            | Plugin_ui.Canvas_path _ -> false)
+          canvas.children
+      with
+      | Some (Plugin_ui.Canvas_node positioned) -> (
           match axis with `x -> positioned.x | `y -> positioned.y)
-      | Plugin_ui.Canvas_path _ -> fallback)
+      | _ -> fallback)
   | _ -> fallback
 
 let scaled_px zoom n =
@@ -653,34 +685,67 @@ let rec render_signaled dispatch tree_s path node =
           last_pointer := None;
           fire_pointer "cancel" detail
         in
+        (* keyed child reconciliation: the canvas element outlives its
+           children. Mid-gesture pen flushes only mount or update the
+           affected child — the canvas view holding the pointer capture
+           is never torn down, so the up event keeps arriving and strokes
+           commit. *)
+        let child_items =
+          Logseq_el.own ctx
+            (Signal.map
+               (fun tree ->
+                 match at_path tree path with
+                 | Some (Canvas canvas) -> Array.to_list canvas.children
+                 | _ -> Array.to_list children)
+               tree_s)
+        in
+        let child_index key =
+          let current = match at_path (Signal.get tree_s) path with
+            | Some (Canvas canvas) -> canvas.children
+            | _ -> children in
+          let rec loop index =
+            if index >= Array.length current then 0
+            else if canvas_child_key current.(index) = key then index
+            else loop (index + 1) in
+          loop 0 in
         let rendered =
-          Array.to_list children
-          |> List.mapi (fun index child ->
-               match child with
-               | Canvas_node { key; x; y; measure; child } ->
-                   let x_signal =
-                     Logseq_el.own ctx
-                       (Signal.map2
-                          (fun tree (offset_x, _, zoom) ->
-                            offset_x +. (canvas_node_position_axis tree path index `x x *. zoom))
-                          tree_s viewport_s)
-                   in
-                   let y_signal =
-                     Logseq_el.own ctx
-                       (Signal.map2
-                          (fun tree (_, offset_y, zoom) ->
-                            offset_y +. (canvas_node_position_axis tree path index `y y *. zoom))
-                          tree_s viewport_s)
-                   in
-                   let on_frame =
-                     if measure then Some (note_measurement key) else None
-                   in
-                   [ positioned_canvas_node_signal ?on_frame key x_signal y_signal
-                       (render_signaled dispatch tree_s (path @ [index]) (scale_node scale child)) ]
-               | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
-                   path_paint_element_viewport ctx viewport_s (x *. scale) (y *. scale)
-                     (scaled_commands scale commands) stroke (stroke_width *. scale))
-          |> List.concat
+          [ keyed
+              ~source:child_items
+              ~key:canvas_child_identity
+              ~cmp:(fun (key_a, fp_a) (key_b, fp_b) ->
+                match String.compare key_a key_b with
+                | 0 -> String.compare fp_a fp_b
+                | order -> order)
+              ~mount:(fun item ->
+                let child = Signal.get item in
+                match child with
+                | Canvas_node { key; x; y; measure; child } ->
+                    Lui_elements.scoped (fun child_ctx ->
+                      let x_signal =
+                        Logseq_el.own child_ctx
+                          (Signal.map2
+                             (fun tree (offset_x, _, zoom) ->
+                               offset_x +. (canvas_node_position_axis tree path key `x x *. zoom))
+                             tree_s viewport_s)
+                      in
+                      let y_signal =
+                        Logseq_el.own child_ctx
+                          (Signal.map2
+                             (fun tree (_, offset_y, zoom) ->
+                               offset_y +. (canvas_node_position_axis tree path key `y y *. zoom))
+                             tree_s viewport_s)
+                      in
+                      let on_frame =
+                        if measure then Some (note_measurement key) else None
+                      in
+                      positioned_canvas_node_signal ?on_frame key x_signal y_signal
+                        (render_signaled dispatch tree_s (path @ [child_index key]) (scale_node scale child)))
+                | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                    Lui_elements.scoped (fun child_ctx ->
+                      match path_paint_element_viewport child_ctx viewport_s (x *. scale) (y *. scale)
+                        (scaled_commands scale commands) stroke (stroke_width *. scale) with
+                      | element :: _ -> element
+                      | [] -> spacer [])) ]
         in
         match background with
         | Some background ->
