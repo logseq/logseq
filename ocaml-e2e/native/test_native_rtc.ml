@@ -166,8 +166,11 @@ let rename_current_page fixture driver new_name =
   let* _ = request fixture "type" [ "text", Js.Json.string new_name ] in
   let* _ = request fixture "wait" [] in
   let* () = driver.E2e_driver.press_key "Enter" in
-  let* _ = wait_visible_text fixture new_name in
-  Js.Promise.resolve ()
+  until ("current page title " ^ new_name) (fun () ->
+    let* current = state fixture in
+    match Driver.optional current "page" with
+    | Some page when Driver.string page "title" = new_name -> Js.Promise.resolve (Some ())
+    | _ -> Js.Promise.resolve None)
 
 let delete_current_page fixture =
   let* () = click_identifier fixture "toolbar-dots-btn" in
