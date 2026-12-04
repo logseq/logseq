@@ -499,7 +499,8 @@ let image_el ~src ~alt ~width ~height =
        [ Ui_components.with_props
            ([Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden] @ size_props)
            (row ~corner_radius:4 ~cross:`start
-              [image ~url:src ~alt ~loading:`lazy_ ~referrer_policy:`no_referrer []]) ])
+              [Ui_components.with_props size_props
+                 (image ~url:src ~alt ~loading:`lazy_ ~referrer_policy:`no_referrer [])]) ])
   else
     Lui_elements.mount context ?parent (D.el ~tag:"div" ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
@@ -2724,18 +2725,26 @@ and try_image s i =
             let meta_int key =
               match meta with
               | None -> None
-              | Some m -> (
-                try
-                  let p = String.index m ':' in
-                  ignore p;
-                  let toks = String.split_on_char ' ' m in
+              | Some m ->
+                  let toks =
+                    List.filter (fun t -> String.trim t <> "")
+                      (String.split_on_char ' ' m)
+                  in
                   let rec scan = function
-                    | k1 :: v :: _ when k1 = ":" ^ key -> int_of_string_opt (String.trim v)
+                    | k1 :: v :: _ when k1 = ":" ^ key ->
+                        let v = String.trim v in
+                        let v =
+                          if String.length v > 0 && v.[String.length v - 1] = ',' then
+                            String.sub v 0 (String.length v - 1)
+                          else v
+                        in
+                        (match float_of_string_opt v with
+                         | Some f -> Some (int_of_float (Float.round f))
+                         | None -> None)
                     | _ :: rest -> scan rest
                     | [] -> None
                   in
-                  scan (List.filter (fun t -> String.trim t <> "") toks)
-                with _ -> None)
+                  scan toks
             in
             let el =
               if
