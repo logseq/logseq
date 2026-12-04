@@ -2015,9 +2015,7 @@ let () =
                   fail_test ("missing inline property ident: " ^ body);
                 if not (Js.String.includes ~search:"First note" body) then
                   fail_test ("missing inline property value: " ^ body);
-                "[]"
-            | 4 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2041,10 +2039,10 @@ let () =
               |]
           in
           ignore (expect_cli_exit_zero "upsert block inline property" output);
-          if !step = 4 then Js.Promise.resolve pass
+          if !step = 3 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected four invoke requests, got %d" !step)));
+              (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
   test_promise
     "upsert block --blocks resolves closed default property values" (fun () ->
@@ -2081,9 +2079,7 @@ let () =
                   fail_test ("missing closed value entity id: " ^ body);
                 if Js.String.includes ~search:"block/name" body then
                   fail_test ("unresolved name lookup leaked: " ^ body);
-                "[]"
-            | 5 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2108,10 +2104,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block closed default property" output);
-          if !step = 5 then Js.Promise.resolve pass
+          if !step = 4 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected five invoke requests, got %d" !step)));
+              (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
   test_promise
     "upsert block --blocks sends open default property values as strings"
@@ -2147,9 +2143,7 @@ let () =
                   fail_test ("missing raw property value: " ^ body);
                 if Js.String.includes ~search:"block/name" body then
                   fail_test ("name lookup leaked into op: " ^ body);
-                "[]"
-            | 5 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2174,10 +2168,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block open default property" output);
-          if !step = 5 then Js.Promise.resolve pass
+          if !step = 4 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected five invoke requests, got %d" !step)));
+              (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
   test_promise "upsert block --blocks accepts tab-separated markdown" (fun () ->
       let step = ref 0 in
@@ -2204,11 +2198,7 @@ let () =
                   fail_test ("missing Child block title: " ^ body);
                 if Js.String.includes ~search:"-\\tParent" body then
                   fail_test ("markdown leaked as literal title: " ^ body);
-                "[]"
-            | 3 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
-            | 4 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",11]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10,11]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2233,10 +2223,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block tab-separated markdown" output);
-          if !step = 4 then Js.Promise.resolve pass
+          if !step = 2 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected four invoke requests, got %d" !step)));
+              (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
   test_promise "upsert block create delegates page ref parsing to worker" (fun () ->
       let step = ref 0 in
@@ -2254,9 +2244,7 @@ let () =
               when Js.String.includes ~search:"thread-api/apply-outliner-ops"
                      body ->
                 captured_apply_body := Some body;
-                "[]"
-            | 3 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2289,10 +2277,10 @@ let () =
           in
           expect_named_contains "raw editor operation" body "logseq.outliner/insert-blocks-input";
           expect_named_contains "page ref title" body "bar_page";
-          if !step = 3 then Js.Promise.resolve pass
+          if !step = 2 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected three invoke requests, got %d" !step)));
+              (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
   List.iter
     (fun (selector, message, expected_code) ->
@@ -2453,9 +2441,7 @@ let () =
                 if Js.String.includes ~search:ref_uuid body then
                   fail_test
                     ("unresolved block uuid leaked into property op: " ^ body);
-                "[]"
-            | 5 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2481,10 +2467,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block inline ref property" output);
-          if !step = 5 then Js.Promise.resolve pass
+          if !step = 4 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected five invoke requests, got %d" !step)));
+              (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
   test_promise
     "upsert block create resolves inline tags and uuid property refs" (fun () ->
@@ -2522,9 +2508,7 @@ let () =
                 if Js.String.includes ~search:ref_uuid body then
                   fail_test
                     ("unresolved block uuid leaked into property op: " ^ body);
-                "[]"
-            | 5 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2549,10 +2533,10 @@ let () =
               |]
           in
           ignore (expect_cli_exit_zero "upsert block inline ref tags" output);
-          if !step = 5 then Js.Promise.resolve pass
+          if !step = 4 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected five invoke requests, got %d" !step)));
+              (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
   test_promise "upsert block create resolves date property values by page name"
     (fun () ->
@@ -2596,10 +2580,7 @@ let () =
                 if Js.String.includes ~search:"2026-09-23" body then
                   fail_test
                     ("unresolved journal name leaked into property op: " ^ body);
-                "[]"
-            | _ when Js.String.includes ~search:"thread-api/pull" body ->
-                mark "pull";
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
                 "")
@@ -2623,10 +2604,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block date property" output);
-          if Hashtbl.length seen = 6 then Js.Promise.resolve pass
+          if Hashtbl.length seen = 5 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected six invoke requests, got %d"
+              (Printf.sprintf "expected five invoke requests, got %d"
                  (Hashtbl.length seen))));
 
   test_promise "upsert block create coerces datetime property values to epoch ms"
@@ -2657,9 +2638,7 @@ let () =
                 if Js.String.includes ~search:"2026-09-23" body then
                   fail_test
                     ("unparsed datetime string leaked into property op: " ^ body);
-                "[]"
-            | 4 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2684,10 +2663,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block datetime property" output);
-          if !step = 4 then Js.Promise.resolve pass
+          if !step = 3 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected four invoke requests, got %d" !step)));
+              (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
   test_promise "upsert block create rejects invalid datetime property values"
     (fun () ->
@@ -2784,9 +2763,7 @@ let () =
                   fail_test
                     ("insert target was not rewritten to created page uuid: "
                    ^ body);
-                "[]"
-            | 7 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2811,10 +2788,10 @@ let () =
           in
           ignore
             (expect_cli_exit_zero "upsert block created page title case" output);
-          if !step = 7 then Js.Promise.resolve pass
+          if !step = 6 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected seven invoke requests, got %d" !step)));
+              (Printf.sprintf "expected six invoke requests, got %d" !step)));
 
   test_promise "upsert block rolls back created pages when apply fails"
     (fun () ->
@@ -2938,10 +2915,7 @@ let () =
                   fail_test ("insert target is not the live page: " ^ body);
                 if Js.String.includes ~search:dead_uuid body then
                   fail_test ("recycled page uuid leaked into ops: " ^ body);
-                "[]"
-            | _ when Js.String.includes ~search:"thread-api/pull" body ->
-                mark "pull";
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
                 "")
@@ -2964,10 +2938,10 @@ let () =
               |]
           in
           ignore (expect_cli_exit_zero "upsert block live over recycled" output);
-          if Hashtbl.length seen = 3 then Js.Promise.resolve pass
+          if Hashtbl.length seen = 2 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected three invoke requests, got %d"
+              (Printf.sprintf "expected two invoke requests, got %d"
                  (Hashtbl.length seen))));
 
   test_promise "upsert block --content delegates hashtag parsing to worker" (fun () ->
@@ -2994,10 +2968,7 @@ let () =
                   fail_test ("literal hashtag dropped from title: " ^ body);
                 if Js.String.includes ~search:"block/tags" body then
                   fail_test ("--content gained tag metadata: " ^ body);
-                "[]"
-            | _ when Js.String.includes ~search:"thread-api/pull" body ->
-                mark "pull";
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test ("unexpected request: " ^ body);
                 "")
@@ -3020,10 +2991,10 @@ let () =
               |]
           in
           ignore (expect_cli_exit_zero "upsert block literal hashtag" output);
-          if Hashtbl.length seen = 3 then Js.Promise.resolve pass
+          if Hashtbl.length seen = 2 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected three invoke requests, got %d"
+              (Printf.sprintf "expected two invoke requests, got %d"
                  (Hashtbl.length seen))));
 
   test_promise "update block resolves string update property names by title"
@@ -3157,9 +3128,7 @@ let () =
                        body
                     && Js.String.includes ~search:"png" body)
                 then fail_test "missing asset type metadata";
-                "[]"
-            | 4 when Js.String.includes ~search:"thread-api/pull" body ->
-                "[\"^ \",\"~:db/id\",10]"
+                "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -3195,9 +3164,9 @@ let () =
               (Printf.sprintf
                  "expected CLI upsert asset to exit 0, got %d\n%s\n%s"
                  output.code output.stdout output.stderr)
-          else if !step <> 4 then
+          else if !step <> 3 then
             finish_with_error
-              (Printf.sprintf "expected four invoke requests, got %d" !step)
+              (Printf.sprintf "expected three invoke requests, got %d" !step)
           else if
             not
               (Js.String.includes

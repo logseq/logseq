@@ -110,10 +110,11 @@
                   (= state-graph-uuid remote-graph-uuid))))))
 
 (defn local-graph-sync-button
-  [graph]
+  [graph downloading?]
   (ui/tooltip
    (shui/button-ghost-icon :cloud
                            {:class "local-graph-sync-btn"
+                            :disabled downloading?
                             :on-click #(repo/upload-local-graph-with-confirm! graph)})
    (t :graph/use-sync-beta)
    {:trigger-props {:as-child true}}))
@@ -526,6 +527,7 @@
   (let [electron-mac? (and util/mac? (util/electron?))
         rtc-graphs (rfx/use-sub [:rtc/graphs])
         rtc-state (rfx/use-sub [:rtc/state])
+        downloading? (boolean (rfx/use-sub [:rtc/downloading-graph-uuid]))
         db-rtc-uuid (use-db-rtc-uuid current-repo)
         default-home-page (get-in (state/config-for-repo (rfx/use-sub [:config])
                                                          (state/get-current-repo))
@@ -596,7 +598,7 @@
        (search-index-progress)
 
        (when-let [graph (current-local-uploadable-graph db-rtc-uuid)]
-         (local-graph-sync-button graph))
+         (local-graph-sync-button graph downloading?))
 
        (when (and (not= (state/get-current-route) :home)
                   (not custom-home-page?))

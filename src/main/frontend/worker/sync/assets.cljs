@@ -19,6 +19,10 @@
 (defonce *repo->missing-asset-upload-files
   (atom {}))
 
+(defonce ^:private *snapshot-asset-downloads (atom #{}))
+
+;; Each in-flight download buffers its full response before decoding and writing.
+(def ^:private snapshot-asset-download-parallelism 4)
 (def ^:private remote-asset-download-parallelism 10)
 
 (defn graph-aes-key
@@ -437,29 +441,29 @@
   [repo asset-uuid {:keys [current-client-f enqueue-asset-task-f broadcast-rtc-state!-f]}]
   (when-let [client (current-client-f repo)]
     (when-let [graph-id (:graph-id client)]
-      (enqueue-asset-task-f
-       client
-       #(when-let [conn (worker-state/get-datascript-conn repo)]
-          (when-let [ent (d/entity @conn [:block/uuid asset-uuid])]
-            (let [asset-type (:logseq.property.asset/type ent)
-                  asset-id (str asset-uuid)
-                  should-download? (and (seq asset-type)
-                                        (:logseq.property.asset/remote-metadata ent))]
-              (-> (p/let [meta (when should-download?
-                                 (platform/asset-stat (platform/current)
-                                                      repo
-                                                      (asset-file-name asset-id asset-type)))
-                          missing-local? (and should-download? (nil? meta))
-                          _ (when missing-local?
-                              (download-remote-asset! repo graph-id asset-uuid asset-type))
-                          _ (when missing-local?
-                              (client-op/remove-asset-op repo asset-uuid))
-                          _ (when missing-local?
-                              (broadcast-rtc-state!-f client))]
-                    nil)
-                  (p/catch (fn [e]
-                             (log-request-asset-download-failed! repo asset-uuid e)
-                             (p/rejected e)))))))))))
+      (some-> (enqueue-asset-task-f
+               client
+               #(when-let [conn (worker-state/get-datascript-conn repo)]
+                  (when-let [ent (d/entity @conn [:block/uuid asset-uuid])]
+                    (let [asset-type (:logseq.property.asset/type ent)
+                          asset-id (str asset-uuid)
+                          should-download? (and (seq asset-type)
+                                                (:logseq.property.asset/remote-metadata ent))]
+                      (p/let [meta (when should-download?
+                                     (platform/asset-stat (platform/current)
+                                                          repo
+                                                          (asset-file-name asset-id asset-type)))
+                              missing-local? (and should-download? (nil? meta))
+                              _ (when missing-local?
+                                  (download-remote-asset! repo graph-id asset-uuid asset-type))
+                              _ (when missing-local?
+                                  (client-op/remove-asset-op repo asset-uuid))
+                              _ (when missing-local?
+                                  (broadcast-rtc-state!-f client))]
+                        nil)))))
+              (p/catch (fn [error]
+                         (log-request-asset-download-failed! repo asset-uuid error)
+                         (throw error)))))))
 
 (defn- remote-asset-download-candidates
   [db]
@@ -478,8 +482,8 @@
                     :asset-type asset-type}))))
        (sort-by (comp str :asset-uuid))))
 
-(defn download-remote-assets-if-missing!
-  [repo graph-id candidates]
+(defn- <download-remote-assets-if-missing!
+  [repo graph-id candidates parallelism]
   (let [candidates (->> candidates
                         (filter (fn [{:keys [asset-uuid asset-type]}]
                                   (and asset-uuid (seq asset-type))))
@@ -518,12 +522,17 @@
                                     (swap! result update :failed inc)
                                     (log-request-asset-download-failed! repo asset-uuid e)
                                     nil))
-                         (p/then (fn [_] (worker)))))
+                         (p/then (fn [_]
+                                   (p/let [_ (p/delay 0)]
+                                     (worker))))))
                    (p/resolved nil)))]
     (p/let [_ (p/all (mapv (fn [_] (worker))
-                           (range (min remote-asset-download-parallelism
-                                       (count candidates)))))]
+                           (range (min parallelism (count candidates)))))]
       @result)))
+
+(defn download-remote-assets-if-missing!
+  [repo graph-id candidates]
+  (<download-remote-assets-if-missing! repo graph-id candidates remote-asset-download-parallelism))
 
 (defn remote-asset-download-candidates-in-tx
   [db tx-data]
@@ -538,8 +547,27 @@
 (defn download-missing-remote-assets!
   [repo graph-id]
   (if-let [conn (worker-state/get-datascript-conn repo)]
-    (download-remote-assets-if-missing!
-     repo graph-id (remote-asset-download-candidates @conn))
+    (<download-remote-assets-if-missing!
+     repo graph-id (remote-asset-download-candidates @conn) snapshot-asset-download-parallelism)
     (p/rejected (ex-info "datascript connection not found"
                          {:repo repo
                           :graph-id graph-id}))))
+
+(defn resume-pending-snapshot-assets!
+  [repo graph-id]
+  (let [download [repo graph-id]]
+    (when (and (= :electron (get-in (platform/current) [:env :owner-source]))
+               (seq graph-id)
+               (= graph-id (client-op/get-pending-snapshot-assets repo))
+               (not (contains? @*snapshot-asset-downloads download)))
+      (swap! *snapshot-asset-downloads conj download)
+      ;; Worker shutdown can drain active writes without waiting for the transfer.
+      (-> (p/let [_ (p/delay 0)
+                  {:keys [failed]} (download-missing-remote-assets! repo graph-id)]
+            (when (zero? failed)
+              (client-op/clear-pending-snapshot-assets! repo graph-id)))
+          (p/catch (fn [error]
+                     (log/warn :db-sync/background-asset-download-failed
+                               {:repo repo :error error})))
+          (p/finally #(swap! *snapshot-asset-downloads disj download)))))
+  nil)

@@ -11,6 +11,7 @@
             [frontend.image :as image]
             [frontend.state :as state]
             [frontend.util :as util]
+            [lambdaisland.glogi :as log]
             [logseq.common.path :as path]
             [logseq.db :as ldb]
             [promesa.core :as p]))
@@ -136,24 +137,31 @@
 (defn- <canvas-from-blob
   [blob max-dim]
   (if (exists? js/createImageBitmap)
-    (p/let [bitmap (js/createImageBitmap blob #js {:imageOrientation "from-image"})
-            width (.-width bitmap)
-            height (.-height bitmap)
-            scale (min 1 (/ max-dim (max width height)))
-            target-width (js/Math.round (* width scale))
-            target-height (js/Math.round (* height scale))
-            canvas (js/document.createElement "canvas")
-            ctx ^js (.getContext canvas "2d")]
-      (set! (.-width canvas) target-width)
-      (set! (.-height canvas) target-height)
-      (set! (.-imageSmoothingEnabled ctx) true)
-      (set! (.-imageSmoothingQuality ctx) "high")
-      (.drawImage ctx bitmap 0 0 target-width target-height)
-      (when (.-close bitmap)
-        (.close bitmap))
-      canvas)
+    (p/let [bitmap (p/catch (js/createImageBitmap blob #js {:imageOrientation "from-image"})
+                            (fn [error]
+                              (when-not (= "InvalidStateError" (.-name error))
+                                (throw error))))]
+      (when bitmap
+        (try
+          (let [width (.-width bitmap)
+                height (.-height bitmap)
+                scale (min 1 (/ max-dim (max width height)))
+                target-width (js/Math.round (* width scale))
+                target-height (js/Math.round (* height scale))
+                canvas (js/document.createElement "canvas")
+                ctx ^js (.getContext canvas "2d")]
+            (when ctx
+              (set! (.-width canvas) target-width)
+              (set! (.-height canvas) target-height)
+              (set! (.-imageSmoothingEnabled ctx) true)
+              (set! (.-imageSmoothingQuality ctx) "high")
+              (.drawImage ctx bitmap 0 0 target-width target-height)
+              canvas))
+          (finally
+            (when (.-close bitmap)
+              (.close bitmap))))))
     (p/create
-     (fn [resolve reject]
+     (fn [resolve _reject]
        (let [img (js/Image.)
              url (js/URL.createObjectURL blob)]
          (set! (.-onload img)
@@ -165,19 +173,21 @@
                                         max-dim
                                         max-dim)))
          (set! (.-onerror img)
-               (fn [error]
+               (fn [_error]
                  (js/URL.revokeObjectURL url)
-                 (reject error)))
+                 (resolve nil)))
          (set! (.-src img) url))))))
 
 (defn- <build-image-uploads
   [asset-uuid asset-type title blob content-type]
   (p/let [variant-promises (map (fn [size]
-                                  (p/let [canvas (<canvas-from-blob blob size)
-                                          blob' (<canvas->blob canvas content-type publish-image-quality)]
-                                    (when blob'
-                                      {:variant size
-                                       :blob blob'})))
+                                  (p/let [canvas (<canvas-from-blob blob size)]
+                                    (when canvas
+                                      (p/let [blob' (<canvas->blob canvas content-type publish-image-quality)]
+                                        (when blob'
+                                          {:variant size
+                                           :width (.-width canvas)
+                                           :blob blob'})))))
                                 publish-image-variant-sizes)
           variants (p/then (p/all variant-promises)
                            (fn [entries]
@@ -187,9 +197,11 @@
             largest (last sorted)
             uploads (vec (concat [(assoc largest :variant nil)] sorted))]
         (p/all
-         (map (fn [{:keys [variant blob]}]
+         (map (fn [{:keys [variant width blob]}]
                 (p/let [checksum (<blob-checksum blob)]
                   {:asset_uuid (asset-uuid-with-variant asset-uuid variant)
+                   :variant variant
+                   :width width
                    :asset_type asset-type
                    :content_type content-type
                    :checksum checksum
@@ -255,6 +267,25 @@
                    (and (:logseq.property.asset/type entity)
                         (:block/uuid entity)))))))
 
+(defn- <upload-image-variants!
+  [graph-uuid token asset-uuid uploads <upload-original!]
+  (p/let [results (p/all
+                   (map (fn [{:keys [variant width] :as upload}]
+                          (-> (p/let [resp (<upload-blob-asset! graph-uuid token upload)]
+                                (if (.-ok resp)
+                                  [(or variant "base") width]
+                                  (do (log/warn :publish/asset-upload-failed
+                                                {:asset asset-uuid :status (.-status resp)})
+                                      nil)))
+                              (p/catch (fn [error]
+                                         (log/warn :publish/asset-upload-error error)
+                                         nil))))
+                        uploads))
+          variants (into {} (keep identity) results)
+          _ (when-not (contains? variants "base") (<upload-original!))]
+    (when (seq variants)
+      [asset-uuid variants])))
+
 (defn- <upload-asset!
   [repo graph-uuid asset]
   (let [asset-type (:logseq.property.asset/type asset)
@@ -267,47 +298,40 @@
               asset-path (path/path-join "assets" (str asset-uuid "." asset-type))
               content (fs/read-file-raw repo-dir asset-path {})
               content-type (asset-content-type asset-type)]
-        (if (image-asset? asset-type)
-          (p/let [blob (js/Blob. (array content) (clj->js {:type content-type}))
-                  uploads (<build-image-uploads asset-uuid asset-type (:block/title asset) blob content-type)]
-            (if (seq uploads)
-              (p/let [responses (p/all (map (fn [upload]
-                                              (<upload-blob-asset! graph-uuid token upload))
-                                            uploads))]
-                (doseq [resp responses]
-                  (when-not (.-ok resp)
-                    (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)})))
-                (last responses))
-              (p/let [meta {:graph graph-uuid
-                            :asset_uuid asset-uuid
-                            :asset_type asset-type
-                            :checksum (:logseq.property.asset/checksum asset)
-                            :size (:logseq.property.asset/size asset)
-                            :title (:block/title asset)}
-                      resp (<upload-raw-asset! token meta content-type content)]
-                (when-not (.-ok resp)
-                  (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)}))
-                resp)))
-          (p/let [meta {:graph graph-uuid
-                        :asset_uuid asset-uuid
-                        :asset_type asset-type
-                        :checksum (:logseq.property.asset/checksum asset)
-                        :size (:logseq.property.asset/size asset)
-                        :title (:block/title asset)}
-                  resp (<upload-raw-asset! token meta content-type content)]
-            (when-not (.-ok resp)
-              (js/console.warn "Asset publish failed" {:asset asset-uuid :status (.-status resp)}))
-            resp))))))
+        (let [meta {:graph graph-uuid
+                    :asset_uuid asset-uuid
+                    :asset_type asset-type
+                    :checksum (:logseq.property.asset/checksum asset)
+                    :size (:logseq.property.asset/size asset)
+                    :title (:block/title asset)}
+              log-error (fn [error]
+                          (log/warn :publish/asset-upload-error error)
+                          nil)
+              <upload-original! (fn []
+                                  (-> (p/let [resp (<upload-raw-asset! token meta content-type content)]
+                                        (when-not (.-ok resp)
+                                          (log/warn :publish/asset-upload-failed
+                                                    {:asset asset-uuid :status (.-status resp)}))
+                                        nil)
+                                      (p/catch log-error)))]
+          (if (image-asset? asset-type)
+            (p/let [blob (js/Blob. (array content) (clj->js {:type content-type}))
+                    uploads (<build-image-uploads asset-uuid asset-type (:block/title asset) blob content-type)]
+              (if (seq uploads)
+                (<upload-image-variants! graph-uuid token asset-uuid uploads <upload-original!)
+                (<upload-original!)))
+            (<upload-original!)))))))
 
 (defn- <upload-assets!
   [repo graph-uuid payload]
   (let [assets (asset-entities-from-payload payload)]
-    (when (seq assets)
-      (p/all (map (fn [asset]
-                    (p/catch (<upload-asset! repo graph-uuid asset)
-                             (fn [error]
-                               (js/console.warn "Asset publish error" error))))
-                  assets)))))
+    (p/let [results (p/all (map (fn [asset]
+                                (p/catch (<upload-asset! repo graph-uuid asset)
+                                         (fn [error]
+                                           (log/warn :publish/asset-upload-error error)
+                                           nil)))
+                              assets))]
+      (into {} (keep identity) results))))
 
 (defn- <upload-custom-publish-assets!
   [repo graph-uuid]
@@ -373,10 +397,12 @@
                                      :body (ldb/write-transit-str publish-body)}))]
       (if (.-ok resp)
         resp
-        (p/let [body (.text resp)]
+        (p/let [status (.-status resp)
+                error (when (= 400 status)
+                        (p/catch (.json resp) (constantly nil)))]
           (throw (ex-info "Publish failed"
-                          {:status (.-status resp)
-                           :body body})))))))
+                          {:status status
+                           :code (when error (aget error "code"))})))))))
 
 (defn publish-page!
   "Prepares and uploads the publish payload for a page."
@@ -389,10 +415,10 @@
         (if payload
           (p/let [graph-id (or (:graph-uuid payload)
                                (<get-graph-uuid repo))]
-            (-> (p/let [_ (<upload-assets! repo graph-id payload)
+            (-> (p/let [image-variants (<upload-assets! repo graph-id payload)
                         custom-assets (<upload-custom-publish-assets! repo graph-id)]
-                  (<post-publish! payload {:password password
-                                           :custom-assets custom-assets}))
+                  (<post-publish! (assoc payload :image-variants image-variants)
+                                  {:password password :custom-assets custom-assets}))
                 (p/then (fn [resp]
                           (p/let [json (.json resp)
                                   data (bean/->clj json)]
@@ -420,8 +446,11 @@
                                  :success
                                  false))))))
                 (p/catch (fn [error]
-                           (js/console.error error)
-                           (notification/show! (t :publish/publish-error) :error)))))
+                           (if (= "password-too-long" (:code (ex-data error)))
+                             :publish/password-too-long
+                             (do
+                               (js/console.error error)
+                               (notification/show! (t :publish/publish-error) :error)))))))
           (notification/show! (t :publish/publish-error) :error)))
       (notification/show! (t :publish/invalid-page-error) :error))))
 

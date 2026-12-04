@@ -466,11 +466,17 @@ let pull_entity config repo selector lookup =
     ~selector:(Edn_util.expect_vector_t "add pull selector" selector)
     ~lookup
 
-let apply_outliner_ops ?stress_uuids config repo ops =
+let apply_outliner_ops ?(created_uuids = Vec.empty) ?stress_uuids config repo ops =
   let options =
     if Vec.length ops > 1 then
       Vec.singleton (kw "outliner-op", kw "apply-outliner-ops")
     else Vec.empty
+  in
+  let options =
+    if Vec.is_empty created_uuids then options
+    else
+      Vec.push_back options
+        (kw "cli/created-block-uuids", Edn_util.vector_vec (Vec.map Edn_util.uuid created_uuids))
   in
   let options =
     match stress_uuids with
@@ -666,6 +672,7 @@ let insert_opts = function
              (kw "sibling?", Edn_util.bool false);
              (kw "bottom?", Edn_util.bool true);
              (kw "keep-uuid?", Edn_util.bool true);
+             (kw "replace-empty-target?", Edn_util.bool false);
              (kw "outliner-op", kw "insert-blocks");
            |])
   | First_child ->
@@ -682,6 +689,7 @@ let insert_opts = function
            [|
              (kw "sibling?", Edn_util.bool true);
              (kw "keep-uuid?", Edn_util.bool true);
+             (kw "replace-empty-target?", Edn_util.bool false);
              (kw "outliner-op", kw "insert-blocks");
            |])
 
@@ -856,54 +864,50 @@ let create_tree_error_context ~target_uuid ~apply_snapshot ~uuids ~failed_uuid
                 (kw "lookup-at-ms", from lookup_result "stress/at-ms");
               |]) ))
 
-let resolve_created_ids ?stress_trace config repo uuids =
+let resolve_created_ids ?stress_trace config repo response uuids =
   let open Cli_effect in
-  let rec loop acc remaining =
+  let ids =
+    Option.bind (Edn_util.get response "cli/created-block-ids") Edn_util.as_vector
+    |> Option.value ~default:Vec.empty
+  in
+  let rec loop acc index remaining =
     match Vec.pop_front remaining with
     | None -> pure (Ok acc)
     | Some (uuid, rest) ->
-        let lookup = block_uuid_lookup uuid in
-        let lookup =
-          match stress_trace with
-          | None -> lookup
-          | Some (requested, _, _) ->
-              Edn_util.map_vec
-                (Vec.of_array
-                   [| (kw "stress/lookup", lookup);
-                      (kw "stress/create-tree-uuids", requested) |])
-        in
-        bind (pull_entity config repo created_id_selector lookup)
-          (fun result ->
-            let entity =
-              match stress_trace with
-              | None -> result
-              | Some _ ->
-                  Edn_util.get result "stress/entity"
-                  |> Option.value ~default:Edn_util.nil
+        (match Option.bind (Vec.nth_opt ids index) Edn_util.as_int64 with
+        | Some id -> loop (Vec.push_back acc id) (index + 1) rest
+        | None ->
+            let error ?context () =
+              pure
+                (Error
+                   (Error.make ?context Error.Add_id_resolution_failed
+                      "unable to resolve created ids"))
             in
-            match id_of_entity entity with
-            | Some id -> loop (Vec.push_back acc id) rest
-            | None ->
-                let context =
-                  Option.map
-                    (fun (uuids, target_uuid, apply_snapshot) ->
-                      create_tree_error_context ~target_uuid ~apply_snapshot
-                        ~uuids ~failed_uuid:uuid result)
-                    stress_trace
+            match stress_trace with
+            | None -> error ()
+            | Some (requested, target_uuid, apply_snapshot) ->
+                let lookup =
+                  Edn_util.map_vec
+                    (Vec.of_array
+                       [| (kw "stress/lookup", block_uuid_lookup uuid);
+                          (kw "stress/create-tree-uuids", requested) |])
                 in
-                pure
-                  (Error
-                     (Error.make ?context Error.Add_id_resolution_failed
-                        "unable to resolve created ids")))
+                bind (pull_entity config repo created_id_selector lookup)
+                  (fun result ->
+                    let context =
+                      create_tree_error_context ~target_uuid ~apply_snapshot
+                        ~uuids:requested ~failed_uuid:uuid result
+                    in
+                    error ~context ()))
   in
-  loop Vec.empty uuids
+  loop Vec.empty 0 uuids
 
 let target_not_found_error () =
   Error.make Error.Target_not_found "target block not found"
 
-let resolve_created_ids_or_target_error ?stress_trace config repo target_uuid uuids =
+let resolve_created_ids_or_target_error ?stress_trace config repo target_uuid response uuids =
   let open Cli_effect in
-  bind (resolve_created_ids ?stress_trace config repo uuids) (fun result ->
+  bind (resolve_created_ids ?stress_trace config repo response uuids) (fun result ->
       match (result, target_uuid) with
       | Error err, Some uuid when err.Error.code = Error.Add_id_resolution_failed ->
           bind
@@ -1500,7 +1504,7 @@ let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
                               in
                               bind
                                 (catch
-                                   (apply_outliner_ops ?stress_uuids invoke_config
+                                   (apply_outliner_ops ~created_uuids:uuids ?stress_uuids invoke_config
                                       action.repo ops)
                                    (fun exn ->
                                      bind
@@ -1519,7 +1523,7 @@ let execute_add_block_request ~extra_ops ?(dry_run = false) action config mode =
                                 bind
                                   (resolve_created_ids_or_target_error
                                      ?stress_trace invoke_config action.repo
-                                     target_uuid uuids) (function
+                                     target_uuid apply_result uuids) (function
                                   | Error err ->
                                       pure
                                         (Cli_result.error

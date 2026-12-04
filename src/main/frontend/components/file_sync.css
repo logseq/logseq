@@ -1,5 +1,4 @@
 :root {
-  --ls-color-file-sync-error: var(--color-red-600);
   --ls-color-file-sync-pending: var(--color-yellow-600);
   --ls-color-file-sync-idle: var(--color-green-600);
 }
@@ -9,8 +8,7 @@
       .ui__button.cloud {
           @apply relative;
 
-          &.on,
-          &.failed {
+          &.on {
               @apply after:content-['*'];
 
               &:after {
@@ -36,11 +34,6 @@
                       background-color: var(--ls-color-file-sync-idle);
                   }
               }
-          }
-
-          &.on.failed:after,
-          &.failed:after {
-              background-color: var(--ls-color-file-sync-error);
           }
       }
 

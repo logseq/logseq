@@ -181,20 +181,12 @@
   (-> (p/do!
        (when-let [search-db (worker-state/get-sqlite-conn repo :search)]
          (search/truncate-table! search-db))
-       (rtc-log-and-state/rtc-log :rtc.log/download
-                                  {:sub-type :download-progress
-                                   :graph-uuid graph-id
-                                   :message "Saving data to DB"})
        (->
         (if-let [rehydrate-f (@thread-api/*thread-apis :thread-api/db-sync-rehydrate-large-titles)]
           (rehydrate-f repo graph-id)
           (fail-fast :db-sync/missing-field {:field :thread-api/db-sync-rehydrate-large-titles}))
         (p/catch (fn [error]
                    (log/error ::rehydrate-large-title-failed error))))
-       (rtc-log-and-state/rtc-log :rtc.log/download
-                                  {:sub-type :download-completed
-                                   :graph-uuid graph-id
-                                   :message "Graph is ready!"})
        (when-let [^js db (worker-state/get-sqlite-conn repo :db)]
          (.exec db "PRAGMA wal_checkpoint(TRUNCATE)"))
        (client-op/update-local-tx repo remote-tx)
@@ -221,28 +213,33 @@
   (worker-util/get-pool-name (str "download-import-" repo)))
 
 (defn- close-import-state!
-  [{:keys [rows-db rows-pool]}]
-  (when rows-db
-    (try
-      (.close rows-db)
-      (catch :default _)))
-  (when rows-pool
-    (-> (platform/remove-storage-pool! (platform/current) rows-pool)
-        (p/catch (fn [_] nil)))))
+  [{:keys [rows-db rows-pool rows-opening]}]
+  (if rows-opening
+    (.then rows-opening close-import-state! (constantly nil))
+    (do
+      (when rows-db
+        (try
+          (.close rows-db)
+          (catch :default error
+            (log/error :db-sync/close-import-db-failed error))))
+      (when rows-pool
+        (-> (platform/remove-storage-pool! (platform/current) rows-pool)
+            (p/catch (fn [error]
+                       (log/error :db-sync/remove-import-pool-failed error))))))))
 
 (defn close-import-state-for-repo!
   [repo]
   (when-let [state @*import-state]
     (when (= repo (:repo state))
-      (close-import-state! state)
-      (reset! *import-state nil))))
+      (reset! *import-state nil)
+      (close-import-state! state))))
 
 (defn- clear-import-state!
   [import-id]
   (when-let [state @*import-state]
     (when (= import-id (:import-id state))
-      (close-import-state! state)
-      (reset! *import-state nil))))
+      (reset! *import-state nil)
+      (close-import-state! state))))
 
 (defn- require-import-state!
   [repo graph-id import-id]
@@ -279,39 +276,22 @@
 
 (defn- <create-import-temp-db!
   [repo]
-  (if-let [sqlite @worker-state/*sqlite]
-    (let [current-platform (platform/current)
-          pool-name (import-temp-pool-name repo)]
-      (p/let [pool (platform/install-storage-pool current-platform sqlite pool-name)
-              path (platform/resolve-db-path current-platform pool-name pool "/download-import.sqlite")
-              db (platform/sqlite-open current-platform
-                                       {:sqlite sqlite
-                                        :pool pool
-                                        :path path
-                                        :mode "c"})]
-        (common-sqlite/create-kvs-table! db)
-        {:rows-db db
-         :rows-path path
-         :rows-pool pool}))
-    (fail-fast :db-sync/missing-field {:repo repo :field :sqlite})))
+  (p/let [{:keys [db pool]} (sync-temp-sqlite/<create-temp-sqlite-db!
+                            (import-temp-pool-name repo) "/download-import.sqlite")]
+    {:rows-db db :rows-pool pool}))
 
 (defn- <ensure-import-rows-db!
-  [{:keys [import-id repo rows-db] :as state}]
+  [{:keys [import-id repo graph-id rows-db rows-opening] :as state}]
   (if rows-db
     (p/resolved state)
-    (p/let [{:keys [rows-db rows-path rows-pool]} (<create-import-temp-db! repo)]
-      (swap! *import-state
-             (fn [current]
-               (if (= import-id (:import-id current))
-                 (assoc current
-                        :rows-db rows-db
-                        :rows-path rows-path
-                        :rows-pool rows-pool)
-                 current)))
-      (assoc state
-             :rows-db rows-db
-             :rows-path rows-path
-             :rows-pool rows-pool))))
+    (let [opening (or rows-opening (<create-import-temp-db! repo))]
+      (when-not rows-opening
+        (swap! *import-state assoc :rows-opening opening))
+      (p/let [storage opening]
+        (let [current (require-import-state! repo graph-id import-id)
+              ready (merge (dissoc current :rows-opening) storage)]
+          (reset! *import-state ready)
+          ready)))))
 
 (defn- datom->tx
   [{:keys [e a v]}]
@@ -401,66 +381,80 @@
                                              (str "Importing data " imported-datoms))}))))
 
 (defn- <replay-imported-rows!
-  [{:keys [conn rows-db aes-key graph-e2ee? graph-id import-id]}]
-  (if (nil? rows-db)
-    (p/resolved nil)
-    (let [source-storage (sync-temp-sqlite/new-temp-sqlite-storage rows-db)
-          source-conn (common-sqlite/get-storage-conn source-storage db-schema/schema)]
-      (p/loop [remaining (seq (snapshot-datoms-in-import-order source-conn))]
-        (if (seq remaining)
-          (let [[batch remaining'] (take-import-datoms-batch remaining snapshot-import-datoms-batch-size)]
-            (p/let [_ (import-datoms-batch! conn aes-key graph-e2ee? batch)
-                    _ (log-import-progress! graph-id import-id (count batch))
-                    _ (<yield-next-tick)]
-              (p/recur remaining')))
-          (p/resolved nil))))))
+  [{:keys [conn rows-db aes-key graph-e2ee? graph-id import-id repo]}]
+  (let [source-storage (sync-temp-sqlite/new-temp-sqlite-storage rows-db)
+        source-conn (common-sqlite/get-storage-conn source-storage db-schema/schema)]
+    ;; The snapshot is rebuilt in batches, then persisted once as a complete database.
+    (swap! conn assoc :skip-store? true)
+    (-> (p/loop [remaining (seq (snapshot-datoms-in-import-order source-conn))]
+          (when (seq remaining)
+            (require-import-state! repo graph-id import-id)
+            (let [[batch remaining'] (take-import-datoms-batch remaining snapshot-import-datoms-batch-size)]
+              (p/let [_ (import-datoms-batch! conn aes-key graph-e2ee? batch)
+                      _ (log-import-progress! graph-id import-id (count batch))
+                      _ (<yield-next-tick)]
+                (p/recur remaining')))))
+        (p/then (fn []
+                  (require-import-state! repo graph-id import-id)
+                  (rtc-log-and-state/rtc-log :rtc.log/download
+                                             {:sub-type :download-progress
+                                              :graph-uuid graph-id
+                                              :message "Saving data to DB"})
+                  (d/store @conn)
+                  (swap! (:atom conn) assoc :tx-tail [] :db-last-stored @conn)
+                  nil))
+        (p/finally (fn []
+                     (swap! conn dissoc :skip-store?))))))
+
+(defn- <prepare-import-with-key!
+  [repo reset? graph-id graph-e2ee? total-datoms aes-key]
+  (when (and graph-e2ee? (nil? aes-key))
+    (fail-fast :db-sync/missing-field {:repo repo :field :aes-key}))
+  (-> (p/let [close-db-f (require-thread-api-f! :thread-api/db-sync-close-db)
+              unlink-db-f (require-thread-api-f! :thread-api/unsafe-unlink-db)
+              invalidate-search-db-f (require-thread-api-f! :thread-api/db-sync-invalidate-search-db)
+              create-or-open-db-f (require-thread-api-f! :thread-api/create-or-open-db)
+              _ (when-let [state @*import-state]
+                  (p/do!
+                   (clear-import-state! (:import-id state))
+                   (close-db-f (:repo state))))
+              _ (when reset? (close-db-f repo))
+              _ (when reset? (unlink-db-f repo))
+              _ (when reset? (invalidate-search-db-f repo))
+              import-id (str (random-uuid))
+              _ (create-or-open-db-f repo {:close-other-db? true
+                                           :sync-download-graph? true})
+              conn (worker-state/get-datascript-conn repo)
+              _ (when-not conn
+                  (fail-fast :db-sync/missing-field {:repo repo :field :datascript-conn}))]
+        (reset! *import-state {:aes-key aes-key
+                               :conn conn
+                               :graph-e2ee? graph-e2ee?
+                               :graph-id graph-id
+                               :import-id import-id
+                               :imported-datoms 0
+                               :rows-db nil
+                               :rows-imported? false
+                               :rows-pool nil
+                               :repo repo
+                               :total-datoms total-datoms})
+        {:import-id import-id})
+      (p/catch (fn [error]
+                 (reset! *import-state nil)
+                 (throw error)))))
 
 (defn prepare-import!
   [repo reset? graph-id graph-e2ee? & [total-datoms]]
   (let [graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))]
-    (-> (p/let [close-db-f (require-thread-api-f! :thread-api/db-sync-close-db)
-                unlink-db-f (require-thread-api-f! :thread-api/unsafe-unlink-db)
-                invalidate-search-db-f (require-thread-api-f! :thread-api/db-sync-invalidate-search-db)
-                create-or-open-db-f (require-thread-api-f! :thread-api/create-or-open-db)
-                _ (when-let [state @*import-state]
-                    (close-import-state! state)
-                    (close-db-f (:repo state)))
-                _ (reset! *import-state nil)
-                _ (when reset? (close-db-f repo))
-                _ (when reset? (unlink-db-f repo))
-                _ (when reset? (invalidate-search-db-f repo))
-                import-id (str (random-uuid))
-                aes-key (when graph-e2ee?
-                          (sync-crypt/<fetch-graph-aes-key-for-download graph-id))
-                _ (when (and graph-e2ee? (nil? aes-key))
-                    (fail-fast :db-sync/missing-field {:repo repo :field :aes-key}))
-                _ (create-or-open-db-f repo {:close-other-db? true
-                                             :sync-download-graph? true})
-                conn (worker-state/get-datascript-conn repo)
-                _ (when-not conn
-                    (fail-fast :db-sync/missing-field {:repo repo :field :datascript-conn}))]
-          (reset! *import-state {:aes-key aes-key
-                                 :conn conn
-                                 :graph-e2ee? graph-e2ee?
-                                 :graph-id graph-id
-                                 :import-id import-id
-                                 :imported-datoms 0
-                                 :rows-db nil
-                                 :rows-imported? false
-                                 :rows-path nil
-                                 :rows-pool nil
-                                 :repo repo
-                                 :total-datoms total-datoms})
-          {:import-id import-id})
-        (p/catch (fn [error]
-                   (reset! *import-state nil)
-                   (throw error))))))
+    (p/let [aes-key (when graph-e2ee?
+                      (sync-crypt/<fetch-graph-aes-key-for-download graph-id))]
+      (<prepare-import-with-key! repo reset? graph-id graph-e2ee? total-datoms aes-key))))
 
 (defn import-rows-chunk!
   [rows graph-id import-id]
   (-> (p/let [state (require-import-state! nil graph-id import-id)
-              state (<ensure-import-rows-db! state)
-              _ (import-rows-batch! state rows)
+              _ (<ensure-import-rows-db! state)
+              _ (import-rows-batch! (require-import-state! nil graph-id import-id) rows)
               _ (swap! *import-state
                        (fn [current]
                          (if (= import-id (:import-id current))
@@ -468,9 +462,9 @@
                            current)))]
         true)
       (p/catch (fn [error]
-                 (when-not (= :db-sync/stale-import (:type (ex-data error)))
-                   (clear-import-state! import-id))
-                 (throw error)))))
+                 (p/let [_ (when-not (= :db-sync/stale-import (:type (ex-data error)))
+                             (clear-import-state! import-id))]
+                   (throw error))))))
 
 (defn finalize-import!
   [repo graph-id remote-tx import-id]
@@ -481,21 +475,24 @@
               _ (clear-import-state! import-id)]
         result)
       (p/catch (fn [error]
-                 (when-not (= :db-sync/stale-import (:type (ex-data error)))
-                   (clear-import-state! import-id))
-                 (throw error)))))
+                 (p/let [_ (when-not (= :db-sync/stale-import (:type (ex-data error)))
+                             (clear-import-state! import-id))]
+                   (throw error))))))
 
-(defn- set-graph-sync-metadata!
-  [conn graph-id graph-e2ee?]
-  (assert (uuid? graph-id))
-  (ldb/transact! conn [(ldb/kv :logseq.kv/graph-uuid graph-id)
-                       (ldb/kv :logseq.kv/graph-remote? true)
-                       (ldb/kv :logseq.kv/graph-rtc-e2ee? (true? graph-e2ee?))]
-    {:persist-op? false}))
+(defn- persist-downloaded-graph-metadata!
+  [repo graph-id graph-e2ee?]
+  (when-let [conn (worker-state/get-datascript-conn repo)]
+    (ldb/transact! conn [(ldb/kv :logseq.kv/graph-uuid (uuid graph-id))
+                         (ldb/kv :logseq.kv/graph-remote? true)
+                         (ldb/kv :logseq.kv/graph-rtc-e2ee? (true? graph-e2ee?))]
+      {:persist-op? false})
+    (when (= :electron (get-in (platform/current) [:env :owner-source]))
+      (client-op/mark-snapshot-assets-pending! repo graph-id))))
 
 (defn download-graph-by-id!
   [repo graph-id graph-e2ee?]
-  (let [base (sync-auth/http-base-url @worker-state/*db-sync-config)]
+  (let [base (sync-auth/http-base-url @worker-state/*db-sync-config)
+        graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))]
     (if (and (seq repo) (seq graph-id) (seq base))
       (let [stage* (atom :init)
             import-id* (atom nil)
@@ -509,14 +506,9 @@
                     snapshot-resp (fetch-json (str base "/sync/" graph-id "/snapshot/download")
                                               {:method "GET"}
                                               :sync/snapshot-download)
-                    remote-tx (:t snapshot-resp)
-                    _ (when-not (integer? remote-tx)
-                        (throw (ex-info "non-integer remote-tx when downloading graph"
-                                        {:repo repo
-                                         :remote-tx remote-tx})))
-                    _ (when graph-e2ee?
-                        (reset! stage* :prepare-e2ee)
-                        (sync-crypt/<fetch-graph-aes-key-for-download graph-id))
+                    aes-key (when graph-e2ee?
+                              (reset! stage* :prepare-e2ee)
+                              (sync-crypt/<fetch-graph-aes-key-for-download graph-id))
                     _ (reset! stage* :fetch-snapshot-stream)
                     snapshot-url (snapshot-stream-request-url base graph-id (:url snapshot-resp))
                     _ (reset! snapshot-url* snapshot-url)
@@ -529,11 +521,17 @@
                 (throw (ex-info "snapshot download failed"
                                 {:repo repo
                                  :status (.-status resp)})))
-              (let [ensure-import! (fn []
+              (let [stream-t (.get (.-headers resp) "x-snapshot-t")
+                    remote-tx (if stream-t (js/Number stream-t) (:t snapshot-resp))
+                    _ (when-not (nat-int? remote-tx)
+                        (throw (ex-info "invalid remote-tx when downloading graph"
+                                        {:repo repo :remote-tx remote-tx})))
+                    ensure-import! (fn []
                                      (if-let [import-id @import-id*]
                                        (p/resolved import-id)
                                        (p/let [_ (reset! stage* :prepare-import)
-                                               {:keys [import-id]} (prepare-import! repo true graph-id graph-e2ee?)]
+                                               {:keys [import-id]} (<prepare-import-with-key!
+                                                                    repo true graph-id graph-e2ee? nil aes-key)]
                                          (reset! import-id* import-id)
                                          import-id)))]
                 (p/let [_ (do
@@ -544,48 +542,47 @@
                              (fn [rows]
                                (p/let [import-id (ensure-import!)]
                                  (import-rows-chunk! rows graph-id import-id)))))
-                        _ (log-f {:sub-type :download-completed
-                                  :graph-uuid graph-id
-                                  :message "Graph snapshot downloaded"})
                         _ (when-let [import-id @import-id*]
                             (reset! stage* :finalize-import)
                             (finalize-import! repo graph-id remote-tx import-id))]
-                  (when-let [conn (worker-state/get-datascript-conn repo)]
-                    (set-graph-sync-metadata! conn (uuid graph-id) graph-e2ee?))
+                  (persist-downloaded-graph-metadata! repo graph-id graph-e2ee?)
+                  (log-f {:sub-type :download-completed
+                          :graph-uuid graph-id
+                          :message "Graph is ready!"})
                   {:repo repo
                    :graph-id graph-id
                    :remote-tx remote-tx
                    :graph-e2ee? graph-e2ee?})))
             (p/catch (fn [error]
-                       (when-let [import-id @import-id*]
-                         (clear-import-state! import-id))
-                       (log-f {:sub-type :download-completed
-                               :graph-uuid graph-id
-                               :message "Graph snapshot download failed"})
-                       (log/error :db-sync/download-graph-by-id-failed
-                                  {:repo repo
-                                   :graph-id graph-id
-                                   :graph-e2ee? graph-e2ee?
-                                   :stage @stage*
-                                   :snapshot-url @snapshot-url*
-                                   :error error
-                                   :error-stack (when (instance? js/Error error)
-                                                  (.-stack error))
-                                   :error-cause (when (instance? js/Error error)
-                                                  (some-> (.-cause error) (.-message)))})
-                       (throw (ex-info "db-sync download failed"
-                                      {:repo repo
-                                       :graph-id graph-id
-                                       :graph-e2ee? graph-e2ee?
-                                       :stage @stage*
-                                       :snapshot-url @snapshot-url*
-                                       :code (:code (ex-data error))
-                                       :error-message (or (ex-message error)
-                                                           (when (instance? js/Error error)
-                                                             (.-message error)))
-                                       :error-cause (when (instance? js/Error error)
-                                                      (some-> (.-cause error) (.-message)))}
-                                       error))))))
+                       (p/let [_ (when-let [import-id @import-id*]
+                                   (clear-import-state! import-id))]
+                         (log-f {:sub-type :download-completed
+                                 :graph-uuid graph-id
+                                 :message "Graph snapshot download failed"})
+                         (log/error :db-sync/download-graph-by-id-failed
+                                    {:repo repo
+                                     :graph-id graph-id
+                                     :graph-e2ee? graph-e2ee?
+                                     :stage @stage*
+                                     :snapshot-url @snapshot-url*
+                                     :error error
+                                     :error-stack (when (instance? js/Error error)
+                                                    (.-stack error))
+                                     :error-cause (when (instance? js/Error error)
+                                                    (some-> (.-cause error) (.-message)))})
+                         (throw (ex-info "db-sync download failed"
+                                        {:repo repo
+                                         :graph-id graph-id
+                                         :graph-e2ee? graph-e2ee?
+                                         :stage @stage*
+                                         :snapshot-url @snapshot-url*
+                                         :code (:code (ex-data error))
+                                         :error-message (or (ex-message error)
+                                                             (when (instance? js/Error error)
+                                                               (.-message error)))
+                                         :error-cause (when (instance? js/Error error)
+                                                        (some-> (.-cause error) (.-message)))}
+                                         error)))))))
       (p/rejected (ex-info "db-sync missing graph download info"
                            {:repo repo
                             :graph-id graph-id

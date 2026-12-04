@@ -29,22 +29,25 @@
                             set)
       :else #{})))
 
+(defn- rtc-group-member?
+  [groups]
+  (boolean (seq (set/intersection rtc-groups groups))))
+
 (defn- <rtc-user?
-  [request claims]
-  (let [claim-groups (claims-groups claims)]
-    (if (seq claim-groups)
-      (p/resolved (boolean (seq (set/intersection rtc-groups claim-groups))))
-      (-> (p/let [token (auth/token-from-request request)
-                  response (js/fetch user-info-url
-                                     #js {:method "POST"
-                                          :headers #js {"authorization" (str "Bearer " token)
-                                                        "content-type" "application/json"}
-                                          :body "{}"})
-                  user-info (when (.-ok response) (.json response))
-                  user-groups (claims-groups
-                               #js {"cognito:groups" (some-> user-info (aget "UserGroups"))})]
-            (boolean (seq (set/intersection rtc-groups user-groups))))
-          (p/catch (fn [_] false))))))
+  [request claim-groups]
+  (if (seq claim-groups)
+    (p/resolved (rtc-group-member? claim-groups))
+    (-> (p/let [token (auth/token-from-request request)
+                response (js/fetch user-info-url
+                                   #js {:method "POST"
+                                        :headers #js {"authorization" (str "Bearer " token)
+                                                      "content-type" "application/json"}
+                                        :body "{}"})
+                user-info (when (.-ok response) (.json response))
+                user-groups (claims-groups
+                             #js {"cognito:groups" (some-> user-info (aget "UserGroups"))})]
+          (rtc-group-member? user-groups))
+        (p/catch (fn [_] false)))))
 
 (defn- random-hex
   [size]
@@ -71,7 +74,7 @@
         id))))
 
 (defn- <create!
-  [request env user-id]
+  [request env user-id owner-only?]
   (p/let [raw-body (-> (common/read-json request)
                        (p/catch (fn [_] ::invalid)))
           body (when (and raw-body (not= ::invalid raw-body))
@@ -99,8 +102,12 @@
           (http/bad-request "invalid expiration")
 
           :else
-          (p/let [graph (index/<semantic-graph-get (aget env "DB") user-id graph-id)]
-            (if-not graph
+          (p/let [db (aget env "DB")
+                  eligible-graph? (if owner-only?
+                                    (p/let [graphs (index/<owned-ready-graphs db user-id graph-id)]
+                                      (seq graphs))
+                                    (index/<semantic-graph-get db user-id graph-id))]
+            (if-not eligible-graph?
               (http/forbidden)
               (let [id (str (random-uuid))
                     token (generate-token)
@@ -130,20 +137,27 @@
   [request env claims]
   (let [path (.-pathname (js/URL. (.-url request)))
         method (.-method request)
-        user-id (aget claims "sub")]
+        user-id (aget claims "sub")
+        allow-graph-owners? (contains? #{true "true"} (aget env "DB_SYNC_PAT_ALLOW_GRAPH_OWNERS"))]
     (if-not (string? user-id)
       (http/unauthorized)
-      (p/let [rtc-user? (<rtc-user? request claims)]
+      (p/let [claim-groups (claims-groups claims)
+              rtc-user? (if allow-graph-owners?
+                          (rtc-group-member? claim-groups)
+                          (<rtc-user? request claim-groups))]
         (cond
-          (not rtc-user?)
+          (not (or allow-graph-owners? rtc-user?))
           (http/forbidden)
 
           (and (= method "GET") (= path collection-path))
-          (p/let [tokens (index/<personal-access-tokens-list (aget env "DB") user-id)]
-            (http/json-response nil {:tokens tokens}))
+          (p/let [db (aget env "DB")
+                  tokens (index/<personal-access-tokens-list db user-id)
+                  owned-graphs (when-not rtc-user? (index/<owned-ready-graphs db user-id nil))]
+            (http/json-response nil (cond-> {:tokens tokens}
+                                      owned-graphs (assoc :creatable-graphs owned-graphs))))
 
           (and (= method "POST") (= path collection-path))
-          (<create! request env user-id)
+          (<create! request env user-id (not rtc-user?))
 
           (and (= method "DELETE") (token-id-from-path path))
           (p/let [_ (index/<personal-access-token-delete!
@@ -157,7 +171,7 @@
   [request env]
   (if (= "OPTIONS" (.-method request))
     (common/options-response)
-    (p/let [claims (auth/auth-claims request env)]
+    (p/let [claims (auth/<verified-id-token-claims request env)]
       (if claims
         (<handle-authenticated request env claims)
         (http/unauthorized)))))

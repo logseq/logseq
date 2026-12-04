@@ -1,8 +1,11 @@
 (ns logseq.db-sync.e2ee-semantic-test
   (:require [cljs.test :refer [async deftest is]]
             [datascript.core :as d]
+            [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
             [logseq.db-sync.index :as index]
+            [logseq.db-sync.protocol :as protocol]
+            [logseq.db-sync.storage :as storage]
             [logseq.db-sync.test-sql :as test-sql]
             [logseq.db-sync.worker.handler.e2ee :as e2ee]
             [logseq.db-sync.worker.handler.sync :as sync]
@@ -33,6 +36,156 @@
 (defn- self [conn & [bucket]]
   #js {:conn conn :sql (test-sql/make-sql) :schema-ready true
        :env #js {"LOGSEQ_SYNC_ASSETS" bucket}})
+
+(deftest synced-delete-preserves-the-client-encrypted-title-test
+  (async done
+    (-> (p/let [key (<key)
+                sql (test-sql/make-sql)
+                conn (storage/open-conn sql)
+                page (random-uuid)
+                target (random-uuid)
+                kept (random-uuid)
+                source (random-uuid)
+                page-title (<encrypt key "Journal")
+                page-name (<encrypt key "journal")
+                target-title (<encrypt key "A")
+                kept-title (<encrypt key "C")
+                old-title (<encrypt key (str "B [[" target "]] [[" kept "]]"))
+                new-title (<encrypt key (str "B A [[" kept "]]"))]
+          (d/transact! conn [(ldb/kv :logseq.kv/graph-rtc-e2ee? true)
+                             {:block/uuid page :block/title page-title :block/name page-name}
+                             {:block/uuid target :block/title target-title :block/order "a0"
+                              :block/page [:block/uuid page] :block/parent [:block/uuid page]}
+                             {:block/uuid kept :block/title kept-title :block/order "a1"
+                              :block/page [:block/uuid page] :block/parent [:block/uuid page]}
+                             {:block/uuid source :block/title old-title :block/order "a2"
+                              :block/page [:block/uuid page] :block/parent [:block/uuid page]
+                              :block/refs [[:block/uuid target] [:block/uuid kept]]}])
+          (let [before @conn
+                entry {:outliner-op :delete-blocks
+                       :tx (protocol/tx->transit
+                            [[:db/retractEntity [:block/uuid target]]
+                             [:db/add [:block/uuid source] :block/title new-title]])}
+                ctx #js {:conn conn :sql sql :schema-ready true}
+                result (sync/handle-tx-batch! ctx nil [entry] (storage/get-t sql))
+                replayed (reduce (fn [db {:keys [tx]}]
+                                   (:db-after (d/with db (protocol/transit->tx tx))))
+                                 before (:txs result))]
+            (is (= "tx/batch/ok" (:type result)))
+            (doseq [db [@conn replayed]]
+              (let [block (d/entity db [:block/uuid source])]
+                (is (nil? (d/entity db [:block/uuid target])))
+                (is (= new-title (:block/title block)))
+                (is (= #{kept} (set (map :block/uuid (:block/refs block)))))))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
+(deftest encrypted-api-delete-protects-referenced-entities-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Secret page")
+                page-name (<encrypt key "secret page")
+                [_ page] (outliner-page/create! conn page-title
+                                                {:encrypted-title? true :encrypted-name page-name})
+                [_ other-page] (outliner-page/create! conn "Other page" {})
+                parent (random-uuid)
+                target (random-uuid)
+                source (random-uuid)
+                now (js/Date.now)
+                title (<encrypt key "A")
+                source-title (<encrypt key (str "B [[" target "]]"))]
+          (d/transact! conn [{:block/uuid parent :block/title title :block/order "a0"
+                             :block/created-at now :block/updated-at now
+                             :block/page [:block/uuid page] :block/parent [:block/uuid page]}
+                            {:block/uuid target :block/title title :block/order "a0"
+                             :block/created-at now :block/updated-at now
+                             :block/page [:block/uuid page] :block/parent [:block/uuid parent]}
+                            {:block/uuid source :block/title source-title :block/order "a0"
+                             :block/created-at now :block/updated-at now
+                             :block/page [:block/uuid other-page] :block/parent [:block/uuid other-page]
+                             :block/refs [[:block/uuid target]]}])
+          (let [ctx (self conn)
+                before @conn]
+            (p/let [responses (p/all (map #(sync/handle-http ctx (request % "DELETE" nil))
+                                         [(str "/semantic/blocks/" target)
+                                          (str "/semantic/blocks/" parent)
+                                          (str "/semantic/blocks/" page)
+                                          (str "/semantic/pages/" page)]))]
+              (is (= [409 409 409 409] (mapv #(.-status %) responses)))
+              (is (identical? before @conn) "rejected writes leave the graph unchanged")
+              (d/transact! conn [{:db/id [:block/uuid source]
+                                 :block/page [:block/uuid page]
+                                 :block/parent [:block/uuid parent]
+                                 :block/order "a1"}])
+              (p/let [deleted (sync/handle-http ctx (request (str "/semantic/blocks/" parent) "DELETE" nil))]
+                (is (= 204 (.-status deleted)))
+                (doseq [id [parent target source]]
+                  (is (nil? (d/entity @conn [:block/uuid id]))))))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
+(deftest encrypted-api-delete-protects-referenced-comment-replies-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Page")
+                page-name (<encrypt key "page")
+                [_ page] (outliner-page/create! conn page-title
+                                                {:encrypted-title? true :encrypted-name page-name})
+                target (random-uuid)
+                thread (random-uuid)
+                reply (random-uuid)
+                source (random-uuid)
+                value (<encrypt key "Content")
+                source-title (<encrypt key (str "[[" reply "]]"))
+                now (js/Date.now)
+                block {:block/title value :block/page [:block/uuid page] :block/parent [:block/uuid page]
+                       :block/created-at now :block/updated-at now}]
+          (d/transact! conn [{:db/ident :logseq.class/Comments :block/uuid (random-uuid)}
+                             (assoc block :block/uuid target :block/order "a0")
+                             (assoc block :db/id "thread" :block/uuid thread :block/order "a1"
+                                    :block/tags #{:logseq.class/Comments}
+                                    :logseq.property.comments/blocks #{[:block/uuid target]})
+                             (assoc block :block/uuid reply :block/order "a0" :block/parent "thread")
+                             (assoc block :block/uuid source :block/order "a2" :block/title source-title
+                                    :block/refs [[:block/uuid reply]])])
+          (p/let [response (sync/handle-http (self conn) (request (str "/semantic/blocks/" target) "DELETE" nil))]
+            (is (= 409 (.-status response)))
+            (is (some? (d/entity @conn [:block/uuid target])))
+            (is (= reply (-> (d/entity @conn [:block/uuid source]) :block/refs first :block/uuid)))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
+(deftest encrypted-api-delete-can-truncate-a-referenced-todays-journal-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Journal")
+                page-name (<encrypt key "journal")
+                [_ page] (outliner-page/create! conn page-title
+                                                {:encrypted-title? true :encrypted-name page-name})
+                [_ other] (outliner-page/create! conn "Other page" {})
+                child (random-uuid)
+                source (random-uuid)
+                child-title (<encrypt key "A")
+                source-title (<encrypt key (str "[[" page "]]"))
+                now (js/Date.now)]
+          (d/transact! conn [[:db/add [:block/uuid page] :block/journal-day
+                             (date-time-util/ms->journal-day (js/Date.))]
+                            {:block/uuid child :block/title child-title :block/order "a0"
+                             :block/created-at now :block/updated-at now
+                             :block/page [:block/uuid page] :block/parent [:block/uuid page]}
+                            {:block/uuid source :block/title source-title :block/order "a0"
+                             :block/created-at now :block/updated-at now
+                             :block/page [:block/uuid other] :block/parent [:block/uuid other]
+                             :block/refs [[:block/uuid page]]}])
+          (p/let [response (sync/handle-http (self conn) (request (str "/semantic/pages/" page) "DELETE" nil))]
+            (is (= 204 (.-status response)))
+            (is (nil? (d/entity @conn [:block/uuid child])))
+            (is (= page (-> (d/entity @conn [:block/uuid source]) :block/refs first :block/uuid)))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
 
 (deftest encrypted-page-tag-and-property-names-round-trip-test
   (async done
@@ -88,6 +241,29 @@
                      (p/recur (next bodies))))))
              (p/catch #(is false (str %)))
              (p/finally done))))
+
+(deftest encrypted-titles-cannot-be-edited-through-property-routes-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                title (<encrypt key "Secret")
+                name (<encrypt key "secret")
+                [_ id] (outliner-page/create! conn title {:encrypted-title? true :encrypted-name name})
+                ctx (self conn)
+                property-path (str "/semantic/blocks/" id "/properties/block%2Ftitle")
+                entry {:block-id (str id) :property-id "block/title" :value "replacement"}]
+          (p/loop [requests [[property-path "PUT" {:value "replacement"}]
+                            [property-path "DELETE" nil]
+                            ["/semantic/block-properties/batch-set" "POST" {:entries [entry]}]
+                            ["/semantic/block-properties/batch-delete" "POST" {:entries [(dissoc entry :value)]}]]]
+            (when-let [[path method body] (first requests)]
+              (p/let [response (sync/handle-http ctx (request path method body))
+                      entity (d/entity @conn [:block/uuid id])]
+                (is (= 400 (.-status response)) (str method " " path))
+                (is (= [title name] [(:block/title entity) (:block/name entity)]))
+                (p/recur (next requests))))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
 
 (deftest encrypted-block-route-can-rename-page-test
   (async done
