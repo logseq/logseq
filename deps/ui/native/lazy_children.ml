@@ -375,8 +375,16 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                      changed := true)
             | _ -> ()) mounted;
           (* Keep a preload band on both sides and ignore small shifts
-             within that band. The frame reports logical coordinates. *)
-          let start = max 0. (-. y -. 112.) and stop = max 0. (height -. y +. 176.) in
+             within that band. The frame reports logical coordinates.
+             Unmeasured rows price at the flat estimate (~32px), but
+             quotes, code blocks and tables run 2-3x taller, so a band
+             sized only by the estimate leaves visible content inside
+             gaps — the window must reach well past the viewport to
+             cover the height-estimate error accumulated across
+             unmeasured runs. Two viewports each side keeps mounted
+             rows bounded while covering fast paging. *)
+          let band = height *. 2. in
+          let start = max 0. (-. y -. band) and stop = max 0. (height -. y +. band) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
           let bounds_changed =
