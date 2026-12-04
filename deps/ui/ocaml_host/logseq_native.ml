@@ -4583,7 +4583,7 @@ let () =
              let px = x *. !scale_cell and py = y *. !scale_cell in
              if px >= r.Lui_scene.x && px < r.Lui_scene.x +. r.Lui_scene.w
                 && py >= r.Lui_scene.y && py < r.Lui_scene.y +. r.Lui_scene.h
-                && not (edge_scroll_in_gutter x scroll)
+                && not (Ui.scroll_cap ui scroll > 0.001 && edge_scroll_in_gutter x scroll)
              then begin
                lb_pan_scroll := scroll;
                lb_pan_start := (x, y);
