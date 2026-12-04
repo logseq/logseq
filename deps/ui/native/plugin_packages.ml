@@ -362,7 +362,18 @@ let scan () =
       match Hashtbl.find_opt packages id with
       | Some pkg ->
           unload_package pkg;
-          Hashtbl.remove packages id
+          Hashtbl.remove packages id;
+          Hashtbl.remove theme_catalog id;
+          (* A vanished directory is an out-of-band uninstall: the active
+             theme reverts to built-in and the preference is cleared, the
+             same semantics as the explicit uninstall path — otherwise the
+             old generation stays painted and merely restoring the
+             directory silently reactivates it. *)
+          if active_theme_pref () = Some id then begin
+            write_active_theme_pref None;
+            Ui_theme.clear_active_theme ();
+            reapply_theme ()
+          end
       | None -> ())
     stale;
   Hashtbl.fold (fun _ pkg acc -> pkg :: acc) packages []
@@ -407,7 +418,14 @@ let restore_active_theme () =
       | Some pkg, Some compiled
         when pkg.loaded = Some Theme && not (List.mem id (read_prefs ())) ->
           install_active_theme id compiled
-      | _ -> Ui_theme.clear_active_theme ())
+      | _ ->
+          (* The package directory is gone for good — the theme was removed
+             outside the manager. Remembering the preference would silently
+             reactivate it if the directory ever reappears, so forget it.
+             A present-but-broken package keeps its preference instead:
+             fixing the document hot-reloads into activation. *)
+          if find id = None then write_active_theme_pref None;
+          Ui_theme.clear_active_theme ())
   | None -> Ui_theme.clear_active_theme ()
 
 (* Startup entry: scan the store and hot-load every enabled package.
@@ -464,20 +482,21 @@ let set_disabled id disabled =
     else List.filter (fun x -> x <> id) current
   in
   write_prefs next;
-  match find id with
-  | None -> ()
-  | Some pkg ->
-      if disabled then begin
-        unload_package pkg;
-        if active_theme_pref () = Some id then begin
-          Ui_theme.clear_active_theme ();
-          reapply_theme ()
-        end
-      end else begin
-        ignore (load_package pkg);
-        if active_theme_pref () = Some id then
-          ignore (activate_theme id)
-      end
+  (match find id with
+   | None -> ()
+   | Some pkg ->
+       if disabled then begin
+         unload_package pkg;
+         if active_theme_pref () = Some id then begin
+           Ui_theme.clear_active_theme ();
+           reapply_theme ()
+         end
+       end else begin
+         ignore (load_package pkg);
+         if active_theme_pref () = Some id then
+           ignore (activate_theme id)
+       end);
+  Plugin_host.bump ()
 
 (* ---------- install / uninstall ---------- *)
 
@@ -618,7 +637,8 @@ let uninstall id =
     end else (try Sys.remove path with _ -> ())
   in
   if Sys.file_exists dir then rm_rf dir;
-  Hashtbl.remove packages id
+  Hashtbl.remove packages id;
+  Plugin_host.bump ()
 
 (* ---------- view-facing queries ---------- *)
 
@@ -669,7 +689,27 @@ let theme_infos () =
                }
          | Plugin_manifest.Headless | Plugin_manifest.Webview _ -> None)
 
+(* ---------- shared package-management hooks ---------- *)
+
+let package_infos () =
+  scan ()
+  |> List.map (fun pkg ->
+         let open Plugin_manifest in
+         { Package_host.id = pkg.manifest.id
+         ; name = pkg.manifest.name
+         ; version = pkg.manifest.version
+         ; description = Option.value ~default:"" pkg.manifest.description
+         ; author = Option.value ~default:"" pkg.manifest.author
+         ; is_theme = (match pkg.manifest.kind with Theme _ -> true | Headless | Webview _ -> false)
+         ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id
+         ; disabled = List.mem pkg.manifest.id (read_prefs ())
+         ; error = pkg.load_error
+         })
+
 let () =
   Theme_host.list_hook := theme_infos;
   Theme_host.activate_hook := activate_theme;
-  Theme_host.clear_hook := clear_active_theme
+  Theme_host.clear_hook := clear_active_theme;
+  Package_host.list_hook := package_infos;
+  Package_host.set_disabled_hook := set_disabled;
+  Package_host.uninstall_hook := uninstall

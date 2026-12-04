@@ -281,6 +281,34 @@ let run command_source read_source url_base =
     ((Ui_theme.snapshot Ui_theme.Dark).colors.foreground = "#ffffff");
   Plugin_packages.uninstall "night-owl-test";
   check "theme uninstall restores builtin" (Ui_theme.active_theme_id () = None);
+  check "theme uninstall clears preference"
+    (Plugin_packages.active_theme_pref () = None);
+
+  (* out-of-band directory removal is an uninstall: the active theme
+     reverts to built-in and the preference is cleared, so restoring the
+     directory later cannot silently reactivate it *)
+  check "theme reinstall succeeds"
+    (Plugin_packages.install_files ~theme_text:(Some theme_document)
+       ~manifest_text:theme_manifest ~main_text:""
+     = Ok "night-owl-test");
+  check "theme re-autoload clean" (task (Plugin_packages.autoload ()) = []);
+  check "theme reactivation succeeds" (Plugin_packages.activate_theme "night-owl-test");
+  let theme_dir =
+    Filename.concat (Plugin_packages.plugins_dir ()) "night-owl-test"
+  in
+  let rec rm_rf path =
+    if Sys.file_exists path then begin
+      if Sys.is_directory path then begin
+        Array.iter (fun entry -> rm_rf (Filename.concat path entry)) (Sys.readdir path);
+        Unix.rmdir path
+      end else Sys.remove path
+    end
+  in
+  rm_rf theme_dir;
+  ignore (task (Plugin_packages.check_reload ()));
+  check "hot removal reverts active theme" (Ui_theme.active_theme_id () = None);
+  check "hot removal clears preference" (Plugin_packages.active_theme_pref () = None);
+  check "hot removal drops package" (Plugin_packages.find "night-owl-test" = None);
 
   (* install_from_url downloads the two package files and hot-loads *)
   Plugin_packages.uninstall "lifecycle-probe";
