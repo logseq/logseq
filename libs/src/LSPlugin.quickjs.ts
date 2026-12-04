@@ -1516,7 +1516,7 @@ export const logseq = surface({
        Delivery is asynchronous through the QuickJS event bridge, so Escape
        also performs its host default (popup dismissal) in v1. */
     onKey(handler: (event: UiKeyEvent) => unknown): Promise<void> {
-      return onHostEvent('key', handler as (payload: Record<string, unknown>) => unknown)
+      return onHostEvent('key', handler as unknown as (payload: Record<string, unknown>) => unknown)
     },
   }),
   App: surface({
