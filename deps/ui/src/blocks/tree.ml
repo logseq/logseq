@@ -48,6 +48,12 @@ let block_key (b : Model.block) =
   | Some u -> u
   | None -> "block-" ^ string_of_int (Option.value b.block_db_id ~default:0)
 
+(* Rows first painted before their worker entity exists cannot query
+   reactions safely. Remember that transition so the canonical repaint still
+   performs the one acknowledgement load while preexisting rows with no
+   reactions stay cheap. *)
+let optimistic_reaction_rows : (string, unit) Hashtbl.t = Hashtbl.create 16
+
 let track_mounted_row ~scope (b : Model.block) child =
   match b.block_uuid with
   | Some uuid ->
@@ -1217,8 +1223,16 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~lib
       [row ~key:("bmc-" ^ key) ~gap:8
         [column ~key:("col3-" ^ key) ~grow:1. ~min_width:0 content]]] in
   let reactions = match b.Model.block_db_id with
-    | None -> []
-    | Some _ -> [ Comments_view.reactions_el uuid ]
+    | None ->
+        if uuid <> "" then Hashtbl.replace optimistic_reaction_rows uuid ();
+        []
+    | Some _ ->
+        let acknowledge_insert = Hashtbl.mem optimistic_reaction_rows uuid in
+        if acknowledge_insert then Hashtbl.remove optimistic_reaction_rows uuid;
+        [ Comments_view.reactions_el
+            ~initial_reactions:(Comments_view.reaction_summary_of_block b)
+            ~load_initially:(acknowledge_insert || not b.Model.block_reactions_loaded)
+            uuid ]
   in
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
@@ -1603,7 +1617,10 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
                 ]
             ; (match b.Model.block_db_id with
                | None -> Logseq_el.nothing
-               | Some _ -> Comments_view.reactions_el uuid)
+               | Some _ ->
+                   Comments_view.reactions_el
+                     ~initial_reactions:(Comments_view.reaction_summary_of_block b)
+                     ~load_initially:(not b.Model.block_reactions_loaded) uuid)
             ]
         ]
     ; Properties_area.block_area ~scope:"reference" ~uuid
