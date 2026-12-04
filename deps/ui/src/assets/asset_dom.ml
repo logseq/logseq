@@ -767,12 +767,14 @@ let whiteboard_block uuid ext (b : Model.block) : t =
          it, the img fires error and stays invisible behind the placeholder;
          after the first export it fires load and swaps in. No db size
          decoding: the element itself knows whether the image exists *)
-      let placeholder ~overlay key =
+      let placeholder_style pos =
+        pos
+        ^ "align-items:center;justify-content:center;border:1.5px dashed var(--ls-border-color);border-radius:6px;color:var(--ls-secondary-text-color);font-size:13px;background:var(--ls-secondary-background-color)"
+      let placeholder_static key =
         Logseq_el.el ~key ~tag:"div"
           ~attrs:
             [ "style",
-              (if overlay then "position:absolute;inset:0;" else "min-height:120px;")
-              ^ "display:flex;align-items:center;justify-content:center;border:1.5px dashed var(--ls-border-color);border-radius:6px;color:var(--ls-secondary-text-color);font-size:13px;background:var(--ls-secondary-background-color)" ]
+              placeholder_style "min-height:120px;display:flex;" ]
           ~text:(I18n.t "asset/whiteboard-empty-preview") []
       in
       let body =
@@ -798,10 +800,22 @@ let whiteboard_block uuid ext (b : Model.block) : t =
                        ; "draggable", "false" ]))
                 []
             in
+            (* overlay sits above the img while it cannot decode (empty
+               cover) and hides itself once the first valid png loads *)
+            let overlay =
+              Logseq_el.el ~key:("wbph-" ^ uuid) ~tag:"div"
+                ~attrs_signal_v:
+                  (Logseq_el.attrs_signal (Signal.value status) (fun s ->
+                       [ "style",
+                         placeholder_style
+                           ((if s = `ok then "display:none;" else "display:flex;")
+                            ^ "position:absolute;inset:0;") ]))
+                ~text:(I18n.t "asset/whiteboard-empty-preview") []
+            in
             Logseq_el.el ~key:("wbc-" ^ uuid) ~tag:"div"
               ~attrs:[ "style", "position:relative" ]
-              [ img; placeholder ~overlay:true ("wbph-" ^ uuid) ]
-        | None -> placeholder ~overlay:false ("wbph-" ^ uuid)
+              [ img; overlay ]
+        | None -> placeholder_static ("wbph-" ^ uuid)
       in
       Ui_parts.pressable ~on_press:open_editor
         (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))
