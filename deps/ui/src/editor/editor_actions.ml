@@ -4172,6 +4172,7 @@ let u8_of_binary s =
 let create_whiteboard_asset ext =
   match capture_asset_upload (), Platform.pfs_handle () with
   | Some upload, Some pfs ->
+      let created = ref None in
       ignore
         ((commit_prepared_asset_upload upload (fun upload ->
            let uuid =
@@ -4180,6 +4181,7 @@ let create_whiteboard_asset ext =
              | false -> Ui_services.env_random_uuid ()
            in
            let cover_uuid = Ui_services.env_random_uuid () in
+           created := Some (uuid, cover_uuid);
            let empty = u8_of_binary "" in
            let* checksum = Platform.sha256_hex empty in
            let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
@@ -4206,10 +4208,7 @@ let create_whiteboard_asset ext =
              match block with
              | Wire.Map entries ->
                  Wire.Map
-                   (( Wire.Keyword "logseq.property/cover"
-                    , Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid cover_uuid ] )
-                   :: (Wire.Keyword "block/children", Wire.List [ cover ])
-                   :: entries)
+                   ((Wire.Keyword "block/children", Wire.List [ cover ]) :: entries)
              | other -> other
            in
            Js.Promise.resolve [ block ]))
@@ -4218,6 +4217,19 @@ let create_whiteboard_asset ext =
                    block has no text to edit, and staying in edit mode
                    would hide the preview behind the textarea *)
                 exit_edit ~select:false;
+                (* the cover property goes in its own tx after the insert —
+                   set-block-property materializes the property entity and
+                   validates the asset ref; unknown attrs baked into an
+                   insert-blocks tx are silently dropped *)
+                (match !created with
+                 | Some (uuid, cover_uuid) ->
+                     ignore
+                       (Ops.apply_and_refresh
+                          ~opts:(Ops.op_opts "set-block-property")
+                          [ Ops.set_block_property uuid "logseq.property/cover"
+                              (Wire.Array
+                                 [ Wire.Keyword "block/uuid"; Wire.Uuid cover_uuid ]) ])
+                 | None -> ());
                 Js.Promise.resolve ())
          |> Js.Promise.catch (fun error ->
                 Ui_services.log_error ("Whiteboard creation failed", error);
