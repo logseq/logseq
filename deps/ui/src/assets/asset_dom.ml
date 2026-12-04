@@ -800,7 +800,7 @@ let whiteboard_block uuid ext (b : Model.block) : t =
                        [ "src", u
                        ; "style",
                          (if s = `ok then "visibility:visible;" else "visibility:hidden;")
-                         ^ "width:100%;max-height:320px;object-fit:contain;display:block;background:var(--ls-secondary-background-color);min-height:120px;border-radius:6px"
+                         ^ "max-width:100%;max-height:320px;object-fit:contain;display:block;background:var(--ls-secondary-background-color);min-height:120px;border-radius:6px"
                        ; "draggable", "false" ]))
                 []
             in
