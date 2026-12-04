@@ -4623,9 +4623,17 @@ let () =
         set_window_thumb scroll (if thumb then Some (list, scroll, offset) else None);
         true in
       let on_scroll x y =
-        List.mem scroll
-          (hit_path ~spatial:(spatial_index ()) store rects
-             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
+        let path =
+          hit_path ~spatial:(spatial_index ()) store rects
+            ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
+        in
+        let rec overlay_before_scroll = function
+          | [] -> false
+          | id :: _ when id = scroll -> false
+          | id :: rest ->
+              Lui_query.presented_overlay store id || overlay_before_scroll rest
+        in
+        (not (overlay_before_scroll path)) && List.mem scroll path in
       let track () =
         let r = shifted_rect scroll in
         let _, top, _, bottom = content_box scroll in
