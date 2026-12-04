@@ -65,7 +65,7 @@ Important correction to the earlier inventory: numeric depth keys are original b
 
 Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed. Host keyed-canvas re-root corruption (missing new root, stale duplicate labels, close/reopen ghost superposition) is fixed host-side by resolving lensed canvas-child content through stable keys rather than captured child indices; quickjs regression probe is red before/green after, with device re-verification still pending.
 
-- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Page/Namespace/Reference view selection, Pen, Save as PNG, Help, and Quit entries, plus separators and shortcut chips. Round 12 added the narrow portable `logseq.UI.exportSurfacePng` capability: the host rasterizes the live canvas inside the named surface and uses the normal save-file flow (matching the original's browser download destination semantics rather than writing graph assets). Round 13 root-fixed the device crash: surface lookup now uses the queryable accessibility identifier rather than LUI reload-only keys, and the plugin handles export rejection so a future host failure cannot kill the runtime. Export is the current viewport rather than the original's fit-then-capture full-map resizing behavior. SVG remains omitted because the original serializes a live browser DOM SVG while the portable host canvas is a native typed-paint/widget tree; the retained scene lowers text to glyph bitmaps and has no vector-scene serializer, so a faithful SVG operation is not cheap; Settings remains omitted because portable plugins have no `showSettingsUI` operation (the original opens Logseq's plugin settings UI); the original "Free" badge is deliberate upstream marketing chrome and is not ported. Shortcut chips are adjacent rather than truly right-aligned because the closed vocabulary has no width/grow control for menu rows
+- [~] Bottom-left list-icon control menu implemented with working Prev Page, Next Page, Page/Namespace/Reference view selection, Pen, Save as PNG, Save as SVG, Help, and Quit entries, plus separators and shortcut chips. Round 12 added the narrow portable `logseq.UI.exportSurfacePng` capability: the host rasterizes the live canvas inside the named surface and uses the normal save-file flow (matching the original's browser download destination semantics rather than writing graph assets). Round 13 root-fixed the device crash: surface lookup now uses the queryable accessibility identifier rather than LUI reload-only keys, and the plugin handles export rejection so a future host failure cannot kill the runtime. Round 14 added `exportSurfaceSvg` from the typed declarative canvas and moved both export implementations outside the QuickJS activation after acceptance, fixing the post-save `Resource_limit` runtime close. Export is the current viewport rather than the original's fit-then-capture full-map resizing behavior. SVG fidelity is approximate for host-shaped text/widgets: paths, positions, colors, font size/weight/family and opacity are vector data, but the SVG viewer performs text shaping/wrapping/fallback rather than the host text engine; KaTeX and native controls are approximations, and `asset:` image references are not embedded. Settings remains omitted because portable plugins have no `showSettingsUI` operation (the original opens Logseq's plugin settings UI); the original "Free" badge is deliberate upstream marketing chrome and is not ported. Shortcut chips are adjacent rather than truly right-aligned because the closed vocabulary has no width/grow control for menu rows
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
 
 ## Themes
@@ -171,8 +171,8 @@ Implemented host + plugin:
   plugin surface, reuses the offscreen retained-tree PNG renderer, and
   invokes the host save-file flow. The renderer now paints exactly the
   target subtree so popup chrome and overlay controls cannot contaminate
-  exports. There is deliberately no SVG operation yet: no host vector
-  scene serializer exists;
+  exports. Round 14 later added the typed-tree SVG serializer described
+  below;
 - mark-map menu gained Save as PNG, separators and shortcut chips. Its
   pen toolbar gained larger controls and blue width steppers.
 
@@ -203,10 +203,10 @@ The renderer now finds the surface through its queryable accessibility identifie
 
 The operation intentionally saves through the platform save-file flow. This is the
 native equivalent of the upstream browser download used by the original plugin; it
-does not write into graph assets. SVG remains unimplemented rather than adding a
-dead button: upstream serializes a live browser SVG DOM, while the portable canvas
-is native typed paint plus host widgets and the retained render scene lowers text to
-glyph bitmaps, so there is currently no faithful cheap vector serializer.
+does not write into graph assets. Round 14 implements SVG without inverting the
+retained render scene: the exporter serializes the plugin's typed declarative
+canvas, where connector geometry is already vector data and positioned nodes still
+carry text/font data.
 
 Harness evidence: `host_requests_test` directly checks that the retained-store
 surface lookup resolves `sbi-plugin-mark-map/main` to its `plugin-canvas` child.
@@ -216,3 +216,46 @@ host hook with `("ui-probe", "main", "probe.png")` while the runtime stays alive
 `cd deps/ui && eval $(opam env) && dune build` and
 `deps/ui/scripts/check-quickjs-sdk.sh` are green. Device save-dialog verification is
 still pending.
+
+## 2026-12-04 round-14 export lifetime and SVG
+
+Device failure after the round-13 fix: Save as PNG produced a valid PNG, but the
+popup then closed with `invoke end (Resource_limit)` and `runtime closed:
+Resource_limit`. The modal save dialog was not itself synchronous inside the
+broker hook, but rasterization ran inside the invocation's service path. In
+addition, even a fire-and-forget download request can be drained before the
+pending QuickJS activation is pumped to completion, so native rasterization plus
+user time in the save dialog remained inside the activation's 10-second wall-clock
+span. The next QuickJS re-entry observed the expired wall deadline, returned
+`Resource_limit`, and the runtime's existing fatal-invocation policy closed the
+runtime.
+
+The root fix is lifetime separation rather than weakening the fatal policy. The
+broker now accepts PNG/SVG export inside the invocation only after cheap ownership
+and filename validation. The host returns a deferred operation closure; the broker
+stores it in the invocation retire hooks, and `Quickjs_runtime.finish` invokes those
+hooks only after `native_stop` has ended the measured activation. The native shell
+then timer-defers the actual rasterization/serialization and enqueues the normal
+binary download/save flow. Thus export cost and modal user wait time cannot extend
+the activation wall-clock span.
+
+SVG export is operation 55, exposed as `logseq.UI.exportSurfaceSvg(surfaceKey,
+filename)`. The host captures the immutable declarative tree and live logical
+viewport dimensions at acceptance time, then serializes the first typed canvas.
+Paths use their move/line/cubic commands directly; positions use
+`offset + position * scale`; text, container boxes, circles, opacity and image
+references are represented as SVG. Fidelity limits are explicit: browser/SVG text
+shaping, advances, wrapping, fallback fonts and complex-script shaping can differ
+from the host text engine and therefore from PNG; KaTeX and host-native controls
+are approximations; `asset:` image references remain textual rather than embedded
+bytes. The operation still targets the current viewport, not the upstream
+fit-then-capture full-map behavior.
+
+Harness evidence: `ocaml_host/host_export_svg_test.exe` verifies viewport size,
+clipping, XML escaping, typed path commands, viewport transform, scaled stroke and
+scaled text font serialization. The QuickJS UI probe fire-and-forgets both
+`exportSurfacePng` and `exportSurfaceSvg`; the hooks only record receipt when their
+post-invocation operation closures execute, and the probe verifies the runtime
+remains current and error-free. `cd deps/ui && eval $(opam env) && dune build` and
+`deps/ui/scripts/check-quickjs-sdk.sh` are green. Device verification after this
+lifetime fix is still pending.

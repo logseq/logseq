@@ -2407,6 +2407,11 @@ let () =
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
           ~target:(target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+  let plugin_surface_target_available plugin_id surface_key =
+    match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
+    | None -> false
+    | Some id -> Option.is_some (Lui_host.layout_rect host id)
+  in
   Plugin_broker.surface_export_png_hook :=
     (fun plugin surface_key filename ->
       let plugin_id = Plugin_protocol.plugin_id_value plugin in
@@ -2414,19 +2419,56 @@ let () =
         if String.ends_with ~suffix:".png" filename then filename
         else filename ^ ".png"
       in
-      match
-        Host_webviews.with_passive_paints webviews (fun () ->
-          Host_export_png.render
-            { Host_export_png.store = store_of
-            ; scale = (fun () -> !scale_cell)
-            ; images
-            ; live_rect = (fun id -> Lui_host.layout_rect host id) }
-            ~target:(`Plugin_surface (plugin_id, surface_key)) ~transparent:false ())
-      with
-      | Some (bytes, _, _) ->
-          Ui_services.files_download_binary ~filename ~mime:"image/png" bytes;
-          Ok ()
-      | None -> Error Plugin_protocol.Unsupported);
+      if not (plugin_surface_target_available plugin_id surface_key) then Error Plugin_protocol.Unsupported
+      else
+        (* Raster export re-layouts and repaints the target and can cost far
+           longer than QuickJS's activation wall-clock budget. The returned
+           closure is invoked only after the invocation is retired; its timer
+           then keeps even that post-invocation handoff out of the finish path.
+           The save dialog is fire-and-forget through files_download_binary. *)
+        Ok (fun () ->
+          ignore (Host.set_timeout (fun () ->
+            match
+              Host_webviews.with_passive_paints webviews (fun () ->
+                Host_export_png.render
+                  { Host_export_png.store = store_of
+                  ; scale = (fun () -> !scale_cell)
+                  ; images
+                  ; live_rect = (fun id -> Lui_host.layout_rect host id) }
+                  ~target:(`Plugin_surface (plugin_id, surface_key)) ~transparent:false ())
+            with
+            | Some (bytes, _, _) ->
+                Ui_services.files_download_binary ~filename ~mime:"image/png" bytes
+            | None -> warn "plugin surface PNG export failed: %s/%s" plugin_id surface_key) 0)));
+  Plugin_broker.surface_export_svg_hook :=
+    (fun plugin surface_key tree filename ->
+      let plugin_id = Plugin_protocol.plugin_id_value plugin in
+      let filename =
+        if String.ends_with ~suffix:".svg" filename then filename
+        else filename ^ ".svg"
+      in
+      match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
+      | None -> Error Plugin_protocol.Unsupported
+      | Some id ->
+          (match Lui_host.layout_rect host id with
+           | None -> Error Plugin_protocol.Unsupported
+           | Some live ->
+               let width = live.Lui_scene.w /. !scale_cell in
+               let height = live.Lui_scene.h /. !scale_cell in
+               if width < 1. || height < 1. then Error Plugin_protocol.Unsupported
+               else
+                 (* The immutable declarative tree and live viewport dimensions
+                    are captured at request time. As with PNG, serialization is
+                    returned as a post-invocation operation and then timer-deferred. *)
+                 Ok (fun () ->
+                   ignore
+                     (Host.set_timeout
+                        (fun () ->
+                          match Host_export_svg.render ~width ~height tree with
+                          | Some svg ->
+                              Ui_services.files_download_binary ~filename ~mime:"image/svg+xml" svg
+                          | None -> warn "plugin surface SVG export failed: %s/%s" plugin_id surface_key)
+                        0))));
   Daemon_client.boot_mark "host ready";
   List.iter (fun property ->
     Lui_store.set_extension_prop_mask store ~identifier:"logseq-editor" ~property

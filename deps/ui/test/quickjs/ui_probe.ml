@@ -587,18 +587,41 @@ let run path =
      menu; the operation must reach the installed host exporter even
      though the plugin does not await it. *)
   let exported = ref [] in
+  let exported_svg = ref [] in
   Plugin_broker.surface_export_png_hook :=
     (fun plugin key filename ->
-      exported := (Plugin_protocol.plugin_id_value plugin, key, filename) :: !exported;
-      Ok ());
+      let plugin = Plugin_protocol.plugin_id_value plugin in
+      Ok (fun () -> exported := (plugin, key, filename) :: !exported));
+  Plugin_broker.surface_export_svg_hook :=
+    (fun plugin key tree filename ->
+      let rec contains_canvas node =
+        let open Plugin_ui in
+        match node with
+        | Canvas _ -> true
+        | Button node -> Array.exists contains_canvas node.children
+        | Overlay node -> Array.exists contains_canvas node.children
+        | Column node -> Array.exists contains_canvas node.children
+        | Row node -> Array.exists contains_canvas node.children
+        | Grid node -> Array.exists contains_canvas node.children
+        | Aligned node -> contains_canvas node.child
+        | Hoverable node -> contains_canvas node.child
+        | Scroll node -> contains_canvas node.child
+        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+        | Slider _ | Divider | Spacer _ | Progress _ | Block _ -> false
+      in
+      let has_canvas = contains_canvas tree in
+      let plugin = Plugin_protocol.plugin_id_value plugin in
+      Ok (fun () -> exported_svg := (plugin, key, filename, has_canvas) :: !exported_svg));
   spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
   Plugin_host.invoke_chrome_toolbar ~id:"ui-probe" ~key:"probe-toolbar";
   spin (fun () -> text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
   check "async chrome read can push the resulting tree"
     (text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
-  spin (fun () -> !exported <> []);
+  spin (fun () -> !exported <> [] && !exported_svg <> []);
   check "fire-and-forget surface export reaches host operation"
     (List.mem ("ui-probe", "main", "probe.png") !exported);
+  check "fire-and-forget SVG export reaches host operation with declarative tree"
+    (List.mem ("ui-probe", "main", "probe.svg", true) !exported_svg);
   check "runtime survives fire-and-forget surface export"
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));

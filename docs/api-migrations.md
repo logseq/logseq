@@ -1037,3 +1037,21 @@ intended for viewport-fraction overlays whose plugin content owns all
 controls. For example:
 `logseq.UI.popup({key: "main", title: "Map", width: 1, height: 1, chrome: "frameless"}, view)`.
 Older hosts reject descriptors containing `chrome` as unknown fields.
+
+## Plugin surface SVG export and asynchronous raster export
+
+QuickJS plugins can call `logseq.UI.exportSurfaceSvg(surfaceKey, filename)`
+to save the first typed canvas in a plugin-owned surface as SVG. The method
+uses wire operation 55 and requires the same `editor-command` capability as
+`exportSurfacePng`. It resolves after the host accepts the export request;
+serialization and the platform save dialog are host-side asynchronous work,
+so a successful resolution does not mean the user has already chosen a
+destination. Older hosts reject the call as `Unsupported`.
+
+`exportSurfacePng` keeps its existing operation 54 signature but now uses the
+same acceptance semantics: the host validates ownership and filename shape
+inside the invocation, then starts rasterization only after that invocation
+is retired. Plugins should therefore treat both methods as fire-and-forget
+export requests rather than completion notifications. A plugin that must know
+whether export is available should still catch `Unsupported` or
+`Invalid_request`; there is no user-cancellation or write-completion event.

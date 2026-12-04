@@ -185,6 +185,7 @@ export interface QuickjsHost {
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
   exportSurfacePng(key: string, filename: string): Promise<void>
+  exportSurfaceSvg(key: string, filename: string): Promise<void>
   setBulletThreading(config: Data): Promise<void>
   useSettingsSchema(schema: Data[]): Promise<void>
   getSettings(): Promise<Data>
@@ -1634,6 +1635,21 @@ export const logseq = surface({
       )
         failure('Invalid_request')
       await call((host) => host.exportSurfacePng(surface, filename))
+    },
+    /* Vector-export the same canvas viewport. The request resolves once
+       the host accepts it; rasterization/serialization and the save dialog
+       are host-side asynchronous work outside the invocation budget. */
+    async exportSurfaceSvg(key: string, filename: string): Promise<void> {
+      const surface = surfaceKey(key)
+      if (
+        typeof filename !== 'string' ||
+        filename.length === 0 ||
+        filename.length > 120 ||
+        filename.indexOf('/') !== -1 ||
+        filename.indexOf('\\') !== -1
+      )
+        failure('Invalid_request')
+      await call((host) => host.exportSurfaceSvg(surface, filename))
     },
     /* Popup keyboard input. The host delivers keydown while this plugin's
        popup surface is open and suppresses host shortcuts for that stroke.

@@ -109,6 +109,7 @@ type request =
   | Set_ui_tree of string * Json.t
   | Set_surface_visible of string * bool
   | Export_surface_png of string * string
+  | Export_surface_svg of string * string
   | Set_bullet_threading of bullet_threading_config
   | Register_settings_schema of settings_entry list
   | Get_settings
@@ -908,6 +909,9 @@ let decode_request ~operation value =
   | 54, Json.Array [|Json.String key; Json.String filename|]
     when valid_surface_key key && valid_export_filename filename ->
       Ok (Export_surface_png (key, filename))
+  | 55, Json.Array [|Json.String key; Json.String filename|]
+    when valid_surface_key key && valid_export_filename filename ->
+      Ok (Export_surface_svg (key, filename))
   | 47, Json.Array [|config|] ->
       (match config with
        | Json.Object fields ->
@@ -941,7 +945,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

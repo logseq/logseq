@@ -80,9 +80,19 @@ let surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> un
   ref (fun _ _ _ -> ())
 
 (* Native-only raster export of the live canvas inside a declarative
-   surface. The shell installs the renderer; other hosts fail closed. *)
-let surface_export_png_hook : (Plugin_protocol.plugin_id -> string -> string -> (unit, Plugin_protocol.error) result) ref =
+   surface. The shell validates the request and returns the deferred host
+   operation; the broker starts that operation only when the invocation is
+   retired, so rasterization and save-dialog wait time can never be charged
+   to the QuickJS activation budget. Other hosts fail closed. *)
+let surface_export_png_hook : (Plugin_protocol.plugin_id -> string -> string -> ((unit -> unit), Plugin_protocol.error) result) ref =
   ref (fun _ _ _ -> Error Plugin_protocol.Unsupported)
+
+(* SVG export consumes the declarative tree directly: canvas paths are
+   already vector data, unlike the raster PNG path which must re-render
+   the retained host scene. It uses the same post-invocation lifecycle as
+   PNG export. *)
+let surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.node -> string -> ((unit -> unit), Plugin_protocol.error) result) ref =
+  ref (fun _ _ _ _ -> Error Plugin_protocol.Unsupported)
 
 (* host-installed navigation sink; the shared layer cannot depend on the
    host router, so the host registers a handler here. The bool is true
@@ -225,7 +235,7 @@ let required_capabilities = function
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
-  | Set_ui_tree _ | Set_surface_visible _ | Export_surface_png _ | Set_bullet_threading _ -> [Editor_command]
+  | Set_ui_tree _ | Set_surface_visible _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> [Editor_command]
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
   (* Navigation that can materialize a page is a write: main-pane journal
@@ -364,9 +374,24 @@ let service t invocation request =
       let session = invocation.session in
       Ui_task.resolve
         (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
-         then Result.map (fun () -> Surface_exported)
-           (!surface_export_png_hook session.plugin key filename)
+         then
+           Result.map
+             (fun start_export ->
+               invocation.cancel_hooks <- start_export :: invocation.cancel_hooks;
+               Surface_exported)
+             (!surface_export_png_hook session.plugin key filename)
          else Error Invalid_request)
+  | Export_surface_svg (key, filename) ->
+      let session = invocation.session in
+      Ui_task.resolve
+        (match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
+         | Some (_, Some tree) ->
+             Result.map
+               (fun start_export ->
+                 invocation.cancel_hooks <- start_export :: invocation.cancel_hooks;
+                 Surface_exported)
+               (!surface_export_svg_hook session.plugin key tree filename)
+         | Some (_, None) | None -> Error Invalid_request)
   | Set_bullet_threading config ->
       !bullet_threading_hook config;
       Ui_task.resolve (Ok Ui_tree_updated)
@@ -473,7 +498,7 @@ let service t invocation request =
           | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
-           | Subscribe_event _ | Set_surface_visible _ | Export_surface_png _ | Set_bullet_threading _ -> assert false
+           | Subscribe_event _ | Set_surface_visible _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
 let dispatch t session invocation request =
   match check t session invocation with

@@ -84,6 +84,7 @@ type request =
   | Set_ui_tree of string * Json.t
   | Set_surface_visible of string * bool
   | Export_surface_png of string * string
+  | Export_surface_svg of string * string
   | Set_bullet_threading of bullet_threading_config
   | Register_settings_schema of settings_entry list
   | Get_settings

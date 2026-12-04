@@ -798,11 +798,10 @@ rejection that kills the runtime; this is defense in depth, not the root fix.
 
 Destination decision: upstream mark-map uses the browser download flow for PNG
 (and SVG). The native host's normal save-file dialog is the equivalent host-owned
-destination, so export does not write into graph assets. SVG remains documented
-rather than implemented: upstream serializes a live browser SVG DOM, whereas the
-portable host canvas is typed paint plus native widgets and the retained scene
-lowers text to glyph bitmaps. There is no faithful cheap vector-scene serializer
-to expose as `exportSurfaceSvg` yet.
+destination, so export does not write into graph assets. SVG was initially left
+unimplemented because the retained scene lowers text to glyph bitmaps; the later
+round-14 solution does not invert that scene and instead serializes the typed
+declarative canvas tree directly.
 
 Validation: `cd deps/ui && eval $(opam env) && dune build` green;
 `ocaml_host/host_requests_test.exe` green, including a direct retained-store
@@ -810,3 +809,54 @@ regression for accessibility-identifier surface lookup;
 `deps/ui/scripts/check-quickjs-sdk.sh` green, including the new fire-and-forget
 export probe. Device verification of the actual save dialog and pixels remains
 pending because this pass is harness-level.
+
+## 2026-12-04 — export work inherited the QuickJS activation wall clock
+
+Device repro at the post-round-13 build: Save as PNG opened the native save
+dialog, the chosen file was a valid correct PNG, and immediately afterwards the
+popup closed with `invoke end (Resource_limit)` followed by
+`runtime closed: Resource_limit`.
+
+The modal dialog was not invoked synchronously by `exportSurfacePng`; native
+`download-binary` is a queued host operation. The ordering was still fatal.
+`Host_export_png.render` re-layouted, repainted, rasterized, cropped,
+unpremultiplied and PNG-encoded inside the broker service path. Even after the
+operation enqueued its download request, the frame loop drained host requests
+before the pending QuickJS activation had necessarily been pumped to completion.
+The modal save dialog therefore ran while that activation's 10-second wall-clock
+deadline was still live. When JavaScript re-entered after rasterization and user
+decision time, the C deadline check observed `monotonic() >= wall_deadline`,
+classified the activation as `Resource_limit`, and the existing fatal-invocation
+policy closed the runtime. The thread-CPU 0.1-second runaway guard was not the
+important budget here; user/host wait time was the wall-clock problem.
+
+The root fix is not to make `Resource_limit` non-fatal. Invocation errors still
+close runtimes; the export invocation must simply not include export execution.
+PNG and SVG export now use a narrow two-phase lifetime: the broker performs cheap
+ownership/filename validation and captures immutable inputs inside the invocation;
+the host returns a deferred operation closure; the broker stores that closure in
+the invocation retire hooks; `Quickjs_runtime.finish` runs those hooks only after
+`native_stop`; and native code timer-defers actual rasterization/serialization
+before enqueueing the normal binary download. Rasterization, serialization and
+save-dialog wait time are therefore outside the measured activation rather than
+discounted after the fact.
+
+SVG export was added as wire operation 55 and
+`logseq.UI.exportSurfaceSvg(surfaceKey, filename)`. It serializes the first typed
+canvas in the plugin-owned declarative tree instead of reversing the retained
+raster scene. Move/line/cubic commands, positions, scale, stroke width/color,
+container boxes, circles, opacity, text content and font size/weight/family/color
+are vector SVG data. Fidelity limits are documented in
+`ocaml_host/host_export_svg.ml`: viewer-side text shaping/wrapping/fallback can
+differ from the host text engine, KaTeX and host-native controls are
+approximations, and `asset:` image references remain references rather than
+embedded bytes.
+
+Harness evidence: `ocaml_host/host_export_svg_test.exe` verifies SVG viewport,
+clipping, escaping, typed path serialization, viewport transform, scaled stroke
+and scaled font output. The QuickJS UI probe fire-and-forgets both export methods;
+its hooks record receipt only when the post-invocation operation closures execute,
+then verifies the runtime remains current and error-free.
+`cd deps/ui && eval $(opam env) && dune build` and
+`deps/ui/scripts/check-quickjs-sdk.sh` are green. Device verification of this
+exact post-export lifetime fix remains pending.

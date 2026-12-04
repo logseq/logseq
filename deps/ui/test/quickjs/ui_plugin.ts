@@ -20,6 +20,7 @@ void logseq.ready(async () => {
          mark-map's menu action: the host operation must complete without
          requiring the plugin to keep its event invocation open. */
       void logseq.UI.exportSurfacePng('main', 'probe.png')
+      void logseq.UI.exportSurfaceSvg('main', 'probe.svg')
     }
   )
   await logseq.App.registerShortcut(
