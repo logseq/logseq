@@ -163,6 +163,10 @@ let memory_invoke name args =
 external finally : 'a Js.Promise.t -> ((unit -> unit)[@mel.uncurry]) -> 'a Js.Promise.t
   = "finally" [@@mel.send]
 
+(* wired by the app layer — the scan worker's ui-requests need the same
+   handling as the main worker's, but core cannot reach dialogs *)
+let scan_ui_request_forward = ref (fun (_ : Wire.t) -> ())
+
 (* Desktop graph workers are bound to a graph. The scan uses the in-memory
    endpoint from a short-lived worker even when the graph list is empty. *)
 let invoke_desktop invoke name args =
@@ -174,6 +178,15 @@ let invoke_desktop invoke name args =
         Comlink.set_onerror worker fail;
         Comlink.set_onmessageerror worker fail)
     in
+    (* the scan worker reads file contents lazily through ui-requests —
+       without routing its messages they would time out one by one *)
+    let scan_sink =
+      { emit =
+          (fun kind payload ->
+            if kind = "db-worker/ui-request" then !scan_ui_request_forward payload)
+      }
+    in
+    Comlink.set_onmessage worker (fun event -> onmessage scan_sink worker event);
     let request =
       Comlink.remote_invoke (Comlink.wrap worker) name (Transit.to_string (Wire.Array args))
     in
