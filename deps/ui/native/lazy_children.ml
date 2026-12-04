@@ -293,6 +293,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
          position below them and the preload window lands off-target.
          Entries arrays are physically shared across splices that do not
          touch the chunk, so the cache validates by identity. *)
+      if Hashtbl.length chunk_estimates > 64 then Hashtbl.reset chunk_estimates;
       let estimated =
         match Hashtbl.find_opt chunk_estimates chunk.id with
         | Some (entries, sum) when entries == chunk.entries -> sum
