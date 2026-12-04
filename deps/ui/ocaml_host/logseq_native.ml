@@ -1954,10 +1954,52 @@ let () =
     let bounds = Host_interaction.content_bounds ~store:(store_of ()) ~rect_of:engine_rect id in
     Hashtbl.replace content_bounds id bounds; bounds
   in
+  let rec clip_paint_ancestors id frame =
+    match Lui_store.parent (store_of ()) id with
+    | None -> frame
+    | Some parent ->
+        let kind = Lui_store.kind (store_of ()) parent in
+        let frame =
+          if Lui_paint.clips kind (store_of ()) parent then
+            Lui_scene.rect_intersect frame (shifted_rect parent)
+          else frame
+        in
+        if Lui_paint.popup_kind kind then frame
+        else clip_paint_ancestors parent frame
+  in
+  let rec clipped_before_scroll id =
+    match Lui_store.parent (store_of ()) id with
+    | None -> false
+    | Some parent ->
+        let kind = Lui_store.kind (store_of ()) parent in
+        if Lui_window.Ui.scrollable (store_of ()) parent then false
+        else if
+          (match Lui_store.string_prop (store_of ()) parent "overflow" with
+           | Some ("hidden" | "clip") -> true
+           | _ -> false)
+        then true
+        else if Lui_paint.popup_kind kind then false
+        else clipped_before_scroll parent
+  in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
-    Ui.set_scroll_cap ui id y;
+    let cap_y =
+      match Lui_store.kind (store_of ()) id with
+      | "virtual-list" ->
+          (match Lui_host.layout_virtual_extent (Option.get !host_cell) id with
+           | Some extent ->
+               let rect = engine_rect id in
+               if rect.Lui_scene.h +. 1. < extent || clipped_before_scroll id then
+                 match Lui_host.layout_virtual_view (Option.get !host_cell) id with
+                 | Some (_, visible) when visible > 0. ->
+                     Some (Float.max 0. (extent -. visible))
+                 | _ -> None
+               else Some 0.
+           | None -> Some y)
+      | _ -> Some y
+    in
+    Option.iter (Ui.set_scroll_cap ui id) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -2450,7 +2492,9 @@ let () =
       if er.Lui_scene.h < 1. || er.Lui_scene.w < 1. then
         Some (0., vh *. 0.62)
       else
-        let clip = Lui_scene.rect_intersect shifted frame in
+        let clip =
+          clip_paint_ancestors id (Lui_scene.rect_intersect shifted frame)
+        in
         Some
           ( (* Mount rows at the new pixel offset on the first DPI relayout. *)
             (Ui.scroll_offset ui id *. scroll_scale_ratio ())
@@ -2712,12 +2756,7 @@ let () =
     let layout = Lui_store.layout_rev store and invalidations = Lui_host.invalidation_count host in
     let old_layout, old_invalidations, old_scroll = !populate_revision in
     if old_layout <> layout || old_invalidations <> invalidations then begin
-      Host_interaction.Node_ids.iter (fun id ->
-        let cr = engine_rect id in
-        let _, _, right, bottom = content_box id in
-        let x,y = Host_interaction.scroll_extent cr ~right ~bottom in
-        Ui.set_scroll_cap ui id y;
-        Ui.set_scroll_cap_x ui id x) geometry_nodes.scrollables;
+      Host_interaction.Node_ids.iter update_scroll_caps geometry_nodes.scrollables;
       let drag_regions = Native_window.drag_regions ~candidates:geometry_nodes.drag_candidates
         ~store ~rect_of:engine_rect
         ~scale:!backing_scale ~blocked:[] in
@@ -4623,9 +4662,17 @@ let () =
         set_window_thumb scroll (if thumb then Some (list, scroll, offset) else None);
         true in
       let on_scroll x y =
-        List.mem scroll
-          (hit_path ~spatial:(spatial_index ()) store rects
-             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
+        let path =
+          hit_path ~spatial:(spatial_index ()) store rects
+            ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
+        in
+        let rec overlay_before_scroll = function
+          | [] -> false
+          | id :: _ when id = scroll -> false
+          | id :: rest ->
+              Lui_query.presented_overlay store id || overlay_before_scroll rest
+        in
+        (not (overlay_before_scroll path)) && List.mem scroll path in
       let track () =
         let r = shifted_rect scroll in
         let _, top, _, bottom = content_box scroll in
