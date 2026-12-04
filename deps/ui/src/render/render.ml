@@ -496,6 +496,7 @@ let quote_line_body l =
 
 let quote_el ~self lines : t =
   D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
+    ~attrs:[ ("data-style", "padding:8px 16px;border-left:4px solid var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)));background:var(--ls-page-blockquote-bg-color, var(--lx-gray-04, var(--ls-secondary-background-color)));margin:8px 0") ]
     (Render_inline.parse ~self
        (String.concat "\n" (List.map quote_line_body lines)))
 
@@ -691,18 +692,30 @@ let html_body s =
    blockquote.ls-blockquote > .is-paragraph > content + <br> *)
 let quote_body s =
   if String.length s > 1 && s.[0] = '>' then
-    let rest = String.sub s 1 (String.length s - 1) in
-    let rest =
-      if String.length rest > 0 && rest.[0] = ' ' then
-        String.sub rest 1 (String.length rest - 1)
-      else rest
+    let strip_marker l =
+      let l =
+        if String.length l > 0 && l.[0] = '>' then
+          String.sub l 1 (String.length l - 1)
+        else l
+      in
+      if String.length l > 0 && l.[0] = ' ' then
+        String.sub l 1 (String.length l - 1)
+      else l
     in
-    Some (String.trim rest)
+    (* mldoc Quote semantics: the '>' marker is stripped from every
+       continuation line, not just the first — lazy continuation lines
+       without a marker keep their text *)
+    let lines = String.split_on_char '\n' s in
+    let stripped =
+      String.concat "\n" (List.map strip_marker lines)
+    in
+    Some (String.trim stripped)
   else None
 
 let quote_el ~self ?query_function body : t =
   D.el ~key:("qbody-" ^ self) ~tag:"div" ~style_class:"block-body"
     [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
+        ~attrs:[ ("data-style", "padding:8px 16px;border-left:4px solid var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)));background:var(--ls-page-blockquote-bg-color, var(--lx-gray-04, var(--ls-secondary-background-color)));margin:8px 0") ]
         [ D.el ~tag:"div" ~style_class:"is-paragraph"
             (Render_inline.parse ~self ?query_function body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ]
 

@@ -348,7 +348,17 @@ let style_setters ~element attrs =
     Lui_ui.extension_property context element "font-weight-bolder" (BoolValue false);
     Lui_ui.extension_property context element "font-weight" (IntValue v)
   in
-  match List.assoc_opt "style" attrs with
+  (* [data-style] is the native-only styling channel: the web DOM
+     treats it as inert data, so call sites use it for presentation the
+     web twin already gets from stylesheet rules. Merge it with [style]
+     so both feed the same setters. *)
+  let declared =
+    match List.assoc_opt "style" attrs, List.assoc_opt "data-style" attrs with
+    | None, None -> None
+    | Some s, None | None, Some s -> Some s
+    | Some a, Some b -> Some (a ^ ";" ^ b)
+  in
+  match declared with
   | None -> []
   | Some style ->
     String.split_on_char ';' style
