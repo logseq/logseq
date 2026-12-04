@@ -1,3 +1,6 @@
+Upstream: Noto Color Emoji 2.047 (fonts-noto-color-emoji 2.047-0ubuntu0.22.04.1)
+Subset: glyphs used by the emoji-mart native picker, generated with fontTools pyftsubset.
+
 Copyright 2013-2017 Google Inc.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
