@@ -740,15 +740,15 @@ let pdf_block uuid (b : Model.block) : t =
 (* whiteboard asset types map to their webview-island plugin — the
    trust model is the pdf/media embed one: the host decides how an
    asset type renders, the plugin never leaves its sandbox *)
-let whiteboard_plugin = function
-  | "tldr" -> Some ("logseq-tldraw", "tldraw")
-  | "excalidraw" -> Some ("logseq-excalidraw", "excalidraw")
-  | _ -> None
+(* the host core knows nothing about concrete whiteboard types — the
+   webview layer installs the manifest-driven lookup at startup *)
+let whiteboard_plugin_lookup : (string -> string option) ref = ref (fun _ -> None)
+let whiteboard_plugin ext = !whiteboard_plugin_lookup ext
 
 let whiteboard_block uuid ext (b : Model.block) : t =
   match whiteboard_plugin ext with
   | None -> file_block uuid b
-  | Some (plugin_id, _bundle) ->
+  | Some plugin_id ->
    Lui_elements.scoped (fun context ->
       let scene = uuid ^ "." ^ ext in
       let open_editor _ =

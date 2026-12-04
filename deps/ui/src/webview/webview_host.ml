@@ -25,6 +25,7 @@ type instance = {
   name : string;
   entry : string;
   capabilities : Plugin_protocol.capability list;
+  asset_types : Plugin_manifest.asset_type list;
   broker : Plugin_broker.t;
   session : Plugin_broker.session;
 }
@@ -222,7 +223,7 @@ let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
 
 (* ---------- registry ---------- *)
 
-let register_builtin ~id ~name ~entry capabilities =
+let register_builtin ~id ~name ~entry ?(asset_types = []) capabilities =
   match Plugin_protocol.plugin_id id with
   | Error _ -> invalid_arg ("webview plugin id: " ^ id)
   | Ok pid ->
@@ -234,13 +235,39 @@ let register_builtin ~id ~name ~entry capabilities =
          registering phase immediately *)
       ignore (Plugin_broker.activate_commands broker session);
       Hashtbl.replace instances id
-        { id; name; entry; capabilities; broker; session }
+        { id; name; entry; capabilities; asset_types; broker; session }
 
 let all () =
   Hashtbl.fold (fun _ instance acc -> instance :: acc) instances []
   |> List.sort (fun a b -> String.compare a.id b.id)
 
 let find id = Hashtbl.find_opt instances id
+
+(* ext -> owning plugin, driven purely by manifest declarations *)
+let plugin_for_ext ext =
+  Hashtbl.fold
+    (fun _ instance acc ->
+      match acc with
+      | Some _ -> acc
+      | None ->
+          if List.exists (fun a -> a.Plugin_manifest.asset_ext = ext) instance.asset_types
+          then Some instance
+          else None)
+    instances None
+
+(* creation commands declared across all registered webview plugins:
+   (plugin_id, ext, slash label, description) *)
+let slash_asset_creators () =
+  Hashtbl.fold
+    (fun _ instance acc ->
+      List.fold_left
+        (fun acc a ->
+          match a.Plugin_manifest.asset_slash with
+          | Some slash -> (instance.id, a.Plugin_manifest.asset_ext, slash, a.asset_slash_desc) :: acc
+          | None -> acc)
+        acc instance.asset_types)
+    instances []
+  |> List.rev
 let entry_url instance = instance.entry
 let name instance = instance.name
 
