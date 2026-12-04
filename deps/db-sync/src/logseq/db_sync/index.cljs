@@ -551,7 +551,7 @@
         (aget row "id")))))
 
 (defn <user-rsa-key-pair-upsert!
-  [db user-id public-key encrypted-private-key]
+  [db user-id public-key encrypted-private-key allow-key-reset?]
   (when (string? user-id)
     (let [now (common/now-ms)]
       (common/<d1-run db
@@ -560,9 +560,10 @@
                            "on conflict(user_id) do update set "
                            "public_key = excluded.public_key, "
                            "encrypted_private_key = excluded.encrypted_private_key, "
-                           "updated_at = excluded.updated_at "
-                           "where user_rsa_keys.public_key = excluded.public_key "
-                           "and user_rsa_keys.encrypted_private_key = excluded.encrypted_private_key")
+                           "updated_at = excluded.updated_at"
+                           (if allow-key-reset?
+                             ""
+                             " where user_rsa_keys.public_key = excluded.public_key"))
                       user-id
                       public-key
                       encrypted-private-key
