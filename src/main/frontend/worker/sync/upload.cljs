@@ -365,9 +365,9 @@
       (p/rejected (ex-info "db-sync missing base"
                            {:repo repo :base base}))
       (if-let [source-conn (worker-state/get-datascript-conn repo)]
-        (p/let [graph-e2ee? (normalize-graph-e2ee? (sync-crypt/graph-e2ee? repo))
-                {:keys [graph-id]} (create-remote-graph! repo {:graph-e2ee? graph-e2ee?
-                                                               :graph-ready-for-use? false})]
+        (p/let [requested-graph-e2ee? (normalize-graph-e2ee? (sync-crypt/graph-e2ee? repo))
+                {:keys [graph-id graph-e2ee?]} (create-remote-graph! repo {:graph-e2ee? requested-graph-e2ee?
+                                                                           :graph-ready-for-use? false})]
           (p/let [aes-key (when graph-e2ee?
                             (sync-crypt/<ensure-graph-aes-key repo graph-id))
                   _ (when (and graph-e2ee? (nil? aes-key))
