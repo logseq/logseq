@@ -47,6 +47,54 @@ let parse_hex s =
     in
     expanded
 
+(* Host default snapshots carry CSS rgb()/rgba() strings for several roles
+   (focus rings, faint borders). Theme documents themselves may only use
+   hex, but resolving a reference to an omitted built-in role runs through
+   these host strings — rejecting them here means a valid reference to a
+   built-in color raises instead of resolving. *)
+let parse_rgb s =
+  let body prefix =
+    let n = String.length s in
+    let plen = String.length prefix in
+    if n > plen + 1 && String.sub s 0 plen = prefix && s.[n - 1] = ')' then
+      Some (String.sub s plen (n - plen - 1))
+    else None
+  in
+  let contents =
+    match body "rgba(" with
+    | Some inner -> Some inner
+    | None -> body "rgb("
+  in
+  match contents with
+  | None -> None
+  | Some inner -> (
+      let parts = List.map String.trim (String.split_on_char ',' inner) in
+      let channel part =
+        match float_of_string_opt part with
+        | Some n when n >= 0. && n <= 255. -> Some (int_of_float (Float.round n))
+        | _ -> None
+      in
+      let alpha part =
+        match float_of_string_opt part with
+        | Some n when n >= 0. && n <= 1. -> Some n
+        | _ -> None
+      in
+      match parts with
+      | [ rp; gp; bp ] -> (
+          match channel rp, channel gp, channel bp with
+          | Some r, Some g, Some b -> Some { r; g; b; a = 1. }
+          | _ -> None)
+      | [ rp; gp; bp; ap ] -> (
+          match channel rp, channel gp, channel bp, alpha ap with
+          | Some r, Some g, Some b, Some a -> Some { r; g; b; a }
+          | _ -> None)
+      | _ -> None)
+
+let parse_host_color s =
+  match parse_hex s with
+  | Some color -> Some color
+  | None -> parse_rgb s
+
 let hex_of_rgba { r; g; b; a } =
   let base = Printf.sprintf "#%02x%02x%02x" r g b in
   if a >= 0.999 then base
@@ -171,18 +219,41 @@ let semantic_fallback (base : Ui_theme.snapshot) path =
   | "colors.accent.active" -> Some c.active
   | "colors.accent.onAccent" -> Some c.on_accent
   | "colors.accent.onActive" -> Some c.on_active
+  | "colors.text.sidebar" -> Some c.foreground
+  | "colors.border.guide" -> Some c.border_soft
+  | "colors.interaction.rest" -> Some c.accent
+  | "colors.interaction.hover" -> Some c.accent_hover
+  | "colors.interaction.active" -> Some c.active
   | "colors.interaction.selectionBackground" -> Some c.selection
   | "colors.interaction.selectionText" -> Some c.on_selection
   | "colors.interaction.blockHighlight" -> Some e.block_highlight
   | "colors.interaction.focusRing" -> Some c.focus_ring
+  | "colors.chrome.menuHover" -> Some c.background_sunken
+  | "colors.chrome.menuChosen" -> Some c.background_selected
+  | "colors.chrome.icon" -> Some c.foreground_muted
+  | "colors.chrome.searchIcon" -> Some c.foreground_muted
+  | "colors.chrome.notificationBackground" -> Some c.surface_elevated
+  | "colors.chrome.notificationText" -> Some c.foreground
+  | "colors.chrome.scrollbarForeground" -> Some e.scrollbar_foreground
+  | "colors.chrome.scrollbarBackground" -> Some e.scrollbar_background
+  | "colors.chrome.scrollbarHover" -> Some e.scrollbar_hover
   | "colors.editor.link" -> Some e.link
   | "colors.editor.linkHover" -> Some e.link_hover
+  | "colors.editor.linkRef" -> Some e.link
+  | "colors.editor.linkRefHover" -> Some e.link_hover
+  | "colors.editor.blockRef" -> Some e.link
+  | "colors.editor.bracket" -> Some c.foreground_muted
+  | "colors.editor.decoration" -> Some c.accent
+  | "colors.editor.decorationHover" -> Some c.accent_hover
   | "colors.editor.heading" -> Some e.heading
   | "colors.editor.tagText" -> Some e.tag_text
+  | "colors.editor.tagHover" -> Some c.accent_hover
   | "colors.editor.tagBackground" -> Some e.tag_background
   | "colors.editor.tagBorder" -> Some e.tag_border
   | "colors.editor.bullet" -> Some e.bullet
   | "colors.editor.bulletBorder" -> Some e.bullet_border
+  | "colors.editor.bulletHover" -> Some e.bullet
+  | "colors.editor.bulletActive" -> Some c.accent
   | "colors.editor.thread" -> Some e.thread
   | "colors.editor.quoteText" -> Some e.quote_text
   | "colors.editor.quoteBackground" -> Some e.quote_background
@@ -192,6 +263,9 @@ let semantic_fallback (base : Ui_theme.snapshot) path =
   | "colors.editor.codeText" -> Some e.code_text
   | "colors.editor.codeBackground" -> Some e.code_background
   | "colors.editor.codeBorder" -> Some e.code_border
+  | "colors.editor.codeLineNumber" -> Some e.code_line_number
+  | "colors.editor.codeActiveLine" -> Some e.code_active_line
+  | "colors.editor.codeLanguageBadge" -> Some e.code_language_badge
   | "colors.editor.markText" -> Some e.mark_text
   | "colors.editor.markBackground" -> Some e.mark_background
   | "colors.editor.checkboxCheck" -> Some e.checkbox_check
@@ -200,6 +274,20 @@ let semantic_fallback (base : Ui_theme.snapshot) path =
   | "colors.editor.priority" -> Some e.priority
   | "colors.editor.timestamp" -> Some e.timestamp
   | "colors.editor.caret" -> Some e.caret
+  | "colors.property.keyText" -> Some c.foreground_muted
+  | "colors.property.valueText" -> Some c.foreground
+  | "colors.property.background" -> Some e.property_background
+  | "colors.property.pageBackground" -> Some e.property_background
+  | "colors.property.border" -> Some c.border_soft
+  | "colors.property.pillText" -> Some c.foreground
+  | "colors.property.pillBackground" -> Some c.background_sunken
+  | "colors.property.pillBorder" -> Some c.border_soft
+  | "colors.table.stripe" -> Some e.table_stripe
+  | "colors.table.headerText" -> Some c.foreground_muted
+  | "colors.table.headerBackground" -> Some c.background_raised
+  | "colors.table.rowHover" -> Some c.background_sunken
+  | "colors.table.resizeHandle" -> Some c.border
+  | "scene.veil" -> Some c.overlay
   | _ -> None
 
 let compile_color mode base tree json =
@@ -228,7 +316,7 @@ let compile_color mode base tree json =
                               | None -> (
                                   match semantic_fallback base token with
                                   | Some hex -> (
-                                      match parse_hex hex with
+                                      match parse_host_color hex with
                                       | Some color -> Ok color
                                       | None -> Error (Missing_reference token))
                                   | None -> Error (Missing_reference token)))

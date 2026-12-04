@@ -235,6 +235,34 @@ let test_mode_unit_replacement () =
         (Theme_document.value_at "typography.body.size" document.Theme_document.light
          = Some (obj [ "px", num 16. ]))
 
+
+(* Regression: references to omitted built-in roles raised out of compile
+   because semantic_fallback omitted the role or supplied rgb()/rgba()
+   host strings that parse_hex rejected. *)
+let test_builtin_color_reference () =
+  let doc token =
+    obj
+      [ "specVersion", num 1.
+      ; "shared", obj
+          [ "colors", obj [ "text", obj [ "primary", ref_color token ] ] ]
+      ]
+  in
+  let compile_token token =
+    match Theme_document.validate (doc token) with
+    | Error error ->
+        failwith ("builtin ref document rejected: " ^ Theme_document.error_name error)
+    | Ok document -> (
+        match Theme_compile.compile document with
+        | Error error -> failwith ("builtin ref compile failed: " ^ Theme_compile.error_name error)
+        | Ok compiled -> compiled.Theme_compile.light_snapshot.Ui_theme.colors.foreground)
+  in
+  check "border.focus reference resolves through rgba host default"
+    (compile_token "colors.border.focus" = "#4285f480");
+  check "editor.codeLineNumber reference resolves"
+    (compile_token "colors.editor.codeLineNumber" = "#8a8580");
+  check "editor.codeActiveLine reference resolves"
+    (compile_token "colors.editor.codeActiveLine" = "#f7f7f7")
+
 let () =
   test_valid_merge ();
   test_malformed ();
@@ -242,4 +270,5 @@ let () =
   test_compile_and_generation ();
   test_night_owl_fixture ();
   test_scale_alias_cycle ();
-  test_mode_unit_replacement ()
+  test_mode_unit_replacement ();
+  test_builtin_color_reference ()
