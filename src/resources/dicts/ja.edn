@@ -1884,7 +1884,6 @@
  :sync/download-error "グラフをダウンロードできませんでした。詳細はログを確認してください。"
  :sync/downloading "ダウンロード中..."
  :sync/downloading-graph "{1}をダウンロード中..."
- :sync/failed-local-changes-warning "一部のローカル変更を同期できませんでした。復旧データはこのデバイスに保存されています。"
  :sync/graph-count-exceed-limit "グラフ数が上限を超えています"
  :sync/invitation-sent "招待を送信しました"
  :sync/last-synced-time-label "最終同期日時：{1}"
