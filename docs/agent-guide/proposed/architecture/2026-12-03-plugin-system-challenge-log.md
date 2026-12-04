@@ -594,7 +594,8 @@ work":
   authoritative point target and creation-time fractional dimensions,
   keeps unsized popups on the original 300px anchor path, and
   structurally propagates flexible space through containers that carry
-  a canvas subtree. The harness does not render native flex geometry, so
+  a canvas subtree, including a real column host container inside the
+  popup (a plain box does not flex its children). The harness does not render native flex geometry, so
   this fix is build-verified but still needs device visual confirmation.
 - First-open Loading was a plugin lifecycle defect, not proof that async
   chrome continuations lose their host context. The ui_probe now

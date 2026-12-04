@@ -894,11 +894,17 @@ let plugin_surface_panel ?(fill = false) surface_s =
             let _, tree = Signal.get entry in
             let tree_s = Logseq_el.own ctx
               (Signal.map (fun (_, tree) -> tree) entry) in
-            box ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4
-              ?grow:(if fill then Some 1. else None)
-              ?min_width:(if fill then Some 0 else None)
-              ?min_height:(if fill then Some 0 else None)
-              [ Plugin_surface_view.render_signaled dispatch tree_s [] tree ]))
+            let content =
+              [ Plugin_surface_view.render_signaled dispatch tree_s [] tree ] in
+            if fill then
+              (* box is a plain container, so a growing plugin tree inside
+                 it has no flexible parent. Popup filling needs a real
+                 column here; the unsized sidebar path keeps the historical
+                 box layout. *)
+              column ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4
+                ~grow:1. ~min_width:0 ~min_height:0 content
+            else
+              box ~key:("psb-" ^ key) ~padding_horizontal:12 ~padding_vertical:4 content))
     ]
 
 let plugin_popup_overlay ctx =
