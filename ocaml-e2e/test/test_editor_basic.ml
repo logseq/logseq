@@ -639,17 +639,56 @@ let wait_order_list env uuid present =
   if present then Pw.wait_for env selector else Pw.wait_for_hidden env selector
 
 let press_keys_in_one_turn env keys =
-  (* Trusted key events are required by the LUI editor: synthetic keydown
-     events do not produce the beforeinput deletion signal Backspace relies
-     on. Playwright's 30ms slow-mo is still faster than the worker commit in
-     this regression path, so Enter insertion remains pending across the
-     sequence while the keys exercise the real browser input pipeline. *)
-  iter_seq (fun key -> Pw.press env key) keys
+  (* cljs dispatches these regression keys synchronously in one browser
+     turn. Keeping that timing is the point of the test: each key must be
+     observed while the preceding Enter insertion is still pending. *)
+  let json =
+    "["
+    ^ String.concat "," (List.map Pw.json_stringify keys)
+    ^ "]"
+  in
+  Pw.eval_js_arg env
+    "s => {\
+      const keys = JSON.parse(s);\
+      const keyCodeOf = (key) => {\
+        if (key === 'Enter') return 13;\
+        if (key === 'Backspace') return 8;\
+        if (key === 'Tab') return 9;\
+        if (key === 'Escape') return 27;\
+        return key.toUpperCase().charCodeAt(0);\
+      };\
+      const codeOf = (key) => key.length === 1 ? ('Key' + key.toUpperCase()) : key;\
+      const target = document.activeElement;\
+      for (const key of keys) {\
+        const keyCode = keyCodeOf(key);\
+        const fire = (type) => {\
+          const event = document.createEvent('Events');\
+          event.initEvent(type, true, true);\
+          event.key = key;\
+          event.code = codeOf(key);\
+          event.keyCode = keyCode;\
+          event.which = keyCode;\
+          target.dispatchEvent(event);\
+        };\
+        fire('keydown');\
+        fire('keyup');\
+      }\
+    }"
+    json
 
 let content_of_block block =
   match Api.get_string block "content" with
   | Some content -> Some content
   | None -> Api.get_string block "title"
+
+
+let page_block_titles env page_name =
+  let* tree =
+    Api.ls_api_call env "editor.getPageBlocksTree" [| Api.str page_name |]
+  in
+  match Js.Json.decodeArray tree with
+  | Some blocks -> Js.Promise.resolve (List.filter_map content_of_block (Array.to_list blocks))
+  | None -> Js.Promise.resolve []
 
 let first_child_titles env page_name =
   let* tree =
@@ -693,14 +732,12 @@ let () =
     in
     let* () = Util.press_seq ~delay:20. env "1. " in
     let* _ = Util.wait_edit_content env "" in
-    let* first_container = Util.get_edit_block_container env in
-    let* first_uuid = Pw.attr_l first_container "blockid" in
+    let* first_uuid = Util.editing_uuid env in
     let first_uuid = Option.value ~default:"" first_uuid in
     let* () = wait_order_list env first_uuid true in
     let* () = Util.press_seq env "first" in
     let* () = B.new_block env "second" in
-    let* second_container = Util.get_edit_block_container env in
-    let* second_uuid = Pw.attr_l second_container "blockid" in
+    let* second_uuid = Util.editing_uuid env in
     let second_uuid = Option.value ~default:"" second_uuid in
     let* () = wait_order_list env second_uuid true in
     let* () = Util.repeat_keyboard_in_editor env 6 "Backspace" in
@@ -739,8 +776,8 @@ let () =
     let* _ = press_keys_in_one_turn env [ "Enter"; "Tab"; "Backspace" ] in
     let* () = Util.wait_timeout env 2500. in
     let* () = Util.exit_edit env in
-    let* titles = Util.get_page_blocks_contents env in
-    Fest.deep_equal (Array.to_list titles) [ "" ] Fest.expect;
+    let* titles = page_block_titles env page_name in
+    Fest.deep_equal titles [ "" ] Fest.expect;
     let* children = first_child_titles env page_name in
     Fest.deep_equal children [ "" ] Fest.expect;
     Fixtures.validate_graph env)
@@ -863,7 +900,8 @@ let () =
     let* () = Util.press_seq env "y" in
     let* content = Util.get_edit_content env in
     Fest.deep_equal content (Some (page_name ^ "/badzy")) Fest.expect;
-    let* () = Pw.fill env Util.editor_q (page_name ^ "-fixed") in
+    let* () = K.press_in_editor env "ControlOrMeta+a" in
+    let* () = Util.press_seq env (page_name ^ "-fixed") in
     let* () = Util.exit_edit env in
     let* () = Page.new_page env other_page in
     let* () = Pw.click env "div[data-testid='page title'] .block-title-wrap" in

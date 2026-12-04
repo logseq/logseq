@@ -168,6 +168,14 @@ let surface_input : (Edit_input.frame Signal.state -> string -> Edit_input.event
    document.activeElement tracker only exists on the web profile) *)
 let focused_block : string option ref = ref None
 
+(* Page-title editing uses a standalone Edit_model rather than the
+   outliner editing record. Track its live source separately so plugin
+   editing reads keep the same contract while that editor is mounted. *)
+let standalone_editor : (string * string) option ref = ref None
+let set_standalone_editor v = standalone_editor := v
+let get_standalone_buffer () = Option.map snd !standalone_editor
+let get_standalone_uuid () = Option.map fst !standalone_editor
+
 (* editing keys that arrive while a structure op's editor is still
    remounting (keydown landed on <body>): queued here and replayed by
    focus_pending once the refreshed model and DOM exist *)

@@ -83,36 +83,35 @@ let dialog_view name (ms : Model.t Signal.signal) : t =
          (if title = "" then []
          else [ ("aria-labelledby", "ls-dialog-title-" ^ name) ])
        ~on_dismiss:(fun _ -> Dialogs_state.close_named name)
-       [ (* no ~grow — the dialog hugs its content height instead of
-            filling the window *)
-         column ~key:("dlg-m-" ^ name)
-        ~gap:(if title = "" then 0 else 16) ~cross:`stretch
-        ( (if title = "" then []
-          else
-            [ (* cljs shui dialog title: text-lg font-semibold
-                 leading-none tracking-tight (+ tailwind preflight
-                 margin reset) *)
-              heading ~key:("dlg-t-" ^ name) ~level:`h2
-                ~font_size:"1.125rem" ~font_weight:600 ~line_height:"1"
-                ~data_attrs:
-                  [ ("style", "letter-spacing:-0.01em;margin:0") ]
-                ~style_class:"ui__dialog-title" ~value:title
-                ~accessibility_identifier:("ls-dialog-title-" ^ name) [] ])
-        @ [ (* Settings owns a bounded article scroller beside stationary
-               navigation. Other dialog bodies use the shared scroll kind. *)
-            (if name="settings" then body_of name ms
-             else scroll ~key:("dlg-s-" ^ name)
-              ~style_class:"ui__dialog-main-content" ~orientation:`vertical
-              ~grow:1. ~min_height:0
-              ~data_attrs:
-                (if name = "login"
-                 then [ ("style", "padding:0;position:relative") ]
-                 else [])
-              [ body_of name ms ])
-          ] )
-       ; (if name = "graph-open" || name = "graph-remove" then column []
-          else dialog_close ~key:"dlg-close" (fun () -> Dialogs_state.close_named name))
-       ])
+       ( [ (* no ~grow — the dialog hugs its content height instead of
+              filling the window *)
+           column ~key:("dlg-m-" ^ name)
+             ~gap:(if title = "" then 0 else 16) ~cross:`stretch
+             ( (if title = "" then []
+               else
+                 [ (* cljs shui dialog title: text-lg font-semibold
+                      leading-none tracking-tight (+ tailwind preflight
+                      margin reset) *)
+                   heading ~key:("dlg-t-" ^ name) ~level:`h2
+                     ~font_size:"1.125rem" ~font_weight:600 ~line_height:"1"
+                     ~data_attrs:
+                       [ ("style", "letter-spacing:-0.01em;margin:0") ]
+                     ~style_class:"ui__dialog-title" ~value:title
+                     ~accessibility_identifier:("ls-dialog-title-" ^ name) [] ])
+               @ [ (* Settings owns a bounded article scroller beside stationary
+                      navigation. Other dialog bodies use the shared scroll kind. *)
+                   (if name="settings" then body_of name ms
+                    else scroll ~key:("dlg-s-" ^ name)
+                      ~style_class:"ui__dialog-main-content" ~orientation:`vertical
+                      ~grow:1. ~min_height:0
+                      ~data_attrs:
+                        (if name = "login"
+                         then [ ("style", "padding:0;position:relative") ]
+                         else [])
+                      [ body_of name ms ])
+                 ] ) ]
+         @ (if name = "graph-open" || name = "graph-remove" then []
+            else [ dialog_close ~key:"dlg-close" (fun () -> Dialogs_state.close_named name) ]) ))
 
 (* cljs AlertDialog (shui dialog-confirm!): outside presses do NOT
    dismiss — Escape and the footer buttons are the only way out *)

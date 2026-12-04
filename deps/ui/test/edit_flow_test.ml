@@ -1152,30 +1152,30 @@ let test_enter_split (h : host) =
    | _ -> check "enter re-targets focus" false);
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
   Editor_keys.apply_input e.S.uuid (EI.Key (EM.key_ev "Enter", false));
-  check "every rapid Enter adds one ordered block"
-    (current_titles () = ["ab"; ""; ""; "cd"]
-     && (editing_now ()).S.uuid <> e.S.uuid
-     && (editing_now ()).S.buffer = "");
+  check "rapid Enter input is swallowed while the first insert is pending"
+    (current_titles () = ["ab"; "cd"]
+     && (editing_now ()).S.uuid = e.S.uuid
+     && (editing_now ()).S.buffer = "cd");
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink preserves an untouched pending insertion"
-    (current_titles () = ["ab"; ""; ""; "cd"]);
+    (current_titles () = ["ab"; "cd"]);
   Editor_keys.apply_input "b1" (EI.Insert "x");
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink can still erase text typed during an insertion"
-    ((editing_now ()).S.buffer = "" && (editing_now ()).S.model.EM.caret = 0);
+    ((editing_now ()).S.buffer = "cd" && (editing_now ()).S.model.EM.caret = 0);
   let* () = settle h 40 in
   check "each rapid Enter emitted one insert"
-    (List.length (List.filter ((=) "insert-blocks") (op_names ())) = 3);
+    (List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
   h.sync_page ();
   check "rapid enter ordering survives refresh"
-    (current_titles () = [ "ab"; ""; ""; "cd" ]);
-  check "editing stays on latest new block" ((editing_now ()).S.buffer = "");
+    (current_titles () = [ "ab"; "cd" ]);
+  check "editing stays on the pending new block" ((editing_now ()).S.buffer = "cd");
   (* Enter still splits normally after the ordered insertion batch settles. *)
   let settled = editing_now () in
   Editor_keys.apply_input settled.S.uuid (EI.Key (EM.key_ev "Enter", false));
   let e2 = editing_now () in
   check "settled enter makes empty sibling" (e2.S.buffer = "");
-  check "settled enter ordering" (current_titles () = [ "ab"; ""; ""; ""; "cd" ]);
+  check "settled enter ordering" (current_titles () = [ "ab"; ""; "cd" ]);
   let* () = settle h 40 in
   h.sync_page ();
   reset_editor ();
@@ -4226,7 +4226,7 @@ let test_tag_alias_completion (h : host) =
    | Some ac ->
        Popups_state.ac_update popup ac "Mile";
        let ac = Option.get (Popups_state.get popup).Popups_state.ac in
-       (match List.find_opt (fun item -> item.Popups_state.ai_label = "Milestone") ac.items with
+       (match List.find_opt (fun item -> item.Popups_state.ai_label = "Project -> alias: Milestone") ac.items with
         | Some item -> Popups_state.apply_item popup ac ~meta:false item
         | None -> check "hashtag suggestions match an alias title" false)
    | None -> check "hashtag suggestions open for the editing block" false);

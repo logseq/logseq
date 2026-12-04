@@ -28,7 +28,7 @@ let () =
     let alias_id = Option.value ~default:0 (Api.get_id alias_page ()) in
     let* _ =
       Api.ls_api_call env "editor.upsertBlockProperty"
-        [| Api.str tag_uuid; Api.str "block/alias";
+        [| Api.str tag_uuid; Api.str ":block/alias";
            Api.arr [| Api.num (float_of_int alias_id) |] |]
     in
     let* () = Block.new_block env "" in
