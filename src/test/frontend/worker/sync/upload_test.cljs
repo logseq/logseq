@@ -211,6 +211,36 @@
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))
 
+(deftest create-remote-graph-resumes-incomplete-remote-graph-test
+  (async done
+         (let [calls* (atom [])]
+           (-> (p/with-redefs [sync-crypt/<preflight-upload-e2ee! (fn [_repo graph-e2ee?]
+                                                                    (swap! calls* conj [:preflight graph-e2ee?])
+                                                                    (p/resolved nil))
+                               sync-upload/list-remote-graphs! (fn []
+                                                                  (p/resolved [{:graph-id "existing-graph"
+                                                                                :graph-name "repo-1"
+                                                                                :graph-e2ee? true
+                                                                                :graph-ready-for-use? false}]))
+                               sync-upload/persist-upload-graph-identity! (fn [repo graph-id graph-e2ee?]
+                                                                            (swap! calls* conj [:persist repo graph-id graph-e2ee?])
+                                                                            {:graph-id graph-id
+                                                                             :graph-e2ee? graph-e2ee?})
+                               sync-upload/<create-remote-graph-aux! (fn [_repo _opts]
+                                                                       (swap! calls* conj [:create-aux])
+                                                                       (p/resolved {:graph-id "new-graph-id"}))]
+                 (sync-upload/create-remote-graph! "repo-1" {:graph-e2ee? true
+                                                              :graph-ready-for-use? false}))
+               (p/then (fn [identity]
+                         (is (= {:graph-id "existing-graph" :graph-e2ee? true}
+                                identity))
+                         (is (= [[:preflight true]
+                                 [:persist "repo-1" "existing-graph" true]]
+                                @calls*))))
+               (p/catch (fn [error]
+                          (is false (str "unexpected error: " error))))
+               (p/finally done)))))
+
 (deftest create-remote-graph-rejects-matching-remote-graph-test
   (async done
          (let [create-aux-called? (atom false)]

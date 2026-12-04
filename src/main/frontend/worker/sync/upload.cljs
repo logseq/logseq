@@ -343,7 +343,11 @@
                                                      :match-count (count matching-graphs)})
 
           (= 1 (count matching-graphs))
-          (fail-upload-graph-already-exists! repo {:graph-name target-graph-name})
+          (let [existing-graph (first matching-graphs)]
+            (if (false? (:graph-ready-for-use? existing-graph))
+              (p/let [_ (sync-crypt/<preflight-upload-e2ee! repo (:graph-e2ee? existing-graph))]
+                (persist-upload-graph-identity! repo (:graph-id existing-graph) (:graph-e2ee? existing-graph)))
+              (fail-upload-graph-already-exists! repo {:graph-name target-graph-name})))
 
           :else
           (p/let [_ (sync-crypt/<preflight-upload-e2ee! repo graph-e2ee?)]
