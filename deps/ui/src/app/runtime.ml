@@ -356,7 +356,7 @@ let send_with_publication action =
 (* Convenience for feature modules: update a signal state and flush so the
    DOM re-renders outside the LUI event loop (async callbacks, timers). *)
 (* creation-time cover hints: the cover property lands in the db
-   asynchronously, so a fast click right after /tldraw would navigate
+   asynchronously, so a fast click right after creation would navigate
    without the cover param and the session would never export one.
    The creation flow registers the uuid pair here; after a reload the
    property itself is present and the hint is simply unused. Lives here

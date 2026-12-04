@@ -10,7 +10,8 @@ if [ ! -d "$demos/excalidraw" ]; then
   # depending on a hand-maintained sibling checkout
   git clone --depth 1 https://github.com/logseq/plugin-demos "$demos"
 fi
-if [ ! -f "$demos/excalidraw/dist/index.html" ] || [ ! -f "$demos/tldraw/dist/index.html" ]; then
+# build whatever plugins the demos repo carries when artifacts are missing
+if ! ls "$demos"/*/dist/index.html >/dev/null 2>&1; then
   (cd "$demos" && sh build-webview.sh)
 fi
 # the bundled set is just what the directory scan finds — the host

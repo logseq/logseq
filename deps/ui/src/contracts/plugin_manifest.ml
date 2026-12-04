@@ -28,7 +28,7 @@ type kind =
 (* asset types the plugin owns: the host routes asset blocks with these
    extensions to the plugin (edit/preview) and, when slash creation is
    declared, injects the creation command — the host itself knows nothing
-   about concrete types like tldraw or excalidraw *)
+   about concrete asset types *)
 type asset_type = {
   asset_ext : string;
   asset_slash : string option;

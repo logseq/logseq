@@ -160,7 +160,7 @@ let write_asset ~repo ~name ~u8 =
       Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
       (* parent of the full path, not just the assets root: plugin asset
-         files can live in subdirectories (whiteboards/x.excalidraw) *)
+         files can live in subdirectories (boards/x.ext) *)
       let* () = ensure_dir p (Filename.dirname (asset_path repo name)) in
       let* () = pfs_write p (asset_path repo name) u8 in
       Hashtbl.remove url_cache (cache_key repo name);
