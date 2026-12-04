@@ -616,3 +616,39 @@ work":
   The port now implements those expansion semantics and keeps focus on
   the reference keys. Connector-only dimming was also objectively too
   subtle, so focused-subtree dimming now reaches node label text as well.
+
+## 2026-12-04 — keyed canvas lenses must follow keys, not indices
+
+The mark-map re-root corruption and close/reopen "ghost" nodes were a
+host-side lensing defect in the keyed canvas reconciliation introduced
+with the pen-stroke fix. Child wrapper positions already followed stable
+canvas keys, but every lensed property inside the child (notably text)
+still resolved through the child index captured when that keyed child was
+mounted. A re-rooting replacement can shrink and reorder the canvas child
+array while a key survives at a different index. Because text content is
+intentionally lensed rather than part of the structural fingerprint, that
+surviving child is not remounted; its text lens then reads whatever now
+lives at the old index, or falls back to the mount-time value when the
+index is gone. The result is exactly the device symptoms: missing new
+roots, stale duplicated labels at updated positions, and apparent ghost
+nodes superimposed after a close/reopen cycle. A full theme rerender
+cleared them because it remounted the whole surface.
+
+The regression probe answer to the removal question is important: the
+keyed diff did unmount absent keys in the shrink/reorder model. The
+"ghosts" were not extra removed children that failed to unmount; they
+were surviving keyed children drawing stale content through positional
+lenses. The root fix is to make host lens paths typed: ordinary container
+steps remain positional, while canvas child steps are `Canvas_key` lookups
+against the latest pushed tree. Lensed props and lazy callback-slot
+resolution therefore follow the same stable identity as the keyed child
+and its position signals.
+
+Probe evidence: `test/quickjs/ui_probe.ml` now mounts a real canvas
+through `Plugin_surface_view.render_signaled`, pushes tree A, then pushes
+tree B with overlapping keys, fewer children, reordered survivors, a new
+child, and changed lensed text at a reindexed surviving key. It asserts
+that removed keys are absent from the runtime canvas, survivor order is
+correct, the updated text appears, and removed labels do not. Before the
+fix it failed with `surviving canvas key updates lensed text after
+reindexing`; after the fix the complete ui probe is green.

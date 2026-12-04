@@ -164,26 +164,48 @@ let canvas_child_identity (child : Plugin_ui.canvas_child) =
          commands);
   (canvas_child_key child, Buffer.contents buffer)
 
+(* Lens paths are positional inside ordinary containers, but canvas
+   children are addressed by their stable key. A keyed canvas child can
+   move to another index when siblings mount or unmount; keeping an index
+   in the path would make every lensed prop inside that child read the
+   wrong subtree (or fall back to its stale mount-time value) after a
+   re-rooting replacement. *)
+type path_segment =
+  | Child_index of int
+  | Canvas_key of string
+
+type path = path_segment list
+
 let rec at_path root path =
   let open Plugin_ui in
   match path with
   | [] -> Some root
-  | index :: rest -> (
-      match root with
-      | Column column when index >= 0 && index < Array.length column.children ->
+  | segment :: rest -> (
+      match segment, root with
+      | Child_index index, Column column when index >= 0 && index < Array.length column.children ->
           at_path column.children.(index) rest
-      | Row row when index >= 0 && index < Array.length row.children ->
+      | Child_index index, Row row when index >= 0 && index < Array.length row.children ->
           at_path row.children.(index) rest
-      | Grid grid when index >= 0 && index < Array.length grid.children ->
+      | Child_index index, Grid grid when index >= 0 && index < Array.length grid.children ->
           at_path grid.children.(index) rest
-      | Button button when index >= 0 && index < Array.length button.children ->
+      | Child_index index, Button button when index >= 0 && index < Array.length button.children ->
           at_path button.children.(index) rest
-      | Scroll scroll when index = 0 -> at_path scroll.child rest
-      | Canvas canvas when index >= 0 && index < Array.length canvas.children -> (
-          match canvas.children.(index) with
-          | Canvas_node { child; _ } -> at_path child rest
-          | Canvas_path _ -> None)
+      | Child_index 0, Scroll scroll -> at_path scroll.child rest
+      | Canvas_key key, Canvas canvas -> (
+          match
+            Array.find_opt
+              (fun child -> match child with
+                | Canvas_node positioned -> positioned.key = key
+                | Canvas_path _ -> false)
+              canvas.children
+          with
+          | Some (Canvas_node { child; _ }) -> at_path child rest
+          | _ -> None)
       | _ -> None)
+
+let path_scope_segment = function
+  | Child_index index -> "i" ^ string_of_int index
+  | Canvas_key key -> "k" ^ string_of_int (String.length key) ^ "-" ^ key
 
 (* host outliner embed: the plugin names a block, the host loads the
    subtree once, keeps it fresh through sync broadcasts, and renders it
@@ -196,7 +218,7 @@ let block_embed path uuid editable =
     let cell = Signal.state scheduler None in
     let scope =
       "plugin-block-" ^ uuid ^ "-"
-      ^ String.concat "-" (List.map string_of_int path) in
+      ^ String.concat "-" (List.map path_scope_segment path) in
     let loaded_uuids = ref [uuid] in
     let reload () =
       let open Js.Promise in
@@ -261,9 +283,10 @@ let block_embed path uuid editable =
 
 (* [render_signaled dispatch tree_s path node] renders [node] — the shape
    at mount time — binding lensed props reactively into [tree_s]. Paths
-   are child indexes from the root; a lens falls back to the mount-time
-   value if the shape ever mismatches (a fingerprint change remounts
-   first, so this is only a transient-delivery guard).
+   are child indexes inside ordinary containers and stable keys inside
+   canvases; a lens falls back to the mount-time value if the shape ever
+   mismatches (a fingerprint change remounts first, so this is only a
+   transient-delivery guard).
 
    Callback slots are resolved lazily at event time from the latest tree:
    a re-render that swaps a handler closure (new slot, same shape) must
@@ -566,7 +589,7 @@ let rec render_signaled dispatch tree_s path node =
         ~text_alignment:`center
         ~on_press:(fun () ->
           fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
+        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
            (Array.to_list children))
   | Text_input { value; placeholder; on_submit; _ } ->
       Ui_components.input
@@ -596,22 +619,22 @@ let rec render_signaled dispatch tree_s path node =
   | Column { gap; padding; cross; background; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       column ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
-        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
+        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
            (Array.to_list children))
   | Row { gap; padding; cross; background; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       row ~gap ~padding ?cross:(cross_align_of cross) ?background ?grow ?min_width ?min_height
-        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
+        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
            (Array.to_list children))
   | Grid { columns; gap; padding; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
-        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [index]) child)
+        (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
            (Array.to_list children))
   | Scroll { child } ->
       let grow, min_width, min_height = flex_fill (subtree_has_canvas child) in
       scroll ?grow ?min_width ?min_height
-        [render_signaled dispatch tree_s (path @ [0]) child]
+        [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
   | Divider -> divider []
   | Spacer { size } -> (
       match size with
@@ -727,15 +750,6 @@ let rec render_signaled dispatch tree_s path node =
                  | _ -> Array.to_list children)
                tree_s)
         in
-        let child_index key =
-          let current = match at_path (Signal.get tree_s) path with
-            | Some (Canvas canvas) -> canvas.children
-            | _ -> children in
-          let rec loop index =
-            if index >= Array.length current then 0
-            else if canvas_child_key current.(index) = key then index
-            else loop (index + 1) in
-          loop 0 in
         let rendered =
           [ keyed
               ~source:child_items
@@ -767,7 +781,7 @@ let rec render_signaled dispatch tree_s path node =
                         if measure then Some (note_measurement key) else None
                       in
                       positioned_canvas_node_signal ?on_frame key x_signal y_signal
-                        (render_signaled dispatch tree_s (path @ [child_index key]) (scale_node scale child)))
+                        (render_signaled dispatch tree_s (path @ [Canvas_key key]) (scale_node scale child)))
                 | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
                     Lui_elements.scoped (fun child_ctx ->
                       match path_paint_element_viewport child_ctx viewport_s (x *. scale) (y *. scale)

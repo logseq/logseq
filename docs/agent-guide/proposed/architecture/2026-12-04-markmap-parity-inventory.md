@@ -61,7 +61,7 @@ Important correction to the earlier inventory: numeric depth keys are original b
 | `r` | registered in the broad hotkeys string but has NO switch case, so it is a dead no-op in the reference | [x] parity restored by removing the port's extra reload binding |
 | `shift+1` / `shift+2` / `shift+3` | switch page / namespace / linked-reference views | [ ] still missing; view modes are outside the current portable data model |
 
-Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed.
+Focus implementation note: reference focus is unambiguously RE-ROOTING, not dimming. `focusIn` calls `mm.setData(root.children[pointer])`; `focusOut`, sibling movement and reset call `mm.setData` with their respective root nodes. The former dimming implementation was removed. Host keyed-canvas re-root corruption (missing new root, stale duplicate labels, close/reopen ghost superposition) is fixed host-side by resolving lensed canvas-child content through stable keys rather than captured child indices; quickjs regression probe is red before/green after, with device re-verification still pending.
 
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
 
@@ -105,8 +105,11 @@ pass the same day: sized popups are now point-positioned at their
 authoritative fractional frame instead of Cover fullscreen plus
 post-mount resizing, canvas ancestor containers propagate flexible
 space, first-open no longer starts a graph read inside plugin
-activation, and vim keys match the reference expansion semantics. All
-pending device re-verification.
+activation, and vim keys match the reference expansion semantics. The
+follow-up re-root/ghost defect is also host-side and probe-fixed: keyed
+canvas children now resolve lensed content by stable key after shrink or
+reorder instead of through a stale mount-time index. All pending device
+re-verification.
 
 PLUGIN-SIDE FIXED since: settings schema registration (theme selection
 crashed without it), focus edge brightness semantics, left-edge theme dot

@@ -51,6 +51,87 @@ let rec find_text node =
   | Scroll scroll -> find_text scroll.child
   | _ -> None
 
+let probe_style =
+  { Plugin_ui.size = None; weight = None; color = None; mono = false; align = None }
+
+let probe_text content = Plugin_ui.Text { content; style = probe_style }
+
+let probe_canvas children =
+  Plugin_ui.Canvas
+    { children = Array.of_list children
+    ; background = None
+    ; offset_x = 0.
+    ; offset_y = 0.
+    ; scale = 1.
+    ; pan_enabled = false
+    ; on_pointer = None
+    ; on_viewport = None
+    ; on_measure = None }
+
+let probe_canvas_node key x content =
+  Plugin_ui.Canvas_node
+    { key; x; y = 0.; measure = false; child = probe_text content }
+
+let runtime_texts application root =
+  let rec walk node acc =
+    let acc =
+      match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+      | Some properties -> (
+          match Lui_protocol.Property_map.find_opt Lui_protocol.TextValue properties with
+          | Some (Lui_protocol.StringValue value) -> value :: acc
+          | _ -> acc)
+      | None -> acc
+    in
+    List.fold_left (fun acc child -> walk child acc) acc
+      (Lui_runtime.children application node)
+  in
+  List.rev (walk root [])
+
+let canvas_reconcile_probe application scheduler =
+  let scope = Signal.scope "canvas-reconcile-probe" in
+  let context = Lui_ui.context application scope in
+  let tree_a =
+    probe_canvas
+      [ probe_canvas_node "root" 0. "Root"
+      ; probe_canvas_node "alpha" 100. "Alpha"
+      ; probe_canvas_node "grandchild" 200. "Grandchild"
+      ; probe_canvas_node "great" 300. "Great grandchild" ]
+  in
+  let tree_b =
+    probe_canvas
+      [ probe_canvas_node "grandchild" 20. "Grandchild updated"
+      ; probe_canvas_node "alpha" 120. "Alpha"
+      ; probe_canvas_node "new-root" 220. "New root" ]
+  in
+  let tree_state = Signal.state scheduler tree_a in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree_a)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let canvas_keys () =
+    List.filter_map
+      (fun node -> Hashtbl.find_opt application.Lui_runtime.runtime_reload_keys node)
+      (Lui_runtime.children application root)
+  in
+  check "probe canvas mounts all initial keys"
+    (canvas_keys () = [ "root"; "alpha"; "grandchild"; "great" ]);
+  Signal.set tree_state tree_b;
+  ignore (Lui_runtime.flush application);
+  check "removed canvas keys unmount and reordered survivors keep order"
+    (canvas_keys () = [ "grandchild"; "alpha"; "new-root" ]);
+  let texts = runtime_texts application root in
+  check "surviving canvas key updates lensed text after reindexing"
+    (List.mem "Grandchild updated" texts && not (List.mem "Grandchild" texts));
+  check "removed canvas text does not remain visible"
+    (not (List.mem "Root" texts) && not (List.mem "Great grandchild" texts));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
 let run path =
   check "owned graph root" (Sys.file_exists
     (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
@@ -71,7 +152,7 @@ let run path =
   let application = Lui_runtime.create scheduler backend in
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
-  ignore application;
+  canvas_reconcile_probe application scheduler;
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
