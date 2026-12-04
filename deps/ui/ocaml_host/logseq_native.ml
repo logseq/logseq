@@ -1984,24 +1984,22 @@ let () =
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
-    let y =
+    let cap_y =
       match Lui_store.kind (store_of ()) id with
       | "virtual-list" ->
           (match Lui_host.layout_virtual_extent (Option.get !host_cell) id with
            | Some extent ->
                let rect = engine_rect id in
                if rect.Lui_scene.h +. 1. < extent || clipped_before_scroll id then
-                 let viewport =
-                   match Lui_host.layout_virtual_view (Option.get !host_cell) id with
-                   | Some (_, visible) -> visible
-                   | None -> rect.Lui_scene.h
-                 in
-                 Float.max 0. (extent -. viewport)
-               else 0.
-           | None -> y)
-      | _ -> y
+                 match Lui_host.layout_virtual_view (Option.get !host_cell) id with
+                 | Some (_, visible) when visible > 0. ->
+                     Some (Float.max 0. (extent -. visible))
+                 | _ -> None
+               else Some 0.
+           | None -> Some y)
+      | _ -> Some y
     in
-    Ui.set_scroll_cap ui id y;
+    Option.iter (Ui.set_scroll_cap ui id) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -2758,12 +2756,7 @@ let () =
     let layout = Lui_store.layout_rev store and invalidations = Lui_host.invalidation_count host in
     let old_layout, old_invalidations, old_scroll = !populate_revision in
     if old_layout <> layout || old_invalidations <> invalidations then begin
-      Host_interaction.Node_ids.iter (fun id ->
-        let cr = engine_rect id in
-        let _, _, right, bottom = content_box id in
-        let x,y = Host_interaction.scroll_extent cr ~right ~bottom in
-        Ui.set_scroll_cap ui id y;
-        Ui.set_scroll_cap_x ui id x) geometry_nodes.scrollables;
+      Host_interaction.Node_ids.iter update_scroll_caps geometry_nodes.scrollables;
       let drag_regions = Native_window.drag_regions ~candidates:geometry_nodes.drag_candidates
         ~store ~rect_of:engine_rect
         ~scale:!backing_scale ~blocked:[] in
