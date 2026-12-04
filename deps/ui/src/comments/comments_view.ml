@@ -510,7 +510,6 @@ let add_box ~scope area_uuid : t =
   let opened = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope reply_open_slot None in
   let open_reply () = if Runtime.signal_get opened = None then
     Runtime.signal_set opened (Some (Ui_services.env_random_uuid ())) in
-  let initial = load_draft area_uuid in
   (column ~style_class:"ls-comment-add" ~padding:8 ~min_width:0
     ~background:"var(--ls-primary-background-color)"
     ~border_width:1 ~border_color:"var(--lx-gray-04-alpha, var(--rx-gray-04-alpha))"
@@ -536,7 +535,8 @@ let add_box ~scope area_uuid : t =
               if Comments_ops.take_reply_focus_request area_uuid then
                 open_reply ())
             ~label:(I.t "block.comments/placeholder")
-            ~text:(if initial = "" then I.t "block.comments/placeholder" else initial)
+            ~text:(let draft = load_draft area_uuid in
+              if draft = "" then I.t "block.comments/placeholder" else draft)
             ~on_press:(fun _ ->
               ignore (Comments_ops.take_reply_focus_request area_uuid);
               open_reply ()) [])
