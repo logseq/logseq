@@ -806,15 +806,31 @@
       (seq (:forward-outliner-ops local-tx))
       (seq (:inverse-outliner-ops local-tx))))
 
-(defn- sync-fix-tx?
-  [local-tx]
-  (= :fix (:outliner-op local-tx)))
-
 (defn- finish-rebased-txs!
   [repo results]
   (let [{failed :failed no-op :no-op} (group-by :status results)]
     (mark-failed-txs! repo (mapv :tx-id failed))
     (mark-pending-txs-false! repo (mapv :tx-id no-op))))
+
+(defn- exclude-rejected-order-restorations
+  [{:keys [db-after] :as tx-report} rejected-txs]
+  (when tx-report
+    (let [restored-orders (into #{}
+                                (comp (filter #(= :fix (:outliner-op %)))
+                                      (mapcat :reversed-tx)
+                                      (keep (fn [[op block attr order]]
+                                              (when (and (= :db/add op) (= :block/order attr))
+                                                (when-let [eid (d/entid db-after block)]
+                                                  [eid order])))))
+                                rejected-txs)]
+      ;; The rollback restores the server's orders. Do not use those restored
+      ;; facts as triggers to immediately regenerate the rejected repair.
+      (cond-> tx-report
+        (seq restored-orders)
+        (update :tx-data #(remove (fn [[e a v _ added?]]
+                                    (and added? (= :block/order a)
+                                         (contains? restored-orders [e v])))
+                                  %))))))
 
 (defn rollback-and-mark-failed-txs!
   [repo tx-ids]
@@ -827,29 +843,17 @@
                                       vec)]
           (when (seq rejected-and-after)
             (let [rebase-db-before @conn
-                  ;; Keep automatic :fix repairs applied. Reversing them restores
-                  ;; the collisions that repair-applied-txs! would immediately
-                  ;; re-queue under a new tx-id, accumulating failed client_ops.
-                  txs-to-reverse (vec (remove sync-fix-tx? rejected-and-after))
-                  rejected-fixes (filterv #(and (sync-fix-tx? %)
-                                                (contains? rejected-tx-ids (:tx-id %)))
-                                          rejected-and-after)
-                  rebase-txs (->> rejected-and-after
-                                  (remove #(contains? rejected-tx-ids (:tx-id %)))
-                                  vec)
+                  {rejected-txs true rebase-txs false}
+                  (group-by #(contains? rejected-tx-ids (:tx-id %)) rejected-and-after)
                   *rebase-tx-reports (atom [])
                   *rebase-results (atom [])]
-              (when (seq rejected-fixes)
-                (log/warn :db-sync/keep-rejected-sync-fix
-                          {:repo repo
-                           :tx-ids (mapv :tx-id rejected-fixes)}))
               (try
                 (let [tx-report (ldb/batch-transact-with-temp-conn!
                                  conn
                                  {:rtc-tx? true
                                   :tx-reject-rollback? true}
                                  (fn [conn]
-                                   (reverse-local-txs! conn txs-to-reverse)
+                                   (reverse-local-txs! conn rejected-and-after)
                                    (reset! *rebase-results
                                            (rebase-local-txs! repo conn rebase-txs rebase-db-before)))
                                  {:listen-db
@@ -860,7 +864,7 @@
                                       (swap! *rebase-tx-reports conj tx-report)))})]
                   (doseq [tx-report @*rebase-tx-reports]
                     (handle-local-tx! repo tx-report))
-                  (repair-applied-txs! conn tx-report)
+                  (repair-applied-txs! conn (exclude-rejected-order-restorations tx-report rejected-txs))
                   (let [replay-tx-ids (into #{} (comp (filter local-tx-has-replay-data?)
                                                      (map :tx-id))
                                             rebase-txs)]

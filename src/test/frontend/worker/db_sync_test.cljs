@@ -2358,9 +2358,10 @@
           (is (= "server exception detail" (-> captured :payload :error-detail))))))))
 
 (deftest tx-reject-duplicate-order-fix-does-not-regenerate-loop-test
-  (testing "rejecting a pending duplicate-order :fix must not enqueue an equivalent replacement"
+  (testing "a rejected repair rolls back to the server orders without queuing a replacement"
     (let [{:keys [conn client-ops-conn parent] :as setup} (setup-parent-child)
-          {:keys [child1-id child2-id]} (seed-duplicate-sibling-orders! setup)]
+          {:keys [child1-id child2-id]} (seed-duplicate-sibling-orders! setup)
+          server-db @conn]
       (with-datascript-conns conn client-ops-conn
         (fn []
           (enqueue-duplicate-order-fix! conn child1-id child2-id)
@@ -2374,7 +2375,9 @@
             (is (= 1 (count fix-txs)))
             (is (some? fix-tx-id))
             (is (= 3 (count (distinct (sibling-orders @conn parent)))))
-            (with-redefs [client-op/get-local-tx (constantly 0)]
+            (with-redefs [client-op/get-local-tx (constantly 3)
+                          sync-assets/enqueue-asset-sync! (fn [& _])
+                          sync-apply/enqueue-flush-pending! (fn [& _])]
               (let [error (reject-inflight-tx! client fix-tx-id)
                     counts-after (client-ops-tx-counts client-ops-conn :outliner-op :fix)
                     pending-after (pending-fix-txs test-repo)
@@ -2387,52 +2390,51 @@
                     "rejected :fix must not be replaced by a new pending :fix")
                 (is (= 1 (:failed counts-after)))
                 (is (= 0 (:pending counts-after)))
-                (is (= 3 (count (distinct (sibling-orders @conn parent))))
-                    "local duplicate-order repair should remain applied")
+                (is (= (sibling-orders server-db parent) (sibling-orders @conn parent)))
+                (sync-handle-message/handle-message! test-repo client
+                                                     "{\"type\":\"hello\",\"t\":3}")
+                (sync-apply/apply-remote-tx! test-repo client
+                                            [[:db/add (:db/id parent) :block/title "remote edit"]])
+                (is (= "remote edit" (:block/title (d/entity @conn (:db/id parent)))))
+                (is (= (sibling-orders server-db parent) (sibling-orders @conn parent))
+                    "an equal-head reconnect and unrelated incoming edit preserve convergence")
                 (dotimes [_ 2]
-                  (when-let [next-fix-id (:tx-id (first (pending-fix-txs test-repo)))]
-                    (reset! (:inflight client) [next-fix-id])
-                    (reject-inflight-tx! client next-fix-id)))
+                  (let [next-fix-id (:tx-id (first (pending-fix-txs test-repo)))]
+                    (when next-fix-id
+                      (reset! (:inflight client) [next-fix-id]))
+                    (reject-inflight-tx! client (or next-fix-id fix-tx-id))))
                 (let [counts-final (client-ops-tx-counts client-ops-conn :outliner-op :fix)]
                   (is (= 1 (:failed counts-final))
                       "failed :fix rows must not grow on repeated reject")
                   (is (= 0 (:pending counts-final))))))))))))
 
 (deftest tx-reject-duplicate-order-fix-preserves-later-user-edit-test
-  (testing "a later pending user edit survives rejection of an automatic :fix"
-    (let [{:keys [conn client-ops-conn parent child3] :as setup} (setup-parent-child)
-          {:keys [child1-id child2-id child3-id]} (seed-duplicate-sibling-orders! setup)]
+  (testing "a later user edit and repair of the same block replay in queue order"
+    (let [{:keys [conn client-ops-conn parent] :as setup} (setup-parent-child)
+          {:keys [child1-id child2-id child3-id]} (seed-duplicate-sibling-orders! setup)
+          server-db @conn
+          collision-order (:block/order (d/entity server-db child3-id))]
       (with-datascript-conns conn client-ops-conn
         (fn []
           (enqueue-duplicate-order-fix! conn child1-id child2-id)
-          (d/transact! conn [[:db/add child3-id :block/title "local user edit"]])
-          (let [pending (sync-apply/pending-txs test-repo)
-                fix-tx (first (filter #(= :fix (:outliner-op %)) pending))
-                user-tx (first (remove #(= :fix (:outliner-op %)) pending))
-                fix-tx-id (:tx-id fix-tx)
-                user-tx-id (:tx-id user-tx)
+          (let [user-report (d/transact! conn [[:db/add child1-id :block/order collision-order]])
+                _ (#'sync-apply/repair-applied-txs! conn user-report)
+                [rejected-fix user-tx later-fix :as pending] (sync-apply/pending-txs test-repo)
+                fix-tx-id (:tx-id rejected-fix)
                 client {:repo test-repo
                         :graph-id "graph-1"
                         :inflight (atom [fix-tx-id])
                         :online-users (atom [])
                         :ws-state (atom :open)}]
-            (is (some? fix-tx-id))
-            (is (some? user-tx-id))
-            (is (not= fix-tx-id user-tx-id))
-            (with-redefs [client-op/get-local-tx (constantly 0)]
-              (let [error (reject-inflight-tx! client fix-tx-id)
-                    user-row (client-op-tx-row client-ops-conn user-tx-id)
-                    user-pending (#'sync-apply/pending-tx-by-id test-repo user-tx-id)
-                    child3' (d/entity @conn [:block/uuid (:block/uuid child3)])]
-                (is (some? error))
-                (is (= :db-sync/tx-rejected (:type (ex-data error))))
-                (is (= "local user edit" (:block/title child3')))
-                (is (= 1 (aget user-row "pending")))
-                (is (not= 1 (aget user-row "failed")))
-                (is (= user-tx-id (:tx-id user-pending)))
-                (is (not= :fix (:outliner-op user-pending)))
-                (is (empty? (pending-fix-txs test-repo)))
-                (is (= 3 (count (distinct (sibling-orders @conn parent)))))))))))))
+            (is (= 3 (count pending)))
+            (is (= :fix (:outliner-op rejected-fix) (:outliner-op later-fix)))
+            (is (= :db-sync/tx-rejected (:type (ex-data (reject-inflight-tx! client fix-tx-id)))))
+            (let [rebased (sync-apply/pending-txs test-repo)
+                  replayed-db (reduce (fn [db tx] (d/db-with db (:tx tx))) server-db rebased)]
+              (is (= (mapv :tx-id [user-tx later-fix]) (mapv :tx-id rebased)))
+              (is (= "b5w" (:block/order (d/entity @conn child2-id))))
+              (is (= 3 (count (distinct (sibling-orders @conn parent)))))
+              (is (= (sibling-orders replayed-db parent) (sibling-orders @conn parent))))))))))
 
 (deftest tx-reject-stale-keeps-inflight-op-pending-test
   (testing "stale tx/reject should keep inflight ops pending for retry"
