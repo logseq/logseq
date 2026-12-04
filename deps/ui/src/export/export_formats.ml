@@ -238,16 +238,74 @@ let inline_html s =
     || (c >= '0' && c <= '9')
     || c = '-' || c = '_'
   in
+  let wrapped_start_at open_ close i =
+    if has open_ i then begin
+      let lo = String.length open_ in
+      let j = find_from close (i + lo) in
+      j > i + lo
+    end
+    else false
+  in
+  let bracket_link_start_at i =
+    if i < n && s.[i] = '[' then begin
+      let j = find_from "](" (i + 1) in
+      if j > i + 1 then begin
+        let k = find_from ")" (j + 2) in
+        k > j + 2
+      end
+      else false
+    end
+    else false
+  in
+  let image_link_start_at i =
+    if has "![" i then begin
+      let j = find_from "](" (i + 2) in
+      if j > i + 2 then begin
+        let k = find_from ")" (j + 2) in
+        k > j + 2
+      end
+      else false
+    end
+    else false
+  in
+  let footnote_ref_start_at i =
+    if has "[^" i then begin
+      let j = find_from "]" (i + 2) in
+      j > i + 2
+    end
+    else false
+  in
+  let markup_start_at i =
+    if i >= n then false
+    else
+      wrapped_start_at "[[" "]]" i || image_link_start_at i
+      || footnote_ref_start_at i || bracket_link_start_at i
+      || wrapped_start_at "**" "**" i || wrapped_start_at "__" "__" i
+      || wrapped_start_at "~~" "~~" i || wrapped_start_at "++" "++" i
+      || wrapped_start_at "^^" "^^" i || wrapped_start_at "$$" "$$" i
+      || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
+      || wrapped_start_at "^{" "}" i || wrapped_start_at "`" "`" i
+      || wrapped_start_at "*" "*" i || wrapped_start_at "_" "_" i
+      || (s.[i] = '#' && i + 1 < n && is_word s.[i + 1])
+  in
+  let skip_markup_separator i =
+    if i < n && s.[i] = ' ' then begin
+      let rec scan j = if j < n && s.[j] = ' ' then scan (j + 1) else j in
+      let after_spaces = scan i in
+      if markup_start_at after_spaces then after_spaces else i
+    end
+    else i
+  in
   let rec emit i =
     if i < n then begin
-      (* try_wrapped open_ close ~raw: inner verbatim vs escaped *)
+      let continue next = emit (skip_markup_separator next) in
       let wrapped open_ close emit_inner =
         if has open_ i then begin
           let lo = String.length open_ in
           let j = find_from close (i + lo) in
           if j > i + lo then begin
             emit_inner (String.sub s (i + lo) (j - i - lo));
-            emit (j + String.length close);
+            continue (j + String.length close);
             true
           end
           else false
@@ -275,30 +333,57 @@ let inline_html s =
         else if has "^^" i then raw_tag "^^" "^^" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
-              Buffer.add_string b "<a href=\"";
+              Buffer.add_string b "<a>[[";
               esc inner;
-              Buffer.add_string b "\">";
-              esc inner;
-              Buffer.add_string b "</a>")
-        else if has "[`" i then false
-        else if has "[[" i then false
-        else if s.[i] = '[' then
-          (* [label](url) *)
-          let j = find_from "](" (i + 1) in
-          if j > i + 1 then begin
+              Buffer.add_string b "]]</a>")
+        else if has "![" i then begin
+          let j = find_from "](" (i + 2) in
+          if j > i + 2 then begin
             let k = find_from ")" (j + 2) in
             if k > j + 2 then begin
-              Buffer.add_string b "<a href=\"";
-              esc (String.sub s (j + 2) (k - j - 2));
-              Buffer.add_string b "\">";
-              esc (String.sub s (i + 1) (j - i - 1));
-              Buffer.add_string b "</a>";
-              emit (k + 1);
+              Buffer.add_string b "<img alt=\"";
+              esc_attr b (String.sub s (i + 2) (j - i - 2));
+              Buffer.add_string b "\" src=\"";
+              esc_attr b (String.sub s (j + 2) (k - j - 2));
+              Buffer.add_string b "\"/>";
+              continue (k + 1);
               true
             end
             else false
           end
           else false
+        end
+        else if has "[^" i then begin
+          let j = find_from "]" (i + 2) in
+          if j > i + 2 then begin
+            let name = String.sub s (i + 2) (j - i - 2) in
+            Buffer.add_string b "<sup><a href=\"#fnd.";
+            esc_attr b name;
+            Buffer.add_string b "\">";
+            esc name;
+            Buffer.add_string b "</a></sup>";
+            continue (j + 1);
+            true
+          end
+          else false
+        end
+        else if s.[i] = '[' then begin
+          let j = find_from "](" (i + 1) in
+          if j > i + 1 then begin
+            let k = find_from ")" (j + 2) in
+            if k > j + 2 then begin
+              Buffer.add_string b "<a href=\"";
+              esc_attr b (String.sub s (j + 2) (k - j - 2));
+              Buffer.add_string b "\">";
+              esc (String.sub s (i + 1) (j - i - 1));
+              Buffer.add_string b "</a>";
+              continue (k + 1);
+              true
+            end
+            else false
+          end
+          else false
+        end
         else if has "{{" i then
           wrapped "{{" "}}" (fun inner ->
               Buffer.add_string b "<code>{{";
@@ -312,12 +397,10 @@ let inline_html s =
           let j = ref (i + 1) in
           while !j < n && is_word s.[!j] do incr j done;
           let tag = String.sub s (i + 1) (!j - i - 1) in
-          Buffer.add_string b "<a class=\"tag\" data-ref=\"#";
-          esc tag;
-          Buffer.add_string b "\">#";
+          Buffer.add_string b "<a>#";
           esc tag;
           Buffer.add_string b "</a>";
-          emit !j;
+          continue !j;
           true
         end
         else false
@@ -331,15 +414,45 @@ let inline_html s =
   emit 0;
   Buffer.contents b
 
+let html_footnote_definition (n : node) =
+  if List.mem 0 n.footnote_definitions then begin
+    let close = footnote_definition_close n.text 0 in
+    if close >= 0 then begin
+      let name = String.sub n.text 2 (close - 2) in
+      let len = String.length n.text in
+      let rec content_start i =
+        if i < len && n.text.[i] = ' ' then content_start (i + 1) else i
+      in
+      let start = content_start (close + 2) in
+      Some (name, String.sub n.text start (len - start))
+    end
+    else None
+  end
+  else None
+
 let html ~indent_unit content =
   let roots = tree_of_content ~indent_unit content in
   let b = Buffer.create 1024 in
   Buffer.add_string b "<ul>\n";
   let rec node depth (n : node) =
     pad b depth;
-    Buffer.add_string b "<li>";
-    Buffer.add_string b (inline_html n.text);
-    Buffer.add_string b "</li>\n";
+    (match html_footnote_definition n with
+     | Some (name, content) ->
+         Buffer.add_string b "<li>\n";
+         pad b (depth + 1);
+         Buffer.add_string b "<div>";
+         Buffer.add_string b (inline_html content);
+         Buffer.add_string b "<sup id=\"fnd.";
+         esc_attr b name;
+         Buffer.add_string b "\">";
+         esc_text b name;
+         Buffer.add_string b "↩</sup></div>\n";
+         pad b depth;
+         Buffer.add_string b "</li>\n"
+     | None ->
+         Buffer.add_string b "<li>";
+         Buffer.add_string b (inline_html n.text);
+         Buffer.add_string b "</li>\n");
     match n.kids with
     | [] -> ()
     | kids ->
