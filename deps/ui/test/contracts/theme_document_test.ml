@@ -356,7 +356,105 @@ let test_builtin_color_reference () =
   check "editor.codeActiveLine reference resolves"
     (compile_token "colors.editor.codeActiveLine" = "#f7f7f7")
 
+(* Regression: a transparent-style theme with a light wallpaper gradient,
+   an 8-digit-alpha veil and a transparent canvas in both modes. The
+   application root background resolves var(--lx-gray-01) before
+   --ls-primary-background-color, and the built-in light palette pins
+   --lx-gray-01 to the opaque radix step #fcfcfc, so without the compile
+   bridge the light scene wallpaper stayed invisible under a flat opaque
+   canvas while dark — whose palette chains --lx-gray-01 to
+   --ls-primary-background-color — composited correctly. *)
+let test_transparent_scene_canvas () =
+  let mode_scene wallpaper_stops veil =
+    obj
+      [ "colors", obj [ "surface", obj [ "canvas", str "#00000000" ] ]
+      ; "scene", obj
+          [ "wallpaper", obj
+              [ "paint", obj
+                  [ "type", str "linear-gradient"
+                  ; "stops", arr
+                      [ obj [ "color", str (fst wallpaper_stops); "offset", num 0. ]
+                      ; obj [ "color", str (snd wallpaper_stops); "offset", num 1. ] ]
+                  ]
+              ]
+          ; "veil", str veil
+          ]
+      ]
+  in
+  let document =
+    obj
+      [ "specVersion", num 1.
+      ; "appearance", str "adaptive"
+      ; "modes", obj
+          [ "light", mode_scene ("#E8F5EE", "#C8E6D4") "#FFFFFF14"
+          ; "dark", mode_scene ("#0A1F16", "#123324") "#06090629"
+          ]
+      ]
+  in
+  match Theme_document.validate document with
+  | Error error -> failwith ("probe document rejected: " ^ Theme_document.error_name error ^ " " ^ Theme_document.error_detail error)
+  | Ok validated -> (
+      match Theme_compile.compile validated with
+      | Error error -> failwith ("probe compile failed: " ^ Theme_compile.error_name error)
+      | Ok compiled ->
+          let describe wallpaper =
+            match wallpaper with
+            | Ui_theme.Wallpaper_none -> "none"
+            | Wallpaper_solid _ -> "solid"
+            | Wallpaper_linear stops -> Printf.sprintf "linear(%d)" (Array.length stops)
+            | Wallpaper_radial _ -> "radial"
+            | Wallpaper_image _ -> "image"
+          in
+          check ("light wallpaper: " ^ describe compiled.Theme_compile.light_snapshot.Ui_theme.scene.wallpaper)
+            (match compiled.Theme_compile.light_snapshot.Ui_theme.scene.wallpaper with
+             | Ui_theme.Wallpaper_linear stops -> Array.length stops = 2
+             | _ -> false);
+          check ("dark wallpaper: " ^ describe compiled.dark_snapshot.scene.wallpaper)
+            (match compiled.dark_snapshot.scene.wallpaper with
+             | Ui_theme.Wallpaper_linear stops -> Array.length stops = 2
+             | _ -> false);
+          check "light veil keeps 8-digit hex alpha"
+            (compiled.light_snapshot.scene.veil = Some "#ffffff14");
+          check "dark veil keeps 8-digit hex alpha"
+            (compiled.dark_snapshot.scene.veil = Some "#06090629");
+          check "light canvas transparent" (compiled.light_snapshot.colors.background = "#00000000");
+          check "dark canvas transparent" (compiled.dark_snapshot.colors.background = "#00000000");
+          let gray01 overrides = List.assoc_opt "--lx-gray-01" overrides in
+          check "light canvas bridges to lx-gray-01"
+            (gray01 compiled.light_snapshot.palette_overrides = Some "#00000000");
+          check "dark canvas bridges to lx-gray-01"
+            (gray01 compiled.dark_snapshot.palette_overrides = Some "#00000000");
+          (* End-to-end through the same layer resolution the host applies:
+             the root view background chain must resolve to the transparent
+             canvas in both modes, not the opaque radix step. *)
+          let resolve_root_background mode snapshot =
+            let palette = Ui_theme.css_palette mode ~accent:"logseq" in
+            let table =
+              Ui_theme_vars.resolve_layers ~root:palette.root ~body:palette.body
+                ~application:palette.application
+                ~overrides:(snapshot.Ui_theme.vars @ snapshot.palette_overrides)
+            in
+            Ui_theme_vars.substitute
+              (fun name -> Hashtbl.find_opt table name)
+              "var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))))"
+          in
+          check "light root background resolves transparent"
+            (resolve_root_background Ui_theme.Light compiled.light_snapshot = Some "#00000000");
+          check "dark root background resolves transparent"
+            (resolve_root_background Ui_theme.Dark compiled.dark_snapshot = Some "#00000000"));
+  (* a theme that does not define the canvas must not disturb the
+     built-in scale step either *)
+  match Theme_document.validate valid_document with
+  | Error error -> failwith ("valid document rejected: " ^ Theme_document.error_name error)
+  | Ok validated -> (
+      match Theme_compile.compile validated with
+      | Error error -> failwith ("compile failed: " ^ Theme_compile.error_name error)
+      | Ok compiled ->
+          check "no canvas bridge without a canvas token"
+            (List.assoc_opt "--lx-gray-01" compiled.Theme_compile.light_snapshot.Ui_theme.palette_overrides = None))
+
 let () =
+  test_transparent_scene_canvas ();
   test_valid_merge ();
   test_malformed ();
   test_manifest_kind ();

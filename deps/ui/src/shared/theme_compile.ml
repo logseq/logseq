@@ -496,6 +496,17 @@ let compile_mode mode document tree =
     | None -> ()
   in
   palette_color "colors.surface.canvas" "--ls-primary-background-color";
+  (* The application root background resolves var(--lx-gray-01) before
+     --ls-primary-background-color, and the built-in palettes pin
+     --lx-gray-01 to an opaque radix scale step — in light mode even the
+     logseq accent does (var(--rx-gray-01) = #fcfcfc), where dark chains
+     to --ls-primary-background-color. Without this bridge an explicitly
+     compiled canvas never reaches the root background in light mode:
+     a transparent canvas composite shows flat opaque near-white over the
+     scene wallpaper instead of letting it through. The canvas token is
+     the semantic application background, so when a theme defines it the
+     compiled generation overrides --lx-gray-01 as well. *)
+  palette_color "colors.surface.canvas" "--lx-gray-01";
   palette_channel "colors.surface.canvas" "--background";
   palette_color "colors.surface.raised" "--ls-secondary-background-color";
   palette_channel "colors.surface.raised" "--secondary";
