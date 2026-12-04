@@ -10,16 +10,16 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 - [ ] Slash command `/Markmap` → block mode on current block
 - [ ] Block context menu item `Markmap` → block mode
 - [ ] Pagebar toolbar button (tournament icon, mirrored) → toggles open
-- [ ] Two modes: page mode renders whole page tree; block mode renders the subtree rooted at the editing/selected block
+- [x] Two modes: editing a block when opening roots the map at its subtree; otherwise whole page
 - [ ] Trigger logic: if invoked while editing or with a selection, opens block mode rooted at current block; otherwise full page
 
 ## Rendering
 
-- [ ] Horizontal tree layout (d3-flextree with measured node sizes), bezier connectors (d3 linkHorizontal)
+- [x] Horizontal tree layout (d3-flextree with measured node sizes), bezier connectors (d3 linkHorizontal) — VERIFIED on device: curved beziers render through native vector paint; node sizes still estimated, real measurement lands with the frame-event integration
 - [ ] Branch colors cycle per top-level child (markmap color hashing), `colorFreezeLevel` setting controls at which depth color freezes
-- [ ] Node content: markdown inline rendering — bold/italic/links/inline-code/headings — via markmap-lib Transformer semantics
-- [ ] Logseq syntax stripping/parsing in block content (parseBlockContent): page refs `[[x]]`, block refs `((x))`, tags, properties, task markers, highlights
-- [ ] `syncCollapsedState` setting: Logseq collapsed blocks start collapsed in the map
+- [~] Node content: markup STRIPPED to plain text (parseBlockContent ported one-to-one: admonition emoji prefixes, logbook removal, renderer/cloze transforms, property-line filtering, reference collapsing). Rich inline rendering (bold/italic/links as styled spans) is a deviation: portable nodes are plain text today; the block-embed vocabulary is the long-term answer
+- [x] Logseq syntax stripping/parsing in block content — ported with exact regex semantics; async block-ref content resolution (fetching referenced block text) not yet ported
+- [x] `syncCollapsedState`: Logseq collapsed blocks start collapsed in the map (initial state; the setting toggle itself not yet exposed)
 - [ ] `nodeAnchorEnabled` + `nodeAnchorIcon` (default 🟢): clicking anchor navigates back to the block in the main UI
 - [ ] Image rendering in nodes, gated by `enableRenderImage` with `minRenderImageSize`/`maxRenderImageSize`
 - [ ] `replaceLatexMathExpressionEnabled`: latex rendering in nodes
@@ -27,23 +27,23 @@ Mandate: all ported plugins must match the original in features AND UI ("功能�
 
 ## Interaction / navigation keys
 
-- [ ] Pan/zoom (d3-zoom semantics); autofit on open when `autofitEnabled`
-- [ ] Click node circle toggles collapse/expand of children
+- [~] Pan/zoom: host-native drag-pan on canvas + viewport transform landed (dc08e2764c); wheel zoom NOT yet host-side; autofit approximated (plugin cannot know canvas pixel size — fit targets 720x480 estimate); `autofitEnabled` setting not yet wired
+- [x] Click node circle toggles collapse/expand of children — circle button at node right edge (open/filled), layout recomputes
 - [ ] `space` fit; `shift+space` fit aligning left edge; `shift+g` fit aligning right edge
-- [ ] Focus dimming: `,` focus-in root / `.` focus reset; `p`/`n` focus previous/next sibling; `b` focus out to parent — non-focused branches dim
-- [ ] Vim navigation: `h`/`l` parent/child, `j`/`k` next/previous sibling; `shift+h/j/k/l` pan viewport; arrow keys pan
-- [ ] `-`/`=` zoom out/in; `0` fit; `1`..`5` collapse to depth N (or expand); `9` expand all?
-- [ ] `` ` `` / `r` reload map; `q`/`esc` close overlay (esc also ends image lightbox first)
+- [~] Focus navigation keys implemented (h/l/j/k/p/n/b/,/.); dimming applies to CONNECTORS only — node label dimming blocked on button text-color vocabulary gap
+- [x] Vim navigation keys + shift/arrow viewport pan — implemented via logseq.UI.onKey
+- [x] zoom/fit/depth-collapse keys implemented (fit is approximate, see pan/zoom)
+- [~] `r`/backtick reload + `q` close implemented; esc closes the popup host-side but the plugin cannot intercept it first (documented v1 limitation of async key delivery)
 - [ ] `ctrl/cmd+b` toggle help sidebar? `shift+/` help overlay
 - [ ] `cmd+[` / `cmd+]` invoke host history back/forward
 - [ ] `shift+1`/`shift+2`/`shift+3` page/namespace/reference quick-filter buttons
-- [ ] Toolbar (markmap standard): zoom in/out/fit controls, bottom-right
+- [~] zoom in/out/fit controls implemented — docked in the top row rather than bottom-right (overlay positioning gap)
 
 ## Themes
 
-- [ ] 16 background themes (8 light + 8 dark), selectable via hover-revealed color dots on the left edge + random button
+- [~] 16 themes with exact tailwind values implemented, dots + random in a top row — deviation: no hover-reveal (needs hover events), docked top instead of left edge
 - [ ] Text color auto-derived per background (themeList mapping)
-- [ ] `theme` setting `auto` follows the host theme; manual pick persists across reopen
+- [~] manual pick persists via Settings API (markmapTheme); `auto` host-theme following not yet wired
 - [ ] `enableBlurBackground` backdrop blur
 
 ## Pen overlay (ctrl+p)
