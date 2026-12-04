@@ -46,7 +46,7 @@
                       {:block/title "2024-12-18 Wednesday"
                        :block/name "2024-12-18 wednesday"
                        :block/tags :logseq.class/Page}])
-    (db-migrate/migrate conn)
+    (db-migrate/migrate conn :target-version {:major 65 :minor 38})
     (let [journal-id (:e (first (d/datoms @conn :avet :block/journal-day 20241218)))
           page-id (:db/id (ldb/get-case-page @conn "2024-12-18 Wednesday"))]
       (is (= {:major 65 :minor 38}

@@ -3429,17 +3429,18 @@
   (async done
     (let [conn (db-test/create-conn-with-blocks [{:page {:build/journal 20241216}}])
           journal-id (:db/id (ldb/get-journal-page-by-day @conn 20241216))
+          updated-at 1734393600000
           client-ops-conn (new-client-ops-db)
           server-sql (make-storage-sql)]
       (d/transact! conn [[:db/add journal-id :block/title "Dec 16th, 2024"]
                          [:db/add journal-id :block/name "dec 16th, 2024"]
+                         [:db/retract journal-id :block/created-at]
+                         [:db/add journal-id :block/updated-at updated-at]
                          [:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd"]
                          [:db/add :logseq.kv/schema-version :kv/value {:major 65 :minor 35}]])
       (let [server-conn (d/conn-from-datoms (d/datoms @conn :eavt) (d/schema @conn)
                                            {:storage (sync-storage/new-sqlite-storage server-sql)})
             server #js {:sql server-sql :conn server-conn :schema-ready true}]
-        ;; A legacy server snapshot can contain a journal with missing metadata.
-        (d/transact! server-conn [[:db/retract journal-id :block/created-at]])
         (-> (with-datascript-conns
               conn client-ops-conn
               (fn []
@@ -3458,7 +3459,11 @@
                         response (with-redefs [ws/broadcast! (fn [& _] nil)]
                                    (sync-handler/handle-tx-batch! server nil entries 0))]
                     (is (= "tx/batch/ok" (:type response)) (pr-str (:error-detail response)))
-                    (is (= "2024-12-16" (:v (first (d/datoms @server-conn :eavt journal-id :block/title)))))))))
+                    (is (= "2024-12-16" (:block/title (d/entity @server-conn journal-id))))
+                    (doseq [db [@conn @server-conn]]
+                      (let [journal (d/entity db journal-id)]
+                        (is (= updated-at (:block/created-at journal)))
+                        (is (= updated-at (:block/updated-at journal)))))))))
             (p/catch (fn [error] (is false (str error))))
             (p/finally (fn []
                          (.close client-ops-conn)
