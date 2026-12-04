@@ -65,8 +65,9 @@ let block_bullet_ring =
 
 let block_bullet ?key ?(font_size = 16.) ?(opacity = 0.8) ?opacity_signal
     ?data_attrs () : t =
-  (* Typed dimensions are whole pixels; master's dot diameter is 0.4em. *)
-  let size = int_of_float (Float.round (font_size *. 0.4)) in
+  (* Typed dimensions are whole pixels; master's dot diameter is 0.4em plus
+     the ring the bullet carries, which lands at 0.5em for the outer edge. *)
+  let size = int_of_float (Float.round (font_size *. 0.5)) in
   box ?key ~style_class:"bullet" ~width:size ~height:size ~corner_radius:999
     ~opacity ?opacity_signal ~background:block_bullet_color
     ~border_width:1 ~border_color:block_bullet_ring
