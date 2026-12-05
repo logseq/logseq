@@ -46,19 +46,23 @@ let ensure_source ~scope ~repo (blocks_list : Model.block list) =
 (* ---------- payload labels ---------- *)
 
 let payload_title item payload =
-  match item with
-  | Some it when it.Sidebar_state.title <> "" -> it.Sidebar_state.title
+  (* fixed payloads label themselves; only entity payloads defer to the
+     mounted item's resolved title *)
+  match payload with
+  | L.Contents -> t "page/contents"
+  | L.Help -> t "nav/help"
+  | L.Home -> t "nav/home"
+  | L.Terminal _ -> "terminal"
+  | L.Browser url -> url
+  | L.Search q -> if q = "" then t "nav/search" else q
   | _ -> (
-      match payload with
-      | L.Contents -> t "page/contents"
-      | L.Help -> t "nav/help"
-      | L.Home -> t "nav/home"
-      | L.Search q -> if q = "" then t "nav/search" else q
-      | L.Plugin (id, _) -> id
-      | L.Browser url -> url
-      | L.Terminal _ -> "terminal"
-      | L.Sidebar_item key -> key
-      | L.Page _ | L.Block _ -> "...")
+      match item with
+      | Some it when it.Sidebar_state.title <> "" -> it.Sidebar_state.title
+      | _ -> (
+          match payload with
+          | L.Plugin (id, _) -> id
+          | L.Sidebar_item key -> key
+          | _ -> "..."))
 
 let close_btn ~key ~on_press =
   Ui_components.icon_button ~key ~variant:`ghost ~size:`icon

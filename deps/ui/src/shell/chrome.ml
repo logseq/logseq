@@ -182,7 +182,11 @@ let rtc_details_popover (ms : Model.t Signal.signal) ~cls : t =
                  [ reactive (fun (m : Model.t) _ _ ->
                       match m.Model.repo, m.Model.rtc with
                       | Some repo, Some rtc -> rtc_details ~repo rtc
-                      | _ -> Logseq_el.nothing)
+                      | _ ->
+                          text ~key:"rtc-inactive"
+                            ~value:(I18n.t "sync/offline")
+                            ~font_size:"12px"
+                            ~foreground:"hsl(var(--muted-foreground))" [])
                      ms assets logs ] ])
       ])
 
