@@ -655,9 +655,12 @@ let press_keys_in_one_turn env keys =
         if (key === 'Backspace') return 8;\
         if (key === 'Tab') return 9;\
         if (key === 'Escape') return 27;\
+        if (key === ' ') return 32;\
+        if (key === '.') return 190;\
         return key.toUpperCase().charCodeAt(0);\
       };\
-      const codeOf = (key) => key.length === 1 ? ('Key' + key.toUpperCase()) : key;\
+      const codeOf = (key) => key === ' ' ? 'Space' : key === '.' ? 'Period' :\
+        /^[0-9]$/.test(key) ? ('Digit' + key) : key.length === 1 ? ('Key' + key.toUpperCase()) : key;\
       const target = document.activeElement;\
       for (const key of keys) {\
         const keyCode = keyCodeOf(key);\
@@ -749,6 +752,38 @@ let () =
     let* _ = Util.wait_edit_content env "first" in
     let* editing = Util.editing_uuid env in
     Fest.deep_equal editing (Some first_uuid) Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "fast-enter-creates-and-continues-numbered-lists" (fun () ->
+    let* env = env in
+    let* () = new_editor_test_page env in
+    let* () = B.open_last_block env in
+    let* () = Util.press_seq env "Release checklist" in
+    let* () = press_keys_in_one_turn env
+      [ "Enter"; "1"; "."; " "; "f"; "i"; "r"; "s"; "t" ] in
+    let* _ = Util.wait_edit_content env "first" in
+    let* first = Util.wait_editing_uuid env in
+    let first = Option.get first in
+    let* () = wait_order_list env first true in
+    let* () = B.new_block env "second" in
+    let* second = Util.wait_editing_uuid env in
+    let second = Option.get second in
+    let marker id index =
+      E2e_assert.to_have_text_re (Pw.q env ("#dot-" ^ id ^ " label"))
+        (Js.Re.fromString (Printf.sprintf "^%d[.]$" index)) in
+    let* () = marker first 1 in
+    let* () = marker second 2 in
+    let* plain = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str second; Api.str "Separate bullet";
+         Api.obj ["sibling", Api.bool true; "autoOrderedList", Api.bool false] |] in
+    let plain = Option.get (Api.get_uuid plain ()) in
+    let* () = wait_order_list env plain false in
+    let* () = Util.exit_edit env in
+    let* () = Pw.refresh env in
+    let* () = marker first 1 in
+    let* () = marker second 2 in
+    let* () = wait_order_list env plain false in
     Fixtures.validate_graph env)
 
 let () =

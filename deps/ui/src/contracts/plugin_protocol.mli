@@ -242,6 +242,7 @@ val decode_request : operation:int -> Json.t -> (request, error) result
 val insert_options : Json.t -> (insert_options, error) result
 val insertion_position : insert_options -> insertion_position
 val custom_uuid : insert_options -> string option
+val auto_ordered_list : insert_options -> bool
 val property_key : string -> (property_key, error) result
 val property_key_value : property_key -> string
 val property_set : Json.t -> (property_set, error) result

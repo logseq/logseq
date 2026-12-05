@@ -667,7 +667,7 @@ let block_line_infos db (blocks : entity list) : block_line_info list =
           end
         in
         loop
-          (if ordered then number + 1 else number)
+          (if ordered then number + 1 else 1)
           (List.rev_append (List.rev children) (info :: result))
           more
   in

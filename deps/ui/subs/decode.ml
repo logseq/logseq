@@ -379,6 +379,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   ; block_order_list = order_list
   ; block_order_index =
       (match order_list with Some _ -> Some order_index | None -> None)
+  ; block_order_marker = Wire.map_get_string w "block.temp/order-list-index"
   ; block_order =
       Option.bind (Wire.get w "block/order") order_str_of_wire
   ; block_code_lang = prop_label w "logseq.property.code/lang"

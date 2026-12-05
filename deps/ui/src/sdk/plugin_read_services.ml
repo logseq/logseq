@@ -400,17 +400,18 @@ let capture_editor_impl ?selected_override ~id () =
           (match parent with None -> [] | Some parent ->
             [Wire.kw "block/parent", Wire.Array [Wire.kw "block/uuid"; Wire.Uuid parent]]) @
           Title_refs.kvs_of_parsed parsed)) in
-      let insert_op target sibling blocks = Wire.Array [Wire.kw "insert-blocks";
+      let insert_op ?(ordered = true) target sibling blocks = Wire.Array [Wire.kw "insert-blocks";
         Wire.Array [Wire.Array blocks; Wire.Uuid target; Wire.Map [
           Wire.kw "sibling?", Wire.Bool sibling; Wire.kw "keep-uuid?", Wire.Bool true;
           Wire.kw "replace-empty-target?", Wire.Bool false;
+          Wire.kw "ordered-list?", Wire.Bool ordered;
           Wire.kw "outliner-op", Wire.kw "insert-blocks"]]] in
       let single_insert ?(plain = false) identity text options =
         let* target, sibling = insertion_target identity (insertion_position options) in
         let* () = if plain then plain_insertion_target target sibling else Js.Promise.resolve () in
         let* uuid = fresh_uuid (custom_uuid options) in
         let* block = parse_block uuid None text in
-        Js.Promise.resolve (uuid, insert_op target sibling [block]) in
+        Js.Promise.resolve (uuid, insert_op ~ordered:(auto_ordered_list options) target sibling [block]) in
       let created_plan target sibling nodes =
         let* definitions, assignments = property_plan (List.map (fun (uuid, _, properties) ->
           uuid, List.map (fun (key, value) -> key, Some value) (property_set_entries properties)) nodes) in

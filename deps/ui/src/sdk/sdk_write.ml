@@ -327,7 +327,7 @@ let insert_block a b c _d =
               [ (Wire.kw "sibling?", Wire.Bool sibling)
               ; (Wire.kw "keep-uuid?", Wire.Bool true)
               ; ( Wire.kw "ordered-list?"
-                , Wire.Bool (opt_bool "autoOrderedList" opts))
+                , Wire.Bool (Wire.get opts "autoOrderedList" <> Some (Wire.Bool false)))
               ; ( Wire.kw "outliner-op"
                 , Wire.Keyword "insert-blocks" )
               ]
