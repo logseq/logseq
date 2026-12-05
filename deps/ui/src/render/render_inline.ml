@@ -448,17 +448,13 @@ let name_uuid_state context name =
   sync := false;
   st
 
+let link_hover_serial = ref 0
+
 let external_link ?(label = "") href label_els =
   let local = Platform.is_file_url href in
   let portable_hover = String.starts_with ~prefix:"http" href in
-  let make_anchor frame_ref =
-    let emit phase =
-      let frame = !frame_ref in
-      let x, y, width, height =
-        match frame with
-        | Some frame -> frame.Lui_elements.x, frame.y, frame.width, frame.height
-        | None -> 0., 0., 0., 0.
-      in
+  let make_anchor ?scope ?identifier frame_ref =
+    let emit_json phase (x, y, width, height) =
       !Plugin_renderer_hooks.fire_link_hover_hook
         (Json.Object
            [ ("phase", Json.String phase)
@@ -468,10 +464,36 @@ let external_link ?(label = "") href label_els =
                [ ("x", Json.Number x); ("y", Json.Number y)
                ; ("width", Json.Number width); ("height", Json.Number height) ]) ])
     in
+    let hover_ticket = ref 0 in
+    let measured_rect = ref None in
+    let emit phase =
+      incr hover_ticket;
+      let ticket = !hover_ticket in
+      match scope, identifier with
+      | Some scope, Some identifier when phase = "enter" ->
+          (* LUI frame events are parent-relative layout geometry. Popup
+             anchors are viewport rectangles, so measure the retained anchor
+             through the host's painted-node path instead of adding parent
+             offsets here. *)
+          Ui_effect.task ~scope (Ui_services.dom_measure_rect identifier)
+            ~ok:(fun rect ->
+              if !hover_ticket = ticket then begin
+                measured_rect := Some rect;
+                emit_json phase rect
+              end)
+            ~error:(fun _ -> ())
+      | _ ->
+          let rect = match !measured_rect, !frame_ref with
+            | Some rect, _ -> rect
+            | None, Some frame -> frame.Lui_elements.x, frame.y, frame.width, frame.height
+            | None, None -> 0., 0., 0., 0. in
+          emit_json phase rect
+    in
     link ~url:href ~target:`blank
       ?icon:(if local then Some (`app "file") else None)
       ?on_press:(if local && Daemon_client.is_electron ()
         then Some (fun _ -> Ui_services.env_open_url href) else None)
+      ?accessibility_identifier:identifier
       ?on_frame:(if portable_hover then Some (fun frame -> frame_ref := Some frame) else None)
       ?on_pointer_enter:(if portable_hover then Some (fun _ -> emit "enter") else None)
       ?on_pointer_leave:(if portable_hover then Some (fun _ -> emit "leave") else None)
@@ -481,9 +503,10 @@ let external_link ?(label = "") href label_els =
   Ui_components.with_props
     [ Ui_components.Prop.text_decoration "none" ]
     (if portable_hover then
-       Lui_elements.scoped (fun _ ->
-         let frame_ref = ref None in
-         make_anchor frame_ref)
+       Lui_elements.scoped (fun ctx ->
+         incr link_hover_serial;
+         let identifier = "link-hover-" ^ string_of_int !link_hover_serial in
+         make_anchor ~scope:ctx.Lui_ui.ui_scope ~identifier (ref None))
      else make_anchor (ref None))
 
 (* ((uuid)) (deprecated form) / #[[uuid]] -> resolved block title via
