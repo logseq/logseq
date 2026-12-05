@@ -224,6 +224,7 @@ let wheel_delivery_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+
 let math_render_probe application scheduler =
   let scope = Signal.scope "math-render-probe" in
   let context = Lui_ui.context application scope in
@@ -375,7 +376,10 @@ let progressive_stream_probe () =
           end
         in
         read_headers ();
-        write_all client "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n";
+        write_all client
+          ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Policy: "
+           ^ String.make 3000 'a'
+           ^ "\r\nConnection: close\r\n\r\n");
         write_all client "alpha";
         Mutex.lock lock;
         while not !first_chunk_seen do Condition.wait changed lock done;
@@ -449,7 +453,22 @@ let progressive_stream_probe () =
            let chunk_count = List.length (List.filter (( = ) "chunk") rest) in
            chunk_count >= 2 && List.exists (( = ) "done") rest
        | _ -> false);
-    check "progressive stream preserves chunk order" (String.concat "" chunks = "alphabeta")
+    check "progressive stream preserves chunk order" (String.concat "" chunks = "alphabeta");
+    let response_headers =
+      List.find_map
+        (function
+          | Json.Object _ as payload ->
+              if Json.get "type" payload = Some (Json.String "response") then Json.get "headers" payload
+              else None
+          | _ -> None)
+        ordered
+    in
+    check "oversized response headers are omitted without failing the stream"
+      (match response_headers with
+       | Some headers ->
+           Json.get "content-type" headers = Some (Json.String "text/plain")
+           && Json.get "x-policy" headers = None
+       | None -> false)
   end
 
 let run path =
@@ -798,6 +817,7 @@ let run path =
          row.width = Some 400 && row.height = Some 80
          && Array.exists (function Plugin_ui.Image image -> image.image_source = "https://example.com/cover.png" | _ -> false) row.children
      | _ -> false);
+
   let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.setsockopt listener Unix.SO_REUSEADDR true;
   Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));

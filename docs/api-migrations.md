@@ -1157,3 +1157,16 @@ range 1 through 4096 logical pixels. Remote `ui.image` URLs are additionally
 checked against the plugin's manifest network domains before a tree is stored;
 `asset:` images remain governed by asset confinement rather than network
 domains. Older hosts reject the dimension keys as unknown fields.
+
+## Bounded plugin response headers
+
+`logseq.Network.fetch` and `logseq.Network.fetchStream` now omit individual
+response headers that cannot fit the plugin wire contract instead of failing
+the entire response, and they bound the forwarded header list deterministically
+to the existing count and byte budgets. This is required for real-world HTML
+pages whose multi-kilobyte policy headers (for example a Content-Security-Policy)
+exceed the per-header budget while `content-type` remains small and usable.
+Plugins must already treat response headers as optional metadata; no migration
+is required. The status line, body streaming order, truncation behavior, and
+error handling for malformed bodies or missing response metadata are unchanged.
+
