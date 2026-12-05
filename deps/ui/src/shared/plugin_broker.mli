@@ -43,6 +43,7 @@ type network_services = {
   network_fetch : Plugin_protocol.network_request -> (Plugin_protocol.network_response, Plugin_protocol.error) result Ui_task.t;
   network_fetch_stream : Plugin_protocol.plugin_id -> Plugin_protocol.network_request ->
     ((int * (unit -> unit)), Plugin_protocol.error) result Ui_task.t;
+  network_cancel_stream : Plugin_protocol.plugin_id -> int -> bool;
 }
 
 val create : unit -> t

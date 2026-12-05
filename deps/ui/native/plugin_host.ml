@@ -365,7 +365,9 @@ let load_command_plugin ~renderers ~id ~grants ~source =
                     Plugin_runner.close runner; Error Plugin_protocol.Cancelled
                   end else begin
                     let plugin = { id=key; generation; runner } in
-                    slot := Some plugin; Ok plugin
+                    slot := Some plugin;
+                    !Plugin_broker.macro_change_hook ();
+                    Ok plugin
                   end in
             bump (); resolve result; Ui_task.resolve ()))
           (fun error -> remove (); reject error; Ui_task.resolve ())))

@@ -16,6 +16,14 @@ notifications arrive as later event invocations. Older hosts do not implement
 the operations, and older plugins are unaffected because the capability and SDK
 calls are additive and opt-in.
 
+Stream handles now expose `cancel()`. The wire protocol adds host operation
+59 (`networkCancelStream`); cancellation is additive and optional for older
+plugins. Hosts batch socket reads into protocol-sized chunk events after the
+first progressive bytes, so plugins must not treat socket segmentation as a
+semantic chunk boundary. Renderer-shaped macros (`{{renderer :name,...}}`)
+may mount before plugin activation and resolve when the owning plugin finishes
+activating rather than permanently falling back to raw macro text.
+
 ## Demo graph removal
 
 The All Graphs menu updates its Delete local graph action for Demo as the
