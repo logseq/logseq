@@ -1261,3 +1261,30 @@ after calling it. Event ordering and byte concatenation for chunks delivered
 before cancellation are unchanged. Consumers that cancel only after they have
 already produced a result need no migration; consumers that need an explicit
 end of data must wait for `done` or `error` without cancelling.
+
+## Generic plugin rich text, drag elements, and layout control
+
+Portable plugin UI trees now include three generic primitives. `rich-text`
+expresses inline text/link/image runs without parsed markup or outliner chrome;
+plugins supply structured runs and the host owns wrapping, navigation and image
+policy. `drag-source` and `drop-target` wrap arbitrary declarative elements in a
+same-group pointer drag lifecycle. Their callbacks carry only element keys,
+group identity, pointer coordinates and hit-target geometry; plugins implement
+their own domain-specific reorder or reparent semantics. `ui.scroll` accepts
+`orientation: "horizontal"`, and `ui.row`/`ui.column` accept numeric `shrink`
+from 0 through 16 so fixed-width content can participate correctly in flex and
+horizontal scrolling layout. These keys are additive: older hosts reject trees
+using them as unknown fields, and trees that do not use them are unchanged.
+
+The portable host never names or interprets kanban concepts. The earlier WIP
+`kanban-standard-board`, `kanban-dnd-board` and `kanban-rich-text` wire types
+were removed before release and must not be reintroduced by downstream plugins;
+compose boards from containers plus the generic rich-text and drag primitives
+instead.
+
+Portable plugins can contribute block context menu items through operation 57
+chrome registration kind `block-context-menu`; invocation supplies the context
+block UUID. `DB.querySimple` uses operation 60 as a capability-gated bridge to
+the legacy simple-query DSL because that DSL is host graph semantics rather
+than raw DataScript. Both APIs follow the existing invocation, validation and
+capability rules; older hosts report `Unsupported`.

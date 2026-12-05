@@ -236,6 +236,42 @@ let () =
   check_decode "hoverable opacity rejected"
     (obj ["type", str "hoverable"; "opacity", num 2.; "onHover", cb 13.;
        "child", obj ["type", str "text"; "content", str "x"]]) false;
+  check_decode "generic rich text flow"
+    (obj ["type", str "rich-text"; "runs", Json.Array [|
+       obj ["kind", str "text"; "text", str "plain "; "bold", Json.Bool true];
+       obj ["kind", str "link"; "text", str "Page"; "target", obj ["kind", str "page"; "name", str "Page"]];
+       obj ["kind", str "image"; "url", str "asset:one.png"; "alt", str "one"];
+     |]]) true;
+  check_decode "kanban-specific rich text name rejected"
+    (obj ["type", str "kanban-rich-text"; "runs", Json.Array [||]]) false;
+  check_decode "row shrink valid"
+    (obj ["type", str "row"; "shrink", num 0.; "children", Json.Array [||]]) true;
+  check_decode "row shrink negative rejected"
+    (obj ["type", str "row"; "shrink", num (-1.); "children", Json.Array [||]]) false;
+  check_decode "horizontal scroll valid"
+    (obj ["type", str "scroll"; "orientation", str "horizontal";
+       "child", obj ["type", str "text"; "content", str "x"]]) true;
+  check_decode "scroll orientation rejected"
+    (obj ["type", str "scroll"; "orientation", str "diagonal";
+       "child", obj ["type", str "text"; "content", str "x"]]) false;
+  check_decode "generic drop target"
+    (obj ["type", str "drop-target"; "key", str "target"; "group", str "group";
+       "child", obj ["type", str "text"; "content", str "x"]]) true;
+  check_decode "drop target rejects empty key"
+    (obj ["type", str "drop-target"; "key", str ""; "group", str "group";
+       "child", obj ["type", str "text"; "content", str "x"]]) false;
+  check_decode "generic drag source"
+    (obj ["type", str "drag-source"; "key", str "item"; "group", str "group";
+       "activationDelayMs", num 100.; "activationTolerancePx", num 5.;
+       "child", obj ["type", str "text"; "content", str "x"];
+       "onDragStart", cb 21.; "onDragOver", cb 22.; "onDrop", cb 23.; "onDragCancel", cb 24.]) true;
+  check_decode "drag source rejects malformed callback"
+    (obj ["type", str "drag-source"; "key", str "item"; "group", str "group";
+       "child", obj ["type", str "text"; "content", str "x"]; "onDrop", str "hack"]) false;
+  check_decode "drag source rejects excessive activation delay"
+    (obj ["type", str "drag-source"; "key", str "item"; "group", str "group";
+       "activationDelayMs", num 1001.;
+       "child", obj ["type", str "text"; "content", str "x"]]) false;
   (* depth cap: build nesting deeper than max_depth *)
   (let rec nest depth acc =
      if depth = 0 then obj ["type", str "text"; "content", str "leaf"]
@@ -258,4 +294,15 @@ let () =
                  ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
    | Error error ->
        failwith ("canvas callbacks enumerated: " ^ Plugin_ui.error_name error));
+  (match Plugin_ui.decode
+     (obj ["type", str "drag-source"; "key", str "item"; "group", str "group";
+        "child", obj ["type", str "button"; "label", str "go"; "onPress", cb 8.];
+        "onDragStart", cb 21.; "onDragOver", cb 22.; "onDrop", cb 23.; "onDragCancel", cb 24.]) with
+   | Ok tree when Plugin_ui.callbacks tree = [21; 22; 23; 24; 8] ->
+       incr pass_count; Printf.printf "PASS drag callbacks enumerated\n%!"
+   | Ok tree ->
+       failwith ("drag callbacks enumerated: unexpected slots "
+                 ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
+   | Error error ->
+       failwith ("drag callbacks enumerated: " ^ Plugin_ui.error_name error));
   Printf.printf "plugin ui contract ok (%d cases)\n%!" !pass_count

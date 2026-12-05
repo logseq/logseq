@@ -27,6 +27,7 @@ type read_services = {
   page_blocks_tree : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   block_children : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
+  simple_query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
   log : Plugin_protocol.log_level -> string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
 type write_services = {

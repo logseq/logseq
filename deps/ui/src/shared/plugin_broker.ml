@@ -23,6 +23,7 @@ type read_services = {
   page_blocks_tree : identity -> (entity list, error) result Ui_task.t;
   block_children : identity -> (entity list, error) result Ui_task.t;
   query : query -> (Json.t, error) result Ui_task.t;
+  simple_query : query -> (Json.t, error) result Ui_task.t;
   log : log_level -> string -> (unit, error) result Ui_task.t;
 }
 type write_services = {
@@ -310,7 +311,7 @@ let required_capabilities = function
   | Get_block_children _ | Get_block_property _ | Get_page_properties _
   | Get_today_page | Get_all_pages -> [Graph_read]
   | Mutate _ -> [Graph_write]
-  | Datascript_query _ -> [Graph_read; Db_query]
+  | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
@@ -425,7 +426,7 @@ let rec authorize_images session node =
   | Row record -> Row { record with children = children record.children }
   | Aligned record -> Aligned { record with child = authorize_images session record.child }
   | Hoverable record -> Hoverable { record with child = authorize_images session record.child }
-  | Scroll record -> Scroll { child = authorize_images session record.child }
+  | Scroll record -> Scroll { record with child = authorize_images session record.child }
   | Canvas record ->
       Canvas
         { record with
@@ -436,6 +437,20 @@ let rec authorize_images session node =
                     Canvas_node { child with child = authorize_images session child.child }
                 | Canvas_path _ as path -> path)
               record.children }
+  | Rich_text { runs } ->
+      Array.iter
+        (function
+          | Inline_image { url; _ } ->
+              (match remote_image_grant session url with
+               | None -> raise Invalid_image
+               | Some _ -> ())
+          | Inline_text _ | Inline_link _ -> ())
+        runs;
+      node
+  | Drop_target target ->
+      Drop_target { target with target_child = authorize_images session target.target_child }
+  | Drag_source source ->
+      Drag_source { source with source_child = authorize_images session source.source_child }
   | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
@@ -738,6 +753,7 @@ let service t invocation request =
           | Get_today_page -> map (reads.today_page ()) (fun value -> Page value)
           | Get_all_pages -> map (reads.all_pages ()) (fun value -> Entity_list value)
           | Datascript_query query -> map (reads.query query) (fun value -> Query_result value)
+          | Simple_query query -> map (reads.simple_query query) (fun value -> Query_result value)
           | Log (level, text) ->
               invocation.diagnostic_bytes <- invocation.diagnostic_bytes + String.length text;
               if invocation.diagnostic_bytes > 8192 then Ui_task.resolve (Error Resource_limit)

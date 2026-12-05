@@ -1,7 +1,7 @@
 type plugin_id
 type callback_id
 type command_descriptor
-type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette | Chrome_block_context_menu
 type chrome_descriptor
 type command_handle
 type editing_context
@@ -99,6 +99,7 @@ type request =
   | Get_block_children of identity
   | Mutate of mutation
   | Datascript_query of query
+  | Simple_query of query
   | Log of log_level * string
   | Register_editor_command of command_descriptor * callback_id
   | Allocate_callback of callback_id

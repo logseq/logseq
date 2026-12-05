@@ -207,6 +207,7 @@ export interface QuickjsHost {
     identity: Identity
   ): Promise<BlockEntity | null>
   datascriptQuery(query: string, inputs: Data[]): Promise<Data>
+  querySimple(request: Data): Promise<Data>
   log(level: LogLevel, text: string): Promise<void>
   registerEditorCommand(
     descriptor: EditorCommandDescriptor,
@@ -309,6 +310,24 @@ export interface UiMeasureEvent {
   readonly measurements: Readonly<Record<string, UiMeasuredNode>>
 }
 export type UiMeasureHandler = (event: UiMeasureEvent) => unknown
+export interface UiInlineRun {
+  readonly kind: 'text' | 'link' | 'image'
+  readonly [key: string]: unknown
+}
+export interface UiDragEvent {
+  /* element identity supplied by the plugin, plus pointer coordinates in
+     host logical pixels. target* describe the innermost drop target under
+     the pointer when one exists; their meaning is deliberately plugin-owned. */
+  readonly key: string
+  readonly group: string
+  readonly x: number
+  readonly y: number
+  readonly targetKey?: string | null
+  readonly targetX?: number | null
+  readonly targetY?: number | null
+  readonly targetWidth?: number | null
+  readonly targetHeight?: number | null
+}
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
   readonly type: 'node' | 'path'
@@ -743,6 +762,21 @@ function datascriptQuery<T = Data>(
   ) as Promise<T>
 }
 
+/* Legacy simple queries (the {{query ...}} language) are evaluated by the
+   graph worker. Portable DB.q deliberately means raw DataScript, so this is
+   the narrow compatibility capability for plugins whose source format is the
+   simple-query DSL; it is not a general query expansion. */
+function querySimple<T = Data>(request: {
+  text: string
+  sourceBlockUuid?: string
+  cursor?: string
+  limit?: number
+}): Promise<T | null> {
+  const copy = data(request) as Record<string, unknown>
+  if (!copy || typeof copy.text !== 'string' || !copy.text.length) failure('Invalid_request')
+  return call((host) => host.querySimple(copy as Data)) as Promise<T | null>
+}
+
 /* Event handler slots are keyed by tree path + prop name rather than
    closure identity: reactive view functions produce fresh closures on
    every run, so identity-keyed allocation would churn slots and defeat
@@ -975,14 +1009,14 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'shrink', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'shrink', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -1039,8 +1073,9 @@ export const ui = surface({
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
   },
-  scroll(child: unknown): UiTree {
-    return frozenNode('scroll', { child })
+  scroll(child: unknown, orientation?: unknown): UiTree {
+    if (orientation !== undefined && orientation !== 'vertical' && orientation !== 'horizontal') failure('Invalid_request')
+    return frozenNode('scroll', orientation === undefined ? { child } : { child, orientation })
   },
   divider(): UiTree {
     return frozenNode('divider', {})
@@ -1134,6 +1169,44 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'], 'math')
     return frozenNode('math', props as UiProps)
   },
+  /* Inline rich-text flow: mixed emphasis, internal/external links and
+     inline images wrap as one paragraph-like flow. This is generic content
+     vocabulary, unlike adjacent text/link nodes which are discrete blocks. */
+  richText(props: { runs: readonly UiInlineRun[] } | readonly UiInlineRun[]): UiTree {
+    if (Array.isArray(props)) return frozenNode('rich-text', { runs: props })
+    checkedKeys(props as UiProps, ['runs'], 'rich-text')
+    return frozenNode('rich-text', props as UiProps)
+  },
+  /* Generic drag vocabulary. dropTarget only registers geometry/identity;
+     dragSource owns pointer capture and emits lifecycle edges carrying the
+     source key, pointer coordinates, and the innermost target identity.
+     Plugins compose these primitives for kanban reorder, palettes, resize
+     handles, or any other drag interaction — the host has no domain model. */
+  dropTarget(props: { key: unknown; group: unknown; child: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['key', 'group', 'child'], 'drop-target')
+    return frozenNode('drop-target', props as UiProps)
+  },
+  dragSource(props: {
+    key: unknown
+    group: unknown
+    activationDelayMs?: unknown
+    activationTolerancePx?: unknown
+    child: unknown
+    onDragStart?: (event: UiDragEvent) => unknown
+    onDragOver?: (event: UiDragEvent) => unknown
+    onDrop?: (event: UiDragEvent) => unknown
+    onDragCancel?: (event: UiDragEvent) => unknown
+  }): UiTree {
+    checkedKeys(
+      props as UiProps,
+      ['key', 'group', 'activationDelayMs', 'activationTolerancePx', 'child', 'onDragStart', 'onDragOver', 'onDrop', 'onDragCancel'],
+      'drag-source'
+    )
+    for (const callback of [props.onDragStart, props.onDragOver, props.onDrop, props.onDragCancel]) {
+      if (callback !== undefined && typeof callback !== 'function') failure('Invalid_request')
+    }
+    return frozenNode('drag-source', props as UiProps)
+  },
   /* host-rendered outliner block embed: the host renders and edits the
      block with the sidebar machinery — plugins never reimplement block
      rendering */
@@ -1144,7 +1217,7 @@ export const ui = surface({
 })
 
 function registerChromeContribution(
-  kind: 'toolbar' | 'shortcut' | 'command-palette',
+  kind: 'toolbar' | 'shortcut' | 'command-palette' | 'block-context-menu',
   descriptor: { key: string; label: string; icon?: string; binding?: string },
   handler: () => unknown
 ): Promise<void> {
@@ -1759,10 +1832,19 @@ export const logseq = surface({
       const key = identity(value)
       return call((host) => host.getPageLinkedReferences(key))
     },
+    /* Activation-time block context-menu contribution. The host supplies
+       the menu item label; invocation receives the context block UUID. */
+    registerBlockContextMenuItem(
+      descriptor: { key: string; label: string },
+      handler: (event: { blockUuid: string; occurrenceId?: string }) => unknown
+    ): Promise<void> {
+      return registerChromeContribution('block-context-menu', descriptor, handler as () => unknown)
+    },
   }),
   DB: surface({
     q: datascriptQuery,
     datascriptQuery,
+    querySimple,
   }),
   state,
   ui,

@@ -673,11 +673,11 @@ let chrome_instance id =
       | Some _ | None -> None)
   | None -> None
 
-let invoke_chrome ?writes ~id ~key services reads =
+let invoke_chrome ?writes ?event_args ~id ~key services reads =
   match chrome_instance id with
   | None -> Ui_task.resolve (Error Plugin_protocol.Cancelled)
   | Some plugin ->
-      let invocation = Plugin_runner.invoke_chrome ?writes plugin.runner ~key services reads in
+      let invocation = Plugin_runner.invoke_chrome ?writes ?event_args plugin.runner ~key services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
         if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
@@ -818,6 +818,16 @@ let invoke_chrome_toolbar_now ~id ~key =
       ignore (invoke_chrome ~writes ~id ~key services reads)
 
 let invoke_chrome_toolbar = invoke_chrome_toolbar_now
+
+let invoke_chrome_block_context ~id ~key uuid =
+  match Plugin_protocol.plugin_id id with
+  | Error _ -> ()
+  | Ok pid ->
+      let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+      ignore
+        (invoke_chrome ~writes ~id ~key services reads
+           ~event_args:(Json.Object [ "blockUuid", Json.String uuid ]))
+
 
 let invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key =
   ignore
