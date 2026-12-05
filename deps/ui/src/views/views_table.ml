@@ -2327,7 +2327,7 @@ let gallery_card ?rows inst (row_uuid, blk) : t =
     ~value:(reactive (fun s -> snd (dimensions s)) (sig_of inst))
   (Ui_parts.string_prop L.BorderColorValue
     ~value:(reactive (fun s -> if selected s then "hsl(var(--primary))"
-      else "transparent") (sig_of inst))
+      else "hsl(var(--border))") (sig_of inst))
   (Ui_parts.string_prop L.StyleClass
     ~value:(reactive (fun s -> "ls-card-item content" ^
       if selected s then " is-selected" else "") (sig_of inst))
@@ -2358,7 +2358,7 @@ let gallery_card ?rows inst (row_uuid, blk) : t =
           | None -> [] in
         column ~grow:1. ~min_height:0
           [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
-              (column ~grow:1. ~min_height:0
+              (column ~grow:(if media = [] then 0. else 1.) ~min_height:0
                  (media @ [ Ui_components.with_props
                      [ Ui_components.Prop.position `absolute
                      ; Ui_components.Prop.inset_right 8.
