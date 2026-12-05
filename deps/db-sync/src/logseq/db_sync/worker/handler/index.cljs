@@ -299,10 +299,29 @@
                      (http/bad-request "invalid body")
 
                      :else
-                     (let [{:keys [public-key encrypted-private-key]} body]
-                       (p/let [_ (index/<user-rsa-key-pair-upsert! db user-id public-key encrypted-private-key)]
-                         (http/json-response :e2ee/user-keys {:public-key public-key
-                                                              :encrypted-private-key encrypted-private-key}))))))))
+                     (let [{:keys [public-key encrypted-private-key reset-private-key]} body
+                           reset-private-key? (true? reset-private-key)]
+                       (p/let [existing (index/<user-rsa-key-pair db user-id)]
+                         (cond
+                           (and existing
+                                (not reset-private-key?)
+                                (not= public-key (:public-key existing)))
+                           (http/error-response "user rsa key pair already exists" 409)
+
+                           (and existing
+                                (= public-key (:public-key existing))
+                                (= encrypted-private-key (:encrypted-private-key existing)))
+                           (http/json-response :e2ee/user-keys {:public-key public-key
+                                                                :encrypted-private-key encrypted-private-key})
+
+                           :else
+                           (p/let [_ (index/<user-rsa-key-pair-upsert! db user-id public-key encrypted-private-key reset-private-key?)
+                                   stored (index/<user-rsa-key-pair db user-id)]
+                             (if (and (= public-key (:public-key stored))
+                                      (= encrypted-private-key (:encrypted-private-key stored)))
+                               (http/json-response :e2ee/user-keys {:public-key public-key
+                                                                    :encrypted-private-key encrypted-private-key})
+                               (http/error-response "user rsa key pair already exists" 409)))))))))))
 
       :e2ee/user-public-key-get
       (let [email (.get (.-searchParams url) "email")]
