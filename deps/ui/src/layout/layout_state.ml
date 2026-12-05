@@ -103,6 +103,7 @@ let payload_of_route (r : Model.route) =
   match r with
   | Model.Page name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
+  | Model.Plugin_page id -> Some (L.Plugin (id, None))
   | _ -> None
 
 (* ping-pong guard: route->tab sync and tab->route navigation must not
@@ -131,6 +132,7 @@ let nav_hash_of_payload payload =
   match payload with
   | L.Page name -> Some ("#/page/" ^ name)
   | L.Home -> Some "#/journals"
+  | L.Plugin (id, _) -> Some ("#/plugin/" ^ id)
   | _ -> None
 
 (* after a user-driven tab operation on the main leaf, navigate the
