@@ -446,7 +446,7 @@ let rec render_node st ~main_leaf_id ~main_content node : t =
       | L.H ->
           split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
             ~gap:1 ~resize_handle_width:5 ~resize_handle_offset:0.5
-            ~background:"var(--lx-gray-04, hsl(var(--border)))"
+            ~background:"var(--lx-gray-05, hsl(var(--border)))"
             ~sizing:(Fraction s.ratio)
             ~motion:split_motion
             ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
@@ -473,7 +473,11 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
     ~on_pointer_down:(fun _ -> Layout_state.focus st leaf.leaf_id)
     ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
     ([ (if is_main then box ~key:(key ^ "-ts-x") ~height:0 ~display:`none []
-        else tab_strip st leaf) ]
+        else
+          column ~key:(key ^ "-tsw") ~shrink:0.
+            [ tab_strip st leaf
+            ; box ~key:(key ^ "-tsb") ~height:1 ~min_height:1 ~shrink:0.
+                ~background:"var(--lx-gray-04, hsl(var(--border)))" [] ]) ]
      @ [
          (if is_main then main_content
           else
