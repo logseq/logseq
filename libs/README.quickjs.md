@@ -153,8 +153,11 @@ accept a repository argument or return a truncated success when limits are
 exceeded: oversized complete results reject with `Resource_limit`. Today-page
 lookup uses the application date captured at invocation, not a JS/browser clock.
 
-Registered command handlers return `insertText`, `showDatePicker`, or
-`exitEditing` actions. Separately granted graph writes are described below. They use a fresh invocation host
+Registered command handlers return `insertText`, `replaceBlock`,
+`showDatePicker`, or `exitEditing` actions. `replaceBlock` replaces the whole
+active editing block through the configured editor transaction; inside a slash
+command, editing-content reads expose the document with the reserved typed
+slash input removed. Separately granted graph writes are described below. They use a fresh invocation host
 and the existing configured editor executor. Read/query calls inside a handler
 still need their separate grants. The command slice requires a noncomposing,
 collapsed editor selection; delayed UI commits retain the plugin/editor lease.

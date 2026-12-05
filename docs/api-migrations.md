@@ -807,10 +807,16 @@ is unsupported. Unload, cancellation, runtime failure or stale invocation
 retires the runtime and withdraws its commands.
 
 Each handler must return an explicit array (`[]` is valid; `undefined` is not).
-Actions are `insertText`, `showDatePicker` and `exitEditing`; the latter two must
-be last. Results use the existing configured editor executor, replacing the
-captured slash trigger only after validation. A one-use application ticket
-protects the original editor/popup context, including delayed configured UI.
+Actions are `insertText`, `replaceBlock`, `showDatePicker` and `exitEditing`;
+the latter two must be last. `insertText` uses the configured editor input
+rules; `replaceBlock` replaces the whole editing block and is the coherent way
+to rewrite that active buffer. While a slash command is reserved, the typed
+slash trigger remains physically in the editor for coherence and validation,
+but `Editor.getEditingBlockContent()` exposes the logical document with that
+menu input removed. Results use the existing configured editor executor,
+replacing the captured slash trigger only after validation. A one-use
+application ticket protects the original editor/popup context, including
+delayed configured UI.
 The initial slice requires a noncomposing, collapsed editor selection.
 Programs are not atomic DB transactions; cancellation cannot undo dispatched
 saves. Existing read/query APIs remain available inside each invocation.

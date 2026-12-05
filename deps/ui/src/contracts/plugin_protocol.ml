@@ -15,7 +15,7 @@ type entity = Json.t
 type page_result = Json.t
 type query = { text : string; inputs : Json.t array }
 type property_ident = string
-type action = Insert_text of string | Show_date_picker | Exit_editing
+type action = Insert_text of string | Replace_block of string | Show_date_picker | Exit_editing
 type program = action list
 type identity = Entity_id of int | Uuid of string | Page_name of string
 type sibling_direction = Previous_sibling | Next_sibling
@@ -1263,7 +1263,7 @@ let program actions =
   let rec loop count bytes = function
     | [] -> Ok actions
     | _ when count >= max_calls -> Error Resource_limit
-    | Insert_text text :: rest ->
+    | (Insert_text text | Replace_block text) :: rest ->
         let bytes = bytes + String.length text in
         if bytes > max_message_bytes then Error Resource_limit
         else let* () = validate_value (Json.String text) in loop (count + 1) bytes rest
@@ -1280,6 +1280,10 @@ let decode_program value =
         | Some (Json.String "insertText") ->
             (match fields, Json.get "text" (Json.Object fields) with
             | [_; _], Some (Json.String text) -> Ok (Insert_text text)
+            | _ -> Error Invalid_request)
+        | Some (Json.String "replaceBlock") ->
+            (match fields, Json.get "text" (Json.Object fields) with
+            | [_; _], Some (Json.String text) -> Ok (Replace_block text)
             | _ -> Error Invalid_request)
         | Some (Json.String "showDatePicker") when List.length fields = 1 -> Ok Show_date_picker
         | Some (Json.String "exitEditing") when List.length fields = 1 -> Ok Exit_editing

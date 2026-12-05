@@ -387,7 +387,7 @@ void logseq.ready(async () => {
       throw new Error('Editor identity')
     }
     const text = await logseq.Editor.getEditingBlockContent()
-    if (text !== '/greet') throw new Error('Trigger erased before callback')
+    if (text !== '') throw new Error('Slash reservation must be hidden from command reads')
     const titles = await logseq.DB.datascriptQuery<string[]>(
       '[:find [?title ...] :where [?e :block/title ?title]]'
     )
@@ -395,6 +395,14 @@ void logseq.ready(async () => {
       throw new Error('Graph query')
     console.info('command', ++invoked)
     return [{ kind: 'insertText', text: `Hello ${invoked} 🦉` }]
+  })
+  await register({ key: 'replace', label: 'Portable replace' }, async () => {
+    const text = await logseq.Editor.getEditingBlockContent()
+    if (text !== 'https://example.com') throw new Error(`Reserved slash text leaked: ${text}`)
+    return [
+      { kind: 'replaceBlock', text: `{{renderer :linkpreview,${text}}}` },
+      { kind: 'exitEditing' },
+    ]
   })
   await register({ key: 'date', label: 'Portable date' }, () => [
     { kind: 'insertText', text: 'Date' },
