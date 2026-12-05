@@ -305,16 +305,6 @@ let partition_rows rows =
   in
   (left, below, panel)
 
-(* cljs properties' drops icon/query/class-properties from the visible
-   panel rows *)
-let non_panel_idents =
-  [ "logseq.property/icon"; "logseq.property/query"
-  ; "logseq.property.class/properties" ]
-
-let is_panel_row r =
-  not
-    (List.mem (Option.value ~default:"" (D.row_ident r)) non_panel_idents)
-
 (* cljs show-hidden-properties-toggle-button?: the toggle row only
    renders when the owning surface is the current route page or the
    zoom root block — hidden props on ordinary blocks stay unreachable *)
@@ -567,21 +557,7 @@ let block_key uuid = "block:" ^ uuid
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
   let* block_w = D.block_render_data uuid in
-  (match block_w with
-   | W.Map _ ->
-       let left = D.positioned_rows block_w "block-left" in
-       let right = D.positioned_rows block_w "block-right" in
-       let below = D.positioned_rows block_w "block-below" in
-       let display =
-         Option.value ~default:W.Nil
-           (W.get block_w "block.temp/display-properties")
-       in
-       let rows, hidden = D.split_display display in
-       let rows = List.filter is_panel_row rows in
-       let hidden = List.filter is_panel_row hidden in
-       publish
-         { S.empty_area_data with left; right; below; rows; hidden }
-   | _ -> ());
+  publish (S.area_data_of_block_wire block_w);
   Js.Promise.resolve ()
 
 let block_state (context : Lui_ui.ui_context) uuid =
@@ -914,7 +890,7 @@ let page_fetch ~uuid ~is_tag ~db_id (publish : S.area_data -> unit) :
   in
   let raw_rows, hidden = D.split_display wire in
   let _l, _b, panel_rows =
-    partition_rows (List.filter is_panel_row raw_rows)
+    partition_rows (List.filter S.is_panel_row raw_rows)
   in
   let* class_rows =
     if is_tag then
@@ -1072,7 +1048,7 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
             ~sidebar:(not tag_dialog) ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
         in
         let rows, hidden = D.split_display wire in
-        let rows = List.filter is_panel_row rows in
+        let rows = List.filter S.is_panel_row rows in
         let _l, _below, panel_rows = partition_rows rows in
         let* class_rows =
           if is_tag then

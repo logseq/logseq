@@ -915,7 +915,29 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
       Wire.Nil
   in
   let* blocks = blocks_of_tree_wire_for ~current ~plain ?publish_collapsed repo p v in
-  Js.Promise.resolve (Model.page_outliner_blocks p blocks)
+  let blocks = Model.page_outliner_blocks p blocks in
+  (* prime positioned-property data (task status/priority chips) before
+     the caller publishes — first paint carries the icons instead of
+     popping them in a roundtrip later *)
+  let rec collect acc (bs : Model.block list) =
+    List.fold_left
+      (fun acc (b : Model.block) ->
+        let acc =
+          match b.Model.block_uuid with
+          | Some u -> u :: acc
+          | None -> acc
+        in
+        collect acc b.Model.block_children)
+      acc bs
+  in
+  (* fire-and-forget: the batch overlaps the remaining load pipeline
+     (tag resolution, publish prep) — by the time rows mount the primed
+     data has landed in practice, and a late arrival degrades to the
+     old fetch-on-mount path rather than breaking anything *)
+  if p.Model.page_journal_day <> None then
+    let* () = Properties_state.prime_block_areas (collect [] blocks) in
+    Js.Promise.resolve blocks
+  else Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =
   let context = Runtime.model () in

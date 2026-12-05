@@ -53,10 +53,17 @@ let publish () =
   | None -> ());
   Runtime.flush ()
 
+(* these cells are process-global singletons, but a signal belongs to
+   the scheduler that created it — multi-boot harnesses (and any future
+   multi-scheduler host) remount the chrome on a fresh scheduler, and
+   combining the stale cell into the new scheduler's reactive graph
+   raises "map inputs must share one scheduler". Recreate the cell when
+   the requesting scheduler differs; subscribers of the dead scheduler
+   are unmounted and never miss a publish. *)
 let ensure_open_st sched =
   match !open_st with
-  | Some st -> st
-  | None ->
+  | Some st when Signal.signal_owner (Signal.value st) == sched -> st
+  | _ ->
       let st = Signal.state sched (!open_popups <> []) in
       open_st := Some st;
       st
@@ -65,8 +72,8 @@ let open_signal sched = Signal.value ((ensure_open_st sched))
 
 let stack_signal sched =
   let st = match !stack_st with
-    | Some st -> st
-    | None -> let st = Signal.state sched !open_popups in stack_st := Some st; st in
+    | Some st when Signal.signal_owner (Signal.value st) == sched -> st
+    | _ -> let st = Signal.state sched !open_popups in stack_st := Some st; st in
   Signal.value st
 
 let open_for_anchors sched anchors =
