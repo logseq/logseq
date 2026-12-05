@@ -15,6 +15,10 @@ let storage_key repo = "ls-layout-state-v1-" ^ repo
 
 type t = {
   layout : L.t Signal.state;
+  (* zoomed pane: transient maximize of one leaf over the tiling area.
+     View-state rather than model — zoom never persists and resets on
+     graph switch; 0 means unzoomed *)
+  zoomed : int Signal.state;
   (* content generation: bumped when async item loads land, so views
      re-render even though the tree itself did not change *)
   gen : int Signal.state;
@@ -302,6 +306,26 @@ let open_floating st payload ~x ~y ~w ~h =
 
 let close_floating st flo_id = apply st (fun l -> L.close_floating l flo_id)
 
+let toggle_zoom st leaf_id =
+  let z = Runtime.signal_get st.zoomed in
+  Runtime.signal_set st.zoomed (if z = leaf_id then 0 else leaf_id)
+
+(* close every tab of the leaf — the last close collapses the leaf itself *)
+let close_leaf st leaf_id =
+  let rec loop () =
+    let l = Runtime.signal_get st.layout in
+    match L.find_leaf_in l leaf_id with
+    | None -> ()
+    | Some leaf -> (
+        match leaf.L.tabs with
+        | [] -> ()
+        | t :: _ ->
+            apply st (fun m -> L.close_tab m leaf_id t.L.tab_id);
+            loop ())
+  in
+  loop ();
+  if Runtime.signal_get st.zoomed = leaf_id then Runtime.signal_set st.zoomed 0
+
 (* ---------- init ---------- *)
 
 let init (ms : Model.t Signal.signal) : t =
@@ -312,6 +336,7 @@ let init (ms : Model.t Signal.signal) : t =
       let st =
         {
           layout = Signal.state owner (L.empty ());
+          zoomed = Signal.state owner 0;
           gen = Signal.state owner 0;
           repo = None;
           route_follow_once = false;

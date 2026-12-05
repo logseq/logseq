@@ -251,7 +251,49 @@ let tab_strip st (leaf : L.leaf) =
                ~on_press:(fun () ->
                  Layout_state.close_tab st leaf.leaf_id tab.tab_id);
            ])
-         leaf.tabs)
+         leaf.tabs
+       @ [ box ~key:(Printf.sprintf "ts-sp-%d" leaf.leaf_id) ~grow:1. ~height:1 []
+         ; (let active_payload =
+              match List.find_opt (fun tb -> tb.L.tab_id = leaf.L.active) leaf.tabs with
+              | Some tb -> Some tb.L.payload
+              | None -> (match leaf.tabs with tb :: _ -> Some tb.L.payload | [] -> None)
+            in
+            row ~key:(Printf.sprintf "ts-act-%d" leaf.leaf_id) ~shrink:0. ~gap:2 ~cross:`center
+              [ (match active_payload with
+                 | Some payload ->
+                     Ui_components.icon_button ~key:"act-split" ~variant:`ghost ~size:`icon
+                       ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+                       ~label:"Split right" ~icon:(`app "layout-columns")
+                       ~foreground:"hsl(var(--muted-foreground))"
+                       ~on_press:(fun _ ->
+                         Layout_state.open_split st leaf.leaf_id L.H payload) []
+                 | None -> box ~key:"act-split-x" ~width:0 ~height:0 [])
+              ; Ui_components.icon_button ~key:"act-zoom" ~variant:`ghost ~size:`icon
+                  ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+                  ~label:"Zoom pane"
+                  ~icon:
+                    (reactive
+                       (fun z ->
+                         `app (if z = leaf.leaf_id then "minimize" else "maximize"))
+                       (Signal.value st.Layout_state.zoomed))
+                  ~foreground:"hsl(var(--muted-foreground))"
+                  ~on_press:(fun _ -> Layout_state.toggle_zoom st leaf.leaf_id) []
+              ; (let is_first_column =
+                   let ly = Runtime.signal_get st.Layout_state.layout in
+                   match L.columns ly with
+                   | (l :: _) :: _ -> l.L.leaf_id = leaf.leaf_id
+                   | _ -> false
+                 in
+                 (* the first-column leaf hosts the route content — closing
+                    it would destroy the main view, so it never gets a close
+                    button (its tabs close individually instead) *)
+                 if is_first_column then box ~key:"act-close-x" ~width:0 ~height:0 []
+                 else
+                   Ui_components.icon_button ~key:"act-close" ~variant:`ghost ~size:`icon
+                     ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+                     ~label:"Close pane" ~icon:(`app "x")
+                     ~foreground:"hsl(var(--muted-foreground))"
+                     ~on_press:(fun _ -> Layout_state.close_leaf st leaf.leaf_id) []) ]) ])
 
 (* ---------- pane body ---------- *)
 
@@ -574,17 +616,26 @@ let main_tab_strip st : t =
    leaf's content. *)
 let render st ~main_content : t =
   reactive
-    (fun (layout : L.t) _gen ->
+    (fun (layout : L.t) _gen zoomed ->
       let cols = L.columns layout in
       let main_leaf_id =
         match cols with
         | (l :: _) :: _ -> l.L.leaf_id
         | _ -> -1
       in
+      let root =
+        (* zoomed leaf fills the tiling area alone; a stale zoom id (leaf
+           since closed) falls back to the normal tree *)
+        if zoomed <> 0 then
+          match L.find_leaf_in layout zoomed with
+          | Some leaf -> L.Leaf leaf
+          | None -> layout.L.root
+        else layout.L.root
+      in
       Ui_components.with_props [ Ui_components.Prop.position `relative ]
         (column ~key:"tiling-root" ~grow:1. ~min_height:0 ~padding:8
            ~background:"var(--lx-gray-03, var(--ls-secondary-background-color))"
-           [ render_node st ~main_leaf_id ~main_content layout.L.root
+           [ render_node st ~main_leaf_id ~main_content root
            ; Ui_components.with_props
               [ Ui_components.Prop.position `absolute
               ; Ui_components.Prop.inset 0.
@@ -593,6 +644,7 @@ let render st ~main_content : t =
                (floating_overlay st layout)) ] ))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
+    (Signal.value st.Layout_state.zoomed)
 
 (* the strip dock content — chrome mounts this inside the right dock.
    Leaves render newest-first, matching the legacy right sidebar's
