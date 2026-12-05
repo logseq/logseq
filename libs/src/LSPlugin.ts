@@ -583,7 +583,7 @@ export interface IEditorProxy extends Record<string, any> {
    * Current it's only available for pdf viewer
    * @param label - displayed name of command
    * @param action - callback for the clickable item
-   * @param opts - clearSelection: clear highlight selection when callback invoked
+   * @param opts - clearSelection clears the selection; includeImageHighlights also shows the item for area highlights
    */
   registerHighlightContextMenuItem: (
     label: string,
@@ -594,7 +594,8 @@ export interface IEditorProxy extends Record<string, any> {
       highlightBlockUuid?: BlockUUID
     }>,
     opts?: {
-      clearSelection: boolean
+      clearSelection?: boolean
+      includeImageHighlights?: boolean
     }
   ) => CommandUnregister | false
 

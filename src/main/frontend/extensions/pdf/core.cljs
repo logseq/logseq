@@ -150,8 +150,7 @@
         new-&-highlight-mode? (and @*highlight-mode? new?)
         show-ctx-menu? (and (not new-&-highlight-mode?)
                             (or (not selection) (and selection (or auto-open-ctx-menu? key-alt?))))
-        content (:content highlight)
-        area? (not (string/blank? (:image content)))
+         area? (pdf-assets/area-highlight? highlight)
         action-fn! (fn [action clear?]
                      (when-let [action (and action (name action))]
                        (let [highlight (if (fn? highlight) (highlight) highlight)
@@ -235,9 +234,10 @@
 
      (and id [:li.item {:data-action "del"} (t :ui/delete)])
 
-     (when (and config/lsp-enabled? (not area?))
-       (for [[_ {:keys [key label extras] :as _cmd} action pid]
-             (state/get-plugins-commands-with-type :highlight-context-menu-item)]
+      (when config/lsp-enabled?
+        (for [[_ {:keys [key label extras]} action pid]
+              (state/get-plugins-commands-with-type :highlight-context-menu-item)
+              :when (or (not area?) (true? (get extras (keyword "includeImageHighlights"))))]
          [:li.item {:key         key
                     :data-action "hook"
                     :on-click    #(let [{:keys [page] annotation-id :id highlight-content :content}
