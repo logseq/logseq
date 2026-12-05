@@ -81,7 +81,7 @@ let tab_strip st (leaf : L.leaf) =
            let active = tab.tab_id = leaf.active in
            let title =
              payload_title
-               (Layout_state.find_item st leaf.leaf_id tab.tab_id)
+               (Pane_items.find_item leaf.leaf_id tab.tab_id)
                tab.payload
            in
            [
@@ -114,7 +114,7 @@ let tab_strip st (leaf : L.leaf) =
 
 (* ---------- pane body ---------- *)
 
-let pane_scope = Layout_state.pane_scope
+let pane_scope = Pane_items.pane_scope
 
 let blocks_body ~key scope (it : Sidebar_state.item) =
   let indented =
@@ -175,7 +175,7 @@ let blocks_body ~key scope (it : Sidebar_state.item) =
                       [ Page.references_view ~page_uuid:uuid ~has_refs:true () ]
                   | _ -> []))) ])
 
-let pane_body st (leaf : L.leaf) (tab : L.tab) =
+let pane_body _st (leaf : L.leaf) (tab : L.tab) =
   let scope = pane_scope leaf.leaf_id tab.tab_id in
   let key = Printf.sprintf "pb-%d-%d" leaf.leaf_id tab.tab_id in
   match tab.L.payload with
@@ -204,7 +204,7 @@ let pane_body st (leaf : L.leaf) (tab : L.tab) =
       box ~key ~grow:1. ~padding:16
         [ text ~value:("Terminal pane (native desktop only): " ^ s) [] ]
   | _ -> (
-      match Layout_state.find_item st leaf.leaf_id tab.tab_id with
+      match Pane_items.find_item leaf.leaf_id tab.tab_id with
       | Some it ->
           let repo = Runtime.repo () in
           ensure_source ~scope ~repo it.Sidebar_state.blocks;
@@ -234,7 +234,7 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
            ~background:"var(--color-level-2)"
            ~style_class:"sidebar-item-header"
            [ text ~key:(key ^ "-ttl")
-               ~value:(payload_title (Layout_state.find_item st leaf.leaf_id tab.tab_id) tab.L.payload)
+               ~value:(payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.L.payload)
                ~font_size:"13px" ~font_weight:500 []
            ; close_btn ~key:(key ^ "-x")
                ~on_press:(fun () -> Layout_state.close_strip_tab st leaf.leaf_id tab.tab_id) ]

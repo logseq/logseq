@@ -1594,7 +1594,7 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-let activate_page_ref st ev ref_ =
+let activate_page_ref _st ev ref_ =
   (* tiling gesture dispatcher (ADR 2026-12-05):
      plain click  — navigate the current tab (unchanged)
      shift        — open in the right strip

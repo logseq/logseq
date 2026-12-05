@@ -269,6 +269,8 @@
 (rule
  (copy ../src/layout/layout_state.ml layout_state.ml))
 (rule
+ (copy ../src/layout/pane_items.ml pane_items.ml))
+(rule
  (copy ../src/layout/layout_view.ml layout_view.ml))
 (rule
  (copy ../src/toasts/toast.ml toast.ml))

@@ -1,0 +1,95 @@
+(* Pane content loading — resolves layout payloads to sidebar-style
+   items through the loaders in Sidebar_state and caches them per pane.
+
+   This module sits ABOVE both layout_state (pure tree owner) and
+   sidebar_state (loaders); neither may depend back. Subscribes to the
+   layout signal so every active tab's content stays loading or loaded,
+   and bumps the generation signal when async loads land. *)
+
+open Promise_ext
+module L = Layout_model
+
+type pane_cache_key = int * int (* leaf_id, tab_id *)
+
+let items : (pane_cache_key, Sidebar_state.item) Hashtbl.t = Hashtbl.create 8
+let loading : (pane_cache_key, unit) Hashtbl.t = Hashtbl.create 8
+
+let find_item leaf_id tab_id = Hashtbl.find_opt items (leaf_id, tab_id)
+
+let pane_scope leaf_id tab_id = Printf.sprintf "pane-%d-%d" leaf_id tab_id
+
+let rekey_item leaf_id tab_id (it : Sidebar_state.item) =
+  { it with Sidebar_state.key = pane_scope leaf_id tab_id }
+
+let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
+  match payload with
+  | L.Page uuid -> (
+      let* ent = Sidebar_state.pull_entity repo uuid in
+      match ent with
+      | Wire.Map _ ->
+          if Sidebar_state.is_page_entity ent then
+            Sidebar_state.page_item_of_ref repo uuid
+          else Sidebar_state.block_item_of_uuid repo uuid
+      | _ -> Sidebar_state.page_item_of_ref repo uuid)
+  | L.Block uuid -> Sidebar_state.block_item_of_uuid repo uuid
+  | L.Contents -> Sidebar_state.contents_item repo
+  | L.Help -> (
+      match Sidebar_state.static_item "help" "help" (I18n.t "nav/help") with
+      | Some it -> Js.Promise.resolve (Some it)
+      | None -> Js.Promise.resolve None)
+  | L.Search q ->
+      Js.Promise.resolve
+        (Some
+           {
+             Sidebar_state.key = "search-" ^ q;
+             kind = "search";
+             uuid = None;
+             title = q;
+             icon = Some (Node_icon.tabler ~color:"gray" "search");
+             breadcrumb = [];
+             blocks = [];
+             linked_refs = [];
+             page = None;
+             props_collapsed = true;
+             collapsed = false;
+             page_ref = None;
+           })
+  | L.Home | L.Plugin _ | L.Browser _ | L.Terminal _ ->
+      Js.Promise.resolve None
+
+let load_pane st leaf_id tab_id payload =
+  let key = (leaf_id, tab_id) in
+  if (not (Hashtbl.mem items key)) && not (Hashtbl.mem loading key) then (
+    Hashtbl.replace loading key ();
+    match st.Layout_state.repo with
+    | None -> ()
+    | Some repo ->
+        ignore
+          (let* item = item_of_payload repo payload in
+           Hashtbl.remove loading key;
+           (match item with
+            | Some it when st.Layout_state.repo = Some repo ->
+                Hashtbl.replace items key (rekey_item leaf_id tab_id it);
+                Runtime.signal_set st.Layout_state.gen
+                  (Runtime.signal_get st.Layout_state.gen + 1)
+            | _ -> ());
+           Js.Promise.resolve ()))
+
+let ensure_loads st =
+  let layout = Runtime.signal_get st.Layout_state.layout in
+  let walk leaf =
+    List.iter
+      (fun (tab : L.tab) ->
+        if tab.tab_id = leaf.L.active then load_pane st leaf.leaf_id tab.tab_id tab.payload)
+      leaf.L.tabs
+  in
+  List.iter walk (L.all_leaves layout);
+  List.iter walk layout.strip;
+  List.iter (fun (f : L.floating) -> walk f.flo_leaf) layout.floating
+
+(* follow graph switches: pane content is per-repo *)
+let init st =
+  ignore
+    (Signal.subscribe ~emit_initial:true (Signal.value st.Layout_state.layout)
+       (fun _ -> ensure_loads st));
+  ensure_loads st

@@ -9,117 +9,21 @@
    register per pane — every pane is independently editable through the
    existing block-source machinery. *)
 
-open Promise_ext
 module L = Layout_model
 
 let storage_key repo = "ls-layout-state-v1-" ^ repo
-
-type pane_cache_key = int * int (* leaf_id, tab_id *)
 
 type t = {
   layout : L.t Signal.state;
   (* content generation: bumped when async item loads land, so views
      re-render even though the tree itself did not change *)
   gen : int Signal.state;
-  mutable items : (pane_cache_key, Sidebar_state.item) Hashtbl.t;
-  mutable loading : (pane_cache_key, unit) Hashtbl.t;
   mutable repo : string option;
   mutable restore_pending : bool;
 }
 
 let st_ref : t option ref = ref None
 let model_signal : Model.t Signal.signal option ref = ref None
-
-let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
-  match payload with
-  | L.Page uuid -> (
-      let* ent = Sidebar_state.pull_entity repo uuid in
-      match ent with
-      | Wire.Map _ ->
-          if Sidebar_state.is_page_entity ent then
-            Sidebar_state.page_item_of_ref repo uuid
-          else Sidebar_state.block_item_of_uuid repo uuid
-      | _ -> Sidebar_state.page_item_of_ref repo uuid)
-  | L.Block uuid -> Sidebar_state.block_item_of_uuid repo uuid
-  | L.Contents -> Sidebar_state.contents_item repo
-  | L.Help -> (
-      match
-        Sidebar_state.static_item "help" "help" (I18n.t "nav/help")
-      with
-      | Some it -> Js.Promise.resolve (Some it)
-      | None -> Js.Promise.resolve None)
-  | L.Search q ->
-      Js.Promise.resolve
-        (Some
-           {
-             Sidebar_state.key = "search-" ^ q;
-             kind = "search";
-             uuid = None;
-             title = q;
-             icon = Some (Node_icon.tabler ~color:"gray" "search");
-             breadcrumb = [];
-             blocks = [];
-             linked_refs = [];
-             page = None;
-             props_collapsed = true;
-             collapsed = false;
-             page_ref = None;
-           })
-  | L.Home | L.Plugin _ | L.Browser _ | L.Terminal _ ->
-      (* plugin/browser/terminal panes render their own surface — no
-         block-source content *)
-      Js.Promise.resolve None
-
-let pane_scope leaf_id tab_id = Printf.sprintf "pane-%d-%d" leaf_id tab_id
-
-(* re-key a loaded item so the sidebar machinery (scope, key) is
-   pane-local and never collides with the right sidebar's own keys *)
-let rekey_item leaf_id tab_id (it : Sidebar_state.item) =
-  { it with Sidebar_state.key = pane_scope leaf_id tab_id }
-
-let load_pane st leaf_id tab_id payload =
-  let key = (leaf_id, tab_id) in
-  if (not (Hashtbl.mem st.items key)) && not (Hashtbl.mem st.loading key) then (
-    Hashtbl.replace st.loading key ();
-    match st.repo with
-    | None -> ()
-    | Some repo ->
-        ignore
-          (let* item = item_of_payload repo payload in
-           Hashtbl.remove st.loading key;
-           (match item with
-            | Some it when st.repo = Some repo ->
-                Hashtbl.replace st.items key (rekey_item leaf_id tab_id it);
-                Runtime.signal_set st.gen (Runtime.signal_get st.gen + 1)
-            | _ -> ());
-           Js.Promise.resolve ()))
-
-(* walk the tree and make sure every active tab has its content
-   loading or loaded *)
-let ensure_loads st =
-  let layout = Runtime.signal_get st.layout in
-  List.iter
-    (fun (leaf : L.leaf) ->
-      List.iter
-        (fun (tab : L.tab) ->
-          if tab.tab_id = leaf.active then load_pane st leaf.leaf_id tab.tab_id tab.payload)
-        leaf.tabs)
-    (L.all_leaves layout);
-  List.iter
-    (fun (leaf : L.leaf) ->
-      List.iter
-        (fun (tab : L.tab) ->
-          if tab.tab_id = leaf.active then load_pane st leaf.leaf_id tab.tab_id tab.payload)
-        leaf.tabs)
-    layout.strip;
-  List.iter
-    (fun (f : L.floating) ->
-      List.iter
-        (fun (tab : L.tab) ->
-          if tab.tab_id = f.flo_leaf.active then
-            load_pane st f.flo_leaf.leaf_id tab.tab_id tab.payload)
-        f.flo_leaf.tabs)
-    layout.floating
 
 (* ---------- persistence ---------- *)
 
@@ -132,14 +36,11 @@ let persist st =
 
 let apply st (f : L.t -> L.t) =
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
-  ensure_loads st;
   persist st
 
 let restore st repo =
   st.repo <- Some repo;
   st.restore_pending <- true;
-  Hashtbl.reset st.items;
-  Hashtbl.reset st.loading;
   let layout =
     match Ui_services.storage_get (storage_key repo) with
     | Some text -> (
@@ -150,7 +51,6 @@ let restore st repo =
   in
   Runtime.signal_set st.layout layout;
   st.restore_pending <- false;
-  ensure_loads st;
   persist st
 
 (* the main leaf is the first leaf of column 0 — its content is the
@@ -291,8 +191,6 @@ let init (ms : Model.t Signal.signal) : t =
         {
           layout = Signal.state owner (L.empty ());
           gen = Signal.state owner 0;
-          items = Hashtbl.create 8;
-          loading = Hashtbl.create 8;
           repo = None;
           restore_pending = false;
         }
@@ -315,4 +213,3 @@ let get () =
   | Some st -> st
   | None -> failwith "layout_state used before init"
 
-let find_item st leaf_id tab_id = Hashtbl.find_opt st.items (leaf_id, tab_id)
