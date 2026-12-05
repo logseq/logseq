@@ -1055,3 +1055,22 @@ is retired. Plugins should therefore treat both methods as fire-and-forget
 export requests rather than completion notifications. A plugin that must know
 whether export is available should still catch `Unsupported` or
 `Invalid_request`; there is no user-cancellation or write-completion event.
+
+## Incremental plugin stream chunks and input event coalescing
+
+On hosts with the progressive libcurl transport, `logseq.Network.fetchStream`
+now emits `chunk` events as response bytes arrive instead of waiting for the
+complete body. The event names, ordering, chunk-size limit, total stream
+budget, cancellation semantics, and fallback behavior on hosts without the
+progressive transport are unchanged. Plugins that already handle `response`,
+`chunk`, `done`, and `error` independently need no migration; plugins must not
+assume that the first `chunk` implies the transport has reached the end of the
+response.
+
+Plugin text-input change events now synchronize the newest input value rather
+than guaranteeing one invocation for every intermediate keystroke. Undelivered
+queued changes for the same input callback may be superseded by a newer value,
+while discrete events remain ordered. This matches controlled-input state
+semantics: `onChange` handlers must treat `{value}` as authoritative state, not
+as a key-level delta stream. No plugin migration is required for handlers that
+already store the whole value.

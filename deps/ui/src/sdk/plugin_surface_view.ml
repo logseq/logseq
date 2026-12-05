@@ -53,6 +53,21 @@ let dispatch_wheel key ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta =
 let json_string key value = Json.Object [key, Json.String value]
 let json_bool key value = Json.Object [key, Json.Bool value]
 
+(* Controlled text inputs need echo reconciliation, not a stale authoritative
+   reset: quick typing can queue several change events behind a busy plugin
+   invocation, and an echo for an older value must not overwrite characters
+   the user has already typed into the focused control. The pending list is
+   newest-first; when an echoed value arrives, discard it and every older
+   echo while retaining newer typed text. *)
+let keep_newer_input_echo value pending =
+  let rec scan newer = function
+    | [] -> None
+    | echo :: older ->
+        if echo = value then Some (List.rev newer)
+        else scan (echo :: newer) older
+  in
+  scan [] pending
+
 (* structural identity: node kinds, child counts, and every prop that
    cannot be updated in place. Lensed props (text content/foreground,
    button text, input text/placeholder, checkbox text/checked state,
@@ -779,12 +794,34 @@ let rec render_signaled dispatch tree_s path node =
           (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
              (Array.to_list children)))
   | Text_input { value; placeholder; on_submit; _ } ->
+      let pending_echoes = ref [] in
+      let local_value = ref value in
+      let last_authoritative = ref value in
+      let reconciled_text tree =
+        let authoritative =
+          match at_path tree path with
+          | Some (Text_input input) -> input.value
+          | _ -> value
+        in
+        if authoritative <> !last_authoritative then begin
+          last_authoritative := authoritative;
+          match keep_newer_input_echo authoritative !pending_echoes with
+          | Some newer -> pending_echoes := newer
+          | None ->
+              (* A value outside the echo sequence is an authoritative
+                 plugin reset/transformation and must win immediately. *)
+              pending_echoes := [];
+              local_value := authoritative
+        end;
+        if !pending_echoes = [] then authoritative else !local_value
+      in
       Ui_components.input
-        ~text:(reactive (fun tree -> match at_path tree path with
-          | Some (Text_input input) -> input.value | _ -> value) tree_s)
+        ~text:(reactive reconciled_text tree_s)
         ~placeholder:(reactive (fun tree -> match at_path tree path with
           | Some (Text_input input) -> input.placeholder | _ -> placeholder) tree_s)
         ~on_input:(fun value ->
+          local_value := value;
+          pending_echoes := value :: !pending_echoes;
           fire (function Text_input input -> Some input.on_change | _ -> None)
             (json_string "value" value))
         ?on_submit:(match on_submit with

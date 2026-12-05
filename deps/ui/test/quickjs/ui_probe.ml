@@ -317,6 +317,139 @@ let canvas_reconcile_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let write_all fd text =
+  let payload = Bytes.of_string text in
+  let rec loop offset =
+    if offset < Bytes.length payload then
+      loop (offset + Unix.write fd payload offset (Bytes.length payload - offset))
+  in
+  loop 0
+
+let progressive_stream_probe () =
+  if not (Plugin_stream_transport.available ()) then
+    print_endline "progressive stream transport unavailable; probe skipped"
+  else begin
+    let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Unix.setsockopt listener Unix.SO_REUSEADDR true;
+    Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+    Unix.listen listener 1;
+    let port =
+      match Unix.getsockname listener with
+      | Unix.ADDR_INET (_, port) -> port
+      | _ -> assert false
+    in
+    let lock = Mutex.create () in
+    let changed = Condition.create () in
+    let events = ref [] in
+    let first_chunk_seen = ref false in
+    let second_write_after_first_chunk = ref false in
+    let server_error = ref None in
+    let record _plugin payload =
+      Mutex.lock lock;
+      events := payload :: !events;
+      (match payload with
+       | Json.Object fields ->
+           if Json.get "type" payload = Some (Json.String "chunk") then begin
+             ignore fields;
+             first_chunk_seen := true;
+             Condition.broadcast changed
+           end
+       | _ -> ());
+      Mutex.unlock lock
+    in
+    let server = Thread.create (fun () ->
+      try
+        let client, _ = Unix.accept listener in
+        let buffer = Bytes.create 4096 in
+        let request = Buffer.create 256 in
+        let rec read_headers () =
+          if not (String.length (Buffer.contents request) >= 4
+                  && String.sub (Buffer.contents request) (String.length (Buffer.contents request) - 4) 4 = "\r\n\r\n")
+          then begin
+            let count = Unix.read client buffer 0 (Bytes.length buffer) in
+            if count = 0 then failwith "client closed before request headers";
+            Buffer.add_substring request (Bytes.unsafe_to_string buffer) 0 count;
+            read_headers ()
+          end
+        in
+        read_headers ();
+        write_all client "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n";
+        write_all client "alpha";
+        Mutex.lock lock;
+        while not !first_chunk_seen do Condition.wait changed lock done;
+        Mutex.unlock lock;
+        second_write_after_first_chunk := true;
+        write_all client "beta";
+        Unix.close client
+      with error ->
+        server_error := Some (Printexc.to_string error)) () in
+    let previous_emit = !Plugin_network.emit_event in
+    Plugin_network.emit_event := record;
+    let plugin = success (plugin_id "network-probe") in
+    let request =
+      { network_url = "http://127.0.0.1:" ^ string_of_int port ^ "/stream"
+      ; network_method = "GET"
+      ; network_headers = []
+      ; network_body = None
+      ; network_host = "127.0.0.1"
+      }
+    in
+    let stream_id, start = success (task (Plugin_network.fetch_stream plugin request)) in
+    ignore stream_id;
+    start ();
+    let done_seen () =
+      Mutex.lock lock;
+      let seen =
+        List.exists
+          (function
+            | Json.Object _ as payload -> Json.get "type" payload = Some (Json.String "done")
+            | _ -> false)
+          !events
+      in
+      Mutex.unlock lock;
+      seen
+    in
+    spin done_seen;
+    Thread.join server;
+    Unix.close listener;
+    Plugin_network.emit_event := previous_emit;
+    (match !server_error with
+     | None -> ()
+     | Some error -> failwith ("stream server: " ^ error));
+    Mutex.lock lock;
+    let ordered = List.rev !events in
+    Mutex.unlock lock;
+    let types =
+      List.filter_map
+        (function
+          | Json.Object _ as payload -> (
+              match Json.get "type" payload with
+              | Some (Json.String kind) -> Some kind
+              | _ -> None)
+          | _ -> None)
+        ordered
+    in
+    let chunks =
+      List.filter_map
+        (function
+          | Json.Object _ as payload -> (
+              match Json.get "chunk" payload with
+              | Some (Json.String chunk) -> Some chunk
+              | _ -> None)
+          | _ -> None)
+        ordered
+    in
+    check "progressive stream wrote second part only after first chunk event"
+      !second_write_after_first_chunk;
+    check "progressive stream event order"
+      (match types with
+       | "response" :: rest ->
+           let chunk_count = List.length (List.filter (( = ) "chunk") rest) in
+           chunk_count >= 2 && List.exists (( = ) "done") rest
+       | _ -> false);
+    check "progressive stream preserves chunk order" (String.concat "" chunks = "alphabeta")
+  end
+
 let run path =
   check "owned graph root" (Sys.file_exists
     (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
@@ -379,7 +512,7 @@ let run path =
     (List.exists (fun descriptor ->
        Plugin_protocol.chrome_key descriptor = "probe-shortcut"
        && Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_shortcut
-       && Plugin_protocol.chrome_binding_of descriptor = Some "mod+shift+k") chrome_items);
+       && Plugin_protocol.chrome_binding_of descriptor = Some "ctrl+alt+a") chrome_items);
 
   let tree_of () =
     match (List.hd (Plugin_host.portable_surfaces ())).Plugin_host.surface_tree with
@@ -411,6 +544,10 @@ let run path =
     | Some actual -> strip_event actual = expected
     | None -> false
   in
+  check "input echo reconciliation keeps newest-first pending order"
+    (Plugin_surface_view.keep_newer_input_echo "a" ["c"; "b"; "a"] = Some ["c"; "b"]);
+  check "input echo mismatch is an authoritative reset"
+    (Plugin_surface_view.keep_newer_input_echo "x" ["c"; "b"; "a"] = None);
   let initial = tree_of () in
   check "initial tree renders count zero" (text_is "count:0 text: enabled:true label:def" initial);
   let children = children_of initial in
@@ -626,8 +763,19 @@ let run path =
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
 
+  (* macOS keeps Control distinct from Command: ctrl+alt+a must not be
+     canonicalized through the non-mac ctrl→mod folding used by host keymaps
+     on other platforms. *)
+  check "ctrl+alt+a plugin shortcut chord dispatches"
+    (Plugin_host.fire_shortcut_chord "alt+ctrl+a");
+  spin (fun () -> text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
+  check "ctrl+alt+a plugin shortcut invokes contribution"
+    (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
+  progressive_stream_probe ();
   print_endline "ui probe ok"
 
 let () = run Sys.argv.(1)

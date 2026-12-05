@@ -666,18 +666,28 @@ let invoke_chrome_toolbar_now ~id ~key =
 
 let invoke_chrome_toolbar = invoke_chrome_toolbar_now
 
-let invoke_chrome_toolbar_after_editor_drain ~id ~key =
+let invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key =
   ignore
     (Editor_actions.after_pending_input (fun () ->
-       invoke_chrome_toolbar_now ~id ~key;
+       (match Plugin_protocol.plugin_id id with
+        | Error _ -> ()
+        | Ok pid ->
+            let services, reads, writes = Plugin_read_services.capture_editor_with_selection ~id:pid selected_override in
+            ignore (invoke_chrome ~writes ~id ~key services reads));
        Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("plugin chrome editor drain failed", error);
           Js.Promise.resolve ()))
 
 let invoke_chrome_toolbar_click ~id ~key =
+  (* The selection is invocation context, just as in the original plugin
+     host: capture it when the command is invoked, before opening the
+     popup or draining the editor can clear the visual selection. The
+     invocation itself still runs after the editor drain, and write
+     coherence is measured against the post-drain live editor state. *)
+  let selected_override = Editor_actions.selected_uuids () in
   toggle_popup ~chrome_key:key id;
-  invoke_chrome_toolbar_after_editor_drain ~id ~key
+  invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key
 
 (* Portable command-palette contributions reuse chrome callbacks. They
    reuse the legacy plugin command id shape so cmdk needs no special UI. *)
@@ -703,19 +713,20 @@ let exec_palette_command (cid : string) =
     | Some i ->
         let id = String.sub rest 0 i in
         let key = String.sub rest (i + 1) (String.length rest - i - 1) in
+        let selected_override = Editor_actions.selected_uuids () in
         toggle_popup id;
-        invoke_chrome_toolbar_after_editor_drain ~id ~key
+        invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key
     | None -> ()
 
 (* Single-stroke chord match against shortcut-kind contributions,
-   canonicalized exactly like the host keymap (sorted modifiers, ctrl
-   folded to mod). Returns true when a contribution claimed the chord —
-   callers only consult this on strokes the host keymap left dead, so
-   host bindings always win conflicts. *)
-(* stroke_of emits sorted ctrl-folded mods and semantic key names, so
-   the same canonicalization applies to plugin bindings: ctrl and meta
-   both fold to mod (the host keymap unifies them), and literal keys map
-   to the semantic names strokes carry. *)
+   canonicalized exactly like the host keymap (sorted modifiers with the
+   host's platform-dependent ctrl/mod folding). Returns true when a
+   contribution claimed the chord — callers only consult this on strokes
+   the host keymap left dead, so host bindings always win conflicts. *)
+(* stroke_of emits sorted modifier tokens and semantic key names. Plugin
+   bindings must use the same platform-dependent folding: meta is always
+   the host's "mod" token, while ctrl folds to mod only off macOS (on
+   macOS mod means Command and Control remains a distinct modifier). *)
 let canonical_key_name = function
   | "[" -> "open-square-bracket"
   | "]" -> "close-square-bracket"
@@ -728,8 +739,13 @@ let canonical_key_name = function
 
 let canonical_chord_binding b =
   let fold ms =
-    List.sort compare
-      (List.map (function "ctrl" | "meta" -> "mod" | m -> m) ms)
+    List.sort_uniq compare
+      (List.map
+         (function
+           | "meta" -> "mod"
+           | "ctrl" when not (Ui_services.env_is_mac ()) -> "mod"
+           | m -> m)
+         ms)
   in
   match List.rev (String.split_on_char '+' b) with
   | key :: ms -> String.concat "+" (fold ms @ [ canonical_key_name key ])
