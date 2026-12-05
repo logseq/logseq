@@ -444,9 +444,7 @@ let rec render_node st ~main_leaf_id ~main_content node : t =
           split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
             ~gap:1 ~resize_handle_width:5 ~resize_handle_offset:0.5
             ~background:"var(--lx-gray-05, hsl(var(--border)))"
-            ~sizing:(Fraction s.ratio)
-            (* motion disabled until the host spring retarget freeze
-               is fixed — static writes keep ratios correct *)
+            ~sizing:(Fraction s.ratio) ~motion:split_motion
             ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
             (render_node st ~main_leaf_id ~main_content s.L.a)
             (render_node st ~main_leaf_id ~main_content s.L.b)
