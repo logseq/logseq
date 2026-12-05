@@ -1007,7 +1007,9 @@ let plugin_popup_overlay ctx =
                      Some (At (Float.max 8. (width -. 316.), 64.)), None) in
         let frame =
           popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
-            ~role:`dialog
+            (* Plugin popups are non-modal floating cards. In particular the
+               link-preview hover card must not acquire dialog/modal scrim
+               semantics; upstream hover cards have no backdrop at all. *)
             ?target ?target_signal
             ?width:static_width ?height:static_height
             ~padding:(if frameless then 0 else 8)

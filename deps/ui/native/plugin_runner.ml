@@ -244,7 +244,7 @@ let invoke_event ?writes runner ~slot ~args services reads =
               (match network_chunk_parts queued_args with
                | Some (queued_stream_id, queued_chunk)
                  when queued_stream_id = stream_id
-                   && String.length queued_chunk + String.length chunk <= max_string_bytes ->
+                   && String.length queued_chunk + String.length chunk <= max_network_stream_chunk_bytes ->
                    let merged_args =
                      network_chunk_with queued_args (queued_chunk ^ chunk)
                    in

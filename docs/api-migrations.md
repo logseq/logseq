@@ -1187,16 +1187,17 @@ return a consume flag through the serialized QuickJS event path. Other key
 strokes keep their existing capture behavior. No plugin migration is
 required.
 
-## Larger and coalesced plugin stream chunks
+## Coalesced plugin stream chunks
 
-Progressive `logseq.Network.fetchStream` chunk events may now carry up to
-32 KiB rather than 8 KiB. When network delivery outruns the serialized
-plugin runtime, the host may also concatenate adjacent undelivered `chunk`
-events for the same stream callback before invocation. Event ordering and
-the concatenated byte sequence are unchanged; only transport segmentation
+Progressive `logseq.Network.fetchStream` chunk events remain limited to
+8 KiB. When network delivery outruns the serialized plugin runtime, the
+host may concatenate adjacent undelivered `chunk` events for the same
+stream callback before invocation, but only while the concatenated event
+stays within that same 8 KiB event budget. Event ordering and the
+concatenated byte sequence are unchanged; only transport segmentation
 changes. Network chunks have never guaranteed socket-read boundaries, so
-consumers must already append `chunk` strings in order and must not treat an
-individual event as a semantic frame. `response` still precedes all chunks,
-`done` or `error` still terminates the stream, and cancellation and total
-stream budgets are unchanged. Older hosts simply deliver smaller chunks; no
-plugin migration is required.
+consumers must already append `chunk` strings in order and must not treat
+an individual event as a semantic frame. `response` still precedes all
+chunks, `done` or `error` still terminates the stream, and cancellation
+and total stream budgets are unchanged. Older hosts simply deliver smaller
+or more numerous chunks; no plugin migration is required.
