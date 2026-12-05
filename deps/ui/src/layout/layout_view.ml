@@ -72,7 +72,7 @@ let close_btn ~key ~on_press =
    middle, split the target leaf on its horizontal/vertical edges. The
    initial pointerdown lands on the inner button, so the button seeds the
    drag state through [seed_down]; capture then retargets move/up here *)
-let tab_drag st (leaf : L.leaf) (tab : L.tab) build_inner : t =
+let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
   Lui_elements.scoped (fun context ->
       let origin = ref None and dragged = ref false in
       let request = Ui_effect.request () in
@@ -127,28 +127,34 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) build_inner : t =
           ~error:(fun _ -> ())
       in
       box ~key:(Printf.sprintf "tdrag-%d-%d" leaf.leaf_id tab.tab_id) ~pointer_capture:true
+        ~on_pointer_down:(fun (d : pointer_detail) ->
+          if d.button = 0 then begin
+            ignore (Ui_effect.issue request);
+            dragged := false;
+            origin := Some (d.x, d.y)
+          end)
         ~on_pointer_move:(fun (d : pointer_detail) ->
           match !origin with
           | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
               dragged := true
           | _ -> ())
         ~on_pointer_up:(fun (d : pointer_detail) ->
+          if d.button = 1 then Layout_state.close_tab st leaf.leaf_id tab.tab_id;
           if d.button = 0 then begin
             let started = !origin in
             origin := None;
             match started with
             | Some _ when !dragged -> drop d.x d.y
+            | Some _ ->
+                (* pointer capture retargets the click away from the inner
+                   button, so activation is handled here instead of on_press *)
+                Layout_state.activate st leaf.leaf_id tab.tab_id
             | _ -> ()
           end)
         ~on_pointer_cancel:(fun _ ->
           origin := None;
           ignore (Ui_effect.issue request))
-        [ build_inner (fun (d : pointer_detail) ->
-             if d.button = 0 then begin
-               ignore (Ui_effect.issue request);
-               dragged := false;
-               origin := Some (d.x, d.y)
-             end) ])
+        [ inner ])
 
 (* ---------- tab strip ---------- *)
 
@@ -176,8 +182,7 @@ let tab_strip st (leaf : L.leaf) =
            in
            [
              tab_drag st leaf tab
-             (fun seed_down ->
-               Ui_components.with_props
+             (Ui_components.with_props
                [ Ui_components.Prop.hover_background
                    "var(--lx-gray-04, var(--ls-tertiary-background-color))" ]
                (Ui_components.button
@@ -194,12 +199,6 @@ let tab_strip st (leaf : L.leaf) =
                     [ ( "style"
                       , "text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:180px"
                         ^ (if active then ";box-shadow:0 1px 2px rgb(0 0 0 / 0.08)" else "") ) ]
-                  ~on_pointer_down:seed_down
-                  ~on_pointer_up:(fun (detail : pointer_detail) ->
-                    if detail.button = 1 then
-                      Layout_state.close_tab st leaf.leaf_id tab.tab_id)
-                  ~on_press:(fun _ ->
-                    Layout_state.activate st leaf.leaf_id tab.tab_id)
                   []));
              close_btn
                ~key:(Printf.sprintf "tx-%d-%d" leaf.leaf_id tab.tab_id)
