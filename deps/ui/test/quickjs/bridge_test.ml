@@ -225,6 +225,8 @@ let network_probe () =
     failwith "userinfo URL accepted";
   if decode_network_request (request_value ~body:(String.make (max_network_body_bytes + 1) 'x') ()) <> Error Resource_limit then
     failwith "oversized network body accepted";
+  if utf8_byte_length "é" <> 2 || utf8_byte_length "🦉" <> 4 then
+    failwith "native UTF-8 byte length miscounted";
 
   let manifest_with capabilities network =
     Plugin_manifest.validate

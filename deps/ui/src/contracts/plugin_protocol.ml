@@ -222,24 +222,27 @@ let max_network_stream_bytes = 1024 * 1024
 let network_fetch_timeout_ms = 8000
 let network_stream_timeout_ms = 120000
 
-(* true UTF-8 byte length of the payload. Melange strings are utf-16
-   code units underneath (charCodeAt semantics, and Char.code keeps the
-   full unit), so String.length undercounts non-ascii text. On the
-   native backend the same string is utf-8 bytes, where multibyte input
-   over-counts — conservative for a resource cap, which is the only
-   consumer. *)
+(* true UTF-8 byte length of the payload. Native strings are already
+   UTF-8 byte sequences, so String.length is exact there. Melange strings
+   are UTF-16 code units underneath (charCodeAt semantics, and Char.code
+   keeps the full unit), so that backend must derive the encoded byte
+   count from the units instead. *)
+let melange_string_units = Sys.backend_type = Other "Melange"
+
 let utf8_byte_length text =
-  let length = String.length text in
-  let rec loop i acc =
-    if i >= length then acc
-    else
-      let c = Char.code text.[i] in
-      if c < 0x80 then loop (i + 1) (acc + 1)
-      else if c < 0x800 then loop (i + 1) (acc + 2)
-      else if c >= 0xd800 && c <= 0xdbff then loop (i + 2) (acc + 4)
-      else loop (i + 1) (acc + 3)
-  in
-  loop 0 0
+  if not melange_string_units then String.length text
+  else
+    let length = String.length text in
+    let rec loop i acc =
+      if i >= length then acc
+      else
+        let c = Char.code text.[i] in
+        if c < 0x80 then loop (i + 1) (acc + 1)
+        else if c < 0x800 then loop (i + 1) (acc + 2)
+        else if c >= 0xd800 && c <= 0xdbff then loop (i + 2) (acc + 4)
+        else loop (i + 1) (acc + 3)
+    in
+    loop 0 0
 
 let ( let* ) = Result.bind
 
