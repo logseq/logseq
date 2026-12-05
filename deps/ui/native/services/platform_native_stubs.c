@@ -348,9 +348,12 @@ static void *logseq_stream_produce(void *userdata) {
 
 /* OCaml values are allocated and callbacks invoked only while the calling
    registered thread owns the runtime; the runtime is released only while
-   waiting in the pthread condition variable or joining the producer. */
+   waiting in the pthread condition variable or joining the producer.
+   Callback parameters are roots too: allocating the chunk string can run
+   the copying minor GC, which updates rooted cells but cannot rewrite an
+   unrooted C parameter copy. */
 static int logseq_stream_call(value callback, const char *bytes, size_t length) {
-  CAMLparam0();
+  CAMLparam1(callback);
   CAMLlocal2(text, result);
   text = caml_alloc_initialized_string((mlsize_t)length, bytes ? bytes : "");
   result = caml_callback_exn(callback, text);
@@ -375,6 +378,7 @@ static struct logseq_stream_node *logseq_stream_pop(struct logseq_stream_job *jo
 
 static void logseq_stream_consume(struct logseq_stream_job *job,
                                   value on_headers, value on_chunk) {
+  CAMLparam2(on_headers, on_chunk);
   for (;;) {
     caml_release_runtime_system();
     struct logseq_stream_node *node = logseq_stream_pop(job);
@@ -395,6 +399,7 @@ static void logseq_stream_consume(struct logseq_stream_job *job,
     pthread_mutex_unlock(&job->exchange.lock);
     if (!ok) break;
   }
+  CAMLreturn0;
 }
 
 CAMLprim value logseq_plugin_stream_available(value unit) {
