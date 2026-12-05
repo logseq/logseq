@@ -3015,6 +3015,28 @@ let block_entries () =
                   , None
                   , "plugin-ctx:" ^ pid ^ "/" ^ key ))
               cmds)
+  (* Portable block-context chrome contributions are plugin-owned labels,
+     so they intentionally bypass host i18n. The action carries only the
+     owning plugin/key; invocation injects the context block UUID. *)
+  @ (match
+       List.filter
+         (fun item ->
+           Plugin_protocol.chrome_kind_of item.Plugin_host.chrome_descriptor
+           = Plugin_protocol.Chrome_block_context_menu)
+         (Plugin_host.portable_chrome_items ())
+     with
+     | [] -> []
+     | items ->
+         Ci_sep
+         :: List.map
+              (fun item ->
+                let descriptor = item.Plugin_host.chrome_descriptor in
+                Ci_item
+                  ( Plugin_protocol.chrome_label_of descriptor
+                  , None
+                  , "plugin-portable-ctx:" ^ item.Plugin_host.chrome_plugin_id ^ "/"
+                    ^ Plugin_protocol.chrome_key descriptor ))
+              items)
 ;;
 
 (* mirrors content.cljs custom-context-menu-content (multi-select) *)

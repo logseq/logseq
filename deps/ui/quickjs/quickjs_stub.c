@@ -615,7 +615,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"getEditingContext", 0, 0}, {"getPluginInfo", 1, 0},
         {"getEditingState", 2, 0}, {"getCurrentBlock", 3, 0},
         {"getCurrentPage", 4, 0}, {"getBlock", 5, 1}, {"getPage", 6, 1},
-        {"datascriptQuery", 7, 2}, {"log", 8, 2}, {"registerEditorCommand", 9, 2},
+        {"datascriptQuery", 7, 2}, {"querySimple", 60, 1}, {"log", 8, 2}, {"registerEditorCommand", 9, 2},
         {"getSiblingBlock", 10, 2},
         {"getBlockProperties", 11, 1}, {"insertBlock", 12, 3}, {"updateBlock", 13, 3},
         {"upsertBlockProperty", 14, 3}, {"removeBlockProperty", 15, 2},

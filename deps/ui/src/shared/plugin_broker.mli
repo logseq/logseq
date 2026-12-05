@@ -27,6 +27,7 @@ type read_services = {
   page_blocks_tree : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   block_children : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
+  simple_query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
   log : Plugin_protocol.log_level -> string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
 type write_services = {
@@ -108,5 +109,6 @@ val renderer_token_valid : string -> bool
 val renderer_matches : string -> string -> string list -> bool
 val renderer_owner : string -> string list -> Plugin_protocol.plugin_id option
 val macro_tree_for : Plugin_protocol.plugin_id -> string -> Plugin_ui.node option
+val remove_macro_tree_for : Plugin_protocol.plugin_id -> string -> unit
 val cancel : t -> invocation -> unit
 val close_session : t -> session -> unit

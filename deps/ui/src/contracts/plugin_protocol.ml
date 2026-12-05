@@ -1,7 +1,7 @@
 type plugin_id = string
 type callback_id = { owner : int; slot : int }
 type command_descriptor = { key : string; label : string }
-type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette | Chrome_block_context_menu
 type chrome_descriptor = {
   chrome_kind : chrome_kind;
   chrome_key : string;
@@ -126,6 +126,7 @@ type request =
   | Get_block_children of identity
   | Mutate of mutation
   | Datascript_query of query
+  | Simple_query of query
   | Log of log_level * string
   | Register_editor_command of command_descriptor * callback_id
   | Allocate_callback of callback_id
@@ -946,6 +947,7 @@ let chrome_descriptor value =
               if kind = "toolbar" then Some Chrome_toolbar
               else if kind = "shortcut" then Some Chrome_shortcut
               else if kind = "command-palette" then Some Chrome_command_palette
+              else if kind = "block-context-menu" then Some Chrome_block_context_menu
               else None in
             match chrome_kind with
             | None -> Error Invalid_request
@@ -956,7 +958,7 @@ let chrome_descriptor value =
                   Error Invalid_request
                 else if (match icon with Some i -> not (valid_icon i) | None -> false) then
                   Error Invalid_request
-                else if (chrome_kind = Chrome_toolbar || chrome_kind = Chrome_command_palette) && binding <> None then
+                else if (chrome_kind = Chrome_toolbar || chrome_kind = Chrome_command_palette || chrome_kind = Chrome_block_context_menu) && binding <> None then
                   Error Invalid_request
                 else
                   Ok { chrome_kind; chrome_key = key; chrome_label = label; chrome_binding = binding; chrome_icon = icon })
@@ -972,6 +974,7 @@ let chrome_kind_name = function
   | Chrome_toolbar -> "toolbar"
   | Chrome_shortcut -> "shortcut"
   | Chrome_command_palette -> "command-palette"
+  | Chrome_block_context_menu -> "block-context-menu"
 
 let editing_context ~block_uuid ~text =
   let uuid_valid = String.length block_uuid = 36 &&
@@ -1317,6 +1320,11 @@ let decode_request ~operation value =
       Ok (Mutate (Insert_page_block (identity, text, edge, properties)))
   | 7, Json.Array [|Json.String text; Json.Array inputs|] ->
       let* query = query ~text ~inputs in Ok (Datascript_query query)
+  | 60, Json.Object fields -> (
+      match List.assoc_opt "text" fields with
+      | Some (Json.String text) ->
+          let* query = query ~text ~inputs:[||] in Ok (Simple_query query)
+      | _ -> Error Invalid_request)
   | 27, Json.Array [||] -> Ok Get_current_page_blocks_tree
   | 28, Json.Array [||] -> Ok Get_selected_blocks
   | 29, Json.Array [|value; Json.String key|] ->

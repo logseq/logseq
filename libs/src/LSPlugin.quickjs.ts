@@ -207,6 +207,7 @@ export interface QuickjsHost {
     identity: Identity
   ): Promise<BlockEntity | null>
   datascriptQuery(query: string, inputs: Data[]): Promise<Data>
+  querySimple(request: Data): Promise<Data>
   log(level: LogLevel, text: string): Promise<void>
   registerEditorCommand(
     descriptor: EditorCommandDescriptor,
@@ -741,6 +742,21 @@ function datascriptQuery<T = Data>(
   return call((host) =>
     host.datascriptQuery(request.query, request.inputs)
   ) as Promise<T>
+}
+
+/* Legacy simple queries (the {{query ...}} language) are evaluated by the
+   graph worker. Portable DB.q deliberately means raw DataScript, so this is
+   the narrow compatibility capability for plugins whose source format is the
+   simple-query DSL; it is not a general query expansion. */
+function querySimple<T = Data>(request: {
+  text: string
+  sourceBlockUuid?: string
+  cursor?: string
+  limit?: number
+}): Promise<T | null> {
+  const copy = data(request) as Record<string, unknown>
+  if (!copy || typeof copy.text !== 'string' || !copy.text.length) failure('Invalid_request')
+  return call((host) => host.querySimple(copy as Data)) as Promise<T | null>
 }
 
 /* Event handler slots are keyed by tree path + prop name rather than
@@ -1759,10 +1775,19 @@ export const logseq = surface({
       const key = identity(value)
       return call((host) => host.getPageLinkedReferences(key))
     },
+    /* Activation-time block context-menu contribution. The host supplies
+       the menu item label; invocation receives the context block UUID. */
+    registerBlockContextMenuItem(
+      descriptor: { key: string; label: string },
+      handler: (event: { blockUuid: string; occurrenceId?: string }) => unknown
+    ): Promise<void> {
+      return registerChromeContribution('block-context-menu', descriptor, handler as () => unknown)
+    },
   }),
   DB: surface({
     q: datascriptQuery,
     datascriptQuery,
+    querySimple,
   }),
   state,
   ui,

@@ -3,8 +3,8 @@
    hosting. *)
 
 let fire_macro_hook :
-  (Plugin_protocol.plugin_id -> slot:string -> name:string -> arguments:string list -> block_uuid:string -> unit) ref =
-  ref (fun _ ~slot:_ ~name:_ ~arguments:_ ~block_uuid:_ -> ())
+  (Plugin_protocol.plugin_id -> slot:string -> name:string -> arguments:string list -> block_uuid:string -> phase:string -> unit) ref =
+  ref (fun _ ~slot:_ ~name:_ ~arguments:_ ~block_uuid:_ ~phase:_ -> ())
 
 let dispatch_macro_hook : (Plugin_protocol.plugin_id -> slot:int -> args:Json.t -> unit) ref =
   ref (fun _ ~slot:_ ~args:_ -> ())

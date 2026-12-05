@@ -765,7 +765,7 @@ let run path =
         | Hoverable node -> contains_canvas node.child
         | Scroll node -> contains_canvas node.child
         | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
-        | Slider _ | Divider | Spacer _ | Progress _ | Block _ -> false
+        | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
       let plugin = Plugin_protocol.plugin_id_value plugin in
@@ -809,7 +809,7 @@ let run path =
      | Some owner -> Plugin_protocol.plugin_id_value owner = "ui-probe"
      | None -> false);
   !Plugin_renderer_hooks.fire_macro_hook id ~slot:"macro-probe" ~name:"renderer"
-    ~arguments:[":linkpreview"; "https://example.com"] ~block_uuid:"block-probe";
+    ~arguments:[":linkpreview"; "https://example.com"] ~block_uuid:"block-probe" ~phase:"mount";
   spin (fun () -> Plugin_broker.macro_tree_for id "macro-probe" <> None);
   check "macro renderer occurrence stores remote-image tree"
     (match Plugin_broker.macro_tree_for id "macro-probe" with

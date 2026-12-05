@@ -23,6 +23,7 @@ type read_services = {
   page_blocks_tree : identity -> (entity list, error) result Ui_task.t;
   block_children : identity -> (entity list, error) result Ui_task.t;
   query : query -> (Json.t, error) result Ui_task.t;
+  simple_query : query -> (Json.t, error) result Ui_task.t;
   log : log_level -> string -> (unit, error) result Ui_task.t;
 }
 type write_services = {
@@ -234,6 +235,19 @@ let macro_tree_for plugin key =
   in
   scan !live_sessions
 
+let remove_macro_tree_for plugin key =
+  let wanted = Plugin_protocol.plugin_id_value plugin in
+  let changed = ref false in
+  List.iter
+    (fun session ->
+      if Plugin_protocol.plugin_id_value session.plugin = wanted then begin
+        let before = List.length session.macro_trees in
+        session.macro_trees <- List.filter (fun (stored, _) -> stored <> key) session.macro_trees;
+        if List.length session.macro_trees <> before then changed := true
+      end)
+    !live_sessions;
+  if !changed then !macro_change_hook ()
+
 let chrome t session =
   require_owner t session;
   if session.closed || session.registering then [] else List.map fst session.chrome
@@ -303,7 +317,7 @@ let required_capabilities = function
   | Get_block_children _ | Get_block_property _ | Get_page_properties _
   | Get_today_page | Get_all_pages -> [Graph_read]
   | Mutate _ -> [Graph_write]
-  | Datascript_query _ -> [Graph_read; Db_query]
+  | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event _ -> []
@@ -402,6 +416,17 @@ let rec image_policy_ok session node =
           | Canvas_node { child; _ } -> image_policy_ok session child
           | Canvas_path _ -> true)
         children
+  | Rich_text { runs } ->
+      Array.for_all
+        (function
+          | Inline_image { url; _ } -> remote_image_allowed session url
+          | Inline_text _ | Inline_link _ -> true)
+        runs
+  | Kanban_standard_board board | Kanban_dnd_board board ->
+      Array.for_all
+        (fun column ->
+          Array.for_all (fun card -> image_policy_ok session card.card_body) column.column_cards)
+        board.board_columns
   | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> true
 
@@ -669,6 +694,7 @@ let service t invocation request =
           | Get_today_page -> map (reads.today_page ()) (fun value -> Page value)
           | Get_all_pages -> map (reads.all_pages ()) (fun value -> Entity_list value)
           | Datascript_query query -> map (reads.query query) (fun value -> Query_result value)
+          | Simple_query query -> map (reads.simple_query query) (fun value -> Query_result value)
           | Log (level, text) ->
               invocation.diagnostic_bytes <- invocation.diagnostic_bytes + String.length text;
               if invocation.diagnostic_bytes > 8192 then Ui_task.resolve (Error Resource_limit)

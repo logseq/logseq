@@ -145,6 +145,9 @@ type node =
     (* host-rendered outliner block embed: the plugin names a block by
        uuid, the host renders and edits it with the same machinery the
        sidebar uses — plugins never reimplement block rendering *)
+  | Rich_text of { runs : inline_run array }
+  | Kanban_standard_board of kanban_board
+  | Kanban_dnd_board of kanban_board
   | Canvas of {
       children : canvas_child array;
       background : color option;
@@ -172,9 +175,65 @@ and canvas_child =
       stroke_width : float;
     }
 
-(* Later vocabulary, added with the reference plugins that need it:
-   list/table selection models and images for calendars, mind maps and
-   heatmaps. *)
+(* Inline card content is data, not parsed markup: plugins cannot implement
+   platform text measurement, hit-testing or internal navigation themselves.
+   The host maps these runs onto its ordinary text/link/image primitives. *)
+and inline_target =
+  | Inline_external of string
+  | Inline_page of string
+  | Inline_block of string
+
+and inline_run =
+  | Inline_text of { text : string; bold : bool; italic : bool }
+  | Inline_link of { text : string; badge : bool; target : inline_target }
+  | Inline_image of { url : string; alt : string; width : int option; height : int option }
+
+and kanban_card = {
+  card_key : string;
+  card_uuid : string;
+  card_body : node;
+  card_raw_content : string option;
+  card_preview_label : string option;
+}
+
+and kanban_column = {
+  column_key : string;
+  column_uuid : string;
+  column_title : string;
+  column_cards : kanban_card array;
+}
+
+and kanban_drop_target = {
+  drop_column_uuid : string;
+  drop_placement : string;
+  drop_anchor_uuid : string option;
+}
+
+(* Kanban boards are a host input/geometry primitive, not a styling backdoor:
+   the data names outliner identities and semantic drag intent while the host
+   owns measurement, scrolling, pointer capture and target calculation. The
+   opaque layout object is the plugin-supplied parity metric bundle; the
+   decoder bounds it like all tree data and the renderer uses the fixed host
+   interpretation rather than treating it as CSS. *)
+and kanban_board = {
+  occurrence_id : string;
+  source_block_uuid : string;
+  revision : int;
+  board_mode : string;
+  board_columns : kanban_column array;
+  card_width : int;
+  board_max_width : int option;
+  layout : Json.t;
+  empty_text : string;
+  refresh_label : string;
+  on_refresh : callback_ref option;
+  active_card_uuid : string option;
+  current_drop_target : kanban_drop_target option;
+  on_drag_start : callback_ref option;
+  on_drag_over : callback_ref option;
+  on_drop : callback_ref option;
+  on_drag_cancel : callback_ref option;
+}
 
 type error =
   | Not_an_object
@@ -501,6 +560,246 @@ and decode_canvas_children budget depth obj =
         loop 0 [] []
   | _ -> Error (Invalid_field "children")
 
+and decode_inline_run json =
+  let required key obj =
+    match get_string key obj with
+    | Some value when value <> "" -> Ok value
+    | _ -> Error (Invalid_field key)
+  in
+  let optional_dimension key obj =
+    match List.assoc_opt key obj with
+    | None -> Ok None
+    | Some value -> (
+        match valid_dimension value with
+        | Some value -> Ok (Some value)
+        | None -> Error (Invalid_field key))
+  in
+  match json with
+  | Json.Object obj -> (
+      match Json.get "kind" json with
+      | Some (Json.String "text") -> (
+          match unknown_keys [ "kind"; "text"; "bold"; "italic" ] obj with
+          | [] -> (
+              match get_string "text" obj with
+              | Some text ->
+                  Ok (Inline_text {
+                    text;
+                    bold = (match List.assoc_opt "bold" obj with Some (Json.Bool value) -> value | _ -> false);
+                    italic = (match List.assoc_opt "italic" obj with Some (Json.Bool value) -> value | _ -> false);
+                  })
+              | None -> Error (Invalid_field "text"))
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "link") -> (
+          match unknown_keys [ "kind"; "text"; "badge"; "target" ] obj with
+          | [] -> (
+              match required "text" obj, List.assoc_opt "target" obj with
+              | Error error, _ -> Error error
+              | _, None -> Error (Invalid_field "target")
+              | Ok text, Some (Json.Object target_obj) -> (
+                  let badge = match List.assoc_opt "badge" obj with Some (Json.Bool value) -> value | _ -> false in
+                  match Json.get "kind" (Json.Object target_obj) with
+                  | Some (Json.String "external") -> (
+                      match unknown_keys [ "kind"; "url" ] target_obj, get_string "url" target_obj with
+                      | [], Some url when valid_url url -> Ok (Inline_link { text; badge; target = Inline_external url })
+                      | [], Some _ -> Error Invalid_url
+                      | [], None -> Error (Invalid_field "url")
+                      | extra, _ -> Error (Unknown_keys extra))
+                  | Some (Json.String "page") -> (
+                      match unknown_keys [ "kind"; "name" ] target_obj, get_string "name" target_obj with
+                      | [], Some name when name <> "" -> Ok (Inline_link { text; badge; target = Inline_page name })
+                      | [], _ -> Error (Invalid_field "name")
+                      | extra, _ -> Error (Unknown_keys extra))
+                  | Some (Json.String "block") -> (
+                      match unknown_keys [ "kind"; "uuid" ] target_obj, get_string "uuid" target_obj with
+                      | [], Some uuid when uuid <> "" -> Ok (Inline_link { text; badge; target = Inline_block uuid })
+                      | [], _ -> Error (Invalid_field "uuid")
+                      | extra, _ -> Error (Unknown_keys extra))
+                  | _ -> Error (Invalid_field "target"))
+              | Ok _, Some _ -> Error (Invalid_field "target"))
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "image") -> (
+          match unknown_keys [ "kind"; "url"; "alt"; "width"; "height" ] obj with
+          | [] -> (
+              match get_string "url" obj, optional_dimension "width" obj, optional_dimension "height" obj with
+              | Some url, Ok width, Ok height when valid_image_source url ->
+                  Ok (Inline_image { url; alt = (match get_string "alt" obj with Some alt -> alt | None -> ""); width; height })
+              | Some _, Error error, _ | Some _, _, Error error -> Error error
+              | Some _, _, _ -> Error Invalid_url
+              | None, _, _ -> Error (Invalid_field "url"))
+          | extra -> Error (Unknown_keys extra))
+      | _ -> Error (Invalid_field "kind"))
+  | _ -> Error Not_an_object
+
+and decode_inline_runs json =
+  match json with
+  | Json.Array items when Array.length items <= max_children ->
+      let rec loop index acc =
+        if index = Array.length items then Ok (Array.of_list (List.rev acc))
+        else match decode_inline_run items.(index) with
+          | Ok run -> loop (index + 1) (run :: acc)
+          | Error error -> Error error
+      in
+      loop 0 []
+  | Json.Array _ -> Error Resource_limit
+  | _ -> Error (Invalid_field "runs")
+
+and decode_kanban_card budget depth json =
+  if !budget <= 0 then Error Resource_limit
+  else
+    match json with
+    | Json.Object obj -> (
+        budget := !budget - 1;
+        let required key =
+          match get_string key obj with
+          | Some value when value <> "" -> Ok value
+          | _ -> Error (Invalid_field key)
+        in
+        let optional key =
+          match get_string key obj with
+          | Some value -> Some value
+          | None -> None
+        in
+        match unknown_keys [ "key"; "uuid"; "body"; "rawContent"; "previewLabel" ] obj with
+        | [] -> (
+            match required "key", required "uuid", List.assoc_opt "body" obj with
+            | Ok card_key, Ok card_uuid, Some body_json -> (
+                match decode_node budget (depth + 1) body_json with
+                | Ok card_body ->
+                    Ok { card_key; card_uuid; card_body;
+                         card_raw_content = optional "rawContent";
+                         card_preview_label = optional "previewLabel" }
+                | Error error -> Error error)
+            | Error error, _, _ | _, Error error, _ -> Error error
+            | _, _, None -> Error (Invalid_field "body"))
+        | extra -> Error (Unknown_keys extra))
+    | _ -> Error Not_an_object
+
+and decode_kanban_column budget depth json =
+  if !budget <= 0 then Error Resource_limit
+  else
+    match json with
+    | Json.Object obj -> (
+        budget := !budget - 1;
+        let required key =
+          match get_string key obj with
+          | Some value -> Ok value
+          | None -> Error (Invalid_field key)
+        in
+        match unknown_keys [ "key"; "uuid"; "title"; "cards" ] obj with
+        | [] -> (
+            match required "key", required "uuid", required "title", List.assoc_opt "cards" obj with
+            | Ok column_key, Ok column_uuid, Ok column_title, Some (Json.Array cards)
+              when Array.length cards <= max_children ->
+                let rec loop index acc =
+                  if index = Array.length cards then Ok (Array.of_list (List.rev acc))
+                  else match decode_kanban_card budget (depth + 1) cards.(index) with
+                    | Ok card -> loop (index + 1) (card :: acc)
+                    | Error error -> Error error
+                in
+                (match loop 0 [] with
+                 | Ok column_cards -> Ok { column_key; column_uuid; column_title; column_cards }
+                 | Error error -> Error error)
+            | Ok _, Ok _, Ok _, Some (Json.Array _) -> Error Resource_limit
+            | Error error, _, _, _ | _, Error error, _, _ | _, _, Error error, _ -> Error error
+            | _, _, _, _ -> Error (Invalid_field "cards"))
+        | extra -> Error (Unknown_keys extra))
+    | _ -> Error Not_an_object
+
+and decode_kanban_columns budget depth obj =
+  match List.assoc_opt "columns" obj with
+  | Some (Json.Array columns) when Array.length columns <= max_children ->
+      let rec loop index acc =
+        if index = Array.length columns then Ok (Array.of_list (List.rev acc))
+        else match decode_kanban_column budget (depth + 1) columns.(index) with
+          | Ok column -> loop (index + 1) (column :: acc)
+          | Error error -> Error error
+      in
+      loop 0 []
+  | Some (Json.Array _) -> Error Resource_limit
+  | _ -> Error (Invalid_field "columns")
+
+and decode_drop_target json =
+  match json with
+  | Json.Null -> Ok None
+  | Json.Object obj -> (
+      let required key =
+        match get_string key obj with
+        | Some value when value <> "" -> Ok value
+        | _ -> Error (Invalid_field key)
+      in
+      match unknown_keys [ "columnUuid"; "placement"; "anchorUuid" ] obj with
+      | [] -> (
+          match required "columnUuid", required "placement" with
+          | Ok drop_column_uuid, Ok drop_placement
+            when List.mem drop_placement [ "first"; "before"; "after" ] ->
+              Ok (Some { drop_column_uuid; drop_placement;
+                         drop_anchor_uuid = (match get_string "anchorUuid" obj with Some value when value <> "" -> Some value | _ -> None) })
+          | Ok _, Ok _ -> Error (Invalid_field "placement")
+          | Error error, _ | _, Error error -> Error error)
+      | extra -> Error (Unknown_keys extra))
+  | _ -> Error (Invalid_field "dropTarget")
+
+and decode_kanban_board budget depth dnd obj =
+  let ( >>= ) result next = match result with Ok value -> next value | Error error -> Error error in
+  let required key =
+    match get_string key obj with
+    | Some value when value <> "" -> Ok value
+    | _ -> Error (Invalid_field key)
+  in
+  let integer key default maximum =
+    match List.assoc_opt key obj with
+    | None -> Ok default
+    | Some (Json.Number value)
+      when Float.is_finite value && Float.floor value = value && value >= 0. && value <= float_of_int maximum ->
+        Ok (int_of_float value)
+    | Some _ -> Error (Invalid_field key)
+  in
+  let optional_string key =
+    match List.assoc_opt key obj with
+    | None | Some Json.Null -> Ok None
+    | Some (Json.String value) when value <> "" -> Ok (Some value)
+    | Some _ -> Error (Invalid_field key)
+  in
+  let callback key required =
+    match get_callback key obj with
+    | Ok (Some slot) -> Ok (Some slot)
+    | Ok None when required -> Error (Invalid_field key)
+    | Ok None -> Ok None
+    | Error error -> Error error
+  in
+  let layout =
+    match List.assoc_opt "layout" obj with
+    | Some (Json.Object _ as value) -> Ok value
+    | _ -> Error (Invalid_field "layout")
+  in
+  let drop_target =
+    match List.assoc_opt "dropTarget" obj with
+    | None -> Ok None
+    | Some value -> decode_drop_target value
+  in
+  required "occurrenceId" >>= fun occurrence_id ->
+  required "sourceBlockUuid" >>= fun source_block_uuid ->
+  integer "revision" 0 1000000000 >>= fun revision ->
+  decode_kanban_columns budget depth obj >>= fun board_columns ->
+  integer "cardWidth" 250 4096 >>= fun card_width ->
+  integer "boardMaxWidth" 0 100000 >>= fun board_max_width ->
+  layout >>= fun layout ->
+  optional_string "activeCardUuid" >>= fun active_card_uuid ->
+  drop_target >>= fun current_drop_target ->
+  callback "onRefresh" false >>= fun on_refresh ->
+  callback "onDragStart" dnd >>= fun on_drag_start ->
+  callback "onDragOver" dnd >>= fun on_drag_over ->
+  callback "onDrop" dnd >>= fun on_drop ->
+  callback "onDragCancel" dnd >>= fun on_drag_cancel ->
+  let board_max_width = match board_max_width with 0 -> None | value -> Some value in
+  Ok { occurrence_id; source_block_uuid; revision;
+       board_mode = (match get_string "mode" obj with Some value -> value | None -> if dnd then "dnd" else "data");
+       board_columns; card_width; board_max_width; layout;
+       empty_text = (match get_string "emptyText" obj with Some value -> value | None -> "");
+       refresh_label = (match get_string "refreshLabel" obj with Some value -> value | None -> "");
+       on_refresh; active_card_uuid; current_drop_target;
+       on_drag_start; on_drag_over; on_drop; on_drag_cancel }
+
 and decode_kind budget depth kind obj =
   let bounded_int key maximum default =
     match List.assoc_opt key obj with
@@ -788,6 +1087,27 @@ and decode_kind budget depth kind obj =
                  | Some (Json.Bool b) -> b | None -> true | _ -> false) })
          | Some _ -> Error (Invalid_field "uuid")
          | None -> Error (Invalid_field "uuid"))
+  | "kanban-rich-text" ->
+      finish [ "runs" ]
+        (match List.assoc_opt "runs" obj with
+         | Some runs_json -> (
+             match decode_inline_runs runs_json with
+             | Ok runs -> Ok (Rich_text { runs })
+             | Error error -> Error error)
+         | None -> Error (Invalid_field "runs"))
+  | "kanban-standard-board" ->
+      finish [ "occurrenceId"; "sourceBlockUuid"; "revision"; "mode"; "columns"; "cardWidth";
+               "boardMaxWidth"; "layout"; "emptyText"; "refreshLabel"; "onRefresh" ]
+        (match decode_kanban_board budget depth false obj with
+         | Ok board -> Ok (Kanban_standard_board board)
+         | Error error -> Error error)
+  | "kanban-dnd-board" ->
+      finish [ "occurrenceId"; "sourceBlockUuid"; "revision"; "mode"; "columns"; "cardWidth";
+               "boardMaxWidth"; "layout"; "emptyText"; "refreshLabel"; "onRefresh";
+               "activeCardUuid"; "dropTarget"; "onDragStart"; "onDragOver"; "onDrop"; "onDragCancel" ]
+        (match decode_kanban_board budget depth true obj with
+         | Ok board -> Ok (Kanban_dnd_board board)
+         | Error error -> Error error)
   | "canvas" ->
       let viewport_number key default validate =
         match List.assoc_opt key obj with
@@ -818,8 +1138,21 @@ let decode json = decode_node (ref max_nodes) 0 json
 (* every callback slot referenced anywhere in the tree — the broker uses
    this to validate slots and the host to dispatch events *)
 let rec callbacks node =
+  let option_callbacks = function Some slot -> [ slot ] | None -> [] in
+  let board_callbacks board =
+    option_callbacks board.on_refresh
+    @ option_callbacks board.on_drag_start
+    @ option_callbacks board.on_drag_over
+    @ option_callbacks board.on_drop
+    @ option_callbacks board.on_drag_cancel
+    @ List.concat_map
+        (fun column ->
+          List.concat_map (fun card -> callbacks card.card_body) (Array.to_list column.column_cards))
+        (Array.to_list board.board_columns)
+  in
   match node with
-  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ | Circle _ -> []
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ | Circle _ | Rich_text _ -> []
+  | Kanban_standard_board board | Kanban_dnd_board board -> board_callbacks board
   | Button button -> [ button.on_press ]
   | Slider slider -> [ slider.on_change ]
   | Text_input input ->

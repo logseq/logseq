@@ -1559,16 +1559,23 @@ let portable_macro_slot ~self ~offset name arguments : t option =
     Some
       (Lui_elements.scoped (fun context ->
          let dirty = macro_dirty_signal context.Lui_ui.ui_scheduler in
-         let fired = ref false in
+         let fired_owner = ref None in
+         Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+           match !fired_owner with
+           | Some (plugin, key) ->
+               fired_owner := None;
+               Plugin_broker.remove_macro_tree_for plugin key;
+               !Plugin_renderer_hooks.fire_macro_hook plugin ~slot:key ~name ~arguments ~block_uuid:self ~phase:"unmount"
+           | None -> ());
          reactive
            (fun _version ->
              match Plugin_broker.renderer_owner name arguments with
              | None -> D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" []
              | Some plugin ->
                  let key = portable_macro_key ~plugin ~self ~offset name arguments in
-                 if not !fired then begin
-                   fired := true;
-                   !Plugin_renderer_hooks.fire_macro_hook plugin ~slot:key ~name ~arguments ~block_uuid:self
+                 if !fired_owner = None then begin
+                   fired_owner := Some (plugin, key);
+                   !Plugin_renderer_hooks.fire_macro_hook plugin ~slot:key ~name ~arguments ~block_uuid:self ~phase:"mount"
                  end;
                  let dispatch ~slot ~args =
                    !Plugin_renderer_hooks.dispatch_macro_hook plugin ~slot ~args
