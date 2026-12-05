@@ -2060,6 +2060,7 @@
  :ui/apply "Apply"
  :ui/cancel "Cancel"
  :ui/close "Close"
+:ui/open-in-floating "Open in floating window"
  :ui/configure "Configure"
  :ui/confirm "Confirm"
  :ui/copy "Copy"

@@ -317,6 +317,16 @@ let pane_body _st (leaf : L.leaf) (tab : L.tab) =
 
 (* strip-mode pane card: compact header + content-sized body, capped at
    80% of the viewport height *)
+let viewport_width () =
+  match Ui_services.dom_viewport_width () with
+  | w when w > 0. -> w
+  | _ -> 1200.
+
+let viewport_height () =
+  match Ui_services.dom_viewport_height () with
+  | h when h > 0. -> h
+  | _ -> 800.
+
 let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
   let key = Printf.sprintf "sc-%d-%d" leaf.leaf_id tab.tab_id in
   let cap = int_of_float (viewport_h *. 0.8) in
@@ -337,8 +347,21 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
            [ text ~key:(key ^ "-ttl")
                ~value:(payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.L.payload)
                ~font_size:"13px" ~font_weight:500 []
-           ; close_btn ~key:(key ^ "-x")
-               ~on_press:(fun () -> Layout_state.close_strip_tab st leaf.leaf_id tab.tab_id) ]
+           ; row ~key:(key ^ "-hd-btns") ~gap:2 ~cross:`center
+               [ Ui_components.icon_button ~key:(key ^ "-pop") ~variant:`ghost ~size:`icon
+                   ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+                   ~label:(t "ui/open-in-floating") ~icon:(`app "arrow-up-right")
+                   ~foreground:"hsl(var(--muted-foreground))"
+                   ~on_press:(fun _ ->
+                     (* pop the strip pane out into a floating card near
+                        the right edge of the window *)
+                     let w = 420. and h = 480. in
+                     let x = viewport_width () -. w -. 380. in
+                     Layout_state.open_floating st tab.L.payload ~x:(Float.max 40. x) ~y:80. ~w ~h;
+                     Layout_state.close_strip_tab st leaf.leaf_id tab.tab_id)
+                   []
+               ; close_btn ~key:(key ^ "-x")
+                   ~on_press:(fun () -> Layout_state.close_strip_tab st leaf.leaf_id tab.tab_id) ] ]
        ; box ~key:(key ^ "-bd") ~min_height:0
            ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0;flex:1") ]
            [ pane_body st leaf tab ] ])
@@ -370,11 +393,6 @@ let rec render_node st ~main_leaf_id ~main_content node : t =
                 ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0") ]
                 [ render_node st ~main_leaf_id ~main_content s.L.b ]
             ])
-
-and viewport_height () =
-  match Ui_services.dom_viewport_height () with
-  | h when h > 0. -> h
-  | _ -> 800.
 
 and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
   let key = Printf.sprintf "leaf-%d" leaf.leaf_id in
