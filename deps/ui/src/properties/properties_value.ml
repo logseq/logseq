@@ -1320,7 +1320,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
               ~height:20 ~padding:0 ~style_class:"empty-btn"
               ~label:(I18n.t "property/set-value")
               ~on_press:(fun _ -> open_picker ()) []
-          else value_button ~text:"" ~on_press:(fun _ -> open_picker ()) ()
+          else empty_value_button row ~on_press:(fun _ -> open_picker ()) ()
         else
           Ui_parts.string_prop Lui_protocol.StyleClass
             ~value:(reactive (fun time repeated ->
