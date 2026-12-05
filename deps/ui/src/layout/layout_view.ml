@@ -401,8 +401,7 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
                    []
                ; close_btn ~key:(key ^ "-x")
                    ~on_press:(fun () -> Layout_state.close_strip_tab st leaf.leaf_id tab.tab_id) ] ]
-       ; box ~key:(key ^ "-bd") ~min_height:0
-           ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0;flex:1") ]
+       ; column ~key:(key ^ "-bd") ~grow:1. ~min_height:0
            [ pane_body st leaf tab ] ])
 
 (* ---------- recursive tree rendering ---------- *)
@@ -425,11 +424,9 @@ let rec render_node st ~main_leaf_id ~main_content node : t =
             (render_node st ~main_leaf_id ~main_content s.L.b)
       | L.V ->
           column ~key:(Printf.sprintf "vsp-%d" s.split_id) ~grow:1. ~min_height:0
-            [ box ~key:"va" ~grow:s.ratio ~min_height:0
-                ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0") ]
+            [ column ~key:"va" ~grow:s.ratio ~min_height:0
                 [ render_node st ~main_leaf_id ~main_content s.L.a ]
-            ; box ~key:"vb" ~grow:(1. -. s.ratio) ~min_height:0
-                ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0") ]
+            ; column ~key:"vb" ~grow:(1. -. s.ratio) ~min_height:0
                 [ render_node st ~main_leaf_id ~main_content s.L.b ]
             ])
 
@@ -530,8 +527,7 @@ let render st ~main_content : t =
         | _ -> -1
       in
       Ui_components.with_props [ Ui_components.Prop.position `relative ]
-        (box ~key:"tiling-root" ~grow:1. ~min_height:0
-           ~data_attrs:[ ("style", "position:relative;display:flex;flex-direction:column") ]
+        (column ~key:"tiling-root" ~grow:1. ~min_height:0
            [ render_node st ~main_leaf_id ~main_content layout.L.root
            ; box ~key:"flo-layer"
                ~data_attrs:[ ("style", "position:absolute;inset:0;pointer-events:none") ]

@@ -943,8 +943,11 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
      (stack ~key:"wrapper" ~accessibility_identifier:"app-container-wrapper"
        ~min_height:0
        ~style_class:"theme-container-inner"
-       [ skip_to_main
-    ; row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
+       [ Lui_elements.scoped (fun host_ctx ->
+        if Lui_ui.host host_ctx = Lui_protocol.GenericHost then Logseq_el.nothing
+        else skip_to_main)
+    ; column ~key:"app-col" ~grow:1. ~min_height:0
+        [ row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
         [ Lui_elements.scoped (fun host_ctx ->
             if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_pane_prefix ()
             else Logseq_el.nothing)
@@ -972,6 +975,7 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
     ; Lui_elements.scoped (fun host_ctx ->
         if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_shell_bottom ()
         else Logseq_el.nothing)
+        ]
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
        else leading_overlay)
     ; Lui_elements.scoped (fun host_ctx ->
