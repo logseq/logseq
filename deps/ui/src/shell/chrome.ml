@@ -368,7 +368,7 @@ let native_inset_clearance : (t -> t) ref = ref (fun x -> x)
 let left_menu_button ?(key = "left-menu-btn") () =
   icon_btn ~key ~id:"left-menu" ~shortcut_id:"ui/toggle-left-sidebar"
     ~cls:(ghost_btn_cls ())
-    ~icon:"menu-2" ~tip:(I18n.t "header/toggle-left-sidebar")
+    ~icon:"layout-sidebar" ~tip:(I18n.t "header/toggle-left-sidebar")
     ~on_click:(fun _ -> Runtime.send Action.Toggle_left_sidebar) ()
 
 (* cljs header.cljs: home button hidden on the :home route and on a
@@ -511,7 +511,9 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
          its box. search sits inline ahead of the tabs — the tiling
          header keeps it adjacent to the strip it opens tabs from *)
       !native_inset_clearance
-        (box ~key:"head-leading" ~width:44 ~height:header_height ~min_height:header_height [])
+        (row ~key:"head-leading" ~height:header_height ~min_height:header_height ~cross:`center
+           ~padding_horizontal:8
+           [ left_menu_button () ])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
@@ -965,7 +967,8 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
         if Lui_ui.host host_ctx = Lui_protocol.GenericHost then Logseq_el.nothing
         else skip_to_main)
     ; column ~key:"app-col" ~grow:1. ~min_height:0
-        [ row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
+        [ header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
+        ; row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
         [ Lui_elements.scoped (fun host_ctx ->
             if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_pane_prefix ()
             else Logseq_el.nothing)
@@ -982,8 +985,7 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
-                        ; Layout_view.render lst
+                        [ Layout_view.render lst
                             ~main_content:(main_content ms) ]))))
             (right_sidebar ms)
         ; Lui_elements.scoped (fun host_ctx ->
@@ -994,8 +996,6 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
         if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_shell_bottom ()
         else Logseq_el.nothing)
         ]
-    ; (if Ui_services.env_publishing () then Logseq_el.nothing
-       else leading_overlay)
     ; Lui_elements.scoped (fun host_ctx ->
         if Lui_ui.host host_ctx = Lui_protocol.GenericHost then
           box ~key:"native-extras" ~display:`none []

@@ -583,21 +583,10 @@ let render_strip st : t =
           layout.L.strip
       in
       column ~key:"strip-wrap" ~grow:1. ~min_height:0
-        [ row ~key:"strip-topbar" ~height:36 ~min_height:36 ~cross:`center ~gap:4
-            ~padding_horizontal:8
-            ~background:"var(--ls-right-sidebar-topbar-color, var(--lx-gray-02, var(--ls-secondary-background-color)))"
-            [ Ui_components.button ~key:"stb-contents" ~variant:`ghost ~size:`sm
-                ~text:(t "page/contents") ~label:(t "page/contents")
-                ~height:28 ~padding_horizontal:8 ~corner_radius:6
-                ~on_press:(fun _ -> Layout_state.open_in_strip st L.Contents) []
-            ; Ui_components.button ~key:"stb-help" ~variant:`ghost ~size:`sm
-                ~text:(t "nav/help") ~label:(t "nav/help")
-                ~height:28 ~padding_horizontal:8 ~corner_radius:6
-                ~on_press:(fun _ -> Layout_state.open_in_strip st L.Help) [] ]
-        ; scroll ~key:"strip-scroll" ~orientation:`vertical ~grow:1. ~min_height:0
+        [ scroll ~key:"strip-scroll" ~orientation:`vertical ~grow:1. ~min_height:0
             ~style_class:"cp__right-sidebar-scrollable scrollbar-spacing"
             ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
             [ Ui_components.with_props [ Ui_components.Prop.padding_bottom 96 ]
-                (column ~key:"strip-items" ~padding_horizontal:8 ~padding_vertical:8 ~gap:0 cards) ] ])
+                (column ~key:"strip-items" ~padding_horizontal:0 ~padding_vertical:0 ~gap:0 cards) ] ])
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)

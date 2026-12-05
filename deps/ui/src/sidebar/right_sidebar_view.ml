@@ -827,10 +827,8 @@ let item_body ?search st idx (it : Sidebar_state.item) =
 
 let sidebar_item ?search st idx (it : Sidebar_state.item) =
   Ui_components.with_props
-    [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.shadow
-        "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)" ]
-    (column ~key:("item-" ^ it.key) ~corner_radius:6 ~margin_bottom:8
+    [ Ui_components.Prop.position `relative ]
+    (column ~key:("item-" ^ it.key) ~corner_radius:0 ~margin_bottom:0
     ~min_height:(if it.collapsed then 32 else 100)
     ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
     ~style_class:
