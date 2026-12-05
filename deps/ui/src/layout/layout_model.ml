@@ -228,6 +228,32 @@ let split_leaf ?initial_ratio st leaf_id dir payload =
   in
   { st with root = go st.root; focus = leaf2.leaf_id }
 
+(* column count of a subtree inside a horizontal split chain *)
+let rec h_cols node =
+  match node with
+  | Split s when s.dir = H -> h_cols s.a + h_cols s.b
+  | _ -> 1
+
+(* Balanced ratio targets for every horizontal split on the path from
+   the root to [leaf_id], outermost first: each split's ratio becomes
+   the column-count share of its first child so every column in the
+   chain ends up the same width — the auto-layout behavior for
+   horizontally opened panes. *)
+let h_path_targets leaf_id node : (int * float) list =
+  let rec go node acc =
+    match node with
+    | Leaf l -> if l.leaf_id = leaf_id then Some (List.rev acc) else None
+    | Split s ->
+        let acc' =
+          if s.dir = H then
+            let ca = h_cols s.a and cb = h_cols s.b in
+            (s.split_id, float ca /. float (ca + cb)) :: acc
+          else acc
+        in
+        (match go s.a acc' with Some _ as r -> r | None -> go s.b acc')
+  in
+  match go node [] with Some r -> r | None -> []
+
 (* Remove a tab. When the leaf empties, the leaf collapses and its parent
    split is replaced by the sibling subtree. Returns [None] when the
    whole tree died (caller decides what empty state means). *)

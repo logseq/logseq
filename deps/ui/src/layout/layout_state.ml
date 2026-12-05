@@ -201,10 +201,16 @@ let open_split st leaf_id dir payload =
     let layout = Runtime.signal_get st.layout in
     (match L.parent_split_of_leaf layout layout.L.focus with
      | Some (s, `B) when s.L.dir = L.H ->
-         let split_id = s.L.split_id in
          ignore
            (Ui_services.timers_timeout
-              (fun () -> apply st (fun l -> L.set_ratio_anim l split_id 0.5))
+              (fun () ->
+                let layout = Runtime.signal_get st.layout in
+                (* spring every horizontal ancestor of the new leaf to its
+                   balanced ratio — columns auto-layout to equal widths *)
+                List.iter
+                  (fun (split_id, target) ->
+                    apply st (fun l -> L.set_ratio_anim l split_id target))
+                  (L.h_path_targets layout.L.focus layout.L.root))
               50)
      | _ -> ())
   end
@@ -236,7 +242,13 @@ let close_tab st leaf_id tab_id =
             (fun () ->
               apply st (fun l -> L.close_tab l leaf_id tab_id);
               let layout = Runtime.signal_get st.layout in
-              if leaf_id = main_leaf_id layout then follow_main_leaf st)
+              if leaf_id = main_leaf_id layout then follow_main_leaf st;
+              (* survivors spring back to equal column widths *)
+              let layout = Runtime.signal_get st.layout in
+              List.iter
+                (fun (split_id, target) ->
+                  apply st (fun l -> L.set_ratio_anim l split_id target))
+                (L.h_path_targets layout.L.focus layout.L.root))
             close_anim_ms)
    | None ->
        apply st (fun l -> L.close_tab l leaf_id tab_id);

@@ -202,14 +202,11 @@ let tab_strip st (leaf : L.leaf) =
   in
   if List.length leaf.tabs <= 1 && leaf_count <= 1 then box ~key:"ts-empty" ~height:0 ~display:`none []
   else
-    let focused = (Runtime.signal_get st.Layout_state.layout).L.focus = leaf.leaf_id in
     row ~key:("tabs-" ^ string_of_int leaf.leaf_id)
       ~height:32 ~min_height:32 ~cross:`center ~gap:2 ~shrink:0.
       ~padding_horizontal:4
       ~style_class:"ls-tab-strip"
-      ~background:
-        (if focused then "var(--ls-primary-background-color, hsl(var(--background)))"
-         else "var(--lx-gray-02, var(--ls-secondary-background-color))")
+      ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
       (List.concat_map
          (fun (tab : L.tab) ->
            let active = tab.tab_id = leaf.active in
