@@ -1659,7 +1659,8 @@ let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
       let settle () =
         if not !settled then begin
           settled := true;
-          resolve () [@u]
+          let unit_value = () in
+          resolve unit_value [@u]
         end
       in
       ignore (Ui_services.timers_timeout settle 800);
