@@ -3602,7 +3602,26 @@ let () =
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
   in
+  let editing_editor_node () =
+    match Editor_state.editing () with
+    | None -> 0
+    | Some editing -> (
+        match
+          List.find_opt
+            (fun id ->
+              Lui_store.kind store id = "extension:logseq-editor"
+              && Lui_store.string_prop store id "block-id" = Some editing.uuid)
+            (Lui_store.preorder store)
+        with
+        | Some id -> id
+        | None -> 0)
+  in
   let emit_clipboard_paste node clipboard_data =
+    (* Focus publication can lag the editing model by a frame after a row
+       is created. Clipboard paste is editor semantics, not hit-testing:
+       keep the semantic editing target instead of degrading that chord
+       into a targetless document paste. *)
+    let node = if node <> 0 then node else editing_editor_node () in
     let fields = [ "clipboardData", clipboard_data ] in
     let fields =
       if node > 0 then ("nodeId", Js.Json.JNumber (float_of_int node)) :: fields
