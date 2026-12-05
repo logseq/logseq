@@ -92,10 +92,22 @@ let load_pane st leaf_id tab_id payload =
                           | None -> None))
                 in
                 (match px with
-                 | Some px when px > 0.5 -> (
-                     match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d-%d" leaf_id tab_id) with
-                     | Some el when el.Ui_services.connected () -> el.Ui_services.set_scroll_top px
-                     | _ -> ())
+                 | Some px when px > 0.5 ->
+                     (* the scroller repaints after the gen bump, so re-anchor
+                        on a few deferred beats until the offset sticks *)
+                     let rec attempt n =
+                       if n > 0 then
+                         ignore
+                           (Ui_services.timers_timeout
+                              (fun () ->
+                                match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d-%d" leaf_id tab_id) with
+                                | Some el when el.Ui_services.connected () ->
+                                    el.Ui_services.set_scroll_top px;
+                                    if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
+                                | _ -> attempt (n - 1))
+                              60)
+                     in
+                     attempt 12
                  | _ -> ())
             | _ -> ());
            Js.Promise.resolve ())
