@@ -2181,8 +2181,7 @@ let ref_grouped_list_lines inst (s : V.vstate)
     let header = ref_header inst ~key ~first:(i = 0)
         ~title:(if empty_group_value g.Wr.glv then
           text ~font_size:"14px" ~foreground:"hsl(var(--muted-foreground))" ~value:title []
-        else link ~url:("#/page/" ^ Ui_services.uri_encode_component title)
-          ~target:`self_ ~style_class:"page-ref" ~text:title []) in
+        else table_group_heading inst s g.Wr.glv) in
     if V.Sset.mem key s.V.collapsed_groups then [header]
     else header :: List.concat_map
       (fun (uuid, rows) -> ref_breadcrumb inst uuid :: List.map (block_line inst s) rows) g.Wr.glparts) gs)

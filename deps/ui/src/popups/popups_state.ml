@@ -716,8 +716,13 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
       if (match item.ai_act with Portable_command _ -> true | _ -> false) then item :: result
       else if Hashtbl.mem labels item.ai_label then result
       else begin Hashtbl.add labels item.ai_label (); item :: result end) items [] in
-  let page = Option.fold ~none:false ~some:Editor_actions.anchor_is_page_title
-      (Editor_state.editing_uuid ()) in
+  let page =
+    match Runtime.route () with
+    | Model.Block_zoom _ -> false
+    | _ ->
+        Option.fold ~none:false ~some:Editor_actions.anchor_is_page_title
+          (Editor_state.editing_uuid ())
+  in
   if not page then items else
     let groups = List.map U.t ["editor.slash/group-task-status";
       "editor.slash/group-task-date"; "editor.slash/group-priority"] in

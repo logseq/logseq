@@ -81,7 +81,7 @@ let note_keychain_result json =
         | "not-found" when operation = "get" || operation = "delete" -> resolve None
         | "access-required" when operation = "get" -> reject Keychain_access_required
         | "access-cancelled" when operation = "get" -> reject Keychain_access_cancelled
-        | "unsupported" -> reject (Credential_storage_error "OS keychain is unavailable")
+        | "unsupported" -> reject Credential_storage_unsupported
         | "error" -> reject (Credential_storage_error "OS keychain operation failed")
         | "invalid-data" -> reject (Credential_storage_error "OS keychain data is invalid")
         | _ -> invalid_arg "Unknown keychain result status"
@@ -143,7 +143,12 @@ let restore_auth () =
       install_saved_auth (parse_auth_record text);
       Js.Promise.resolve (Ok ())
   | _ ->
-  (let* stored = read_saved_auth ~interactive:false in
+  (let* stored =
+     read_saved_auth ~interactive:false
+     |> Js.Promise.catch (function
+       | Credential_storage_unsupported -> Js.Promise.resolve None
+       | error -> Js.Promise.reject error)
+   in
    load_state ();
    (match stored with
     | Some text -> install_saved_auth (parse_auth_record text)
