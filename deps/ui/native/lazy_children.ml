@@ -390,15 +390,30 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                      Hashtbl.replace measured id h;
                      changed := true)
             | _ -> ()) mounted;
-          (* Keep a preload band on both sides and ignore small shifts
-             within that band. The frame reports logical coordinates. *)
-          let start = max 0. (-. y -. 112.) and stop = max 0. (height -. y +. 176.) in
+          (* Keep a preload band on both sides. Scroll translation is
+             applied at paint time, so rows already inside the window
+             stay correctly positioned as the viewport moves — the
+             window only needs republishing when the viewport has
+             consumed half of either band. Republishing on every few
+             pixels of scroll (the old 4px shift check) re-laid out and
+             re-emitted the window every frame: the store journal churn
+             invalidated the retained fragments around the list and
+             scene rebuild saturated the main thread — fast scrolling
+             painted white. The frame reports logical coordinates. *)
+          let margin = Float.max 512. height in
+          let start = max 0. (-. y -. margin) and stop = max 0. (height -. y +. margin) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
+          let half = margin *. 0.5 in
+          let viewport_visible_start = -. y in
+          let band_consumed =
+            previous.revision = 0
+            || (viewport_visible_start -. previous.start) < half
+            || (previous.stop -. visible_stop) < half
+            || viewport_visible_start < previous.start
+            || visible_stop > previous.stop in
           let bounds_changed =
-            !changed || pinned <> previous.pinned
-            || abs_float (start -. previous.start) >= 4.
-            || abs_float (stop -. previous.stop) >= 4. in
+            !changed || pinned <> previous.pinned || band_consumed in
           if bounds_changed then
             Signal.set bounds {start; stop; visible_stop; width; pinned; revision=previous.revision + 1};
           let bottom = y +. list_height in
