@@ -361,6 +361,10 @@ let index_progress (ms : Model.t Signal.signal) : t =
     ms
 
 (* cljs header.cljs with-shortcut :ui/toggle-left-sidebar *)
+(* shifts chrome elements right of the macOS traffic lights on native;
+   identity elsewhere (installed by native chrome_hooks) *)
+let native_inset_clearance : (t -> t) ref = ref (fun x -> x)
+
 let left_menu_button ?(key = "left-menu-btn") () =
   icon_btn ~key ~id:"left-menu" ~shortcut_id:"ui/toggle-left-sidebar"
     ~cls:(ghost_btn_cls ())
@@ -506,7 +510,8 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
          never moves while the sidebar animates; this spacer reserves
          its box. search sits inline ahead of the tabs — the tiling
          header keeps it adjacent to the strip it opens tabs from *)
-      spacer ~key:"head-leading" ~width:44 ~height:header_height ~min_height:header_height []
+      !native_inset_clearance
+        (box ~key:"head-leading" ~width:44 ~height:header_height ~min_height:header_height [])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
@@ -694,11 +699,19 @@ let main_content (ms : Model.t Signal.signal) : t =
               ~data_attrs_signal:(Signal.map (fun all_pages ->
                 [ "data-all-pages", string_of_bool all_pages ]) all_pages)
               [ (* cljs container.cljs: #main-content-container centers
-                   the max-width column via flex justify-center — for
-                   the grid-backed scroll kind the column's
-                   margin-inline:auto rule in lui-core.css does the
-                   centering *)
-             column ~key:"main-inner" ~grow:1.
+                   the max-width column via flex justify-center — the
+                   centering row owns the cross width while the column
+                   grows up to the typed cap (data_attrs CSS is web-only) *)
+             row ~key:"main-center" ~grow:1. ~min_width:0 ~main:`center
+               [ column ~key:"main-inner" ~grow:1.
+                  ~max_width:(reactive (fun (m : Model.t) ->
+                    let wide =
+                      match Ui_services.storage_get "wide-mode" with
+                      | Some v -> Ui_services.storage_unquote v = "true" || v = "true"
+                      | None -> false
+                    in
+                    ignore m;
+                    if wide then 1440 else 960) ms)
                   ~style_class:"cp__sidebar-main-content"
                   ~data_attrs:
                     [ ( "style"
@@ -764,6 +777,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                                  ])
                          ms)
                   ]
+               ]
            ]
        ])))
 
@@ -912,9 +926,10 @@ let leading_overlay : t =
     ; Ui_components.Prop.inset_top 0.
     ; Ui_components.Prop.inset_left 0.
     ; Ui_components.Prop.z_index 30 ]
-    (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height ~cross:`center
-       ~padding_horizontal:8
-       [ left_menu_button () ])))
+    (!native_inset_clearance
+       (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height ~cross:`center
+          ~padding_horizontal:8
+          [ left_menu_button () ]))))
 
 let topbar ms = header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
 

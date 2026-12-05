@@ -28,7 +28,14 @@ let pdf_container () =
       Logseq_el.own context (Signal.map (fun left -> left + 96) inset) in
     Pdf.container_el ~key:"asc" ~id:"app-single-container" ~toolbar_left)
 
+let inset_clearance inner =
+  Lui_elements.scoped (fun ctx ->
+    let inset = Host.titlebar_left_signal
+      ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
+    Ui_parts.int_prop Lui_protocol.MarginLeft ~value_signal:inset inner)
+
 let install () =
+  Chrome.native_inset_clearance := inset_clearance;
   Chrome.native_pane_prefix := pdf_container;
   Chrome.native_pane_suffix := (fun () -> Host_metrics.panel ());
   Chrome.native_shell_bottom := performance_bar;
