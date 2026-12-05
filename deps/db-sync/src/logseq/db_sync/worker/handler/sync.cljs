@@ -626,9 +626,9 @@
 (defn- apply-tx-entry!
   ([conn tx-entry]
    (apply-tx-entry! nil conn tx-entry nil))
-  ([self conn {:keys [outliner-op] :as tx-entry} request-context]
+  ([^js self conn {:keys [outliner-op] :as tx-entry} request-context]
    (let [db-before @conn
-         sql (when self (.-sql ^js self))
+         sql (when self (.-sql self))
          apply-entry (fn []
                        (let [{:keys [input-tx-data tx-data]} (sanitize-tx-entry db-before tx-entry)
                              t-before (when sql (storage/get-t sql))
@@ -654,7 +654,14 @@
          (storage/with-sql-transaction! sql apply-entry)
          (apply-entry))
        (catch :default e
-         (reset! conn db-before)
+         ;; The inner DataScript store may have reloaded before SQLite rolled
+         ;; back. Reload the committed DB and its tail together before retrying.
+         (try
+           (when-not (and sql (ldb/reload-conn-from-storage! conn))
+             (reset! conn db-before))
+           (catch :default reload-error
+             (set! (.-conn self) nil)
+             (log/error :db-sync/reload-after-rollback-failed reload-error)))
          ;; Rebase/fix txs are inferred from history and can become stale after remote deletes.
          (if (and (contains? #{:rebase :fix} outliner-op)
                   (= :entity-id/missing (:error (ex-data e))))
