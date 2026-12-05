@@ -1162,3 +1162,12 @@ Plugins must already treat response headers as optional metadata; no migration
 is required. The status line, body streaming order, truncation behavior, and
 error handling for malformed bodies or missing response metadata are unchanged.
 
+## Native ordinary paste chord
+
+On native desktop, Cmd+V/Ctrl+V in an editing block now uses the same
+single-block clipboard insertion path as the native Paste menu. The web
+clipboard-event path is unchanged, and Cmd+Shift+V/Ctrl+Shift+V retains the
+same behavior. Structured clipboard transformations still belong to paste
+events where the platform supplies them; native applications that need those
+transformations should use the Edit menu paste command or a platform paste
+event when one becomes available.
