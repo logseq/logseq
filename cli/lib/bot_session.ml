@@ -27,14 +27,20 @@ type agent_run = {
   completed : (revision * reply option * string list, revision * string) result Cli_effect.t;
 }
 
+type progress = { input_revision : revision; summary : string }
+type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
+
 module type AGENT = sig
+  val thread_prefix : string
   val start :
     workspace:string ->
     thread:thread_id option ->
     on_thread:(thread_id -> unit) ->
+    on_progress:(progress -> unit) ->
     memory:string ->
     input ->
     agent_run
+  val attachment_loader : thread_id -> (attachment_loader, string) result Cli_effect.t
 end
 
 type turn_result = {

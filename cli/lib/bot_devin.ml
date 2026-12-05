@@ -78,7 +78,23 @@ let decode_reply ~cloud text =
     | "```" :: lines -> json_lines [] lines
     | _ -> failwith "Missing Journal reply"
 
-let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bot_session.agent_run =
+let thread_prefix = "devin:"
+let attachment_loader = Bot_devin_attachments.attachment_loader
+
+let tool_progress update =
+  match string_field update "status" with
+  | Some ("completed" | "failed") -> None
+  | _ ->
+      match string_field update "kind" with
+      | Some "read" -> Some "Reading files"
+      | Some ("edit" | "delete" | "move") -> Some "Editing files"
+      | Some "search" -> Some "Searching"
+      | Some "execute" -> Some "Running a command"
+      | Some "fetch" -> Some "Fetching information"
+      | Some _ -> Some "Using a tool"
+      | None -> None
+
+let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_session.input) : Bot_session.agent_run =
   let on_event = ref ignore in
   let on_stdout, finish_stdout =
     stream_lines ~on_line:(fun line -> Option.iter !on_event (parse_event line))
@@ -116,6 +132,10 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
   let preparing_resume = ref false in
   let stopped = ref false in
   let outcome = ref None in
+  let report current summary =
+    if not current.cancelling && current.revision = !latest.revision then
+      on_progress Bot_session.{ input_revision = current.revision; summary }
+  in
   let session_fields id = [ "sessionId", str id ] in
   let cancel id = notify "session/cancel" (session_fields id) in
   let rec start_prompt id ~resumed =
@@ -183,14 +203,23 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
         | None -> ()
         | Some update ->
             match string_field update "sessionUpdate", !turn with
-            | Some "state_update", _ ->
+            | Some "state_update", current ->
                 (match string_field update "state" with
-                | Some ("running" | "requires_action") -> activity := Active
+                | Some ("running" | "requires_action") ->
+                    if !activity = Waiting then
+                      Option.iter (fun turn -> report turn "Working on the request") current;
+                    activity := Active
                 (* Session setup can emit an idle snapshot before the turn starts. *)
                 | Some "idle" when !activity <> Waiting ->
                     activity := Idle (string_field update "stopReason")
                 | _ -> ());
                 advance id
+            | Some ("tool_call" | "tool_call_update"), Some current when !activity = Active ->
+                Option.iter (report current) (tool_progress update)
+            | Some "plan", Some current when !activity = Active ->
+                Option.bind (field update "entries")
+                  (plan_progress ~field:"status" ~active:"in_progress")
+                |> Option.iter (report current)
             | Some ("agent_message_chunk" | "agent_message" as kind), Some current
               when not current.cancelling && !activity = Active ->
                 collect_message current ~replace:(kind = "agent_message") update

@@ -1,3 +1,14 @@
+let plan_progress ~field ~active plan =
+  Option.bind (Js.Json.decodeArray plan) (fun steps ->
+    let step_is_active step =
+      match Js.Json.decodeObject step with
+      | Some step -> Json_util.string_field step field = Some active
+      | None -> false
+    in
+    Array.find_index step_is_active steps
+    |> Option.map (fun index ->
+      Printf.sprintf "Working on plan step %d of %d" (index + 1) (Array.length steps)))
+
 let prompt ~workspace ~request ~outline ~memory =
   String.concat "\n"
     [ "You are a Logseq Journal bot " ^ workspace ^ ".";

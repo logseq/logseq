@@ -27,7 +27,18 @@ let output_schema =
   Js.Json.parseExn
     {|{"type":"object","properties":{"revision":{"type":"string"},"conclusion":{"type":"string"},"details":{"type":"array","items":{"type":"string"}},"tasks":{"type":"array","items":{"type":"string"}},"memory":{"type":"array","items":{"type":"string"}}},"required":["revision","conclusion","details","tasks","memory"],"additionalProperties":false}|}
 
-let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bot_session.agent_run =
+let thread_prefix = ""
+let attachment_loader _ = Cli_effect.pure (Error "this agent does not send attachments")
+
+let item_progress item =
+  match Json_util.string_field item "type" with
+  | Some "commandExecution" -> Some "Running a command"
+  | Some "fileChange" -> Some "Editing files"
+  | Some "webSearch" -> Some "Searching the web"
+  | Some ("mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall") -> Some "Using a tool"
+  | _ -> None
+
+let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_session.input) : Bot_session.agent_run =
   let resumed = Option.is_some thread in
   let on_event = ref ignore in
   let final_message = ref None in
@@ -62,10 +73,17 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
   let turn_id = ref None in
   let latest = ref input in
   let sent = ref input.revision in
+  let processing = ref input.revision in
   let turn_input = ref input.revision in
   let sent_revisions = Hashtbl.create 4 in
   let steering = ref false in
   let outcome = ref None in
+  let report summary =
+    on_progress Bot_session.{ input_revision = !processing; summary }
+  in
+  let current_turn params =
+    !turn_id = None || Json_util.string_field params "turnId" = !turn_id
+  in
   let rec pump () =
     match (!thread_id, !turn_id) with
     | Some thread, Some turn when !outcome = None && not !steering && !latest.revision > !sent ->
@@ -78,9 +96,10 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
             "input", versioned_input input
               ("The user updated the request during this turn. Use this full outline as the latest request. Adjust work already in progress.\n"
               ^ input.outline_edn) ]
-          (fun _ ->
+          (fun event ->
             (* If the turn ended before the steer arrived, its final revision
                will be older and the reducer will continue on the same thread. *)
+            if Option.is_some (Json_util.object_field event "result") then processing := input.revision;
             steering := false;
             pump ())
     | _ -> ()
@@ -89,11 +108,13 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
     let input = !latest in
     turn_input := input.revision;
     sent := input.revision;
+    processing := input.revision;
     Hashtbl.add sent_revisions input.revision ();
     let request_text =
       if resumed then "Continue the conversation using the current outline. Act on changes only."
       else "Handle the request and its follow-ups together."
     in
+    report "Working on the request";
     request "turn/start"
       [ "threadId", str thread;
         "input", versioned_input input
@@ -110,7 +131,12 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
     | Some method_, Some params when !outcome = None && !thread_id <> None
                                     && Json_util.string_field params "threadId" = !thread_id ->
         (match method_ with
-        | "item/completed" when !turn_id = None || Json_util.string_field params "turnId" = !turn_id ->
+        | "item/started" when current_turn params ->
+            Option.bind (Json_util.object_field params "item") item_progress |> Option.iter report
+        | "turn/plan/updated" when current_turn params ->
+            Option.bind (Json_util.field params "plan")
+              (plan_progress ~field:"status" ~active:"inProgress") |> Option.iter report
+        | "item/completed" when current_turn params ->
             (match Json_util.object_field params "item" with
             | Some item when Json_util.string_field item "type" = Some "agentMessage" ->
                 final_message := Json_util.string_field item "text"

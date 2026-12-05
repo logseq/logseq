@@ -66,17 +66,34 @@ type agent_run = {
       which execution failed. *)
 }
 
+type progress = { input_revision : revision; summary : string }
+(** A short, single-line status for the input revision currently being
+    processed. Keep private reasoning, raw commands and tool output out. *)
+
+type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
+(** Load the named file as bytes, honoring the byte limit. *)
+
 module type AGENT = sig
+  val thread_prefix : string
+  (** Checkpoint namespace, including a trailing colon. The default backend
+      uses the empty prefix for its existing unqualified thread IDs. *)
+
   val start :
     workspace:string ->
     thread:thread_id option ->
     on_thread:(thread_id -> unit) ->
+    on_progress:(progress -> unit) ->
     memory:string ->
     input ->
     agent_run
   (** Create or resume the backend's session. Call [on_thread] before
       submitting work, so the listener can persist the ID. If checkpointing
-      fails, stop without sending the request. *)
+      fails, stop without sending the request. Report progress only for active
+      work. The listener coalesces progress and decides when to publish it. *)
+
+  val attachment_loader : thread_id -> (attachment_loader, string) result Cli_effect.t
+  (** Open a loader scoped to the backend session, or report that attachments
+      are unavailable. *)
 end
 
 type turn_result = {

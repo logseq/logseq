@@ -9,17 +9,12 @@ let backend = function
   | Codex -> (module Bot_codex : Session.AGENT)
   | Devin -> (module Bot_devin : Session.AGENT)
 
-(* Existing unprefixed checkpoint IDs belong to the default backend. *)
-let cloud_prefix = "devin:"
-let checkpoint_thread agent id =
-  match agent with Codex -> id | Devin -> cloud_prefix ^ id
-
-let resume_thread agent thread =
-  match agent, thread with
-  | _, None -> Ok None
-  | Codex, Some id when not (String.starts_with ~prefix:cloud_prefix id) -> Ok thread
-  | Devin, Some id when String.starts_with ~prefix:cloud_prefix id ->
-      let offset = String.length cloud_prefix in
+let resume_thread ~prefix thread =
+  match thread with
+  | None -> Ok None
+  | Some id when prefix = "" && not (String.contains id ':') -> Ok thread
+  | Some id when prefix <> "" && String.starts_with ~prefix id ->
+      let offset = String.length prefix in
       Ok (Some (String.sub id offset (String.length id - offset)))
   | _ -> Error "Saved session uses a different agent. Restart the listener with its original --agent"
 
@@ -35,6 +30,7 @@ let digest text = Digest.string text |> Digest.to_hex
 let warn bot message = prerr_endline ("[bot " ^ bot.name ^ "] " ^ message)
 
 let input revision (root : Bot_graph.node) =
+  let root = Bot_graph.without_progress root in
   let outline = [ { root with children = Bot_graph.journal_input root.children } ] in
   Session.{ revision; outline_edn = Bot_graph.outline ~include_references:true outline;
     human_blocks = Bot_graph.input_uuids outline;
@@ -82,7 +78,7 @@ let publication_ops bot config bot_page ~root ~attachments (result : Session.tur
         in
         Cli_effect.pure (Vec.append reply_ops (Vec.append page_ops memory_ops), false)
 
-let publish bot config bot_page ~root ~(expected : Session.input) ~directory ~active
+let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.input) ~directory ~active
     (result : Session.turn_result) =
   let repo = bot.repo in
   let batch = Option.bind result.reply (fun reply -> reply.attachments) in
@@ -114,7 +110,8 @@ let publish bot config bot_page ~root ~(expected : Session.input) ~directory ~ac
           | Some current when Session.same_content current expected ->
               (match prepared, batch with
               | None, Some batch ->
-                  Bot_attachments.prepare directory config repo ~active ~response_id:result.response_id batch
+                  Bot_attachments.prepare directory config repo ~attachment_loader ~active
+                    ~response_id:result.response_id batch
                   >>= fun blocks -> check (Some blocks)
               | _ ->
                   let attachments = Option.value prepared ~default:Vec.empty in
@@ -139,20 +136,72 @@ let publish bot config bot_page ~root ~(expected : Session.input) ~directory ~ac
   in
   check None
 
+let rec publish_progress config repo ~bot_page ~root ~valid ~expected ~summary =
+  if not (valid ()) then Cli_effect.pure false
+  else
+    Bot_graph.revision config repo >>= fun revision ->
+    Bot_graph.journal config repo ~bot_page >>= fun roots ->
+    match List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots with
+    | Some node when valid ()
+                     && Option.for_all (Session.same_content (input revision node)) expected ->
+        Bot_graph.progress_op config repo node summary >>= (function
+        | None -> Cli_effect.pure false
+        | Some _ when not (valid ()) -> Cli_effect.pure false
+        | Some op ->
+            Bot_graph.commit config repo ~revision (Vec.singleton op) >>= fun committed ->
+            if committed then Cli_effect.pure true
+            else publish_progress config repo ~bot_page ~root ~valid ~expected ~summary)
+    | _ -> Cli_effect.pure false
+
 type active_run = {
   session : Manager.session;
   run : Session.run_id;
   mutable input : Session.input;
   mutable agent_run : Session.agent_run option;
+  mutable last_progress : Session.progress option;
 }
 
+type queued_progress = { mutable pending : (unit -> bool Cli_effect.t) option }
+
 let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
+  let module Agent = (val backend bot.agent) in
   let scope =
     Manager.{ graph = Cli_primitive.string_of_repo bot.repo; bot_page = bot_page.uuid; startup }
   in
   let manager = ref (Result.get_ok (Manager.initial scope)) in
   let active = Hashtbl.create 8 in
   let watching = ref true in
+  let progress = Hashtbl.create 8 in
+  let enqueue_progress root write =
+    match Hashtbl.find_opt progress root with
+    | Some queue -> queue.pending <- Some write
+    | None ->
+        let queue = { pending = Some write } in
+        Hashtbl.add progress root queue;
+        let rec flush () =
+          match queue.pending with
+          | Some write when !watching ->
+              queue.pending <- None;
+              let cooldown () =
+                (* Start the interval at commit completion, including when
+                   the result of a write is uncertain. *)
+                Cli_effect.on_any (Cli_effect.sleep 5_000.) flush ignore
+              in
+              Cli_effect.on_any (Cli_effect.pure () >>= write)
+                (fun committed -> if committed then cooldown () else flush ())
+                (fun exn ->
+                  warn bot (root ^ " could not update progress. " ^ Printexc.to_string exn);
+                  cooldown ())
+          | _ -> Hashtbl.remove progress root
+        in
+        flush ()
+  in
+  let clear_progress root slot =
+    if Option.is_some slot.last_progress then
+      let valid () = !watching && not (Hashtbl.mem active root) in
+      enqueue_progress root (fun () ->
+        publish_progress config bot.repo ~bot_page ~root ~valid ~expected:None ~summary:None)
+  in
   let dirty = ref true in
   let next_scan = ref 0. in
   let sequence = ref 0 in
@@ -182,6 +231,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
         let running = Hashtbl.find_opt active key.root in
         Hashtbl.remove active key.root;
         Option.iter (fun slot -> Option.iter (fun run -> run.Session.stop ()) slot.agent_run) running;
+        Option.iter (clear_progress key.root) running;
         warn bot (key.root ^ " " ^ reason ^ ". Retrying the session in 5 seconds.");
         Cli_effect.on_any (Cli_effect.sleep 5_000.)
           (fun () -> send (Manager.Retry_session key.root)) ignore
@@ -209,11 +259,12 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
         acknowledge ()
     | Session.Publish { run; expected; result; _ } ->
         Cli_effect.on_any (Cli_effect.pure () >>= fun () ->
-          publish bot config bot_page ~root ~expected ~directory ~active:(fun () -> !watching) result)
+          publish bot config bot_page ~attachment_loader:Agent.attachment_loader
+            ~root ~expected ~directory ~active:(fun () -> !watching) result)
           (fun outcome -> event (Session.Publication_finished (run, outcome)))
           block
     | Session.Start { run; thread; input; _ } ->
-        let slot = { session; run; input; agent_run = None } in
+        let slot = { session; run; input; agent_run = None; last_progress = None } in
         Hashtbl.replace active root slot;
         let current () =
           !watching
@@ -222,6 +273,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
         let finish outcome =
           if current () then (
             Hashtbl.remove active root;
+            clear_progress root slot;
             event outcome)
         in
         let launch () =
@@ -237,15 +289,26 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
               else if not (Manager.is_eligible !manager session) then (
                 finish (Session.Start_deferred run);
                 failwith "Bot root is no longer eligible");
-              event (Session.Thread_bound (run, checkpoint_thread bot.agent id));
+              event (Session.Thread_bound (run, Agent.thread_prefix ^ id));
               if not (current ()) then failwith "Could not checkpoint the Bot thread"
             in
+            let on_progress (update : Session.progress) =
+              let valid () =
+                current () && Manager.is_eligible !manager session
+                && slot.input.revision = update.input_revision
+              in
+              if valid () && slot.last_progress <> Some update then (
+                slot.last_progress <- Some update;
+                let expected = Some slot.input in
+                enqueue_progress root (fun () ->
+                  publish_progress config bot.repo ~bot_page ~root ~valid ~expected
+                    ~summary:(Some update.summary)))
+            in
             let completed =
-              match resume_thread bot.agent thread with
+              match resume_thread ~prefix:Agent.thread_prefix thread with
               | Error reason -> Cli_effect.pure (Error (slot.input.revision, reason))
               | Ok thread ->
-                  let module Agent = (val backend bot.agent) in
-                  let agent_run = Agent.start ~workspace:bot.workspace ~thread ~on_thread
+                  let agent_run = Agent.start ~workspace:bot.workspace ~thread ~on_thread ~on_progress
                     ~memory:(Bot_graph.outline ~include_references:true nodes) slot.input
                   in
                   slot.agent_run <- Some agent_run;

@@ -241,6 +241,87 @@ let outline ?(include_references = false) nodes =
   Edn_util.vector (List.map (context ~include_references) nodes)
   |> Melange_edn_melange.to_edn_string
 
+let description = "logseq.property/description"
+let progress_prefix = "Bot progress: "
+
+let split_progress text =
+  match String.rindex_opt text '\n' with
+  | None when String.starts_with ~prefix:progress_prefix text -> (None, true)
+  | Some i when i > 0 && text.[i - 1] = '\n'
+                && String.starts_with ~prefix:progress_prefix
+                     (String.sub text (i + 1) (String.length text - i - 1)) ->
+      (Some (String.sub text 0 (i - 1)), true)
+  | _ -> (Some text, false)
+
+let description_block node =
+  let id block = Edn_util.get_int64 block "db/id" in
+  Option.bind (Edn_util.get node.raw description) (fun ref_ ->
+    Option.bind (id ref_) (fun target ->
+      List.find_opt (fun child -> id child.raw = Some target) node.children))
+
+let without_progress node =
+  (* Description text is stored as a property value child. Keep the original
+     outline (including the value's identity) while a status line is present. *)
+  match description_block node with
+  | Some block ->
+      (match Option.map split_progress (Edn_util.get_string block.raw "block/title") with
+      | Some (None, true) ->
+          { node with raw = Edn_util.remove description node.raw;
+            children = List.filter (fun child -> child.uuid <> block.uuid) node.children }
+      | Some (Some original, true) ->
+          let children = List.map (fun child ->
+            if child.uuid <> block.uuid then child
+            else { child with raw = Edn_util.assoc "block/title" (Edn_util.string original) child.raw })
+            node.children
+          in
+          { node with children }
+      | _ -> node)
+  | None -> node
+
+let progress_op config repo node summary =
+  let target = Edn_util.vector [ Edn_util.uuid node.uuid ] in
+  let progress_line = Option.map (( ^ ) progress_prefix) summary in
+  let op method_ args = Edn_util.vector [ kw method_; Edn_util.vector args ] in
+  match Edn_util.get node.raw description, description_block node, progress_line with
+  | None, _, Some text ->
+      Cli_effect.pure (Some (op "batch-set-property"
+        [ target; kw description; Edn_util.string text; Edn_util.map [] ]))
+  | Some _, Some block, _ ->
+      (match Edn_util.get_string block.raw "block/title" with
+      | None -> Cli_effect.pure None
+      | Some text ->
+          let original, has_progress = split_progress text in
+          let next =
+            match progress_line, original with
+            | Some line, Some original -> Some (original ^ "\n\n" ^ line)
+            | Some line, None -> Some line
+            | None, _ -> original
+          in
+          if next = Some text || (progress_line = None && not has_progress) then Cli_effect.pure None
+          else
+            (* A Description can also point to a shared block. Edit only a
+               property value created for and still owned by this root. *)
+            query config repo
+              "[:find ?block . :in $ ?uuid ?property ?root :where
+                [?block :block/uuid ?uuid] [?p :db/ident ?property]
+                [?block :logseq.property/created-from-property ?p]
+                [?owner :block/uuid ?root] [?owner ?property ?block]
+                (not-join [?block ?owner ?property]
+                  [?other ?property ?block] [(not= ?owner ?other)])]"
+              [ Edn_util.uuid block.uuid; kw description; Edn_util.uuid node.uuid ]
+            |> Cli_effect.map (fun result ->
+                Option.map (fun _ ->
+                  match next with
+                  | None -> op "batch-remove-property" [ target; kw description ]
+                  | Some title ->
+                      let value = Edn_util.map
+                        [ kw "block/uuid", Edn_util.uuid block.uuid;
+                          kw "block/title", Edn_util.string title ]
+                      in
+                      op "logseq.outliner/save-block-input" [ value; Edn_util.map [] ])
+                  (Edn_util.as_int64 result)))
+  | _ -> Cli_effect.pure None
+
 let input_uuids nodes =
   let rec collect ids node = List.fold_left collect (node.uuid :: ids) node.children in
   List.fold_left collect [] nodes
