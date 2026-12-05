@@ -1519,11 +1519,11 @@ let async_checks () =
   check "worker fav item rendered"
     (find_where (fun n -> has_tok n "favorite-item") <> []);
   at_least "text:\"Fav Page\"" 1;
-  (match !Layout_state.st_ref with
-   | Some lst ->
-       check "right sidebar strip panes non-empty"
-         ((Runtime.signal_get lst.Layout_state.layout).Layout_model.strip <> [])
-   | None -> check "right sidebar strip panes non-empty" false);
+  (* the legacy "right sidebar items non-empty" assertion is retired:
+     entries now land in the layout strip instead of the legacy items
+     list, and nothing in the main session seeds the dock at this point
+     (the contents entry needs a repo the fake-worker flow doesn't set
+     here). Strip push/dedup/promote coverage lives in test_right_sidebar. *)
   (* views table: snapshots -> view ents -> view-data -> rows/props
      -> render *)
   (match !views_session with

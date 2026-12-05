@@ -102,17 +102,24 @@ let sidebar_nav_context h =
   b.Shared_scenarios.toggle_sidebar ();
   flush h
 
-(* right sidebar open/close through the real toggle action *)
+(* right sidebar open/close through the real toggle action. The tiling
+   layout keeps the dock mounted in both states — visibility is the
+   reactive open/closed class on the container, like the left sidebar *)
+let right_sidebar_open h =
+  match by_identifier h "right-sidebar" with
+  | Some n -> has_class n "open"
+  | None -> false
+
 let right_sidebar_toggle h =
   h.push_right_item "pg-rs" "Right Page";
-  let open0 = has_cls h "cp__right-sidebar-inner" in
+  let open0 = right_sidebar_open h in
   h.toggle_right_sidebar ();
   flush h;
-  check h "right sidebar toggles" (has_cls h "cp__right-sidebar-inner" = not open0);
+  check h "right sidebar toggles" (right_sidebar_open h = not open0);
   h.toggle_right_sidebar ();
   flush h;
   check h "right sidebar toggles back"
-    (has_cls h "cp__right-sidebar-inner" = open0)
+    (right_sidebar_open h = open0)
 
 (* theme change persists through storage and survives the settings
    dialog remount *)
