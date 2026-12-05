@@ -172,7 +172,7 @@ let create_memory_page_op ~(bot_page : page) uuid =
      tag or page cannot shadow the registered Bot page. *)
   Add.create_page_op (bot_page.uuid ^ "/memory") uuid
 
-let memory config repo ~(bot_page : page) =
+let memory_page config repo ~(bot_page : page) =
   query config repo
     "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?bot :where
       [?p :block/parent ?bot] [?p :block/name \"memory\"]
@@ -182,11 +182,15 @@ let memory config repo ~(bot_page : page) =
     [ Edn_util.int64 bot_page.id ]
   >>= fun result ->
   match values result with
-  | [] -> Cli_effect.pure (None, [])
-  | [ value ] ->
-      let page = page value in
-      Cli_effect.map (fun nodes -> (Some page, nodes)) (children config repo page)
+  | [] -> Cli_effect.pure None
+  | [ value ] -> Cli_effect.pure (Some (page value))
   | _ -> failwith "More than one active memory page under the Bot page"
+
+let memory config repo ~bot_page =
+  memory_page config repo ~bot_page >>= function
+  | None -> Cli_effect.pure (None, [])
+  | Some page ->
+      Cli_effect.map (fun nodes -> (Some page, nodes)) (children config repo page)
 
 let is_empty_leaf node =
   node.children = []
@@ -326,3 +330,13 @@ let commit config repo ~revision ops =
   in
   Add.apply_outliner_ops config repo (Vec.singleton guard)
   |> Cli_effect.map (fun result -> Option.get (Edn_util.get_bool result "result"))
+
+let rec ensure_memory_page config repo ~bot_page =
+  revision config repo >>= fun revision ->
+  memory_page config repo ~bot_page >>= function
+  | Some _ -> Cli_effect.pure ()
+  | None ->
+      let op = create_memory_page_op ~bot_page (Add.generate_uuid ()) in
+      commit config repo ~revision (Vec.singleton op) >>= fun committed ->
+      if committed then Cli_effect.pure ()
+      else ensure_memory_page config repo ~bot_page

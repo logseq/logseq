@@ -112,7 +112,7 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 ## Tips
 
 - `query list` returns both built-ins and `custom-queries` from `cli.edn`.
-- `bot listen --bot <name>` registers a page named `<name>` with `#bot` and processes top-level Journal blocks that reference it. Each block has a persistent session, and its bot reads `[[<name>/memory]]`.
+- `bot listen --bot <name>` registers a page named `<name>` with `#bot`, ensures `[[<name>/memory]]` exists, and processes top-level Journal blocks that reference the Bot page. Each block has a persistent session.
 - `show --id` and `remove block --id` accept one positive db/id or a bracketed list such as `'[123,456]'`. Their id parser splits integers on commas or whitespace; it does not parse EDN.
 - `upsert block` enters update mode when `--id` or `--uuid` is provided.
 - If `logseq` reports that it doesn’t have read/write permission for `root-dir`, then check filesystem permissions or set `LOGSEQ_CLI_ROOT_DIR`.

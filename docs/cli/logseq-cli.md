@@ -191,7 +191,7 @@ logseq bot listen --graph work --bot review --workspace ~/projects/release
 
 Reference the bot page with `[[review]]` in a top-level block in today's Journal. The listener resumes saved sessions on startup. For blocks already present at startup without a saved session, it records their current content and waits for an edit or a new child block. Newly added requests run as soon as the listener sees them. Each top-level block runs in its own session, and sessions run concurrently. Edits and new child blocks steer the current turn until its reply is written. Later changes continue in the same session. The listener appends important results as child blocks. A block referencing the bot page can start work automatically in the configured workspace. If you omit `--workspace`, the listener creates a workspace in that bot's graph-local state directory.
 
-The listener reads `[[review/memory]]`, a child page of `[[review]]`, each turn. You can edit that page directly. The listener creates it when it first saves memory, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
+At startup, the listener creates `[[review/memory]]`, a child page of `[[review]]`, if it is missing. You can edit the page directly. The listener reads it each turn, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash

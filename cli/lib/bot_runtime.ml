@@ -279,6 +279,7 @@ let listen cli_config bot =
        | Error error -> Cli_effect.pure (Error error)
        | Ok config ->
            Bot_graph.register_page config bot.repo bot.name >>= fun bot_page ->
+           Bot_graph.ensure_memory_page config bot.repo ~bot_page >>= fun () ->
            connected := true;
            first_observation config bot.repo ~bot_page >>= fun roots ->
            let baseline =
