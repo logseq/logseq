@@ -19,7 +19,7 @@ val iter_instances : (string -> t -> unit) -> unit
 val forget_instance : t -> unit
 val close_hook_ref : (t -> unit) ref
 val has_subscription : t -> Plugin_protocol.event_kind -> bool
-val fire_event : t -> Plugin_protocol.event_kind -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services -> unit
+val fire_event : ?writes:Plugin_broker.write_services -> t -> Plugin_protocol.event_kind -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services -> unit
 val invoke_event : ?writes:Plugin_broker.write_services -> t -> slot:int -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
 val surfaces : t -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list

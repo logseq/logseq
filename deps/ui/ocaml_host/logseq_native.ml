@@ -2465,7 +2465,69 @@ let () =
           ; scale = (fun () -> !scale_cell)
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
-          ~target ~transparent ()));
+          ~target:(target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+  let plugin_surface_target_available plugin_id surface_key =
+    match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
+    | None -> false
+    | Some id -> Option.is_some (Lui_host.layout_rect host id)
+  in
+  Plugin_broker.surface_export_png_hook :=
+    (fun plugin surface_key filename ->
+      let plugin_id = Plugin_protocol.plugin_id_value plugin in
+      let filename =
+        if String.ends_with ~suffix:".png" filename then filename
+        else filename ^ ".png"
+      in
+      if not (plugin_surface_target_available plugin_id surface_key) then Error Plugin_protocol.Unsupported
+      else
+        (* Raster export re-layouts and repaints the target and can cost far
+           longer than QuickJS's activation wall-clock budget. The returned
+           closure is invoked only after the invocation is retired; its timer
+           then keeps even that post-invocation handoff out of the finish path.
+           The save dialog is fire-and-forget through files_download_binary. *)
+        Ok (fun () ->
+          ignore (Host.set_timeout (fun () ->
+            match
+              Host_webviews.with_passive_paints webviews (fun () ->
+                Host_export_png.render
+                  { Host_export_png.store = store_of
+                  ; scale = (fun () -> !scale_cell)
+                  ; images
+                  ; live_rect = (fun id -> Lui_host.layout_rect host id) }
+                  ~target:(`Plugin_surface (plugin_id, surface_key)) ~transparent:false ())
+            with
+            | Some (bytes, _, _) ->
+                Ui_services.files_download_binary ~filename ~mime:"image/png" bytes
+            | None -> warn "plugin surface PNG export failed: %s/%s" plugin_id surface_key) 0)));
+  Plugin_broker.surface_export_svg_hook :=
+    (fun plugin surface_key tree filename ->
+      let plugin_id = Plugin_protocol.plugin_id_value plugin in
+      let filename =
+        if String.ends_with ~suffix:".svg" filename then filename
+        else filename ^ ".svg"
+      in
+      match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
+      | None -> Error Plugin_protocol.Unsupported
+      | Some id ->
+          (match Lui_host.layout_rect host id with
+           | None -> Error Plugin_protocol.Unsupported
+           | Some live ->
+               let width = live.Lui_scene.w /. !scale_cell in
+               let height = live.Lui_scene.h /. !scale_cell in
+               if width < 1. || height < 1. then Error Plugin_protocol.Unsupported
+               else
+                 (* The immutable declarative tree and live viewport dimensions
+                    are captured at request time. As with PNG, serialization is
+                    returned as a post-invocation operation and then timer-deferred. *)
+                 Ok (fun () ->
+                   ignore
+                     (Host.set_timeout
+                        (fun () ->
+                          match Host_export_svg.render ~width ~height tree with
+                          | Some svg ->
+                              Ui_services.files_download_binary ~filename ~mime:"image/svg+xml" svg
+                          | None -> warn "plugin surface SVG export failed: %s/%s" plugin_id surface_key)
+                        0))));
   Daemon_client.boot_mark "host ready";
   List.iter (fun property ->
     Lui_store.set_extension_prop_mask store ~identifier:"logseq-editor" ~property
@@ -3012,6 +3074,38 @@ let () =
             [ Focus_changed 0 ]
         | _ -> []
       end else
+      let plugin_wheel_owned input =
+        let dispatch delta_x delta_y ctrl shift alt meta =
+          let x, y = Ui.pointer ui in
+          let scale = !scale_cell in
+          let rec find_canvas = function
+            | [] -> None
+            | node :: rest -> (
+                match Lui_query.data_attr store node "data-plugin-canvas-wheel" with
+                | Some key -> Some (node, key)
+                | None -> find_canvas rest)
+          in
+          match find_canvas (hit_path ~spatial:(spatial_index ()) store rects
+            ~x:(x *. scale) ~y:(y *. scale)) with
+          | None -> false
+          | Some (node, key) ->
+              let r = Rects.get rects node in
+              Plugin_surface_view.dispatch_wheel key
+                ~x:(x -. (r.Lui_scene.x /. scale))
+                ~y:(y -. (r.Lui_scene.y /. scale))
+                ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta
+        in
+        match input with
+        | Input.Wheel (delta_x, delta_y) -> dispatch delta_x delta_y false false false false
+        | Input.Wheel_mods (delta_x, delta_y, mods) ->
+            dispatch delta_x delta_y mods.Input.ctrl mods.Input.shift mods.Input.alt mods.Input.meta
+        | _ -> false
+      in
+      if plugin_wheel_owned input then begin
+        on_component_input ();
+        invalidate_component_paint ();
+        []
+      end else
       match input with
       | Input.Key_down (key, mods, false) when selection_bar_owns_escape key mods ->
           (* The selection action bar is app-controlled chrome, not a modal
@@ -3244,7 +3338,40 @@ let () =
     Lui_store.bool_prop store node "pointer-capture" in
   let rec apply_action = function
     | Dispatch ev ->
-      (match ev with
+      (* LUI pointer details are window-space logical positions. Plugin
+         canvas callbacks deliberately expose canvas-local coordinates, so
+         translate details targeted at the canvas before dispatching them
+         into the UI runtime. Captured moves retain the same target and use
+         the same conversion even when the pointer leaves the canvas. *)
+      let local_canvas_detail node detail =
+        if Lui_store.string_prop store node "style-class" = Some "plugin-canvas"
+        then begin
+          let r = Rects.get rects node in
+          let scale = !scale_cell in
+          { detail with
+            Lui_protocol.x = detail.Lui_protocol.x -. (r.Lui_scene.x /. scale)
+          ; y = detail.Lui_protocol.y -. (r.Lui_scene.y /. scale) }
+        end
+        else detail
+      in
+      let raw_ev = ev in
+      let ev =
+        match ev with
+        | Lui_protocol.PointerDown (node, detail) ->
+            Lui_protocol.PointerDown (node, local_canvas_detail node detail)
+        | PointerMove (node, detail) ->
+            PointerMove (node, local_canvas_detail node detail)
+        | PointerUp (node, detail) ->
+            PointerUp (node, local_canvas_detail node detail)
+        | PointerCancel (node, detail) ->
+            PointerCancel (node, local_canvas_detail node detail)
+        | _ -> ev
+      in
+      (* Capture bookkeeping must keep the host's original window-space
+         detail. Cancellation re-enters dispatch through this same
+         translation, so storing the already-localized detail would
+         subtract the canvas origin twice. *)
+      (match raw_ev with
        | Lui_protocol.PointerDown (node, detail)
          when detail.button = 0 ->
            captured_pointer :=
@@ -3286,9 +3413,9 @@ let () =
         | PointerEnter _ -> "PointerEnter"
         | PointerLeave _ -> "PointerLeave"
         | ContextMenuPress _ -> "ContextMenuPress"
+        | FrameChanged _ -> "FrameChanged"
         | Load _ -> "Load"
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
-        | FrameChanged _ -> "FrameChanged"
       in
       let node = Lui_protocol.event_node ev in
       (match Lui_store.string_prop store node "style-class" with

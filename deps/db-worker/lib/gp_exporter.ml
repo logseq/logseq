@@ -7021,6 +7021,7 @@ let export_file_graph_steps (conn : conn) (config : (attr * value) list)
          notify_user = options.notify_user
        ; set_ui_state = options.set_ui_state
        ; rpath_key = options.rpath_key
+       ; import_state = doc_options.import_state
        ; import_watchdog = options.import_watchdog }
    | None -> Eff.pure ())
   >>= fun () ->

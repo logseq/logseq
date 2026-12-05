@@ -1958,6 +1958,29 @@ let test_import_file_graph_reports_lazy_read_failure () =
    with Dispatcher.Exn_info _ ->
      check "import lazy read failure raises" true)
 
+(* An asset that disappears or becomes unreadable after directory selection
+   must surface as an import issue instead of being silently omitted. *)
+let test_import_file_graph_reports_asset_read_failure () =
+  let repo = fresh_repo () in
+  let conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn repo conn;
+  let files =
+    Wire.Array
+      [ import_config_file
+      ; Wire.Map
+          [ kw "path", Wire.String "assets/missing.png"
+          ; kw "fs-path", Wire.String "/nonexistent/path/missing.png" ] ]
+  in
+  let result =
+    api "import-file-graph" [ Wire.String repo; import_config_file; files; Wire.Map [] ]
+  in
+  check "unreadable asset is an ignored asset"
+    (wire_field "ignored-assets-count" result = Some (Wire.Int 1));
+  check "unreadable asset marks import completed with errors"
+    (match wire_field "status" result with
+     | Some (Wire.String s) | Some (Wire.Keyword s) -> s = "completed-with-errors"
+     | _ -> false)
+
 (* (deftest import-file-graph-stores-page-refs-and-progress-test ...) —
    the :file/content-bearing path imports in-memory and broadcasts
    import ui-state progress. *)
@@ -3603,6 +3626,8 @@ let cases =
       test_import_file_graph_honors_pending_cancellation
   ; Alcotest.test_case "import-file-graph-reports-lazy-read-failure-test" `Quick
       test_import_file_graph_reports_lazy_read_failure
+  ; Alcotest.test_case "import-file-graph-reports-asset-read-failure" `Quick
+      test_import_file_graph_reports_asset_read_failure
   ; Alcotest.test_case "import-file-graph-stores-page-refs-and-progress-test" `Quick
       test_import_file_graph_stores_page_refs_and_progress
   ; Alcotest.test_case "transact-failed-logs-tx-count-not-tx-data-test" `Quick

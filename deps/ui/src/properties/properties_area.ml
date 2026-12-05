@@ -889,9 +889,7 @@ let page_fetch ~uuid ~is_tag ~db_id (publish : S.area_data -> unit) :
       ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
   in
   let raw_rows, hidden = D.split_display wire in
-  let _l, _b, panel_rows =
-    partition_rows (List.filter S.is_panel_row raw_rows)
-  in
+  let panel_rows = List.filter S.is_panel_row raw_rows in
   let* class_rows =
     if is_tag then
       let* w = D.class_properties (D.uuid_ref uuid) in
@@ -1048,8 +1046,7 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
             ~sidebar:(not tag_dialog) ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
         in
         let rows, hidden = D.split_display wire in
-        let rows = List.filter S.is_panel_row rows in
-        let _l, _below, panel_rows = partition_rows rows in
+        let panel_rows = List.filter S.is_panel_row rows in
         let* class_rows =
           if is_tag then
             let* w = D.class_properties (D.uuid_ref uuid) in

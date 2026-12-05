@@ -91,6 +91,7 @@ let file_of_json (f : Js.Json.t) : Ui_services.file =
   ; file_relative_path = Dom_ext.str_prop "relative-path" f
   ; file_last_modified =
       Option.bind (jfield "last-modified" f) Js.Json.decodeNumber
+  ; file_fs_path = Dom_ext.str_prop "path" f
   ; file_text =
       (fun () ->
         task_of

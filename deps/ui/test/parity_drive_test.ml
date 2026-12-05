@@ -2076,7 +2076,7 @@ type snapshot =
   ; cmdk_st : Cmdk_state.t option
   ; cmdk_svs : Cmdk_services.t option
   ; popups : Popups_state.t option
-  ; views_stack : Views_popup.popup list Signal.state option
+  ; views_stack : (Signal.scheduler * Views_popup.popup list Signal.state) list
   ; overlays : Properties_state.view_overlay list Signal.state option
   ; editor_cmds : Editor_commands.popup option
   ; editor_popup_vs : Editor_commands.popup option Signal.state option }
@@ -2100,7 +2100,7 @@ let snapshot () =
   ; cmdk_st = !Cmdk_state.latest_st
   ; cmdk_svs = !Cmdk_state.services_ref
   ; popups = !P.active
-  ; views_stack = !Views_popup.stack_st
+  ; views_stack = !Views_popup.stack_cells
   ; overlays = !Properties_state.view_overlays_state
   ; editor_cmds = !Editor_commands.active
   ; editor_popup_vs = !Editor_commands.popup_vs }
@@ -2130,7 +2130,7 @@ let restore snap =
   Cmdk_state.latest_st := snap.cmdk_st;
   Cmdk_state.services_ref := snap.cmdk_svs;
   P.active := snap.popups;
-  Views_popup.stack_st := snap.views_stack;
+  Views_popup.stack_cells := snap.views_stack;
   Properties_state.view_overlays_state := snap.overlays;
   Editor_commands.active := snap.editor_cmds;
   Editor_commands.popup_vs := snap.editor_popup_vs

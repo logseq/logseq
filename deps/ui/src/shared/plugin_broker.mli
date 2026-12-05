@@ -81,6 +81,8 @@ val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
 val surface_change_hook : (unit -> unit) ref
 val bullet_threading_hook : (Plugin_protocol.bullet_threading_config -> unit) ref
 val surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref
+val surface_export_png_hook : (Plugin_protocol.plugin_id -> string -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
+val surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.node -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
 val settings_event_hook : (Plugin_protocol.plugin_id -> unit) ref
 val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) ref
 val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list -> unit) ref

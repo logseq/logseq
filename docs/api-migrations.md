@@ -996,3 +996,62 @@ Graph restores verify each entry's CRC-32 before writing its contents. A
 checksum mismatch in `db.sqlite` fails the restore. A mismatch in an
 attachment is reported as skipped. Verification yields between chunks so
 the app can process input while checking large entries.
+
+## Plugin navigation history requests
+
+QuickJS plugins can call `logseq.App.navigateBack()` and
+`logseq.App.navigateForward()`. These requests invoke the host's existing
+navigation-history operations, equivalent to the `go/backward` and
+`go/forward` commands. They resolve with no value after the host accepts
+the request; they do not report whether history existed for either
+direction. Older hosts reject the calls as `Unsupported`, so plugins that
+target those hosts must treat history navigation as unavailable rather
+than emulating it themselves.
+
+## Plugin vector, overlay and input nodes
+
+Portable QuickJS surfaces now include five closed-vocabulary nodes:
+`ui.circle({diameter, fill, stroke?, strokeWidth?})` paints a small vector
+circle in logical pixels; `ui.slider({value, label, onChange})` edits a
+normalized scalar in the inclusive range 0 through 1 and reports
+`{value}`; `ui.overlay(children)` uses its first child as layout content
+and layers later children above it; `ui.align({alignment, child})` chooses
+where a later overlay child sits; and
+`ui.hoverable({child, opacity?, onHover})` reports pointer enter and leave
+as `{hovered}`. Overlay alignment values are kebab-case positions such as
+`top-leading`, `center`, and `bottom-trailing`. Existing plugins do not
+need migration. Older hosts reject these node types as unknown nodes.
+
+Text nodes accept optional `lineHeight` in logical pixels in addition to
+`size` and `weight`. For example,
+`ui.text({content, size: 16, weight: 300, lineHeight: 20})`. Hosts that
+do not implement the field reject it as an unknown key.
+
+## Frameless plugin popup surfaces
+
+`logseq.UI.popup` surface descriptors accept optional
+`chrome: "framed" | "frameless"`. The default remains `"framed"`, with
+host padding, border, title header, and shadow. `"frameless"` suppresses
+that visual chrome while retaining the title as surface metadata; it is
+intended for viewport-fraction overlays whose plugin content owns all
+controls. For example:
+`logseq.UI.popup({key: "main", title: "Map", width: 1, height: 1, chrome: "frameless"}, view)`.
+Older hosts reject descriptors containing `chrome` as unknown fields.
+
+## Plugin surface SVG export and asynchronous raster export
+
+QuickJS plugins can call `logseq.UI.exportSurfaceSvg(surfaceKey, filename)`
+to save the first typed canvas in a plugin-owned surface as SVG. The method
+uses wire operation 55 and requires the same `editor-command` capability as
+`exportSurfacePng`. It resolves after the host accepts the export request;
+serialization and the platform save dialog are host-side asynchronous work,
+so a successful resolution does not mean the user has already chosen a
+destination. Older hosts reject the call as `Unsupported`.
+
+`exportSurfacePng` keeps its existing operation 54 signature but now uses the
+same acceptance semantics: the host validates ownership and filename shape
+inside the invocation, then starts rasterization only after that invocation
+is retired. Plugins should therefore treat both methods as fire-and-forget
+export requests rather than completion notifications. A plugin that must know
+whether export is available should still catch `Unsupported` or
+`Invalid_request`; there is no user-cancellation or write-completion event.

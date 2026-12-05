@@ -420,6 +420,11 @@ let row_window (d : view_data) ~start ~stop : row_window =
         groups gs);
     { rows = List.rev !rows; headers = List.rev !headers }
 
+let query_property_idents (v : W.t) : string list option =
+  match W.get v "properties" with
+  | Some props -> Some (List.filter_map ident_of_value (W.elems props))
+  | None -> None
+
 let decode_view_data (v : W.t) : view_data =
   match v with
   | W.Map _ -> (
@@ -489,8 +494,7 @@ let decode_view_data (v : W.t) : view_data =
                  kvs
            | _ -> ());
           let qprops =
-            W.elems (Option.value (W.get v "properties") ~default:W.Nil)
-            |> List.filter_map ident_of_value
+            Option.value (query_property_idents v) ~default:[]
           in
           VFlat
             { rows = uuids_of (Option.value (W.get v "rows") ~default:W.Nil)

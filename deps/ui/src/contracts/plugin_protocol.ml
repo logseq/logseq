@@ -1,7 +1,7 @@
 type plugin_id = string
 type callback_id = { owner : int; slot : int }
 type command_descriptor = { key : string; label : string }
-type chrome_kind = Chrome_toolbar | Chrome_shortcut
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
 type chrome_descriptor = {
   chrome_kind : chrome_kind;
   chrome_key : string;
@@ -51,10 +51,20 @@ type settings_entry = {
   settings_default : Json.t option;
 }
 type surface_kind = Panel | Popup
+type surface_chrome = Framed | Frameless
 type surface_descriptor = {
   surface_key : string;
   surface_title : string;
   surface_kind : surface_kind;
+  surface_chrome : surface_chrome;
+  (* optional popup size as a fraction of the host viewport, in (0, 1].
+     Absent means the host default: small anchored popovers for toolbar
+     popups. Plugins with canvas-scale content (mindmaps, calendars sized
+     by the user rather than by an anchor) request a large surface here —
+     the original web plugins opened as near-fullscreen overlays, and a
+     300px anchored popover makes them unusable. *)
+  surface_width : float option;
+  surface_height : float option;
 }
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
 type asset_encoding = Asset_utf8 | Asset_base64
@@ -62,7 +72,7 @@ type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
   | Navigate_journal of string
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -98,12 +108,16 @@ type request =
   | Register_surface of surface_descriptor
   | Set_ui_tree of string * Json.t
   | Set_surface_visible of string * bool
+  | Export_surface_png of string * string
+  | Export_surface_svg of string * string
   | Set_bullet_threading of bullet_threading_config
   | Register_settings_schema of settings_entry list
   | Get_settings
   | Update_setting of string * Json.t
   | Navigate of navigation_target
   | Open_sidebar of navigation_target
+  | Navigate_backward
+  | Navigate_forward
   | Get_host_info
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
@@ -128,6 +142,7 @@ type reply =
   | Callback_allocated of int
   | Surface_registered
   | Ui_tree_updated
+  | Surface_exported
   | Settings_schema_registered
   | Settings of Json.t
   | Setting_updated
@@ -291,10 +306,29 @@ let surface_descriptor value =
       | Some (Json.String key), Some (Json.String title)
         when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
           match Json.get "kind" value with
-          | None | Some (Json.String "panel") ->
-              Ok { surface_key = key; surface_title = title; surface_kind = Panel }
-          | Some (Json.String "popup") ->
-              Ok { surface_key = key; surface_title = title; surface_kind = Popup }
+          | None | Some (Json.String "panel") | Some (Json.String "popup") as kind -> (
+              let fraction name =
+                match Json.get name value with
+                | None -> Ok None
+                | Some (Json.Number n) when n > 0. && n <= 1. -> Ok (Some n)
+                | Some _ -> Error Invalid_request
+              in
+              let chrome =
+                match Json.get "chrome" value with
+                | None | Some (Json.String "framed") -> Ok Framed
+                | Some (Json.String "frameless") -> Ok Frameless
+                | Some _ -> Error Invalid_request
+              in
+              match fraction "width", fraction "height", chrome with
+              | Ok width, Ok height, Ok chrome ->
+                  let kind =
+                    match kind with
+                    | Some (Json.String "popup") -> Popup
+                    | _ -> Panel
+                  in
+                  Ok { surface_key = key; surface_title = title; surface_kind = kind;
+                       surface_chrome = chrome; surface_width = width; surface_height = height }
+              | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
@@ -319,6 +353,9 @@ let valid_asset_path path =
 (* the empty path lists the assets root — valid only for List_assets *)
 let valid_asset_dir path = path = "" || valid_asset_path path
 let surface_kind_of descriptor = descriptor.surface_kind
+let surface_chrome_of descriptor = descriptor.surface_chrome
+let surface_width_of descriptor = descriptor.surface_width
+let surface_height_of descriptor = descriptor.surface_height
 let valid_settings_key key =
   String.length key >= 1 && String.length key <= 64
   && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -448,6 +485,7 @@ let chrome_descriptor value =
             let chrome_kind =
               if kind = "toolbar" then Some Chrome_toolbar
               else if kind = "shortcut" then Some Chrome_shortcut
+              else if kind = "command-palette" then Some Chrome_command_palette
               else None in
             match chrome_kind with
             | None -> Error Invalid_request
@@ -458,7 +496,7 @@ let chrome_descriptor value =
                   Error Invalid_request
                 else if (match icon with Some i -> not (valid_icon i) | None -> false) then
                   Error Invalid_request
-                else if chrome_kind = Chrome_toolbar && binding <> None then
+                else if (chrome_kind = Chrome_toolbar || chrome_kind = Chrome_command_palette) && binding <> None then
                   Error Invalid_request
                 else
                   Ok { chrome_kind; chrome_key = key; chrome_label = label; chrome_binding = binding; chrome_icon = icon })
@@ -470,7 +508,10 @@ let chrome_kind_of descriptor = descriptor.chrome_kind
 let chrome_label_of descriptor = descriptor.chrome_label
 let chrome_binding_of descriptor = descriptor.chrome_binding
 let chrome_icon_of descriptor = descriptor.chrome_icon
-let chrome_kind_name = function Chrome_toolbar -> "toolbar" | Chrome_shortcut -> "shortcut"
+let chrome_kind_name = function
+  | Chrome_toolbar -> "toolbar"
+  | Chrome_shortcut -> "shortcut"
+  | Chrome_command_palette -> "command-palette"
 
 let editing_context ~block_uuid ~text =
   let uuid_valid = String.length block_uuid = 36 &&
@@ -723,6 +764,7 @@ let event_kind_of_string = function
   | "settings" -> Ok Event_settings_changed
   | "theme" -> Ok Event_theme_changed
   | "graph" -> Ok Event_graph_changed
+  | "key" -> Ok Event_key
   | _ -> Error Invalid_request
 
 (* asset writes carry payloads far beyond the generic message budget, so
@@ -750,6 +792,13 @@ let decode_asset_request operation value =
   | 52, Json.Array [|Json.String path|] when valid_asset_dir path -> Ok (List_assets path)
   | 53, Json.Array [|Json.String path|] when valid_asset_path path -> Ok (Delete_asset path)
   | _ -> Error Invalid_request
+
+let valid_export_filename name =
+  let n = String.length name in
+  n >= 1 && n <= 120
+  && String.for_all (fun c ->
+       let code = Char.code c in
+       code >= 32 && c <> '/' && c <> '\\') name
 
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
@@ -857,6 +906,12 @@ let decode_request ~operation value =
       Ok (Set_ui_tree (key, tree))
   | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
       Ok (Set_surface_visible (key, visible))
+  | 54, Json.Array [|Json.String key; Json.String filename|]
+    when valid_surface_key key && valid_export_filename filename ->
+      Ok (Export_surface_png (key, filename))
+  | 55, Json.Array [|Json.String key; Json.String filename|]
+    when valid_surface_key key && valid_export_filename filename ->
+      Ok (Export_surface_svg (key, filename))
   | 47, Json.Array [|config|] ->
       (match config with
        | Json.Object fields ->
@@ -883,12 +938,14 @@ let decode_request ~operation value =
   | 40, Json.Array [|Json.String key; value|] when valid_settings_key key ->
       let* () = validate_value value in Ok (Update_setting (key, value))
   | 43, Json.Array [||] -> Ok Get_host_info
+  | 48, Json.Array [||] -> Ok Navigate_backward
+  | 49, Json.Array [||] -> Ok Navigate_forward
   | (41 | 42) as operation, Json.Array [|target|] ->
       let* target = navigation_target target in
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -913,7 +970,7 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Event_subscribed -> Json.Null
+  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Event_subscribed -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value | Host_info value

@@ -17,10 +17,22 @@ type color = string (* semantic token name or #rrggbb/#rrggbbaa literal *)
 type text_style = {
   size : float option;
   weight : int option; (* 100..900 *)
+  line_height : float option; (* logical px *)
   color : color option;
   mono : bool;
   align : string option; (* "start" | "center" | "end" — default host start *)
 }
+
+type overlay_alignment =
+  | Top_leading
+  | Top
+  | Top_trailing
+  | Leading
+  | Center
+  | Trailing
+  | Bottom_leading
+  | Bottom
+  | Bottom_trailing
 
 (* Event targets are opaque callback slot references. Ownership is not
    part of the wire form: a tree arrives from exactly one plugin, so every
@@ -29,6 +41,21 @@ type text_style = {
 type callback_ref = int
 
 type button_variant = Default | Primary | Outline | Ghost | Destructive
+
+(* Path geometry is typed data. Plugins never supply SVG path strings:
+   the host owns both the coordinate semantics and the concrete paint
+   primitive on each platform. *)
+type path_command =
+  | Move_to of { x : float; y : float }
+  | Line_to of { x : float; y : float }
+  | Cubic_to of {
+      x1 : float;
+      y1 : float;
+      x2 : float;
+      y2 : float;
+      x : float;
+      y : float;
+    }
 
 type node =
   | Text of { content : string; style : text_style }
@@ -47,17 +74,103 @@ type node =
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
   | Link of { label : string; url_target : string }
-  | Column of { gap : int; padding : int; cross : string option; children : node array }
-  | Row of { gap : int; padding : int; cross : string option; children : node array }
+  | Image of {
+      image_source : string;
+      alt : string;
+      width : int option;
+      height : int option;
+      min_width : int option;
+      min_height : int option;
+      max_width : int option;
+      max_height : int option;
+    }
+    (* raster/vector image content. [image_source] is either an http(s)
+       URL or asset:<path>, where path is confined to the open graph's
+       asset store by the same validation as plugin asset reads. *)
+  | Math of { tex : string; display : bool; color : color option; font_size : float option }
+    (* host-typeset KaTeX math; the host owns the platform rendering
+       pipeline and falls back to source text when typesetting fails *)
+  | Circle of {
+      diameter : int;
+      fill : color;
+      stroke : color option;
+      stroke_width : float;
+    }
+    (* vector circle primitive for color swatches, collapse affordances and
+       other compact indicators; geometry is host-painted, never text *)
+  | Slider of { value : float; label : string; on_change : callback_ref }
+    (* normalized 0..1 scalar input; callers own any mapping into their
+       domain units so the host control stays platform-native *)
+  | Overlay of { alignment : overlay_alignment; children : node array }
+    (* first child is the layout base; later children float above it
+       without affecting layout. Aligned children choose their own edge or
+       corner, others use the overlay's default alignment. *)
+  | Aligned of { alignment : overlay_alignment; child : node }
+  | Hoverable of { child : node; opacity : float; on_hover : callback_ref }
+    (* pointer-enter/leave wrapper. Opacity is ordinary reactive tree data,
+       so a plugin can implement hover-reveal without learning pointer
+       coordinates or owning platform input state. *)
+  | Column of {
+      gap : int;
+      padding : int;
+      cross : string option;
+      background : color option;
+      border_color : color option;
+      border_width : int;
+      corner_radius : int;
+      shadow : bool;
+      children : node array;
+    }
+  | Row of {
+      gap : int;
+      padding : int;
+      cross : string option;
+      background : color option;
+      border_color : color option;
+      border_width : int;
+      corner_radius : int;
+      shadow : bool;
+      children : node array;
+    }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
   | Scroll of { child : node }
   | Divider
   | Spacer of { size : length }
   | Progress of { value : float } (* 0..1 *)
+  | Block of { uuid : string; editable : bool }
+    (* host-rendered outliner block embed: the plugin names a block by
+       uuid, the host renders and edits it with the same machinery the
+       sidebar uses — plugins never reimplement block rendering *)
+  | Canvas of {
+      children : canvas_child array;
+      background : color option;
+      offset_x : float;
+      offset_y : float;
+      scale : float;
+      pan_enabled : bool;
+      on_pointer : callback_ref option;
+      on_wheel : callback_ref option;
+      on_viewport : callback_ref option;
+      on_measure : callback_ref option;
+    }
+    (* drawing surface with its own top-left-origin coordinate space.
+       Every child is explicitly positioned; declarative subtrees and
+       connector paths compose in document order. *)
+
+and canvas_child =
+  | Canvas_node of { key : string; x : float; y : float; measure : bool; child : node }
+  | Canvas_path of {
+      key : string;
+      x : float;
+      y : float;
+      commands : path_command array;
+      stroke : color;
+      stroke_width : float;
+    }
 
 (* Later vocabulary, added with the reference plugins that need it:
-   list/table selection models, image, and the canvas drawing surface
-   (lines/rects/paths) for calendars, mind maps and heatmaps. *)
+   list/table selection models and images for calendars, mind maps and
+   heatmaps. *)
 
 type error =
   | Not_an_object
@@ -87,6 +200,8 @@ let max_depth = 64
 let max_nodes = 4096
 let max_string = 64 * 1024
 let max_children = 512
+let max_path_commands = 256
+let max_canvas_coordinate = 1e6
 
 let valid_color s =
   let n = String.length s in
@@ -104,6 +219,57 @@ let valid_color s =
 let valid_url s =
   (String.starts_with ~prefix:"https://" s || String.starts_with ~prefix:"http://" s)
   && String.length s <= 2048 && not (String.exists (fun c -> c = ' ' || Char.code c < 32) s)
+
+let valid_asset_segment segment =
+  let n = String.length segment in
+  n >= 1 && n <= 128 && segment <> "." && segment <> ".."
+  && String.for_all (fun c ->
+       (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+       || c = '-' || c = '_' || c = '.') segment
+
+let valid_image_source s =
+  if valid_url s then true
+  else
+    match String.split_on_char ':' s with
+    | "asset" :: rest when rest <> [] ->
+        let path = String.concat ":" rest in
+        String.length path <= 512 && path.[0] <> '/'
+        && List.for_all valid_asset_segment (String.split_on_char '/' path)
+    | _ -> false
+
+let valid_dimension = function
+  | Json.Number n when Float.floor n = n && n >= 1. && n <= 4096. -> Some (int_of_float n)
+  | _ -> None
+
+let overlay_alignment_of_string = function
+  | "top-leading" -> Some Top_leading
+  | "top" -> Some Top
+  | "top-trailing" -> Some Top_trailing
+  | "leading" -> Some Leading
+  | "center" -> Some Center
+  | "trailing" -> Some Trailing
+  | "bottom-leading" -> Some Bottom_leading
+  | "bottom" -> Some Bottom
+  | "bottom-trailing" -> Some Bottom_trailing
+  | _ -> None
+
+let decode_alignment key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.String value) -> (
+      match overlay_alignment_of_string value with
+      | Some alignment -> Ok alignment
+      | None -> Error (Invalid_field key))
+  | _ -> Error (Invalid_field key)
+
+let decode_optional_alignment key default obj =
+  match List.assoc_opt key obj with
+  | None -> Ok default
+  | Some _ -> decode_alignment key obj
+
+let decode_number key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.Number value) when value = value -> Ok value
+  | _ -> Error (Invalid_field key)
 
 let keys obj = List.map fst obj
 
@@ -127,6 +293,12 @@ let get_callback key obj =
       | _ -> Error Invalid_callback)
   | Some _ -> Error Invalid_callback
 
+let get_bool key default obj =
+  match List.assoc_opt key obj with
+  | None -> Ok default
+  | Some (Json.Bool value) -> Ok value
+  | Some _ -> Error (Invalid_field key)
+
 let decode_length = function
   | Json.Number n when n >= 0. && n <= 100000. -> Ok (Px (int_of_float n))
   | Json.Object obj -> (
@@ -138,6 +310,76 @@ let decode_length = function
           | _ -> Error Invalid_length))
   | Json.Null -> Ok Hug
   | _ -> Error Invalid_length
+
+let valid_canvas_key s =
+  let n = String.length s in
+  n > 0 && n <= 128
+  && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) s)
+
+let valid_canvas_coordinate n =
+  n = n && abs_float n <= max_canvas_coordinate
+
+let get_coordinate key obj =
+  match List.assoc_opt key obj with
+  | Some (Json.Number n) when valid_canvas_coordinate n -> Some n
+  | _ -> None
+
+let decode_path_command json =
+  let coordinate key obj =
+    match get_coordinate key obj with
+    | Some value -> Ok value
+    | None -> Error (Invalid_field key)
+  in
+  match json with
+  | Json.Object obj -> (
+      match Json.get "type" json with
+      | Some (Json.String "move") -> (
+          match unknown_keys [ "type"; "x"; "y" ] obj with
+          | [] -> (
+              match coordinate "x" obj, coordinate "y" obj with
+              | Ok x, Ok y -> Ok (Move_to { x; y })
+              | Error error, _ | _, Error error -> Error error)
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "line") -> (
+          match unknown_keys [ "type"; "x"; "y" ] obj with
+          | [] -> (
+              match coordinate "x" obj, coordinate "y" obj with
+              | Ok x, Ok y -> Ok (Line_to { x; y })
+              | Error error, _ | _, Error error -> Error error)
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "cubic") -> (
+          match unknown_keys [ "type"; "x1"; "y1"; "x2"; "y2"; "x"; "y" ] obj with
+          | [] -> (
+              match coordinate "x1" obj, coordinate "y1" obj,
+                    coordinate "x2" obj, coordinate "y2" obj,
+                    coordinate "x" obj, coordinate "y" obj with
+              | Ok x1, Ok y1, Ok x2, Ok y2, Ok x, Ok y ->
+                  Ok (Cubic_to { x1; y1; x2; y2; x; y })
+              | _ -> Error (Invalid_field "commands"))
+          | extra -> Error (Unknown_keys extra))
+      | _ -> Error (Invalid_field "commands"))
+  | _ -> Error (Invalid_field "commands")
+
+let decode_path_commands budget json =
+  match json with
+  | Json.Array items
+    when Array.length items >= 1 && Array.length items <= max_path_commands -> (
+      let rec loop index acc =
+        if index = Array.length items then Ok (Array.of_list (List.rev acc))
+        else if !budget <= 0 then Error Resource_limit
+        else (
+          budget := !budget - 1;
+          match decode_path_command items.(index) with
+          | Ok command -> loop (index + 1) (command :: acc)
+          | Error error -> Error error)
+      in
+      match loop 0 [] with
+      | Error error -> Error error
+      | Ok commands -> (
+          match commands.(0) with
+          | Move_to _ -> Ok commands
+          | _ -> Error (Invalid_field "commands")))
+  | _ -> Error (Invalid_field "commands")
 
 (* [with_budget] counts nodes against a shared budget reference so deeply
    nested or wide trees fail closed instead of consuming renderer memory *)
@@ -180,7 +422,97 @@ and decode_children_opt budget depth obj =
   | None -> Ok [||]
   | Some _ -> decode_children budget depth obj
 
+and decode_canvas_child budget depth json =
+  if !budget <= 0 then Error Resource_limit
+  else
+    match json with
+    | Json.Object obj -> (
+        budget := !budget - 1;
+        let position () =
+          match get_string "key" obj, get_coordinate "x" obj, get_coordinate "y" obj with
+          | Some key, Some x, Some y when valid_canvas_key key -> Ok (key, x, y)
+          | Some _, Some _, Some _ -> Error (Invalid_field "key")
+          | None, _, _ -> Error (Invalid_field "key")
+          | _, None, _ -> Error (Invalid_field "x")
+          | _, _, None -> Error (Invalid_field "y")
+        in
+        match Json.get "type" json with
+        | Some (Json.String "node") -> (
+            match unknown_keys [ "type"; "key"; "x"; "y"; "measure"; "child" ] obj with
+            | [] -> (
+                match position (), get_bool "measure" false obj with
+                | Error error, _ | _, Error error -> Error error
+                | Ok (key, x, y), Ok measure -> (
+                    match List.assoc_opt "child" obj with
+                    | Some child_json -> (
+                        match decode_node budget (depth + 1) child_json with
+                        | Ok child -> Ok (Canvas_node { key; x; y; measure; child })
+                        | Error error -> Error error)
+                    | None -> Error (Invalid_field "child")))
+            | extra -> Error (Unknown_keys extra))
+        | Some (Json.String "path") -> (
+            match unknown_keys [ "type"; "key"; "x"; "y"; "commands"; "stroke"; "strokeWidth" ] obj with
+            | [] -> (
+                match position () with
+                | Error error -> Error error
+                | Ok (key, x, y) -> (
+                    match List.assoc_opt "commands" obj,
+                          get_string "stroke" obj,
+                          List.assoc_opt "strokeWidth" obj with
+                    | Some commands_json, Some stroke, Some (Json.Number stroke_width)
+                      when valid_color stroke && stroke_width > 0. && stroke_width <= 64. -> (
+                        match decode_path_commands budget commands_json with
+                        | Ok commands ->
+                            Ok (Canvas_path { key; x; y; commands; stroke; stroke_width })
+                        | Error error -> Error error)
+                    | Some _, Some stroke, Some _
+                      when not (valid_color stroke) -> Error (Invalid_color stroke)
+                    | Some _, Some _, Some _ -> Error (Invalid_field "strokeWidth")
+                    | Some _, None, _ -> Error (Invalid_field "stroke")
+                    | None, _, _ -> Error (Invalid_field "commands")
+                    | _, _, None -> Error (Invalid_field "strokeWidth")))
+            | extra -> Error (Unknown_keys extra))
+        | _ -> Error (Invalid_field "type"))
+    | _ -> Error Not_an_object
+
+and decode_canvas_children budget depth obj =
+  match List.assoc_opt "children" obj with
+  | Some (Json.Array items) ->
+      if Array.length items > max_children then Error Resource_limit
+      else
+        let child_key = function
+          | Canvas_node positioned -> positioned.key
+          | Canvas_path path -> path.key
+        in
+        let rec loop index acc keys =
+          if index = Array.length items then Ok (Array.of_list (List.rev acc))
+          else
+            match decode_canvas_child budget depth items.(index) with
+            | Error error -> Error error
+            | Ok child ->
+                let key = child_key child in
+                if List.mem key keys then Error (Invalid_field "key")
+                else loop (index + 1) (child :: acc) (key :: keys)
+        in
+        loop 0 [] []
+  | _ -> Error (Invalid_field "children")
+
 and decode_kind budget depth kind obj =
+  let bounded_int key maximum default =
+    match List.assoc_opt key obj with
+    | None -> Ok default
+    | Some (Json.Number value)
+      when Float.is_finite value && Float.floor value = value && value >= 0. && value <= float_of_int maximum ->
+        Ok (int_of_float value)
+    | Some _ -> Error (Invalid_field key)
+  in
+  let background_of () =
+    match List.assoc_opt "background" obj with
+    | None -> Ok None
+    | Some (Json.String color) when valid_color color -> Ok (Some color)
+    | Some (Json.String color) -> Error (Invalid_color color)
+    | Some _ -> Error (Invalid_field "background")
+  in
   let finish allowed node_result =
     match unknown_keys ("type" :: allowed) obj with
     | [] -> node_result
@@ -188,7 +520,7 @@ and decode_kind budget depth kind obj =
   in
   match kind with
   | "text" ->
-      finish [ "content"; "size"; "weight"; "color"; "mono"; "align" ]
+      finish [ "content"; "size"; "weight"; "lineHeight"; "color"; "mono"; "align" ]
         (match get_string "content" obj with
          | None -> Error (Invalid_field "content")
          | Some content ->
@@ -196,6 +528,7 @@ and decode_kind budget depth kind obj =
                {
                  size = (match List.assoc_opt "size" obj with Some (Json.Number n) -> Some n | _ -> None);
                  weight = (match List.assoc_opt "weight" obj with Some (Json.Number n) -> Some (int_of_float n) | _ -> None);
+                 line_height = (match List.assoc_opt "lineHeight" obj with Some (Json.Number n) when n > 0. && n <= 512. -> Some n | _ -> None);
                  color = (match List.assoc_opt "color" obj with Some (Json.String c) -> Some c | _ -> None);
                  mono = (match List.assoc_opt "mono" obj with Some (Json.Bool b) -> b | _ -> false);
                align = (match List.assoc_opt "align" obj with
@@ -248,18 +581,98 @@ and decode_kind budget depth kind obj =
                let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                Ok (Grid { columns; gap; padding; children }))
+  | "circle" ->
+      finish [ "diameter"; "fill"; "stroke"; "strokeWidth" ]
+        (match valid_dimension (match List.assoc_opt "diameter" obj with Some value -> value | None -> Json.Null),
+               get_string "fill" obj,
+               List.assoc_opt "stroke" obj,
+               List.assoc_opt "strokeWidth" obj with
+         | Some diameter, Some fill, stroke_json, width_json
+           when valid_color fill && diameter <= 512 -> (
+             let stroke =
+               match stroke_json with
+               | None -> Ok None
+               | Some (Json.String color) when valid_color color -> Ok (Some color)
+               | Some (Json.String color) -> Error (Invalid_color color)
+               | Some _ -> Error (Invalid_field "stroke")
+             in
+             let stroke_width =
+               match width_json with
+               | None -> Ok 1.
+               | Some (Json.Number width) when width > 0. && width <= 64. -> Ok width
+               | Some _ -> Error (Invalid_field "strokeWidth")
+             in
+             match stroke, stroke_width with
+             | Ok stroke, Ok stroke_width -> Ok (Circle { diameter; fill; stroke; stroke_width })
+             | Error error, _ | _, Error error -> Error error)
+         | None, _, _, _ -> Error (Invalid_field "diameter")
+         | _, None, _, _ -> Error (Invalid_field "fill")
+         | _, Some fill, _, _ when not (valid_color fill) -> Error (Invalid_color fill)
+         | _ -> Error (Invalid_field "circle"))
+  | "slider" ->
+      finish [ "value"; "label"; "onChange" ]
+        (match decode_number "value" obj, get_string "label" obj, get_callback "onChange" obj with
+         | Ok value, Some label, Ok (Some on_change) when value >= 0. && value <= 1. ->
+             Ok (Slider { value; label; on_change })
+         | Ok _, Some _, Ok (Some _) -> Error (Invalid_field "value")
+         | Ok _, Some _, Ok None -> Error (Invalid_field "onChange")
+         | Error error, _, _ | _, _, Error error -> Error error
+         | _, None, _ -> Error (Invalid_field "label"))
+  | "overlay" ->
+      finish [ "alignment"; "children" ]
+        (match decode_optional_alignment "alignment" Center obj, decode_children budget depth obj with
+         | Ok alignment, Ok children when Array.length children > 0 ->
+             Ok (Overlay { alignment; children })
+         | Ok _, Ok _ -> Error (Invalid_field "children")
+         | Error error, _ | _, Error error -> Error error)
+  | "align" ->
+      finish [ "alignment"; "child" ]
+        (match decode_alignment "alignment" obj, List.assoc_opt "child" obj with
+         | Ok alignment, Some child_json -> (
+             match decode_node budget (depth + 1) child_json with
+             | Ok child -> Ok (Aligned { alignment; child })
+             | Error error -> Error error)
+         | Ok _, None -> Error (Invalid_field "child")
+         | Error error, _ -> Error error)
+  | "hoverable" ->
+      finish [ "child"; "opacity"; "onHover" ]
+        (match List.assoc_opt "child" obj, get_callback "onHover" obj with
+         | Some child_json, Ok (Some on_hover) -> (
+             let opacity =
+               match List.assoc_opt "opacity" obj with
+               | None -> Ok 1.
+               | Some (Json.Number value) when value >= 0. && value <= 1. -> Ok value
+               | Some _ -> Error (Invalid_field "opacity")
+             in
+             match opacity, decode_node budget (depth + 1) child_json with
+             | Ok opacity, Ok child -> Ok (Hoverable { child; opacity; on_hover })
+             | Error error, _ | _, Error error -> Error error)
+         | Some _, Ok None -> Error (Invalid_field "onHover")
+         | Some _, Error error -> Error error
+         | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "children" ]
-        (match decode_children budget depth obj with
-         | Error error -> Error error
-         | Ok children ->
+      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "children" ]
+        (match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
+               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj with
+         | Error error, _, _, _, _ | _, Error error, _, _, _ | _, _, Error error, _, _
+         | _, _, _, Error error, _ | _, _, _, _, Error error -> Error error
+         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow ->
              let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let cross = (match List.assoc_opt "cross" obj with
                | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
                | _ -> None) in
-             if kind = "column" then Ok (Column { gap; padding; cross; children })
-             else Ok (Row { gap; padding; cross; children }))
+             let border_color =
+               match List.assoc_opt "borderColor" obj with
+               | None -> None
+               | Some (Json.String color) when valid_color color -> Some color
+               | _ -> None in
+             (match List.assoc_opt "borderColor" obj with
+              | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
+              | Some _ when border_color = None -> Error (Invalid_field "borderColor")
+              | _ ->
+                  if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })
+                  else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -305,11 +718,84 @@ and decode_kind budget depth kind obj =
              else Error Invalid_url
          | Some _, None -> Error (Invalid_field "url")
          | None, _ -> Error (Invalid_field "label"))
+  | "image" ->
+      let dimension key =
+        match List.assoc_opt key obj with
+        | None -> Ok None
+        | Some value -> (
+            match valid_dimension value with
+            | Some value -> Ok (Some value)
+            | None -> Error (Invalid_field key))
+      in
+      finish [ "url"; "alt"; "width"; "height"; "minWidth"; "minHeight"; "maxWidth"; "maxHeight" ]
+        (match get_string "url" obj, dimension "width", dimension "height",
+               dimension "minWidth", dimension "minHeight", dimension "maxWidth", dimension "maxHeight" with
+         | Some image_source, Ok width, Ok height, Ok min_width, Ok min_height, Ok max_width, Ok max_height
+           when valid_image_source image_source ->
+             let alt = match get_string "alt" obj with Some alt -> alt | None -> "" in
+             Ok (Image { image_source; alt; width; height; min_width; min_height; max_width; max_height })
+         | Some _, Error error, _, _, _, _, _ | Some _, _, Error error, _, _, _, _
+         | Some _, _, _, Error error, _, _, _ | Some _, _, _, _, Error error, _, _
+         | Some _, _, _, _, _, Error error, _ | Some _, _, _, _, _, _, Error error -> Error error
+         | Some source, _, _, _, _, _, _ when not (valid_image_source source) -> Error Invalid_url
+         | None, _, _, _, _, _, _ -> Error (Invalid_field "url")
+         | _ -> Error (Invalid_field "image"))
+  | "math" ->
+      finish [ "tex"; "display"; "color"; "fontSize" ]
+        (match get_string "tex" obj with
+         | Some tex when String.length tex > 0 ->
+             let color = match List.assoc_opt "color" obj with
+               | None -> Ok None
+               | Some (Json.String value) when valid_color value -> Ok (Some value)
+               | Some (Json.String value) -> Error (Invalid_color value)
+               | Some _ -> Error (Invalid_field "color") in
+             let font_size = match List.assoc_opt "fontSize" obj with
+               | None -> Ok None
+               | Some (Json.Number value) when Float.is_finite value && value >= 4. && value <= 256. -> Ok (Some value)
+               | Some _ -> Error (Invalid_field "fontSize") in
+             (match color, font_size with
+              | Ok color, Ok font_size ->
+                  Ok (Math { tex; display = (match List.assoc_opt "display" obj with Some (Json.Bool value) -> value | _ -> false); color; font_size })
+              | Error error, _ | _, Error error -> Error error)
+         | Some _ | None -> Error (Invalid_field "tex"))
   | "progress" ->
       finish [ "value" ]
         (match List.assoc_opt "value" obj with
          | Some (Json.Number v) when v >= 0. && v <= 1. -> Ok (Progress { value = v })
          | _ -> Error (Invalid_field "value"))
+  | "block" ->
+      finish [ "uuid"; "editable" ]
+        (match get_string "uuid" obj with
+         | Some uuid when String.length uuid = 36 ->
+             Ok (Block {
+               uuid;
+               editable = (match List.assoc_opt "editable" obj with
+                 | Some (Json.Bool b) -> b | None -> true | _ -> false) })
+         | Some _ -> Error (Invalid_field "uuid")
+         | None -> Error (Invalid_field "uuid"))
+  | "canvas" ->
+      let viewport_number key default validate =
+        match List.assoc_opt key obj with
+        | None -> Ok default
+        | Some (Json.Number value) when validate value -> Ok value
+        | Some _ -> Error (Invalid_field key)
+      in
+      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "onPointer"; "onWheel"; "onViewport"; "onMeasure" ]
+        (match get_callback "onViewport" obj, get_callback "onPointer" obj,
+               get_callback "onWheel" obj, get_callback "onMeasure" obj,
+               decode_canvas_children budget depth obj, background_of (),
+               viewport_number "offsetX" 0. valid_canvas_coordinate,
+               viewport_number "offsetY" 0. valid_canvas_coordinate,
+               viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.),
+               get_bool "panEnabled" true obj with
+         | Ok on_viewport, Ok on_pointer, Ok on_wheel, Ok on_measure, Ok children, Ok background,
+           Ok offset_x, Ok offset_y, Ok scale, Ok pan_enabled ->
+             Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_wheel; on_viewport; on_measure })
+         | Error error, _, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _, _
+         | _, _, Error error, _, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _, _
+         | _, _, _, _, Error error, _, _, _, _, _ | _, _, _, _, _, Error error, _, _, _, _
+         | _, _, _, _, _, _, Error error, _, _, _ | _, _, _, _, _, _, _, Error error, _, _
+         | _, _, _, _, _, _, _, _, Error error, _ | _, _, _, _, _, _, _, _, _, Error error -> Error error)
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
@@ -318,12 +804,26 @@ let decode json = decode_node (ref max_nodes) 0 json
    this to validate slots and the host to dispatch events *)
 let rec callbacks node =
   match node with
-  | Text _ | Divider | Spacer _ | Progress _ | Link _ -> []
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ | Circle _ -> []
   | Button button -> [ button.on_press ]
+  | Slider slider -> [ slider.on_change ]
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
   | Checkbox checkbox -> [ checkbox.on_toggle ]
   | Column column -> List.concat_map callbacks (Array.to_list column.children)
   | Row row -> List.concat_map callbacks (Array.to_list row.children)
   | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)
+  | Overlay overlay -> List.concat_map callbacks (Array.to_list overlay.children)
+  | Aligned aligned -> callbacks aligned.child
+  | Hoverable hoverable -> hoverable.on_hover :: callbacks hoverable.child
   | Scroll scroll -> callbacks scroll.child
+  | Canvas canvas ->
+      let child_callbacks = function
+        | Canvas_node positioned -> callbacks positioned.child
+        | Canvas_path _ -> []
+      in
+      (match canvas.on_pointer with Some slot -> [ slot ] | None -> [])
+      @ (match canvas.on_wheel with Some slot -> [ slot ] | None -> [])
+      @ (match canvas.on_viewport with Some slot -> [ slot ] | None -> [])
+      @ (match canvas.on_measure with Some slot -> [ slot ] | None -> [])
+      @ List.concat_map child_callbacks (Array.to_list canvas.children)

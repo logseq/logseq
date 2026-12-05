@@ -627,8 +627,9 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
         {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
         {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2},
-        {"setBulletThreading", 47, 1},
-        {"subscribeEvent", 45, 2}
+        {"navigateBack", 48, 0}, {"navigateForward", 49, 0},
+        {"setBulletThreading", 47, 1}, {"exportSurfacePng", 54, 2},
+        {"exportSurfaceSvg", 55, 2}, {"subscribeEvent", 45, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {
