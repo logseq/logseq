@@ -168,7 +168,6 @@ module Model = struct
     | IntValue i -> string_of_int i
     | FloatValue f -> string_of_float f
     | PaintOpsValue ops -> Printf.sprintf "<paint-ops %d>" (List.length ops)
-||||||| 94c8bb327a
 
   (* Interesting props to show in dumps / failures. *)
   let describe t node =
