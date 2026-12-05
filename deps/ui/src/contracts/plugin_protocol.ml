@@ -154,6 +154,8 @@ type request =
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
   | Set_surface_anchor of string * popup_anchor option
+  | Write_clipboard_text of string
+  | Show_toast of string * string
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -1400,6 +1402,10 @@ let decode_request ~operation value =
       Result.map (fun request -> Network_fetch request) (decode_network_request request)
   | 57, Json.Array [|request|] ->
       Result.map (fun request -> Network_fetch_stream request) (decode_network_request request)
+  | 61, Json.Array [|Json.String text|] -> Ok (Write_clipboard_text text)
+  | 62, Json.Array [|Json.String message; Json.String severity|]
+    when (match severity with "success" | "warning" | "error" -> true | _ -> false) ->
+      Ok (Show_toast (message, severity))
   | 59, Json.Array [|Json.Number stream_id|]
     when Float.is_integer stream_id && stream_id >= 0. && stream_id <= 2147483647. ->
       Ok (Network_cancel_stream (int_of_float stream_id))
@@ -1438,7 +1444,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

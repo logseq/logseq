@@ -127,6 +127,8 @@ type request =
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
   | Set_surface_anchor of string * popup_anchor option
+  | Write_clipboard_text of string
+  | Show_toast of string * string
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list

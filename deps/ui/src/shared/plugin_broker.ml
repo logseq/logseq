@@ -46,6 +46,10 @@ type asset_services = {
    therefore short-timeout; fetch_stream only allocates/registers the stream
    and returns a start thunk — the broker fires that thunk when the invoking
    activation retires, so chunk events are separate later invocations. *)
+type ui_action_services = {
+  clipboard_write_text : string -> (unit, error) result Ui_task.t;
+  show_toast : string -> string -> (string, error) result Ui_task.t;
+}
 type network_services = {
   network_fetch : allow_private:bool -> network_request -> (network_response, error) result Ui_task.t;
   network_fetch_stream : plugin_id -> allow_private:bool -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
@@ -144,6 +148,11 @@ let asset_services_hook : (unit -> asset_services option) ref = ref (fun () -> N
    fail closed with Unsupported before that; manifest capability and domain
    policy are broker-enforced before this hook is consulted. *)
 let network_services_hook : (unit -> network_services option) ref = ref (fun () -> None)
+
+(* Platform clipboard/toast hooks. These are generic host UI actions, not
+   kanban- or plugin-domain services, and fail closed until a shell binds
+   its platform implementation. *)
+let ui_action_services_hook : (unit -> ui_action_services option) ref = ref (fun () -> None)
 
 (* Host projection: graph identity and user preferences plugins are
    allowed to see. The shell installs this with its live state; requests
@@ -335,6 +344,7 @@ let required_capabilities = function
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
   | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _ -> [Network { network_domains = []; network_private = false }]
+  | Write_clipboard_text _ | Show_toast _ -> [Editor_command]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -656,6 +666,16 @@ let service t invocation request =
             (fun (stream_id, start_stream) ->
               invocation.cancel_hooks <- start_stream :: invocation.cancel_hooks;
               Network_stream_started stream_id))
+  | Write_clipboard_text text -> (
+      match !ui_action_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some actions -> map (actions.clipboard_write_text text) (fun () -> Ui_tree_updated))
+  | Show_toast (message, severity) -> (
+      match !ui_action_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some actions ->
+          map (actions.show_toast message severity) (fun key ->
+            Query_result (Json.Object ["key", Json.String key])))
   | Network_cancel_stream stream_id -> (
       match !network_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -703,6 +723,7 @@ let service t invocation request =
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
+          | Write_clipboard_text _ | Show_toast _
            | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
 let capability_covers granted required =

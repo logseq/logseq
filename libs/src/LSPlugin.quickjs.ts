@@ -236,6 +236,8 @@ export interface QuickjsHost {
   networkFetch(request: Data): Promise<Data>
   networkFetchStream(request: Data): Promise<Data>
   networkCancelStream(streamId: number): Promise<Data>
+  writeClipboardText(text: string): Promise<void>
+  showToast(message: string, severity: string): Promise<Data>
 }
 
 export interface SettingSchemaEntry {
@@ -1937,6 +1939,29 @@ export const logseq = surface({
     },
   }),
   UI: surface({
+    /* Write plain text to the host clipboard. The host owns clipboard
+       permission/policy; the plugin only supplies text. */
+    async writeClipboardText(text: string): Promise<void> {
+      if (typeof text !== 'string') failure('Invalid_request')
+      await call((host) => host.writeClipboardText(text))
+    },
+    /* Show a host notification and resolve with its notification key.
+       Severity is closed host vocabulary rather than arbitrary styling. */
+    async showMsg(
+      message: string,
+      status?: 'success' | 'warning' | 'error',
+      _opts?: { key?: string; timeout?: number }
+    ): Promise<string> {
+      const severity = status === undefined ? 'success' : status
+      if (
+        typeof message !== 'string' ||
+        !['success', 'warning', 'error'].includes(severity)
+      )
+        failure('Invalid_request')
+      const value = await call((host) => host.showToast(message, severity))
+      const copy = data(value) as Record<string, unknown>
+      return typeof copy.key === 'string' ? copy.key : ''
+    },
     registerPanel(descriptor: UiSurfaceDescriptor): Promise<void> {
       if (!activating) return Promise.reject(new PluginError('Unsupported'))
       const copy = data(descriptor)

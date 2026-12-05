@@ -635,6 +635,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"setBulletThreading", 47, 1}, {"exportSurfacePng", 54, 2},
         {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},
         {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
+        {"writeClipboardText", 61, 1}, {"showToast", 62, 2},
         {"subscribeEvent", 45, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;

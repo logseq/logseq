@@ -1267,3 +1267,14 @@ block UUID. `DB.querySimple` uses operation 60 as a capability-gated bridge to
 the legacy simple-query DSL because that DSL is host graph semantics rather
 than raw DataScript. Both APIs follow the existing invocation, validation and
 capability rules; older hosts report `Unsupported`.
+
+## Portable plugin UI actions: clipboard text and toast notifications
+
+The portable QuickJS host protocol now includes generic UI action operations:
+`writeClipboardText` (operation 61) and `showToast` (operation 62). They are
+host-owned shell services rather than plugin-domain semantics: clipboard policy
+and notification presentation remain with the platform shell. Both require the
+`editor-command` capability. `showToast` accepts the closed severity vocabulary
+`success`, `warning`, or `error` and resolves with a host notification key.
+These operations are intended for interaction completions such as copy/export
+feedback; they are not a general imperative DOM channel.
