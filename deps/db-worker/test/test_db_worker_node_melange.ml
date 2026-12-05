@@ -1779,6 +1779,373 @@ let () =
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
 
+  (* ---- db-worker-node-import-file-graph-dangling-block-ref ---- *)
+  (* Regression: a ((uuid)) block-ref whose target is missing — whether
+     because the defining file failed to import or never existed — must
+     not abort the whole import with "Nothing found for entity id"; the
+     ref degrades to a placeholder instead. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-dangling-block-ref"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-dangling-ref" in
+      let repo = "logseq_db_import_dangling_" ^ random_suffix () in
+      let missing_uuid = "658d002d-b615-4176-8be5-269641a2f92d" in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "pages/Home.md"
+              ; ( "file/content"
+                , str
+                    ("- references ((" ^ missing_uuid ^ ")) a missing block\n"
+                     ^ "- {{embed ((" ^ missing_uuid ^ "))}}\n") ) ]
+          ; kvs
+              [ "path", str "pages/Other.md"
+              ; "file/content", str "- unrelated block\n" ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* page_result =
+         invoke d.host d.port "thread-api/q"
+           (q_args repo title_query [ str "unrelated block" ])
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       Fest.expect
+       |> Fest.equal
+            (match Wire.get "status" result with
+             | Some (Wire.Keyword s) ->
+                 s = "completed" || s = "completed-with-errors"
+             | _ -> false)
+            true;
+       Fest.expect |> Fest.equal (seq_nonempty page_result) true;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
+  (* ---- db-worker-node-import-file-graph-table-preserved ---- *)
+  (* Regression: markdown pipe tables inside quotes were dropped wholesale
+     by ast->text ("Ignored ast node"), losing the whole table on import. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-table-preserved"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-table" in
+      let repo = "logseq_db_import_table_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let journal_content =
+        "- https://gnet.host/blog/announcing-gnet-v2/\n\
+         \t- #+BEGIN_QUOTE\n\
+         \t  some event handlers, details in the table below:\n\
+         \t  \n\
+         \t  |Old event handler|New event handler|Note|\n\
+         \t  |:-:|:-:|:-:|\n\
+         \t  |OnInitComplete|OnBoot||\n\
+         \t  |PreWrite|-|Deprecated|\n\
+         \t  #+END_QUOTE\n"
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "journals/2026_08_08.md"
+              ; "file/content", str journal_content ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* table_result =
+         invoke d.host d.port "thread-api/q"
+           (q_args repo title_query [ str "OnInitComplete" ])
+       in
+       let str_contains s text =
+         let rec contains_at i =
+           if i + String.length text > String.length s then false
+           else if String.sub s i (String.length text) = text then true
+           else contains_at (i + 1)
+         in
+         contains_at 0
+       in
+       let contains_title rsub text =
+         List.exists
+           (fun item ->
+             match Wire.as_seq item with
+             | Wire.String s :: _ -> str_contains s text
+             | _ -> (match item with Wire.String s -> str_contains s text | _ -> false))
+           (wire_list rsub)
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       (* the table survives as pipe-table text inside the quote block *)
+       let* all_titles =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str "[:find ?t :where [?e :block/title ?t]]" ] ]
+       in
+       Fest.expect
+       |> Fest.equal (contains_title all_titles "OnInitComplete") true;
+       Fest.expect
+       |> Fest.equal (contains_title all_titles "New event handler") true;
+       ignore table_result;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
+  (* ---- db-worker-node-import-file-graph-asset-alt-text ---- *)
+  (* Regression: embedded asset alt text was silently discarded when the
+     markdown link was rewritten to a [[uuid]] block ref. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-asset-alt-text"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-alt" in
+      let repo = "logseq_db_import_alt_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "assets/this-is-the-file-name.pdf"
+              ; "file/content", str "fake-pdf-bytes" ]
+          ; kvs
+              [ "path", str "pages/Home.md"
+              ; ( "file/content"
+                , str
+                    "- ![This is the alt text](../assets/this-is-the-file-name.pdf)\n" ) ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* all_titles =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str "[:find ?t :where [?e :block/title ?t]]" ] ]
+       in
+       let str_contains s text =
+         let rec contains_at i =
+           if i + String.length text > String.length s then false
+           else if String.sub s i (String.length text) = text then true
+           else contains_at (i + 1)
+         in
+         contains_at 0
+       in
+       let has_alt =
+         List.exists
+           (fun item ->
+             match Wire.as_seq item with
+             | Wire.String s :: _ -> str_contains s "This is the alt text"
+             | _ -> (match item with
+                 | Wire.String s -> str_contains s "This is the alt text"
+                 | _ -> false))
+           (wire_list all_titles)
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       Fest.expect |> Fest.equal has_alt true;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
+  (* ---- db-worker-node-import-file-graph-org-asset-link ---- *)
+  (* Regression: org-mode asset links ([[../assets/x.png]]) were not
+     rewritten to block refs, leaving broken links and unreferenced
+     assets. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-org-asset-link"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-org-asset" in
+      let repo = "logseq_db_import_org_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs
+              [ "path", str "assets/image.png"
+              ; "file/content", str "fake-png-bytes" ]
+          ; kvs
+              [ "path", str "pages/pictures.org"
+              ; ( "file/content"
+                , str "* Image test\n[[../assets/image.png]]\n" ) ] ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* result =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; kvs [ "user-options", Wire.Map [] ] ]
+       in
+       let* all_titles =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str "[:find ?t :where [?e :block/title ?t]]" ] ]
+       in
+       let str_contains s text =
+         let rec contains_at i =
+           if i + String.length text > String.length s then false
+           else if String.sub s i (String.length text) = text then true
+           else contains_at (i + 1)
+         in
+         contains_at 0
+       in
+       let titles =
+         List.filter_map
+           (fun item ->
+             match Wire.as_seq item with
+             | Wire.String s :: _ -> Some s
+             | _ -> (match item with Wire.String s -> Some s | _ -> None))
+           (wire_list all_titles)
+       in
+       let broken =
+         List.exists (fun s -> str_contains s "[[../assets/image.png]]") titles
+       in
+       let has_embed =
+         List.exists
+           (fun s ->
+             str_contains s "[[" && not (str_contains s "assets/image.png"))
+           titles
+       in
+       Fest.expect |> Fest.equal (is_map result) true;
+       Fest.expect
+       |> Fest.equal
+            (Wire.get "persisted?" result = Some (Wire.Bool true))
+            true;
+       Fest.expect |> Fest.equal broken false;
+       Fest.expect |> Fest.equal has_embed true;
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
+  (* ---- db-worker-node-import-file-graph-clock-history ---- *)
+  (* Regression: OG CLOCK/logbook entries were stripped without conversion,
+     losing years of tracked time. With import-task-clock-history? on, clock
+     intervals become status-history events. *)
+  Fest.Promise.test "db-worker-node-import-file-graph-clock-history"
+    (fun () ->
+      let daemon = ref None in
+      let data_dir = create_tmp_dir "db-worker-import-clock" in
+      let repo = "logseq_db_import_clock_" ^ random_suffix () in
+      let config_file =
+        kvs [ "path", str "logseq/config.edn"; "file/content", str "{}" ]
+      in
+      let journal =
+        "- DONE task with clocks\n"
+        ^ "  :LOGBOOK:\n"
+        ^ "  CLOCK: [2023-01-01 Sun 10:00]--[2023-01-01 Sun 11:00] =>  1:00\n"
+        ^ "  CLOCK: [2023-01-01 Sun 13:00:00]--[2023-01-01 Sun 14:30:00] =>  1:30\n"
+        ^ "  :END:\n"
+        ^ "  a pasted example: CLOCK: [2020-05-05 Tue 09:00]--[2020-05-05 Tue 10:00] =>  1:00\n"
+      in
+      let files =
+        Wire.Array
+          [ config_file
+          ; kvs [ "path", str "journals/2023_01_01.md"; "file/content", str journal ] ]
+      in
+      let user_opts_on =
+        kvs
+          [ ( "user-options"
+            , Wire.Map [ Wire.Keyword "import-task-clock-history?", Wire.Bool true ] ) ]
+      in
+      (let* d = start_daemon ~root_dir:data_dir ~repo () in
+       daemon := Some d;
+       let* _ =
+         invoke d.host d.port "thread-api/create-or-open-db"
+           [ str repo; Wire.Map [] ]
+       in
+       let* _ =
+         invoke d.host d.port "thread-api/import-file-graph"
+           [ str repo; config_file; files; user_opts_on ]
+       in
+       let* history_rows =
+         invoke d.host d.port "thread-api/q"
+           [ str repo
+           ; Wire.Array
+               [ str
+                   "[:find ?ca ?st :where [?h :logseq.property.history/property :logseq.property/status] [?h :block/created-at ?ca] [?h :logseq.property.history/ref-value ?s] [?s :db/ident ?st]]" ] ]
+       in
+       let rows =
+         List.filter_map
+           (fun item ->
+             match Wire.as_seq item with
+             | [ ca; st ] ->
+               let ca_ms =
+                 match ca with
+                 | Wire.Int n -> Some (Int64.of_int n)
+                 | Wire.Int64 n -> Some n
+                 | Wire.Float f -> Some (Int64.of_float f)
+                 | Wire.Date_ms n -> Some n
+                 | _ -> None
+               in
+               let st_str =
+                 match st with
+                 | Wire.String s -> Some s
+                 | Wire.Keyword s -> Some s
+                 | _ -> None
+               in
+               (match ca_ms, st_str with
+                | Some c, Some s -> Some (c, s)
+                | _ -> None)
+             | _ -> None)
+           (wire_list history_rows)
+         |> List.sort compare
+       in
+       let statuses = List.map snd rows in
+       Fest.expect |> Fest.equal (List.length rows) 4;
+       Fest.expect
+       |> Fest.equal (String.concat "," statuses)
+            "logseq.property/status.doing,logseq.property/status.todo,logseq.property/status.doing,logseq.property/status.done";
+       stop_daemon_opt daemon)
+      |> Js.Promise.catch (fun e ->
+             Fest.expect |> Fest.equal (err_str e) "<no error>";
+             stop_daemon_opt daemon));
+
   (* ---- db-worker-node-import-db-binary ---- *)
   Fest.Promise.test "db-worker-node-import-db-binary" (fun () ->
       let daemon_a = ref None in

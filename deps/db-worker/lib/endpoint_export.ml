@@ -307,7 +307,12 @@ let import_edn_endpoint args =
       | Error e ->
           Db_worker_effect.pure (Wire.Map [ Wire.keyword "error", Wire.String e ])
       | Ok _ as txs_r -> (
-          let validation = Sqlite_export.validate_import_txs txs_r db in
+          (* incremental writes validate only the entities they touch —
+             pre-existing invalid entities elsewhere in the graph must not
+             block unrelated imports forever *)
+          let validation =
+            Sqlite_export.validate_import_txs ~validate_scope:Tx txs_r db
+          in
           match validation.error with
           | Some e ->
               Db_worker_effect.pure (Wire.Map [ Wire.keyword "error", Wire.String e ])

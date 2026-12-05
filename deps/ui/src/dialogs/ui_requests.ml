@@ -19,6 +19,14 @@ let reject ?(payload = Wire.Map [ (Wire.kw "code", Wire.kw "ui-request-rejected"
     (Runtime.invoke2 "thread-api/reject-ui-request" (Wire.String id)
        payload)
 
+(* read-import-file is answered by the graphs importer (the only component
+   holding the user's picked file handles). Registered at module init to
+   avoid a circular dependency. *)
+let read_import_file_handler : (string -> Wire.t Js.Promise.t) option ref =
+  ref None
+
+let register_read_import_file f = read_import_file_handler := Some f
+
 let handle (w : Wire.t) =
   match
     ( Wire.map_get_string w "request-id"
@@ -53,6 +61,28 @@ let handle (w : Wire.t) =
                  [ Wire.kw "code", Wire.String "db-sync/keychain-error" ]) id;
                Js.Promise.resolve ())
           |> ignore
+      | "read-import-file" ->
+          (match !read_import_file_handler with
+           | None -> reject id
+           | Some handler ->
+             let path =
+               match Wire.get w "payload" with
+               | Some p ->
+                 (match Wire.map_get_string p "path" with
+                  | Some path -> path
+                  | None -> "")
+               | None -> ""
+             in
+             if path = "" then reject id
+             else
+               (let* result = handler path in
+                resolve id result;
+                Js.Promise.resolve ())
+               |> Js.Promise.catch (fun _error ->
+                    Ui_services.log_error_message "read-import-file failed";
+                    reject id;
+                    Js.Promise.resolve ())
+               |> ignore)
       | _ -> reject id)
   | _ -> ()
 
