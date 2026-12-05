@@ -1677,10 +1677,27 @@ let on_buffer_change ?before t ~deleted uuid =
                 let p = S.get v (pos - 2) in
                 p = ' ' || p = '\t'
             in
+            let url_before =
+              (* A slash command immediately after a pasted or typed bare URL
+                 must remain reachable; treating "/" as literal text there
+                 makes conversion commands impossible without a space. *)
+              let stop = pos - 1 in
+              let rec start i =
+                if i <= 0 then 0
+                else
+                  let ch = S.get v (i - 1) in
+                  if ch = ' ' || ch = '\t' || ch = '\n' then i else start (i - 1)
+              in
+              let first = start stop in
+              let len = stop - first in
+              len > 7
+              && (S.sub v first (min len 7) = "http://"
+                  || (len > 8 && S.sub v first 8 = "https://"))
+            in
             let ref_before =
               pos >= 3 && S.get v (pos - 2) = ']' && S.get v (pos - 3) = ']'
             in
-            if c = '/' && (line_starts_with '/' || word_before) then
+            if c = '/' && (line_starts_with '/' || word_before || url_before) then
               open_for_change Slash
             else if c = '[' && two then open_for_change Page_ref
             else if
@@ -2634,6 +2651,10 @@ let prepare_command t ac handle =
       (match prepare_configured ~lease t ac with
       | None -> Error Plugin_protocol.Stale_context
       | Some (current, execute) ->
+          (* The slash trigger is menu input, not document content. Remove it
+             before taking the editor coherence snapshot so portable commands
+             validate and edit the same buffer users see after execution. *)
+          erase_trigger_text ac;
           let services, reads, writes = Plugin_read_services.capture_editor ~id:(Plugin_protocol.command_plugin handle) in
           let services = {services with Plugin_broker.current =
             (fun () -> current () && services.current ())} in

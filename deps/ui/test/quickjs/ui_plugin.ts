@@ -51,9 +51,19 @@ void logseq.ready(async () => {
     sequence += 1
     events.value = 'graph' + String(sequence)
   })
-  await logseq.App.onLinkHover((payload) => {
+  await logseq.App.onLinkHover(async (payload) => {
     sequence += 1
-    events.value = 'hover:' + String(payload.phase ?? '') + ':' + String(payload.url ?? '')
+    const prefix = 'hover:' + String(payload.phase ?? '') + ':' + String(payload.url ?? '')
+    if (payload.phase !== 'enter') {
+      events.value = prefix
+      return
+    }
+    try {
+      const response = await logseq.Network.fetch({ url: String(payload.url ?? ''), method: 'GET' })
+      events.value = prefix + ':status:' + String(response.status) + ':' + response.headers['content-type']
+    } catch (error) {
+      events.value = prefix + ':error:' + String((error as { message?: unknown }).message ?? error)
+    }
   })
   await logseq.Editor.onMacroRenderer(async (payload) => {
     const slot = String(payload.slot ?? '')
