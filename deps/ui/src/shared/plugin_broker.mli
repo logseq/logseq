@@ -40,8 +40,9 @@ type asset_services = {
   asset_delete : string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
 type network_services = {
-  network_fetch : Plugin_protocol.network_request -> (Plugin_protocol.network_response, Plugin_protocol.error) result Ui_task.t;
-  network_fetch_stream : Plugin_protocol.plugin_id -> Plugin_protocol.network_request ->
+  network_fetch : allow_private:bool -> Plugin_protocol.network_request ->
+    (Plugin_protocol.network_response, Plugin_protocol.error) result Ui_task.t;
+  network_fetch_stream : Plugin_protocol.plugin_id -> allow_private:bool -> Plugin_protocol.network_request ->
     ((int * (unit -> unit)), Plugin_protocol.error) result Ui_task.t;
 }
 

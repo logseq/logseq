@@ -66,7 +66,11 @@ type surface_descriptor = {
   surface_width : float option;
   surface_height : float option;
 }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of string list
+type network_capability = {
+  network_domains : string list;
+  network_private : bool;
+}
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
 type asset_encoding = Asset_utf8 | Asset_base64
 
 type network_request = {
@@ -371,6 +375,205 @@ let network_domain_matches pattern host =
     host_length > suffix_length
     && String.sub host (host_length - suffix_length) suffix_length = suffix
   else false
+
+(* Private-network classification is deliberately syntactic and total: it
+   recognizes literal IPv4/IPv6 forms (including inet_aton-style shortened
+   IPv4 forms accepted by socket libraries) plus obviously local hostnames.
+   It does not resolve DNS; see the network-capability design document for
+   that v1 limitation. *)
+let parse_ipv4_number text =
+  let length = String.length text in
+  if length = 0 then None
+  else
+    let base, start =
+      if length > 2 && text.[0] = '0' && (text.[1] = 'x' || text.[1] = 'X') then (16, 2)
+      else if length > 1 && text.[0] = '0' then (8, 1)
+      else (10, 0)
+    in
+    let digit_value c =
+      if c >= '0' && c <= '9' then Char.code c - Char.code '0'
+      else if c >= 'a' && c <= 'f' then 10 + Char.code c - Char.code 'a'
+      else if c >= 'A' && c <= 'F' then 10 + Char.code c - Char.code 'A'
+      else -1
+    in
+    let max_value = 0xffffffffL in
+    let base64 = Int64.of_int base in
+    let rec loop index value =
+      if index = length then Some value
+      else
+        let digit = digit_value text.[index] in
+        if digit < 0 || digit >= base then None
+        else
+          let value = Int64.add (Int64.mul value base64) (Int64.of_int digit) in
+          if Int64.compare value max_value > 0 then None else loop (index + 1) value
+    in
+    if start >= length then None else loop start 0L
+
+let parse_ipv4_address host =
+  let parts = String.split_on_char '.' host in
+  if List.exists (fun part -> part = "") parts then None
+  else
+    let values =
+      List.fold_left
+        (fun acc part ->
+          match acc, parse_ipv4_number part with
+          | Some values, Some value -> Some (value :: values)
+          | _ -> None)
+        (Some []) parts
+    in
+    let byte value = Int64.compare value 0xffL <= 0 in
+    let short16 value = Int64.compare value 0xffffL <= 0 in
+    let short24 value = Int64.compare value 0xffffffL <= 0 in
+    let compose a b c d =
+      Int64.logor
+        (Int64.shift_left a 24)
+        (Int64.logor (Int64.shift_left b 16) (Int64.logor (Int64.shift_left c 8) d))
+    in
+    match Option.map List.rev values with
+    | Some [ a; b; c; d ] when byte a && byte b && byte c && byte d -> Some (compose a b c d)
+    | Some [ a; b; c ] when byte a && byte b && short16 c ->
+        Some (compose a b (Int64.logand (Int64.shift_right_logical c 8) 0xffL) (Int64.logand c 0xffL))
+    | Some [ a; b ] when byte a && short24 b ->
+        Some
+          (compose a
+             (Int64.logand (Int64.shift_right_logical b 16) 0xffL)
+             (Int64.logand (Int64.shift_right_logical b 8) 0xffL)
+             (Int64.logand b 0xffL))
+    | Some [ a ] -> Some a
+    | _ -> None
+
+let private_ipv4_address value =
+  let byte_at shift = Int64.to_int (Int64.logand (Int64.shift_right_logical value shift) 0xffL) in
+  let a = byte_at 24 in
+  let b = byte_at 16 in
+  a = 0 || a = 10 || a = 127
+  || (a = 169 && b = 254)
+  || (a = 172 && b >= 16 && b <= 31)
+  || (a = 192 && b = 168)
+  || (a = 100 && b >= 64 && b <= 127)
+
+let parse_hex_group text =
+  let length = String.length text in
+  if length < 1 || length > 4 then None
+  else
+    let rec loop index value =
+      if index = length then Some value
+      else
+        let c = text.[index] in
+        let digit =
+          if c >= '0' && c <= '9' then Char.code c - Char.code '0'
+          else if c >= 'a' && c <= 'f' then 10 + Char.code c - Char.code 'a'
+          else if c >= 'A' && c <= 'F' then 10 + Char.code c - Char.code 'A'
+          else -1
+        in
+        if digit < 0 then None else loop (index + 1) ((value lsl 4) lor digit)
+    in
+    loop 0 0
+
+let parse_ipv6_side side =
+  if side = "" then Some []
+  else
+    let parts = String.split_on_char ':' side in
+    if List.exists (fun part -> part = "") parts then None
+    else
+      let rec loop acc = function
+        | [] -> Some (List.rev acc)
+        | [last] when String.contains last '.' -> (
+            match parse_ipv4_address last with
+            | None -> None
+            | Some value -> Some
+                (List.rev
+                   (Int64.to_int (Int64.logand value 0xffffL)
+                    :: Int64.to_int (Int64.logand (Int64.shift_right_logical value 16) 0xffffL)
+                    :: acc)))
+        | part :: rest ->
+            if String.contains part '.' then None
+            else
+              match parse_hex_group part with
+              | None -> None
+              | Some group -> loop (group :: acc) rest
+      in
+      loop [] parts
+
+let find_double_colon host =
+  let length = String.length host in
+  let rec loop index =
+    if index + 1 >= length then None
+    else if host.[index] = ':' && host.[index + 1] = ':' then Some index
+    else loop (index + 1)
+  in
+  loop 0
+
+let parse_ipv6_address host =
+  let host =
+    if String.length host >= 2 && host.[0] = '[' && host.[String.length host - 1] = ']'
+    then String.sub host 1 (String.length host - 2)
+    else host
+  in
+  if not (String.contains host ':') then None
+  else
+    match find_double_colon host with
+    | Some index ->
+        let left = String.sub host 0 index in
+        let right = String.sub host (index + 2) (String.length host - index - 2) in
+        (match parse_ipv6_side left, parse_ipv6_side right with
+         | Some left_groups, Some right_groups ->
+             let count = List.length left_groups + List.length right_groups in
+             if count >= 8 then None
+             else Some (left_groups @ List.init (8 - count) (fun _ -> 0) @ right_groups)
+         | _ -> None)
+    | None -> (
+        match parse_ipv6_side host with
+        | Some groups when List.length groups = 8 -> Some groups
+        | _ -> None)
+
+let private_ipv6_address groups =
+  match groups with
+  | [ a0; a1; a2; a3; a4; a5; a6; a7 ] ->
+      let embedded_ipv4 =
+        Int64.logor (Int64.shift_left (Int64.of_int a6) 16) (Int64.of_int a7)
+      in
+      (a0 = 0 && a1 = 0 && a2 = 0 && a3 = 0 && a4 = 0 && a5 = 0 && a6 = 0 && a7 = 0)
+      || (a0 = 0 && a1 = 0 && a2 = 0 && a3 = 0 && a4 = 0 && a5 = 0 && a6 = 0 && a7 = 1)
+      || (a0 land 0xffc0) = 0xfe80
+      || (a0 land 0xfe00) = 0xfc00
+      || (a0 = 0 && a1 = 0 && a2 = 0 && a3 = 0 && a4 = 0 && a5 = 0xffff
+          && private_ipv4_address embedded_ipv4)
+      || (a0 = 0 && a1 = 0 && a2 = 0 && a3 = 0 && a4 = 0 && a5 = 0
+          && private_ipv4_address embedded_ipv4)
+      || (a0 = 0x0064 && a1 = 0xff9b && a2 = 0 && a3 = 0 && a4 = 0 && a5 = 0
+          && private_ipv4_address embedded_ipv4)
+  | _ -> true
+
+let host_has_suffix host suffix =
+  let host_length = String.length host and suffix_length = String.length suffix in
+  host = suffix
+  || (host_length > suffix_length + 1
+      && String.sub host (host_length - suffix_length) suffix_length = suffix
+      && host.[host_length - suffix_length - 1] = '.')
+
+let network_private_host host =
+  let host = String.lowercase_ascii host in
+  let host =
+    if String.length host > 1 && host.[String.length host - 1] = '.'
+    then String.sub host 0 (String.length host - 1)
+    else host
+  in
+  if host = "" then true
+  else
+    match parse_ipv4_address host with
+    | Some value -> private_ipv4_address value
+    | None -> (
+        match parse_ipv6_address host with
+        | Some groups -> private_ipv6_address groups
+        | None ->
+            host = "localhost"
+            || host_has_suffix host "localhost"
+            || host_has_suffix host "local"
+            || host_has_suffix host "internal"
+            || host_has_suffix host "lan"
+            || host_has_suffix host "home.arpa"
+            || not (String.contains host '.'))
 
 let valid_network_header_name name =
   String.length name >= 1 && String.length name <= max_network_header_name_bytes

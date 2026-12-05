@@ -1090,3 +1090,30 @@ while discrete events remain ordered. This matches controlled-input state
 semantics: `onChange` handlers must treat `{value}` as authoritative state, not
 as a key-level delta stream. No plugin migration is required for handlers that
 already store the whole value.
+
+## Plugin private-network manifest opt-in
+
+Portable plugin manifests now accept optional `"privateNetwork": true` inside
+the top-level `network` object. The default is false: loopback, LAN/private,
+link-local, unspecified, and obviously local destinations are denied even when
+the domain allowlist matches (including `"*"`). For example:
+
+```json
+{
+  "capabilities": ["network"],
+  "network": {"domains": ["*"], "privateNetwork": true}
+}
+```
+
+Plugins that only call public HTTPS API hosts need no migration. Plugins that
+intentionally test against or integrate with loopback/LAN services must add the
+explicit boolean; there is no inferred compatibility grant. The domain
+allowlist remains mandatory and is still enforced independently. Both
+`logseq.Network.fetch` and `logseq.Network.fetchStream` reject disallowed
+private destinations with `Permission_denied`.
+
+In the OCaml contract, `Plugin_protocol.Network` now carries a
+`network_capability` record (`network_domains`, `network_private`) rather than
+only a domain string list. Host-side constructors such as `Network domains`
+must migrate to `Network {network_domains = domains; network_private = false}`
+unless the manifest explicitly granted private-network access.

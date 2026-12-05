@@ -98,7 +98,7 @@ let capability_of_string = function
   | "db-query" -> Some Plugin_protocol.Db_query
   | "graph-write" -> Some Plugin_protocol.Graph_write
   | "assets" -> Some Plugin_protocol.Assets
-  | "network" -> Some (Plugin_protocol.Network [])
+  | "network" -> Some (Plugin_protocol.Network { Plugin_protocol.network_domains = []; network_private = false })
   | _ -> None
 
 let capability_to_string = function
@@ -244,25 +244,37 @@ let validate json =
             let* capabilities = parse_capabilities json in
             let* capabilities =
               let wants_network = List.exists (function Plugin_protocol.Network _ -> true | _ -> false) capabilities in
-              let parse_domains () =
+              let parse_network () =
                 match Json.get "network" json with
-                | Some (Json.Object fields) when List.for_all (fun (key, _) -> key = "domains") fields -> (
-                    match Json.get "domains" (Json.Object fields) with
-                    | Some (Json.Array domains)
+                | Some (Json.Object fields)
+                  when List.for_all (fun (key, _) -> key = "domains" || key = "privateNetwork") fields -> (
+                    let object_value = Json.Object fields in
+                    let private_network =
+                      match Json.get "privateNetwork" object_value with
+                      | None -> Some false
+                      | Some (Json.Bool value) -> Some value
+                      | Some _ -> None
+                    in
+                    match Json.get "domains" object_value, private_network with
+                    | Some (Json.Array domains), Some network_private
                       when Array.length domains >= 1 && Array.length domains <= 32
                            && Array.for_all (function Json.String domain -> Plugin_protocol.valid_network_domain domain | _ -> false) domains ->
-                        Ok (List.map (function Json.String domain -> String.lowercase_ascii domain | _ -> assert false)
-                              (Array.to_list domains))
+                        Ok
+                          { Plugin_protocol.network_domains =
+                              List.map (function Json.String domain -> String.lowercase_ascii domain | _ -> assert false)
+                                (Array.to_list domains)
+                          ; network_private
+                          }
                     | _ -> Error (Invalid_field "network"))
                 | _ -> Error (Invalid_field "network")
               in
               match wants_network, Json.get "network" json with
               | true, _ ->
                   Result.map
-                    (fun domains ->
-                      List.map (function Plugin_protocol.Network _ -> Plugin_protocol.Network domains | capability -> capability)
+                    (fun network ->
+                      List.map (function Plugin_protocol.Network _ -> Plugin_protocol.Network network | capability -> capability)
                         capabilities)
-                    (parse_domains ())
+                    (parse_network ())
               | false, None -> Ok capabilities
               | false, Some _ -> Error (Invalid_field "network")
             in

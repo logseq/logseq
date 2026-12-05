@@ -224,17 +224,21 @@ the current invocation and resolves `{ status, headers, body }`. The request is
 `{ url, method?, headers?, body? }`; methods are `GET`, `POST`, `PUT`, `PATCH`,
 `DELETE`, and `HEAD`. URLs, headers, and bodies are validated locally and again
 by the broker. The manifest must grant `network` and declare matching domains;
-redirects are returned rather than followed across the allowlist. The v1
+redirects are returned rather than followed across the allowlist. Loopback,
+LAN/private, link-local, unspecified, and obviously local destinations are
+denied by default even under a wildcard domain grant; reaching them requires
+`"privateNetwork": true` in the manifest's `network` object. The v1
 non-streaming response body is capped at 24 KiB and the timeout at 8 seconds.
 
 `Network.fetchStream(request, handlers)` registers a longer-lived stream and
 resolves only `{ streamId }`; it is not a completion promise. `onResponse`,
 `onChunk`, `onDone`, and `onError` run in later `network` event invocations
 after the initiating invocation retires. Stream chunks are at most 8 KiB, the
-stream body at most 1 MiB, and the transport timeout is 120 seconds. The v1
-platform transport buffers the wire response before emitting ordered protocol
-chunks; the event lifecycle is streaming, but time-to-first-byte is not yet
-incremental. See
+stream body at most 1 MiB, and the transport timeout is 120 seconds. Hosts
+with the progressive libcurl transport emit chunks as wire bytes arrive; other
+hosts buffer the response first and then emit the same ordered protocol chunks.
+The private-network policy is identical for streaming and non-streaming calls.
+See
 `docs/agent-guide/proposed/architecture/2026-12-05-plugin-network-capability.md`.
 
 All calls use the existing runtime/value budgets. The broker validates grants

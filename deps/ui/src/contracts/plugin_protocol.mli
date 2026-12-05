@@ -42,7 +42,11 @@ type settings_entry
 type surface_kind = Panel | Popup
 type surface_chrome = Framed | Frameless
 type surface_descriptor
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of string list
+type network_capability =
+  { network_domains : string list
+  ; network_private : bool
+  }
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
 type asset_encoding = Asset_utf8 | Asset_base64
 type network_request =
   { network_url : string
@@ -183,6 +187,7 @@ val utf8_byte_length : string -> int
 val network_url_host : string -> string option
 val valid_network_domain : string -> bool
 val network_domain_matches : string -> string -> bool
+val network_private_host : string -> bool
 val validate_network_request : network_request -> (unit, error) result
 val decode_network_request : Json.t -> (network_request, error) result
 val network_headers_value : (string * string) list -> Json.t

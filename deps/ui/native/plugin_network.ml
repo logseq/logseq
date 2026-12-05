@@ -41,9 +41,13 @@ let response_of_lui response body_cap =
       ; network_response_body = response.Lui_plugin_fetch.body
       }
 
-let perform_request request ~body_cap ~timeout_ms =
+let private_target_denied ~allow_private request =
+  (not allow_private) && network_private_host request.network_host
+
+let perform_request ~allow_private request ~body_cap ~timeout_ms =
   match validate_network_request request with
   | Error error -> Error error
+  | Ok () when private_target_denied ~allow_private request -> Error Permission_denied
   | Ok () ->
       let lui_request =
         { (Lui_plugin_fetch.request request.network_url) with
@@ -52,6 +56,7 @@ let perform_request request ~body_cap ~timeout_ms =
         ; body = Option.value ~default:"" request.network_body
         ; follow_redirects = false
         ; timeout_ms
+        ; allow_private
         }
       in
       (match (try Lui_plugin_fetch.perform lui_request with _ -> Error "transport") with
@@ -75,8 +80,9 @@ let with_fetch_slot f =
         Mutex.unlock active_lock)
       f
 
-let fetch request =
-  if not (Lui_plugin_fetch.available ()) then Ui_task.resolve (Error Unsupported)
+let fetch ~allow_private request =
+  if private_target_denied ~allow_private request then Ui_task.resolve (Error Permission_denied)
+  else if not (Lui_plugin_fetch.available ()) then Ui_task.resolve (Error Unsupported)
   else
     let task, finish, _ = Ui_task.pending () in
     ignore
@@ -84,7 +90,7 @@ let fetch request =
          (fun () ->
            let result =
              match with_fetch_slot (fun () ->
-               perform_request request ~body_cap:max_network_response_body_bytes
+               perform_request ~allow_private request ~body_cap:max_network_response_body_bytes
                  ~timeout_ms:network_fetch_timeout_ms)
              with
              | result -> result
@@ -339,7 +345,7 @@ let run_stream_progressive stream request =
        end);
   remove_stream stream
 
-let run_stream_buffered stream request =
+let run_stream_buffered ~allow_private stream request =
   let lui_request =
     { (Lui_plugin_fetch.request request.network_url) with
       meth = request.network_method
@@ -347,6 +353,7 @@ let run_stream_buffered stream request =
     ; body = Option.value ~default:"" request.network_body
     ; follow_redirects = false
     ; timeout_ms = network_stream_timeout_ms
+    ; allow_private
     }
   in
   let result = (try Lui_plugin_fetch.perform lui_request with error -> Error (Printexc.to_string error)) in
@@ -383,13 +390,14 @@ let run_stream_buffered stream request =
       end
 
 
-let run_stream stream request =
+let run_stream ~allow_private stream request =
   if Plugin_stream_transport.available () then run_stream_progressive stream request
-  else run_stream_buffered stream request
+  else run_stream_buffered ~allow_private stream request
 
-let fetch_stream plugin request =
+let fetch_stream plugin ~allow_private request =
   match validate_network_request request with
   | Error error -> Ui_task.resolve (Error error)
+  | Ok () when private_target_denied ~allow_private request -> Ui_task.resolve (Error Permission_denied)
   | Ok () ->
       if not (Lui_plugin_fetch.available ()) then Ui_task.resolve (Error Unsupported)
       else begin
@@ -414,7 +422,7 @@ let fetch_stream plugin request =
             let should_start = not stream.stream_started && not stream.stream_cancelled && Hashtbl.mem streams id in
             if should_start then stream.stream_started <- true;
             Mutex.unlock streams_lock;
-            if should_start then ignore (Thread.create (fun () -> run_stream stream request) ())
+            if should_start then ignore (Thread.create (fun () -> run_stream ~allow_private stream request) ())
           in
           Ui_task.resolve (Ok (id, start))
       end

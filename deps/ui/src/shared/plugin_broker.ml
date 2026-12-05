@@ -46,8 +46,8 @@ type asset_services = {
    and returns a start thunk — the broker fires that thunk when the invoking
    activation retires, so chunk events are separate later invocations. *)
 type network_services = {
-  network_fetch : network_request -> (network_response, error) result Ui_task.t;
-  network_fetch_stream : plugin_id -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
+  network_fetch : allow_private:bool -> network_request -> (network_response, error) result Ui_task.t;
+  network_fetch_stream : plugin_id -> allow_private:bool -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
 }
 type t = { identity : unit ref }
 type session = {
@@ -245,7 +245,7 @@ let required_capabilities = function
   | Mutate _ -> [Graph_write]
   | Datascript_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
-  | Subscribe_event (Event_network, _) -> [Network []]
+  | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
@@ -260,7 +260,7 @@ let required_capabilities = function
   | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward -> []
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
-  | Network_fetch _ | Network_fetch_stream _ -> [Network []]
+  | Network_fetch _ | Network_fetch_stream _ -> [Network { network_domains = []; network_private = false }]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -298,6 +298,20 @@ let write_setting_host t session key value =
   require_owner t session;
   write_setting session key value
 
+
+let network_grant session request =
+  match validate_network_request request with
+  | Error _ -> None
+  | Ok () -> (
+      match List.find_map (function Network grant -> Some grant | _ -> None) session.capabilities with
+      | None -> None
+      | Some grant ->
+          if List.exists (fun domain -> network_domain_matches domain request.network_host) grant.network_domains
+             && (grant.network_private || not (network_private_host request.network_host))
+          then Some grant
+          else None)
+
+let network_allowed session request = network_grant session request <> None
 
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
@@ -478,12 +492,23 @@ let service t invocation request =
   | Network_fetch request -> (
       match !network_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
-      | Some network -> map (network.network_fetch request) (fun response -> Network_response response))
+      | Some network ->
+          let allow_private =
+            match network_grant invocation.session request with
+            | Some grant -> grant.network_private
+            | None -> false
+          in
+          map (network.network_fetch ~allow_private request) (fun response -> Network_response response))
   | Network_fetch_stream request -> (
       match !network_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
       | Some network ->
-          map (network.network_fetch_stream invocation.session.plugin request)
+          let allow_private =
+            match network_grant invocation.session request with
+            | Some grant -> grant.network_private
+            | None -> false
+          in
+          map (network.network_fetch_stream invocation.session.plugin ~allow_private request)
             (fun (stream_id, start_stream) ->
               invocation.cancel_hooks <- start_stream :: invocation.cancel_hooks;
               Network_stream_started stream_id))
@@ -533,13 +558,6 @@ let capability_covers granted required =
   | Network _, Network _ -> true
   | _ -> granted = required
 
-let network_allowed session request =
-  match validate_network_request request with
-  | Error _ -> false
-  | Ok () ->
-      (match List.find_map (function Network domains -> Some domains | _ -> None) session.capabilities with
-       | None -> false
-       | Some domains -> List.exists (fun domain -> network_domain_matches domain request.network_host) domains)
 
 let dispatch t session invocation request =
   match check t session invocation with
