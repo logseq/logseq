@@ -24,6 +24,7 @@ type error =
 type kind =
   | Headless
   | Webview of { entry : string }
+  | Theme of { entry : string }
 
 (* asset types the plugin owns: the host routes asset blocks with these
    extensions to the plugin (edit/preview) and, when slash creation is
@@ -217,30 +218,43 @@ let validate json =
           let* version = required_string json "version" in
           if not (valid_version version) then Error (Invalid_field "version")
           else
-            let* main =
-              match Json.get "main" json with
-              | None -> Ok "main.js"
-              | Some (Json.String s) -> Ok s
-              | Some _ -> Error (Invalid_field "main")
-            in
-            if not (valid_main main) then Error (Invalid_main main)
-            else
-              let* kind =
-                match Json.get "kind" json with
-                | None | Some (Json.String "headless") -> Ok Headless
-                | Some (Json.String "webview") -> (
-                    let entry =
-                      match Json.get "entry" json with
-                      | None -> "index.html"
-                      | Some (Json.String s) -> s
-                      | Some _ -> ""
-                    in
-                    if entry <> "" && valid_main entry then Ok (Webview { entry })
-                    else Error (Invalid_field "entry"))
-                | Some (Json.String _) -> Error (Invalid_field "kind")
-                | Some _ -> Error (Invalid_field "kind")
+            let* kind =
+              let entry_or default =
+                match Json.get "entry" json with
+                | None -> Ok default
+                | Some (Json.String s) when s <> "" && valid_main s -> Ok s
+                | Some (Json.String _) -> Error (Invalid_field "entry")
+                | Some _ -> Error (Invalid_field "entry")
               in
-              let* capabilities = parse_capabilities json in
+              match Json.get "kind" json with
+              | None | Some (Json.String "headless") -> Ok Headless
+              | Some (Json.String "webview") -> (
+                  match entry_or "index.html" with
+                  | Ok entry -> Ok (Webview { entry })
+                  | Error error -> Error error)
+              | Some (Json.String "theme") -> (
+                  match entry_or "theme.json" with
+                  | Ok entry -> Ok (Theme { entry })
+                  | Error error -> Error error)
+              | Some (Json.String _) -> Error (Invalid_field "kind")
+              | Some _ -> Error (Invalid_field "kind")
+            in
+            let* capabilities = parse_capabilities json in
+            let* main =
+              match kind with
+              | Theme _ ->
+                  if Json.get "main" json <> None then Error (Invalid_field "main")
+                  else if Json.get "capabilities" json <> None && capabilities <> [] then
+                    Error (Invalid_field "capabilities")
+                  else Ok ""
+              | Headless | Webview _ -> (
+                  match Json.get "main" json with
+                  | None -> Ok "main.js"
+                  | Some (Json.String s) -> Ok s
+                  | Some _ -> Error (Invalid_field "main"))
+            in
+            if main <> "" && not (valid_main main) then Error (Invalid_main main)
+            else
               let* description = optional_string json "description" in
               let* author = optional_string json "author" in
               let* min_host_version = optional_string json "minHostVersion" in

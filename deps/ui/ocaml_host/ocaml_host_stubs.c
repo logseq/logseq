@@ -1862,6 +1862,55 @@ CAMLprim void logseq_native_register_fonts(value dir_v) {
   CAMLreturn0;
 }
 
+/* Per-file registration for portable theme packages. Unlike the built-in
+   font directory these files come and go with the active theme
+   generation, so the unregister entry point is part of the contract:
+   switching themes must not leave the previous generation's families
+   resolvable. Registration is process-scoped on both sides; already
+   shaped CTFonts stay valid through their own references. */
+typedef void *(*ls_url_create_fn)(const void *, const unsigned char *, long, int);
+typedef unsigned char (*ls_font_op_fn)(void *, long, void **);
+
+static int ls_font_url(const char *path, void **out) {
+  static ls_url_create_fn url_create = NULL;
+  static int looked_up = 0;
+  if (!looked_up) {
+    looked_up = 1;
+    url_create = (ls_url_create_fn)dlsym(
+        RTLD_DEFAULT, "CFURLCreateFromFileSystemRepresentation");
+  }
+  if (url_create == NULL) return 0;
+  void *url = url_create(NULL, (const unsigned char *)path,
+                         (long)strlen(path), 0);
+  if (url == NULL) return 0;
+  *out = url;
+  return 1;
+}
+
+static void ls_font_file_op(value path_v, const char *symbol) {
+  const char *path = String_val(path_v);
+  ls_font_op_fn op = (ls_font_op_fn)dlsym(RTLD_DEFAULT, symbol);
+  if (op == NULL) return;
+  void *url = NULL;
+  if (!ls_font_url(path, &url)) return;
+  op(url, 1L /* kCTFontManagerScopeProcess */, NULL);
+  typedef void (*release_fn)(void *);
+  release_fn release = (release_fn)dlsym(RTLD_DEFAULT, "CFRelease");
+  if (release != NULL) release(url);
+}
+
+CAMLprim void logseq_native_register_font_file(value path_v) {
+  CAMLparam1(path_v);
+  ls_font_file_op(path_v, "CTFontManagerRegisterFontsForURL");
+  CAMLreturn0;
+}
+
+CAMLprim void logseq_native_unregister_font_file(value path_v) {
+  CAMLparam1(path_v);
+  ls_font_file_op(path_v, "CTFontManagerUnregisterFontsForURL");
+  CAMLreturn0;
+}
+
 /* AppKit rects are passed/returned by value; the ABI shape is two
    point/size structs of doubles. Declared locally so this file stays
    plain C — Foundation headers require an Objective-C translation
@@ -3728,6 +3777,19 @@ CAMLprim value logseq_native_register_fonts(value directory) {
       !FcConfigAppFontAddDir(config, (const FcChar8 *)String_val(directory))) {
     caml_failwith("logseq_native: unable to register bundled fonts");
   }
+  CAMLreturn(Val_unit);
+}
+
+/* Per-file registration for portable theme packages. fontconfig offers
+   no removal API, so a file stays resolvable for the process lifetime;
+   the OCaml layer documents that degradation. Registration itself is
+   best-effort: an unreadable or malformed file must not fail the theme
+   activation it rides on. */
+CAMLprim value logseq_native_register_font_file(value path_v) {
+  CAMLparam1(path_v);
+  FcConfig *config = FcConfigGetCurrent();
+  if (config != NULL)
+    FcConfigAppFontAddFile(config, (const FcChar8 *)String_val(path_v));
   CAMLreturn(Val_unit);
 }
 #endif

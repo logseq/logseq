@@ -26,7 +26,7 @@ let register_one dir =
       Js.Promise.resolve ()
   | Ok manifest -> (
       match manifest.Plugin_manifest.kind with
-      | Plugin_manifest.Headless ->
+      | Plugin_manifest.Headless | Plugin_manifest.Theme _ ->
           Ui_services.log_error ("webview plugin manifest kind must be webview", dir, "");
           Js.Promise.resolve ()
       | Plugin_manifest.Webview { entry } ->

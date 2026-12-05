@@ -1370,6 +1370,11 @@ let () =
    else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
+  (* Portable theme generations register their font assets per file while
+     active; the package store owns the lifecycle, the platform owns the
+     font system. *)
+  Plugin_packages.register_font_files_hook := Host_platform.register_font_files;
+  Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
   let sdl_prefers_dark () =
     Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark
@@ -1754,7 +1759,19 @@ let () =
                          s.Lui_scene.width <- width
                      | _ ->
                          s.Lui_scene.glyphs <- List.rev retained_glyphs;
-                         s.Lui_scene.ops <- s.Lui_scene.ops @ caret @ !paint_metrics s;
+                         (* The theme scene (wallpaper/veil) paints below
+                            every application op; the overlay cache key
+                            carries the theme generation, so a generation
+                            or mode swap recomputes it. *)
+                         let below =
+                           Theme_scene.scene_ops
+                             ~width:(float_of_int s.Lui_scene.width)
+                             ~height:(float_of_int s.Lui_scene.height)
+                             (Ui_theme.snapshot
+                                (if Theme_vars.current_dark () then Ui_theme.Dark
+                                 else Ui_theme.Light)).scene
+                         in
+                         s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ !paint_metrics s;
                          Host_interaction.seal_overlay s;
                          Lui_scene.touch s;
                          cached_overlay := Some
@@ -3271,6 +3288,7 @@ let () =
         | ContextMenuPress _ -> "ContextMenuPress"
         | Load _ -> "Load"
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
+        | FrameChanged _ -> "FrameChanged"
       in
       let node = Lui_protocol.event_node ev in
       (match Lui_store.string_prop store node "style-class" with

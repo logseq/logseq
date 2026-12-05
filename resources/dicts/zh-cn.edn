@@ -1921,6 +1921,7 @@
  :settings.general/revision "版本：{1}"
  :settings.general/theme-dark "深色模式"
  :settings.general/theme-light "浅色模式"
+ :settings.general/portable-theme "主题包"
  :settings.general/theme-system "跟随系统"
 
  :settings.sync-server/clear-success "已清除同步服务器 URL。将使用官方 Logseq Sync。"
