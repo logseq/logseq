@@ -763,11 +763,17 @@ let run path =
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
 
-  (* macOS keeps Control distinct from Command: ctrl+alt+a must not be
-     canonicalized through the non-mac ctrl→mod folding used by host keymaps
-     on other platforms. *)
+  (* ctrl+alt+a is a three-modifier chord. The host keymap folds ctrl into
+     mod off macOS (fold_ctrl_to_mod in editor_keys), so the stroke a real
+     keydown of this physical chord produces is platform-dependent: macOS
+     keeps Control distinct from Command and reports alt+ctrl+a, while
+     Linux and Windows report the same chord as alt+mod+a. The plugin
+     binding canonicalizes through the same folding, so fire the stroke
+     the host keymap would actually emit here. *)
+  let chord_stroke =
+    if Ui_services.env_is_mac () then "alt+ctrl+a" else "alt+mod+a" in
   check "ctrl+alt+a plugin shortcut chord dispatches"
-    (Plugin_host.fire_shortcut_chord "alt+ctrl+a");
+    (Plugin_host.fire_shortcut_chord chord_stroke);
   spin (fun () -> text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
   check "ctrl+alt+a plugin shortcut invokes contribution"
     (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
