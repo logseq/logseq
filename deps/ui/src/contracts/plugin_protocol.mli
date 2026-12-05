@@ -217,6 +217,8 @@ val chrome_kind_of : chrome_descriptor -> chrome_kind
 val chrome_label_of : chrome_descriptor -> string
 val chrome_binding_of : chrome_descriptor -> string option
 val chrome_icon_of : chrome_descriptor -> string option
+val chrome_text_of : chrome_descriptor -> string option
+val chrome_flip_of : chrome_descriptor -> bool
 val command_key : command_descriptor -> string
 val command_label : command_descriptor -> string
 val command_handle : id:plugin_id -> generation:int -> command_descriptor -> command_handle

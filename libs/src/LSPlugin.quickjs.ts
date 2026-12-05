@@ -1220,7 +1220,7 @@ export const ui = surface({
 
 function registerChromeContribution(
   kind: 'toolbar' | 'shortcut' | 'command-palette' | 'block-context-menu',
-  descriptor: { key: string; label: string; icon?: string; binding?: string },
+  descriptor: { key: string; label: string; icon?: string; text?: string; flip?: boolean; binding?: string },
   handler: () => unknown
 ): Promise<void> {
   if (!activating) return Promise.reject(new PluginError('Unsupported'))
@@ -1245,6 +1245,9 @@ function registerChromeContribution(
     label: copy.label,
   }
   if (typeof copy.icon === 'string') wire.icon = copy.icon
+  if (typeof copy.text === 'string' && copy.text.length > 0 && copy.text.length <= 8)
+    wire.text = copy.text
+  if (copy.flip === true) wire.flip = true
   if (typeof copy.binding === 'string') wire.binding = copy.binding
   return call((host) =>
     host.registerChrome(data(wire) as Data, (current: QuickjsHost, event?: unknown) =>
@@ -2088,10 +2091,13 @@ export const logseq = surface({
        lifecycle as editor commands: the callback slot is stashed by the
        host and fired when the toolbar item is clicked or the shortcut
        is pressed. Icons are semantic names from the host icon set, not
-       arbitrary assets; shortcut bindings follow the modifiers+key
+       arbitrary assets; `text` substitutes a short text glyph for the
+       vector icon (mutually exclusive with `icon`), and `flip` mirrors
+       the icon horizontally for contributions whose original asset was
+       CSS-flipped. Shortcut bindings follow the modifiers+key
        grammar and lose to host-reserved bindings. */
     registerToolbarItem(
-      descriptor: { key: string; label: string; icon?: string },
+      descriptor: { key: string; label: string; icon?: string; text?: string; flip?: boolean },
       handler: () => unknown
     ): Promise<void> {
       return registerChromeContribution('toolbar', descriptor, handler)
