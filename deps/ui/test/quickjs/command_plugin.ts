@@ -6,6 +6,20 @@ let invoked = 0
 void logseq.ready(async () => {
   if (++activated !== 1) throw new Error('Repeated activation')
   const register = logseq.Commands.registerEditorCommand
+  await logseq.useSettingsSchema([
+    { key: 'asyncGap', type: 'string', title: 'Async gap', default: 'no' },
+  ] as never)
+  await register({ key: 'portable-async-gap', label: 'Portable async gap' }, () => {
+    /* Deliberately fire-and-forget across a non-host promise: the runtime
+       must keep the invocation drain open long enough for the continuation
+       to issue its host write. */
+    const continuation = async (): Promise<void> => {
+      await Promise.resolve()
+      await logseq.Settings.set('asyncGap', 'yes')
+    }
+    void continuation()
+    return []
+  })
   let batchSeed: {
     page: { uuid: string; name: string; id: number }
     seed: { uuid: string }

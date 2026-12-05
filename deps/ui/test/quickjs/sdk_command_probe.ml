@@ -144,7 +144,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 18);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 19);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -154,6 +154,13 @@ let run path =
     check (key ^ " preserves the active editor") (buffer () = text) in
   List.iter run_preserving_editor
     ["portable-batch-seed"; "portable-batch"; "portable-batch-order"; "portable-batch-verify"];
+  let ac = editing "/portable-async-gap" in
+  check "fire-and-forget continuation crosses a resolved-promise gap"
+    (task (Popups_state.run_portable_command popup ac (handle "portable-async-gap")) = Ok ());
+  check "fire-and-forget continuation completed its host write"
+    (List.exists (fun (entry, value) ->
+       Plugin_protocol.settings_key entry = "asyncGap" && value = Json.String "yes")
+       (Plugin_runner.settings_snapshot runner.Plugin_host.runner));
   let ac = editing "/delete-special-pages" in
   check "special pages cannot be permanently deleted"
     (task (Popups_state.run_portable_command popup ac (handle "delete-special-pages")) = Ok ());
