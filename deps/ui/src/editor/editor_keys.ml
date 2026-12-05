@@ -812,8 +812,10 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             Popups_state.emit_cmd "add-property"
               [ "block", Json.String uuid ];
             m
-        | "." when meta ->
-            (* editor/zoom-in: meta+. and meta+shift+. both zoom *)
+        | "." when meta || ctrl ->
+            (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
+               non-mac ctrl is the primary modifier and does not fold
+               into meta inside the editing keymap *)
             A.zoom_to uuid;
             m
         | "a" when meta && shift ->
