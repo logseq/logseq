@@ -452,8 +452,7 @@ let rec render_node st ~main_leaf_id ~main_content node : t =
       match s.dir with
       | L.H ->
           split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
-            ~gap:1 ~resize_handle_width:5 ~resize_handle_offset:0.5
-            ~background:"var(--lx-gray-05, hsl(var(--border)))"
+            ~gap:6 ~resize_handle_width:8 ~resize_handle_offset:0.5
             ~sizing:(Fraction s.ratio) ~motion:split_motion
             ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
             (render_node st ~main_leaf_id ~main_content s.L.a)
@@ -473,11 +472,17 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
     | Some tb -> Some tb
     | None -> ( match leaf.tabs with tb :: _ -> Some tb | [] -> None)
   in
-  column ~key ~grow:1. ~min_height:0 ~min_width:0
-    ~style_class:"ls-pane"
-    ~accessibility_identifier:key
-    ~on_pointer_down:(fun _ -> Layout_state.focus st leaf.leaf_id)
-    ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
+  Ui_components.with_props
+    [ Ui_components.Prop.overflow `hidden
+    ; Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.06)" ]
+    (column ~key ~grow:1. ~min_height:0 ~min_width:0
+       ~style_class:"ls-pane"
+       ~accessibility_identifier:key
+       ~corner_radius:8 ~border_width:1
+       ~border_color:"var(--lx-gray-04, hsl(var(--border)))"
+       ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+       ~on_pointer_down:(fun _ -> Layout_state.focus st leaf.leaf_id)
+       ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
     ([ (if is_main then box ~key:(key ^ "-ts-x") ~height:0 ~display:`none []
         else
           column ~key:(key ^ "-tsw") ~shrink:0.
@@ -490,7 +495,7 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
             match active with
             | Some tab -> pane_body st leaf tab
             | None -> box ~key:(key ^ "-empty") ~grow:1. []);
-       ])
+       ]))
 
 (* ---------- floating layer ---------- *)
 
@@ -579,7 +584,8 @@ let render st ~main_content : t =
         | _ -> -1
       in
       Ui_components.with_props [ Ui_components.Prop.position `relative ]
-        (column ~key:"tiling-root" ~grow:1. ~min_height:0
+        (column ~key:"tiling-root" ~grow:1. ~min_height:0 ~padding:8
+           ~background:"var(--lx-gray-03, var(--ls-secondary-background-color))"
            [ render_node st ~main_leaf_id ~main_content layout.L.root
            ; Ui_components.with_props
               [ Ui_components.Prop.position `absolute
