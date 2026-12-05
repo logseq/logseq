@@ -307,13 +307,16 @@ let run_stream_progressive stream request =
   let pending = Buffer.create 4096 in
   let first_body_flush = ref false in
   let debug = stream_debug_enabled () in
-  let fail text =
+  let state_lock = Mutex.create () in
+  let flush_timer = ref None in
+  let fail_locked text =
     if not !failed then begin
       failed := true;
       emit stream "error" [ "error", Json.String text ]
     end
   in
-  let emit_body_text text =
+  let fail text = Mutex.protect state_lock (fun () -> fail_locked text) in
+  let emit_body_text_locked text =
     if text <> "" && not !failed && not !truncated then begin
       let remaining = max_network_stream_bytes - !body_bytes in
       let allowed = utf8_prefix text remaining in
@@ -329,25 +332,49 @@ let run_stream_progressive stream request =
   (* Socket reads are a transport segmentation, not the plugin wire
      segmentation. Deliver the first bytes immediately (progressive
      consumers can start parsing), then coalesce pending wire bytes up to
-     the documented event-chunk size. Without this batching, a large body
-     arrives as hundreds of sub-2 KiB socket reads and each one becomes a
-     serialized QuickJS invocation, starving every other plugin event. *)
-  let flush_pending ~final =
+     the documented event-chunk size. Small long-lived streams still get a
+     time-based flush: SSE events are often far below 8 KiB and must not
+     starve while the response remains open. *)
+  let rec flush_pending_locked ~final =
     if not !failed && not !truncated then begin
       let data = Buffer.contents pending in
       Buffer.clear pending;
       if data <> "" then begin
         match scan_utf8 data with
-        | Utf8_invalid -> fail "response body is not valid UTF-8"
-        | Utf8_complete -> emit_body_text data
+        | Utf8_invalid -> fail_locked "response body is not valid UTF-8"
+        | Utf8_complete -> emit_body_text_locked data
         | Utf8_incomplete cut ->
-            if final then fail "response body is not valid UTF-8"
+            if final then fail_locked "response body is not valid UTF-8"
             else begin
-              if cut > 0 then emit_body_text (String.sub data 0 cut);
+              if cut > 0 then emit_body_text_locked (String.sub data 0 cut);
               Buffer.add_string pending (String.sub data cut (String.length data - cut))
             end
       end
     end
+  in
+  let flush_timer_fire () =
+    Mutex.protect state_lock (fun () ->
+      flush_timer := None;
+      flush_pending_locked ~final:false)
+  in
+  let cancel_flush_timer () =
+    let timer = Mutex.protect state_lock (fun () ->
+      let timer = !flush_timer in
+      flush_timer := None;
+      timer)
+    in
+    Option.iter Host.clear_timeout timer
+  in
+  let flush_terminal ~clean_eof =
+    Mutex.protect state_lock (fun () ->
+      if clean_eof then flush_pending_locked ~final:true
+      else begin
+        (* A timeout/aborted transfer can end inside a multibyte scalar.
+           Preserve every complete scalar already received rather than
+           discarding the batch with the transport failure. *)
+        flush_pending_locked ~final:false;
+        Buffer.clear pending
+      end)
   in
   let ensure_not_cancelled () =
     if not (stream_not_cancelled stream) then raise Stream_cancelled
@@ -372,15 +399,17 @@ let run_stream_progressive stream request =
   in
   let on_chunk wire_chunk =
     ensure_not_cancelled ();
-    if not !failed && not !truncated then begin
-      incr wire_chunks;
-      wire_bytes := !wire_bytes + String.length wire_chunk;
-      Buffer.add_string pending wire_chunk;
-      if (not !first_body_flush) || Buffer.length pending >= max_network_stream_chunk_bytes then begin
-        first_body_flush := true;
-        flush_pending ~final:false
-      end
-    end
+    Mutex.protect state_lock (fun () ->
+      if not !failed && not !truncated then begin
+        incr wire_chunks;
+        wire_bytes := !wire_bytes + String.length wire_chunk;
+        Buffer.add_string pending wire_chunk;
+        if (not !first_body_flush) || Buffer.length pending >= max_network_stream_chunk_bytes then begin
+          first_body_flush := true;
+          flush_pending_locked ~final:false
+        end else if !flush_timer = None then
+          flush_timer := Some (Host.set_timeout flush_timer_fire 50)
+      end)
   in
   let result =
     Plugin_stream_transport.perform
@@ -391,18 +420,18 @@ let run_stream_progressive stream request =
       ~timeout_ms:(Int64.of_int network_stream_timeout_ms)
       ~on_headers ~on_chunk
   in
+  cancel_flush_timer ();
+  if stream_not_cancelled stream then
+    flush_terminal ~clean_eof:(match result with Ok _ -> true | Error _ -> false);
   (match result with
    | Error error ->
        if not !failed && stream_not_cancelled stream then emit stream "error" [ "error", Json.String (transport_error_text error) ]
    | Ok _ ->
        if not !failed then begin
-         flush_pending ~final:true;
-         if not !failed then begin
-           if not !response_emitted then
-             emit stream "error" [ "error", Json.String "missing response headers" ]
-           else
-             emit stream "done" [ "truncated", Json.Bool !truncated ]
-         end
+         if not !response_emitted then
+           emit stream "error" [ "error", Json.String "missing response headers" ]
+         else
+           emit stream "done" [ "truncated", Json.Bool !truncated ]
        end);
   if debug then
     Printf.eprintf
