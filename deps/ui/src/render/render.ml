@@ -532,6 +532,7 @@ let table_el ~self lines : t =
     D.el ~tag
       ~attrs:
         [ ("scope", "col")
+        ; ("data-cell-flow", "inline")
         ; ( "data-style"
           , "border:1px solid var(--ls-border-color);padding:6px;\
              min-width:0;flex:1"
@@ -774,6 +775,7 @@ let table_el ~self ?query_function (header, rows) : t =
     D.el ~tag
       ~attrs:
         [ ("scope", "col")
+        ; ("data-cell-flow", "inline")
         ; ( "data-style"
           , "border:1px solid var(--ls-border-color);padding:6px;\
              min-width:0;flex:1"
