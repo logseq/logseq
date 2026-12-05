@@ -2848,6 +2848,34 @@ let segmented_markdown text =
         else Some ("- " ^ p))
   |> String.concat "\n"
 
+(* Copy/export's space indentation style can represent an outline as lines
+   whose structure is carried only by leading tabs. That serialization is
+   still block-shaped even though it has no markdown bullet markers; restore
+   the bullets before extraction instead of splicing the literal whitespace
+   into one title. Only a tab-indented continuation below an unindented
+   first line opts in, so ordinary multiline text remains a text splice. *)
+let outline_serialization_text text =
+  let lines = String.split_on_char '\n' text in
+  let nonblank = List.filter (fun line -> String.trim line <> "") lines in
+  let starts_tab line = String.length line > 0 && line.[0] = '\t' in
+  let starts_space line = String.length line > 0 && (line.[0] = '\t' || line.[0] = ' ') in
+  match nonblank with
+  | first :: _ :: _
+    when not (starts_space first) && List.exists starts_tab nonblank ->
+      let bulletize line =
+        if String.trim line = "" then line
+        else
+          let len = String.length line in
+          let rec indent_stop i =
+            if i < len && (line.[i] = '\t' || line.[i] = ' ') then indent_stop (i + 1)
+            else i
+          in
+          let stop = indent_stop 0 in
+          String.sub line 0 stop ^ "- " ^ String.sub line stop (len - stop)
+      in
+      Some (String.concat "\n" (List.map bulletize lines))
+  | _ -> None
+
 (* the paste payload: html-converted markdown when it yields text, else
    a macro-wrapped url, else the plain text *)
 let paste_source_text ~text ~html =
@@ -2865,7 +2893,10 @@ let paste_source_text ~text ~html =
         match wrap_macro_url text with
         | Some m -> m
         | None -> text
-      else text)
+      else
+        match outline_serialization_text text with
+        | Some outline -> outline
+        | None -> text)
 
 let selection_within_link source lo hi =
   let n = String.length source in
@@ -2916,6 +2947,25 @@ let paste_context_current () =
   fun () ->
     context = action_context () && generation = !Runtime.load_gen && session_current ()
 
+(* The native Paste menu has no DOM paste event. Once its asynchronous
+   clipboard read completes, replay the same structured paste pipeline a
+   real paste event uses: internal block payloads stay trees, block-shaped
+   markdown extracts into outliner blocks, and only unstructured text
+   splices into the editing block. *)
+let paste_from_clipboard_hook = ref (fun ~cached:_ (_ : Ui_services.ev) -> ())
+
+let synthetic_clipboard_event text =
+  { Ui_services.x = 0.; y = 0.; shift = false; meta = false; ctrl = false
+  ; alt = false; composing = false; key = None; key_char = None; buttons = 0
+  ; button = 0; repeat = false; movement_x = 0.; movement_y = 0.
+  ; default_prevented = false; target = None; touches = []
+  ; detail = (fun _ -> None); detail_json = (fun _ -> None)
+  ; clipboard_get = (fun mime -> if mime = "text/plain" then text else "")
+  ; clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot)
+  ; clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "")
+  ; files = []; has_files = false
+  ; prevent_default = ignore; stop_propagation = ignore; stop_immediate = ignore }
+
 let paste_clipboard_text uuid =
   match edit_model uuid with
   | None -> Ui_task.resolve ()
@@ -2929,6 +2979,19 @@ let paste_clipboard_text uuid =
                  splice_range uuid lo hi text;
                  Ops.schedule_save uuid (live_buffer uuid)
              | None -> ());
+          Ui_task.resolve ())
+
+(* The native Paste menu has no keydown/paste event pair. Run the same
+   structured pipeline the synthesized native paste event uses. *)
+let paste_clipboard_structured uuid =
+  match edit_model uuid with
+  | None -> Ui_task.resolve ()
+  | Some _ ->
+      let current = paste_context_current () in
+      Ui_task.bind (Ui_services.clipboard_read_text ()) (fun text ->
+          if current () then
+            !paste_from_clipboard_hook ~cached:!(S.clipboard)
+              (synthetic_clipboard_event text);
           Ui_task.resolve ())
 
 let paste_focus () =
@@ -3222,6 +3285,8 @@ let paste_from_clipboard ~cached ev =
       ignore (Ui_task.bind read (fun data ->
           if current () then paste_blocks ~clipboard:(Option.bind data decode) saved;
           Ui_task.resolve ()))
+
+let () = paste_from_clipboard_hook := paste_from_clipboard
 
 (* ---- misc ---- *)
 

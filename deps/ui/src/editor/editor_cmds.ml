@@ -114,7 +114,7 @@ let current_block fallback =
 
 (* "upload" needs no block target — dispatch it before the uuid check
    like the event listeners it replaces did. *)
-let run ~scope ~command ~block ~value : outcome =
+let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome =
   let h = host () in
   match command with
   | "upload" ->
@@ -188,7 +188,7 @@ let run ~scope ~command ~block ~value : outcome =
           | "edit-paste" -> (
               match Editor_actions.edit_model uuid with
               | Some _ ->
-                  ignore (Editor_actions.paste_clipboard_text uuid);
+                  ignore (Editor_actions.paste_clipboard_structured uuid);
                   Handled
               | None -> No_target)
           | "edit-select-all" -> (
@@ -332,6 +332,17 @@ let run ~scope ~command ~block ~value : outcome =
               h.report_error "editor command not implemented" command;
               Unimplemented command
           | _ ->
+              if String.starts_with ~prefix:"plugin-portable-ctx:" command then (
+                let rest = String.sub command 20 (String.length command - 20) in
+                match String.rindex_opt rest '/' with
+                | Some i ->
+                    Plugin_host.invoke_chrome_block_context
+                      ~id:(String.sub rest 0 i)
+                      ~key:(String.sub rest (i + 1) (String.length rest - i - 1))
+                      ~occurrence_id ~occurrence_type uuid;
+                    Handled
+                | None -> Unknown command)
+              else
               (* plugin block-context-menu-item — "plugin-ctx:<pid>/<key>" *)
               if String.starts_with ~prefix:"plugin-ctx:" command then (
                 let rest =

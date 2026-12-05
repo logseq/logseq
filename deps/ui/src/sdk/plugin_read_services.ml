@@ -51,11 +51,14 @@ let checked_json convert value =
   | Ok () -> json
   | Error error -> raise (Rejected error)
 
-let capture_editor_impl ?selected_override ~id () =
+let capture_editor_impl ?selected_override ?editing_transform ~id () =
   let snapshot = Runtime.model () in
   let generation = !(Runtime.load_gen) in
   let editing = Option.map (fun editor ->
-    editor, Editor_actions.live_buffer editor.Editor_state.uuid) (Editor_state.editing ()) in
+    let physical = Editor_actions.live_buffer editor.Editor_state.uuid in
+    editor, physical, Option.value ~default:physical
+      (Option.bind editing_transform (fun transform -> transform physical)))
+    (Editor_state.editing ()) in
   (* Command invocation can capture the user's selection before the host
      opens chrome whose focus side effects collapse it. The live selection
      still guards write coherence; the override is only the point-in-time
@@ -67,10 +70,10 @@ let capture_editor_impl ?selected_override ~id () =
   let editing_current () =
     match editing, Editor_state.editing () with
     | None, None -> true
-    | Some (before, text), Some after ->
+    | Some (before, physical, _), Some after ->
         before.epoch == after.epoch && before.uuid = after.uuid
         && before.scope = after.scope && before.model == after.model
-        && Editor_actions.live_buffer after.uuid = text
+        && Editor_actions.live_buffer after.uuid = physical
     | _ -> false
   in
   (* Plugin "current page" reads follow the host's page-menu semantics:
@@ -139,9 +142,9 @@ let capture_editor_impl ?selected_override ~id () =
   let context () =
     match editing with
     | None -> Ok None
-    | Some (editor, text) ->
+    | Some (editor, _, exposed) ->
         Result.map Option.some
-          (editing_context ~block_uuid:editor.uuid ~text)
+          (editing_context ~block_uuid:editor.uuid ~text:exposed)
   in
   let entity_result convert wire =
     match wire with
@@ -285,7 +288,7 @@ let capture_editor_impl ?selected_override ~id () =
         then stop Unsupported;
         match editing with
         | None -> Js.Promise.resolve ()
-        | Some (editor, _) ->
+        | Some (editor, _, _) ->
             if editor.Editor_state.uuid = uuid then stop Unsupported;
             let* chain = parents editor.uuid in
             if List.mem uuid chain then stop Unsupported;
@@ -715,7 +718,7 @@ let capture_editor_impl ?selected_override ~id () =
   in
   let current_block () =
     match editing, selected with
-    | Some (editor, _), _ -> lookup Sdk_convert.json_of_wire (Uuid editor.uuid)
+    | Some (editor, _, _), _ -> lookup Sdk_convert.json_of_wire (Uuid editor.uuid)
     | None, uuid :: _ -> lookup Sdk_convert.json_of_wire (Uuid uuid)
     | None, [] -> immediate (fun () -> Ok None)
   in
@@ -870,6 +873,34 @@ let capture_editor_impl ?selected_override ~id () =
                 (Wire.Array (Wire.String (query_text request) :: inputs)))
                 (fun value -> Ok (checked_json (Sdk_convert.json_of_wire ~camel:false) value)))
   in
+  let simple_query request =
+    match snapshot.Model.repo with
+    | None -> immediate (fun () -> Error Invalid_request)
+    | Some repo ->
+        (* The legacy simple-query language is a graph database service, not
+           something a sandboxed plugin can reproduce from entity reads without
+           copying the whole graph. Reuse the existing worker DSL endpoint and
+           project the same legacy block attributes; the host adds only this
+           capability boundary, not a kanban-specific evaluator. *)
+        let rec flatten rows acc =
+          match rows with
+          | [] -> List.rev acc
+          | row :: rest ->
+              let rec one value acc =
+                match value with
+                | Wire.Array values | Wire.List values -> List.fold_left (fun acc value -> one value acc) acc values
+                | value -> value :: acc
+              in
+              flatten rest (List.rev (one row [] ) @ acc)
+        in
+        let opts = Wire.Map [ Wire.kw "block-attrs", Wire.Array [ Wire.kw "db/id"; Wire.kw "block/uuid"; Wire.kw "block/title"; Wire.kw "block/raw-title" ] ] in
+        await
+          (fun () -> Runtime.invoke3 "thread-api/query-dsl-query" (Wire.String repo) (Wire.String (query_text request)) opts)
+          (fun value ->
+            check_wire value;
+            let rows = match value with Wire.Array rows | Wire.List rows -> rows | _ -> [] in
+            Ok (Sdk_convert.json_of_wire (Wire.List (flatten rows []))))
+  in
   let services : Plugin_broker.services = {
     current;
     get_editing_context = (fun () -> immediate (fun () ->
@@ -897,6 +928,7 @@ let capture_editor_impl ?selected_override ~id () =
     page_blocks_tree;
     block_children;
     query;
+    simple_query;
     log = (fun level text -> immediate (fun () ->
       let message = "[plugin:" ^ plugin_id_value id ^ "] " ^ text in
       (match level with
@@ -908,9 +940,28 @@ let capture_editor_impl ?selected_override ~id () =
 
 let capture_editor ~id = capture_editor_impl ~id ()
 
+let capture_editor_with_editing_transform ~editing_transform ~id =
+  capture_editor_impl ~editing_transform ~id ()
+
 let capture_editor_with_selection ~id selected_override =
   capture_editor_impl ~selected_override ~id ()
 
 let capture ~id =
   let services, reads, _ = capture_editor ~id in
   services, reads
+
+
+(* Generic clipboard and notification actions are platform shell services.
+   They are exposed through the broker hook once this host service module is
+   linked; neither service carries any kanban/plugin-domain knowledge. *)
+let () =
+  Plugin_broker.ui_action_services_hook := (fun () ->
+    Some {
+      Plugin_broker.clipboard_write_text = (fun text ->
+        Ui_task.bind (Ui_services.clipboard_write_text text) (fun () -> Ui_task.resolve (Ok ())));
+      show_toast = (fun message severity ->
+        let key = Ui_services.env_random_uuid () in
+        Ui_services.dom_dispatch_json "ls:toast"
+          (Json.Object ["msg", Json.String message; "cls", Json.String severity; "key", Json.String key]);
+        Ui_task.resolve (Ok key));
+    })

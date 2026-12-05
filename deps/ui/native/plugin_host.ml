@@ -37,7 +37,6 @@ let dirty_signal (owner : Signal.scheduler) : int Signal.signal =
 let dirty_value (owner : Signal.scheduler) : int Signal.signal =
   dirty_signal owner
 let toolbar_items () : ui_item list = []
-let has_installed_plugins () = false
 let diagnostic_plugins () : (string * string) list = []
 let slot_id it = "pl-injected-ui-item-pl-" ^ jstr it.it_opts "key" ^ "-" ^ it.it_pid
 let inject_toolbar_ui () = ()
@@ -58,8 +57,9 @@ let key_listener_installed = ref false
 let setup () =
   if not !key_listener_installed then begin
     key_listener_installed := true;
-    (* capture phase: a plugin popup owns the keyboard while open, so
-       plugin strokes never fall through to editor/global shortcuts *)
+    (* capture phase: only a popup whose live plugin explicitly subscribes
+       to portable key events may own strokes; visibility alone is never
+       keyboard ownership *)
     Platform.add_document_listener ~capture:true "keydown" (fun event ->
       !popup_keydown_hook event)
   end
@@ -83,6 +83,10 @@ module Popup_visible = State_cell.Make (struct
 end)
 
 let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
+
+let popup_anchor_rects : (string, Plugin_protocol.popup_anchor) Hashtbl.t = Hashtbl.create 8
+let popup_anchor_table_key id key = id ^ "\000" ^ key
+let popup_anchor_rect id key = Hashtbl.find_opt popup_anchor_rects (popup_anchor_table_key id key)
 
 let close_popup () =
   match !(Popup_visible.st) with
@@ -136,6 +140,14 @@ let () =
                Runtime.signal_set cell None;
                bump ()
            | _ -> ()))
+
+let () =
+  Plugin_broker.surface_anchor_hook := (fun plugin key anchor ->
+    let table_key = popup_anchor_table_key (Plugin_protocol.plugin_id_value plugin) key in
+    (match anchor with
+     | Some anchor -> Hashtbl.replace popup_anchor_rects table_key anchor
+     | None -> Hashtbl.remove popup_anchor_rects table_key);
+    bump ())
 
 (* Minimal HTTPS fetch through the platform curl binary — the daemon's
    HTTP client is localhost-only and the switch has no TLS stack, so
@@ -321,7 +333,17 @@ type command_plugin = { id : string; generation : int; runner : Plugin_runner.t 
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
 let command_generation = ref 0
 
-let load_command_plugin ~id ~grants ~source =
+(* The portable store is real installed-plugin state on native even though
+   the legacy LSPluginCore package surface is unavailable. The toolbar uses
+   this both to show the manager button and as the stable fallback anchor
+   for plugin popups whose plugin contributes no toolbar button. *)
+let has_installed_plugins () =
+  Hashtbl.fold (fun _ slot present ->
+    present || Option.fold ~none:false
+      ~some:(fun plugin -> Plugin_runner.current plugin.runner) !slot)
+    command_plugins false
+
+let load_command_plugin ~renderers ~id ~grants ~source =
   let key = Plugin_protocol.plugin_id_value id in
   (match Hashtbl.find_opt command_plugins key with
    | Some slot when Option.fold ~none:false ~some:(fun plugin ->
@@ -337,7 +359,7 @@ let load_command_plugin ~id ~grants ~source =
       match Hashtbl.find_opt command_plugins key with
       | Some live when live == slot -> Hashtbl.remove command_plugins key
       | Some _ | None -> () in
-    let activation = Plugin_runner.start_commands ~id ~grants ~source in
+    let activation = Plugin_runner.start_commands ~renderers ~id ~grants ~source in
     Ui_task.create ~cancel:(fun () ->
       Option.iter (fun plugin -> Plugin_runner.close plugin.runner) !slot;
       Ui_task.cancel activation; remove (); bump ())
@@ -353,7 +375,9 @@ let load_command_plugin ~id ~grants ~source =
                     Plugin_runner.close runner; Error Plugin_protocol.Cancelled
                   end else begin
                     let plugin = { id=key; generation; runner } in
-                    slot := Some plugin; Ok plugin
+                    slot := Some plugin;
+                    !Plugin_broker.macro_change_hook ();
+                    Ok plugin
                   end in
             bump (); resolve result; Ui_task.resolve ()))
           (fun error -> remove (); reject error; Ui_task.resolve ())))
@@ -361,6 +385,16 @@ let load_command_plugin ~id ~grants ~source =
 
 let unload_command_plugin plugin =
   Plugin_runner.close plugin.runner;
+  (* Surface ownership ends with the runtime. A crash/unload must not leave
+     a popup cell pointing at a dead plugin: the overlay would remain open
+     (or reappear anchored to nothing) with no live event or focus owner. *)
+  (match !(Popup_visible.st) with
+   | Some cell ->
+       (match Runtime.signal_get cell with
+        | Some (open_id, _, _) when open_id = plugin.id ->
+            Runtime.signal_set cell None
+        | _ -> ())
+   | None -> ());
   (match Hashtbl.find_opt command_plugins plugin.id with
   | Some slot when Option.fold ~none:false
       ~some:(fun live -> live.generation = plugin.generation) !slot ->
@@ -439,20 +473,27 @@ let popup_keydown event =
               ; "meta", Json.Bool (json_bool_field event "metaKey")
               ; "repeat", Json.Bool (json_bool_field event "repeat") ]
           in
-          (* Editing owns the keyboard: capture-all prevention made it
-             impossible to type into blocks while a popup was open (the
-             user types into the outliner far more often than they drive
-             the popup). While a block edit session is live the stroke
-             belongs to the editor — no delivery, no prevention. The
-             fullscreen-overlay surface type, when it lands, owns keys
-             modally instead and can revisit this. *)
+          (* Escape is the host-owned evacuation hatch for every plugin
+             overlay. Never let editing state, a missing anchor, or the
+             asynchronous plugin event path strand the user inside one. *)
+          if key = "Escape" then close_popup ();
           let editing_active = Editor_state.editing () <> None in
-          if not editing_active then begin
+          (* A floating surface is not a keyboard owner merely by existing.
+             Ordinary popup inputs receive keys through normal focus dispatch;
+             capture is only for a plugin that explicitly subscribed to the
+             portable key event. Otherwise a hover card (or a surface whose
+             anchor failed to resolve) would swallow every non-editing
+             keystroke in the window. *)
+          let key_subscribed = ref false in
+          Plugin_runner.iter_instances (fun id runner ->
+            if id = plugin_id && Plugin_runner.current runner
+               && Plugin_runner.has_subscription runner Plugin_protocol.Event_key
+            then key_subscribed := true);
+          if (not editing_active) && !key_subscribed then begin
             fire_event ~only:plugin_id Plugin_protocol.Event_key args;
             (* The QuickJS invocation cannot synchronously return a consume
-               flag. Escape is therefore delivered to both sides: it is not
-               prevented here, so the host popover/default key path can still
-               close the popup while the plugin receives the same stroke. *)
+               flag. Escape is delivered to both sides; other strokes are
+               capture-owned by the popup. *)
             if key <> "Escape" then begin
               Platform.request_prevent ();
               Platform.request_stop ()
@@ -477,7 +518,62 @@ let fire_settings_changed plugin =
     Plugin_protocol.Event_settings_changed (Json.Object [])
 
 let () = Plugin_broker.settings_event_hook := fire_settings_changed
+
+(* Link hover is a debounced host input primitive: QuickJS has no timer
+   facility, and the event contract intentionally exposes stable hover
+   intent rather than raw pointer noise. The 200 ms dwell/cancel timing
+   is part of the input primitive; card composition remains plugin-side. *)
+let hover_enter_timer = ref None
+let hover_leave_timer = ref None
+let hover_entered = ref false
+
+let cancel_timer slot =
+  match !slot with
+  | Some id -> Host.clear_timeout id; slot := None
+  | None -> ()
+
+let json_field json key =
+  match json with
+  | Json.Object fields -> List.assoc_opt key fields
+  | _ -> None
+
+let json_string json key =
+  match json_field json key with
+  | Some (Json.String value) -> value
+  | _ -> ""
+
 let () =
+  Plugin_renderer_hooks.fire_link_hover_hook := (fun args ->
+    let phase = json_string args "phase" in
+    let fire () = fire_event Plugin_protocol.Event_link_hover args in
+    if phase = "enter" then begin
+      cancel_timer hover_leave_timer;
+      if not !hover_entered && !hover_enter_timer = None then
+        hover_enter_timer := Some (Host.set_timeout (fun () ->
+          hover_enter_timer := None;
+          hover_entered := true;
+          fire ()) 200)
+    end else if phase = "leave" then begin
+      cancel_timer hover_enter_timer;
+      if !hover_entered && !hover_leave_timer = None then
+        hover_leave_timer := Some (Host.set_timeout (fun () ->
+          hover_leave_timer := None;
+          hover_entered := false;
+          fire ()) 200)
+    end);
+  Plugin_renderer_hooks.fire_macro_hook := (fun plugin ~slot ~name ~arguments ~block_uuid ~phase ->
+    fire_event ~only:(Plugin_protocol.plugin_id_value plugin)
+      Plugin_protocol.Event_macro_render
+      (Json.Object
+         [ ("slot", Json.String slot)
+         ; ("name", Json.String name)
+         ; ("arguments", Json.Array (Array.of_list (List.map (fun value -> Json.String value) arguments)))
+         ; ("blockUuid", Json.String block_uuid)
+            ; ("phase", Json.String phase) ]))
+let () =
+  Plugin_network.stream_cancelled_hook := (fun plugin_id stream_id ->
+    Plugin_runner.iter_instances (fun id runner ->
+      if id = plugin_id then Plugin_runner.drop_network_stream runner stream_id));
   Plugin_network.install ~emit:(fun plugin_id args ->
     fire_event ~only:plugin_id Plugin_protocol.Event_network args)
 let cancel_network_streams runner =
@@ -531,11 +627,11 @@ let chrome_instance id =
       | Some _ | None -> None)
   | None -> None
 
-let invoke_chrome ?writes ~id ~key services reads =
+let invoke_chrome ?writes ?event_args ~id ~key services reads =
   match chrome_instance id with
   | None -> Ui_task.resolve (Error Plugin_protocol.Cancelled)
   | Some plugin ->
-      let invocation = Plugin_runner.invoke_chrome ?writes plugin.runner ~key services reads in
+      let invocation = Plugin_runner.invoke_chrome ?writes ?event_args plugin.runner ~key services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
         if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
@@ -700,6 +796,23 @@ let invoke_chrome_toolbar_now ~id ~key =
 
 let invoke_chrome_toolbar = invoke_chrome_toolbar_now
 
+let invoke_chrome_block_context ~id ~key ?(occurrence_id = None) ?(occurrence_type = None) uuid =
+  match Plugin_protocol.plugin_id id with
+  | Error _ -> ()
+  | Ok pid ->
+      let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+      ignore
+        (invoke_chrome ~writes ~id ~key services reads
+           ~event_args:(Json.Object
+              ([ "blockUuid", Json.String uuid ]
+               @ (match occurrence_id with
+                  | Some occurrence -> [ "occurrenceId", Json.String occurrence ]
+                  | None -> [])
+              @ (match occurrence_type with
+                 | Some kind -> [ "occurrenceType", Json.String kind ]
+                 | None -> []))))
+
+
 let invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key =
   ignore
     (Editor_actions.after_pending_input (fun () ->
@@ -839,3 +952,9 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
               if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+
+let () =
+  Plugin_renderer_hooks.dispatch_macro_hook := (fun plugin ~slot ~args ->
+    let id = Plugin_protocol.plugin_id_value plugin in
+    let services, reads, writes = Plugin_read_services.capture_editor ~id:plugin in
+    ignore (invoke_surface_event ~writes ~id ~slot ~args services reads))

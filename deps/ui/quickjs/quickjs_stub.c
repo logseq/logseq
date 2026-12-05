@@ -599,6 +599,10 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
     bridge->selected_slot = selected;
     bridge->calls = 0;
     bridge->execution = 0;
+    /* Invocation failures are isolated and the runtime is reusable, so the
+       error lattice and interrupt latch must not leak across epochs. */
+    bridge->error = -1;
+    bridge->interrupted = 0;
     /* 10s wall clock: this span includes host round-trips the plugin
        cannot control (db-worker queries behind startup indexing), and
        1s killed legitimate activations and rapid interaction chains on
@@ -611,7 +615,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"getEditingContext", 0, 0}, {"getPluginInfo", 1, 0},
         {"getEditingState", 2, 0}, {"getCurrentBlock", 3, 0},
         {"getCurrentPage", 4, 0}, {"getBlock", 5, 1}, {"getPage", 6, 1},
-        {"datascriptQuery", 7, 2}, {"log", 8, 2}, {"registerEditorCommand", 9, 2},
+        {"datascriptQuery", 7, 2}, {"querySimple", 60, 1}, {"log", 8, 2}, {"registerEditorCommand", 9, 2},
         {"getSiblingBlock", 10, 2},
         {"getBlockProperties", 11, 1}, {"insertBlock", 12, 3}, {"updateBlock", 13, 3},
         {"upsertBlockProperty", 14, 3}, {"removeBlockProperty", 15, 2},
@@ -626,11 +630,13 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"allocateCallback", 35, 1}, {"registerSurface", 36, 1}, {"setUiTree", 37, 2},
         {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
         {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
-        {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2},
+        {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2}, {"setSurfaceAnchor", 58, 2},
         {"navigateBack", 48, 0}, {"navigateForward", 49, 0},
         {"setBulletThreading", 47, 1}, {"exportSurfacePng", 54, 2},
         {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},
-        {"networkFetchStream", 57, 1}, {"subscribeEvent", 45, 2}
+        {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
+        {"writeClipboardText", 61, 1}, {"showToast", 62, 2},
+        {"subscribeEvent", 45, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {

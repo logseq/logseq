@@ -122,6 +122,21 @@ let rec fingerprint node buffer =
   let opt f = function None -> chr '-' | Some v -> f v in
   let flt v = str (string_of_float v) in
   let color c = num (String.length c); chr ':'; str c in
+  let inline_fp run =
+    match run with
+    | Inline_text { text; bold; italic } ->
+        chr 't'; num (String.length text); chr ':'; str text;
+        str (if bold then "b" else "-"); str (if italic then "i" else "-")
+    | Inline_link { text; badge; target } ->
+        chr 'l'; num (String.length text); chr ':'; str text; str (if badge then "b" else "-");
+        (match target with
+         | Inline_external url -> str "e"; num (String.length url); chr ':'; str url
+         | Inline_page name -> str "p"; num (String.length name); chr ':'; str name
+         | Inline_block uuid -> str "u"; num (String.length uuid); chr ':'; str uuid)
+    | Inline_image { url; alt; width; height } ->
+        chr 'i'; num (String.length url); chr ':'; str url; chr ',';
+        num (String.length alt); chr ':'; str alt; chr ','; opt num width; chr ','; opt num height
+  in
   match node with
   | Text { style; _ } ->
       chr 'T';
@@ -170,23 +185,25 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
+      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ','; opt flt shrink; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
+      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ','; opt flt shrink; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
       chr 'G'; num columns; chr ','; num gap; chr ','; num padding; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Scroll { child } -> chr 'S'; fingerprint child buffer
+  | Scroll { child; orientation } -> chr 'S'; chr (match orientation with Plugin_ui.Scroll_vertical -> 'v' | Plugin_ui.Scroll_horizontal -> 'h'); fingerprint child buffer
   | Divider -> chr 'D'
   | Spacer { size } -> (
       chr 's';
@@ -199,6 +216,17 @@ let rec fingerprint node buffer =
       chr 'K';
       num (String.length uuid); chr ':'; str uuid;
       str (if editable then "1" else "0")
+  | Rich_text { runs } ->
+      chr 'Q'; num (Array.length runs); Array.iter (fun run -> chr ';'; inline_fp run) runs
+  | Drop_target { target_key; target_group; target_child } ->
+      chr 'd'; num (String.length target_key); chr ':'; str target_key; chr ',';
+      num (String.length target_group); chr ':'; str target_group; chr ',';
+      fingerprint target_child buffer
+  | Drag_source { source_key; source_group; activation_delay_ms; activation_tolerance_px; source_child; _ } ->
+      chr 'g'; num (String.length source_key); chr ':'; str source_key; chr ',';
+      num (String.length source_group); chr ':'; str source_group; chr ',';
+      num activation_delay_ms; chr ','; num activation_tolerance_px; chr ',';
+      fingerprint source_child buffer
   | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_wheel; on_viewport; on_measure } ->
       (* canvas children are deliberately EXCLUDED: they reconcile through
          the keyed collection inside the canvas renderer, so a child
@@ -673,6 +701,20 @@ let rec scale_node zoom node =
     | Math math ->
         Math { math with font_size = Some ((Option.value math.font_size ~default:15.) *. zoom) }
     | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
+    | Rich_text rich ->
+        Rich_text
+          { runs =
+              Array.map
+                (function
+                  | Inline_image image ->
+                      Inline_image
+                        { image with
+                          width = Option.map (scaled_px zoom) image.width
+                        ; height = Option.map (scaled_px zoom) image.height }
+                  | run -> run)
+                rich.runs }
+    | Drop_target target -> Drop_target { target with target_child = scale_node zoom target.target_child }
+    | Drag_source source -> Drag_source { source with source_child = scale_node zoom source.source_child }
     | Image image ->
         let scaled = Option.map (scaled_px zoom) in
         Image
@@ -708,7 +750,7 @@ let rec scale_node zoom node =
     | Overlay overlay -> Overlay { overlay with children = children overlay.children }
     | Aligned aligned -> Aligned { aligned with child = scale_node zoom aligned.child }
     | Hoverable hoverable -> Hoverable { hoverable with child = scale_node zoom hoverable.child }
-    | Scroll scroll -> Scroll { child = scale_node zoom scroll.child }
+    | Scroll scroll -> Scroll { scroll with child = scale_node zoom scroll.child }
     | Spacer { size = Px n } -> Spacer { size = Px (scaled_px zoom n) }
     | Spacer _ -> node
     | Canvas _ -> node
@@ -732,8 +774,10 @@ let rec subtree_has_canvas node =
   | Aligned aligned -> subtree_has_canvas aligned.child
   | Hoverable hoverable -> subtree_has_canvas hoverable.child
   | Scroll scroll -> subtree_has_canvas scroll.child
+  | Drop_target target -> subtree_has_canvas target.target_child
+  | Drag_source source -> subtree_has_canvas source.source_child
   | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Divider | Spacer _
-  | Progress _ | Block _ | Circle _ | Slider _ -> false
+  | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
 
 let flex_fill filled =
   if filled then (Some 1., Some 0, Some 0) else (None, None, None)
@@ -756,12 +800,370 @@ let content_sized_button children elem =
     Ui_components.with_props [ Ui_components.Prop.height_auto ] elem
   else elem
 
+
+(* Inline rich text is rendered from host-owned runs. Page and block links
+   reuse the editor's semantic attributes so the document-level navigation,
+   hover and accessibility paths behave exactly like ordinary outliner links. *)
+let render_inline_runs render_child runs =
+  let open Plugin_ui in
+  let render_run index run =
+    let key = "ir" ^ string_of_int index in
+    match run with
+    | Inline_text { text = value; bold; italic } ->
+        text ~key ~value
+          ?font_weight:(if bold then Some 700 else None)
+          ?font_style:(if italic then Some `italic else None)
+          []
+    | Inline_link { text = label; badge; target } ->
+        let label = if badge then "#" ^ label else label in
+        let cls = if badge then "tag plugin-inline-link" else "page-ref plugin-inline-link" in
+        (match target with
+         | Inline_external url ->
+             link ~key ~url ~text:label ~style_class:"external-link plugin-inline-link" []
+         | Inline_page name ->
+             link ~key ~url:(Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component name))
+               ~target:`self_ ~text:label ~style_class:cls
+               ~data_attrs:[ "data-ref", String.lowercase_ascii name; "tabindex", "0" ]
+               ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" []
+         | Inline_block uuid ->
+             link ~key ~url:(Runtime.nav_hash ("#/block/" ^ uuid))
+               ~target:`self_ ~text:label ~style_class:"page-ref plugin-inline-link"
+               ~data_attrs:[ "data-uuid", uuid; "tabindex", "0" ]
+               ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" [])
+    | Inline_image { url; alt; width; height } ->
+        image ~key ~url:(image_url url) ~alt ?width ?height []
+  in
+  ignore render_child;
+  row ~flex_wrap:`wrap ~gap:0 ~cross:`center (List.mapi render_run (Array.to_list runs))
+
+let layout_number (layout : Json.t) key default =
+  match layout with
+  | Json.Object fields -> (
+      match List.assoc_opt key fields with
+      | Some (Json.Number value) when Float.is_finite value && value >= 0. -> value
+      | _ -> default)
+  | _ -> default
+
+let layout_color (layout : Json.t) key default =
+  match layout with
+  | Json.Object fields -> (
+      match List.assoc_opt key fields with
+      | Some (Json.String value) -> value
+      | _ -> default)
+  | _ -> default
+
+let int_layout layout key default = int_of_float (layout_number layout key (float_of_int default))
+
+(* Generic element-drag runtime. The vocabulary names only element identity,
+   grouping, pointer geometry and lifecycle callbacks: plugins own the
+   interaction meaning (sortable cards, resize handles, palette drops, ...)
+   while the host owns pointer capture, activation timing and hit testing.
+   State lives outside the view closure because plugins legitimately push a
+   mirroring tree in response to drag-over edges; that reconciliation must
+   not lose the active gesture. *)
+type drag_frame_map = (string, Lui_elements.frame) Hashtbl.t
+type drag_parent_map = (string, string) Hashtbl.t
+type drag_kind_map = (string, [ `target | `source ]) Hashtbl.t
+
+type drag_gesture = {
+  gesture_key : string;
+  gesture_group : string;
+  gesture_start_x : float;
+  gesture_start_y : float;
+  mutable gesture_x : float;
+  mutable gesture_y : float;
+  gesture_tolerance : int;
+  mutable gesture_active : bool;
+  mutable gesture_target : string option;
+  mutable gesture_timer : int option;
+}
+
+type drag_runtime = {
+  drag_frames : drag_frame_map;
+  drag_parents : drag_parent_map;
+  drag_kinds : drag_kind_map;
+  mutable drag_gesture_state : drag_gesture option;
+}
+
+let drag_runtimes : (string, drag_runtime) Hashtbl.t = Hashtbl.create 8
+
+let drag_runtime group =
+  match Hashtbl.find_opt drag_runtimes group with
+  | Some runtime -> runtime
+  | None ->
+      let runtime =
+        { drag_frames = Hashtbl.create 32
+        ; drag_parents = Hashtbl.create 32
+        ; drag_kinds = Hashtbl.create 32
+        ; drag_gesture_state = None }
+      in
+      if Hashtbl.length drag_runtimes >= 64 then Hashtbl.reset drag_runtimes;
+      Hashtbl.replace drag_runtimes group runtime;
+      runtime
+
+let each_drag_node tree f =
+  let open Plugin_ui in
+  let rec visit node =
+    (match node with
+     | Drop_target target -> f target.target_group target.target_key `target
+     | Drag_source source -> f source.source_group source.source_key `source
+     | _ -> ());
+    match node with
+    | Button node -> Array.iter visit node.children
+    | Column node -> Array.iter visit node.children
+    | Row node -> Array.iter visit node.children
+    | Grid node -> Array.iter visit node.children
+    | Overlay node -> Array.iter visit node.children
+    | Aligned node -> visit node.child
+    | Hoverable node -> visit node.child
+    | Scroll node -> visit node.child
+    | Drop_target node -> visit node.target_child
+    | Drag_source node -> visit node.source_child
+    | Canvas canvas ->
+        Array.iter
+          (function Canvas_node positioned -> visit positioned.child | Canvas_path _ -> ())
+          canvas.children
+    | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+    | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> ()
+  in
+  visit tree
+
+(* Parent links are derived from the declarative tree rather than exposed as
+   plugin data. Frame events are parent-relative on LUI backends; composing
+   the chain of drag participants keeps nested targets in one coordinate
+   space without teaching the host anything about the plugin's domain. *)
+let refresh_drag_hierarchy tree =
+  let groups = Hashtbl.create 8 in
+  each_drag_node tree (fun group _ _ -> Hashtbl.replace groups group ());
+  Hashtbl.iter
+    (fun group () ->
+      let runtime = drag_runtime group in
+      Hashtbl.reset runtime.drag_parents;
+      Hashtbl.reset runtime.drag_kinds)
+    groups;
+  let rec visit node parent =
+    let open Plugin_ui in
+    let register group key kind =
+      let runtime = drag_runtime group in
+      Hashtbl.replace runtime.drag_kinds key kind;
+      (match parent with
+       | Some (parent_group, parent_key) when parent_group = group ->
+           Hashtbl.replace runtime.drag_parents key parent_key
+       | Some _ | None -> ());
+      Some (group, key)
+    in
+    let next_parent =
+      match node with
+      | Drop_target target -> register target.target_group target.target_key `target
+      | Drag_source source -> register source.source_group source.source_key `source
+      | _ -> parent
+    in
+    match node with
+    | Button node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Column node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Row node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Grid node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Overlay node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Aligned node -> ignore (visit node.child next_parent)
+    | Hoverable node -> ignore (visit node.child next_parent)
+    | Scroll node -> ignore (visit node.child next_parent)
+    | Drop_target node -> ignore (visit node.target_child next_parent)
+    | Drag_source node -> ignore (visit node.source_child next_parent)
+    | Canvas canvas ->
+        Array.iter
+          (function Canvas_node positioned -> ignore (visit positioned.child next_parent) | Canvas_path _ -> ())
+          canvas.children
+    | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+    | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> ()
+  in
+  ignore (visit tree None)
+
+let remember_drag_frame group key frame =
+  let runtime = drag_runtime group in
+  Hashtbl.replace runtime.drag_frames key frame
+
+let rec composed_drag_frame runtime key depth =
+  if depth > 64 then None
+  else
+    match Hashtbl.find_opt runtime.drag_frames key with
+    | None -> None
+    | Some frame -> (
+        match Hashtbl.find_opt runtime.drag_parents key with
+        | None -> Some frame
+        | Some parent -> (
+            match composed_drag_frame runtime parent (depth + 1) with
+            | None -> Some frame
+            | Some parent_frame ->
+                Some Lui_elements.
+                  { x = parent_frame.x +. frame.x
+                  ; y = parent_frame.y +. frame.y
+                  ; width = frame.width
+                  ; height = frame.height }))
+
+let drag_hit runtime expected_group x y =
+  (* Hit-test the host's live layout rather than composing frame events.
+     FrameChanged coordinates are parent-relative, while plugin trees may
+     contain arbitrary ordinary containers between drag participants (and
+     inline macro surfaces themselves sit deep inside outliner geometry).
+     The host point query already resolves the exact rendered ancestry in
+     window coordinates, including while another element owns capture. *)
+  match Ui_services.dom_element_at x y with
+  | None -> None
+  | Some element -> (
+      match element.Ui_services.closest "[data-plugin-drop-key]" with
+      | None -> None
+      | Some target ->
+          let key = target.Ui_services.attr "data-plugin-drop-key"
+          and group = target.Ui_services.attr "data-plugin-drop-group" in
+          let x', y', width, height = target.Ui_services.rect () in
+          (match key, group with
+           | Some key, Some group when Hashtbl.mem runtime.drag_kinds key && group = expected_group ->
+               Some (key, Lui_elements.{ x = x'; y = y'; width; height })
+           | _ -> None))
+
+let drag_event_args group key x y hit =
+  Json.Object
+    [ "key", Json.String key
+    ; "group", Json.String group
+    ; "x", Json.Number x
+    ; "y", Json.Number y
+    ; "targetKey", (match hit with Some (target, _) -> Json.String target | None -> Json.Null)
+    ; "targetX", (match hit with Some (_, frame) -> Json.Number (x -. frame.Lui_elements.x) | None -> Json.Null)
+    ; "targetY", (match hit with Some (_, frame) -> Json.Number (y -. frame.Lui_elements.y) | None -> Json.Null)
+    ; "targetWidth", (match hit with Some (_, frame) -> Json.Number frame.width | None -> Json.Null)
+    ; "targetHeight", (match hit with Some (_, frame) -> Json.Number frame.height | None -> Json.Null) ]
+
+let clear_drag_timer gesture =
+  match gesture.gesture_timer with
+  | Some timer ->
+      Ui_services.timers_clear_timeout timer;
+      gesture.gesture_timer <- None
+  | None -> ()
+
+let finish_drag_gesture runtime gesture =
+  clear_drag_timer gesture;
+  if runtime.drag_gesture_state == Some gesture then runtime.drag_gesture_state <- None
+  else runtime.drag_gesture_state <- None
+
+let string_contains haystack needle =
+  let haystack_length = String.length haystack and needle_length = String.length needle in
+  let rec scan index =
+    index + needle_length <= haystack_length
+    && (String.sub haystack index needle_length = needle || scan (index + 1))
+  in
+  needle_length = 0 || scan 0
+
+let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
+  let open Plugin_ui in
+  let runtime = drag_runtime source.source_group in
+  let fire slot x y =
+    match slot with
+    | None -> ()
+    | Some slot ->
+        let hit = drag_hit runtime source.source_group x y in
+        dispatch ~slot ~args:(drag_event_args source.source_group source.source_key x y hit)
+  in
+  let activate gesture =
+    match runtime.drag_gesture_state with
+    | Some current when current == gesture && not current.gesture_active ->
+        current.gesture_active <- true;
+        current.gesture_target <- None;
+        fire source.on_drag_start current.gesture_x current.gesture_y
+    | _ -> ()
+  in
+  let start (detail : Lui_protocol.pointer_detail) =
+    if detail.Lui_protocol.button = 0 && not (string_contains detail.target_class "plugin-inline-link") then begin
+      (match runtime.drag_gesture_state with
+       | Some previous -> finish_drag_gesture runtime previous
+       | None -> ());
+      let gesture =
+        { gesture_key = source.source_key
+        ; gesture_group = source.source_group
+        ; gesture_start_x = detail.x
+        ; gesture_start_y = detail.y
+        ; gesture_x = detail.x
+        ; gesture_y = detail.y
+        ; gesture_tolerance = source.activation_tolerance_px
+        ; gesture_active = false
+        ; gesture_target = None
+        ; gesture_timer = None }
+      in
+      runtime.drag_gesture_state <- Some gesture;
+      let timer =
+        Ui_services.timers_timeout
+          (fun () ->
+            gesture.gesture_timer <- None;
+            activate gesture)
+          source.activation_delay_ms
+      in
+      gesture.gesture_timer <- Some timer
+    end
+  in
+  let move (detail : Lui_protocol.pointer_detail) =
+    match runtime.drag_gesture_state with
+    | Some gesture when gesture.gesture_key = source.source_key ->
+        gesture.gesture_x <- detail.x;
+        gesture.gesture_y <- detail.y;
+        if gesture.gesture_active then begin
+          let hit = drag_hit runtime source.source_group detail.x detail.y in
+          let target = Option.map fst hit in
+          (* Drag-over is a coordinate-bearing input event, not a semantic
+             plugin decision: emit it for movement as well as target-edge
+             changes. Plugins quantize those coordinates into their own
+             before/after/reorder semantics and may ignore redundant events. *)
+          gesture.gesture_target <- target;
+          fire source.on_drag_over detail.x detail.y
+        end else begin
+          let dx = detail.x -. gesture.gesture_start_x in
+          let dy = detail.y -. gesture.gesture_start_y in
+          let distance = Float.sqrt ((dx *. dx) +. (dy *. dy)) in
+          if distance > float_of_int gesture.gesture_tolerance then begin
+            (* During the activation delay, tolerance is an abort threshold:
+               a deliberate large movement before the delay means this was not
+               a held drag activation. *)
+            finish_drag_gesture runtime gesture
+          end
+        end
+    | _ -> ()
+  in
+  let finish (detail : Lui_protocol.pointer_detail) cancelled =
+    match runtime.drag_gesture_state with
+    | Some gesture when gesture.gesture_key = source.source_key ->
+        if gesture.gesture_active then begin
+          if cancelled then fire source.on_drag_cancel detail.x detail.y
+          else
+            match drag_hit runtime source.source_group detail.x detail.y with
+            | Some _ -> fire source.on_drop detail.x detail.y
+            | None -> fire source.on_drag_cancel detail.x detail.y
+        end;
+        finish_drag_gesture runtime gesture
+    | _ -> ()
+  in
+  box ~key:("plugin-drag-" ^ source.source_group ^ "-" ^ source.source_key)
+    ~pointer_capture:true
+    ~data_attrs:[ "data-keep-selection", "" ]
+    ~on_frame:(remember_drag_frame source.source_group source.source_key)
+    ~on_pointer_down:start ~on_pointer_move:move
+    ~on_pointer_up:(fun detail -> finish detail false)
+    ~on_pointer_cancel:(fun detail -> finish detail true)
+    [ render_child source.source_child ]
+
+let render_drop_target render_child (target : Plugin_ui.drag_target) =
+  let open Plugin_ui in
+  box ~key:("plugin-drop-" ^ target.target_group ^ "-" ^ target.target_key)
+    ~data_attrs:
+      [ "data-plugin-drop-key", target.target_key
+      ; "data-plugin-drop-group", target.target_group ]
+    ~on_frame:(remember_drag_frame target.target_group target.target_key)
+    [ render_child target.target_child ]
+
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
   let fire extract args =
     match slot_at (Signal.get tree_s) path extract with
     | Some slot -> dispatch ~slot ~args
     | None -> () in
+  if path = [] then refresh_drag_hierarchy (Signal.get tree_s);
   match node with
   | Text { content; style } ->
       let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
@@ -879,20 +1281,20 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
         (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?grow ?min_width ?min_height
+           ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
         (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?grow ?min_width ?min_height
+           ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
   | Grid { columns; gap; padding; children } ->
@@ -900,9 +1302,9 @@ let rec render_signaled dispatch tree_s path node =
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
            (Array.to_list children))
-  | Scroll { child } ->
+  | Scroll { child; orientation } ->
       let grow, min_width, min_height = flex_fill (subtree_has_canvas child) in
-      scroll ?grow ?min_width ?min_height
+      scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) ?grow ?min_width ?min_height
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
   | Divider -> divider []
   | Spacer { size } -> (
@@ -1118,6 +1520,12 @@ let rec render_signaled dispatch tree_s path node =
         | None, Some key ->
             canvas_container ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
+  | Rich_text { runs } ->
+      render_inline_runs (render_signaled dispatch tree_s path) runs
+  | Drop_target target ->
+      render_drop_target (fun child -> render_signaled dispatch tree_s path child) target
+  | Drag_source source ->
+      render_drag_source dispatch (fun child -> render_signaled dispatch tree_s path child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
@@ -1125,6 +1533,7 @@ let rec render_signaled dispatch tree_s path node =
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =
+  refresh_drag_hierarchy node;
   let rec static node =
     let open Plugin_ui in
     match node with
@@ -1183,19 +1592,21 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
         with_panel_shadow shadow
           (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?width ?max_width ?height ?shrink
              (List.map static (Array.to_list children)))
-    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
         with_panel_shadow shadow
           (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?width ?max_width ?height ?shrink
              (List.map static (Array.to_list children)))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
-    | Scroll { child } -> scroll [static child]
+    | Scroll { child; orientation } -> scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) [static child]
     | Divider -> divider []
     | Spacer { size } -> (
         match size with
@@ -1220,6 +1631,11 @@ let render dispatch node =
         (match background with
          | Some background -> canvas_container ~background rendered
          | None -> canvas_container rendered)
+    | Rich_text { runs } -> render_inline_runs static runs
+    | Drop_target target -> render_drop_target static target
+    | Drag_source source -> render_drag_source dispatch static source
     | Block { uuid; editable } -> block_embed [] uuid editable
   in
   static node
+
+let () = Plugin_renderer_hooks.render_tree_hook := (fun dispatch tree -> render dispatch tree)

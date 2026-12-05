@@ -1,7 +1,7 @@
 type plugin_id
 type callback_id
 type command_descriptor
-type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette | Chrome_block_context_menu
 type chrome_descriptor
 type command_handle
 type editing_context
@@ -60,7 +60,13 @@ type network_response =
   ; network_response_headers : (string * string) list
   ; network_response_body : string
   }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network
+type popup_anchor =
+  { anchor_x : float
+  ; anchor_y : float
+  ; anchor_width : float
+  ; anchor_height : float
+  }
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -93,6 +99,7 @@ type request =
   | Get_block_children of identity
   | Mutate of mutation
   | Datascript_query of query
+  | Simple_query of query
   | Log of log_level * string
   | Register_editor_command of command_descriptor * callback_id
   | Allocate_callback of callback_id
@@ -118,6 +125,10 @@ type request =
   | Delete_asset of string
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
+  | Network_cancel_stream of int
+  | Set_surface_anchor of string * popup_anchor option
+  | Write_clipboard_text of string
+  | Show_toast of string * string
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -155,7 +166,7 @@ type reply =
   | Asset_deleted
   | Network_response of network_response
   | Network_stream_started of int
-type action = Insert_text of string | Show_date_picker | Exit_editing
+type action = Insert_text of string | Replace_block of string | Show_date_picker | Exit_editing
 type error =
   | Invalid_request
   | Unsupported

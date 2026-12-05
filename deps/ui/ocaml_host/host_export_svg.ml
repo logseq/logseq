@@ -187,6 +187,9 @@ let rec measure node =
   | Progress _ -> { w = 120.; h = 6. }
   | Block _ -> { w = 320.; h = 80. }
   | Canvas _ -> { w = 0.; h = 0. }
+  | Rich_text _ -> { w = 240.; h = 20. }
+  | Drop_target target -> measure target.target_child
+  | Drag_source source -> measure source.source_child
 
 and measure_row_children gap children =
   let rec loop width height count = function
@@ -401,6 +404,11 @@ let rec render_node b x y node =
       let style = { size = Some 12.; weight = None; line_height = Some 16.; color = Some "foreground"; mono = true; align = None } in
       render_text b (x +. 8.) (y +. 8.) ("block " ^ uuid) style
   | Canvas _ -> ()
+  | Rich_text { runs } ->
+      let plain = Array.fold_left (fun acc -> function Plugin_ui.Inline_text r -> acc ^ r.text | Plugin_ui.Inline_link r -> acc ^ r.text | Plugin_ui.Inline_image r -> acc ^ r.alt) "" runs in
+      render_text b x y plain { size = Some 13.; weight = None; line_height = Some 18.; color = Some "foreground"; mono = false; align = None }
+  | Drop_target target -> render_node b x y target.target_child
+  | Drag_source source -> render_node b x y source.source_child
 
 and render_row_items b x y gap children =
   let cursor = ref x in
@@ -468,8 +476,10 @@ let rec find_canvas node =
   | Aligned aligned -> find_canvas aligned.child
   | Hoverable hoverable -> find_canvas hoverable.child
   | Scroll scroll -> find_canvas scroll.child
+  | Drop_target target -> find_canvas target.target_child
+  | Drag_source source -> find_canvas source.source_child
   | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
-  | Slider _ | Divider | Spacer _ | Progress _ | Block _ -> None
+  | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
 let render ~width ~height tree =
   match find_canvas tree with
