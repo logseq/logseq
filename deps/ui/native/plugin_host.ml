@@ -451,20 +451,16 @@ let popup_keydown event =
               ; "meta", Json.Bool (json_bool_field event "metaKey")
               ; "repeat", Json.Bool (json_bool_field event "repeat") ]
           in
-          (* Editing owns the keyboard: capture-all prevention made it
-             impossible to type into blocks while a popup was open (the
-             user types into the outliner far more often than they drive
-             the popup). While a block edit session is live the stroke
-             belongs to the editor — no delivery, no prevention. The
-             fullscreen-overlay surface type, when it lands, owns keys
-             modally instead and can revisit this. *)
+          (* Escape is the host-owned evacuation hatch for every plugin
+             overlay. Never let editing state, a missing anchor, or the
+             asynchronous plugin event path strand the user inside one. *)
+          if key = "Escape" then close_popup ();
           let editing_active = Editor_state.editing () <> None in
           if not editing_active then begin
             fire_event ~only:plugin_id Plugin_protocol.Event_key args;
             (* The QuickJS invocation cannot synchronously return a consume
-               flag. Escape is therefore delivered to both sides: it is not
-               prevented here, so the host popover/default key path can still
-               close the popup while the plugin receives the same stroke. *)
+               flag. Escape is delivered to both sides; other strokes are
+               capture-owned by the popup. *)
             if key <> "Escape" then begin
               Platform.request_prevent ();
               Platform.request_stop ()
