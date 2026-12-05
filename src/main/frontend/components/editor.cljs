@@ -212,22 +212,26 @@
               classes (db-async/<get-all-classes repo {:except-root-class? true})]
         (set-exact-page! nil)
         (set-matched-pages! (editor-handler/classes-for-tag-completion repo classes))))
-    (p/let [block (db-async/<get-block (state/get-current-repo) q {:children? false})
+    (p/let [repo (state/get-current-repo)
+            block (db-async/<get-block repo q {:children? false})
             result (if db-tag?
-                     (p/let [classes (editor-handler/get-matched-classes q)]
-                       (if (and (entity/internal-page? block)
-                                (= (:block/title block) q)
-                                (not (ldb/built-in? block))
-                                (not (class-alias? block)))
+                     (p/let [offer-conversion? (and (entity/internal-page? block)
+                                                    (= (:block/title block) q)
+                                                    (not (ldb/built-in? block))
+                                                    (not (class-alias? block)))
+                             [classes tag-exists?] (p/all [(editor-handler/get-matched-classes q)
+                                                           (when offer-conversion?
+                                                             (db-async/<page-exists? repo q #{:logseq.class/Tag}))])]
+                       (if (and offer-conversion? (not tag-exists?))
                          (cons {:block/title q
                                 :db/id (:db/id block)
                                 :block/uuid (:block/uuid block)
                                 :convert-page-to-tag? true
                                 :friendly-title (t :page.convert/page-to-tag-action q)} classes)
                          classes))
-                             (editor-handler/<get-matched-blocks q {:nlp-pages? true
-                                                                    :built-in? true
-                                                                    :page-only? false}))]
+                     (editor-handler/<get-matched-blocks q {:nlp-pages? true
+                                                            :built-in? true
+                                                            :page-only? false}))]
       (set-exact-page! block)
       (set-matched-pages! result))))
 
