@@ -707,6 +707,16 @@ let main_content (ms : Model.t Signal.signal) : t =
              row ~key:"main-center" ~grow:1. ~min_width:0 ~main:`center
                [ column ~key:"main-inner" ~grow:1.
                   ~style_class:"cp__sidebar-main-content"
+                  (* data_attrs CSS is web-only — the typed cap is what
+                     constrains the reading column on native; wide-mode
+                     widens it like .ls-wide-mode does on web *)
+                  ~max_width:
+                    (reactive
+                       (fun (_m : Model.t) ->
+                         match Ui_services.storage_get "wide-mode" with
+                         | Some "true" | Some "1" -> 1440
+                         | _ -> 960)
+                       ms)
                   ~data_attrs:
                     [ ( "style"
                       , "width:100%;\
