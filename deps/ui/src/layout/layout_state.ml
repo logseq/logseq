@@ -172,8 +172,62 @@ let open_tab st leaf_id payload =
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st
 
+(* split-open spring: insert an H split at the near-full ratio so the
+   new leaf mounts at ~zero width, then settle to a half share in a
+   separate batch — the native host interpolates the ratio change with
+   spring physics. V splits render as plain flex columns and snap. *)
 let open_split st leaf_id dir payload =
-  apply st (fun l -> L.split_leaf l leaf_id dir payload)
+  let animated = dir = L.H in
+  apply st (fun l ->
+      L.split_leaf ?initial_ratio:(if animated then Some 0.98 else None)
+        l leaf_id dir payload);
+  if animated then begin
+    (* the new leaf owns focus after the split; its parent split is the
+       one just created *)
+    let layout = Runtime.signal_get st.layout in
+    (match L.parent_split_of_leaf layout layout.L.focus with
+     | Some (s, `B) when s.L.dir = L.H ->
+         let split_id = s.L.split_id in
+         ignore
+           (Ui_services.timers_timeout
+              (fun () -> apply st (fun l -> L.set_ratio_anim l split_id 0.5))
+              50)
+     | _ -> ())
+  end
+
+(* settle delay for split-close spring — matches the response-0.28
+   damping-0.8 spring's effective squash time; the collapse hand-off
+   happens just before the spring fully settles *)
+let close_anim_ms = 300
+
+let close_tab st leaf_id tab_id =
+  let pre = Runtime.signal_get st.layout in
+  let collapse_target =
+    match L.find_leaf_in pre leaf_id with
+    | Some leaf when List.length leaf.L.tabs = 1
+                     && (match leaf.L.tabs with t :: _ -> t.L.tab_id = tab_id | [] -> false) -> (
+        match L.parent_split_of_leaf pre leaf_id with
+        | Some (s, side) when s.L.dir = L.H -> Some (s.L.split_id, side)
+        | _ -> None)
+    | _ -> None
+  in
+  (match collapse_target with
+   | Some (split_id, side) ->
+       (* two-phase close: squash the dying leaf toward its edge with
+          the spring, then collapse the tree once the motion lands *)
+       let target = match side with `A -> 0.02 | `B -> 0.98 in
+       apply st (fun l -> L.set_ratio_anim l split_id target);
+       ignore
+         (Ui_services.timers_timeout
+            (fun () ->
+              apply st (fun l -> L.close_tab l leaf_id tab_id);
+              let layout = Runtime.signal_get st.layout in
+              if leaf_id = main_leaf_id layout then follow_main_leaf st)
+            close_anim_ms)
+   | None ->
+       apply st (fun l -> L.close_tab l leaf_id tab_id);
+       let layout = Runtime.signal_get st.layout in
+       if leaf_id = main_leaf_id layout then follow_main_leaf st)
 
 (* ⇧click target: the right strip — a dock-owned column of content-sized
    panes outside the split tree *)
@@ -192,11 +246,6 @@ let strip_has_panes st =
 
 let activate st leaf_id tab_id =
   apply st (fun l -> L.activate_tab l leaf_id tab_id);
-  let layout = Runtime.signal_get st.layout in
-  if leaf_id = main_leaf_id layout then follow_main_leaf st
-
-let close_tab st leaf_id tab_id =
-  apply st (fun l -> L.close_tab l leaf_id tab_id);
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st
 

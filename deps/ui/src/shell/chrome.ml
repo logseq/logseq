@@ -502,16 +502,18 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
     ~main:`space_between ~cross:`center
     ~height:header_height ~min_height:header_height
     ~data_attrs:[ ("style", "line-height:1;white-space:nowrap") ]
-    [ (* the menu/search controls live in the fixed leading_overlay so
-         they never move while the sidebar animates (cljs keeps them in
-         its full-width header); this spacer reserves their 80x48 box *)
-      spacer ~key:"head-leading" ~width:80 ~height:header_height ~min_height:header_height []
+    [ (* the menu control lives in the fixed leading_overlay so it
+         never moves while the sidebar animates; this spacer reserves
+         its box. search sits inline ahead of the tabs — the tiling
+         header keeps it adjacent to the strip it opens tabs from *)
+      spacer ~key:"head-leading" ~width:44 ~height:header_height ~min_height:header_height []
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
         [ Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
           (row ~key:"head-mid" ~grow:1. ~min_width:0 ~cross:`center ~gap:8
-            [ tabs
+            [ search_button ()
+            ; tabs
             ; reactive
                 ~equal:(fun a b ->
                   (a.Model.route = b.Model.route && a.route_page == b.route_page)
@@ -778,6 +780,7 @@ let overlays (ms : Model.t Signal.signal) =
       (box ~style_class:"cp__overlays" [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms; Toasts_view.render ms ])
   else
     Ui_parts.viewport_cover
+      (Ui_components.with_props [ Ui_components.Prop.pointer_enabled false ]
       (box ~key:"overlays" ~style_class:"cp__overlays"
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
     ; Popups_view.render ms
@@ -825,7 +828,7 @@ let overlays (ms : Model.t Signal.signal) =
           if m.Model.appearance then Settings_page.appearance_body ms
           else spacer ~key:"app-none" [])
         ms
-        ]))
+        ])))
 
 let help_menu_popup ~open_handbook : t =
  Lui_elements.scoped (fun _ ->
@@ -911,7 +914,7 @@ let leading_overlay : t =
     ; Ui_components.Prop.z_index 30 ]
     (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height ~cross:`center
        ~padding_horizontal:8
-       [ left_menu_button (); search_button () ])))
+       [ left_menu_button () ])))
 
 let topbar ms = header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
 

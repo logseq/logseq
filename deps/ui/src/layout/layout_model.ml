@@ -214,14 +214,15 @@ let open_tab st leaf_id payload =
 (* Split a leaf: the existing leaf keeps position [a]-or-parent, the new
    leaf carries [payload] in a fresh tab. [dir] decides column forking
    (H = new column, V = stacked). *)
-let split_leaf st leaf_id dir payload =
+let split_leaf ?initial_ratio st leaf_id dir payload =
   let leaf2, next_id = mk_leaf ~next_id:st.next_id payload in
   let split_id = next_id in
   let st = { st with next_id = next_id + 1 } in
+  let ratio = match initial_ratio with Some r -> r | None -> 0.5 in
   let rec go node =
     match node with
     | Leaf l when l.leaf_id = leaf_id ->
-        Split { split_id; dir; ratio = 0.5; a = Leaf l; b = Leaf leaf2 }
+        Split { split_id; dir; ratio; a = Leaf l; b = Leaf leaf2 }
     | Leaf _ as n -> n
     | Split s -> Split { s with a = go s.a; b = go s.b }
   in
@@ -328,6 +329,37 @@ let set_ratio st split_id ratio =
     | Split s -> Split { s with a = go s.a; b = go s.b }
   in
   { st with root = go st.root }
+
+(* structural open/close animation targets the near-extremes so the
+   collapse hand-off reads as one continuous motion — the interactive
+   clamp lives in [set_ratio] *)
+let set_ratio_anim st split_id ratio =
+  let ratio = Float.max 0.02 (Float.min 0.98 ratio) in
+  let rec go node =
+    match node with
+    | Leaf _ as n -> n
+    | Split s when s.split_id = split_id -> Split { s with ratio }
+    | Split s -> Split { s with a = go s.a; b = go s.b }
+  in
+  { st with root = go st.root }
+
+(* the split whose direct child [side] is leaf [leaf_id] — close/open
+   animations target this split only for direct children; deeper
+   nesting snaps *)
+let parent_split_of_leaf st leaf_id =
+  let rec go node =
+    match node with
+    | Leaf _ -> None
+    | Split s -> (
+        match s.a, s.b with
+        | Leaf la, _ when la.leaf_id = leaf_id -> Some (s, `A)
+        | _, Leaf lb when lb.leaf_id = leaf_id -> Some (s, `B)
+        | _ -> (
+            match go s.a with
+            | Some _ as r -> r
+            | None -> go s.b))
+  in
+  go st.root
 
 let focus_leaf st leaf_id =
   match find_leaf_in st leaf_id with

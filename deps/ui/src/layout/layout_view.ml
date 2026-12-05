@@ -165,6 +165,32 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
           ignore (Ui_effect.issue request))
         [ inner ])
 
+(* tab titles clip to a fixed budget: weighted length with CJK
+   counting double — fixed-width clipping rather than measurement *)
+let truncate_title title =
+  let weight u = if Uchar.is_valid u then 1 else 1 in
+  ignore weight;
+  let len = String.length title in
+  if len <= 40 then title
+  else begin
+    (* byte-weighted scan: count non-ASCII as two columns *)
+    let cols = ref 0 and last = ref 0 in
+    let i = ref 0 in
+    while !i < len && !cols < 26 do
+      let c = Char.code title.[!i] in
+      let w, size =
+        if c < 0x80 then 1, 1
+        else if c land 0xE0 = 0xC0 then 2, 2
+        else if c land 0xF0 = 0xE0 then 2, 3
+        else 2, 4
+      in
+      cols := !cols + w;
+      i := !i + size;
+      last := !i
+    done;
+    if !i >= len then title else String.sub title 0 !last ^ "…"
+  end
+
 (* ---------- tab strip ---------- *)
 
 let tab_strip st (leaf : L.leaf) =
@@ -197,8 +223,10 @@ let tab_strip st (leaf : L.leaf) =
                (Ui_components.button
                   ~key:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
-                  ~variant:`ghost ~size:`sm ~text:title ~label:title
+                  ~variant:`ghost ~size:`sm ~text:(truncate_title title) ~label:title
+                  ~on_press:(fun _ -> Layout_state.activate st leaf.leaf_id tab.tab_id)
                   ~height:26 ~padding_horizontal:10 ~corner_radius:6
+                  ~max_width:150
                   ~background:
                     (if active then "var(--ls-primary-background-color, hsl(var(--background)))"
                      else "transparent")
@@ -407,7 +435,7 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
 (* ---------- recursive tree rendering ---------- *)
 
 let split_motion : Lui_elements.split_motion =
-  { duration_ms = 150; easing = `standard; origin = None }
+  { duration_ms = 280; easing = `spring; origin = None }
 
 let rec render_node st ~main_leaf_id ~main_content node : t =
   match node with
@@ -465,7 +493,8 @@ let floating_card st (f : L.floating) : t =
   in
   let title = payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.payload in
   let origin = ref None in
-  box ~key:(Printf.sprintf "flo-%d" f.flo_id)
+  Ui_components.with_props [ Ui_components.Prop.pointer_enabled true ]
+  (box ~key:(Printf.sprintf "flo-%d" f.flo_id)
     ~data_attrs:
       [ ( "style"
         , Printf.sprintf
@@ -498,7 +527,7 @@ let floating_card st (f : L.floating) : t =
             ~on_press:(fun () -> Layout_state.close_floating st f.flo_id) ]
     ; box ~key:(Printf.sprintf "flob-%d" f.flo_id) ~grow:1. ~min_height:0
         ~data_attrs:[ ("style", "overflow:hidden") ]
-        [ pane_body st leaf tab ] ]
+        [ pane_body st leaf tab ] ])
 
 let floating_overlay st (layout : L.t) : t list =
   List.map (floating_card st) layout.L.floating
@@ -529,9 +558,12 @@ let render st ~main_content : t =
       Ui_components.with_props [ Ui_components.Prop.position `relative ]
         (column ~key:"tiling-root" ~grow:1. ~min_height:0
            [ render_node st ~main_leaf_id ~main_content layout.L.root
-           ; box ~key:"flo-layer"
-               ~data_attrs:[ ("style", "position:absolute;inset:0;pointer-events:none") ]
-               (floating_overlay st layout) ] ))
+           ; Ui_components.with_props
+              [ Ui_components.Prop.position `absolute
+              ; Ui_components.Prop.inset 0.
+              ; Ui_components.Prop.pointer_enabled false ]
+              (box ~key:"flo-layer"
+               (floating_overlay st layout)) ] ))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
 
