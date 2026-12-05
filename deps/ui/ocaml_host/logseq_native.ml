@@ -1397,6 +1397,7 @@ let () =
     Domain.spawn
       (fun () ->
         Virt_list.enable_table_windows ();
+        Chrome_hooks.install ();
         Native_embed.initialize ?prefers_dark Host_platform.platform_code 0
           {|{"paintsCaret":true}|})
   in
@@ -5029,7 +5030,11 @@ let () =
                       Mutex.unlock input_fifo_lock
                     done
                   with End_of_file -> ());
-                 close_in_noerr ic
+                 close_in_noerr ic;
+                 (* a fifo whose writer closed reads EOF immediately —
+                    without a pause the reopen loop spins a domain at
+                    100% and starves the main thread of slices *)
+                 Unix.sleepf 0.2
              | None -> Unix.sleepf 0.2);
             serve ()
           in
