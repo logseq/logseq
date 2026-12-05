@@ -1290,3 +1290,15 @@ has not caught up yet. This affects only event routing; clipboard formats,
 structured paste semantics, and non-editing paste behavior are unchanged.
 Downstream clients must continue to treat paste as an editing operation rather
 than relying on the transient focus/frame ordering of the native host.
+
+## Tab-indented outline text paste
+
+Plain-text paste now recognizes the outline serialization shape produced when
+indentation is represented only by leading tabs: an unindented first line with
+one or more tab-indented continuation lines. The host restores markdown bullet
+markers before worker extraction, so the paste creates the encoded block
+hierarchy instead of one block containing literal newline and tab characters.
+This recognition applies only to that outline shape; ordinary multiline text
+without leading-tab structure still splices into the current block, markdown
+lists and blank-line paragraph paste are unchanged, and clipboard payload
+formats are unchanged.
