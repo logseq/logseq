@@ -450,9 +450,13 @@ let html ~indent_unit content =
          pad b depth;
          Buffer.add_string b "</li>\n"
      | None ->
-         Buffer.add_string b "<li>";
-         Buffer.add_string b (inline_html n.text);
-         Buffer.add_string b "</li>\n");
+         let inline = inline_html n.text in
+         if inline = "" then Buffer.add_string b "<li/>\n"
+         else begin
+           Buffer.add_string b "<li>";
+           Buffer.add_string b inline;
+           Buffer.add_string b "</li>\n"
+         end);
     match n.kids with
     | [] -> ()
     | kids ->
