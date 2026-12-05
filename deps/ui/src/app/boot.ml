@@ -75,9 +75,15 @@ let pick_graph repos =
         | Some gid when gid <> "" -> Graphs_meta.repo_of_uuid gid
         | _ -> None)
   in
-  match url_target, tab_target with
-  | Some repo, _ when List.mem repo repos -> Js.Promise.resolve repo
-  | _, Some repo when List.mem repo repos -> Js.Promise.resolve repo
+  let persisted_target =
+    match Ui_services.storage_get "ls-last-repo" with
+    | Some repo when repo <> "" && List.mem repo repos -> Some repo
+    | _ -> None
+  in
+  match url_target, tab_target, persisted_target with
+  | Some repo, _, _ when List.mem repo repos -> Js.Promise.resolve repo
+  | _, Some repo, _ when List.mem repo repos -> Js.Promise.resolve repo
+  | _, _, Some repo -> Js.Promise.resolve repo
   | _ -> (
       match repos with
       | first :: _ -> Js.Promise.resolve first

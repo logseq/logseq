@@ -377,7 +377,24 @@ let topbar (ms : Model.t Signal.signal) : t =
 
 let performance_bar_height = 29
 
+(* FPS presentation telemetry is Metal-only; on hosts without it the
+   bar can only render the meaningless "n/a FPS" residue, so hide the
+   whole dev strip there. *)
+let performance_fps_available () =
+  match Ui_services.native_performance () with
+  | Some service ->
+      (match (service.current ()).fps with
+       | Ui_services.Unavailable -> false
+       | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> true)
+  | None -> false
+
+let performance_bar_height_visible () =
+  if performance_fps_available () then performance_bar_height else 0
+
 let performance_bar () =
+  if not (performance_fps_available ()) then
+    box ~key:"native-performance-bar-off" ~display:`none []
+  else
   column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
     ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
     ~background:"var(--ls-primary-background-color)"
@@ -676,7 +693,7 @@ let help_area (ms : Model.t Signal.signal) : t =
   Handbook.host ~controls:(fun open_handbook close_handbook -> Logseq_el.fragment
     [ Ui_components.with_props
             [Ui_components.Prop.position `fixed;Ui_components.Prop.inset_right 32.;
-             Ui_components.Prop.inset_bottom (float_of_int (16+performance_bar_height));
+             Ui_components.Prop.inset_bottom (float_of_int (16+performance_bar_height_visible ()));
              Ui_components.Prop.z_index 999]
             (Right_sidebar_view.help_trigger ~on_press:(fun () ->
                close_handbook ();Runtime.send Action.Help_toggle;Runtime.flush ()) ())
