@@ -409,18 +409,15 @@ let performance_bar () : t =
         (column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
            ~gap:0 ~cross:`stretch
            ~background:"var(--ls-primary-background-color)"
-           [reactive
-             (fun value ->
-               if not (visible value) then Logseq_el.nothing
-               else column ~key:"native-performance-content" ~gap:0
+           [if_ ~test:(reactive visible (Signal.value sample))
+              (column ~key:"native-performance-content" ~gap:0
                  [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
                   Ui_components.native_performance
                     ~label:(I18n.t "profiler.native/metrics-dialog-label")
                     ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
                     ~idle:(I18n.t "profiler.native/fps-idle-label")
                     ~measuring:(I18n.t "profiler.native/fps-measuring-label")
-                    ~format_fps:(I18n.t1 "profiler.native/fps-label") ()])
-             (Signal.value sample)]))))
+                    ~format_fps:(I18n.t1 "profiler.native/fps-label") ()])]))))
 
 (* components/rtc/indicator.cljs — cloud status button + hidden rtc-tx
    element the e2e reads EDN from. Visible once the worker broadcasts
