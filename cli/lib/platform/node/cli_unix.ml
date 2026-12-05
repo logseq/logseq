@@ -4,6 +4,12 @@ type open_flag = O_RDWR
 type file_descr = int
 type stats = { st_size : int; st_mtime : float }
 type process_result = { status : int; stdout : string; stderr : string }
+type process = {
+  write : string -> unit;
+  close_input : unit -> unit;
+  stop : unit -> unit;
+  finished : int Cli_effect.t;
+}
 type mkdir_result = Created | Already_exists
 type lifecycle_error = { code : string; message : string }
 
@@ -161,9 +167,6 @@ module Fs = struct
   external access_sync : string -> int -> unit = "accessSync"
   [@@mel.module "fs"]
 
-  external open_sync : string -> string -> int = "openSync" [@@mel.module "fs"]
-  external close_sync : int -> unit = "closeSync" [@@mel.module "fs"]
-  external mkdtemp_sync : string -> string = "mkdtempSync" [@@mel.module "fs"]
   external size : stat -> int = "size" [@@mel.get]
   external mtime_ms : stat -> float = "mtimeMs" [@@mel.get]
   external is_directory : stat -> bool = "isDirectory" [@@mel.send]
@@ -171,7 +174,6 @@ end
 
 module Os = struct
   external hostname : unit -> string = "hostname" [@@mel.module "os"]
-  external tmpdir : unit -> string = "tmpdir" [@@mel.module "os"]
 end
 
 module Process = struct
@@ -188,11 +190,13 @@ module Child_process = struct
   type spawn_sync_options
   type child
   type spawn_result
+  type stream
 
   external spawn_options :
     ?detached:bool ->
     ?stdio:Js.Json.t array ->
     ?env:string Js.Dict.t ->
+    ?cwd:string ->
     ?shell:bool ->
     unit ->
     spawn_options = ""
@@ -219,24 +223,21 @@ module Child_process = struct
   external stdout : spawn_result -> string Js.nullable = "stdout" [@@mel.get]
   external stderr : spawn_result -> string Js.nullable = "stderr" [@@mel.get]
   external error : spawn_result -> Js.Exn.t Js.nullable = "error" [@@mel.get]
-end
-
-module Atomics_sleep = struct
-  type shared_array_buffer
-  type int32_array
-
-  external make_shared_array_buffer : int -> shared_array_buffer
-    = "SharedArrayBuffer"
-  [@@mel.new]
-
-  external make_int32_array : shared_array_buffer -> int32_array = "Int32Array"
-  [@@mel.new]
-
-  external wait : int32_array -> int -> int -> int -> string = "wait"
-  [@@mel.scope "Atomics"]
-
-  let buffer = make_int32_array (make_shared_array_buffer 4)
-  let sleep_ms ms = ignore (wait buffer 0 0 ms : string)
+  external stdin : child -> stream = "stdin" [@@mel.get]
+  external output : child -> stream = "stdout" [@@mel.get]
+  external errors : child -> stream = "stderr" [@@mel.get]
+  external on_error : child -> string -> (Js.Exn.t -> unit) -> unit = "once"
+  [@@mel.send]
+  external on_close : child -> string -> (int Js.nullable -> unit) -> unit = "once"
+  [@@mel.send]
+  external stream_error : stream -> string -> (Js.Exn.t -> unit) -> unit = "once"
+  [@@mel.send]
+  external on_data : stream -> string -> (string -> unit) -> unit = "on"
+  [@@mel.send]
+  external set_encoding : stream -> string -> unit = "setEncoding" [@@mel.send]
+  external write : stream -> string -> bool = "write" [@@mel.send]
+  external end_input : stream -> unit = "end" [@@mel.send]
+  external kill : child -> string -> bool = "kill" [@@mel.send]
 end
 
 external error_code : Js.Exn.t -> string option = "code" [@@mel.get]
@@ -363,23 +364,11 @@ let gethostname () = try Os.hostname () with _ -> ""
 let openfile _path _flags _perm = 0
 let close _fd = ()
 
-let command_args argv =
-  let argv = Rrbvec.of_array argv in
-  match Rrbvec.pop_front argv with
-  | Some ("env", rest) -> (
-      match Rrbvec.pop_front rest with
-      | Some (command, args) -> (command, args)
-      | None ->
-          raise
-            (Cli_unix_error (EPERM, "create_process_env", "missing command")))
-  | Some (command, args) -> (command, args)
-  | None ->
-      raise (Cli_unix_error (EPERM, "create_process_env", "missing command"))
-
-let copy_env env =
+let copy_env ?(inherit_parent = true) env =
   let result = Js.Dict.empty () in
-  Node.Process.process##env |> Js.Dict.entries
-  |> Array.iter (fun (key, value) -> Js.Dict.set result key value);
+  if inherit_parent then
+    Node.Process.process##env |> Js.Dict.entries
+    |> Array.iter (fun (key, value) -> Js.Dict.set result key value);
   Array.iter
     (fun entry ->
       match String.index_opt entry '=' with
@@ -430,11 +419,6 @@ let spawn_detached_windows_verbatim command args env =
   Child_process.unref child;
   Child_process.pid child |> Js.Nullable.toOption |> Option.value ~default:0
 
-let create_process_env _prog argv env _stdin _stdout _stderr =
-  let command, args = command_args argv in
-  try spawn_detached command args env
-  with exn -> raise_error "create_process_env" command exn
-
 let nullable_string_default value =
   value |> Js.Nullable.toOption |> Option.value ~default:""
 
@@ -461,96 +445,52 @@ let run_process_capture command args env =
     stderr;
   }
 
-let read_text_file_default path =
-  try Node.Fs.readFileAsUtf8Sync path with _ -> ""
-
-let contains_substring ~needle haystack =
-  let needle_len = String.length needle in
-  let haystack_len = String.length haystack in
-  let rec loop index =
-    if needle_len = 0 then true
-    else if index + needle_len > haystack_len then false
-    else if String.sub haystack index needle_len = needle then true
-    else loop (index + 1)
-  in
-  loop 0
-
-let split_lines text =
-  let len = String.length text in
-  let rec loop start index acc =
-    if index = len then
-      Rrbvec.push_back acc (String.sub text start (index - start))
-    else if text.[index] = '\n' then
-      let acc = Rrbvec.push_back acc (String.sub text start (index - start)) in
-      loop (index + 1) (index + 1) acc
-    else loop start (index + 1) acc
-  in
-  loop 0 0 Rrbvec.empty
-
-let find_session_line text =
-  text |> split_lines
-  |> Rrbvec.find_opt (fun line ->
-      let lower = String.lowercase_ascii line in
-      contains_substring ~needle:"session" lower
-      || contains_substring ~needle:"thread" lower)
-
-let start_process_capture_session_line command args env =
-  let tmp_dir =
-    Fs.mkdtemp_sync (Node.Path.join [| Os.tmpdir (); "logseq-cli-session-" |])
-  in
-  let stdout_path = Node.Path.join [| tmp_dir; "stdout.log" |] in
-  let stderr_path = Node.Path.join [| tmp_dir; "stderr.log" |] in
-  let stdout_fd = Fs.open_sync stdout_path "a" in
-  let stderr_fd = Fs.open_sync stderr_path "a" in
+let start_process ~cwd ~env ~on_stdout command args =
+  let open Child_process in
+  let pending, resolver = Cli_effect.wait () in
   let child =
-    try
-      Child_process.spawn command (Rrbvec.to_array args)
-        (Child_process.spawn_options ~detached:true
-           ~stdio:
-             [|
-               Js.Json.string "ignore";
-               Js.Json.number (float_of_int stdout_fd);
-               Js.Json.number (float_of_int stderr_fd);
-             |]
-           ~env:(copy_env env) ~shell:false ())
-    with exn ->
-      (try Fs.close_sync stdout_fd with _ -> ());
-      (try Fs.close_sync stderr_fd with _ -> ());
-      raise_error "spawn" command exn
+    spawn command (Rrbvec.to_array args)
+      (spawn_options ~cwd ~env:(copy_env ~inherit_parent:false env) ~shell:false ())
   in
-  (try Fs.close_sync stdout_fd with _ -> ());
-  (try Fs.close_sync stderr_fd with _ -> ());
-  let pid =
-    Child_process.pid child |> Js.Nullable.toOption |> Option.value ~default:0
+  let failure = ref None in
+  let record_failure exn =
+    if Option.is_none !failure then failure := Some exn
   in
-  let deadline = Js.Date.now () +. 30_000. in
-  let rec loop last_stdout =
-    let stdout = read_text_file_default stdout_path in
-    match find_session_line stdout with
-    | Some line ->
-        Child_process.unref child;
-        {
-          status = 0;
-          stdout = line;
-          stderr = read_text_file_default stderr_path;
-        }
-    | None when Js.Date.now () >= deadline ->
-        Child_process.unref child;
-        {
-          status = 124;
-          stdout = (if stdout = "" then last_stdout else stdout);
-          stderr =
-            (let stderr = read_text_file_default stderr_path in
-             if String.trim stderr = "" then "timed out waiting for session id"
-             else stderr);
-        }
-    | None when pid <= 0 || not (process_running pid) ->
-        { status = 1; stdout; stderr = read_text_file_default stderr_path }
-    | None ->
-        Atomics_sleep.sleep_ms 50;
-        loop stdout
+  let stop () = ignore (kill child "SIGKILL") in
+  let collect stream on_chunk =
+    set_encoding stream "utf8";
+    on_data stream "data" (fun chunk ->
+        if Option.is_none !failure then (
+          try on_chunk chunk with exn ->
+            record_failure exn;
+            stop ()))
   in
-  loop ""
+  let timer =
+    Js.Global.setTimeout
+      ~f:(fun () ->
+        record_failure (Failure "Worker exceeded its time limit");
+        stop ())
+      1_800_000
+  in
+  on_error child "error" (fun _ ->
+      record_failure (Failure ("Could not start " ^ command)));
+  on_close child "close" (fun code ->
+      Js.Global.clearTimeout timer;
+      match !failure with
+      | Some exn -> Cli_effect.wakeup resolver (Error exn)
+      | None ->
+          Cli_effect.wakeup resolver (Ok (Option.value ~default:1 (Js.Nullable.toOption code))));
+  collect (output child) on_stdout;
+  collect (errors child) ignore;
+  let input_stream = stdin child in
+  stream_error input_stream "error" (fun _ ->
+      record_failure (Failure "Could not send input to the worker");
+      stop ());
+  { write = (fun text -> ignore (write input_stream text));
+    close_input = (fun () -> end_input input_stream); stop;
+    finished = Cli_effect.bind pending (function
+      | Ok status -> Cli_effect.pure status
+      | Error exn -> Cli_effect.error exn) }
 
 let kill pid signal =
   try Process.kill pid signal
