@@ -52,7 +52,7 @@ let error_name = function
 
 let known_keys =
   [ "id"; "name"; "version"; "main"; "capabilities"; "description"
-  ; "author"; "settings"; "minHostVersion"; "kind"; "entry" ]
+  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "network" ]
 
 (* Ids are lowercase reverse-dns-ish tokens: letters, digits, '-', '_',
    '.', 1-128 chars, no leading/trailing separator. They become
@@ -86,6 +86,7 @@ let capability_of_string = function
   | "db-query" -> Some Plugin_protocol.Db_query
   | "graph-write" -> Some Plugin_protocol.Graph_write
   | "assets" -> Some Plugin_protocol.Assets
+  | "network" -> Some (Plugin_protocol.Network [])
   | _ -> None
 
 let capability_to_string = function
@@ -95,6 +96,7 @@ let capability_to_string = function
   | Plugin_protocol.Db_query -> "db-query"
   | Plugin_protocol.Graph_write -> "graph-write"
   | Plugin_protocol.Assets -> "assets"
+  | Plugin_protocol.Network _ -> "network"
 
 let required_string json key =
   match Json.get key json with
@@ -178,6 +180,30 @@ let validate json =
                 | Some _ -> Error (Invalid_field "kind")
               in
               let* capabilities = parse_capabilities json in
+              let* capabilities =
+                let wants_network = List.exists (function Plugin_protocol.Network _ -> true | _ -> false) capabilities in
+                let parse_domains () =
+                  match Json.get "network" json with
+                  | Some (Json.Object fields) when List.for_all (fun (key, _) -> key = "domains") fields -> (
+                      match Json.get "domains" (Json.Object fields) with
+                      | Some (Json.Array domains)
+                        when Array.length domains >= 1 && Array.length domains <= 32
+                             && Array.for_all (function Json.String domain -> Plugin_protocol.valid_network_domain domain | _ -> false) domains ->
+                          Ok (List.map (function Json.String domain -> String.lowercase_ascii domain | _ -> assert false)
+                                (Array.to_list domains))
+                      | _ -> Error (Invalid_field "network"))
+                  | _ -> Error (Invalid_field "network")
+                in
+                match wants_network, Json.get "network" json with
+                | true, _ ->
+                    Result.map
+                      (fun domains ->
+                        List.map (function Plugin_protocol.Network _ -> Plugin_protocol.Network domains | capability -> capability)
+                          capabilities)
+                      (parse_domains ())
+                | false, None -> Ok capabilities
+                | false, Some _ -> Error (Invalid_field "network")
+              in
               let* description = optional_string json "description" in
               let* author = optional_string json "author" in
               let* min_host_version = optional_string json "minHostVersion" in

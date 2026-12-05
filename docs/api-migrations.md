@@ -1,5 +1,21 @@
 # Plugin API Migrations
 
+## Portable plugin network capability
+
+Portable QuickJS plugins can declare the `network` capability together with a
+`network.domains` manifest allowlist. Such plugins can use
+`logseq.Network.fetch(request)` for a bounded buffered HTTP(S) response and
+`logseq.Network.fetchStream(request, handlers)` for stream lifecycle events.
+Requests are host-mediated; plugins do not receive raw sockets or ambient fetch
+access. Redirects are returned as 3xx responses rather than followed across the
+domain allowlist.
+
+The wire protocol adds host operations 56 and 57 and a `network` event kind.
+Stream registration resolves with `streamId`; response, chunk, done, and error
+notifications arrive as later event invocations. Older hosts do not implement
+the operations, and older plugins are unaffected because the capability and SDK
+calls are additive and opt-in.
+
 ## Demo graph removal
 
 The All Graphs menu updates its Delete local graph action for Demo as the

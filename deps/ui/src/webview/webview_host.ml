@@ -83,6 +83,7 @@ let send_event instance kind args =
     | Event_theme_changed -> "theme"
     | Event_settings_changed -> "settings"
     | Event_key -> "key"
+    | Event_network -> "network"
   in
   send instance
     (envelope
