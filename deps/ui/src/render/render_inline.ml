@@ -80,11 +80,6 @@ let preview_link inner =
    hover previews (popups_view a[data-ref]) and cljs-parity selectors
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
-(* Installed by the shell navigation owner; page links need a direct
-   activation path on native hosts because they do not perform browser
-   anchor navigation. *)
-let page_link_press : (string -> unit) ref = ref (fun _ -> ())
-
 let page_link ~(tag : bool) ?label ?uuid_sig name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
@@ -137,8 +132,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
       hover
         (link ~url:(url name) ~target:`self_ ~style_class:cls
            ~data_attrs:(base @ tag_style)
-           ~foreground:fg ~text:txt
-           ~on_press:(fun _ -> !page_link_press name) [])
+           ~foreground:fg ~text:txt [])
   | Some u_sig ->
       (* cljs sets :data-uuid on the anchor once the page entity resolves;
          attrs apply is replace-semantic so emit the whole set *)
@@ -146,9 +140,6 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
         (link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
            ~target:`self_ ~style_class:cls ~text:txt
            ~foreground:fg
-           ~on_press:(fun _ ->
-             let uuid = Signal.get u_sig in
-             !page_link_press (if uuid = "" then name else uuid))
            ~data_attrs:
           (reactive
              (fun u ->

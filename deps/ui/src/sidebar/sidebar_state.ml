@@ -1705,8 +1705,6 @@ let init (ms : Model.t Signal.signal) : t =
       in
       st_ref := Some st;
       model_signal := Some ms;
-      Render_inline.page_link_press :=
-        (fun target -> Page_ops.after_title_edit (fun () -> navigate_to_page target));
       bind_history st;
       ignore (Signal.subscribe ~emit_initial:false ms (on_model st));
       Ui_services.dom_on_document_event "ls:open-right-sidebar" (fun ev ->
