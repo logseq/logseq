@@ -313,7 +313,23 @@ let pane_body _st (leaf : L.leaf) (tab : L.tab) =
             ~style_class:"scrollbar-spacing"
             ~accessibility_identifier:(Printf.sprintf "pscroll-%d-%d" leaf.leaf_id tab.tab_id)
             ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
-            [ blocks_body ~key:(key ^ "-bd") scope it ]
+            [ (match !Sidebar_state.st_ref with
+               | Some sst ->
+                   (* panes render the same full item body the legacy
+                      sidebar did — properties, object tabs, add button,
+                      linked refs, help tables, embedded search cmdk *)
+                   Lui_elements.scoped (fun ctx ->
+                     let search =
+                       if it.Sidebar_state.kind = "search" then
+                         Some
+                           (Cmdk_view.make_sidebar
+                              ~services:(fun root -> Cmdk_host.services ~root ())
+                              ~is_collapsed:(fun () -> false)
+                              ~query:(Logseq_el.own ctx (Signal.constant ctx.Lui_ui.ui_scheduler it.Sidebar_state.title)) ctx)
+                       else None
+                     in
+                     Right_sidebar_view.item_body ?search sst 0 it)
+               | None -> blocks_body ~key:(key ^ "-bd") scope it) ]
       | None -> box ~key ~grow:1. [])
 
 (* strip-mode pane card: compact header + content-sized body, capped at
