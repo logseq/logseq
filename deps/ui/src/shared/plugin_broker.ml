@@ -214,7 +214,7 @@ let renderer_owner name arguments =
   let rec scan = function
     | [] -> None
     | session :: rest ->
-        if (not session.closed)
+        if (not session.closed) && (not session.registering)
            && List.exists (fun token -> renderer_matches token name arguments) session.renderers
         then Some session.plugin
         else scan rest

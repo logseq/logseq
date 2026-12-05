@@ -964,7 +964,7 @@ let plugin_popup_overlay ctx =
            content-height blank strip. A point target makes the declared
            size authoritative at creation; the signal recenters it if the
            viewport itself changes. *)
-        let target, target_signal =
+        let anchored, target, target_signal =
           if sized then
             let centered =
               Logseq_el.own scope_ctx
@@ -984,11 +984,12 @@ let plugin_popup_overlay ctx =
                       ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)
                    (Ui_services.viewport_height_signal
                       ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)) in
-            None, Some centered
+            true, None, Some centered
           else
             let key = Plugin_protocol.surface_key descriptor in
             match Plugin_host.popup_anchor_rect id key with
             | Some rect ->
+                true,
                 Some (Anchor { side = `above;
                   source = Rect { x = rect.Plugin_protocol.anchor_x; y = rect.Plugin_protocol.anchor_y;
                     width = rect.Plugin_protocol.anchor_width; height = rect.Plugin_protocol.anchor_height };
@@ -996,15 +997,19 @@ let plugin_popup_overlay ctx =
             | None ->
                 (match Plugin_host.popup_anchor_target id chrome_key with
                  | Some target ->
+                     (* Keep the retained target even before it mounts. The
+                        backend resolves it reactively; while unresolved its
+                        anchor rect is empty, so the surface is absent rather
+                        than a Cover-mode fullscreen layer. *)
+                     true,
                      Some (Anchor { side = `below; source = Target target;
                        align = `end_; offset = 4.; align_offset = 0. }), None
                  | None ->
                      (* Never degrade a plugin popup to Cover: Cover stretches
-                        across the viewport, leaving no outside press to dismiss
-                        it. A plugin surface is always a popover; absent every
-                        anchor, place it deterministically inside the viewport. *)
-                     let width = Ui_services.dom_viewport_width () in
-                     Some (At (Float.max 8. (width -. 316.), 64.)), None) in
+                        across the viewport and can become an invisible
+                        input-eating layer. An unanchored plugin surface is
+                        simply absent until its real anchor exists. *)
+                     false, None, None) in
         let frame =
           popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
             (* Plugin popups are non-modal floating cards. In particular the
@@ -1045,7 +1050,8 @@ let plugin_popup_overlay ctx =
                         ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)))
                 frame
         in
-        if frameless then frame
+        if not anchored then spacer ~key:"plugin-popup-unanchored" []
+        else if frameless then frame
         else
           Ui_components.with_props
             [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]

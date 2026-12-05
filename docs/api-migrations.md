@@ -1183,17 +1183,27 @@ event when one becomes available.
 ## Plugin popup fallback placement and Escape evacuation
 
 Plugin popup surfaces no longer fall back to the fullscreen `Cover` placement
-when neither an explicit rect anchor nor a toolbar anchor target exists. They
-remain popovers and receive a deterministic point placement inside the
-viewport instead. This prevents a missing anchor from stretching plugin UI
-across the window and removing every outside-press dismissal path.
+when neither an explicit rect anchor nor a toolbar anchor target exists. A
+surface whose anchor target cannot resolve remains absent (the retained
+anchor has empty geometry) until that target mounts; it is never replaced by
+an invisible fullscreen layer. This prevents a missing anchor from stretching
+plugin UI across the window or intercepting input outside the surface.
 
 Escape is now host-owned dismissal for plugin popups: the host closes the
 popup before delivering the same key event to the plugin. Plugins must not
 rely on being able to veto Escape, and they already could not synchronously
-return a consume flag through the serialized QuickJS event path. Other key
-strokes keep their existing capture behavior. No plugin migration is
-required.
+return a consume flag through the serialized QuickJS event path. Visibility
+alone no longer captures other key strokes. Capture requires a live plugin
+instance with an explicit portable key-event subscription; focused popup
+inputs continue to receive ordinary focused input without that subscription.
+Plugins that only render inputs need no migration. Plugins that implement
+global popup shortcuts must subscribe to the portable key event.
+
+Persisted right-sidebar snapshots restore only core document chrome kinds
+(`page`, `block`, `block-ref`, `contents`, and `search`). Plugin-owned or
+otherwise non-core overlay entries are runtime surfaces and are not restored
+or re-persisted; a crashed session therefore cannot resurrect an orphaned
+plugin surface before plugin activation. Core sidebar entries are unchanged.
 
 ## Coalesced plugin stream chunks
 

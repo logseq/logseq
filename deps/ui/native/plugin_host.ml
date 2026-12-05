@@ -37,7 +37,6 @@ let dirty_signal (owner : Signal.scheduler) : int Signal.signal =
 let dirty_value (owner : Signal.scheduler) : int Signal.signal =
   dirty_signal owner
 let toolbar_items () : ui_item list = []
-let has_installed_plugins () = false
 let diagnostic_plugins () : (string * string) list = []
 let slot_id it = "pl-injected-ui-item-pl-" ^ jstr it.it_opts "key" ^ "-" ^ it.it_pid
 let inject_toolbar_ui () = ()
@@ -58,8 +57,9 @@ let key_listener_installed = ref false
 let setup () =
   if not !key_listener_installed then begin
     key_listener_installed := true;
-    (* capture phase: a plugin popup owns the keyboard while open, so
-       plugin strokes never fall through to editor/global shortcuts *)
+    (* capture phase: only a popup whose live plugin explicitly subscribes
+       to portable key events may own strokes; visibility alone is never
+       keyboard ownership *)
     Platform.add_document_listener ~capture:true "keydown" (fun event ->
       !popup_keydown_hook event)
   end
@@ -333,6 +333,16 @@ type command_plugin = { id : string; generation : int; runner : Plugin_runner.t 
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
 let command_generation = ref 0
 
+(* The portable store is real installed-plugin state on native even though
+   the legacy LSPluginCore package surface is unavailable. The toolbar uses
+   this both to show the manager button and as the stable fallback anchor
+   for plugin popups whose plugin contributes no toolbar button. *)
+let has_installed_plugins () =
+  Hashtbl.fold (fun _ slot present ->
+    present || Option.fold ~none:false
+      ~some:(fun plugin -> Plugin_runner.current plugin.runner) !slot)
+    command_plugins false
+
 let load_command_plugin ~renderers ~id ~grants ~source =
   let key = Plugin_protocol.plugin_id_value id in
   (match Hashtbl.find_opt command_plugins key with
@@ -375,6 +385,16 @@ let load_command_plugin ~renderers ~id ~grants ~source =
 
 let unload_command_plugin plugin =
   Plugin_runner.close plugin.runner;
+  (* Surface ownership ends with the runtime. A crash/unload must not leave
+     a popup cell pointing at a dead plugin: the overlay would remain open
+     (or reappear anchored to nothing) with no live event or focus owner. *)
+  (match !(Popup_visible.st) with
+   | Some cell ->
+       (match Runtime.signal_get cell with
+        | Some (open_id, _, _) when open_id = plugin.id ->
+            Runtime.signal_set cell None
+        | _ -> ())
+   | None -> ());
   (match Hashtbl.find_opt command_plugins plugin.id with
   | Some slot when Option.fold ~none:false
       ~some:(fun live -> live.generation = plugin.generation) !slot ->
@@ -458,7 +478,18 @@ let popup_keydown event =
              asynchronous plugin event path strand the user inside one. *)
           if key = "Escape" then close_popup ();
           let editing_active = Editor_state.editing () <> None in
-          if not editing_active then begin
+          (* A floating surface is not a keyboard owner merely by existing.
+             Ordinary popup inputs receive keys through normal focus dispatch;
+             capture is only for a plugin that explicitly subscribed to the
+             portable key event. Otherwise a hover card (or a surface whose
+             anchor failed to resolve) would swallow every non-editing
+             keystroke in the window. *)
+          let key_subscribed = ref false in
+          Plugin_runner.iter_instances (fun id runner ->
+            if id = plugin_id && Plugin_runner.current runner
+               && Plugin_runner.has_subscription runner Plugin_protocol.Event_key
+            then key_subscribed := true);
+          if (not editing_active) && !key_subscribed then begin
             fire_event ~only:plugin_id Plugin_protocol.Event_key args;
             (* The QuickJS invocation cannot synchronously return a consume
                flag. Escape is delivered to both sides; other strokes are
