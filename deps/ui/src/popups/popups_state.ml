@@ -65,6 +65,12 @@ type ac_item =
   ; ai_act : item_action
   }
 
+(* webview plugin asset creation commands, manifest-driven — installed
+   by the webview layer at startup; empty before registration completes *)
+let webview_asset_creators_hook :
+    (unit -> (string * string * string * string option) list) ref =
+  ref (fun () -> [])
+
 let mk_item ~key ~label ?english ?icon ?group ?info ?(desc = Desc_none)
     ?(node = false) ?node_icon ?node_entity ?title_icon ?breadcrumb act =
   let node_icon = Option.bind node_icon (fun (name, wrapped) ->
@@ -669,6 +675,17 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
         ; "command.editor/add-property", "cube-plus", Desc_none
           , cmd "add-property" ]
     ; configured_slash_items ()
+    ; (match !webview_asset_creators_hook () with
+       | [] -> []
+       | xs ->
+           let g = Some (U.t "editor.slash/group-plugins") in
+           List.map
+             (fun (pid, ext, slash, desc) ->
+               mk_item ~key:("webview-asset." ^ pid ^ "/" ^ ext) ~label:slash
+                 ~english:slash ~icon:"whiteboard" ?group:g
+                 ~desc:(match desc with Some d -> Desc_custom d | None -> Desc_none)
+                 (Editor_cmd ("wbcreate/" ^ ext)))
+             xs)
     ; List.map (fun handle ->
         let descriptor = Plugin_protocol.command_metadata handle in
         let id = Plugin_protocol.plugin_id_value (Plugin_protocol.command_plugin handle) in
@@ -699,8 +716,13 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
       if (match item.ai_act with Portable_command _ -> true | _ -> false) then item :: result
       else if Hashtbl.mem labels item.ai_label then result
       else begin Hashtbl.add labels item.ai_label (); item :: result end) items [] in
-  let page = Option.fold ~none:false ~some:Editor_actions.anchor_is_page_title
-      (Editor_state.editing_uuid ()) in
+  let page =
+    match Runtime.route () with
+    | Model.Block_zoom _ -> false
+    | _ ->
+        Option.fold ~none:false ~some:Editor_actions.anchor_is_page_title
+          (Editor_state.editing_uuid ())
+  in
   if not page then items else
     let groups = List.map U.t ["editor.slash/group-task-status";
       "editor.slash/group-task-date"; "editor.slash/group-priority"] in

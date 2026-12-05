@@ -103,6 +103,9 @@ let read_import_asset_payload (file : BM.t) : string option Eff.t =
   match import_file_payload (BM.attr_value file "asset/payload") with
   | Some p -> Eff.pure (Some p)
   | None ->
+    (match BM.attr_value file "file/content" with
+     | Some (String c) -> Eff.pure (Some c)
+     | _ ->
     if
       (match bm_get_string file "fs-path" with
        | Some _ -> true
@@ -123,7 +126,7 @@ let read_import_asset_payload (file : BM.t) : string option Eff.t =
          request_import_file file
          |> Eff.map (fun resolved ->
             import_file_payload (BM.attr_value resolved "asset/payload"))
-       | None -> Eff.pure None)
+       | None -> Eff.pure None))
 
 (* <read-and-copy-import-asset — payload -> checksum + edn-handler ->
    assets[asset-name] + asset write unless pdf-annotation *)
@@ -233,6 +236,8 @@ let decode_user_options (m : BM.t) : Gp_exporter.user_options =
        | Some _ -> str_list "property-parent-classes"
        | None -> d.property_parent_classes)
   ; convert_all_tags = bool_opt "convert-all-tags?" d.convert_all_tags
+  ; import_clock_history =
+      bool_opt "import-task-clock-history?" d.import_clock_history
   ; remove_inline_tags =
       bool_opt "remove-inline-tags?" d.remove_inline_tags
   ; extract_code_snippets =
@@ -389,13 +394,27 @@ let compact_import_result ?(preview = false) (result : BM.t) (notifications : BM
            | _ -> false)
          files)
   in
+  let cap xs =
+    (* Terminal results stay bounded: enough entries for the user to act on,
+       full lists are still available in scan/preview mode. *)
+    if List.length xs > 20 then
+      let rec take n = function
+        | x :: rest when n > 0 -> x :: take (n - 1) rest
+        | _ -> []
+      in
+      take 20 xs
+    else xs
+  in
   let details =
     if preview then
       [ "ignored-files-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_files)
       ; "ignored-assets-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_assets)
       ; "ignored-properties-detail", Wire.Array (List.map Ds_wire.transit_of_value ignored_props)
       ; "validation-errors-detail", Wire.Array validation_errors ]
-    else []
+    else
+      [ "ignored-files-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_files))
+      ; "ignored-assets-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_assets))
+      ; "ignored-properties-detail", Wire.Array (List.map Ds_wire.transit_of_value (cap ignored_props)) ]
   in
   Wire.kw_map
     ([ ("org-file-count", Wire.Int org_file_count)
@@ -539,8 +558,28 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        in
        mark_import_active repo;
        Eff.finally
-         (Gp_exporter.export_file_graph conn conn config_file files options
-          >>= fun result ->
+         (Eff.catch
+            (Eff.map (fun r -> Some r)
+               (Gp_exporter.export_file_graph conn conn config_file files
+                  options))
+            (fun e ->
+              if e = Gp_exporter.Import_cancelled then Eff.error e
+              else
+                (* A catastrophic failure outside the per-file isolation
+                   (post-pass phases, pipeline internals) must not throw away
+                   everything already transacted: keep the partial graph and
+                   report the failure instead of raising into an unlink. *)
+                let msg =
+                  "Import stopped early with error:\n" ^ Printexc.to_string e
+                in
+                Worker_log.error "import-file-graph-stopped-early"
+                  [ ("error", Printexc.to_string e) ];
+                notifications :=
+                  [ ("msg", Datascript.String msg)
+                  ; ("level", Datascript.Keyword "error") ]
+                  :: !notifications;
+                Eff.pure None)
+          >>= fun result_opt ->
        set_import_ui_state [ "graph/importing-state"; "step" ]
          (Keyword "validating");
        set_import_ui_state [ "graph/importing-state"; "label" ]
@@ -551,7 +590,9 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
        if import_is_cancelled repo then raise Gp_exporter.Import_cancelled;
        Eff.pure
             (terminal_import_result run_id
-               (compact_import_result result (List.rev !notifications)
+               (compact_import_result
+                  (match result_opt with Some r -> r | None -> [])
+                  (List.rev !notifications)
                   validation)))
          (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"

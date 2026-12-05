@@ -238,6 +238,57 @@ let file_item (path, (file : Ui_services.file)) =
   in
   Js.Promise.resolve (Wire.Map ((Wire.kw "path", Wire.String path) :: modified @ payload))
 
+(* Streaming import: file contents are not read upfront. Entries carry
+   only path + timestamps; the worker pulls each file lazily through the
+   read-import-file ui-request, which this table answers. Keeps UI-thread
+   memory flat for large graphs (thousands of pages + binary assets). *)
+(* file handles are keyed by path in one shared table, so a second import
+   starting mid-import would overwrite the first import's handles and mix
+   graph contents — serialize imports instead *)
+let import_in_progress = ref false
+
+let import_file_handles : (string, Ui_services.file) Hashtbl.t =
+  Hashtbl.create 257
+
+let clear_import_file_handles () = Hashtbl.reset import_file_handles
+
+let file_item_lazy (path, (file : Ui_services.file)) =
+  Hashtbl.replace import_file_handles path file;
+  let modified =
+    match file.file_last_modified with
+    | None -> []
+    | Some ms ->
+        let time = Wire.Date_ms (Int64.of_float ms) in
+        [ Wire.kw "last-modified-at", time; Wire.kw "file-updated-at", time ]
+  in
+  Wire.Map ((Wire.kw "path", Wire.String path) :: modified)
+
+let read_import_file_content (path : string) =
+  match Hashtbl.find_opt import_file_handles path with
+  | None -> Js.Promise.resolve Wire.Nil
+  | Some file ->
+    let asset = is_import_asset path in
+    let read = if asset then file.file_binary else file.file_text in
+    promise_of
+      (Ui_task.catch
+         (Ui_task.bind (read ()) (fun content ->
+              Ui_task.resolve
+                (if asset then
+                   Wire.Map
+                     [ Wire.kw "asset/payload", Wire.Binary content
+                     ; Wire.kw "asset/size", Wire.Int (String.length content) ]
+                 else Wire.Map [ Wire.kw "file/content", Wire.String content ])))
+         (fun error ->
+            Ui_services.log_error_message
+              ("directory import lazy read " ^ path ^ ": "
+               ^ Printexc.to_string error);
+            Ui_task.resolve Wire.Nil))
+
+let () = Ui_requests.register_read_import_file read_import_file_content
+(* the desktop scan runs in a short-lived worker outside the main transport;
+   its lazy reads are resolved on that worker directly *)
+let () = Worker_client.scan_read_import_file := Some read_import_file_content
+
 type import_terminal = Import_success | Import_warning | Import_failure
 
 let import_terminal result =
@@ -290,14 +341,41 @@ let prepare_file_graph_import ~invalid_config files =
         Js.Promise.resolve config
     | _ -> import_error "Duplicate logseq/config.edn"
   in
-  let rec read_files acc = function
-    | [] -> Js.Promise.resolve (Wire.Array (List.rev acc))
-    | file :: rest ->
-        let* item = file_item file in
-        read_files (item :: acc) rest
-  in
-  let* entries = read_files [] entries in
+  let entries = Wire.Array (List.map file_item_lazy entries) in
   Js.Promise.resolve (config, entries, List.rev ignored)
+
+(* Per-file failure surfacing: the terminal result carries the exporter's
+   error notifications ("Import failed on <path> ...") and the first capped
+   ignored-file entries, so the user can see which file failed and why. *)
+let import_issue_details result =
+  let notification_msgs =
+    match Wire.get result "notifications" with
+    | Some (Wire.Array items) ->
+      List.filter_map (fun item -> Wire.map_get_string item "msg") items
+    | _ -> []
+  in
+  let file_lines key =
+    match Wire.get result key with
+    | Some (Wire.Array items) ->
+      List.filter_map
+        (fun item ->
+          match Wire.map_get_string item "path" with
+          | Some path ->
+            let reason =
+              match Option.bind (Wire.get item "reason") Wire.as_keyword with
+              | Some reason -> reason
+              | None -> "ignored"
+            in
+            Some (path ^ " · " ^ reason)
+          | None -> None)
+        items
+    | _ -> []
+  in
+  let lines =
+    notification_msgs @ file_lines "ignored-files-detail"
+    @ file_lines "ignored-assets-detail"
+  in
+  match lines with [] -> None | _ -> Some (String.concat "\n" lines)
 
 let run_file_graph_import repo config files =
   let previous_repo = (Runtime.model ()).Model.repo in
@@ -315,15 +393,24 @@ let run_file_graph_import repo config files =
     if Hashtbl.mem import_cancellations repo then
       import_error "Import cancelled";
     stage := "import worker files";
+    import_in_progress := true;
     let* result =
       Runtime.invoke "thread-api/import-file-graph"
         [ Wire.String repo; config; files; Wire.Map [] ]
     in
+    import_in_progress := false;
+    clear_import_file_handles ();
     (match import_terminal result with
      | Import_success -> ()
      | Import_warning ->
          partial := true;
-         Toast.warning (T.t "import/partial-import-warning")
+         Toast.warning (T.t "import/partial-import-warning");
+         (match import_issue_details result with
+          | Some details ->
+              Dialogs_state.ask ~title:(T.t "import/partial-import-warning")
+                ~desc:"" ~details ~autofocus_confirm:false
+                ~on_confirm:(fun () -> ()) ()
+          | None -> ())
      | Import_failure ->
          let status map =
            match Option.bind (Wire.get map "status") Wire.as_keyword with
@@ -337,6 +424,12 @@ let run_file_graph_import repo config files =
                | Some n -> string_of_int n | None -> "missing")
               (match Wire.get result "validation" with
                | Some validation -> status validation | None -> "missing"));
+         (match import_issue_details result with
+          | Some details ->
+              Dialogs_state.ask ~title:(T.t "import/import-error")
+                ~desc:"" ~details ~autofocus_confirm:false
+                ~on_confirm:(fun () -> ()) ()
+          | None -> ());
          import_error "Directory import did not complete");
     attaching := false;
     (* A persisted graph must be visible even if navigation is interrupted. *)
@@ -348,6 +441,8 @@ let run_file_graph_import repo config files =
     Js.Promise.resolve (not !partial)
   in
   run |> Js.Promise.catch (fun _error ->
+      import_in_progress := false;
+      clear_import_file_handles ();
       let cancelled = Hashtbl.mem import_cancellations repo in
       if not cancelled then begin
         Ui_services.log_error_message ("directory import failed during " ^ !stage);
@@ -592,7 +687,7 @@ let directory_preview_details report ignored =
 let scanning_directory = ref false
 
 let preview_file_graph (first : Ui_services.file) files =
-  if not !scanning_directory then begin
+  if not !scanning_directory && not !import_in_progress then begin
     scanning_directory := true;
     let scanning_key = "import-directory-scan" in
     let invalid_config = ref false in

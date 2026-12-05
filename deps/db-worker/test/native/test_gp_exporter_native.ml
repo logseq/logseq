@@ -839,7 +839,8 @@ let user_options_of (o : import_opts) : Gp.user_options =
   ; Gp.property_parent_classes = o.property_parent_classes
   ; Gp.convert_all_tags = o.convert_all_tags
   ; Gp.remove_inline_tags = o.remove_inline_tags
-  ; Gp.extract_code_snippets = o.extract_code_snippets }
+  ; Gp.extract_code_snippets = o.extract_code_snippets
+  ; Gp.import_clock_history = false }
 
 (* cljs <read-and-copy-asset — reads file, sha256, records asset-ids for
    non-pdf-annotation assets, stores into assets tbl. *)

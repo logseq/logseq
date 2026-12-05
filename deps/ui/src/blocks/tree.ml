@@ -826,9 +826,12 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
   reactive
     (fun editing ->
       match b.Model.block_asset_type with
-      | Some ext when Asset_dom.is_media ext ->
+      | Some ext when Asset_dom.is_media ext || Asset_dom.whiteboard_plugin ext <> None ->
           (* media asset blocks keep the embed visible while the block is being
-             edited (cljs renders content + editor inside the same wrap) *)
+             edited (cljs renders content + editor inside the same wrap).
+             whiteboards share the path: the host-owned surface (live plugin
+             iframe) replaces text content entirely, so the click-to-edit
+             jump target must not wrap it *)
           column ~key:("ae-" ^ uuid) ~grow:1.
             [ Asset_dom.block_view uuid b
             ; asset_transfer uuid

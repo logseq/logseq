@@ -83,6 +83,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_asset_ref = None
   ; block_hl_image = None
   ; block_bg_color = None
+  ; block_cover = None
   }
 
 let page blocks : Model.page =

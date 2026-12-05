@@ -19,6 +19,7 @@ type native_performance = {
 type theme_snapshot = {
   mode : string;
   vars : (string * string) list;
+  palette_overrides : (string * string) list;
 }
 
 (* Semantic theme service. Preference persistence keeps the existing raw

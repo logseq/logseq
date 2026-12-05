@@ -1278,6 +1278,32 @@ let construct_block (ast_block : value) (properties : extract_properties_result)
   in
   let block = ("block/title", String title) :: block in
   let block =
+    if opts.remove_logbook then
+      let raw =
+        get_block_content encoded_content block format pos_meta opts.block_pattern
+      in
+      match Gp_property.parse_clock_entries raw with
+      | [] -> block
+      | entries ->
+        let entry_value (e : Gp_property.clock_entry) =
+          let base = [ Keyword "start", Int64 e.ce_start_ms ] in
+          let base =
+            match e.ce_end_ms with
+            | Some ms -> base @ [ Keyword "end", Int64 ms ]
+            | None -> base
+          in
+          let base =
+            match e.ce_printed_minutes with
+            | Some mins -> base @ [ Keyword "printed", Int64 (Int64.of_int mins) ]
+            | None -> base
+          in
+          Map base
+        in
+        ("block.temp/clock-entries", List (List.map entry_value entries))
+        :: block
+    else block
+  in
+  let block =
     if timestamps <> [] then
       block @ timestamps_to_scheduled_and_deadline timestamps
     else block

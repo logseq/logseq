@@ -39,9 +39,16 @@ let effective_theme_signal scheduler =
 (* cljs theme.cljs :theme-mode-changed — fires on effective-mode
    transitions (user toggle or system-follow), not on boot apply.
    Ordering is semantic: dataset -> plugin hook -> classes. *)
-let apply_theme_dom effective =
+let apply_theme_dom requested =
   (* shared tokens land first — the snapshot is mode-stamped and the
-     host installs it before the dataset/classes flip below *)
+     host installs it before the dataset/classes flip below. A static
+     portable theme can force its declared appearance without rewriting
+     the user's light/dark preference. *)
+  let effective =
+    match Ui_theme.effective_mode (Ui_theme.mode_of_string requested) with
+    | Ui_theme.Dark -> "dark"
+    | Light -> "light"
+  in
   Ui_theme.apply effective;
   Ui_services.theme_apply_dataset effective;
   if effective <> !last_theme_mode then (

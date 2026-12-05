@@ -205,6 +205,42 @@ def dune_build(project, target, environment, build_dir):
     return project / "_build" if build_dir is None else build_dir
 
 
+def materialize_windows_symlink_placeholders():
+    """Restore source files Git materialized as symlink-target text on Windows."""
+    originals = {}
+    if sys.platform != "win32":
+        return originals
+    replacements = []
+    for relative in (
+        "deps/ui/native/jump_state.ml",
+        "deps/ui/native/services/graph_dir.ml",
+        "deps/ui/native/services/regexp.ml",
+        "deps/ui/native/services/regexp.mli",
+    ):
+        path = ROOT / relative
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            target_text = path.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            continue
+        if "\n" in target_text or not target_text.startswith((".", "/", "\\")):
+            continue
+        source = (path.parent / target_text).resolve()
+        if not source.is_file():
+            raise ValueError(f"Windows symlink placeholder target is missing: {path} -> {target_text}")
+        replacements.append((path, path.read_bytes(), source.read_bytes()))
+    for path, original, replacement in replacements:
+        originals[path] = original
+        path.write_bytes(replacement)
+    return originals
+
+
+def restore_windows_symlink_placeholders(originals):
+    for path, content in originals.items():
+        path.write_bytes(content)
+
+
 def build(output, lui_source=None, build_root=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
@@ -230,10 +266,14 @@ def build(output, lui_source=None, build_root=None):
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
     run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
-    worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
-                              build_root / "db" if build_root is not None else None)
-    host_build = dune_build(HERE.parent, "ocaml_host/logseq_native.exe", build_environment,
-                            build_root / "ui" if build_root is not None else None)
+    symlink_originals = materialize_windows_symlink_placeholders()
+    try:
+        worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
+                                  build_root / "db" if build_root is not None else None)
+        host_build = dune_build(HERE.parent, "ocaml_host/logseq_native.exe", build_environment,
+                                build_root / "ui" if build_root is not None else None)
+    finally:
+        restore_windows_symlink_placeholders(symlink_originals)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     destination = output / ("LogseqNative.app" if sys.platform == "darwin" else "logseq-native")

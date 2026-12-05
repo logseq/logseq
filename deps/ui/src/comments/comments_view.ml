@@ -195,7 +195,12 @@ let reaction_badges uuid reactions =
             ~label:(emoji ^ " " ^ string_of_int count)
             ~tooltip:(String.concat ", " (List.sort_uniq String.compare names))
             ~on_press:(fun _ -> if not (Ui_services.env_publishing ()) then toggle_reaction uuid emoji)
-            [ Logseq_emoji.el ~name:emoji ()
+            [ Ui_components.with_props
+                [ Ui_components.Prop.font_size "0.875rem"
+                ; Ui_components.Prop.line_height "1" ]
+                (row ~width:14 ~height:14 ~cross:`start ~main:`center
+                   (* Match the browser emoji baseline inside the compact badge. *)
+                   [ box ~margin_top:3 [ Logseq_emoji.el ~name:emoji () ] ])
             ; typography "0.75rem" 400 (text ~value:(string_of_int count) []) ])
           reactions
          @ if Ui_services.env_publishing () then [] else
@@ -272,7 +277,7 @@ let reactions_el ?(initial_reactions = []) ?(load_initially = false) uuid : t =
 
 (* Draft ownership survives worker-driven render remounts. *)
 let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~asset_target ~initial
-    ?on_cancel ?(show_cancel = true) ~on_saved prepare : t =
+    ?on_cancel ?(show_cancel = true) ~on_saved ?placeholder prepare : t =
  Lui_elements.scoped (fun ctx ->
   let draft = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope draft_slot initial in
   let busy = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope saving_slot None in
@@ -383,7 +388,24 @@ let editor_box ?area_uuid ?comment_uuid ~scope ~activation ~current_activation ~
   (row ~style_class:"ls-comment-box" ~gap:8 ~cross:`start ~min_width:0
     [ column ~grow:1. ~min_width:0 ~min_height:34
         ~on_appear:activate ~padding_horizontal:7 ~padding_vertical:5
-        [Editor_surface.mount ~owner uuid scope]
+        [ overlay
+            ([Editor_surface.mount ~owner uuid scope]
+             @ match placeholder with
+               | None -> []
+               | Some placeholder ->
+                   [ if_ ~test:(reactive (fun content editing ->
+                         content = ""
+                         && (match editing with
+                             | Some (e : Editor_state.editing)
+                               when e.Editor_state.uuid = uuid && e.scope = scope
+                                    && e.owner = Editor_state.Explicit_draft owner ->
+                                 (e.Editor_state.model).Edit_model.source = "" && not (Edit_model.composing e.Editor_state.model)
+                             | _ -> true))
+                         (Signal.value draft) (Editor_state.editing_sig ()))
+                       (align `top_leading
+                          (box ~inert:true
+                             [ text ~font_size:"0.875rem" ~line_height:"24px" ~font_weight:400
+                                 ~foreground:"var(--ls-secondary-text-color)" ~value:placeholder [] ])) ]) ]
     ; row ~style_class:"ls-comment-box-actions" ~gap:4 ~cross:`center
         ((match on_cancel, show_cancel with
           | Some _, true ->
@@ -421,7 +443,7 @@ let comment_body ~scope ~area_uuid st (comment : Model.block Signal.signal) =
                   ~load_initially:(not comment.block_reactions_loaded) uuid])) comment)
     (Signal.value st)
 
-let comment_actions st (comment : Model.block) =
+let comment_actions ~(hover : bool Signal.state) ~(focus_within : bool Signal.state) st (comment : Model.block) =
   let uuid = Option.value comment.block_uuid ~default:"" in
   let action id icon label callback =
     Ui_components.icon_button ~key:id ~accessibility_identifier:id ~variant:`ghost
@@ -429,6 +451,9 @@ let comment_actions st (comment : Model.block) =
       ~label ~tooltip:label ~icon ~on_press:(fun _ -> callback ()) [] in
   if Ui_services.env_publishing () then Logseq_el.nothing else
   row ~style_class:"ls-comment-actions" ~gap:1 ~cross:`center
+    ~on_focus_within:(Runtime.signal_set focus_within)
+    ~opacity:(reactive (fun h f -> if h || f then 1. else 0.)
+      (Signal.value hover) (Signal.value focus_within))
     ~padding:3 ~margin_right:8 ~corner_radius:14 ~border_width:1
     ~border_color:"var(--lx-gray-04-alpha, var(--rx-gray-04-alpha))"
     ~background:"var(--ls-primary-background-color)"
@@ -480,9 +505,19 @@ let comment_time_parts created_at =
   (label, title)
 
 let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
+ Lui_elements.scoped (fun ctx ->
   let uuid = Option.value (Signal.get comment).block_uuid ~default:"" in
+  let hover = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let focus_within = Signal.state ctx.Lui_ui.ui_scheduler false in
   overlay ~key:("comment-" ^ uuid) ~min_width:0
     ~accessibility_identifier:("comment-" ^ uuid)
+    ~on_pointer_enter:(fun _ ->
+      Signal.set hover true;
+      Runtime.flush ())
+    ~on_pointer_leave:(fun _ ->
+      if Runtime.signal_get hover then (
+        Signal.set hover false;
+        Runtime.flush ()))
     [ row ~style_class:"ls-comment-row" ~gap:8 ~cross:`start
         ~padding_horizontal:2 ~padding_vertical:6 ~min_width:0
         ((if Rtc_flows.user_uuid () = None then [] else [reactive comment_avatar comment])
@@ -503,14 +538,13 @@ let comment_row ~scope ~area_uuid st (comment : Model.block Signal.signal) =
                   typography "0.75rem" 600 (text ~value:name [])) author))
                @ time_children)) comment
         ; comment_body ~scope ~area_uuid st comment ]])
-    ; reactive (fun comment -> align `top_trailing (comment_actions st comment)) comment ]
+    ; reactive (fun comment -> align `top_trailing (comment_actions ~hover ~focus_within st comment)) comment ])
 
 let add_box ~scope area_uuid : t =
  Lui_elements.scoped (fun ctx ->
   let opened = Signal.state_at ctx.Lui_ui.ui_scheduler ctx.ui_state_scope reply_open_slot None in
   let open_reply () = if Runtime.signal_get opened = None then
     Runtime.signal_set opened (Some (Ui_services.env_random_uuid ())) in
-  let initial = load_draft area_uuid in
   (column ~style_class:"ls-comment-add" ~padding:8 ~min_width:0
     ~background:"var(--ls-primary-background-color)"
     ~border_width:1 ~border_color:"var(--lx-gray-04-alpha, var(--rx-gray-04-alpha))"
@@ -519,6 +553,7 @@ let add_box ~scope area_uuid : t =
           editor_box ~area_uuid ~scope ~asset_target:area_uuid
             ~activation ~current_activation:(fun () -> Runtime.signal_get opened = Some activation)
             ~initial:(load_draft area_uuid) ~show_cancel:false
+            ~placeholder:(I.t "block.comments/placeholder")
             ~on_cancel:(fun () ->
               if Runtime.signal_get opened = Some activation then Runtime.signal_set opened None)
             ~on_saved:(fun () -> ())
@@ -532,11 +567,13 @@ let add_box ~scope area_uuid : t =
         | None ->
           Ui_components.button ~variant:`ghost ~style_class:"ls-comment-reply-placeholder"
             ~min_height:34 ~padding_horizontal:7 ~padding_vertical:5 ~main:`start
+            ~text_alignment:`start
             ~on_appear:(fun _ ->
               if Comments_ops.take_reply_focus_request area_uuid then
                 open_reply ())
             ~label:(I.t "block.comments/placeholder")
-            ~text:(if initial = "" then I.t "block.comments/placeholder" else initial)
+            ~text:(let draft = load_draft area_uuid in
+              if draft = "" then I.t "block.comments/placeholder" else draft)
             ~on_press:(fun _ ->
               ignore (Comments_ops.take_reply_focus_request area_uuid);
               open_reply ()) [])
@@ -608,6 +645,7 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
             typography "0.75rem" 400
               (Ui_components.button ~variant:`ghost ~style_class:"ls-comments-summary"
                 ~min_height:30 ~padding_horizontal:10 ~padding_vertical:5 ~main:`start
+                ~text_alignment:`start
                 ~text:(collapsed_label block)
                 ~on_press:(fun _ -> Editor_state.set_collapsed ~scope uuid false) [])
           else header ~scope st block (List.length (comments_of block))) blocks (Editor_state.collapse_sig ())

@@ -24,6 +24,17 @@ type error =
 type kind =
   | Headless
   | Webview of { entry : string }
+  | Theme of { entry : string }
+
+(* asset types the plugin owns: the host routes asset blocks with these
+   extensions to the plugin (edit/preview) and, when slash creation is
+   declared, injects the creation command — the host itself knows nothing
+   about concrete asset types *)
+type asset_type = {
+  asset_ext : string;
+  asset_slash : string option;
+  asset_slash_desc : string option;
+}
 
 type t = {
   id : string;
@@ -36,6 +47,7 @@ type t = {
   author : string option;
   settings_schema : Json.t option;
   min_host_version : string option;
+  asset_types : asset_type list;
   raw : Json.t;
 }
 
@@ -52,7 +64,7 @@ let error_name = function
 
 let known_keys =
   [ "id"; "name"; "version"; "main"; "capabilities"; "description"
-  ; "author"; "settings"; "minHostVersion"; "kind"; "entry" ]
+  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "assetTypes" ]
 
 (* Ids are lowercase reverse-dns-ish tokens: letters, digits, '-', '_',
    '.', 1-128 chars, no leading/trailing separator. They become
@@ -135,6 +147,58 @@ let valid_version s =
   && String.length s <= 64
   && String.for_all (fun c -> (c >= '0' && c <= '9') || c = '.' || c = '-' || (c >= 'a' && c <= 'z')) s
 
+let valid_ext s =
+  let n = String.length s in
+  n >= 1 && n <= 16
+  && String.for_all
+       (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+       s
+
+let parse_create c =
+  let ( let* ) = Result.bind in
+  let* slash =
+    match Json.get "slash" c with
+    | Some (Json.String s) when s <> "" -> Ok s
+    | Some _ -> Error (Invalid_field "assetTypes.create.slash")
+    | None -> Error (Missing_field "assetTypes.create.slash")
+  in
+  let* desc =
+    match Json.get "description" c with
+    | None | Some Json.Null -> Ok None
+    | Some (Json.String d) -> Ok (Some d)
+    | Some _ -> Error (Invalid_field "assetTypes.create.description")
+  in
+  Ok (slash, desc)
+
+let parse_asset_type item =
+  let ( let* ) = Result.bind in
+  let* ext =
+    match Json.get "ext" item with
+    | Some (Json.String s) when valid_ext s -> Ok s
+    | Some _ -> Error (Invalid_field "assetTypes.ext")
+    | None -> Error (Missing_field "assetTypes.ext")
+  in
+  match Json.get "create" item with
+  | None | Some Json.Null ->
+      Ok { asset_ext = ext; asset_slash = None; asset_slash_desc = None }
+  | Some c ->
+      let* slash, desc = parse_create c in
+      Ok { asset_ext = ext; asset_slash = Some slash; asset_slash_desc = desc }
+
+let parse_asset_types json =
+  match Json.get "assetTypes" json with
+  | None | Some Json.Null -> Ok []
+  | Some (Json.Array items) ->
+      let rec loop acc i =
+        if i >= Array.length items then Ok (List.rev acc)
+        else
+          match parse_asset_type items.(i) with
+          | Error e -> Error e
+          | Ok at -> loop (at :: acc) (i + 1)
+      in
+      loop [] 0
+  | Some _ -> Error (Invalid_field "assetTypes")
+
 let validate json =
   match Json.as_object json with
   | None -> Error Not_an_object
@@ -154,38 +218,52 @@ let validate json =
           let* version = required_string json "version" in
           if not (valid_version version) then Error (Invalid_field "version")
           else
-            let* main =
-              match Json.get "main" json with
-              | None -> Ok "main.js"
-              | Some (Json.String s) -> Ok s
-              | Some _ -> Error (Invalid_field "main")
-            in
-            if not (valid_main main) then Error (Invalid_main main)
-            else
-              let* kind =
-                match Json.get "kind" json with
-                | None | Some (Json.String "headless") -> Ok Headless
-                | Some (Json.String "webview") -> (
-                    let entry =
-                      match Json.get "entry" json with
-                      | None -> "index.html"
-                      | Some (Json.String s) -> s
-                      | Some _ -> ""
-                    in
-                    if entry <> "" && valid_main entry then Ok (Webview { entry })
-                    else Error (Invalid_field "entry"))
-                | Some (Json.String _) -> Error (Invalid_field "kind")
-                | Some _ -> Error (Invalid_field "kind")
+            let* kind =
+              let entry_or default =
+                match Json.get "entry" json with
+                | None -> Ok default
+                | Some (Json.String s) when s <> "" && valid_main s -> Ok s
+                | Some (Json.String _) -> Error (Invalid_field "entry")
+                | Some _ -> Error (Invalid_field "entry")
               in
-              let* capabilities = parse_capabilities json in
+              match Json.get "kind" json with
+              | None | Some (Json.String "headless") -> Ok Headless
+              | Some (Json.String "webview") -> (
+                  match entry_or "index.html" with
+                  | Ok entry -> Ok (Webview { entry })
+                  | Error error -> Error error)
+              | Some (Json.String "theme") -> (
+                  match entry_or "theme.json" with
+                  | Ok entry -> Ok (Theme { entry })
+                  | Error error -> Error error)
+              | Some (Json.String _) -> Error (Invalid_field "kind")
+              | Some _ -> Error (Invalid_field "kind")
+            in
+            let* capabilities = parse_capabilities json in
+            let* main =
+              match kind with
+              | Theme _ ->
+                  if Json.get "main" json <> None then Error (Invalid_field "main")
+                  else if Json.get "capabilities" json <> None && capabilities <> [] then
+                    Error (Invalid_field "capabilities")
+                  else Ok ""
+              | Headless | Webview _ -> (
+                  match Json.get "main" json with
+                  | None -> Ok "main.js"
+                  | Some (Json.String s) -> Ok s
+                  | Some _ -> Error (Invalid_field "main"))
+            in
+            if main <> "" && not (valid_main main) then Error (Invalid_main main)
+            else
               let* description = optional_string json "description" in
               let* author = optional_string json "author" in
               let* min_host_version = optional_string json "minHostVersion" in
               let settings_schema = Json.get "settings" json in
+              let* asset_types = parse_asset_types json in
               Ok {
                 id; name; version; main; kind; capabilities;
                 description; author; settings_schema; min_host_version;
-                raw = json;
+                asset_types; raw = json;
               }
 
 (* editor_command implies command-mode loading; graph_write without it

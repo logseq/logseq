@@ -124,7 +124,10 @@ The Windows x64 host requires Windows 10 or later, including its
 DirectWrite private font collection APIs. Building requires a native
 OCaml/MinGW opam switch, Node.js with the
 repository's JavaScript dependencies installed, Python 3, Git Bash, and
-`pkg-config` on `PATH`.
+`pkg-config` on `PATH`. Create the opam switch under a short root such as
+`C:\opamroot`; native package build paths otherwise exceed the Win32
+`MAX_PATH` limit. The dependency scripts reject roots longer than 48
+characters unless `LOGSEQ_ALLOW_LONG_OPAM_ROOT=1` is set.
 Set `SDL3_DIR` to the SDL3 MinGW x64 SDK directory
 that contains `bin/SDL3.dll`. Keep Git Bash ahead of the WSL Bash shim on
 `PATH` for the Dune rules. Set `LIBWEBP_DIR` to the MinGW x64 libwebp SDK

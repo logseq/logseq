@@ -13,6 +13,7 @@
 type loaded =
   | Command of Plugin_host.command_plugin
   | Read of Plugin_host.read_plugin
+  | Theme
 
 type package = {
   mutable manifest : Plugin_manifest.t;
@@ -54,34 +55,64 @@ let write_file path contents =
   Fun.protect ~finally:(fun () -> close_out_noerr oc)
     (fun () -> output_string oc contents)
 
-(* ---------- preferences (disabled list) ---------- *)
+(* ---------- preferences (disabled list + active theme) ---------- *)
 
-let read_prefs () =
-  if not (Sys.file_exists (prefs_path ())) then []
+type preferences = {
+  pref_disabled : string list;
+  pref_active_theme : string option;
+}
+
+let read_preferences () =
+  if not (Sys.file_exists (prefs_path ())) then { pref_disabled = []; pref_active_theme = None }
   else
     try
       match Js.Json.parseExn (read_file (prefs_path ())) with
-      | Js.Json.JObject kvs -> (
-          match List.assoc_opt "disabled" kvs with
-          | Some (Js.Json.JArray ids) ->
-              Array.to_list ids
-              |> List.filter_map (fun (v : Js.Json.t) ->
-                     match v with
-                     | Js.Json.JString s when Plugin_manifest.valid_id s -> Some s
-                     | _ -> None)
-          | _ -> [])
-      | _ -> []
-    with _ -> []
+      | Js.Json.JObject kvs ->
+          let disabled =
+            match List.assoc_opt "disabled" kvs with
+            | Some (Js.Json.JArray ids) ->
+                Array.to_list ids
+                |> List.filter_map (fun (v : Js.Json.t) ->
+                       match v with
+                       | Js.Json.JString s when Plugin_manifest.valid_id s -> Some s
+                       | _ -> None)
+            | _ -> []
+          in
+          let active_theme =
+            match List.assoc_opt "activeTheme" kvs with
+            | Some (Js.Json.JString id) when Plugin_manifest.valid_id id -> Some id
+            | _ -> None
+          in
+          { pref_disabled = disabled; pref_active_theme = active_theme }
+      | _ -> { pref_disabled = []; pref_active_theme = None }
+    with _ -> { pref_disabled = []; pref_active_theme = None }
 
-let write_prefs disabled =
+let read_prefs () = (read_preferences ()).pref_disabled
+
+let write_preferences prefs =
+  let active =
+    match prefs.pref_active_theme with
+    | Some id -> [ "activeTheme", Js.Json.JString id ]
+    | None -> []
+  in
   let json =
     Js.Json.JObject
-      [ ( "disabled"
-        , Js.Json.JArray
-            (Array.of_list (List.map (fun id -> Js.Json.JString id) disabled)) )
-      ]
+      (( "disabled"
+       , Js.Json.JArray
+           (Array.of_list (List.map (fun id -> Js.Json.JString id) prefs.pref_disabled)) )
+       :: active)
   in
   write_file (prefs_path ()) (Js.Json.stringify json)
+
+let write_prefs disabled =
+  let prefs = read_preferences () in
+  write_preferences { prefs with pref_disabled = disabled }
+
+let active_theme_pref () = (read_preferences ()).pref_active_theme
+
+let write_active_theme_pref id =
+  let prefs = read_preferences () in
+  write_preferences { prefs with pref_active_theme = id }
 
 (* ---------- settings persistence ---------- *)
 
@@ -124,6 +155,7 @@ let () =
 
 let packages = Hashtbl.create 8
 let scan_errors : scan_error list ref = ref []
+let theme_catalog : (string, Theme_compile.compiled) Hashtbl.t = Hashtbl.create 4
 
 (* ---------- lifecycle ---------- *)
 
@@ -136,12 +168,97 @@ let valid_combination caps =
   not (List.mem Plugin_protocol.Graph_write caps)
   || List.mem Plugin_protocol.Editor_command caps
 
+let package_entry_path pkg =
+  match pkg.manifest.Plugin_manifest.kind with
+  | Plugin_manifest.Theme { entry } -> Filename.concat pkg.dir entry
+  | _ -> Filename.concat pkg.dir pkg.manifest.Plugin_manifest.main
+
 let main_stamp pkg =
-  let path = Filename.concat pkg.dir pkg.manifest.Plugin_manifest.main in
+  let path = package_entry_path pkg in
   try
     let st = Unix.stat path in
     Some (st.Unix.st_mtime, st.Unix.st_size)
   with Unix.Unix_error _ -> None
+
+let validate_theme_package pkg entry =
+  let path = Filename.concat pkg.dir entry in
+  if not (Sys.file_exists path) then Error "theme:missing-entry"
+  else
+    try
+      let json = Sdk_json.of_js (Js.Json.parseExn (read_file path)) in
+      match Theme_document.validate json with
+      | Error error ->
+          (* keep the stable machine-readable code prefix and append the
+             structured validation detail — the bare code alone ("theme:
+             invalid-value") hides which token actually failed *)
+          Error
+            (Theme_document.error_name error ^ " — " ^ Theme_document.error_detail error)
+      | Ok document ->
+          let missing_asset =
+            let files =
+              List.map (fun font -> font.Theme_document.font_id, font.font_path) document.fonts
+              @ List.map (fun image -> image.Theme_document.image_id, image.image_path) document.images
+            in
+            List.find_opt
+              (fun (_, asset_path) -> not (Sys.file_exists (Filename.concat pkg.dir asset_path)))
+              files
+          in
+          (match missing_asset with
+           | Some (id, _) -> Error ("theme:missing-asset:" ^ id)
+           | None -> (
+               match Theme_compile.compile document with
+               | Ok compiled -> Ok compiled
+               | Error error -> Error (Theme_compile.error_name error)))
+    with _ -> Error "theme:invalid-json"
+
+(* ---------- portable theme activation ---------- *)
+
+let requested_theme_mode () =
+  match Ui_services.theme_mode () with
+  | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
+  | mode -> mode
+
+let reapply_theme () = Settings_view.apply_theme_dom (requested_theme_mode ())
+
+(* ---------- theme font registration ---------- *)
+
+(* Platform hooks wired by the host at startup. Fonts are immutable
+   package files tied to the generation, so registration is exactly
+   scoped to the activation: switching or clearing the theme unregisters
+   the previous generation's files. Platforms without per-file
+   unregistration degrade to process-lifetime registration — documented
+   in the platform layer. *)
+let register_font_files_hook : (string list -> unit) ref = ref (fun _ -> ())
+let unregister_font_files_hook : (string list -> unit) ref = ref (fun _ -> ())
+
+let active_font_files : string list ref = ref []
+
+let sync_font_registration files =
+  let previous = !active_font_files in
+  if files <> previous then begin
+    if previous <> [] then !unregister_font_files_hook previous;
+    if files <> [] then !register_font_files_hook files;
+    active_font_files := files
+  end
+
+let theme_font_files id compiled =
+  match Hashtbl.find_opt packages id with
+  | Some pkg ->
+      List.map
+        (fun font -> Filename.concat pkg.dir font.Theme_document.font_path)
+        compiled.Theme_compile.fonts
+  | None -> []
+
+let clear_theme_generation () =
+  sync_font_registration [];
+  Ui_theme.clear_active_theme ()
+
+let install_active_theme id compiled =
+  (* Registration precedes installation so the first paint of the new
+     generation already resolves the theme families. *)
+  sync_font_registration (theme_font_files id compiled);
+  Ui_theme.install_theme ~theme_id:id ?forced_mode:compiled.Theme_compile.forced_mode
+    ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ()
 
 let load_package pkg =
   let open Plugin_manifest in
@@ -152,6 +269,33 @@ let load_package pkg =
     Ui_task.resolve (Error "manifest:graph-write-requires-editor-command")
   end
   else
+    match manifest.kind with
+    | Theme { entry } -> (
+        pkg.attempted_stamp <- main_stamp pkg;
+        match validate_theme_package pkg entry with
+        | Error error ->
+            pkg.load_error <- Some error;
+            (* a malformed theme.json must never fail silently: the host log
+               carries the precise validation failure, same channel other
+               host diagnostics use *)
+            Ui_services.log_error_message
+              (Printf.sprintf "theme package %s rejected: %s" manifest.id error);
+            Ui_task.resolve (Error error)
+        | Ok compiled ->
+            Hashtbl.replace theme_catalog manifest.id compiled;
+            pkg.loaded <- Some Theme;
+            pkg.load_error <- None;
+            (* A successfully validated replacement is a new immutable
+               generation. If this package is the active preference, install
+               and repaint that generation as part of the same load outcome;
+               failed validation never reaches this point, so the previous
+               active generation remains visible. *)
+            if active_theme_pref () = Some manifest.id then begin
+              install_active_theme manifest.id compiled;
+              reapply_theme ()
+            end;
+            Ui_task.resolve (Ok ()))
+    | Headless | Webview _ ->
     let main_path = Filename.concat pkg.dir manifest.main in
     pkg.attempted_stamp <- main_stamp pkg;
     if not (Sys.file_exists main_path) then begin
@@ -207,7 +351,7 @@ let unload_package pkg =
    | Some (Read plugin) ->
        Plugin_host.unload_read_plugin plugin;
        Plugin_runner.forget_instance plugin
-   | None -> ());
+   | Some Theme | None -> ());
   pkg.loaded <- None
 
 let parse_manifest dir =
@@ -264,7 +408,18 @@ let scan () =
       match Hashtbl.find_opt packages id with
       | Some pkg ->
           unload_package pkg;
-          Hashtbl.remove packages id
+          Hashtbl.remove packages id;
+          Hashtbl.remove theme_catalog id;
+          (* A vanished directory is an out-of-band uninstall: the active
+             theme reverts to built-in and the preference is cleared, the
+             same semantics as the explicit uninstall path — otherwise the
+             old generation stays painted and merely restoring the
+             directory silently reactivates it. *)
+          if active_theme_pref () = Some id then begin
+            write_active_theme_pref None;
+            clear_theme_generation ();
+            reapply_theme ()
+          end
       | None -> ())
     stale;
   Hashtbl.fold (fun _ pkg acc -> pkg :: acc) packages []
@@ -287,6 +442,38 @@ let rec load_all pkgs errors =
           in
           load_all rest errors)
 
+let activate_theme id =
+  match find id, Hashtbl.find_opt theme_catalog id with
+  | Some pkg, Some compiled
+    when pkg.loaded = Some Theme && not (List.mem id (read_prefs ())) ->
+      write_active_theme_pref (Some id);
+      install_active_theme id compiled;
+      reapply_theme ();
+      true
+  | _ -> false
+
+let clear_active_theme () =
+  write_active_theme_pref None;
+  clear_theme_generation ();
+  reapply_theme ()
+
+let restore_active_theme () =
+  match active_theme_pref () with
+  | Some id -> (
+      match find id, Hashtbl.find_opt theme_catalog id with
+      | Some pkg, Some compiled
+        when pkg.loaded = Some Theme && not (List.mem id (read_prefs ())) ->
+          install_active_theme id compiled
+      | _ ->
+          (* The package directory is gone for good — the theme was removed
+             outside the manager. Remembering the preference would silently
+             reactivate it if the directory ever reappears, so forget it.
+             A present-but-broken package keeps its preference instead:
+             fixing the document hot-reloads into activation. *)
+          if find id = None then write_active_theme_pref None;
+          clear_theme_generation ())
+  | None -> clear_theme_generation ()
+
 (* Startup entry: scan the store and hot-load every enabled package.
    Safe to call again after a manual rescan; already-loaded packages are
    skipped by load_package. *)
@@ -296,7 +483,7 @@ let autoload () =
   let enabled =
     List.filter (fun pkg -> not (List.mem pkg.manifest.Plugin_manifest.id disabled)) scanned
   in
-  load_all enabled []
+  Ui_task.bind (load_all enabled []) (fun errors -> restore_active_theme (); Ui_task.resolve errors)
 
 (* Hot reload for local development: rescan the store, then for every
    enabled package compare the on-disk main stamp with the stamp at the
@@ -341,11 +528,21 @@ let set_disabled id disabled =
     else List.filter (fun x -> x <> id) current
   in
   write_prefs next;
-  match find id with
-  | None -> ()
-  | Some pkg ->
-      if disabled then unload_package pkg
-      else ignore (load_package pkg)
+  (match find id with
+   | None -> ()
+   | Some pkg ->
+       if disabled then begin
+         unload_package pkg;
+         if active_theme_pref () = Some id then begin
+           clear_theme_generation ();
+           reapply_theme ()
+         end
+       end else begin
+         ignore (load_package pkg);
+         if active_theme_pref () = Some id then
+           ignore (activate_theme id)
+       end);
+  Plugin_host.bump ()
 
 (* ---------- install / uninstall ---------- *)
 
@@ -354,7 +551,7 @@ let set_disabled id disabled =
    integrity checks). The id directory is replaced atomically enough for
    a plugin store: previous runtime is unloaded first, then files are
    rewritten. *)
-let install_files ~manifest_text ~main_text =
+let install_files ~theme_text ~manifest_text ~main_text =
   match
     (try
        let json = Sdk_json.of_js (Js.Json.parseExn manifest_text) in
@@ -363,17 +560,43 @@ let install_files ~manifest_text ~main_text =
   with
   | Error error -> Error (Plugin_manifest.error_name error)
   | Ok manifest ->
-      if String.length main_text > 256 * 1024 then Error "package:main-too-large"
-      else
-        let dir = Filename.concat (plugins_dir ()) manifest.Plugin_manifest.id in
-        (match find manifest.id with
-         | Some pkg -> unload_package pkg
-         | None -> ());
-        mkdir_p dir;
-        write_file (Filename.concat dir "manifest.json") manifest_text;
-        write_file (Filename.concat dir manifest.main) main_text;
-        ignore (scan ());
-        Ok manifest.Plugin_manifest.id
+      (match manifest.Plugin_manifest.kind with
+       | Plugin_manifest.Theme { entry } -> (
+           match theme_text with
+           | None -> Error "theme:missing-entry"
+           | Some theme_text ->
+               if String.length theme_text > 256 * 1024 then Error "theme:document-too-large"
+               else
+                 (try
+                    let json = Sdk_json.of_js (Js.Json.parseExn theme_text) in
+                    match Theme_document.validate json with
+                    | Error error -> Error (Theme_document.error_name error)
+                    | Ok document ->
+                        if document.Theme_document.fonts <> [] || document.Theme_document.images <> [] then
+                          Error "theme:asset-install-unsupported"
+                        else
+                          let dir = Filename.concat (plugins_dir ()) manifest.Plugin_manifest.id in
+                          (match find manifest.id with
+                           | Some pkg -> unload_package pkg
+                           | None -> ());
+                          mkdir_p dir;
+                          write_file (Filename.concat dir "manifest.json") manifest_text;
+                          write_file (Filename.concat dir entry) theme_text;
+                          ignore (scan ());
+                          Ok manifest.Plugin_manifest.id
+                  with _ -> Error "theme:invalid-json"))
+       | Plugin_manifest.Headless | Plugin_manifest.Webview _ ->
+           if String.length main_text > 256 * 1024 then Error "package:main-too-large"
+           else
+             let dir = Filename.concat (plugins_dir ()) manifest.Plugin_manifest.id in
+             (match find manifest.id with
+              | Some pkg -> unload_package pkg
+              | None -> ());
+             mkdir_p dir;
+             write_file (Filename.concat dir "manifest.json") manifest_text;
+             write_file (Filename.concat dir manifest.main) main_text;
+             ignore (scan ());
+             Ok manifest.Plugin_manifest.id)
 
 (* Two-file download model: a portable package is served as a plain
    directory over HTTP(S) — <base>/manifest.json plus <base>/<main>.
@@ -409,11 +632,26 @@ let install_from_url base_url =
          with
          | Error error -> resolve (Error (Plugin_manifest.error_name error))
          | Ok manifest ->
-             bind (fetch_or_error (base ^ manifest.Plugin_manifest.main) "package:main-fetch-failed") (fun main_result ->
+             let artifact =
+               match manifest.Plugin_manifest.kind with
+               | Plugin_manifest.Theme { entry } -> entry
+               | Plugin_manifest.Headless | Plugin_manifest.Webview _ -> manifest.Plugin_manifest.main
+             in
+             bind (fetch_or_error (base ^ artifact) "package:main-fetch-failed") (fun main_result ->
                match main_result with
                | Error error -> resolve (Error error)
                | Ok main_response ->
-                   (match install_files ~manifest_text:response.body ~main_text:main_response.body with
+                   let theme_text =
+                     match manifest.Plugin_manifest.kind with
+                     | Plugin_manifest.Theme _ -> Some main_response.Fetch.Response.body
+                     | Plugin_manifest.Headless | Plugin_manifest.Webview _ -> None
+                   in
+                   let main_text =
+                     match manifest.Plugin_manifest.kind with
+                     | Plugin_manifest.Theme _ -> ""
+                     | Plugin_manifest.Headless | Plugin_manifest.Webview _ -> main_response.Fetch.Response.body
+                   in
+                   (match install_files ~theme_text ~manifest_text:response.body ~main_text with
                     | Error error -> resolve (Error error)
                     | Ok id ->
                         if List.mem id (read_prefs ()) then resolve (Ok id)
@@ -430,6 +668,12 @@ let uninstall id =
   (match find id with
    | Some pkg -> unload_package pkg
    | None -> ());
+  Hashtbl.remove theme_catalog id;
+  if active_theme_pref () = Some id then begin
+    write_active_theme_pref None;
+    clear_theme_generation ();
+    reapply_theme ()
+  end;
   write_prefs (List.filter (fun x -> x <> id) (read_prefs ()));
   let dir = Filename.concat (plugins_dir ()) id in
   let rec rm_rf path =
@@ -439,7 +683,8 @@ let uninstall id =
     end else (try Sys.remove path with _ -> ())
   in
   if Sys.file_exists dir then rm_rf dir;
-  Hashtbl.remove packages id
+  Hashtbl.remove packages id;
+  Plugin_host.bump ()
 
 (* ---------- view-facing queries ---------- *)
 
@@ -472,3 +717,45 @@ let info_of_package disabled pkg =
 let installed_infos () =
   let disabled = read_prefs () in
   List.map (info_of_package disabled) (scan ())
+
+(* ---------- shared theme-host hooks ---------- *)
+
+let theme_infos () =
+  scan ()
+  |> List.filter_map (fun pkg ->
+         match pkg.manifest.Plugin_manifest.kind with
+         | Plugin_manifest.Theme _ ->
+             Some
+               { Theme_host.id = pkg.manifest.id
+               ; name = pkg.manifest.name
+               ; version = pkg.manifest.version
+               ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id
+               ; disabled = List.mem pkg.manifest.id (read_prefs ())
+               ; error = pkg.load_error
+               }
+         | Plugin_manifest.Headless | Plugin_manifest.Webview _ -> None)
+
+(* ---------- shared package-management hooks ---------- *)
+
+let package_infos () =
+  scan ()
+  |> List.map (fun pkg ->
+         let open Plugin_manifest in
+         { Package_host.id = pkg.manifest.id
+         ; name = pkg.manifest.name
+         ; version = pkg.manifest.version
+         ; description = Option.value ~default:"" pkg.manifest.description
+         ; author = Option.value ~default:"" pkg.manifest.author
+         ; is_theme = (match pkg.manifest.kind with Theme _ -> true | Headless | Webview _ -> false)
+         ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id
+         ; disabled = List.mem pkg.manifest.id (read_prefs ())
+         ; error = pkg.load_error
+         })
+
+let () =
+  Theme_host.list_hook := theme_infos;
+  Theme_host.activate_hook := activate_theme;
+  Theme_host.clear_hook := clear_active_theme;
+  Package_host.list_hook := package_infos;
+  Package_host.set_disabled_hook := set_disabled;
+  Package_host.uninstall_hook := uninstall

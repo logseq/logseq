@@ -4099,6 +4099,7 @@ let check_asset_upload upload =
   if not (asset_upload_current upload) then failwith "Asset upload activation ended"
 
 let insert_uploaded_assets upload save_ops blocks =
+  if blocks = [] then Js.Promise.resolve () else
   let* () = Ops.apply_and_refresh ~opts:(Ops.op_opts "insert-blocks")
       (save_ops @ [Ops.insert_blocks ~bottom:(not upload.upload_sibling)
         ~replace_empty_target:upload.upload_empty blocks upload.upload_target
@@ -4162,6 +4163,103 @@ let u8_of_binary s =
     (fun i c -> Js.Typed_array.Uint8Array.unsafe_set u8 i (Char.code c))
     s;
   u8
+
+(* slash-created whiteboards (ADR 2026-12-04-webview-island-plugins.md):
+   the scene file starts empty — both reference plugins treat an absent
+   or empty scene as a blank board and autosave real content on the
+   first edit. The asset block follows the same shape as uploaded
+   assets, so deletion/backup/sync behave uniformly *)
+let create_whiteboard_asset ext =
+  match capture_asset_upload (), Platform.pfs_handle () with
+  | Some upload, Some pfs ->
+      let created = ref None in
+      ignore
+        ((commit_prepared_asset_upload upload (fun upload ->
+           let uuid =
+             match upload.upload_empty with
+             | true -> upload.upload_target
+             | false -> Ui_services.env_random_uuid ()
+           in
+           let cover_uuid = Ui_services.env_random_uuid () in
+           let empty = u8_of_binary "" in
+           let* checksum = Platform.sha256_hex empty in
+           Hashtbl.replace Runtime.whiteboard_cover_hints uuid cover_uuid;
+           created := Some (uuid, cover_uuid, checksum);
+           let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
+           let* () = Platform.pfs_ensure_dir pfs dir in
+           (* write the empty scene/cover only for a freshly generated
+              uuid — when the empty editing block is reused it may already
+              be a saved whiteboard (slash typed inside it), and an empty
+              write would erase the drawing. The plugins treat a missing
+              scene as a blank board, so no file is needed either way *)
+           let* () =
+             if upload.upload_empty then Js.Promise.resolve ()
+             else
+               let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) empty in
+               Platform.pfs_write_file pfs (dir ^ "/" ^ cover_uuid ^ ".png") empty
+           in
+           (* the cover is a real asset block (child of the whiteboard, hidden
+              in the tree) so the png syncs through the asset checksum
+              machinery; logseq.property/cover links it for the preview *)
+           Js.Promise.resolve
+             [ asset_block_map ~uuid ~title:ext ~ext ~size:0 ~checksum ]))
+         |> Js.Promise.then_ (fun () ->
+                (* the empty editing block became the asset — an asset
+                   block has no text to edit, and staying in edit mode
+                   would hide the preview behind the textarea *)
+                exit_edit ~select:false;
+                (* the cover property goes in its own tx after the insert —
+                   set-block-property materializes the property entity and
+                   validates the asset ref; unknown attrs baked into an
+                   insert-blocks tx are silently dropped *)
+                (match !created with
+                 | Some (uuid, cover_uuid, checksum) ->
+                     (* nested block/children in insert-blocks input is not
+                        supported by the worker — insert the cover as a
+                        child of the whiteboard in its own op first, then
+                        resolve its db/id and link it *)
+                     ignore
+                       ((let* () =
+                           Ops.apply_and_refresh
+                             ~opts:(Ops.op_opts "insert-blocks")
+                             [ Ops.insert_blocks ~bottom:true
+                                 [ asset_block_map ~uuid:cover_uuid ~title:"cover"
+                                     ~ext:"png" ~size:0 ~checksum ]
+                                 uuid ~sibling:false ]
+                         in
+                         let* w =
+                           Runtime.invoke3 "thread-api/pull"
+                             (Wire.String upload.upload_repo)
+                             (Wire.String "[:db/id]")
+                             (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid cover_uuid ])
+                         in
+                         match Wire.get w "db/id" with
+                         | Some (Wire.Int eid) ->
+                             Ops.apply_and_refresh
+                               ~opts:(Ops.op_opts "set-block-property")
+                               [ Ops.op "upsert-property"
+                                   [ Wire.Keyword "logseq.property/cover"
+                                   ; Wire.Map
+                                       [ Wire.Keyword "logseq.property/type", Wire.Keyword "asset"
+                                       ; Wire.Keyword "logseq.property/hide?", Wire.Bool true ]
+                                   ; Wire.Map
+                                       [ Wire.Keyword "property-name"
+                                       , Wire.String "cover" ] ]
+                               ; Ops.set_block_property uuid "logseq.property/cover"
+                                   (Wire.Int eid) ]
+                         | _ ->
+                             Ui_services.log_error
+                               ("Cover block missing after insert", Wire.String cover_uuid);
+                             Js.Promise.resolve ())
+                       |> Js.Promise.catch (fun error ->
+                              Ui_services.log_error ("Cover property link failed", error);
+                              Js.Promise.resolve ()))
+                 | None -> ());
+                Js.Promise.resolve ())
+         |> Js.Promise.catch (fun error ->
+                Ui_services.log_error ("Whiteboard creation failed", error);
+                Js.Promise.resolve ()))
+  | _ -> ()
 
 let save_one_asset upload pfs ~first
     (f : Ui_services.file) =

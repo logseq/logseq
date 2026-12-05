@@ -20,6 +20,10 @@ let api_handlers : (string, Wire.t list -> Wire.t Js.Promise.t) Hashtbl.t =
 
 let register_api name f = Hashtbl.replace api_handlers name f
 
+(* shared importer.ml registers its lazy file reader here on web; the
+   native scan path never uses it, but the binding must exist *)
+let scan_read_import_file : (string -> Wire.t Js.Promise.t) option ref = ref None
+
 let decode_args transit_args =
   match Transit.of_string transit_args with
   | Wire.Array xs | Wire.List xs -> xs

@@ -25,6 +25,7 @@ type instance = {
   name : string;
   entry : string;
   capabilities : Plugin_protocol.capability list;
+  asset_types : Plugin_manifest.asset_type list;
   broker : Plugin_broker.t;
   session : Plugin_broker.session;
 }
@@ -192,7 +193,7 @@ let handle_incoming (data : Js.Json.t) (source : Js.Json.t) =
    itself and wipe its event subscriptions *)
 let frame_owns_source : Js.Json.t -> string -> bool =
   [%mel.raw
-    "function (source, entry) { var frames = document.querySelectorAll('iframe'); for (var i = 0; i < frames.length; i++) { if (frames[i].contentWindow === source) { var src = frames[i].getAttribute('src') || ''; return src === entry || src.slice(-(entry.length + 1)) === '/' + entry; } } return false; }"]
+    "function (source, entry) { var frames = document.querySelectorAll('iframe'); for (var i = 0; i < frames.length; i++) { if (frames[i].contentWindow === source) { var src = (frames[i].getAttribute('src') || '').split('?')[0]; return src === entry || src.slice(-(entry.length + 1)) === '/' + entry; } } return false; }"]
 
 (* ready needs the raw event source — the frame window becomes the
    reply/event transport for that instance *)
@@ -222,7 +223,7 @@ let handle_ready (data : Js.Json.t) (source : Js.Json.t) =
 
 (* ---------- registry ---------- *)
 
-let register_builtin ~id ~name ~entry capabilities =
+let register_builtin ~id ~name ~entry ?(asset_types = []) capabilities =
   match Plugin_protocol.plugin_id id with
   | Error _ -> invalid_arg ("webview plugin id: " ^ id)
   | Ok pid ->
@@ -234,13 +235,39 @@ let register_builtin ~id ~name ~entry capabilities =
          registering phase immediately *)
       ignore (Plugin_broker.activate_commands broker session);
       Hashtbl.replace instances id
-        { id; name; entry; capabilities; broker; session }
+        { id; name; entry; capabilities; asset_types; broker; session }
 
 let all () =
   Hashtbl.fold (fun _ instance acc -> instance :: acc) instances []
   |> List.sort (fun a b -> String.compare a.id b.id)
 
 let find id = Hashtbl.find_opt instances id
+
+(* ext -> owning plugin, driven purely by manifest declarations *)
+let plugin_for_ext ext =
+  Hashtbl.fold
+    (fun _ instance acc ->
+      match acc with
+      | Some _ -> acc
+      | None ->
+          if List.exists (fun a -> a.Plugin_manifest.asset_ext = ext) instance.asset_types
+          then Some instance
+          else None)
+    instances None
+
+(* creation commands declared across all registered webview plugins:
+   (plugin_id, ext, slash label, description) *)
+let slash_asset_creators () =
+  Hashtbl.fold
+    (fun _ instance acc ->
+      List.fold_left
+        (fun acc a ->
+          match a.Plugin_manifest.asset_slash with
+          | Some slash -> (instance.id, a.Plugin_manifest.asset_ext, slash, a.asset_slash_desc) :: acc
+          | None -> acc)
+        acc instance.asset_types)
+    instances []
+  |> List.rev
 let entry_url instance = instance.entry
 let name instance = instance.name
 
@@ -302,6 +329,36 @@ let read_task repo path =
             Js.Promise.resolve ())
           (Asset_store.read_asset ~repo ~name:path))))
 
+(* asset sync keys off checksum datoms: after every plugin write the
+   owning asset block's checksum/size must be updated in the db or the
+   rewrite never uploads. Best-effort — a missing owning block (picker
+   boards, non-asset files) silently skips *)
+let update_asset_checksum repo path (u8 : Js.Typed_array.Uint8Array.t) =
+  match String.index_opt path '.' with
+  | Some i when i >= 36 ->
+      let stem = String.sub path 0 i in
+      if String.length stem = 36 then begin
+        let u8len = Js.Typed_array.Uint8Array.length u8 in
+        ignore
+          ((let ( let* ) p f = Js.Promise.then_ f p in
+            let* checksum = Asset_store.sha256_hex u8 in
+            let op name args = Wire.Array [ Wire.Keyword name; Wire.Array args ] in
+            let* _r = Runtime.invoke3 "thread-api/apply-outliner-ops"
+              (Wire.String repo)
+              (Wire.Array
+                 [ op "set-block-property"
+                     [ Wire.Uuid stem; Wire.Keyword "logseq.property.asset/checksum"
+                     ; Wire.String checksum ]
+                 ; op "set-block-property"
+                     [ Wire.Uuid stem; Wire.Keyword "logseq.property.asset/size"
+                     ; Wire.Int u8len ] ])
+              (Wire.Map [ Wire.Keyword "outliner-op", Wire.Keyword "asset-write" ])
+            in
+            Js.Promise.resolve ())
+           |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+      end
+  | _ -> ()
+
 let write_task repo path encoding data =
   let raw =
     match encoding with
@@ -313,8 +370,14 @@ let write_task repo path encoding data =
       (Js.Promise.catch
         (fun _ -> resolve (Error Plugin_protocol.Runtime_failure); Js.Promise.resolve ())
         (Js.Promise.then_
-          (fun () -> resolve (Ok ()); Js.Promise.resolve ())
-          (Asset_store.write_asset ~repo ~name:path ~u8:(Str_util.binary_to_u8 raw)))))
+          (fun () ->
+            resolve (Ok ());
+            Js.Promise.resolve ())
+          (let u8 = Str_util.binary_to_u8 raw in
+           let ( let* ) p f = Js.Promise.then_ f p in
+           let* () = Asset_store.write_asset ~repo ~name:path ~u8 in
+           update_asset_checksum repo path u8;
+           Js.Promise.resolve ()))))
 
 let delete_task repo path =
   Ui_task.create (fun ~resolve ~reject:_ ->

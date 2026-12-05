@@ -158,6 +158,7 @@ type user_options =
   ; property_classes : string list
   ; property_parent_classes : string list
   ; convert_all_tags : bool
+  ; import_clock_history : bool
   ; remove_inline_tags : bool
   ; extract_code_snippets : bool }
 
@@ -166,6 +167,7 @@ let default_user_options () : user_options =
   ; property_classes = []
   ; property_parent_classes = []
   ; convert_all_tags = true
+  ; import_clock_history = false
   ; remove_inline_tags = true
   ; extract_code_snippets = false }
 
@@ -186,6 +188,7 @@ type options =
   ; upstream_properties : (string, BM.t) Hashtbl.t
   ; classes_tx : BM.t list ref
   ; custom_status_tx : BM.t list ref
+  ; clock_history_tx : BM.t list ref
   ; journal_created_ats : (string, Time.epoch_ms) Hashtbl.t
   ; current_journal_created_at : Time.epoch_ms option
   ; preserve_empty_property_block_uuids : (string, unit) Hashtbl.t
@@ -232,6 +235,7 @@ let default_options () : options =
   ; upstream_properties = Hashtbl.create 31
   ; classes_tx = ref []
   ; custom_status_tx = ref []
+  ; clock_history_tx = ref []
   ; journal_created_ats = Hashtbl.create 63
   ; current_journal_created_at = None
   ; preserve_empty_property_block_uuids = Hashtbl.create 31
@@ -1100,6 +1104,90 @@ let update_block_marker (block : BM.t) (db : db) (options : options) : BM.t =
     let block =
       BM.put block "block/tags"
         (List (collv (getv block "block/tags") @ [ kw "logseq.class/Task" ]))
+    in
+    let block =
+      if options.user_options.import_clock_history then begin
+        match getv block "block.temp/clock-entries" with
+        | Some (List entries) when entries <> [] ->
+          let read_entry (v : value) =
+            match v with
+            | Map _ ->
+              let bm = bm_of_value (Some v) in
+              let num k =
+                match get_string bm k with _ -> (
+                match BM.attr_value bm k with
+                | Some (Int64 n) -> Some n
+                | Some (Float f) -> Some (Int64.of_float f)
+                | _ -> None)
+              in
+              (match num "start" with
+               | Some start when start >= 0L ->
+                 let printed =
+                   match num "printed" with
+                   | Some mins -> Some (Int64.mul mins 60000L)
+                   | None -> None
+                 in
+                 Some (start, num "end", printed)
+               | _ ->
+                 options.import_state.ignored_properties :=
+                   [ "reason", strv "malformed clock entry skipped"
+                   ; "path", strv "clock-history" ]
+                   :: !(options.import_state.ignored_properties);
+                 None)
+            | _ -> None
+          in
+          let intervals =
+            List.sort compare (List.filter_map read_entry entries)
+          in
+          let n = List.length intervals in
+          let block_uuid = getv block "block/uuid" in
+          let history_ev status_ref at_ms =
+            Db_property_build.block_with_timestamps
+              [ "block/uuid", uuidv (squuid ())
+              ; "block/created-at", Int64 at_ms
+              ; "logseq.property.history/ref-value", status_ref
+              ; "logseq.property.history/property", kw "logseq.property/status"
+              ; ( "logseq.property.history/block"
+                , match block_uuid with
+                  | Some u -> vec [ kw "block/uuid"; u ]
+                  | None -> Nil ) ]
+          in
+          let doing = kw "logseq.property/status.doing" in
+          let todo = kw "logseq.property/status.todo" in
+          let txs = ref [] in
+          List.iteri
+            (fun i (start, end_opt, printed) ->
+              let is_last = i = n - 1 in
+              match end_opt with
+              | Some end_ms ->
+                let effective_end =
+                  match printed with
+                  | Some dur -> Int64.add start dur
+                  | None -> end_ms
+                in
+                txs := !txs @ [ history_ev doing start ];
+                let close_status =
+                  if is_last then
+                    match getv block "logseq.property/status" with
+                    | Some v when v <> doing -> v
+                    | _ -> todo
+                  else todo
+                in
+                txs := !txs @ [ history_ev close_status effective_end ]
+              | None ->
+                if is_last then
+                  txs := !txs @ [ history_ev doing start ]
+                else
+                  options.import_state.ignored_properties :=
+                    [ "reason", strv "non-final open clock entry skipped"
+                    ; "path", strv "clock-history" ]
+                    :: !(options.import_state.ignored_properties))
+            intervals;
+          options.clock_history_tx := !(options.clock_history_tx) @ !txs;
+          BM.dissoc block [ "block.temp/clock-entries" ]
+        | _ -> block
+      end
+      else BM.dissoc block [ "block.temp/clock-entries" ]
     in
     BM.dissoc block [ "block/marker" ]
 
@@ -2437,6 +2525,38 @@ let rec ast_to_text (ast_block : value) (options : options) : string =
          [ "$$"; str_opt_of (nth 1 items) |> Option.value ~default:""; "$$" ]
        | Some "List" ->
          extract_block_list options (coll_items (nth 1 items)) false
+       | Some "Table" ->
+         (* mldoc tables carry no markdown source text, so render the cells
+            back to pipe-table syntax instead of dropping the whole node *)
+         let m = nth 1 items in
+         let cell_text cell =
+           let s =
+             String.concat "" (List.concat_map extract (coll_items cell))
+             |> Unicode.trim
+           in
+           let s = Common_util.str_replace_all s "|" "\\|" in
+           Common_util.str_replace_all s "\n" " "
+         in
+         let row_text row =
+           "| "
+           ^ String.concat " | " (List.map cell_text (coll_items row))
+           ^ " |"
+         in
+         let header = coll_items (Option.value ~default:Nil (Clj_value.map_get_opt m "header")) in
+         let groups = coll_items (Option.value ~default:Nil (Clj_value.map_get_opt m "groups")) in
+         let col_count = List.length header in
+         let lines =
+           (if header = [] then []
+            else
+              [ row_text (Vector header)
+              ; "| "
+                ^ String.concat " | " (List.init col_count (fun _ -> "---"))
+                ^ " |" ])
+           @ List.concat_map
+               (fun group -> List.map row_text (coll_items group))
+               groups
+         in
+         [ "\n"; String.concat "\n" lines ]
        | _ ->
          options.log_fn
            [ kw "ast->text"; strv "Ignored ast node"; kw "node"; node ];
@@ -2701,6 +2821,11 @@ let link_url_second (x : value) : value option =
 let ast_link_is_asset (config : (attr * value) list) (x : value) : bool =
   match link_url_second x with
   | Some (String s) ->
+    let s =
+      if Common_util.str_starts_with s "file:" then
+        String.sub s 5 (String.length s - 5)
+      else s
+    in
     Common_config.local_relative_asset s
     || Common_util.str_ends_with s ".pdf"
   | Some ((Map _) as m) ->
@@ -3095,15 +3220,44 @@ let update_asset_links_in_block_title (block_title : string)
     (fun acc (asset_name, asset_uuid) ->
       let re =
         Regexp.compile
-          ("!?\\[[^\\]]*?\\]\\([^\\)]*?"
+          ("!?\\[([^\\]]*?)\\]\\([^\\)]*?"
            ^ Common_util.escape_regex_chars asset_name
            ^ "\\)(\\{[^}]*\\})?")
       in
       let new_title =
         Regexp.replace_all re
-          ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ ->
-            Page_ref.to_page_ref asset_uuid)
+          ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
+            (* keep any alt text after the embed ref — converting the link
+               to a bare [[uuid]] would silently discard it *)
+            let alt =
+              match groups.(1) with
+              | Some a -> Unicode.trim a
+              | None -> ""
+            in
+            if alt = "" then Page_ref.to_page_ref asset_uuid
+            else Page_ref.to_page_ref asset_uuid ^ " " ^ alt)
           acc
+      in
+      (* org links are [[path]] / [[file:path]] / [[path][desc]] — the
+         markdown pattern above never matches them, which left org asset
+         links broken and their assets unreferenced *)
+      let org_re =
+        Regexp.compile
+          ("\\[\\[(?:file:)?[^\\]]*?"
+           ^ Common_util.escape_regex_chars asset_name
+           ^ "(?:\\]\\[([^\\]]*)\\])?\\]\\]")
+      in
+      let new_title =
+        Regexp.replace_all org_re
+          ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
+            let desc =
+              match groups.(1) with
+              | Some d -> Unicode.trim d
+              | None -> ""
+            in
+            if desc = "" then Page_ref.to_page_ref asset_uuid
+            else Page_ref.to_page_ref asset_uuid ^ " " ^ desc)
+          new_title
       in
       if Common_util.str_includes new_title asset_name then
         ignored_assets
@@ -3505,7 +3659,12 @@ let resolve_asset_data (asset_link : value)
               (match path_v with
                | Some (String s) when windows_drive_path (Some s) ->
                  (Some s, Some ("file://" ^ s), Common_path.filename s)
-               | _ -> (str_opt_of (Option.value ~default:Nil path_v), None, None))))
+               | _ ->
+                 ( (match str_opt_of (Option.value ~default:Nil path_v) with
+                    | Some sp when Common_util.str_starts_with sp "file:" ->
+                      Some (String.sub sp 5 (String.length sp - 5))
+                    | other -> other)
+                 , None, None ))))
   in
   let last_seg (s : string option) : string option =
     match s with
@@ -4254,7 +4413,9 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
     |> (fun b -> update_block_priority b options)
     |> update_block_heading
     |> (fun b -> add_missing_timestamps_opts options b)
-    |> fun b -> BM.dissoc b [ "block/format"; "block.temp/ast-blocks" ]
+    |> fun b ->
+       BM.dissoc b
+         [ "block/format"; "block.temp/ast-blocks"; "block.temp/clock-entries" ]
   in
   let embed_links = collv (getv block' "block.temp/embed-links") in
   let final_block, code_children = handle_code_blocks (BM.dissoc block' ["block.temp/embed-links"]) options in
@@ -5201,6 +5362,7 @@ let build_tx_options (options : options) : options =
   ; upstream_properties = Hashtbl.create 31
   ; classes_tx = ref []
   ; custom_status_tx = ref []
+  ; clock_history_tx = ref []
   ; journal_created_ats = Hashtbl.create 63
   ; current_journal_created_at = None
   ; preserve_empty_property_block_uuids = Hashtbl.create 31
@@ -5723,11 +5885,77 @@ let imported_tx_meta (file : string option) : tx_meta =
       | None -> [])
   @ [ ("logseq.graph-parser.exporter/new-graph?", Bool true) ]
 
+(* A strict [:block/uuid u] lookup-ref whose target neither exists in db
+   nor is minted by this tx aborts the whole transact with "Nothing found
+   for entity id" — and with it the entire file. Forward references (a
+   ((uuid)) block-ref pointing into a file imported later) are meant to
+   upsert placeholder entities instead, so rewrite the unresolvable lookup
+   into its uuid-attr entity form before transact. *)
+let rewrite_dangling_uuid_refs (db : db) (tx_ops : tx_op list) : tx_op list =
+  let minted = Hashtbl.create 63 in
+  let rec scan_te (te : tx_entity) =
+    List.iter
+      (fun (a, tv) ->
+        (if a = "block/uuid" then
+           match tv with
+           | One_value (Uuid u) -> Hashtbl.replace minted u ()
+           | One_value (String u) -> Hashtbl.replace minted u ()
+           | _ -> ());
+        scan_tv tv)
+      te.attrs
+  and scan_tv (tv : tx_value) =
+    match tv with
+    | One_entity te -> scan_te te
+    | Many_entities tes -> List.iter scan_te tes
+    | _ -> ()
+  in
+  let scan_op = function
+    | Entity te -> scan_te te
+    | _ -> ()
+  in
+  List.iter scan_op tx_ops;
+  let uuid_of_lookup = function
+    | Lookup_ref ("block/uuid", Uuid u) -> Some u
+    | Lookup_ref ("block/uuid", String u) -> Some u
+    | _ -> None
+  in
+  let resolvable u =
+    Hashtbl.mem minted u
+    || Option.is_some (Datascript.entity db (Lookup_ref ("block/uuid", Uuid u)))
+  in
+  let rec rewrite_te (te : tx_entity) : tx_entity =
+    let db_id, prefix_attrs =
+      match te.db_id with
+      | Some r ->
+        (match uuid_of_lookup r with
+         | Some u when not (resolvable u) ->
+           (None, [ ("block/uuid", One_value (Uuid u)) ])
+         | _ -> (te.db_id, []))
+      | None -> (te.db_id, [])
+    in
+    { db_id
+    ; attrs =
+        prefix_attrs
+        @ List.map (fun (a, tv) -> (a, rewrite_tv tv)) te.attrs }
+  and rewrite_tv (tv : tx_value) : tx_value =
+    match tv with
+    | One_entity te -> One_entity (rewrite_te te)
+    | Many_entities tes -> Many_entities (List.map rewrite_te tes)
+    | _ -> tv
+  in
+  List.map
+    (fun op ->
+      match op with
+      | Entity te -> Entity (rewrite_te te)
+      | _ -> op)
+    tx_ops
+
 let transact_imported_ops (conn : conn) (tx : tx_op list) (meta : tx_meta)
     (options : options) : tx_report option =
   match tx with
   | [] -> None
   | _ ->
+    let tx = rewrite_dangling_uuid_refs (Datascript.db conn) tx in
     let report = Db_tx.transact ~tx_meta:meta conn tx in
     save_from_ops tx options;
     Some report
@@ -5739,7 +5967,9 @@ let transact_imported_maps (conn : conn) (maps : BM.t list) (meta : tx_meta)
   | _ ->
     let db = Datascript.db conn in
     let ops = List.map (bm_tx_op db) maps in
-    let report = Db_tx.transact ~tx_meta:meta conn ops in
+    let report =
+      Db_tx.transact ~tx_meta:meta conn (rewrite_dangling_uuid_refs db ops)
+    in
     save_from_bm_tx maps options;
     Some report
 
@@ -5794,7 +6024,7 @@ let build_file_import_main_tx (db : db) (pages_tx'' : BM.t list)
     (page_properties_tx : BM.t list)
     (property_page_properties_tx : BM.t list) (classes_tx : BM.t list)
     (classes_tx' : tx_op list) (custom_status_tx : BM.t list)
-    (blocks_tx : BM.t list) : tx_op list =
+    (clock_history_tx : BM.t list) (blocks_tx : BM.t list) : tx_op list =
   let pages_index =
     distinct
       (List.filter_map
@@ -5814,6 +6044,7 @@ let build_file_import_main_tx (db : db) (pages_tx'' : BM.t list)
   @ bm_ops custom_status_tx
   @ bm_ops blocks_index
   @ bm_ops blocks_tx
+  @ bm_ops clock_history_tx
 
 (* track-placeholder-ref-uuids! — cljs ~2938; collects uuid targets of
    [:block/uuid _] refs so later passes can detect unresolved placeholders *)
@@ -5952,6 +6183,7 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
        @ clean.cl_retract_tx
      in
      let custom_status_tx = !(tx_options.custom_status_tx) in
+     let clock_history_tx = !(tx_options.clock_history_tx) in
      let main_tx_start =
        if options.log_fn != noop_log_fn then Some (Import_profile.now_ms ())
        else None
@@ -5959,7 +6191,7 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
      let tx' =
        build_file_import_main_tx db clean.cl_pages_tx
          pt.pt_page_properties_tx split.sp_property_page_properties_tx
-         classes_tx classes_tx' custom_status_tx blocks_tx
+         classes_tx classes_tx' custom_status_tx clock_history_tx blocks_tx
      in
      log_phase_ms options "main-tx" main_tx_start
        [ ("file", String file); ("tx-count", Int64 (Int64.of_int (List.length tx'))) ];
@@ -5973,7 +6205,8 @@ let add_file_to_db_graph (conn : conn) (file : string) (content : string)
        if tx' = [] then None
        else begin
          let report =
-           Db_tx.transact ~tx_meta:(imported_tx_meta (Some file)) conn tx'
+           Db_tx.transact ~tx_meta:(imported_tx_meta (Some file)) conn
+             (rewrite_dangling_uuid_refs (Datascript.db conn) tx')
          in
          save_from_ops tx' options;
          Some report
@@ -6168,18 +6401,34 @@ let export_doc_files (conn : conn) (raw_doc_files : BM.t list)
        match get_string f "path" with
        | Some path ->
          check_import_cancelled options;
-         import_hls_linked_pdf_assets path options
-         >>= fun tx ->
-         if tx = [] then Eff.pure ()
-         else (
-           let db = Datascript.db conn in
-           let ops = List.map (bm_tx_op db) tx in
-           let report =
-             Db_tx.transact ~tx_meta:(imported_tx_meta (Some path)) conn ops
-           in
-           save_from_bm_tx tx options;
-           options.on_tx_report report;
-           Eff.pure ())
+         (import_hls_linked_pdf_assets path options
+          >>= fun tx ->
+          if tx = [] then Eff.pure ()
+          else (
+            let db = Datascript.db conn in
+            let ops = List.map (bm_tx_op db) tx in
+            let report =
+              Db_tx.transact ~tx_meta:(imported_tx_meta (Some path)) conn
+                (rewrite_dangling_uuid_refs db ops)
+            in
+            save_from_bm_tx tx options;
+            options.on_tx_report report;
+            Eff.pure ()))
+         |> Fun.flip Eff.catch (fun error ->
+            options.notify_user
+              [ ( "msg"
+                , String
+                    ("Import failed on " ^ path ^ " with error:\n"
+                     ^ Printexc.to_string error) )
+              ; ("level", kw "error")
+              ; ( "ex-data"
+                , Map
+                    [ (kw "path", String path)
+                    ; (kw "error", String (Printexc.to_string error)) ]) ];
+            options.import_state.ignored_files :=
+              [ ("path", String path); ("reason", kw "export-failed") ]
+              :: !(options.import_state.ignored_files);
+            Eff.pure ())
        | None -> Eff.pure ())
      annotation_files
    >>= fun () ->
@@ -6531,6 +6780,9 @@ let read_and_copy_asset_files (asset_files_in : BM.t list)
            , Map
                [ (kw "path", String path)
                ; (kw "error", String (Printexc.to_string error)) ]) ];
+       options.import_state.ignored_assets :=
+         [ ("path", String path); ("reason", kw "asset-copy-failed") ]
+         :: !(options.import_state.ignored_assets);
        Eff.pure ())
   in
   if asset_files = [] then Eff.pure ()

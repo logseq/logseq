@@ -2632,7 +2632,8 @@ let () = with_test_entry (fun () ->
     check "Credential replies must release their pending request" (Hashtbl.length Platform.keychain_pending = 0);
     check "Absent credentials must resolve; unavailable platforms must reject"
       (match Host_platform.is_macos, !result with
-       | true, Some (Ok None) | false, Some (Error (Platform.Credential_storage_error _)) -> true
+       | true, Some (Ok None)
+       | false, Some (Error Platform.Credential_storage_unsupported) -> true
        | _ -> false));
   print_endline "native keychain completion and Unicode account: OK")
 

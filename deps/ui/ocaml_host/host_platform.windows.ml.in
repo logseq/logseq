@@ -39,6 +39,18 @@ let register_font_directories directories =
   in
   Option.iter Text.register_font_files (List.find_map font_files directories)
 
+(* Portable theme font assets register per file through the DirectWrite
+   custom font collection. The collection is additive for the process
+   lifetime — DirectWrite has no removal once a file is in the shared
+   collection — so unregistration is a deliberate no-op, invisible unless
+   two themes pin the same family name to different files. *)
+let register_font_files files =
+  match files with
+  | [] -> ()
+  | _ -> Text.register_font_files (Array.of_list files)
+
+let unregister_font_files _ = ()
+
 module Shell = struct
   include Lui_shell_windows
 

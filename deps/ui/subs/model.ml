@@ -79,6 +79,9 @@ type block =
        (cljs block-default-collapsed?) — set per containing page view *)
   ; block_asset_type : string option (* logseq.property.asset/type *)
   ; block_asset_url : string option (* logseq.property.asset/external-url *)
+  ; block_cover : string option (* logseq.property/cover — uuid of the cover
+     asset block (whiteboard previews); the cover is itself an asset so it
+     syncs through the same checksum machinery *)
   ; block_asset_width : int option (* logseq.property.asset/width *)
   ; block_asset_height : int option (* logseq.property.asset/height *)
   ; block_asset_resize : int option (* resize-metadata width *)
@@ -395,6 +398,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_default_collapsed = false
   ; block_asset_type = None
   ; block_asset_url = None
+  ; block_cover = None
   ; block_asset_width = None
   ; block_asset_height = None
   ; block_asset_resize = None

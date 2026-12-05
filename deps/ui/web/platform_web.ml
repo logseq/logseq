@@ -61,11 +61,26 @@ let body_set_prop : string -> string -> unit =
   [%mel.raw
     "function (k, v) { document.body.style.setProperty(k, v) }"]
 
+let body_remove_prop : string -> unit =
+  [%mel.raw
+    "function (k) { document.body.style.removeProperty(k) }"]
+
+let applied_palette_overrides : string list ref = ref []
+
 let theme_apply_snapshot (snap : Ui_services.theme_snapshot) =
   List.iter
     (fun (name, value) ->
       if not (Ui_theme.stylesheet_owned_var name) then body_set_prop name value)
-    snap.vars
+    snap.vars;
+  (* Validated theme generations may deliberately replace source palette
+     variables. Ordinary snapshots never populate this list, so stylesheet
+     ownership still applies to the built-in cascade. *)
+  let current_names = List.map fst snap.palette_overrides in
+  List.iter
+    (fun name -> if not (List.mem name current_names) then body_remove_prop name)
+    !applied_palette_overrides;
+  applied_palette_overrides := current_names;
+  List.iter (fun (name, value) -> body_set_prop name value) snap.palette_overrides
 
 let theme_apply_classes effective =
   if effective = "dark" then begin

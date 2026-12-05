@@ -2,6 +2,19 @@
 # Minimal OCaml dependencies for the Web UI and native application library.
 # Run after deps/db-worker/scripts/install-opam-deps.sh in the selected switch.
 set -eu
+# Native Windows builds compile inside the opam root. Keep it short enough
+# that package build paths stay within the Win32 MAX_PATH limit.
+if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
+  opam_root=$(opam var root)
+  case "$opam_root" in
+    /*) opam_root=$(cygpath -w "$opam_root" 2>/dev/null || printf '%s' "$opam_root") ;;
+  esac
+  if [ "${#opam_root}" -gt 48 ] && [ "${LOGSEQ_ALLOW_LONG_OPAM_ROOT:-}" != 1 ]; then
+    echo "opam root is too long for reliable native Windows builds: $opam_root" >&2
+    echo "Create the switch under a short root such as C:\\opamroot, or set LOGSEQ_ALLOW_LONG_OPAM_ROOT=1 to override." >&2
+    exit 1
+  fi
+fi
 # The Windows LUI WebView backend needs SDL3 headers at SDK build time.
 if [ "${OS:-}" = Windows_NT ] && [ -n "${SDL3_DIR:-}" ]; then
   sdl_pkg_config_path=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
@@ -37,7 +50,7 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#0e8afef15ed8aced6f0fc029db1ba4101ee273b7
+opam pin add -y -n lui git+https://github.com/logseq/lui.git#1aec95b3a94ca8e350b4e47ad12fd7da0af0a7f8
 fi
 codemirror_source=git+https://github.com/logseq/codemirror-ml.git#bce56058be7d02fecc77a2feec49f4f3197e930e
 pin_git codemirror-ml "$codemirror_source"

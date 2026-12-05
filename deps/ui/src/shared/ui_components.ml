@@ -208,26 +208,26 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
 let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
   button_recipe
-    (Lui_elements.button ~text ?text_signal ?icon ?icon_signal ?icon_placement
+    (Lui_elements.button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
        ?label ~size)
     ~size:(size :> control_size)
 
 let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
   button_recipe
-    (Lui_elements.icon_button ~icon ?icon_signal ?icon_placement ~label ~size) ~size
+    (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement ~label ~size) ~size
 
 let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
   button_recipe
-    (Lui_elements.toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement
+    (Lui_elements.toolbar_button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
        ?label ~size)
     ~size:(size :> control_size)
 
 let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
   button_recipe
-    (Lui_elements.toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ~size) ~size
+    (Lui_elements.toolbar_icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement ~label ~size) ~size
 
 let chrome_button element =
   with_props [Prop.opacity 0.7; Prop.hover_opacity 1.; Prop.pressed_opacity 1.;
@@ -1111,7 +1111,7 @@ let destructive_menu_item_style =
 let property_menu_width = 260
 let property_menu_padding = 6
 
-let styled_menu_item make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave ?text ?text_signal ?icon ?icon_signal ?selection_placement ?variant ?size ?selected ?checked ?selected_signal ?checked_signal ?disabled ?disabled_signal ?on_press ?on_press_detail ?on_pointer_down ?on_pointer_up ?on_context_menu ?tooltip ?tooltip_signal ?shortcut_hint ?shortcut_hint_signal ?transition (children : t list) =
+let styled_menu_item make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_frame ?on_pointer_enter ?on_pointer_leave ?text ?text_signal ?icon ?icon_signal ?selection_placement ?variant ?size ?selected ?checked ?selected_signal ?checked_signal ?disabled ?disabled_signal ?on_press ?on_press_detail ?on_pointer_down ?on_pointer_up ?on_context_menu ?tooltip ?tooltip_signal ?shortcut_hint ?shortcut_hint_signal ?transition (children : t list) =
   let default value fallback = Option.value value ~default:fallback in
   let defaults = if variant = Some `destructive then destructive_menu_item_style else menu_item_style in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
@@ -1125,7 +1125,7 @@ let styled_menu_item make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_
     ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset
     ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal
     ?style_class ?data_attrs ?data_attrs_signal ?on_appear
-    ?on_pointer_enter ?on_pointer_leave ?text ?text_signal
+    ?on_frame ?on_pointer_enter ?on_pointer_leave ?text ?text_signal
     ?icon ?icon_signal ?selection_placement ?variant:(Some (default variant `ghost))
     ?size ?selected ?checked ?selected_signal
     ?checked_signal ?disabled ?disabled_signal ?on_press
