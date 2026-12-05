@@ -6561,7 +6561,7 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
           Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame))
-    | Click target ->
+    | Click (target, mouse_button) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
             Option.map (fun rect -> id, rect) (visible_rect_in_viewport id)
@@ -6575,7 +6575,7 @@ let () =
         if not (List.mem id path) then
           fail "target_obscured" "Target center is outside its current hit path";
         let x = x /. !backing_scale and y = y /. !backing_scale in
-        let button : Sdl.Event.button = { x; y; button = 1; clicks = 1 } in
+        let button : Sdl.Event.button = { x; y; button = mouse_button; clicks = 1 } in
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         enqueue (Mouse_button_down button);
         enqueue (Mouse_button_up button);

@@ -1247,9 +1247,12 @@ function registerChromeContribution(
   if (typeof copy.icon === 'string') wire.icon = copy.icon
   if (typeof copy.binding === 'string') wire.binding = copy.binding
   return call((host) =>
-    host.registerChrome(data(wire) as Data, (current: QuickjsHost) =>
+    host.registerChrome(data(wire) as Data, (current: QuickjsHost, event?: unknown) =>
       withHost(current, async () => {
-        await handler()
+        /* Invocations that carry a payload (the block-context menu's
+           context block UUID) hand it to the handler as the second
+           callback argument; payload-free kinds leave it undefined. */
+        await (handler as (event?: unknown) => unknown)(event)
         return []
       })
     )
