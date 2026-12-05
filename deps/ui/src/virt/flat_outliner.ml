@@ -535,10 +535,25 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
       let estimate_block_height = 32. in
+      (* Unmeasured rows price the window arithmetic: multi-line block
+         content (quotes, code fences, tables) renders several times
+         taller than a text row, so a flat estimate places the preload
+         window far above where the visible rows actually are — the
+         rows on screen stay inside gaps and the page shows blank
+         sections. Pricing each row by its source line count keeps the
+         gap geometry close to the measured truth. *)
+      let estimate_block_row row =
+        let title = row.P.block.Model.block_title in
+        let lines = ref 1 in
+        String.iter (fun c -> if c = '\n' then incr lines) title;
+        if !lines <= 1 then estimate_block_height
+        else Float.min 600. (24. *. float_of_int !lines +. 40.)
+      in
       let estimate_height = function
         | P.Header _ -> 64.
         | P.Footer _ when Option.is_some section_minimum_height -> 200.
-        | P.Block _ | P.Footer _ -> estimate_block_height in
+        | P.Block row -> estimate_block_row row
+        | P.Footer _ -> estimate_block_height in
       Lazy_children.main_rows ~mount ~active_key:active ~estimate_height ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
         ~on_window_target:(Outline_viewport_state.register_window_target state)

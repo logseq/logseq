@@ -808,6 +808,7 @@ let configured_query ~(page : Model.page) query : t =
   let inst = {inst with V.virtualize=false} in
   let show_breadcrumbs = W.get query "breadcrumb-show?" <> Some (W.Bool false) in
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler true in
+  let refresh_ref = ref (fun () -> ()) in
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler false in
   let breadcrumbs = Signal.state ctx.Lui_ui.ui_scheduler V.Smap.empty in
   let breadcrumb_request = Ui_effect.request () in
@@ -877,7 +878,10 @@ let configured_query ~(page : Model.page) query : t =
     let next = not (Runtime.signal_get collapsed) in
     if not next then Signal.set render_content true;
     Signal.set collapsed next;
-    if not next then refresh_breadcrumbs ();
+    if not next then begin
+      refresh_breadcrumbs ();
+      !refresh_ref ()
+    end;
     if next then
       if Ui_services.env_css_animations () then
         collapse_timer :=
@@ -914,9 +918,10 @@ let configured_query ~(page : Model.page) query : t =
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
   let refresh () =
-    if Ui_effect.alive ctx.Lui_ui.ui_scope then
+    if Ui_effect.alive ctx.Lui_ui.ui_scope && not (Runtime.signal_get collapsed) then
       Views_query.run ~page_title:page.page_title ~built_in:true inst
         (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst) in
+  refresh_ref := refresh;
   let refresh_pending = ref false in
   let schedule_refresh () =
     if not !refresh_pending then begin
@@ -1004,29 +1009,32 @@ let configured_query ~(page : Model.page) query : t =
                           | _ -> query_content inst s)
                         (sig_of inst) ]) ] ])
   in
-  (if_ ~test:(reactive (fun s -> s.V.query_error<>None || s.V.query_rows<>[]
-          || s.V.query_scalar_rows<>[]) (sig_of inst))
-     (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
-        [ header; results ])))
+  (* the shell renders unconditionally: a collapsed query never executes
+     (folded queries must not query), so gating the shell on results
+     would remove the caret the user needs to expand it — and primed
+     queries carry their rows in the first frame regardless *)
+  (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
+     [ header; results ]))
 
-let run_query ?(configure = Fun.id) inst =
+let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending = !(inst.V.pending_query_source) in
   let source = Option.value pending ~default:(V.get inst).V.qsrc in
   Views_query.run ~source inst (fun results ->
     load_query_results inst
       ~after:(fun () ->
         if !(inst.V.pending_query_source) = pending then
-          inst.V.pending_query_source := None)
+          inst.V.pending_query_source := None;
+        after ())
       (fun s -> results { (configure s) with V.qsrc = source }))
 
-let refresh inst =
+let refresh ?(after = fun () -> ()) inst =
   match inst.V.kind with
   | V.KQuery _ ->
       (* keep stale results visible during a refetch — only show the
          spinner when there is nothing rendered yet *)
       if (V.get inst).V.query_rows = [] then
         V.update inst (fun s -> { s with V.loading = true });
-      Views_query.refresh_block inst (fun () -> run_query inst)
+      Views_query.refresh_block inst (fun () -> run_query ~after inst)
   | _ ->
       V.update inst (fun s -> { s with V.loading = true });
       (match inst.V.kind with
@@ -1635,6 +1643,28 @@ let attached_view ~page_title ~kind ~owner : t =
 
 let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
 
+(* pre-mount priming for the load pipeline: run the query through the
+   shared instance cache so the first painted frame carries the results
+   instead of a spinner. Bounded — a query that cannot finish (worker
+   error paths never invoke the refresh continuation) must not hold the
+   page load hostage; it degrades to the old pop-in. *)
+let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
+  let kind = V.KQuery { block_uuid } in
+  let owner = W.Uuid block_uuid in
+  let inst, _ = query_inst ?page_title ~sched ~kind ~owner block_uuid in
+  if (V.get inst).V.query_rows <> [] then Js.Promise.resolve ()
+  else
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+      let settled = ref false in
+      let settle () =
+        if not !settled then begin
+          settled := true;
+          resolve () [@u]
+        end
+      in
+      ignore (Ui_services.timers_timeout settle 800);
+      refresh ~after:settle inst)
+
 let query_view ?page_title block_uuid =
   attached_view ~page_title ~kind:(V.KQuery { block_uuid }) ~owner:(W.Uuid block_uuid)
 
@@ -1680,4 +1710,16 @@ let refresh_live_insts () =
 
 let () =
   install_ops ();
+  Outliner_ops.prime_queries_hook :=
+    (fun uuids ->
+      match uuids with
+      | [] -> Js.Promise.resolve ()
+      | _ ->
+          let sched = Signal.scheduler () in
+          let open Promise_ext in
+          let* _ =
+            Js.Promise.all
+              (Array.of_list (List.map (fun u -> prime_query ~sched u) uuids))
+          in
+          Js.Promise.resolve ());
   ignore (Runtime.on_sync (fun _ -> refresh_live_insts ()))

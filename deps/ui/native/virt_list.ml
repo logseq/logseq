@@ -47,16 +47,32 @@ let lazy_spine ctx =
   | _ -> false
 
 let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
-    ?(visibility_changed=fun _ -> ())
+    ?(visibility_changed=fun _ -> ()) ?(shared_extent=None)
     ~key ~estimate_size near ns render_child : t =
  Lui_elements.scoped (fun ctx ->
   let extent = Signal.state ctx.Lui_ui.ui_scheduler (estimate_size 0) in
+  let measured = ref false in
   (* The native viewport widget owns this binding through Logseq_el.
      A measured floating-point extent preserves scrolling coordinates
-     when its content leaves the window. *)
-  let height = Signal.map2 (fun mounted height ->
-    Lui_protocol.StringValue (if mounted then "auto" else string_of_float height))
-    ns (Signal.value extent) in
+     when its content leaves the window. Never-measured rows price at
+     the list's running average instead of the static estimate — real
+     journal rows average far above 32px, and a fixed undershoot lets
+     fast scrolling overrun the estimated document end so every row
+     unmounts at once (white frames). *)
+  let height =
+    match shared_extent with
+    | Some shared ->
+        Signal.map2 (fun mounted (height, avg) ->
+          Lui_protocol.StringValue
+            (if mounted then "auto"
+             else string_of_float (if !measured then height else Float.max height avg)))
+          ns
+          (Signal.map2 (fun h a -> (h, a)) (Signal.value extent) (Signal.value shared))
+    | None ->
+        Signal.map2 (fun mounted height ->
+          Lui_protocol.StringValue (if mounted then "auto" else string_of_float height))
+          ns (Signal.value extent)
+  in
   (Logseq_el.el ?key:node_key ~style_class ~attrs:["data-lazy-mount",key]
     ~ext_prop_signals:["height",height] ~events:"lazy-mount lazy-unmount"
     ~on_dom_event:(fun name payload ->
@@ -69,6 +85,13 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
         let height = Option.get (Option.bind (Js.Dict.get fields "height") Js.Json.decodeNumber) in
         if not (Float.is_finite height) || height < 0. then
           invalid_arg "Invalid lazy row measured height";
+        measured := true;
+        (match shared_extent with
+         | Some shared when height > 0. ->
+             let cur = Runtime.signal_get shared in
+             Signal.set shared
+               (if cur <= 0. then height else (cur *. 0.8) +. (height *. 0.2))
+         | _ -> ());
         Signal.set extent height;
         visibility_changed false;
         if not (pinned ()) then Signal.set near false
@@ -184,6 +207,7 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
               Option.iter (fun k -> Signal.set (near_of k) true) next_pin
             end))))
       (pin_sig ());
+    let shared_extent = Signal.state sched 0. in
     let row_mount (it : 'a) : t =
       let k = key_of it in
       (* Hosts without a lazy-mount spine emit every
@@ -194,6 +218,7 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
         let near = near_of k in
         let ns = (Signal.value (near)) in
         lazy_row ~key:k ~estimate_size ~pinned:(fun () -> pin_key () = Some k)
+          ~shared_extent:(Some shared_extent)
           ~visibility_changed:(fun in_view -> Hashtbl.replace visible k in_view)
           near ns (fun () -> render it)
     in

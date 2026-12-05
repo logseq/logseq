@@ -246,6 +246,7 @@ type area =
   { mutable a_consumers : int
   ; a_state : area_data Signal.state
   ; a_fetch : unit -> unit Js.Promise.t
+  ; a_scheduler : Signal.scheduler
   }
 
 let areas : (string, area) Hashtbl.t = Hashtbl.create 16
@@ -258,23 +259,91 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
       Js.Promise.resolve ())
     (refresh ())
 
+(* pre-mount data cache: the page/journal load pipeline batch-fetches
+   positioned property rows before publishing, so a row's first frame
+   already carries its chips (task status, priority) instead of
+   mounting empty and popping them in a worker roundtrip later.
+   Consumed once by the first area_state creation for the key. *)
+let primed : (string, area_data) Hashtbl.t = Hashtbl.create 16
+
+let prime_area key data = Hashtbl.replace primed key data
+
+(* cljs properties' drops icon/query/class-properties from the visible
+   panel rows *)
+let non_panel_idents =
+  [ "logseq.property/icon"; "logseq.property/query"
+  ; "logseq.property.class/properties" ]
+
+let is_panel_row r =
+  not
+    (List.mem (Option.value ~default:"" (D.row_ident r)) non_panel_idents)
+
+let area_data_of_block_wire block_w : area_data =
+  match block_w with
+  | W.Map _ ->
+      let left = D.positioned_rows block_w "block-left" in
+      let right = D.positioned_rows block_w "block-right" in
+      let below = D.positioned_rows block_w "block-below" in
+      let display =
+        Option.value ~default:W.Nil
+          (W.get block_w "block.temp/display-properties")
+      in
+      let rows, hidden = D.split_display display in
+      let rows = List.filter is_panel_row rows in
+      let hidden = List.filter is_panel_row hidden in
+      { empty_area_data with left; right; below; rows; hidden }
+  | _ -> empty_area_data
+
+(* pre-mount priming for the load pipeline: one batched get-blocks
+   render-data call for every block about to render, decoded into the
+   primed cache so first-frame chips carry their data. *)
+let prime_block_areas uuids : unit Js.Promise.t =
+  match uuids with
+  | [] -> Js.Promise.resolve ()
+  | _ ->
+      let* pairs = D.render_data_batch uuids in
+      List.iter
+        (fun (uuid, block_w) ->
+          match block_w with
+          | W.Map _ ->
+              prime_area ("block:" ^ uuid) (area_data_of_block_wire block_w)
+          | _ -> ())
+        pairs;
+      Js.Promise.resolve ()
+
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
    republishes into the same signal *)
 let area_state (context : Lui_ui.ui_context) ~key
     ~(fetch : (area_data -> unit) -> unit Js.Promise.t) :
     area_data Signal.state =
+  (* entries are keyed by block/page but the signal belongs to the
+     mounting scheduler — multi-boot harnesses (and any future
+     multi-scheduler host) must never combine a stale entry's state
+     into the new scheduler's reactive graph *)
+  let create () =
+    let initial =
+      match Hashtbl.find_opt primed key with
+      | Some data -> Hashtbl.remove primed key; data
+      | None -> empty_area_data
+    in
+    let st = Signal.state context.Lui_ui.ui_scheduler initial in
+    { a_consumers = 0
+    ; a_state = st
+    ; a_fetch = (fun () -> fetch (fun d -> Runtime.signal_set st d))
+    ; a_scheduler = context.Lui_ui.ui_scheduler
+    }
+  in
   let a =
     match Hashtbl.find_opt areas key with
-    | Some a -> a
+    | Some a when a.a_scheduler == context.Lui_ui.ui_scheduler -> a
+    | Some stale ->
+        let a = create () in
+        a.a_consumers <- stale.a_consumers;
+        Hashtbl.replace areas key a;
+        a
     | None ->
-        let st = Signal.state context.Lui_ui.ui_scheduler empty_area_data in
-        let a =
-          { a_consumers = 0
-          ; a_state = st
-          ; a_fetch = (fun () -> fetch (fun d -> Runtime.signal_set st d))
-          }
-        in
+        let a = create () in
         Hashtbl.replace areas key a;
         a
   in

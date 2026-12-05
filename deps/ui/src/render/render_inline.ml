@@ -484,15 +484,23 @@ let block_ref uuid =
    natural dimensions, capped by the container. Keep the browser's plain
    img behavior on web; native uses the image kind so the host's decoded
    bitmap can provide the same intrinsic measurement. *)
-let image_el ~src ~alt =
+let image_el ~src ~alt ~width ~height =
   let src = Platform.media_url src in
+  (* reserve the declared box before the image loads so the page does
+     not reflow: width/height props pin the container, and with only one
+     dimension the aspect ratio still holds the other *)
+  let size_props =
+    (match width with Some w -> [ Ui_components.Prop.width w ] | None -> [])
+    @ (match height with Some h -> [ Ui_components.Prop.height h ] | None -> [])
+  in
  Lui_elements.custom (fun context parent ->
   if Lui_ui.host context = Lui_protocol.GenericHost then
     Lui_elements.mount context ?parent (box ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
-           [Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden]
+           ([Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden] @ size_props)
            (row ~corner_radius:4 ~cross:`start
-              [image ~url:src ~alt ~loading:`lazy_ ~referrer_policy:`no_referrer []]) ])
+              [Ui_components.with_props size_props
+                 (image ~url:src ~alt ~loading:`lazy_ ~referrer_policy:`no_referrer [])]) ])
   else
     Lui_elements.mount context ?parent (D.el ~tag:"div" ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
@@ -2705,15 +2713,48 @@ and try_image s i =
         | k when k > j + 2 ->
             let alt = sub s (i + 2) (j - i - 2) in
             let src = sub s (j + 2) (k - j - 2) in
+            (* mldoc image metadata suffix {:height h :width w} — consumed
+               (never literal) and used to reserve the box before load *)
+            let meta, after =
+              if Str_util.starts_at s (k + 1) "{:" then
+                match find_sub s (k + 2) "}" with
+                | m when m > k + 2 -> (Some (sub s (k + 2) (m - k - 2)), m + 1)
+                | _ -> (None, k + 1)
+              else (None, k + 1)
+            in
+            let meta_int key =
+              match meta with
+              | None -> None
+              | Some m ->
+                  let toks =
+                    List.filter (fun t -> String.trim t <> "")
+                      (String.split_on_char ' ' m)
+                  in
+                  let rec scan = function
+                    | k1 :: v :: _ when k1 = ":" ^ key ->
+                        let v = String.trim v in
+                        let v =
+                          if String.length v > 0 && v.[String.length v - 1] = ',' then
+                            String.sub v 0 (String.length v - 1)
+                          else v
+                        in
+                        (match float_of_string_opt v with
+                         | Some f -> Some (int_of_float (Float.round f))
+                         | None -> None)
+                    | _ :: rest -> scan rest
+                    | [] -> None
+                  in
+                  scan toks
+            in
             let el =
               if
                 Str_util.ends_with
                   (String.lowercase_ascii (src |> String.split_on_char '#' |> List.hd
                     |> String.split_on_char '?' |> List.hd)) ".pdf"
               then pdf_link_el ~src ~alt
-              else image_el ~src ~alt
+              else image_el ~src ~alt ~width:(meta_int "width") ~height:(meta_int "height")
             in
-            Some (el, k + 1 - i, Rs_atomic (alt, "ed-image"))
+            Some (el, after - i, Rs_atomic (alt, "ed-image"))
         | _ -> None)
     | _ -> None
   else None

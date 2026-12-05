@@ -4885,6 +4885,11 @@ let () =
         let offset = pixel /. !scale_cell in
         window_target := Some (list, offset);
         window_request := Some (list, offset);
+        (* Scroll input must paint: window evaluation lives in paint_frame,
+           and without a per-event repaint the band check starves for
+           seconds during fast scrolling — the viewport escapes the
+           mounted window and the screen blanks. *)
+        host_req_repaint := true;
         (* A held thumb reflects input immediately. The scroll transform
            stays at the populated viewport until the requested rows arrive. *)
         set_window_thumb scroll (if thumb then Some (list, scroll, offset) else None);
@@ -5153,7 +5158,11 @@ let () =
                       dbg "[fifo] got: %s" line;
                       Mutex.lock input_fifo_lock;
                       Queue.add line input_fifo_queue;
-                      Mutex.unlock input_fifo_lock
+                      Mutex.unlock input_fifo_lock;
+                      (* The main loop blocks in SDL_WaitEvent when idle;
+                         without a wake the injected input starves until
+                         an unrelated event arrives. *)
+                      Bridge.wakeup ()
                     done
                   with End_of_file -> ());
                  close_in_noerr ic
@@ -5164,12 +5173,30 @@ let () =
    | None -> ());
   let drain_fifo_lines () =
     Mutex.lock input_fifo_lock;
+    let n = ref 0 in
+    (* Coalesce consecutive wheel lines into one accumulated delta:
+       high-frequency scroll input (60-120Hz trackpads) otherwise spends
+       the whole frame budget in per-event dispatch and starves paint. *)
+    let pending_wheel = ref 0. in
+    let flush_wheel () =
+      if !pending_wheel <> 0. then begin
+        dispatch_input_line (Printf.sprintf "wheel 0 %.0f" !pending_wheel);
+        pending_wheel := 0.
+      end in
     while not (Queue.is_empty input_fifo_queue) do
+      incr n;
       let line = Queue.pop input_fifo_queue in
-      dbg "[fifo] dispatch: %s" line;
-      dispatch_input_line line
+      match String.split_on_char ' ' line with
+      | ["wheel"; dx; dy] when (try float_of_string dx = 0. with _ -> false) ->
+          pending_wheel := !pending_wheel +. float_of_string dy
+      | _ ->
+          flush_wheel ();
+          dbg "[fifo] dispatch: %s" line;
+          dispatch_input_line line
     done;
-    Mutex.unlock input_fifo_lock
+    flush_wheel ();
+    Mutex.unlock input_fifo_lock;
+    !n
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
@@ -6541,6 +6568,10 @@ let () =
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
         Some input_reply
+    | Scroll (x, y, dy, count) ->
+        enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+        for _ = 1 to count do enqueue (Mouse_wheel (0., dy)) done;
+        Some input_reply
     | Navigate path ->
         Native_embed.with_entry_lock (fun () ->
           Ui_services.nav_set_hash (Runtime.nav_hash path));
@@ -6880,7 +6911,7 @@ let () =
     let events_before = metrics.event_count in
     let keys_before = metrics.key_downs in
     let events_started = perf_s () in
-    drain_fifo_lines ();
+    if drain_fifo_lines () > 0 then last_busy := t0;
     (match Host_webviews.pump webviews (store_of ()) with
      | [] -> ()
      | ids ->

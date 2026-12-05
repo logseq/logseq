@@ -907,6 +907,12 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
   let context = Runtime.model () in
   blocks_of_tree_wire_for ~current:(fun () -> context_current context) ?plain repo p blocks_w
 
+(* query priming is registered by the views layer (which depends on
+   this module — a direct call would close a dependency cycle). The
+   default no-op keeps non-view hosts working. *)
+let prime_queries_hook : (string list -> unit Js.Promise.t) ref =
+  ref (fun _ -> Js.Promise.resolve ())
+
 let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
@@ -915,7 +921,45 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
       Wire.Nil
   in
   let* blocks = blocks_of_tree_wire_for ~current ~plain ?publish_collapsed repo p v in
-  Js.Promise.resolve (Model.page_outliner_blocks p blocks)
+  let blocks = Model.page_outliner_blocks p blocks in
+  (* prime positioned-property data (task status/priority chips) before
+     the caller publishes — first paint carries the icons instead of
+     popping them in a roundtrip later *)
+  let rec collect acc (bs : Model.block list) =
+    List.fold_left
+      (fun acc (b : Model.block) ->
+        let acc =
+          match b.Model.block_uuid with
+          | Some u -> u :: acc
+          | None -> acc
+        in
+        collect acc b.Model.block_children)
+      acc bs
+  in
+  (* fire-and-forget: the batch overlaps the remaining load pipeline
+     (tag resolution, publish prep) — by the time rows mount the primed
+     data has landed in practice, and a late arrival degrades to the
+     old fetch-on-mount path rather than breaking anything *)
+  let* () = if Sys.getenv_opt "LOGSEQ_NO_PRIME" = Some "1" then Js.Promise.resolve () else Properties_state.prime_block_areas (collect [] blocks) in
+  (* query blocks: warm the shared query instances in the same pipeline
+     so first paint carries results. Collapsed query blocks are skipped —
+     a folded query must not execute at all. *)
+  let rec collect_queries acc (bs : Model.block list) =
+    List.fold_left
+      (fun acc (b : Model.block) ->
+        let acc =
+          match b.Model.block_uuid with
+          | Some u
+            when List.mem "logseq.class/Query" b.Model.block_tag_idents
+                 && not (Editor_state.effective_collapsed ~scope:"main" b) ->
+              u :: acc
+          | _ -> acc
+        in
+        collect_queries acc b.Model.block_children)
+      acc bs
+  in
+  let* () = if Sys.getenv_opt "LOGSEQ_NO_PRIME" = Some "1" then Js.Promise.resolve () else !prime_queries_hook (collect_queries [] blocks) in
+  Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =
   let context = Runtime.model () in

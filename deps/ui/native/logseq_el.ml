@@ -348,7 +348,17 @@ let style_setters ~element attrs =
     Lui_ui.extension_property context element "font-weight-bolder" (BoolValue false);
     Lui_ui.extension_property context element "font-weight" (IntValue v)
   in
-  match List.assoc_opt "style" attrs with
+  (* [data-style] is the native-only styling channel: the web DOM
+     treats it as inert data, so call sites use it for presentation the
+     web twin already gets from stylesheet rules. Merge it with [style]
+     so both feed the same setters. *)
+  let declared =
+    match List.assoc_opt "style" attrs, List.assoc_opt "data-style" attrs with
+    | None, None -> None
+    | Some s, None | None, Some s -> Some s
+    | Some a, Some b -> Some (a ^ ";" ^ b)
+  in
+  match declared with
   | None -> []
   | Some style ->
     String.split_on_char ';' style
@@ -422,6 +432,61 @@ let style_setters ~element attrs =
                 Some
                   (fun c n -> Lui_ui.int_property c n CornerRadius px)
               | None -> None)
+            | "border" | "border-width" ->
+              (* border shorthand: <width>px <style> <color> — only the
+                 uniform solid form maps to native borders *)
+              let toks =
+                String.split_on_char ' ' value
+                |> List.filter (fun t -> String.trim t <> "")
+              in
+              let width = match toks with
+                | t :: _ -> px_of t
+                | [] -> None
+              in
+              let color =
+                if name = "border" then
+                  match List.rev toks with
+                  | c :: _ when String.length c > 0
+                      && not (String.for_all (fun ch -> ch >= '0' && ch <= '9') c) -> Some c
+                  | _ -> None
+                else None
+              in
+              (match width with
+               | Some px ->
+                 Some
+                   (fun c n ->
+                     Lui_ui.int_property c n BorderWidth px;
+                     (match color with
+                      | Some col -> Lui_ui.string_property c n BorderColorValue col
+                      | None -> ()))
+               | None -> None)
+            | "flex" ->
+              (* flex:<grow> single-number form — table columns share the
+                 row width through it *)
+              let v = String.trim value in
+              let v = if String.length v > 0 && v.[String.length v - 1] = ';' then String.sub v 0 (String.length v - 1) else v in
+              (match float_of_string_opt v with
+               | Some g ->
+                 Some (fun c _ -> Lui_ui.extension_property c element "grow" (FloatValue g))
+               | None -> None)
+            | "margin" ->
+              let toks =
+                String.split_on_char ' ' value
+                |> List.filter (fun t -> String.trim t <> "")
+                |> List.filter_map px_of
+              in
+              (match toks with
+               | [ v ] ->
+                 Some
+                   (fun c n ->
+                     Lui_ui.int_property c n MarginVertical v;
+                     Lui_ui.int_property c n MarginHorizontal v)
+               | [ v; h ] ->
+                 Some
+                   (fun c n ->
+                     Lui_ui.int_property c n MarginVertical v;
+                     Lui_ui.int_property c n MarginHorizontal h)
+               | _ -> None)
             | _ -> None))
 
 let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
@@ -448,6 +513,23 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
       (StringValue "horizontal");
     Lui_ui.extension_property context node "flex-wrap"
       (StringValue "wrap"));
+  (* table rows lay their cells out horizontally — the web DOM gets this
+     from the tr display type, which extension nodes do not carry *)
+  if tag = "tr" then
+    Lui_ui.extension_property context node "orientation"
+      (StringValue "horizontal");
+  (* table cells are table-cell boxes on the web: their phrasing content
+     flows inline and wraps *)
+  if (tag = "td" || tag = "th")
+     && List.assoc_opt "data-cell-flow" attrs = Some "inline" then begin
+    (* markdown pipe-table cells carry phrasing content — flow it inline
+       like web table-cell text. HTML table cells mount block children
+       (paragraphs) and keep the default vertical stack. *)
+    Lui_ui.extension_property context node "orientation"
+      (StringValue "horizontal");
+    Lui_ui.extension_property context node "flex-wrap"
+      (StringValue "wrap")
+  end;
   if attrs <> [] then
     Lui_ui.extension_property context node "attrs"
       (StringValue (attrs_json attrs));
