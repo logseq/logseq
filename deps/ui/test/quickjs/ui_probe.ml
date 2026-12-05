@@ -798,10 +798,32 @@ let run path =
          row.width = Some 400 && row.height = Some 80
          && Array.exists (function Plugin_ui.Image image -> image.image_source = "https://example.com/cover.png" | _ -> false) row.children
      | _ -> false);
+  let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.setsockopt listener Unix.SO_REUSEADDR true;
+  Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 1;
+  let port =
+    match Unix.getsockname listener with
+    | Unix.ADDR_INET (_, port) -> port
+    | _ -> assert false
+  in
+  let server_error = ref None in
+  let server = Thread.create (fun () ->
+    try
+      let client, _ = Unix.accept listener in
+      let buffer = Bytes.create 4096 in
+      ignore (Unix.read client buffer 0 (Bytes.length buffer));
+      let body = "<html><head><title>probe</title></head><body>ok</body></html>" in
+      write_all client
+        (Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+           (String.length body) body);
+      Unix.close client
+    with error -> server_error := Some (Printexc.to_string error)) () in
+  let hover_url = "http://127.0.0.1:" ^ string_of_int port ^ "/page" in
   !Plugin_renderer_hooks.fire_link_hover_hook
     (Json.Object
        [ "phase", Json.String "enter"
-       ; "url", Json.String "https://example.com"
+       ; "url", Json.String hover_url
        ; "text", Json.String "example"
        ; "rect", Json.Object ["x", Json.Number 10.; "y", Json.Number 20.; "width", Json.Number 100.; "height", Json.Number 20.] ]);
   let contains needle text =
@@ -814,9 +836,14 @@ let run path =
   in
   spin (fun () ->
     match find_text (tree_of ()) with
-    | Some text -> contains "hover:enter:https://example.com" text
+    | Some text -> contains (":status:200:text/html") text
     | None -> false);
-  check "debounced link-hover event reaches plugin" true;
+  check "non-streaming network fetch resolves into the hover invocation" true;
+  Thread.join server;
+  Unix.close listener;
+  (match !server_error with
+   | None -> ()
+   | Some error -> failwith ("network probe server: " ^ error));
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

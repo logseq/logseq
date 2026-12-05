@@ -3365,6 +3365,16 @@ let () =
             PointerUp (node, local_canvas_detail node detail)
         | PointerCancel (node, detail) ->
             PointerCancel (node, local_canvas_detail node detail)
+        | FrameChanged (node, _, _, width, height)
+          when Lui_store.string_prop store node "style-class" = Some "external-link" ->
+            (* LUI frame notifications are parent-relative for canvas child
+               measurement. External links are host semantic anchors, not
+               canvas children: their popup placement contract is viewport
+               geometry. Translate at the native dispatch boundary rather
+               than making every consumer reimplement host layout walking. *)
+            let rect = Rects.get rects node in
+            let scale = !scale_cell in
+            FrameChanged (node, rect.Lui_scene.x /. scale, rect.Lui_scene.y /. scale, width, height)
         | _ -> ev
       in
       (* Capture bookkeeping must keep the host's original window-space
