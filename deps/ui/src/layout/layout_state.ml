@@ -57,8 +57,22 @@ let capture_scrolls st =
 
 let apply st (f : L.t -> L.t) =
   capture_scrolls st;
+  let before = (Runtime.signal_get st.layout).L.focus in
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
-  persist st
+  persist st;
+  (* focus-follow: a newly focused strip card scrolls itself into view *)
+  let layout = Runtime.signal_get st.layout in
+  if layout.L.focus <> before then
+    match List.find_opt (fun (l : L.leaf) -> l.leaf_id = layout.focus) layout.strip with
+    | Some leaf ->
+        ignore
+          (Ui_services.timers_timeout
+             (fun () ->
+               match Ui_services.dom_by_id (Printf.sprintf "strip-pane-%d-%d" leaf.leaf_id leaf.active) with
+               | Some el when el.Ui_services.connected () -> el.Ui_services.scroll_into_view_nearest ()
+               | _ -> ())
+             80)
+    | None -> ()
 
 let restore st repo =
   st.repo <- Some repo;

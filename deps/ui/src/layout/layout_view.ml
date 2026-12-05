@@ -334,7 +334,7 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
        ~max_height:cap
        ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
        ~style_class:"sidebar-item content color-level ls-strip-card"
-       ~accessibility_identifier:("strip-pane-" ^ key)
+       ~accessibility_identifier:(Printf.sprintf "strip-pane-%d-%d" leaf.leaf_id tab.tab_id)
        [ row ~key:(key ^ "-hd") ~height:32 ~min_height:32 ~cross:`center
            ~main:`space_between ~padding_horizontal:8
            ~corner_radius:6
