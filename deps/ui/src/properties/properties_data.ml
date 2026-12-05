@@ -484,31 +484,41 @@ let render_data_batch uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
-      (let* w =
-         invoke "get-blocks"
-           [ repo ()
-           ; W.Array
-               (List.map
-                  (fun u ->
-                    W.Map
-                      [ (W.String "id", W.Uuid u)
-                      ; ( W.String "opts"
-                        , W.Map
-                            [ (W.Keyword "render-data?", W.Bool true) ]
-                        ) ])
-                  (List.sort_uniq String.compare uuids))
-           ]
-       in
-       Js.Promise.resolve
-         (List.filter_map
-            (fun pair ->
-              Option.map
-                (fun u -> (u, rd_result_of_pair pair))
-                (rd_pair_uuid pair))
-            (W.elems w)))
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error ("render-data batch prime failed", e);
-             Js.Promise.resolve [])
+      (* the batch is an optimization layered on the fetch-on-mount
+         path: a worker that cannot answer (crashed, mocked, mid-boot)
+         must degrade to the per-row fetch instead of breaking the
+         page load — including a synchronous throw from the invoke
+         itself, which a promise catch cannot see *)
+      (try
+         (let* w =
+            invoke "get-blocks"
+              [ repo ()
+              ; W.Array
+                  (List.map
+                     (fun u ->
+                       W.Map
+                         [ (W.String "id", W.Uuid u)
+                         ; ( W.String "opts"
+                           , W.Map
+                               [ (W.Keyword "render-data?", W.Bool true) ]
+                           ) ])
+                     (List.sort_uniq String.compare uuids))
+              ]
+          in
+          Js.Promise.resolve
+            (List.filter_map
+               (fun pair ->
+                 Option.map
+                   (fun u -> (u, rd_result_of_pair pair))
+                   (rd_pair_uuid pair))
+               (W.elems w)))
+         |> Js.Promise.catch (fun e ->
+                Ui_services.log_error ("render-data batch prime failed", e);
+                Js.Promise.resolve [])
+       with exn ->
+         Ui_services.log_error_message "[properties] render-data batch failed";
+         ignore exn;
+         Js.Promise.resolve [])
 
 (* exported flush for hosts that drive scheduling deterministically
    (production callers reach it through the deferred schedule above) *)

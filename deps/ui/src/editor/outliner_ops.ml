@@ -934,10 +934,8 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
      (tag resolution, publish prep) — by the time rows mount the primed
      data has landed in practice, and a late arrival degrades to the
      old fetch-on-mount path rather than breaking anything *)
-  if p.Model.page_journal_day <> None then
-    let* () = Properties_state.prime_block_areas (collect [] blocks) in
-    Js.Promise.resolve blocks
-  else Js.Promise.resolve blocks
+  let* () = Properties_state.prime_block_areas (collect [] blocks) in
+  Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =
   let context = Runtime.model () in
