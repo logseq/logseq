@@ -486,9 +486,7 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
     ([ (if is_main then box ~key:(key ^ "-ts-x") ~height:0 ~display:`none []
         else
           column ~key:(key ^ "-tsw") ~shrink:0.
-            [ tab_strip st leaf
-            ; box ~key:(key ^ "-tsb") ~height:1 ~min_height:1 ~shrink:0.
-                ~background:"var(--lx-gray-04, hsl(var(--border)))" [] ]) ]
+            [ tab_strip st leaf ]) ]
      @ [
          (if is_main then main_content
           else
