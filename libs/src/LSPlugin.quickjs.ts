@@ -216,6 +216,7 @@ export interface QuickjsHost {
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
+  setSurfaceAnchor(key: string, anchor: Data): Promise<void>
   exportSurfacePng(key: string, filename: string): Promise<void>
   exportSurfaceSvg(key: string, filename: string): Promise<void>
   setBulletThreading(config: Data): Promise<void>
@@ -973,12 +974,12 @@ export const ui = surface({
   },
   column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -1217,13 +1218,15 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'settings' | 'theme' | 'graph' | 'key' | 'network'
+type EventKind = 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   settings: [],
   theme: [],
   graph: [],
   key: [],
   network: [],
+  'link-hover': [],
+  'macro-render': [],
 }
 const eventSubscribed: Record<EventKind, boolean> = {
   settings: false,
@@ -1231,6 +1234,8 @@ const eventSubscribed: Record<EventKind, boolean> = {
   graph: false,
   key: false,
   network: false,
+  'link-hover': false,
+  'macro-render': false,
 }
 
 function onHostEvent(
@@ -1488,6 +1493,12 @@ export const logseq = surface({
     return info
   },
   Editor: surface({
+    /* Inline macro renderer occurrence input. Payload: slot, name,
+       arguments, blockUuid. The plugin responds by pushing a declarative
+       tree to the supplied slot key. */
+    onMacroRenderer(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('macro-render', handler)
+    },
     /* semantic editor decoration: bullet threading visuals are rendered
        by the host outliner; the plugin only supplies configuration.
        Width in px, color any CSS color — both optional, host theme
@@ -1883,6 +1894,23 @@ export const logseq = surface({
       if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
       await call((host) => host.setSurfaceVisible(key, visible))
     },
+    /* Anchor a popup surface to a viewport rect. Passing null clears the
+       explicit anchor and restores the surface's normal toolbar/cover
+       placement. The rect is input geometry, not a layout channel. */
+    async setPopupAnchor(
+      key: string,
+      anchor: { x: number; y: number; width: number; height: number } | null
+    ): Promise<void> {
+      if (typeof key !== 'string') failure('Invalid_request')
+      if (anchor !== null) {
+        if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) failure('Invalid_request')
+        for (const field of ['x', 'y', 'width', 'height'] as const) {
+          if (typeof anchor[field] !== 'number' || !Number.isFinite(anchor[field])) failure('Invalid_request')
+        }
+        if (anchor.width < 0 || anchor.height < 0) failure('Invalid_request')
+      }
+      await call((host) => host.setSurfaceAnchor(key, anchor as unknown as Data))
+    },
     /* Ask the host to rasterize the live canvas inside one of this
        plugin's declarative surfaces and offer the PNG through the host's
        normal save-file flow. The plugin supplies only a display filename;
@@ -1976,6 +2004,11 @@ export const logseq = surface({
     },
     onGraphChanged(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
       return onHostEvent('graph', handler)
+    },
+    /* Debounced external-link hover input. Payload: phase, url, text,
+       and viewport rect. Host timing is part of the input primitive. */
+    onLinkHover(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('link-hover', handler)
     },
     /* Host projection: graph identity and user preferences the host
        chooses to expose. `preferences.themeMode` is 'light' or 'dark'

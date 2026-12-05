@@ -250,6 +250,8 @@ let math_render_probe application scheduler =
                          ; border_width = 0
                          ; corner_radius = 0
                          ; shadow = false
+                         ; width = None
+                         ; height = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
                               ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
@@ -490,9 +492,9 @@ let run path =
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
      can materialize the target page — the broker gates it as a write. *)
-  let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query] in
+  let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query; Plugin_protocol.Network { network_domains = ["*"]; network_private = true }] in
   Plugin_broker.chrome_wired := true;
-  let runner = task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
+  let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
   check "one surface registered" (List.length surfaces = 1);
@@ -778,6 +780,43 @@ let run path =
   check "ctrl+alt+a plugin shortcut invokes contribution"
     (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
   spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+
+
+  (* portable link-preview primitives: renderer ownership, asynchronous
+     macro occurrence delivery/tree storage, debounced link-hover event
+     delivery, and network-policy-approved remote images inside macro trees. *)
+  check "manifest renderer owns prefixed macro"
+    (match Plugin_broker.renderer_owner "renderer" [":linkpreview"; "https://example.com"] with
+     | Some owner -> Plugin_protocol.plugin_id_value owner = "ui-probe"
+     | None -> false);
+  !Plugin_renderer_hooks.fire_macro_hook id ~slot:"macro-probe" ~name:"renderer"
+    ~arguments:[":linkpreview"; "https://example.com"] ~block_uuid:"block-probe";
+  spin (fun () -> Plugin_broker.macro_tree_for id "macro-probe" <> None);
+  check "macro renderer occurrence stores remote-image tree"
+    (match Plugin_broker.macro_tree_for id "macro-probe" with
+     | Some (Plugin_ui.Row row) ->
+         row.width = Some 400 && row.height = Some 80
+         && Array.exists (function Plugin_ui.Image image -> image.image_source = "https://example.com/cover.png" | _ -> false) row.children
+     | _ -> false);
+  !Plugin_renderer_hooks.fire_link_hover_hook
+    (Json.Object
+       [ "phase", Json.String "enter"
+       ; "url", Json.String "https://example.com"
+       ; "text", Json.String "example"
+       ; "rect", Json.Object ["x", Json.Number 10.; "y", Json.Number 20.; "width", Json.Number 100.; "height", Json.Number 20.] ]);
+  let contains needle text =
+    let n = String.length needle and len = String.length text in
+    let rec scan i =
+      i + n <= len
+      && (String.sub text i n = needle || scan (i + 1))
+    in
+    scan 0
+  in
+  spin (fun () ->
+    match find_text (tree_of ()) with
+    | Some text -> contains "hover:enter:https://example.com" text
+    | None -> false);
+  check "debounced link-hover event reaches plugin" true;
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

@@ -60,7 +60,13 @@ type network_response =
   ; network_response_headers : (string * string) list
   ; network_response_body : string
   }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network
+type popup_anchor =
+  { anchor_x : float
+  ; anchor_y : float
+  ; anchor_width : float
+  ; anchor_height : float
+  }
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -118,6 +124,7 @@ type request =
   | Delete_asset of string
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
+  | Set_surface_anchor of string * popup_anchor option
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list

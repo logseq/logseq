@@ -85,6 +85,8 @@ let send_event instance kind args =
     | Event_settings_changed -> "settings"
     | Event_key -> "key"
     | Event_network -> "network"
+    | Event_link_hover -> "link-hover"
+    | Event_macro_render -> "macro-render"
   in
   send instance
     (envelope

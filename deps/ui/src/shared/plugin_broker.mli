@@ -47,7 +47,7 @@ type network_services = {
 }
 
 val create : unit -> t
-val open_session : t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability list -> session
+val open_session : ?renderers:string list -> t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability list -> session
 val session_current : t -> session -> bool
 val activate_commands : t -> session -> (unit, Plugin_protocol.error) result
 val commands : t -> session -> Plugin_protocol.command_descriptor list
@@ -87,6 +87,8 @@ val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
 val surface_change_hook : (unit -> unit) ref
 val bullet_threading_hook : (Plugin_protocol.bullet_threading_config -> unit) ref
 val surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref
+val surface_anchor_hook : (Plugin_protocol.plugin_id -> string -> Plugin_protocol.popup_anchor option -> unit) ref
+val macro_change_hook : (unit -> unit) ref
 val surface_export_png_hook : (Plugin_protocol.plugin_id -> string -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
 val surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.node -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
 val settings_event_hook : (Plugin_protocol.plugin_id -> unit) ref
@@ -99,5 +101,11 @@ val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
+val session_renderers : t -> session -> string list
+val macro_tree : t -> session -> key:string -> Plugin_ui.node option
+val renderer_token_valid : string -> bool
+val renderer_matches : string -> string -> string list -> bool
+val renderer_owner : string -> string list -> Plugin_protocol.plugin_id option
+val macro_tree_for : Plugin_protocol.plugin_id -> string -> Plugin_ui.node option
 val cancel : t -> invocation -> unit
 val close_session : t -> session -> unit

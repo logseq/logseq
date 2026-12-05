@@ -90,7 +90,13 @@ type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
   | Navigate_journal of string
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network
+type popup_anchor = {
+  anchor_x : float;
+  anchor_y : float;
+  anchor_width : float;
+  anchor_height : float;
+}
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -145,6 +151,7 @@ type request =
   | Delete_asset of string
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
+  | Set_surface_anchor of string * popup_anchor option
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -1215,6 +1222,8 @@ let event_kind_of_string = function
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
   | "network" -> Ok Event_network
+  | "link-hover" -> Ok Event_link_hover
+  | "macro-render" -> Ok Event_macro_render
   | _ -> Error Invalid_request
 
 (* asset writes carry payloads far beyond the generic message budget, so
@@ -1249,6 +1258,19 @@ let valid_export_filename name =
   && String.for_all (fun c ->
        let code = Char.code c in
        code >= 32 && c <> '/' && c <> '\\') name
+
+let decode_popup_anchor = function
+  | Json.Null -> Ok None
+  | Json.Object fields ->
+      let number key = match List.assoc_opt key fields with
+        | Some (Json.Number value) when Float.is_finite value -> Some value
+        | _ -> None in
+      (match number "x", number "y", number "width", number "height" with
+       | Some anchor_x, Some anchor_y, Some anchor_width, Some anchor_height
+         when anchor_width >= 0. && anchor_height >= 0. ->
+           Ok (Some { anchor_x; anchor_y; anchor_width; anchor_height })
+       | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
 
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
@@ -1366,6 +1388,8 @@ let decode_request ~operation value =
       Result.map (fun request -> Network_fetch request) (decode_network_request request)
   | 57, Json.Array [|request|] ->
       Result.map (fun request -> Network_fetch_stream request) (decode_network_request request)
+  | 58, Json.Array [|Json.String key; anchor|] when valid_surface_key key ->
+      Result.map (fun anchor -> Set_surface_anchor (key, anchor)) (decode_popup_anchor anchor)
   | 47, Json.Array [|config|] ->
       (match config with
        | Json.Object fields ->
@@ -1399,7 +1423,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

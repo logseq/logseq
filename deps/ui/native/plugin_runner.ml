@@ -121,10 +121,10 @@ let perform ?event_args runner ~read_only invocation callback =
         end in
       pump ())
 
-let start ~commands ~id ~grants ~source =
+let start ~commands ~renderers ~id ~grants ~source =
   (Ui_services.get ()).assert_owner ();
   let broker = Plugin_broker.create () in
-  let session = Plugin_broker.open_session broker id grants in
+  let session = Plugin_broker.open_session ~renderers broker id grants in
   match Quickjs_runtime.create broker session with
   | Error error -> Plugin_broker.close_session broker session; Ui_task.resolve (Error error)
   | Ok runtime ->
@@ -151,11 +151,11 @@ let start ~commands ~id ~grants ~source =
 
 let start_read ~id ~grants ~source =
   if List.mem Editor_command grants || List.mem Graph_write grants then Ui_task.resolve (Error Permission_denied)
-  else start ~commands:false ~id ~grants ~source
+  else start ~commands:false ~renderers:[] ~id ~grants ~source
 
-let start_commands ~id ~grants ~source =
+let start_commands ~renderers ~id ~grants ~source =
   if not (List.mem Editor_command grants) then Ui_task.resolve (Error Permission_denied)
-  else start ~commands:true ~id ~grants ~source
+  else start ~commands:true ~renderers ~id ~grants ~source
 
 let invoke ?writes runner ~key services reads =
   (Ui_services.get ()).assert_owner ();
