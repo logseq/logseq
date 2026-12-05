@@ -42,9 +42,21 @@ type settings_entry
 type surface_kind = Panel | Popup
 type surface_chrome = Framed | Frameless
 type surface_descriptor
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of string list
 type asset_encoding = Asset_utf8 | Asset_base64
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key
+type network_request =
+  { network_url : string
+  ; network_method : string
+  ; network_headers : (string * string) list
+  ; network_body : string option
+  ; network_host : string
+  }
+type network_response =
+  { network_status : int
+  ; network_response_headers : (string * string) list
+  ; network_response_body : string
+  }
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -100,6 +112,8 @@ type request =
   | Read_asset of string
   | List_assets of string
   | Delete_asset of string
+  | Network_fetch of network_request
+  | Network_fetch_stream of network_request
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -135,6 +149,8 @@ type reply =
   | Asset_data of Json.t
   | Asset_entries of Json.t
   | Asset_deleted
+  | Network_response of network_response
+  | Network_stream_started of int
 type action = Insert_text of string | Show_date_picker | Exit_editing
 type error =
   | Invalid_request
@@ -151,7 +167,26 @@ val max_nodes : int
 val max_depth : int
 val max_calls : int
 val max_activation_calls : int
+val max_network_url_bytes : int
+val max_network_header_count : int
+val max_network_header_name_bytes : int
+val max_network_header_value_bytes : int
+val max_network_response_headers_bytes : int
+val max_network_body_bytes : int
+val max_network_response_body_bytes : int
+val max_network_stream_chunk_bytes : int
+val max_network_stream_bytes : int
+val network_fetch_timeout_ms : int
+val network_stream_timeout_ms : int
 val valid_utf8 : string -> bool
+val utf8_byte_length : string -> int
+val network_url_host : string -> string option
+val valid_network_domain : string -> bool
+val network_domain_matches : string -> string -> bool
+val validate_network_request : network_request -> (unit, error) result
+val decode_network_request : Json.t -> (network_request, error) result
+val network_headers_value : (string * string) list -> Json.t
+val network_response_value : network_response -> Json.t
 val validate_value : Json.t -> (unit, error) result
 val plugin_id : string -> (plugin_id, error) result
 val plugin_id_value : plugin_id -> string

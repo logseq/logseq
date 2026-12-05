@@ -477,7 +477,18 @@ let fire_settings_changed plugin =
     Plugin_protocol.Event_settings_changed (Json.Object [])
 
 let () = Plugin_broker.settings_event_hook := fire_settings_changed
-let () = Plugin_runner.close_hook_ref := (fun _runner -> bump ())
+let () =
+  Plugin_network.install ~emit:(fun plugin_id args ->
+    fire_event ~only:plugin_id Plugin_protocol.Event_network args)
+let cancel_network_streams runner =
+  let owner = ref None in
+  Plugin_runner.iter_instances (fun id candidate ->
+    if candidate == runner then owner := Some id);
+  Option.iter Plugin_network.cancel_plugin !owner
+let () =
+  Plugin_runner.close_hook_ref := (fun runner ->
+    cancel_network_streams runner;
+    bump ())
 let () = Runtime.graph_changed_hook := fire_graph_changed
 
 let portable_commands () =

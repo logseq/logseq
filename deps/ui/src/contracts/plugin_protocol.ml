@@ -66,13 +66,27 @@ type surface_descriptor = {
   surface_width : float option;
   surface_height : float option;
 }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of string list
 type asset_encoding = Asset_utf8 | Asset_base64
+
+type network_request = {
+  network_url : string;
+  network_method : string;
+  network_headers : (string * string) list;
+  network_body : string option;
+  network_host : string;
+}
+type network_response = {
+  network_status : int;
+  network_response_headers : (string * string) list;
+  network_response_body : string;
+}
+
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
   | Navigate_journal of string
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -125,6 +139,8 @@ type request =
   | Read_asset of string
   | List_assets of string
   | Delete_asset of string
+  | Network_fetch of network_request
+  | Network_fetch_stream of network_request
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -160,6 +176,8 @@ type reply =
   | Asset_data of Json.t
   | Asset_entries of Json.t
   | Asset_deleted
+  | Network_response of network_response
+  | Network_stream_started of int
 type error =
   | Invalid_request
   | Unsupported
@@ -186,6 +204,23 @@ let max_activation_calls = 256
    base64 payloads included — and is deliberately generous; the host
    store applies its own quota. *)
 let max_asset_bytes = 8 * 1024 * 1024
+
+(* Network requests stay inside the generic bridge budgets: a text body
+   is one string below the 32KiB per-string cap and leaves headroom for
+   the URL, method and headers inside the 64KiB message cap. The stream
+   chunk cap has the same relation to event payloads; the stream total is
+   a host-side cumulative cap because no single bridge message sees it. *)
+let max_network_url_bytes = 2048
+let max_network_header_count = 32
+let max_network_header_name_bytes = 64
+let max_network_header_value_bytes = 2048
+let max_network_response_headers_bytes = 8 * 1024
+let max_network_body_bytes = 24 * 1024
+let max_network_response_body_bytes = 24 * 1024
+let max_network_stream_chunk_bytes = 8 * 1024
+let max_network_stream_bytes = 1024 * 1024
+let network_fetch_timeout_ms = 8000
+let network_stream_timeout_ms = 120000
 
 (* true UTF-8 byte length of the payload. Melange strings are utf-16
    code units underneath (charCodeAt semantics, and Char.code keeps the
@@ -238,6 +273,214 @@ let valid_utf8 text =
       else false
   in
   loop 0
+
+let network_url_host url =
+  let length = String.length url in
+  match String.index_opt url ':' with
+  | None -> None
+  | Some colon ->
+      let scheme = String.lowercase_ascii (String.sub url 0 colon) in
+      if (scheme <> "http" && scheme <> "https")
+         || colon + 2 >= length || url.[colon + 1] <> '/' || url.[colon + 2] <> '/'
+      then None
+      else
+        let authority_start = colon + 3 in
+        let stop = ref authority_start in
+        while !stop < length && not (String.contains "/?#" url.[!stop]) do
+          incr stop
+        done;
+        let authority = String.sub url authority_start (!stop - authority_start) in
+        let valid_authority_char c =
+          (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+          || (c >= '0' && c <= '9') || c = '-' || c = '.' || c = '_'
+          || c = ':' || c = '[' || c = ']'
+        in
+        let invalid_authority =
+          authority = "" || not (String.for_all valid_authority_char authority)
+        in
+        if invalid_authority then None
+        else
+          let host_port =
+            if String.length authority > 0 && authority.[0] = '[' then
+              match String.index_opt authority ']' with
+              | None -> None
+              | Some close ->
+                  let host = String.sub authority 0 (close + 1) in
+                  let rest =
+                    String.sub authority (close + 1) (String.length authority - close - 1)
+                  in
+                  Some (host, rest)
+            else
+              match String.index_opt authority ':' with
+              | None -> Some (authority, "")
+              | Some port_colon ->
+                  let rec second_colon index =
+                    index < String.length authority
+                    && (authority.[index] = ':' || second_colon (index + 1))
+                  in
+                  if second_colon (port_colon + 1) then None
+                  else
+                    Some
+                      ( String.sub authority 0 port_colon
+                      , String.sub authority port_colon (String.length authority - port_colon) )
+          in
+          (match host_port with
+           | None -> None
+           | Some (host, port_part) ->
+              let valid_port =
+                port_part = ""
+                || (String.length port_part >= 2 && String.length port_part <= 6
+                    && port_part.[0] = ':'
+                    && String.for_all (fun c -> c >= '0' && c <= '9')
+                         (String.sub port_part 1 (String.length port_part - 1))
+                    && (match int_of_string_opt (String.sub port_part 1 (String.length port_part - 1)) with
+                        | Some port -> port >= 0 && port <= 65535
+                        | None -> false))
+              in
+              let host = String.lowercase_ascii host in
+              if valid_port && host <> "" && String.length host <= 253 then Some host else None)
+
+let valid_network_domain domain =
+  let domain = String.lowercase_ascii domain in
+  if domain = "*" then true
+  else
+    let wildcard, body =
+      if String.length domain > 2 && String.sub domain 0 2 = "*."
+      then (true, String.sub domain 2 (String.length domain - 2))
+      else (false, domain)
+    in
+    let valid_char c =
+      (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+      || c = '-' || c = '.' || c = '_' || c = ':' || c = '[' || c = ']'
+    in
+    String.length body >= 1 && String.length body <= 253
+    && String.for_all valid_char body
+    && not (String.contains body '*')
+    && (not wildcard || String.contains body '.')
+
+let network_domain_matches pattern host =
+  let pattern = String.lowercase_ascii pattern in
+  let host = String.lowercase_ascii host in
+  if pattern = "*" || pattern = host then true
+  else if String.length pattern > 2 && String.sub pattern 0 2 = "*." then
+    let suffix = String.sub pattern 1 (String.length pattern - 1) in
+    let host_length = String.length host and suffix_length = String.length suffix in
+    host_length > suffix_length
+    && String.sub host (host_length - suffix_length) suffix_length = suffix
+  else false
+
+let valid_network_header_name name =
+  String.length name >= 1 && String.length name <= max_network_header_name_bytes
+  && String.for_all
+       (fun c ->
+         (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+         || List.mem c [ '!'; '#'; '$'; '%'; '&'; '\''; '*'; '+'; '-'; '.'; '^'; '_'; '`'; '|'; '~' ])
+       name
+
+let valid_network_header_value value =
+  utf8_byte_length value <= max_network_header_value_bytes
+  && valid_utf8 value
+  && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) value)
+
+let forbidden_network_header name =
+  List.mem (String.lowercase_ascii name)
+    [ "host"; "content-length"; "transfer-encoding"; "connection"; "proxy-authorization" ]
+
+let validate_network_request request =
+  let method_valid =
+    List.mem request.network_method [ "GET"; "POST"; "PUT"; "PATCH"; "DELETE"; "HEAD" ]
+  in
+  let body_valid =
+    match request.network_body with
+    | None -> true
+    | Some body -> valid_utf8 body && utf8_byte_length body <= max_network_body_bytes
+  in
+  let headers_valid =
+    List.length request.network_headers <= max_network_header_count
+    && List.for_all
+         (fun (name, value) ->
+           valid_network_header_name name && valid_network_header_value value
+           && not (forbidden_network_header name))
+         request.network_headers
+    && (let lowercase_names = List.map (fun (name, _) -> String.lowercase_ascii name) request.network_headers in
+        List.length (List.sort_uniq String.compare lowercase_names) = List.length lowercase_names)
+  in
+  if utf8_byte_length request.network_url > max_network_url_bytes then Error Resource_limit
+  else if not method_valid || not headers_valid then Error Invalid_request
+  else if not body_valid then Error Resource_limit
+  else
+    match network_url_host request.network_url with
+    | Some host when host = request.network_host -> Ok ()
+    | Some _ | None -> Error Invalid_request
+
+let decode_network_request value =
+  match value with
+  | Json.Object fields ->
+      let keys = List.sort_uniq String.compare (List.map fst fields) in
+      if not (List.for_all (fun key -> List.mem key [ "url"; "method"; "headers"; "body" ]) keys)
+      then Error Invalid_request
+      else (
+        match Json.get "url" value with
+        | Some (Json.String url) -> (
+            let method_result =
+              match Json.get "method" value with
+              | None -> Ok "GET"
+              | Some (Json.String meth) -> Ok (String.uppercase_ascii meth)
+              | Some _ -> Error Invalid_request
+            in
+            let headers_result =
+              match Json.get "headers" value with
+              | None -> Ok []
+              | Some (Json.Object headers) ->
+                  let rec collect index acc = function
+                    | [] -> Ok (List.rev acc)
+                    | (name, Json.String header_value) :: rest ->
+                        if index >= max_network_header_count then Error Resource_limit
+                        else collect (index + 1) ((name, header_value) :: acc) rest
+                    | _ -> Error Invalid_request
+                  in
+                  collect 0 [] headers
+              | Some _ -> Error Invalid_request
+            in
+            let body_result =
+              match Json.get "body" value with
+              | None -> Ok None
+              | Some (Json.String body) -> Ok (Some body)
+              | Some _ -> Error Invalid_request
+            in
+            match method_result, headers_result, body_result with
+            | Ok network_method, Ok network_headers, Ok network_body -> (
+                match network_url_host url with
+                | None -> Error Invalid_request
+                | Some network_host ->
+                    let request =
+                      { network_url = url; network_method; network_headers; network_body; network_host }
+                    in
+                    Result.map (fun () -> request) (validate_network_request request))
+            | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
+        | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
+let network_headers_value headers =
+  let rec merge acc = function
+    | [] -> List.rev acc
+    | (name, value) :: rest ->
+        let key = String.lowercase_ascii name in
+        let acc =
+          match List.assoc_opt key acc with
+          | Some existing -> (key, existing ^ ", " ^ value) :: List.remove_assoc key acc
+          | None -> (key, value) :: List.remove_assoc key acc
+        in
+        merge acc rest
+  in
+  Json.Object (List.map (fun (name, value) -> name, Json.String value) (merge [] headers))
+
+let network_response_value response =
+  Json.Object
+    [ "status", Json.Number (float_of_int response.network_status)
+    ; "headers", network_headers_value response.network_response_headers
+    ; "body", Json.String response.network_response_body
+    ]
 
 let validate_value value =
   let nodes = ref 0 and bytes = ref 0 in
@@ -765,6 +1008,7 @@ let event_kind_of_string = function
   | "theme" -> Ok Event_theme_changed
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
+  | "network" -> Ok Event_network
   | _ -> Error Invalid_request
 
 (* asset writes carry payloads far beyond the generic message budget, so
@@ -912,6 +1156,10 @@ let decode_request ~operation value =
   | 55, Json.Array [|Json.String key; Json.String filename|]
     when valid_surface_key key && valid_export_filename filename ->
       Ok (Export_surface_svg (key, filename))
+  | 56, Json.Array [|request|] ->
+      Result.map (fun request -> Network_fetch request) (decode_network_request request)
+  | 57, Json.Array [|request|] ->
+      Result.map (fun request -> Network_fetch_stream request) (decode_network_request request)
   | 47, Json.Array [|config|] ->
       (match config with
        | Json.Object fields ->
@@ -945,7 +1193,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -955,6 +1203,7 @@ let capability_name = function
   | Db_query -> "db_query"
   | Graph_write -> "graph_write"
   | Assets -> "assets"
+  | Network _ -> "network"
 
 let reply_value = function
   | Editing_context context -> editing_context_value context
@@ -983,6 +1232,8 @@ let reply_value = function
   | Page_renamed -> Json.Bool true
   | Asset_written | Asset_deleted -> Json.Null
   | Asset_data value | Asset_entries value -> value
+  | Network_response response -> network_response_value response
+  | Network_stream_started stream_id -> Json.Object ["streamId", Json.Number (float_of_int stream_id)]
 
 let program actions =
   let rec loop count bytes = function

@@ -67,12 +67,44 @@ export interface UpdateBlockOptions {
   properties?: Record<string, PropertyValue | null>
 }
 
+export interface NetworkRequest {
+  readonly url: string
+  readonly method?:
+    | 'GET'
+    | 'POST'
+    | 'PUT'
+    | 'PATCH'
+    | 'DELETE'
+    | 'HEAD'
+    | string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly body?: string
+}
+export interface NetworkResponse {
+  readonly status: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: string
+}
+export interface NetworkStreamHandlers {
+  readonly onResponse?: (response: {
+    status: number
+    headers: Readonly<Record<string, string>>
+  }) => unknown
+  readonly onChunk?: (chunk: string) => unknown
+  readonly onDone?: (result: { truncated: boolean }) => unknown
+  readonly onError?: (error: { error: string }) => unknown
+}
+export interface NetworkStreamHandle {
+  readonly streamId: number
+}
+
 const capabilityNames = [
   'editor_read',
   'editor_command',
   'graph_read',
   'db_query',
   'graph_write',
+  'network',
 ] as const
 
 export type QuickjsCapability = (typeof capabilityNames)[number]
@@ -197,6 +229,8 @@ export interface QuickjsHost {
   getHostInfo(): Promise<Data>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  networkFetch(request: Data): Promise<Data>
+  networkFetchStream(request: Data): Promise<Data>
 }
 
 export interface SettingSchemaEntry {
@@ -1177,14 +1211,21 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'settings' | 'theme' | 'graph' | 'key'
+type EventKind = 'settings' | 'theme' | 'graph' | 'key' | 'network'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   settings: [],
   theme: [],
   graph: [],
   key: [],
+  network: [],
 }
-const eventSubscribed: Record<EventKind, boolean> = { settings: false, theme: false, graph: false, key: false }
+const eventSubscribed: Record<EventKind, boolean> = {
+  settings: false,
+  theme: false,
+  graph: false,
+  key: false,
+  network: false,
+}
 
 function onHostEvent(
   kind: EventKind,
@@ -1206,6 +1247,169 @@ function onHostEvent(
   })
 }
 
+
+const networkMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']
+const forbiddenNetworkHeaders = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'proxy-authorization',
+])
+
+function networkRequest(value: unknown): Data {
+  const copy = data(value)
+  if (!copy || typeof copy !== 'object' || Array.isArray(copy))
+    failure('Invalid_request')
+  const input = copy as Record<string, unknown>
+  for (const key of Object.keys(input)) {
+    if (!['url', 'method', 'headers', 'body'].includes(key))
+      failure('Invalid_request')
+  }
+  const authority =
+    typeof input.url === 'string'
+      ? /^https?:\/\/([^/?#]*)/i.exec(input.url)?.[1]
+      : undefined
+  if (
+    typeof input.url !== 'string' ||
+    authority === undefined ||
+    authority.length === 0 ||
+    !/^[A-Za-z0-9._:[\]-]+$/.test(authority)
+  )
+    failure('Invalid_request')
+  if (bytes(input.url) > 2048) failure('Resource_limit')
+  const method =
+    input.method === undefined ? 'GET' : String(input.method).toUpperCase()
+  if (!networkMethods.includes(method)) failure('Invalid_request')
+  const headers: Record<string, string> = Object.create(null)
+  if (input.headers !== undefined) {
+    if (
+      !input.headers ||
+      typeof input.headers !== 'object' ||
+      Array.isArray(input.headers)
+    )
+      failure('Invalid_request')
+    const entries = Object.entries(input.headers as Record<string, unknown>)
+    if (entries.length > 32) failure('Resource_limit')
+    const seen = new Set<string>()
+    for (const [name, headerValue] of entries) {
+      if (
+        !/^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$/.test(name) ||
+        bytes(name) > 64 ||
+        typeof headerValue !== 'string' ||
+        /[\u0000-\u001f\u007f]/.test(headerValue)
+      )
+        failure('Invalid_request')
+      if (bytes(headerValue) > 2048) failure('Resource_limit')
+      const lower = name.toLowerCase()
+      if (forbiddenNetworkHeaders.has(lower) || seen.has(lower))
+        failure('Invalid_request')
+      seen.add(lower)
+      headers[name] = headerValue
+    }
+  }
+  if (input.body !== undefined) {
+    if (typeof input.body !== 'string') failure('Invalid_request')
+    if (bytes(input.body) > 24 * 1024) failure('Resource_limit')
+  }
+  const wire: Record<string, unknown> = { url: input.url, method, headers }
+  if (typeof input.body === 'string') wire.body = input.body
+  return data(wire)
+}
+
+function networkResponse(value: unknown): NetworkResponse {
+  const copy = data(value)
+  if (!copy || typeof copy !== 'object' || Array.isArray(copy))
+    failure('Invalid_request')
+  const input = copy as Record<string, unknown>
+  if (
+    typeof input.status !== 'number' ||
+    !Number.isInteger(input.status) ||
+    !input.headers ||
+    typeof input.headers !== 'object' ||
+    Array.isArray(input.headers) ||
+    typeof input.body !== 'string'
+  )
+    failure('Invalid_request')
+  return surface({
+    status: input.status,
+    headers: surface({ ...(input.headers as Record<string, string>) }),
+    body: input.body,
+  })
+}
+
+type NetworkStreamHandlerCopy = {
+  onResponse?: NetworkStreamHandlers['onResponse']
+  onChunk?: NetworkStreamHandlers['onChunk']
+  onDone?: NetworkStreamHandlers['onDone']
+  onError?: NetworkStreamHandlers['onError']
+}
+const networkStreams = new Map<number, NetworkStreamHandlerCopy>()
+let networkEventsReady: Promise<void> | null = null
+
+function networkStreamHandlers(value: unknown): NetworkStreamHandlerCopy {
+  if (value === undefined) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    failure('Invalid_request')
+  const input = value as Record<string, unknown>
+  const copy: NetworkStreamHandlerCopy = {}
+  for (const key of Object.keys(input)) {
+    if (!['onResponse', 'onChunk', 'onDone', 'onError'].includes(key))
+      failure('Invalid_request')
+    const handler = input[key]
+    if (typeof handler !== 'function') failure('Invalid_request')
+    if (key === 'onResponse')
+      copy.onResponse = handler as NetworkStreamHandlers['onResponse']
+    else if (key === 'onChunk')
+      copy.onChunk = handler as NetworkStreamHandlers['onChunk']
+    else if (key === 'onDone')
+      copy.onDone = handler as NetworkStreamHandlers['onDone']
+    else copy.onError = handler as NetworkStreamHandlers['onError']
+  }
+  return copy
+}
+
+async function dispatchNetworkStreamEvent(
+  payload: Record<string, unknown>
+): Promise<void> {
+  const streamId = payload.streamId
+  if (typeof streamId !== 'number' || !Number.isInteger(streamId)) return
+  const handlers = networkStreams.get(streamId)
+  if (!handlers) return
+  const type = payload.type
+  if (type === 'response' && handlers.onResponse) {
+    await handlers.onResponse({
+      status: typeof payload.status === 'number' ? payload.status : 0,
+      headers: surface({
+        ...((payload.headers || {}) as Record<string, string>),
+      }),
+    })
+  } else if (type === 'chunk' && handlers.onChunk) {
+    await handlers.onChunk(typeof payload.chunk === 'string' ? payload.chunk : '')
+  } else if (type === 'done') {
+    networkStreams.delete(streamId)
+    if (handlers.onDone) await handlers.onDone({ truncated: payload.truncated === true })
+  } else if (type === 'error') {
+    networkStreams.delete(streamId)
+    if (handlers.onError) {
+      await handlers.onError({
+        error:
+          typeof payload.error === 'string'
+            ? payload.error
+            : 'network request failed',
+      })
+    }
+  }
+}
+
+function ensureNetworkEvents(): Promise<void> {
+  if (!networkEventsReady) {
+    networkEventsReady = onHostEvent('network', (payload) =>
+      dispatchNetworkStreamEvent(payload)
+    )
+  }
+  return networkEventsReady
+}
 
 async function registerSurfaceWithKind(
   kind: 'panel' | 'popup',
@@ -1569,6 +1773,41 @@ export const logseq = surface({
       )
         failure('Unsupported')
       return call((host) => host.updateSetting(key, copy))
+    },
+  }),
+  Network: surface({
+    /* Host-mediated non-streaming fetch. The request is performed inside the
+       current invocation and is therefore intentionally short-timeout and
+       small-response; use fetchStream for LLM-length or incremental output. */
+    async fetch(request: NetworkRequest): Promise<NetworkResponse> {
+      const wire = networkRequest(request)
+      return networkResponse(await call((host) => host.networkFetch(wire)))
+    },
+    /* Start a host-owned streaming request. The returned promise resolves
+       when the host accepts and registers the stream, not when the response
+       finishes. Response/chunk/done/error notifications arrive as later
+       network event invocations after the initiating invocation retires. */
+    async fetchStream(
+      request: NetworkRequest,
+      handlers: NetworkStreamHandlers = {}
+    ): Promise<NetworkStreamHandle> {
+      const wire = networkRequest(request)
+      const callbacks = networkStreamHandlers(handlers)
+      await ensureNetworkEvents()
+      const reply = data(await call((host) => host.networkFetchStream(wire)))
+      if (
+        !reply ||
+        typeof reply !== 'object' ||
+        Array.isArray(reply) ||
+        typeof (reply as Record<string, unknown>).streamId !== 'number' ||
+        !Number.isInteger(
+          (reply as Record<string, unknown>).streamId as number
+        )
+      )
+        failure('Invalid_request')
+      const streamId = (reply as Record<string, unknown>).streamId as number
+      networkStreams.set(streamId, callbacks)
+      return surface({ streamId })
     },
   }),
   UI: surface({

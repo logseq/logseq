@@ -21,7 +21,7 @@ interface PortablePluginInfo {
 }
 
 type QuickjsCapability =
-  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write'
+  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'network'
 ```
 
 For example, in a plugin using the QuickJS SDK entry:
@@ -217,6 +217,26 @@ properties. Use `getPage` with `graph_read` for the full page entity.
   are `Unsupported`; this slice does not change schemas. Upsert options
   `reset`/`entityId` may be omitted or false; true is `Unsupported`.
 
+## Network
+
+`Network.fetch(request)` performs a bounded host-mediated HTTP(S) request inside
+the current invocation and resolves `{ status, headers, body }`. The request is
+`{ url, method?, headers?, body? }`; methods are `GET`, `POST`, `PUT`, `PATCH`,
+`DELETE`, and `HEAD`. URLs, headers, and bodies are validated locally and again
+by the broker. The manifest must grant `network` and declare matching domains;
+redirects are returned rather than followed across the allowlist. The v1
+non-streaming response body is capped at 24 KiB and the timeout at 8 seconds.
+
+`Network.fetchStream(request, handlers)` registers a longer-lived stream and
+resolves only `{ streamId }`; it is not a completion promise. `onResponse`,
+`onChunk`, `onDone`, and `onError` run in later `network` event invocations
+after the initiating invocation retires. Stream chunks are at most 8 KiB, the
+stream body at most 1 MiB, and the transport timeout is 120 seconds. The v1
+platform transport buffers the wire response before emitting ordered protocol
+chunks; the event lifecycle is streaming, but time-to-first-byte is not yet
+incremental. See
+`docs/agent-guide/proposed/architecture/2026-12-05-plugin-network-capability.md`.
+
 All calls use the existing runtime/value budgets. The broker validates grants
 before entering the service. Application services capture the graph and editor
 context, prepare references/operations, then recheck context and invocation
@@ -279,7 +299,7 @@ for these reads without renumbering existing operations.
 
 Not implemented by this target: batch insertion and unlisted block/page options,
 settings, subscriptions, plugin installation/discovery,
-toolbar/panel/custom renderers, network/timers/files/Git, and browser or OS
+toolbar/panel/custom renderers, timers/files/Git, and browser or OS
 window APIs. DOM, CSS injection, WebView, iframe, and ReactDOM fallbacks are not
 part of the portable target. Unsupported calls must not be interpreted as
 successful no-ops. DB evaluator CPU budgets and true query cancellation remain
