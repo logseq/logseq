@@ -1929,6 +1929,14 @@ and run_command st repo (cid : string) =
       close st; st.svs.Svs.show_data cid (List.nth_opt (target_uuids st) 0)
   | "dev/recompute-checksum" | "dev/export-client-ops-sqlite" ->
       close st; st.svs.Svs.export_data cid None
+  | "dev/performance-debug" ->
+      let on =
+        match Ui_services.storage_get "dev-performance-bar" with
+        | Some "true" | Some "1" -> true
+        | _ -> false
+      in
+      Ui_services.storage_set "dev-performance-bar" (if on then "false" else "true");
+      close st
   | "dev/gc-graph" ->
       close st;
       Option.iter (fun repo -> ignore (st.svs.Svs.invoke "thread-api/gc-graph"

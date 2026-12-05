@@ -8,17 +8,25 @@ open Lui_elements
 
 let performance_bar_height = 29
 
+(* hidden by default — the cmdk "(Dev) Toggle performance debug bar"
+   command flips the storage flag; any model update re-evaluates this *)
 let performance_bar () =
-  column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
-    ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
-    ~background:"var(--ls-primary-background-color)"
-    [ box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" []
-    ; Ui_components.native_performance
-        ~label:(I18n.t "profiler.native/metrics-dialog-label")
-        ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
-        ~idle:(I18n.t "profiler.native/fps-idle-label")
-        ~measuring:(I18n.t "profiler.native/fps-measuring-label")
-        ~format_fps:(I18n.t1 "profiler.native/fps-label") () ]
+  reactive
+    (fun (_m : Model.t) ->
+      match Ui_services.storage_get "dev-performance-bar" with
+      | Some "true" | Some "1" ->
+          column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
+            ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
+            ~background:"var(--ls-primary-background-color)"
+            [ box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" []
+            ; Ui_components.native_performance
+                ~label:(I18n.t "profiler.native/metrics-dialog-label")
+                ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
+                ~idle:(I18n.t "profiler.native/fps-idle-label")
+                ~measuring:(I18n.t "profiler.native/fps-measuring-label")
+                ~format_fps:(I18n.t1 "profiler.native/fps-label") () ]
+      | _ -> box ~key:"native-performance-bar-off" ~height:0 ~display:`none [])
+    (Runtime.model_signal ())
 
 let pdf_container () =
   Lui_elements.scoped (fun context ->
