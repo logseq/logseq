@@ -397,6 +397,54 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
             | None -> box ~key:(key ^ "-empty") ~grow:1. []);
        ])
 
+(* ---------- floating layer ---------- *)
+
+let floating_card st (f : L.floating) : t =
+  let leaf = f.L.flo_leaf in
+  let tab =
+    match List.find_opt (fun tb -> tb.L.tab_id = leaf.L.active) leaf.L.tabs with
+    | Some tb -> tb
+    | None -> (
+        match leaf.L.tabs with
+        | tb :: _ -> tb
+        | [] -> { L.tab_id = -1; payload = L.Home; scroll = 0. })
+  in
+  let title = payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.payload in
+  let origin = ref None in
+  box ~key:(Printf.sprintf "flo-%d" f.flo_id)
+    ~data_attrs:
+      [ ( "style"
+        , Printf.sprintf
+            "position:absolute;left:%dpx;top:%dpx;width:%dpx;height:%dpx;z-index:%d;             background:var(--ls-primary-background-color,hsl(var(--background)));             border:1px solid hsl(var(--border));border-radius:8px;pointer-events:auto;             box-shadow:0 8px 30px rgb(0 0 0 / 0.18);display:flex;flex-direction:column;overflow:hidden"
+            (int_of_float f.x) (int_of_float f.y) (int_of_float f.w) (int_of_float f.h) (40 + f.z) ) ]
+    [ row ~key:(Printf.sprintf "floh-%d" f.flo_id) ~height:30 ~min_height:30
+        ~cross:`center ~main:`space_between ~padding_horizontal:8
+        ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
+        ~pointer_capture:true
+        ~on_pointer_down:(fun (d : pointer_detail) ->
+          if d.button = 0 then origin := Some (d.x, d.y, f.x, f.y))
+        ~on_pointer_move:(fun (d : pointer_detail) ->
+          match !origin with
+          | Some (ox, oy, fx, fy) ->
+              let nx = fx +. (d.x -. ox) in
+              let ny = fy +. (d.y -. oy) in
+              if nx <> f.x || ny <> f.y then
+                Layout_state.apply st (fun l ->
+                  L.move_floating l f.flo_id ~x:(Float.max 0. nx) ~y:(Float.max 0. ny))
+          | None -> ())
+        ~on_pointer_up:(fun _ -> origin := None)
+        ~on_pointer_cancel:(fun _ -> origin := None)
+        [ text ~key:(Printf.sprintf "flot-%d" f.flo_id) ~value:title ~font_size:"12px"
+            ~foreground:"hsl(var(--muted-foreground))" []
+        ; close_btn ~key:(Printf.sprintf "flox-%d" f.flo_id)
+            ~on_press:(fun () -> Layout_state.close_floating st f.flo_id) ]
+    ; box ~key:(Printf.sprintf "flob-%d" f.flo_id) ~grow:1. ~min_height:0
+        ~data_attrs:[ ("style", "overflow:hidden") ]
+        [ pane_body st leaf tab ] ]
+
+let floating_overlay st (layout : L.t) : t list =
+  List.map (floating_card st) layout.L.floating
+
 (* the main leaf's tab strip, mounted in the window header *)
 let main_tab_strip st : t =
   reactive
@@ -420,7 +468,13 @@ let render st ~main_content : t =
         | (l :: _) :: _ -> l.L.leaf_id
         | _ -> -1
       in
-      render_node st ~main_leaf_id ~main_content layout.L.root)
+      Ui_components.with_props [ Ui_components.Prop.position `relative ]
+        (box ~key:"tiling-root" ~grow:1. ~min_height:0
+           ~data_attrs:[ ("style", "position:relative;display:flex;flex-direction:column") ]
+           [ render_node st ~main_leaf_id ~main_content layout.L.root
+           ; box ~key:"flo-layer"
+               ~data_attrs:[ ("style", "position:absolute;inset:0;pointer-events:none") ]
+               (floating_overlay st layout) ] ))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
 
