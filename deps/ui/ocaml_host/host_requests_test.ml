@@ -2633,8 +2633,7 @@ let () = with_test_entry (fun () ->
     check "Absent credentials must resolve; unavailable platforms must reject"
       (match Host_platform.is_macos, !result with
        | true, Some (Ok None)
-       | false, Some (Error (Platform.Credential_storage_error _
-                             | Platform.Credential_storage_unsupported)) -> true
+       | false, Some (Error Platform.Credential_storage_unsupported) -> true
        | _ -> false));
   print_endline "native keychain completion and Unicode account: OK")
 
