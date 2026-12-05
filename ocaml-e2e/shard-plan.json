@@ -604,6 +604,11 @@
       "file": "test_graph.js",
       "slow": false,
       "estSecs": 0.0010247980000000002
+    },
+    {
+      "file": "test_rtc_shared_basic.js",
+      "slow": false,
+      "estSecs": 70.8
     }
   ]
 }

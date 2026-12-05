@@ -605,6 +605,26 @@ let mime_of_ext ext =
   | "pdf" -> "application/pdf"
   | _ -> "application/octet-stream"
 
+(* plugin writes (scene/cover saves) rewrite asset files in place —
+   re-resolve the object url for any mounted sig whose file stem matches *)
+let () =
+  Asset_store.on_asset_written := (fun ~repo:r ~name ->
+    if r = repo () then
+      match String.index_opt name '.' with
+      | Some i when i > 0 ->
+          let stem = String.sub name 0 i in
+          (match Hashtbl.find_opt asset_url_sigs stem with
+           | Some st ->
+               let mime = mime_of_ext (String.sub name (i + 1) (String.length name - i - 1)) in
+               ignore
+                 ((let ( let* ) p f = Js.Promise.then_ f p in
+                   let* url = Asset_store.object_url ~repo:r ~name ~mime in
+                   Runtime.signal_set st url;
+                   Js.Promise.resolve ())
+                  |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+           | None -> ())
+      | _ -> ())
+
 let asset_url_sig ~mime uuid file context =
   match Hashtbl.find_opt asset_url_sigs uuid with
   | Some st -> st
@@ -717,10 +737,98 @@ let pdf_block uuid (b : Model.block) : t =
      (text ~key:("pdf-" ^ uuid) ~value:b.Model.block_title
          [])))
 
+(* whiteboard asset types map to their webview-island plugin — the
+   trust model is the pdf/media embed one: the host decides how an
+   asset type renders, the plugin never leaves its sandbox *)
+(* the host core knows nothing about concrete whiteboard types — the
+   webview layer installs the manifest-driven lookup at startup *)
+let whiteboard_plugin_lookup : (string -> string option) ref = ref (fun _ -> None)
+let whiteboard_plugin ext = !whiteboard_plugin_lookup ext
+
+let whiteboard_block uuid ext (b : Model.block) : t =
+  match whiteboard_plugin ext with
+  | None -> file_block uuid b
+  | Some plugin_id ->
+   Lui_elements.scoped (fun context ->
+      let scene = uuid ^ "." ^ ext in
+      let open_editor _ =
+        let cover =
+          match b.Model.block_cover with
+          | Some c -> "/" ^ c ^ ".png"
+          | None -> (
+              match Hashtbl.find_opt Runtime.whiteboard_cover_hints uuid with
+              | Some c -> "/" ^ c ^ ".png"
+              | None -> "")
+        in
+        Ui_services.nav_set_hash
+          (Runtime.nav_hash ("#/plugin/" ^ plugin_id ^ "/" ^ scene ^ cover))
+      in
+      (* static cover image — the plugin exports the png alongside every
+         scene save; before the first edit the file is empty and the
+         preview shows a blank framed area *)
+      (* the cover png starts as an empty file — the browser cannot decode
+         it, the img fires error and stays invisible behind the placeholder;
+         after the first export it fires load and swaps in. No db size
+         decoding: the element itself knows whether the image exists *)
+      let placeholder_style pos =
+        pos
+        ^ "align-items:center;justify-content:center;border:1.5px dashed var(--ls-border-color);border-radius:6px;color:var(--ls-secondary-text-color);font-size:13px;background:var(--ls-secondary-background-color)"
+      in
+      let placeholder_static key =
+        Logseq_el.el ~key ~tag:"div"
+          ~attrs:
+            [ "style",
+              placeholder_style "min-height:120px;display:flex;" ]
+          ~text:(I18n.t "asset/whiteboard-empty-preview") []
+      in
+      let body =
+        match b.Model.block_cover with
+        | Some cover_uuid ->
+            let file = cover_uuid ^ ".png" in
+            let st = asset_url_sig ~mime:"image/png" cover_uuid file context in
+            let status = Signal.state context.Lui_ui.ui_scheduler `loading in
+            let combined =
+              Signal.map2 (fun u s -> u, s) (Signal.value st) (Signal.value status)
+            in
+            let img =
+              Logseq_el.el ~key:("wbi-" ^ uuid) ~tag:"img"
+                ~events:"load error"
+                ~on_dom_event:(fun name _payload ->
+                  Runtime.signal_set status (if name = "load" then `ok else `broken))
+                ~attrs_signal_v:
+                  (Logseq_el.attrs_signal combined (fun (u, s) ->
+                       [ "src", u
+                       ; "style",
+                         (if s = `ok then "visibility:visible;" else "visibility:hidden;")
+                         ^ "max-width:100%;max-height:320px;object-fit:contain;display:block;background:var(--ls-secondary-background-color);min-height:120px;border-radius:6px"
+                       ; "draggable", "false" ]))
+                []
+            in
+            (* overlay sits above the img while it cannot decode (empty
+               cover) and hides itself once the first valid png loads *)
+            let overlay =
+              Logseq_el.el ~key:("wbph-" ^ uuid) ~tag:"div"
+                ~attrs_signal_v:
+                  (Logseq_el.attrs_signal (Signal.value status) (fun s ->
+                       [ "style",
+                         placeholder_style
+                           ((if s = `ok then "display:none;" else "display:flex;")
+                            ^ "position:absolute;inset:0;") ]))
+                ~text:(I18n.t "asset/whiteboard-empty-preview") []
+            in
+            Logseq_el.el ~key:("wbc-" ^ uuid) ~tag:"div"
+              ~attrs:[ "style", "position:relative" ]
+              [ img; overlay ]
+        | None -> placeholder_static ("wbph-" ^ uuid)
+      in
+      Ui_parts.pressable ~on_press:open_editor
+        (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))
+
 let content_view uuid (b : Model.block) : t =
   match b.Model.block_asset_type with
   | Some ext when is_image ext -> image_block uuid b
   | Some "pdf" -> pdf_block uuid b
+  | Some ext when whiteboard_plugin ext <> None -> whiteboard_block uuid ext b
   | _ -> file_block uuid b
 
 (* whole asset branch — .asset-block-wrap replaces .block-content inside

@@ -69,7 +69,12 @@ async function main() {
   }).then(response => response.ok);
   if (!seeded) throw new Error('seeding e2etest user rsa keys failed');
   const test = path.join(repo, 'ocaml-e2e/_build/default/native/test_native/native/test_native_rtc.js');
-  const result = spawnSync('node', ['--test', test], {
+  const args = ['--test'];
+  if (process.env.LOGSEQ_NATIVE_E2E_TEST_PATTERN) {
+    args.push('--test-name-pattern', process.env.LOGSEQ_NATIVE_E2E_TEST_PATTERN);
+  }
+  args.push(test);
+  const result = spawnSync('node', args, {
     cwd: repo,
     env: {
       ...process.env,

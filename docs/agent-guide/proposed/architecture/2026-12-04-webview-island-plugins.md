@@ -194,6 +194,51 @@ single-file artifacts because sandboxed iframes have an opaque origin —
 every subresource request would be a CORS failure — which also makes
 them work from `file://` or custom protocol handlers on native hosts.
 
+## Addendum: manifest-driven asset blocks (implemented)
+
+The first iteration hardcoded the two reference plugins in the host —
+slash commands, the extension-to-plugin routing table and the scene
+picker. That coupling was wrong: the host core must not know what
+tldraw or excalidraw are. The shipped design is declaration-driven:
+
+1. **The plugin manifest owns the type.** Each webview plugin's
+   `manifest.json` declares `assetTypes`: the file extensions it owns
+   and, per type, an optional slash creation command
+   (`create.slash`/`create.description`). `plugin_manifest.ml` validates
+   the shape; unknown keys remain hard errors.
+2. **The registry is generated, not coded.**
+   `scripts/stage-webview-plugins.sh` copies whatever plugin directories
+   carry a manifest plus a built `dist/` and generates
+   `plugins/index.json`. At startup the host fetches the index and each
+   manifest and registers instances from the declarations alone —
+   dropping a new plugin directory in is the entire integration.
+3. **Slash commands are injected.** `popups_state` renders one item per
+   declared `create` command under the PLUGINS group; the command id is
+   `wbcreate/<ext>` and dispatch is prefix-based — no per-plugin host
+   code anywhere in the chain.
+4. **Rendering routes by declaration.** `asset_dom` asks the
+   manifest-driven registry which plugin owns an asset extension; the
+   lookup reaches the native-safe shared modules through hooks, so the
+   (native-copied) editor/popup/asset modules never depend on the
+   webview layer.
+5. **Whiteboard scenes are ordinary assets.** A slash-created
+   whiteboard writes its scene to `assets/<block-uuid>.<ext>` — the same
+   shape as an uploaded file, so deletion, backup and sync behave
+   uniformly. The block renders a static cover image the plugin exports
+   alongside every save (`<cover-uuid>.png`, itself an asset so it
+   syncs), stored in the block's `logseq.property/cover` property
+   (asset-typed, hidden). Clicking the preview opens the fullscreen
+   editor at `#/plugin/<id>/<scene>/<cover>`. Before the first export
+   the block shows a placeholder driven by the img element's own
+   load/error events. Every plugin write funnels through
+   `Asset_store.write_asset`, which invalidates the object-url cache and
+   updates the owning asset block's checksum/size through the worker's
+   outliner pipeline — the checksum datoms are what asset sync keys off,
+   so edits upload without any plugin-specific machinery.
+
+The picker-based multi-board flow (`assets/whiteboards/`) remains as a
+secondary entry for opening the plugins standalone.
+
 ## Acceptance criteria
 
 - One artifact per plugin runs unmodified in the web build's sandboxed

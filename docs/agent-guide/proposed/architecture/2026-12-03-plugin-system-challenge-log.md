@@ -860,3 +860,33 @@ then verifies the runtime remains current and error-free.
 `cd deps/ui && eval $(opam env) && dune build` and
 `deps/ui/scripts/check-quickjs-sdk.sh` are green. Device verification of this
 exact post-export lifetime fix remains pending.
+||||||| 94c8bb327a
+
+## Portable themes — data validation is the runtime (2026-12-05)
+
+The first theme port exposed the central inversion from executable plugins:
+there is no activation script to debug, so malformed input either becomes a
+deterministic document error before installation or becomes silent visual
+drift. The implementation therefore keeps the typed document validator ahead
+of package storage: unknown token paths, arbitrary CSS strings, unsupported
+units, escaping asset paths and reference cycles are hard errors before a
+generation enters the catalog. Compilation resolves closed references and
+mixes into concrete colors, then activation swaps one immutable snapshot
+generation rather than mutating variables piecemeal.
+
+Two integration traps mattered. First, source palette variables are normally
+stylesheet-owned and deliberately filtered from application token overrides;
+portable themes are the single audited exception, so their palette overrides
+travel in a separate snapshot field instead of weakening ownership for every
+snapshot. Web also has to remove stale inline palette properties when a theme
+is cleared — applying the built-in snapshot alone cannot undo properties that
+the built-in generation intentionally does not mention. Second, hot reload
+must treat theme updates transactionally: invalid replacement documents leave
+the last valid installed generation visible, while valid replacements install
+a fresh generation and reapply it only after validation and compilation both
+succeed.
+
+The Night Owl package is the first end-to-end acceptance case. Its light and
+dark modes are sparse overlays over shared typography/layout values, and the
+exact document is duplicated as a validator regression fixture so grammar or
+compiler drift fails before the demo package does.

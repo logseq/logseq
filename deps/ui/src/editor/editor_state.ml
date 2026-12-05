@@ -628,10 +628,19 @@ let page_blocks () =
    linked page's fetched blocks in place of its own children — so lookups
    and visible order must consult block_embed_children for them *)
 let children_of (b : Model.block) =
-  match b.Model.block_original, b.Model.block_link with
-  | Some _, _ -> b.Model.block_children
-  | None, Some _ -> b.Model.block_embed_children
-  | None, None -> b.Model.block_children
+  let kids =
+    match b.Model.block_original, b.Model.block_link with
+    | Some _, _ -> b.Model.block_children
+    | None, Some _ -> b.Model.block_embed_children
+    | None, None -> b.Model.block_children
+  in
+  (* whiteboard cover assets are sync-only children — the preview already
+     renders the cover image inside the parent block, so the child itself
+     must never surface in the outline *)
+  match b.Model.block_cover with
+  | Some cover ->
+      List.filter (fun (c : Model.block) -> c.Model.block_uuid <> Some cover) kids
+  | None -> kids
 
 let rendered_block ~scope (b : Model.block) =
   match b.block_link, b.block_embed_children with

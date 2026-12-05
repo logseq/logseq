@@ -355,6 +355,15 @@ let send_with_publication action =
 
 (* Convenience for feature modules: update a signal state and flush so the
    DOM re-renders outside the LUI event loop (async callbacks, timers). *)
+(* creation-time cover hints: the cover property lands in the db
+   asynchronously, so a fast click right after creation would navigate
+   without the cover param and the session would never export one.
+   The creation flow registers the uuid pair here; after a reload the
+   property itself is present and the hint is simply unused. Lives here
+   because both editor_actions (writes) and asset_dom (reads) depend on
+   runtime, while they cannot depend on each other *)
+let whiteboard_cover_hints : (string, string) Hashtbl.t = Hashtbl.create 8
+
 let signal_set (state : 'a Signal.state) (v : 'a) =
   Signal.set state v;
   flush ()

@@ -1557,6 +1557,14 @@ let run_editor_cmd uuid command from to_ =
   match command with
   | "date-picker" -> open_cal (Cal_insert "") uuid caret
   | "link" | "image-link" -> open_link_form (command = "image-link") uuid from
+  | c
+    when String.length c > 9
+         && String.sub c 0 9 = "wbcreate/" ->
+      (* webview plugin asset creation — the ext is part of the command
+         id, no host-side table; rendering falls back to a plain file
+         block when no registered plugin owns the type *)
+      Editor_actions.create_whiteboard_asset
+        (String.sub c 9 (String.length c - 9))
   | "upload" ->
       (* cljs insert-command! restores the pre-slash input right after
          the steps run — the "/upload" trigger is wiped by the shared

@@ -474,13 +474,29 @@ let of_fixture fixture =
     let* _ = await_editor () in
     Js.Promise.resolve ()
   in
+  let move_caret_to_end uuid =
+    let* () = press_key "End" in
+    let* _ =
+      until "the caret at the end of the block" (fun () ->
+        let* snapshot = state () in
+        match optional snapshot "editing" with
+        | Some editor
+          when string editor "uuid" = uuid
+               && int editor "caret" = String.length (string editor "text") ->
+            Js.Promise.resolve (Some ())
+        | _ -> Js.Promise.resolve None)
+    in
+    Js.Promise.resolve ()
+  in
+
   let open_last_block () =
     let* page = page () in
     let* _ = match last_block (list page "blocks") with
       | None ->
           let page_uuid = require "current page UUID" (uuid page) in
           let* () = click "parentBlockUuid" (Json.string page_uuid) in
-          await_editor ()
+          let* editor = await_editor () in
+          move_caret_to_end (string editor "uuid")
       | Some block ->
           let uuid = string block "uuid" in
           let* snapshot = state () in
@@ -488,7 +504,8 @@ let of_fixture fixture =
             | Some editor when string editor "uuid" = uuid -> Js.Promise.resolve ()
             | _ -> click "identifier" (Json.string ("block-content-" ^ uuid))
           in
-          await_editor ~uuid ()
+          let* _ = await_editor ~uuid () in
+          move_caret_to_end uuid
     in
     Js.Promise.resolve ()
   in
@@ -502,7 +519,7 @@ let of_fixture fixture =
         (fun node -> retained_identifier node = Some ("block-content-" ^ uuid))
         (fun node -> retained_identifier node = Some "main-content-container")) in
     let* _ = await_editor ~uuid () in
-    Js.Promise.resolve ()
+    move_caret_to_end uuid
   in
   let input_text text =
     let* _ = await_editor () in

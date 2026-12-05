@@ -144,15 +144,28 @@ let rec ensure_dir p dir =
            let* () = ensure_dir p parent in
            pfs_mkdir p dir)
 
+let url_cache : (string, string) Hashtbl.t = Hashtbl.create 17
+
+let cache_key repo name = repo ^ "|" ^ name
+
+(* rewritten files must not keep serving their stale object URL —
+   write_asset is the single funnel for asset writes, so invalidation
+   lives here; asset_dom registers the hook to re-resolve mounted sigs *)
+let on_asset_written : (repo:string -> name:string -> unit) ref =
+  ref (fun ~repo:_ ~name:_ -> ())
+
 let write_asset ~repo ~name ~u8 =
   match Js.Undefined.toOption window_pfs with
   | None ->
       Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
       (* parent of the full path, not just the assets root: plugin asset
-         files can live in subdirectories (whiteboards/x.excalidraw) *)
+         files can live in subdirectories (boards/x.ext) *)
       let* () = ensure_dir p (Filename.dirname (asset_path repo name)) in
-      pfs_write p (asset_path repo name) u8
+      let* () = pfs_write p (asset_path repo name) u8 in
+      Hashtbl.remove url_cache (cache_key repo name);
+      !on_asset_written ~repo ~name;
+      Js.Promise.resolve ()
 
 (* directory listing inside the assets tree; [path] is assets-relative,
    "" lists the assets root. Rejects when the directory does not exist —
@@ -202,12 +215,9 @@ let backup_entries ~repo =
 
 (* (repo,name) -> object URL, cached so re-renders reuse it; revoked in
    delete_asset *)
-let url_cache : (string, string) Hashtbl.t = Hashtbl.create 17
 
 external make_url : Webapi.Blob.t -> string = "createObjectURL"
   [@@mel.scope "URL"]
-
-let cache_key repo name = repo ^ "|" ^ name
 
 let clear_url ~repo ~name =
   let k = cache_key repo name in

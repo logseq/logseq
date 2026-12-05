@@ -20,6 +20,17 @@ let rasterize_display Grayscale = Text.rasterize
 external register_font_directory : string -> unit = "logseq_native_register_fonts"
 let register_font_directories = List.iter register_font_directory
 
+(* Portable theme font assets register per file through fontconfig.
+   fontconfig has no removal API: files stay resolvable for the process
+   lifetime, so unregistration is a deliberate no-op here. Inactive
+   themes' families are never referenced by the active generation's
+   typography, so the residue is invisible unless two themes pin the
+   same family name to different files. *)
+external register_font_file : string -> unit = "logseq_native_register_font_file"
+
+let register_font_files = List.iter register_font_file
+let unregister_font_files _ = ()
+
 module Shell = struct
   include Lui_shell_linux
 

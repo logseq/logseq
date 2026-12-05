@@ -89,7 +89,7 @@ let copy_image_to_clipboard asset_uuid =
 let area_display (b : Model.block) context : Lui_elements.t =
   let open Lui_elements in
   let st = hl_img_sig b context in
-  reactive ~equal:( = ) (fun r ->
+  reactive ~equal:( = ) (fun (r : hl_img option) ->
       match r with
       | None -> spacer ~key:"hla-none" ~height:0 ~grow:0. []
       | Some r ->

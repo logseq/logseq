@@ -406,6 +406,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   ; block_icon = Node_icon.own w
   ; block_tag_icons = Node_icon.inherited tag_entries
   ; block_reactions = reactions_of_wire w
+  ; block_reactions_loaded = Wire.get w "block.temp/reactions" <> None
   ; block_reaction_users = reaction_users_of_wire w
   ; block_created_by = comment_author_of_wire w
   ; block_created_at =
@@ -437,6 +438,13 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
            | Some (Wire.Bool true) -> Some (min (level + 1) 6)
            | _ -> None))
   ; block_default_collapsed = false
+  ; block_cover =
+      (match Wire.get w "logseq.property/cover" with
+       | Some v ->
+           (match Wire.get v "block/uuid" with
+            | Some (Wire.Uuid u) -> Some u
+            | _ -> Wire.map_get_string w "logseq.property/cover")
+       | None -> None)
   ; block_asset_type = Wire.map_get_string w "logseq.property.asset/type"
   ; block_asset_url =
       Wire.map_get_string w "logseq.property.asset/external-url"

@@ -1370,6 +1370,11 @@ let () =
    else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
+  (* Portable theme generations register their font assets per file while
+     active; the package store owns the lifecycle, the platform owns the
+     font system. *)
+  Plugin_packages.register_font_files_hook := Host_platform.register_font_files;
+  Plugin_packages.unregister_font_files_hook := Host_platform.unregister_font_files;
   let linux = Host_platform.platform_code = 4 in
   let sdl_prefers_dark () =
     Sdl3.Sdl.SystemTheme.get () = Sdl3.Sdl.system_theme_dark
@@ -1754,7 +1759,19 @@ let () =
                          s.Lui_scene.width <- width
                      | _ ->
                          s.Lui_scene.glyphs <- List.rev retained_glyphs;
-                         s.Lui_scene.ops <- s.Lui_scene.ops @ caret @ !paint_metrics s;
+                         (* The theme scene (wallpaper/veil) paints below
+                            every application op; the overlay cache key
+                            carries the theme generation, so a generation
+                            or mode swap recomputes it. *)
+                         let below =
+                           Theme_scene.scene_ops
+                             ~width:(float_of_int s.Lui_scene.width)
+                             ~height:(float_of_int s.Lui_scene.height)
+                             (Ui_theme.snapshot
+                                (if Theme_vars.current_dark () then Ui_theme.Dark
+                                 else Ui_theme.Light)).scene
+                         in
+                         s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ !paint_metrics s;
                          Host_interaction.seal_overlay s;
                          Lui_scene.touch s;
                          cached_overlay := Some
@@ -1954,10 +1971,52 @@ let () =
     let bounds = Host_interaction.content_bounds ~store:(store_of ()) ~rect_of:engine_rect id in
     Hashtbl.replace content_bounds id bounds; bounds
   in
+  let rec clip_paint_ancestors id frame =
+    match Lui_store.parent (store_of ()) id with
+    | None -> frame
+    | Some parent ->
+        let kind = Lui_store.kind (store_of ()) parent in
+        let frame =
+          if Lui_paint.clips kind (store_of ()) parent then
+            Lui_scene.rect_intersect frame (shifted_rect parent)
+          else frame
+        in
+        if Lui_paint.popup_kind kind then frame
+        else clip_paint_ancestors parent frame
+  in
+  let rec clipped_before_scroll id =
+    match Lui_store.parent (store_of ()) id with
+    | None -> false
+    | Some parent ->
+        let kind = Lui_store.kind (store_of ()) parent in
+        if Lui_window.Ui.scrollable (store_of ()) parent then false
+        else if
+          (match Lui_store.string_prop (store_of ()) parent "overflow" with
+           | Some ("hidden" | "clip") -> true
+           | _ -> false)
+        then true
+        else if Lui_paint.popup_kind kind then false
+        else clipped_before_scroll parent
+  in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
-    Ui.set_scroll_cap ui id y;
+    let cap_y =
+      match Lui_store.kind (store_of ()) id with
+      | "virtual-list" ->
+          (match Lui_host.layout_virtual_extent (Option.get !host_cell) id with
+           | Some extent ->
+               let rect = engine_rect id in
+               if rect.Lui_scene.h +. 1. < extent || clipped_before_scroll id then
+                 match Lui_host.layout_virtual_view (Option.get !host_cell) id with
+                 | Some (_, visible) when visible > 0. ->
+                     Some (Float.max 0. (extent -. visible))
+                 | _ -> None
+               else Some 0.
+           | None -> Some y)
+      | _ -> Some y
+    in
+    Option.iter (Ui.set_scroll_cap ui id) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -2512,7 +2571,9 @@ let () =
       if er.Lui_scene.h < 1. || er.Lui_scene.w < 1. then
         Some (0., vh *. 0.62)
       else
-        let clip = Lui_scene.rect_intersect shifted frame in
+        let clip =
+          clip_paint_ancestors id (Lui_scene.rect_intersect shifted frame)
+        in
         Some
           ( (* Mount rows at the new pixel offset on the first DPI relayout. *)
             (Ui.scroll_offset ui id *. scroll_scale_ratio ())
@@ -2774,12 +2835,7 @@ let () =
     let layout = Lui_store.layout_rev store and invalidations = Lui_host.invalidation_count host in
     let old_layout, old_invalidations, old_scroll = !populate_revision in
     if old_layout <> layout || old_invalidations <> invalidations then begin
-      Host_interaction.Node_ids.iter (fun id ->
-        let cr = engine_rect id in
-        let _, _, right, bottom = content_box id in
-        let x,y = Host_interaction.scroll_extent cr ~right ~bottom in
-        Ui.set_scroll_cap ui id y;
-        Ui.set_scroll_cap_x ui id x) geometry_nodes.scrollables;
+      Host_interaction.Node_ids.iter update_scroll_caps geometry_nodes.scrollables;
       let drag_regions = Native_window.drag_regions ~candidates:geometry_nodes.drag_candidates
         ~store ~rect_of:engine_rect
         ~scale:!backing_scale ~blocked:[] in
@@ -2884,7 +2940,84 @@ let () =
     && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
     && selection_bar_chrome_active ()
   in
-  let handle_input input =
+  let scrollbar_drag = ref None in
+  let scrollbar_metrics scroll =
+    let cap = Ui.scroll_cap ui scroll in
+    let r = shifted_rect scroll in
+    let _, top, _, bottom = content_box scroll in
+    let extent = Float.min 1. (r.Lui_scene.h /. Float.max 0.001 (bottom -. top)) in
+    if cap <= 0.001 || extent >= 1. then None
+    else
+      let thumb =
+        Float.max (Lui_theme.scrollbar_min_thumb *. !scale_cell) (r.Lui_scene.h *. extent)
+      in
+      Some (r, thumb, cap)
+  in
+  let scrollbar_hit x y =
+    let sx = x *. !scale_cell and sy = y *. !scale_cell in
+    let gutter = (Lui_theme.scrollbar_width +. Lui_theme.scrollbar_margin) *. !scale_cell in
+    hit_path ~spatial:(spatial_index ()) store rects ~x:sx ~y:sy
+    |> List.find_opt (fun scroll ->
+      Ui.scrollable store scroll
+      &&
+      match scrollbar_metrics scroll with
+      | Some (r, _, _) ->
+          sx >= r.Lui_scene.x +. r.Lui_scene.w -. gutter
+          && sx <= r.Lui_scene.x +. r.Lui_scene.w
+          && sy >= r.Lui_scene.y && sy <= r.Lui_scene.y +. r.Lui_scene.h
+      | None -> false)
+  in
+  let scrollbar_apply scroll grab y =
+    match scrollbar_metrics scroll with
+    | Some (r, thumb, cap) ->
+        let usable = Float.max 1. (r.Lui_scene.h -. thumb) in
+        let ratio = (y *. !scale_cell -. r.Lui_scene.y -. grab) /. usable in
+        let target = Float.max 0. (Float.min cap (ratio *. cap)) in
+        Ui.scroll_to ui store scroll target
+    | None -> []
+  in
+  let handle_scrollbar_input input =
+    match input with
+    | Input.Move (_, y) when !scrollbar_drag <> None ->
+        (match !scrollbar_drag with
+         | Some (scroll, grab) when Lui_store.mem store scroll ->
+             Some (scrollbar_apply scroll grab y)
+         | _ -> scrollbar_drag := None; Some [])
+    | Input.Button_up (x, y, Input.Left, _) when !scrollbar_drag <> None ->
+        let state = !scrollbar_drag in
+        scrollbar_drag := None;
+        let scroll_actions =
+          match state with
+          | Some (scroll, grab) when Lui_store.mem store scroll ->
+              scrollbar_apply scroll grab y
+          | _ -> []
+        in
+        let pointer_actions =
+          Ui.handle ~spatial:(spatial_index ()) ~on_component_input ui store rects
+            (Input.Move (x, y))
+        in
+        Some (scroll_actions @ pointer_actions)
+    | Input.Button_down (_, _, (Input.Middle | Input.Right), _, _) when !scrollbar_drag <> None ->
+        scrollbar_drag := None;
+        Some []
+    | Input.Button_down (x, y, Input.Left, _, _) ->
+        (match scrollbar_hit x y with
+         | None -> None
+         | Some scroll ->
+             (match scrollbar_metrics scroll with
+              | None -> None
+              | Some (r, thumb, cap) ->
+                  let dy = y *. !scale_cell -. r.Lui_scene.y in
+                  let usable = Float.max 1. (r.Lui_scene.h -. thumb) in
+                  let top = usable *. Ui.scroll_offset ui scroll /. cap in
+                  let grab =
+                    if dy >= top && dy <= top +. thumb then dy -. top else thumb /. 2.
+                  in
+                  scrollbar_drag := Some (scroll, grab);
+                  Some (scrollbar_apply scroll grab y)))
+    | _ -> None
+  in
+  let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
          Native_embed.with_entry_lock Editor_keys.cancel_pending_vertical
@@ -3063,6 +3196,11 @@ let () =
             | _ -> true) actions
         else actions
       | _ -> Ui.handle ~on_component_input ui store rects input
+  in
+  let handle_input input =
+    match handle_scrollbar_input input with
+    | Some actions -> actions
+    | None -> handle_input_without_scrollbar input
   in
   (* Swift spine contract stand-in: the Swift host fires "lazy-mount"
      on row spacers scrolling into view and "virt-end" when a virt list
@@ -3278,6 +3416,7 @@ let () =
         | FrameChanged _ -> "FrameChanged"
         | Load _ -> "Load"
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
+        | FrameChanged _ -> "FrameChanged"
       in
       let node = Lui_protocol.event_node ev in
       (match Lui_store.string_prop store node "style-class" with
@@ -4629,6 +4768,7 @@ let () =
              let px = x *. !scale_cell and py = y *. !scale_cell in
              if px >= r.Lui_scene.x && px < r.Lui_scene.x +. r.Lui_scene.w
                 && py >= r.Lui_scene.y && py < r.Lui_scene.y +. r.Lui_scene.h
+                && not (Ui.scroll_cap ui scroll > 0.001 && edge_scroll_in_gutter x scroll)
              then begin
                lb_pan_scroll := scroll;
                lb_pan_start := (x, y);
@@ -4751,9 +4891,17 @@ let () =
         set_window_thumb scroll (if thumb then Some (list, scroll, offset) else None);
         true in
       let on_scroll x y =
-        List.mem scroll
-          (hit_path ~spatial:(spatial_index ()) store rects
-             ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) in
+        let path =
+          hit_path ~spatial:(spatial_index ()) store rects
+            ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)
+        in
+        let rec overlay_before_scroll = function
+          | [] -> false
+          | id :: _ when id = scroll -> false
+          | id :: rest ->
+              Lui_query.presented_overlay store id || overlay_before_scroll rest
+        in
+        (not (overlay_before_scroll path)) && List.mem scroll path in
       let track () =
         let r = shifted_rect scroll in
         let _, top, _, bottom = content_box scroll in
@@ -6397,6 +6545,10 @@ let () =
     | Navigate path ->
         Native_embed.with_entry_lock (fun () ->
           Ui_services.nav_set_hash (Runtime.nav_hash path));
+        Some input_reply
+    | Rtc running ->
+        Native_embed.with_entry_lock (fun () ->
+          if running then Rtc_ops.start (Runtime.repo ()) else Rtc_ops.stop ());
         Some input_reply
     | Wait (after_frame, _) ->
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame

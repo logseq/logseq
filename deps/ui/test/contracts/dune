@@ -16,6 +16,13 @@
  (modules block_drag_test)
  (libraries logseq_ui_shared))
 
+(test
+ (name theme_document_test)
+ (modules theme_document_test)
+ (deps night-owl-theme.json)
+ (modes native)
+ (libraries logseq_ui_contracts logseq_ui_shared yojson))
+
 (melange.emit
  (target task_web_test)
  (modules task_web_test)

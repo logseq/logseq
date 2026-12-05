@@ -30,6 +30,15 @@ let register_font_directories directories =
       Out_channel.with_open_bin (path name) (fun out -> output_string out data)) files;
     register_font_directory dir
 
+(* Portable theme font assets register per file while their generation is
+   active. CoreText supports exact process-scoped unregistration, so a
+   theme switch fully reverts the previous generation's families. *)
+external register_font_file : string -> unit = "logseq_native_register_font_file"
+external unregister_font_file : string -> unit = "logseq_native_unregister_font_file"
+
+let register_font_files = List.iter register_font_file
+let unregister_font_files = List.iter unregister_font_file
+
 module Shell = struct
   include Lui_shell
 

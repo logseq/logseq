@@ -76,8 +76,8 @@ remains necessary for mark-map style mind maps but not for this plugin.
 8. logseq-kanban-plugin (59129) — needs list/board vocabulary widgets
    with drag-drop semantics
 
-(themes port separately: night-owl, transparent, iawriter — all tiny,
-pure token mappings once the semantic theme format exists)
+(themes port separately: night-owl is now the first data-only semantic-token
+port; transparent and iawriter remain later acceptance themes)
 
 ## Alternatives considered
 

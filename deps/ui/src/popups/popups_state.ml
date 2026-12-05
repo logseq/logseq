@@ -65,6 +65,12 @@ type ac_item =
   ; ai_act : item_action
   }
 
+(* webview plugin asset creation commands, manifest-driven — installed
+   by the webview layer at startup; empty before registration completes *)
+let webview_asset_creators_hook :
+    (unit -> (string * string * string * string option) list) ref =
+  ref (fun () -> [])
+
 let mk_item ~key ~label ?english ?icon ?group ?info ?(desc = Desc_none)
     ?(node = false) ?node_icon ?node_entity ?title_icon ?breadcrumb act =
   let node_icon = Option.bind node_icon (fun (name, wrapped) ->
@@ -669,6 +675,17 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
         ; "command.editor/add-property", "cube-plus", Desc_none
           , cmd "add-property" ]
     ; configured_slash_items ()
+    ; (match !webview_asset_creators_hook () with
+       | [] -> []
+       | xs ->
+           let g = Some (U.t "editor.slash/group-plugins") in
+           List.map
+             (fun (pid, ext, slash, desc) ->
+               mk_item ~key:("webview-asset." ^ pid ^ "/" ^ ext) ~label:slash
+                 ~english:slash ~icon:"whiteboard" ?group:g
+                 ~desc:(match desc with Some d -> Desc_custom d | None -> Desc_none)
+                 (Editor_cmd ("wbcreate/" ^ ext)))
+             xs)
     ; List.map (fun handle ->
         let descriptor = Plugin_protocol.command_metadata handle in
         let id = Plugin_protocol.plugin_id_value (Plugin_protocol.command_plugin handle) in

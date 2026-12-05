@@ -53,6 +53,7 @@ type block =
                                        namespace breadcrumbs resolve the
                                        page's ancestors through it *)
   ; block_reactions : (string * int) list (* emoji-id, count *)
+  ; block_reactions_loaded : bool
   ; block_reaction_users : (string * comment_author option) list
   ; block_created_by : comment_author option
   ; block_created_at : float option
@@ -78,6 +79,9 @@ type block =
        (cljs block-default-collapsed?) — set per containing page view *)
   ; block_asset_type : string option (* logseq.property.asset/type *)
   ; block_asset_url : string option (* logseq.property.asset/external-url *)
+  ; block_cover : string option (* logseq.property/cover — uuid of the cover
+     asset block (whiteboard previews); the cover is itself an asset so it
+     syncs through the same checksum machinery *)
   ; block_asset_width : int option (* logseq.property.asset/width *)
   ; block_asset_height : int option (* logseq.property.asset/height *)
   ; block_asset_resize : int option (* resize-metadata width *)
@@ -375,6 +379,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_page_name = None
   ; block_page_uuid = None
   ; block_reactions = []
+  ; block_reactions_loaded = false
   ; block_reaction_users = []
   ; block_created_by = None
   ; block_created_at = None
@@ -393,6 +398,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_default_collapsed = false
   ; block_asset_type = None
   ; block_asset_url = None
+  ; block_cover = None
   ; block_asset_width = None
   ; block_asset_height = None
   ; block_asset_resize = None

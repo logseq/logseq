@@ -47,6 +47,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_page_name = None
   ; block_page_uuid = None
   ; block_reactions = []
+  ; block_reactions_loaded = false
   ; block_reaction_users = []
   ; block_created_by = None
   ; block_created_at = None
@@ -82,6 +83,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_asset_ref = None
   ; block_hl_image = None
   ; block_bg_color = None
+  ; block_cover = None
   }
 
 let page blocks : Model.page =

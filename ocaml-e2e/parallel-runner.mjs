@@ -288,6 +288,12 @@ function discover() {
         estSecs: (est?.[t.file]?.tests?.[n] ?? 0) / 1000 || null,
       });
     }
+    if (!names.length) {
+      // Dynamically registered suites have no literal test-call names to
+      // extract. They still must run as one unsharded task.
+      tasks.push(t);
+      continue;
+    }
     if (!normalNames.length) continue; // file contained only slow tests
     if (names.length < 2) {
       tasks.push(t);

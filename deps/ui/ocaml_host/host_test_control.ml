@@ -10,6 +10,7 @@ type command =
   | Type of string
   | Keypress of string * string list
   | Navigate of string
+  | Rtc of bool
   | Wait of int option * float
 
 exception Request_error of string * string
@@ -66,6 +67,7 @@ let parse line =
         | Some _ -> invalid "Expected an array of modifiers" in
       Keypress (string (required "key"), modifiers)
   | "navigate" -> Navigate (string (required "path"))
+  | "rtc" -> Rtc (match required "running" with `Bool b -> b | _ -> invalid "Expected a boolean running")
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";

@@ -48,7 +48,7 @@ let lazy_spine ctx =
 
 let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
     ?(visibility_changed=fun _ -> ())
-    ~key ~estimate_size near ns child : t =
+    ~key ~estimate_size near ns render_child : t =
  Lui_elements.scoped (fun ctx ->
   let extent = Signal.state ctx.Lui_ui.ui_scheduler (estimate_size 0) in
   (* The native viewport widget owns this binding through Logseq_el.
@@ -73,7 +73,9 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
         visibility_changed false;
         if not (pinned ()) then Signal.set near false
       end)
-    [if_ ~test:ns child]))
+    [if_ ~test:ns
+       (Lui_elements.custom (fun child_ctx child_parent ->
+          Lui_elements.mount child_ctx ?parent:child_parent (render_child ())))]))
 
 let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ?(estimate_size = fun _ -> 32.) ?(initial_rows = -1) ?(list_attrs = [])
@@ -193,7 +195,7 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
         let ns = (Signal.value (near)) in
         lazy_row ~key:k ~estimate_size ~pinned:(fun () -> pin_key () = Some k)
           ~visibility_changed:(fun in_view -> Hashtbl.replace visible k in_view)
-          near ns (render it)
+          near ns (fun () -> render it)
     in
     (* TODO(component): data-virt-count could ride ~data_attrs but the
        virt-end dom-event driving pagination has no component
@@ -321,7 +323,7 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
     else
       let near = near_of k in
       let ns = (Signal.value (near)) in
-      lazy_row ~key:k ~estimate_size near ns (mount item_sig)
+      lazy_row ~key:k ~estimate_size near ns (fun () -> mount item_sig)
   in
   (* TODO(component): same data-virt-count + virt-end dom-event Swift spine
      contract as [list] — stays a logseq-div *)
