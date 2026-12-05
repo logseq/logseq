@@ -124,6 +124,7 @@ type request =
   | Delete_asset of string
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
+  | Network_cancel_stream of int
   | Set_surface_anchor of string * popup_anchor option
 type reply =
   | Editing_context of editing_context

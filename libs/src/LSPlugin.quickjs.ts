@@ -96,6 +96,7 @@ export interface NetworkStreamHandlers {
 }
 export interface NetworkStreamHandle {
   readonly streamId: number
+  cancel(): Promise<void>
 }
 
 const capabilityNames = [
@@ -233,6 +234,7 @@ export interface QuickjsHost {
   subscribeEvent(name: string, fn: unknown): Promise<void>
   networkFetch(request: Data): Promise<Data>
   networkFetchStream(request: Data): Promise<Data>
+  networkCancelStream(streamId: number): Promise<Data>
 }
 
 export interface SettingSchemaEntry {
@@ -1843,7 +1845,13 @@ export const logseq = surface({
         failure('Invalid_request')
       const streamId = (reply as Record<string, unknown>).streamId as number
       networkStreams.set(streamId, callbacks)
-      return surface({ streamId })
+      return surface({
+        streamId,
+        async cancel() {
+          networkStreams.delete(streamId)
+          await call((host) => host.networkCancelStream(streamId))
+        },
+      })
     },
   }),
   UI: surface({

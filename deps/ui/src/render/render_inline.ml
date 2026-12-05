@@ -1540,26 +1540,38 @@ let portable_macro_key ~plugin ~self ~offset name arguments =
   in
   "macro-" ^ Digest.to_hex (Digest.string raw)
 
+let portable_renderer_candidate name arguments =
+  name = "renderer" &&
+  match arguments with
+  | first :: _ -> String.length first > 1 && first.[0] = ':'
+  | [] -> false
+
 let portable_macro_slot ~self ~offset name arguments : t option =
-  match Plugin_broker.renderer_owner name arguments with
-  | None -> None
-  | Some plugin ->
-      let key = portable_macro_key ~plugin ~self ~offset name arguments in
-      Some
-        (Lui_elements.scoped (fun context ->
-           !Plugin_renderer_hooks.fire_macro_hook plugin ~slot:key ~name ~arguments ~block_uuid:self;
-           let dirty = macro_dirty_signal context.Lui_ui.ui_scheduler in
-           let dispatch ~slot ~args =
-             !Plugin_renderer_hooks.dispatch_macro_hook plugin ~slot ~args
-           in
-           reactive
-             (fun _version ->
-               match Plugin_broker.macro_tree_for plugin key with
-               | Some tree ->
-                   row ~style_class:"plugin-macro-slot" ~container_relative_frame:`horizontal
-                     [ (!Plugin_renderer_hooks.render_tree_hook) dispatch tree ]
-               | None -> D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" [])
-             dirty))
+  if not (portable_renderer_candidate name arguments) then None
+  else
+    Some
+      (Lui_elements.scoped (fun context ->
+         let dirty = macro_dirty_signal context.Lui_ui.ui_scheduler in
+         let fired = ref false in
+         reactive
+           (fun _version ->
+             match Plugin_broker.renderer_owner name arguments with
+             | None -> D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" []
+             | Some plugin ->
+                 let key = portable_macro_key ~plugin ~self ~offset name arguments in
+                 if not !fired then begin
+                   fired := true;
+                   !Plugin_renderer_hooks.fire_macro_hook plugin ~slot:key ~name ~arguments ~block_uuid:self
+                 end;
+                 let dispatch ~slot ~args =
+                   !Plugin_renderer_hooks.dispatch_macro_hook plugin ~slot ~args
+                 in
+                 (match Plugin_broker.macro_tree_for plugin key with
+                  | Some tree ->
+                      row ~style_class:"plugin-macro-slot" ~container_relative_frame:`horizontal
+                        [ (!Plugin_renderer_hooks.render_tree_hook) dispatch tree ]
+                  | None -> D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" []))
+           dirty))
 
 (* ---------- custom macros (cljs state/get-macros) ---------- *)
 

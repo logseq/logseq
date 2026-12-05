@@ -288,12 +288,22 @@ let status_of_header_block raw =
        | _ -> None)
   | [] -> None
 
+let stream_debug_enabled () =
+  match Sys.getenv_opt "LOGSEQ_PLUGIN_STREAM_DEBUG" with
+  | Some ("1" | "true" | "yes") -> true
+  | _ -> false
+
 let run_stream_progressive stream request =
   let failed = ref false in
   let response_emitted = ref false in
   let truncated = ref false in
   let body_bytes = ref 0 in
-  let utf8_tail = ref "" in
+  let chunk_events = ref 0 in
+  let wire_chunks = ref 0 in
+  let wire_bytes = ref 0 in
+  let pending = Buffer.create 4096 in
+  let first_body_flush = ref false in
+  let debug = stream_debug_enabled () in
   let fail text =
     if not !failed then begin
       failed := true;
@@ -306,9 +316,34 @@ let run_stream_progressive stream request =
       let allowed = utf8_prefix text remaining in
       body_bytes := !body_bytes + String.length allowed;
       List.iter
-        (fun chunk -> emit stream "chunk" [ "chunk", Json.String chunk ])
+        (fun chunk ->
+          incr chunk_events;
+          emit stream "chunk" [ "chunk", Json.String chunk ])
         (utf8_chunks allowed max_network_stream_chunk_bytes);
       if String.length text > String.length allowed then truncated := true
+    end
+  in
+  (* Socket reads are a transport segmentation, not the plugin wire
+     segmentation. Deliver the first bytes immediately (progressive
+     consumers can start parsing), then coalesce pending wire bytes up to
+     the documented event-chunk size. Without this batching, a large body
+     arrives as hundreds of sub-2 KiB socket reads and each one becomes a
+     serialized QuickJS invocation, starving every other plugin event. *)
+  let flush_pending ~final =
+    if not !failed && not !truncated then begin
+      let data = Buffer.contents pending in
+      Buffer.clear pending;
+      if data <> "" then begin
+        match scan_utf8 data with
+        | Utf8_invalid -> fail "response body is not valid UTF-8"
+        | Utf8_complete -> emit_body_text data
+        | Utf8_incomplete cut ->
+            if final then fail "response body is not valid UTF-8"
+            else begin
+              if cut > 0 then emit_body_text (String.sub data 0 cut);
+              Buffer.add_string pending (String.sub data cut (String.length data - cut))
+            end
+      end
     end
   in
   let on_headers raw =
@@ -330,17 +365,13 @@ let run_stream_progressive stream request =
   in
   let on_chunk wire_chunk =
     if not !failed && not !truncated then begin
-      let data = !utf8_tail ^ wire_chunk in
-      match scan_utf8 data with
-      | Utf8_invalid ->
-          utf8_tail := "";
-          fail "response body is not valid UTF-8"
-      | Utf8_complete ->
-          utf8_tail := "";
-          emit_body_text data
-      | Utf8_incomplete cut ->
-          utf8_tail := String.sub data cut (String.length data - cut);
-          if cut > 0 then emit_body_text (String.sub data 0 cut)
+      incr wire_chunks;
+      wire_bytes := !wire_bytes + String.length wire_chunk;
+      Buffer.add_string pending wire_chunk;
+      if (not !first_body_flush) || Buffer.length pending >= max_network_stream_chunk_bytes then begin
+        first_body_flush := true;
+        flush_pending ~final:false
+      end
     end
   in
   let result =
@@ -357,15 +388,19 @@ let run_stream_progressive stream request =
        if not !failed then emit stream "error" [ "error", Json.String (transport_error_text error) ]
    | Ok _ ->
        if not !failed then begin
-         if !utf8_tail <> "" then
-           emit stream "error" [ "error", Json.String "response body is not valid UTF-8" ]
-         else begin
+         flush_pending ~final:true;
+         if not !failed then begin
            if not !response_emitted then
              emit stream "error" [ "error", Json.String "missing response headers" ]
            else
              emit stream "done" [ "truncated", Json.Bool !truncated ]
          end
        end);
+  if debug then
+    Printf.eprintf
+      "[plugin:%s] stream %d finished: wire_chunks=%d wire_bytes=%d chunk_events=%d body_bytes=%d truncated=%b result=%s\n%!"
+      stream.stream_plugin stream.stream_id !wire_chunks !wire_bytes !chunk_events !body_bytes !truncated
+      (match result with Ok _ -> "ok" | Error error -> "error:" ^ transport_error_text error);
   remove_stream stream
 
 let run_stream_buffered ~allow_private stream request =
@@ -452,10 +487,24 @@ let fetch_stream plugin ~allow_private request =
           Ui_task.resolve (Ok (id, start))
       end
 
+let cancel_stream plugin stream_id =
+  Mutex.lock streams_lock;
+  let owner = plugin_id_value plugin in
+  let accepted =
+    match Hashtbl.find_opt streams stream_id with
+    | Some stream when stream.stream_plugin = owner ->
+        stream.stream_cancelled <- true;
+        Hashtbl.remove streams stream_id;
+        true
+    | _ -> false
+  in
+  Mutex.unlock streams_lock;
+  accepted
+
 let install ~emit =
   emit_event := emit;
   Plugin_broker.network_services_hook :=
     (fun () ->
       if Lui_plugin_fetch.available () then
-        Some { Plugin_broker.network_fetch = fetch; network_fetch_stream = fetch_stream }
+        Some { Plugin_broker.network_fetch = fetch; network_fetch_stream = fetch_stream; network_cancel_stream = cancel_stream }
       else None)

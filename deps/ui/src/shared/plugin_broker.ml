@@ -48,6 +48,7 @@ type asset_services = {
 type network_services = {
   network_fetch : allow_private:bool -> network_request -> (network_response, error) result Ui_task.t;
   network_fetch_stream : plugin_id -> allow_private:bool -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
+  network_cancel_stream : plugin_id -> int -> bool;
 }
 type t = { identity : unit ref }
 type session = {
@@ -319,7 +320,7 @@ let required_capabilities = function
   | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward -> []
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
-  | Network_fetch _ | Network_fetch_stream _ -> [Network { network_domains = []; network_private = false }]
+  | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _ -> [Network { network_domains = []; network_private = false }]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -633,6 +634,13 @@ let service t invocation request =
             (fun (stream_id, start_stream) ->
               invocation.cancel_hooks <- start_stream :: invocation.cancel_hooks;
               Network_stream_started stream_id))
+  | Network_cancel_stream stream_id -> (
+      match !network_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some network ->
+          if stream_id < 0 || not (network.network_cancel_stream invocation.session.plugin stream_id) then
+            Ui_task.resolve (Error Invalid_request)
+          else Ui_task.resolve (Ok Ui_tree_updated))
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -671,7 +679,7 @@ let service t invocation request =
           | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
-          | Network_fetch _ | Network_fetch_stream _
+          | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
            | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
 let capability_covers granted required =

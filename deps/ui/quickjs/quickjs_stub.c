@@ -634,7 +634,8 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"navigateBack", 48, 0}, {"navigateForward", 49, 0},
         {"setBulletThreading", 47, 1}, {"exportSurfacePng", 54, 2},
         {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},
-        {"networkFetchStream", 57, 1}, {"subscribeEvent", 45, 2}
+        {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
+        {"subscribeEvent", 45, 2}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {

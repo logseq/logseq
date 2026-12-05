@@ -313,6 +313,7 @@ let network_probe () =
             (fun _plugin ~allow_private _request ->
               stream_private := Some allow_private;
               Ui_task.resolve (Ok (42, fun () -> started := true)))
+        ; network_cancel_stream = (fun _plugin _stream -> true)
         });
   Fun.protect
     ~finally:(fun () -> Plugin_broker.network_services_hook := services_hook)
@@ -426,6 +427,7 @@ let () =
                     ; network_response_body = "{\"ok\":true}"
                     }))
         ; network_fetch_stream = (fun _plugin ~allow_private:_ _request -> Ui_task.resolve (Error Unsupported))
+        ; network_cancel_stream = (fun _plugin _stream -> false)
         });
   List.iter (fun case ->
     let result = execute case in
