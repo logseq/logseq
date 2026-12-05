@@ -1087,6 +1087,21 @@
       (let [third-id (editing-block-uuid)]
         (assert-list-number! third-id 3)
         (util/exit-edit)
+        (is (w/eval-js
+             "ids => {
+                const rows = ids.map(id => document.querySelector('#ls-block-' + id + ' > .block-main-container'));
+                const positions = rows.map(row => {
+                  const marker = row.querySelector('.as-order-list label');
+                  const range = document.createRange();
+                  range.selectNodeContents(marker);
+                  return [range.getBoundingClientRect().right,
+                          row.querySelector('.block-content').getBoundingClientRect().left];
+                });
+                return positions.every(([marker, content]) =>
+                  Math.abs(marker - positions[0][0]) < 1 && Math.abs(content - positions[0][1]) < 1);
+              }"
+             [first-id second-id third-id])
+            "Numbered rows with and without icons align their markers and text")
         (b/jump-to-block "first item")
         (util/move-cursor-to-start)
         (k/enter)

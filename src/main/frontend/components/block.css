@@ -1315,9 +1315,20 @@ html.is-mobile .ls-block-content-indent {
   }
 
   &.as-order-list {
+    display: inline-grid;
+    grid-template-columns: 4ch 1.25em;
     width: max-content;
-    min-width: 1.4em;
-    @apply gap-1 whitespace-nowrap justify-center pl-[3px];
+    font-variant-numeric: tabular-nums;
+    @apply gap-1 whitespace-nowrap pl-[3px];
+
+    .bullet {
+      width: auto;
+      text-align: end;
+    }
+
+    .icon-cp-container {
+      grid-column: 2;
+    }
   }
 
   .bullet {
