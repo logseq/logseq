@@ -4063,7 +4063,9 @@ let () = with_test_entry (fun () ->
   let listeners = Hashtbl.copy Platform.window_listeners
   and captures = Hashtbl.copy Platform.capture_listeners in
   let viewport = ref (1280.,720.) in
+  let saved_performance = (Option.get (Ui_services.native_performance ())).current () in
   Fun.protect ~finally:(fun () ->
+    Platform.update_native_performance saved_performance;
     Editor_state.st:=previous_editor;Editor_state.field_sigs_opt:=previous_fields;
     Sidebar_state.st_ref:=previous_sidebar;
     Sidebar_state.model_signal:=previous_model_signal;Runtime.read_model:=previous_read;
@@ -4073,6 +4075,7 @@ let () = with_test_entry (fun () ->
     Hashtbl.clear Platform.capture_listeners;Hashtbl.iter (Hashtbl.replace Platform.capture_listeners) captures;
     List.iter (fun (key,value) -> match value with
       | Some value -> Ui_services.storage_set key value | None -> Ui_services.storage_remove key) saved_storage) (fun () ->
+    Platform.update_native_performance {Ui_services.fps=Measured 60.;panel_open=false};
     List.iter (fun scale -> List.iter (fun width ->
       List.iter Ui_services.storage_remove keys;
       let mount width =
@@ -15062,7 +15065,9 @@ let () = with_test_entry (fun () ->
   let listeners=Hashtbl.copy Platform.window_listeners and captures=Hashtbl.copy Platform.capture_listeners in
   let failures=ref [] in
   let expect message condition=if not condition then failures:=message::!failures in
+  let saved_performance=(Option.get (Ui_services.native_performance ())).current () in
   Fun.protect ~finally:(fun () ->
+    Platform.update_native_performance saved_performance;
     Runtime.read_model:=old_read;Runtime.app_send:=old_send;Runtime.app_flush:=old_flush;
     Sidebar_state.st_ref:=old_sidebar;Sidebar_state.model_signal:=old_signal;
     Host.set_window_size old_width old_height;
@@ -15070,6 +15075,7 @@ let () = with_test_entry (fun () ->
     Hashtbl.clear Platform.capture_listeners;Hashtbl.iter (Hashtbl.replace Platform.capture_listeners) captures;
     List.iter (fun (key,value) -> match value with Some value -> Ui_services.storage_set key value
       | None -> Ui_services.storage_remove key) storage) (fun () ->
+    Platform.update_native_performance {Ui_services.fps=Measured 60.;panel_open=false};
     List.iter (fun scale -> List.iter (fun route ->
       List.iter Ui_services.storage_remove keys;
       reset_view_state ();
