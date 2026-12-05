@@ -2081,6 +2081,35 @@ Object.defineProperty(globalThis, 'console', {
   }),
 })
 
+async function drainHostContinuations(): Promise<void> {
+  for (;;) {
+    /* Pending tracks the lifetime of host round-trips, never their
+       fulfillment value: a plugin may deliberately catch a typed host
+       rejection (for example a network stream concurrency limit) and
+       continue. Awaiting the raw promises here would rethrow that already
+       handled rejection in the invocation itself and needlessly close the
+       runtime as Resource_limit. */
+    while (pending.size) await Promise.allSettled([...pending])
+    /* A fire-and-forget async handler can cross already-resolved or plain
+       JavaScript promises before its next host call (fetchStream does this
+       once its network subscription already exists). Those intermediate
+       microtasks are invisible to `pending`. Yield a bounded number of
+       microtask turns after the host set drains so such a continuation can
+       reopen the invocation; the cap keeps a host-free endless chain from
+       pinning the activation. */
+    let reopened = false
+    for (let turn = 0; turn < 8; turn++) {
+      await Promise.resolve()
+      if (pending.size) {
+        reopened = true
+        break
+      }
+    }
+    if (!reopened) return
+  }
+}
+
+
 async function withHost<T>(
   host: QuickjsHost,
   action: () => Promise<T>
@@ -2089,7 +2118,7 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
-    while (pending.size) await Promise.all([...pending])
+    await drainHostContinuations()
     return result
   } finally {
     try {
@@ -2131,7 +2160,7 @@ export async function activate(host: QuickjsHost): Promise<[]> {
         )
       }
       await Promise.all(initializers)
-      while (pending.size) await Promise.all([...pending])
+      await drainHostContinuations()
       return []
     })
   } catch (error) {
