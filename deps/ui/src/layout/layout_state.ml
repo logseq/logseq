@@ -75,7 +75,8 @@ let payload_of_route (r : Model.route) =
 let navigating = ref false
 
 let sync_tab_from_route st (r : Model.route) =
-  if not !navigating then
+  if !navigating then navigating := false
+  else
     match payload_of_route r with
     | Some payload ->
         let layout = Runtime.signal_get st.layout in
@@ -115,10 +116,10 @@ let follow_main_leaf st =
                 | (Model.Home | Model.Journals), L.Home -> true
                 | _ -> false
               in
-              if not same then (
+              if not same then begin
                 navigating := true;
-                Ui_services.nav_set_hash hash;
-                navigating := false)
+                Ui_services.nav_set_hash (Runtime.nav_hash hash)
+              end
           | None -> ())
       | None -> ())
   | None -> ()
