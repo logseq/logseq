@@ -275,8 +275,8 @@
         (http/unauthorized)
 
         :else
-        (p/let [owns? (index/<user-has-access-to-graph? db graph-id user-id)]
-          (if (not owns?)
+        (p/let [manager? (index/<user-is-manager? db graph-id user-id)]
+          (if (not manager?)
             (http/forbidden)
             (p/let [_ (<delete-graph! db env url graph-id)]
               (http/json-response :graphs/delete {:graph-id graph-id :deleted true})))))
