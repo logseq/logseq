@@ -678,11 +678,11 @@ let main_content (ms : Model.t Signal.signal) : t =
     (fun (m : Model.t) ->
       if m.left_sidebar_open then " is-left-sidebar-open" else "")
     (row ~key:"main-container" ~accessibility_identifier:"main-container"
-       ~grow:1.
+       ~grow:1. ~min_width:0
        [ scroll ~key:"main-content"
               ?virtual_owner:(Outline_viewport_state.owner outline)
               ~accessibility_identifier:"main-content-container"
-              ~orientation:`vertical ~grow:1.
+              ~orientation:`vertical ~grow:1. ~min_width:0
               ~style_class:"scrollbar-spacing"
               ~data_attrs:
                 [ ("style", "position:relative")
