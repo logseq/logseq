@@ -1000,29 +1000,26 @@ let rec composed_drag_frame runtime key depth =
                   ; width = frame.width
                   ; height = frame.height }))
 
-let drag_hit runtime x y =
-  let inside frame = x >= frame.Lui_elements.x && x <= frame.x +. frame.width
-                     && y >= frame.y && y <= frame.y +. frame.height in
-  let best = ref None in
-  Hashtbl.iter
-    (fun key kind ->
-      match kind with
-      | `source -> ()
-      | `target -> (
-          match composed_drag_frame runtime key 0 with
-          | Some frame when inside frame ->
-              let area = frame.Lui_elements.width *. frame.height in
-              (match !best with
-               | Some (_, best_area) when best_area <= area -> ()
-               | _ -> best := Some (key, area))
-          | Some _ | None -> ()))
-    runtime.drag_kinds;
-  match !best with
+let drag_hit runtime expected_group x y =
+  (* Hit-test the host's live layout rather than composing frame events.
+     FrameChanged coordinates are parent-relative, while plugin trees may
+     contain arbitrary ordinary containers between drag participants (and
+     inline macro surfaces themselves sit deep inside outliner geometry).
+     The host point query already resolves the exact rendered ancestry in
+     window coordinates, including while another element owns capture. *)
+  match Ui_services.dom_element_at x y with
   | None -> None
-  | Some (key, _) -> (
-      match composed_drag_frame runtime key 0 with
-      | Some frame -> Some (key, frame)
-      | None -> None)
+  | Some element -> (
+      match element.Ui_services.closest "[data-plugin-drop-key]" with
+      | None -> None
+      | Some target ->
+          let key = target.Ui_services.attr "data-plugin-drop-key"
+          and group = target.Ui_services.attr "data-plugin-drop-group" in
+          let x', y', width, height = target.Ui_services.rect () in
+          (match key, group with
+           | Some key, Some group when Hashtbl.mem runtime.drag_kinds key && group = expected_group ->
+               Some (key, Lui_elements.{ x = x'; y = y'; width; height })
+           | _ -> None))
 
 let drag_event_args group key x y hit =
   Json.Object
@@ -1063,7 +1060,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
     match slot with
     | None -> ()
     | Some slot ->
-        let hit = drag_hit runtime x y in
+        let hit = drag_hit runtime source.source_group x y in
         dispatch ~slot ~args:(drag_event_args source.source_group source.source_key x y hit)
   in
   let activate gesture =
@@ -1108,7 +1105,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
         gesture.gesture_x <- detail.x;
         gesture.gesture_y <- detail.y;
         if gesture.gesture_active then begin
-          let hit = drag_hit runtime detail.x detail.y in
+          let hit = drag_hit runtime source.source_group detail.x detail.y in
           let target = Option.map fst hit in
           (* Drag-over is a coordinate-bearing input event, not a semantic
              plugin decision: emit it for movement as well as target-edge
@@ -1135,7 +1132,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
         if gesture.gesture_active then begin
           if cancelled then fire source.on_drag_cancel detail.x detail.y
           else
-            match drag_hit runtime detail.x detail.y with
+            match drag_hit runtime source.source_group detail.x detail.y with
             | Some _ -> fire source.on_drop detail.x detail.y
             | None -> fire source.on_drag_cancel detail.x detail.y
         end;
@@ -1144,6 +1141,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
   in
   box ~key:("plugin-drag-" ^ source.source_group ^ "-" ^ source.source_key)
     ~pointer_capture:true
+    ~data_attrs:[ "data-keep-selection", "" ]
     ~on_frame:(remember_drag_frame source.source_group source.source_key)
     ~on_pointer_down:start ~on_pointer_move:move
     ~on_pointer_up:(fun detail -> finish detail false)
@@ -1153,6 +1151,9 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
 let render_drop_target render_child (target : Plugin_ui.drag_target) =
   let open Plugin_ui in
   box ~key:("plugin-drop-" ^ target.target_group ^ "-" ^ target.target_key)
+    ~data_attrs:
+      [ "data-plugin-drop-key", target.target_key
+      ; "data-plugin-drop-group", target.target_group ]
     ~on_frame:(remember_drag_frame target.target_group target.target_key)
     [ render_child target.target_child ]
 
