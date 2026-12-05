@@ -2916,11 +2916,11 @@ let paste_context_current () =
   fun () ->
     context = action_context () && generation = !Runtime.load_gen && session_current ()
 
-(* Native has no DOM paste event for the ordinary clipboard chord. Once
-   the asynchronous clipboard read completes, replay the same structured
-   paste pipeline a real paste event uses: internal block payloads stay
-   trees, block-shaped markdown extracts into outliner blocks, and only
-   unstructured text splices into the editing block. *)
+(* The native Paste menu has no DOM paste event. Once its asynchronous
+   clipboard read completes, replay the same structured paste pipeline a
+   real paste event uses: internal block payloads stay trees, block-shaped
+   markdown extracts into outliner blocks, and only unstructured text
+   splices into the editing block. *)
 let paste_from_clipboard_hook = ref (fun ~cached:_ (_ : Ui_services.ev) -> ())
 
 let synthetic_clipboard_event text =
