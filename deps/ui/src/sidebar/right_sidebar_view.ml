@@ -1050,7 +1050,15 @@ let plugin_popup_overlay ctx =
                         ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)))
                 frame
         in
-        if not anchored then spacer ~key:"plugin-popup-unanchored" []
+        if not anchored then
+          (* A logically-open popup that cannot anchor renders nothing, yet
+             it still owns a keyed surface entry and — worse — stays open
+             forever because no visible surface exists to dismiss. Close it
+             on appear so the popup state cannot persist as an invisible
+             zombie layer. on_appear fires after mount, outside view
+             construction, so mutating the popup signal here is safe. *)
+          spacer ~key:"plugin-popup-unanchored"
+            ~on_appear:(fun _ -> Plugin_host.close_popup ()) []
         else if frameless then frame
         else
           Ui_components.with_props
