@@ -379,32 +379,39 @@ let performance_bar_height = 29
 
 (* FPS presentation telemetry is Metal-only; on hosts without it the
    bar can only render the meaningless "n/a FPS" residue, so hide the
-   whole dev strip there. *)
-let performance_fps_available () =
+   strip — reactively: Unavailable is the initial sample on every host,
+   and Metal transitions out of it once the first frame measures. *)
+let performance_bar () : t =
+ Lui_elements.custom (fun ctx parent ->
   match Ui_services.native_performance () with
+  | None ->
+      Lui_elements.mount ctx ?parent
+        (box ~key:"native-performance-bar-off" ~display:`none [])
   | Some service ->
-      (match (service.current ()).fps with
-       | Ui_services.Unavailable -> false
-       | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> true)
-  | None -> false
-
-let performance_bar_height_visible () =
-  if performance_fps_available () then performance_bar_height else 0
-
-let performance_bar () =
-  if not (performance_fps_available ()) then
-    box ~key:"native-performance-bar-off" ~display:`none []
-  else
-  column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
-    ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
-    ~background:"var(--ls-primary-background-color)"
-    [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
-     Ui_components.native_performance
-       ~label:(I18n.t "profiler.native/metrics-dialog-label")
-       ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
-       ~idle:(I18n.t "profiler.native/fps-idle-label")
-       ~measuring:(I18n.t "profiler.native/fps-measuring-label")
-       ~format_fps:(I18n.t1 "profiler.native/fps-label") ()]
+      let sample = Signal.state ctx.Lui_ui.ui_scheduler (service.current ()) in
+      let cancel =
+        service.subscribe (fun value ->
+          Signal.set sample value;
+          Ui_services.request_flush ())
+      in
+      Signal.on_dispose ctx.Lui_ui.ui_scope cancel;
+      let source = Signal.value sample in
+      Lui_elements.mount ctx ?parent
+        (Ui_parts.prop_signal Lui_protocol.DisplayValue source
+          (fun (value : Ui_services.native_performance_sample) ->
+            match value.Ui_services.fps with
+            | Ui_services.Unavailable -> "none"
+            | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> "flex")
+          (column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
+            ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
+            ~background:"var(--ls-primary-background-color)"
+            [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
+             Ui_components.native_performance
+               ~label:(I18n.t "profiler.native/metrics-dialog-label")
+               ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
+               ~idle:(I18n.t "profiler.native/fps-idle-label")
+               ~measuring:(I18n.t "profiler.native/fps-measuring-label")
+               ~format_fps:(I18n.t1 "profiler.native/fps-label") ()])))
 
 (* components/rtc/indicator.cljs — cloud status button + hidden rtc-tx
    element the e2e reads EDN from. Visible once the worker broadcasts
@@ -693,7 +700,7 @@ let help_area (ms : Model.t Signal.signal) : t =
   Handbook.host ~controls:(fun open_handbook close_handbook -> Logseq_el.fragment
     [ Ui_components.with_props
             [Ui_components.Prop.position `fixed;Ui_components.Prop.inset_right 32.;
-             Ui_components.Prop.inset_bottom (float_of_int (16+performance_bar_height_visible ()));
+             Ui_components.Prop.inset_bottom (float_of_int (16+performance_bar_height));
              Ui_components.Prop.z_index 999]
             (Right_sidebar_view.help_trigger ~on_press:(fun () ->
                close_handbook ();Runtime.send Action.Help_toggle;Runtime.flush ()) ())
