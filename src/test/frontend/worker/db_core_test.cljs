@@ -4116,6 +4116,51 @@
                 (get-heading-block! test-repo "Foo" route-name))
              "The generated block-route-name resolves back to the same heading block."))))))
 
+(deftest named-block-route-resolution-mixed-candidates
+  (restoring-worker-state
+   (fn []
+     (let [get-page-route-info! (get-thread-api :thread-api/get-page-route-info)
+           get-heading-block! (get-thread-api :thread-api/get-block-by-page-name-and-block-route-name)
+           conn (d/create-conn db-schema/schema)
+           page-uuid #uuid "11111111-1111-1111-1111-111111111111"
+           plain-heading-uuid #uuid "22222222-2222-2222-2222-222222222222"
+           ref-heading-uuid #uuid "33333333-3333-3333-3333-333333333333"
+           ref-target-uuid #uuid "44444444-4444-4444-4444-444444444444"
+           ;; Ref-free headings exercise the cheap path; the ref heading must
+           ;; still resolve through the conversion pipeline.
+           noise-count 50]
+       (d/transact! conn [{:block/uuid page-uuid
+                           :block/title "Foo"
+                           :block/name "foo"}
+                          {:block/uuid ref-target-uuid
+                           :block/page [:block/uuid page-uuid]
+                           :block/title "[Hacker News](https://news.ycombinator.com/news)"}
+                          {:block/uuid plain-heading-uuid
+                           :block/page [:block/uuid page-uuid]
+                           :block/title "Plain Heading"
+                           :logseq.property/heading 1}
+                          {:block/uuid ref-heading-uuid
+                           :block/page [:block/uuid page-uuid]
+                           :block/title (str "[[" ref-target-uuid "]] favourites processed")
+                           :block/refs [[:block/uuid ref-target-uuid]]
+                           :logseq.property/heading 2}])
+       (d/transact! conn (mapv (fn [i]
+                                 {:block/uuid (random-uuid)
+                                  :block/page [:block/uuid page-uuid]
+                                  :block/title (str "Noise heading " i)
+                                  :logseq.property/heading 2})
+                               (range noise-count)))
+       (reset! worker-state/*datascript-conns {test-repo conn})
+       (is (= {:block/uuid plain-heading-uuid}
+              (get-heading-block! test-repo "Foo" "plain heading"))
+           "Ref-free headings resolve via the cheap path.")
+       (let [route-name (:block-route-name (get-page-route-info! test-repo ref-heading-uuid))]
+         (is (= {:block/uuid ref-heading-uuid}
+                (get-heading-block! test-repo "Foo" route-name))
+             "Ref-containing headings still resolve through conversion among noise."))
+       (is (nil? (get-heading-block! test-repo "Foo" "nonexistent heading"))
+           "Unknown routes resolve to nothing rather than scanning forever.")))))
+
 (deftest named-block-route-omitted-for-heading-with-multiline-block-ref
   (restoring-worker-state
    (fn []

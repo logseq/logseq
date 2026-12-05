@@ -130,19 +130,43 @@
              db
              page-id)))
 
+(defn- first-line-ref-free-route-name
+  "The heading's first line lowercased, or ::has-refs when that line carries a
+  [[uuid]] reference. With no refs on the first line the conversion pipeline
+  in heading-route-name is provably the identity for it (and the multiline-ref
+  guard cannot trigger), so this cheap value IS the heading's route name."
+  [block]
+  (let [first-line (some->> (:block/title block)
+                            (re-find #"^#{0,}\s*(.*)(?:\n|$)")
+                            second)]
+    (if (and first-line (re-find db-content/id-ref-pattern first-line))
+      ::has-refs
+      (some-> first-line string/lower-case))))
+
 (defn block-route-resolution
-  "Resolve a named heading route together with its page and candidate headings."
+  "Resolve a named heading route together with its page and candidate headings.
+
+  Two passes: headings without refs on their first line (the large majority)
+  are compared with cheap string operations only; the ref-conversion pipeline
+  in heading-route-name — which walks every ref of a heading — runs solely for
+  headings whose first line references something. On pages with thousands of
+  headings this keeps the typical resolution at O(n) string comparisons
+  instead of O(n x refs) regex substitutions."
   [db page-id-name-or-uuid route-name]
   (when-let [page (ldb/get-page db page-id-name-or-uuid)]
     (let [candidates (heading-route-candidates db (:db/id page))
-          normalized-route-name (string/lower-case route-name)]
+          normalized-route-name (string/lower-case route-name)
+          by-cheapness (group-by first-line-ref-free-route-name candidates)
+          raw-match (first (get by-cheapness normalized-route-name))
+          block (or raw-match
+                    (some (fn [block]
+                            (when (= normalized-route-name
+                                     (heading-route-name block))
+                              block))
+                          (get by-cheapness ::has-refs)))]
       {:page page
        :candidates candidates
-       :block (some (fn [block]
-                      (when (= normalized-route-name
-                               (heading-route-name block))
-                        block))
-                    candidates)})))
+       :block block})))
 
 (defn- block-by-page-name-and-block-route-name
   [db page-id-name-or-uuid route-name]
