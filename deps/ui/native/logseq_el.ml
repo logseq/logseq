@@ -467,7 +467,7 @@ let style_setters ~element attrs =
               let v = if String.length v > 0 && v.[String.length v - 1] = ';' then String.sub v 0 (String.length v - 1) else v in
               (match float_of_string_opt v with
                | Some g ->
-                 Some (fun c n -> Lui_ui.float_property c n GrowValue g)
+                 Some (fun c _ -> Lui_ui.extension_property c element "grow" (FloatValue g))
                | None -> None)
             | "margin" ->
               let toks =
@@ -520,7 +520,11 @@ let el ?key ?(tag = "div") ?(attrs = []) ?(events = "")
       (StringValue "horizontal");
   (* table cells are table-cell boxes on the web: their phrasing content
      flows inline and wraps *)
-  if tag = "td" || tag = "th" then begin
+  if (tag = "td" || tag = "th")
+     && List.assoc_opt "data-cell-flow" attrs = Some "inline" then begin
+    (* markdown pipe-table cells carry phrasing content — flow it inline
+       like web table-cell text. HTML table cells mount block children
+       (paragraphs) and keep the default vertical stack. *)
     Lui_ui.extension_property context node "orientation"
       (StringValue "horizontal");
     Lui_ui.extension_property context node "flex-wrap"
