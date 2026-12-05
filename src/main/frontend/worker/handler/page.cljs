@@ -48,6 +48,21 @@
   [conn page-uuid & {:as options}]
   (outliner-page/delete! conn page-uuid options))
 
+(defn- heading-content->route-name
+  [block-content]
+  (some->> block-content
+           (re-find #"^#{0,}\s*(.*)(?:\n|$)")
+           second
+           string/lower-case))
+
+(defn- heading-route-name
+  [block]
+  (let [ref-tags (distinct (concat (:block/tags block) (:block/refs block)))]
+    (-> (:block/title block)
+        (db-content/id-ref->title-ref ref-tags)
+        (db-content/content-id-ref->page ref-tags)
+        heading-content->route-name)))
+
 (defn- page-route-info
   [db page-id-name-or-uuid]
   (when-let [page (ldb/get-page db page-id-name-or-uuid)]
@@ -65,10 +80,10 @@
                                                 (ldb/private-built-in-page? page)))}
         (:logseq.property/heading page)
         (assoc :block-page-name (get-in page [:block/page :block/name])
-               :block-route-name (some->> (:block/title page)
-                                          (re-find #"^#{0,}\s*(.*)(?:\n|$)")
-                                          second
-                                          string/lower-case))
+               ;; Must match block-route-resolution's heading-route-name exactly:
+               ;; convert refs before taking the first line, or the generated
+               ;; route never resolves for headings containing [[uuid]] refs.
+               :block-route-name (heading-route-name page))
 
         (:block/uuid alias-source)
         (assoc :alias-source-id (:db/id alias-source)
@@ -78,13 +93,6 @@
   [repo page-id-name-or-uuid]
   (when-let [conn (worker-state/get-datascript-conn repo)]
     (page-route-info @conn page-id-name-or-uuid)))
-
-(defn- heading-content->route-name
-  [block-content]
-  (some->> block-content
-           (re-find #"^#{0,}\s*(.*)(?:\n|$)")
-           second
-           string/lower-case))
 
 (defn- heading-route-candidates
   [db page-id]
@@ -97,14 +105,6 @@
                [?block :block/title]]
              db
              page-id)))
-
-(defn- heading-route-name
-  [block]
-  (let [ref-tags (distinct (concat (:block/tags block) (:block/refs block)))]
-    (-> (:block/title block)
-        (db-content/id-ref->title-ref ref-tags)
-        (db-content/content-id-ref->page ref-tags)
-        heading-content->route-name)))
 
 (defn block-route-resolution
   "Resolve a named heading route together with its page and candidate headings."
