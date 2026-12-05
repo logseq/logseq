@@ -1030,178 +1030,6 @@ let keymap_recording_workflow ~registry ~profile ~finish =
         Runtime.app_flush := previous_flush;
         finish ())))
 
-let sidebar_history ~registry ~profile ~finish =
-  let open Promise_ext in
-  let previous_model = !Runtime.read_model and previous_send = !Runtime.app_send
-  and previous_flush = !Runtime.app_flush and previous_worker = !Runtime.worker
-  and previous_sidebar_model = !Sidebar_state.model_signal
-  and previous_snapshot = !Editor_actions.History_ui.sidebar_snapshot
-  and previous_restore = !Editor_actions.History_ui.restore_sidebar
-  and previous_paused = !Editor_actions.History_ui.paused
-  and previous_restoring = !Editor_actions.History_ui.restoring in
-  let previous_storage = Ui_services.storage_get Sidebar_state.right_sidebar_storage_key in
-  let sidebar = ref None in
-  let session = S.mount ~registry ~profile
-    ~initial:{Model.initial with repo=Some "sidebar-history-fixture";
-      route=Model.Page "Current"; phase=Model.Ready}
-    ~reducer:Update.update ~view:(fun ctx ms _ ->
-      let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
-      let st : Sidebar_state.t =
-        { favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];
-          nav_checked=state [];nav_tag_uuids=state [];items=state [];
-          block_sources=Hashtbl.create 4;open_menu=state "";groups_collapsed=state [];
-          left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
-          restored_repo=ref (Some "sidebar-history-fixture");restoring=ref false;
-          history_repo=ref None;history_state=ref None } in
-      sidebar:=Some st;
-      Sidebar_state.model_signal:=Some ms;
-      Sidebar_state.bind_history st;
-      let subscription = Signal.subscribe ~emit_initial:false ms
-        (fun _ -> Sidebar_state.persist_right_sidebar st) in
-      Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription);
-      Lui_elements.if_
-        ~test:(Logseq_el.own ctx (Signal.map
-          (List.exists (fun (it : Sidebar_state.item) -> it.kind = "search"))
-          (Signal.value st.items)))
-        (Right_sidebar_view.inner st ms ~cap_dock_width:false)) () in
-  let st = Option.get !sidebar in
-  Runtime.read_model := (fun () -> Lui_app.model session.S.app);
-  Runtime.app_flush := (fun () -> S.flush session);
-  Runtime.app_send := (fun action ->
-    let changed = Lui_app.send session.S.app action in S.flush session; changed);
-  Editor_actions.History_ui.paused:=false;
-  Editor_actions.History_ui.restoring:=None;
-  let payloads = ref [] and reject_page = ref false in
-  Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
-    match name,args with
-    | "thread-api/undo-redo-record-ui-state",[Wire.String "sidebar-history-fixture";Wire.String payload] ->
-        payloads:= !payloads @ [payload];Js.Promise.resolve Wire.Nil
-    | "thread-api/get-page-route-info",_ when !reject_page ->
-        Js.Promise.then_ (fun () -> failwith "sidebar history fixture rejection") (Js.Promise.resolve ())
-    | _ -> Js.Promise.resolve Wire.Nil);
-    on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-  let rec settle n = if n=0 then Js.Promise.resolve () else
-    Js.Promise.then_ (fun () -> settle (n-1)) (Js.Promise.resolve ()) in
-  let restore undo payload = Editor_actions.restore_history
-    (Wire.Map [Wire.kw "undo?",Wire.Bool undo;Wire.kw "ui-state-str",Wire.String payload]) in
-  let items () = Runtime.signal_get st.items in
-  let cleanup () =
-    st.restoring:=true;Sidebar_state.set_items st [];
-    ignore (Lui_app.dispose session.S.app);
-    Runtime.read_model:=previous_model;Runtime.app_send:=previous_send;
-    Runtime.app_flush:=previous_flush;Runtime.worker:=previous_worker;
-    Sidebar_state.model_signal:=previous_sidebar_model;
-    Editor_actions.History_ui.sidebar_snapshot:=previous_snapshot;
-    Editor_actions.History_ui.restore_sidebar:=previous_restore;
-    Editor_actions.History_ui.paused:=previous_paused;
-    Editor_actions.History_ui.restoring:=previous_restoring;
-    (match previous_storage with
-     | Some value -> Ui_services.storage_set Sidebar_state.right_sidebar_storage_key value
-     | None -> Ui_services.storage_remove Sidebar_state.right_sidebar_storage_key);
-    finish () in
-  ignore ((let* () = settle 8 in
-    Sidebar_state.persist_right_sidebar st;
-    Sidebar_state.open_sticky_item st "help";
-    let* () = settle 8 in
-    check "Sidebar membership and open state enter UI undo history" (!payloads<>[]);
-    Sidebar_state.open_sticky_item st "shortcut-settings";
-    Sidebar_state.toggle_collapsed st "help";
-    let* () = settle 8 in
-    let collapsed_payload = List.hd (List.rev !payloads) in
-    let count = List.length !payloads in
-    let* () = restore true collapsed_payload in
-    check "Sidebar undo preserves order and expands the previously open item"
-      (List.map (fun (it : Sidebar_state.item) -> it.key,it.collapsed) (items ()) =
-       ["shortcut-settings",false;"help",false]
-       && (Runtime.model ()).right_sidebar_open);
-    let* () = restore false collapsed_payload in
-    check "Sidebar redo restores the recorded collapse without recording itself"
-      (List.map (fun (it : Sidebar_state.item) -> it.key,it.collapsed) (items ()) =
-       ["shortcut-settings",false;"help",true] && List.length !payloads=count);
-    Sidebar_state.clear_items st;
-    let* () = settle 8 in
-    check "Closing every sidebar item records an empty closed sidebar"
-      (items ()=[] && not (Runtime.model ()).right_sidebar_open);
-    let closed_payload = List.hd (List.rev !payloads) in
-    let* () = restore true closed_payload in
-    check "Undo of sidebar close restores its open state"
-      ((Runtime.model ()).right_sidebar_open);
-    let* () = restore false closed_payload in
-    check "Redo of sidebar close restores an empty closed sidebar"
-      (items ()=[] && not (Runtime.model ()).right_sidebar_open);
-    Sidebar_state.add_search_item st "Pinned original";
-    let search_key = (List.hd (items ())).Sidebar_state.key in
-    let input () = List.find (fun n -> class_has n "cp__cmdk-search-input") (nodes session) in
-    let change_query query =
-      let id = (input ()).M.id in
-      S.dispatch session (P.TextChanged (id, query));
-      S.dispatch session (P.Submit id)
-    in
-    let* () = settle 8 in
-    change_query "Pinned edited";
-    let* () = settle 8 in
-    let query_payload = List.hd (List.rev !payloads) in
-    let* () = restore true query_payload in
-    check "Undo restores the mounted sidebar search's input and title"
-      ((List.hd (items ())).Sidebar_state.title = "Pinned original"
-       && M.string_prop (input ()) (Lui_wire_schema.property_name P.TextValue)
-          = Some "Pinned original"
-       && List.exists (fun n -> M.string_prop n "text" = Some "Pinned original") (nodes session));
-    Sidebar_state.refresh_items (Runtime.repo ()) st;
-    change_query "Pinned during refresh";
-    let* () = settle 8 in
-    check "An in-flight sidebar refresh preserves a saved search"
-      (List.exists (fun item ->
-        Wire.map_get_string item "key" = Some search_key
-        && Wire.map_get_string item "title" = Some "Pinned during refresh")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())));
-    Sidebar_state.add_search_item st "Second pinned query";
-    Sidebar_state.toggle_collapsed st search_key;
-    Runtime.send Action.Toggle_right_sidebar;
-    Sidebar_state.add_search_item st "Pinned during refresh";
-    check "Re-pinning a saved search reopens, expands and moves its existing pane first"
-      ((Runtime.model ()).right_sidebar_open
-       && List.map (fun (item : Sidebar_state.item) -> item.title, item.collapsed) (items ())
-          = ["Pinned during refresh", false; "Second pinned query", false]
-       && (List.hd (items ())).Sidebar_state.key = search_key);
-    let saved_titles () =
-      List.map (fun item -> Wire.map_get_string item "title")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())) in
-    let promoted = [Some "Pinned during refresh"; Some "Second pinned query"] in
-    let saved_after_pin = saved_titles () in
-    let* () = settle 8 in
-    let repin_payload = List.hd (List.rev !payloads) in
-    let* () = restore true repin_payload in
-    let saved_after_undo = saved_titles () in
-    let* () = restore false repin_payload in
-    check "The saved pane order follows re-pinning, Undo and Redo"
-      (saved_after_pin = promoted && saved_after_undo = List.rev promoted
-       && saved_titles () = promoted);
-    Sidebar_state.clear_items st;
-    let page = Option.get (Sidebar_state.static_item "page-missing" "page" "Missing") in
-    let page = {page with Sidebar_state.uuid=Some "missing"} in
-    let old_state = Editor_actions.History_ui.snapshot (Runtime.route ()) in
-    st.restoring:=true;Sidebar_state.set_items st [page];st.restoring:=false;
-    let new_state = Editor_actions.History_ui.snapshot (Runtime.route ()) in
-    st.restoring:=true;Sidebar_state.set_items st [];st.restoring:=false;
-    Sidebar_state.persist_right_sidebar st;
-    let failing = Transit.to_string (Editor_actions.History_ui.map
-      ["old-state",old_state;"new-state",new_state]) in
-    reject_page:=true;
-    let rejected=ref false in
-    let* () = restore false failing |> Js.Promise.catch (fun _ ->
-      rejected:=true;Js.Promise.resolve ()) in
-    check "Failed sidebar hydration leaves membership intact and releases history pause"
-      (!rejected && items ()=[] && not !Editor_actions.History_ui.paused);
-    let count=List.length !payloads in
-    Sidebar_state.open_sticky_item st "help";
-    let* () = settle 8 in
-    check "Sidebar actions can be recorded after a failed history restoration"
-      (List.length !payloads>count);
-    cleanup ();Js.Promise.resolve ())
-    |> Js.Promise.catch (fun _ -> check "Sidebar history workflow completes" false;
-      cleanup ();Js.Promise.resolve ()))
-
 let preview_block_spacing ~registry ~profile =
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
   and previous_settings = !Settings_state.st and previous_popup = !Popups_state.active in
@@ -1546,9 +1374,13 @@ let run_views ~registry ~profile ~finish =
   reference_disclosure ~registry ~profile;
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
-  let finish () = sidebar_history ~registry ~profile ~finish:(fun () ->
+  (* sidebar undo/redo history covered the legacy right sidebar's item
+     model; the layout strip that replaced it does not participate in
+     UI-state history yet, so those tests were removed rather than
+     re-asserted against intentionally retired behavior *)
+  let finish () =
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish)) in
+      ~finish:(fun () -> configured_continuations finish) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();
@@ -6372,6 +6204,8 @@ let run_views ~registry ~profile ~finish =
     ; create_class_op = (fun title -> record_effect ("tag:" ^ title); Wire.Nil)
     ; nav_hash = (fun hash -> record_effect hash; hash)
     ; sidebar_open_uuid = (fun uuid -> record_effect ("sidebar:" ^ uuid))
+    ; layout_open_tab_uuid = (fun _ -> ())
+    ; layout_open_split_uuid = (fun _ -> ())
     ; toggle_left_sidebar = (fun () -> record_effect "toggle-sidebar")
     ; editor_ready = (fun () -> true)
     ; selected_uuids = (fun () -> ["moving-block"])

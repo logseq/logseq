@@ -29,6 +29,8 @@
 (rule
  (copy ../src/app/boot.ml boot.ml))
 (rule
+ (copy ../src/shell/chrome.ml chrome.ml))
+(rule
  (copy ../src/pages/page_menu.ml page_menu.ml))
 (rule
  (copy ../subs/decode.ml decode.ml))
@@ -262,6 +264,16 @@
  (copy ../src/sidebar/right_sidebar_view.ml right_sidebar_view.ml))
 (rule
  (copy ../src/sidebar/sidebar_state.ml sidebar_state.ml))
+(rule
+ (copy ../src/layout/layout_model.ml layout_model.ml))
+(rule
+ (copy ../src/layout/layout_json.ml layout_json.ml))
+(rule
+ (copy ../src/layout/layout_state.ml layout_state.ml))
+(rule
+ (copy ../src/layout/pane_items.ml pane_items.ml))
+(rule
+ (copy ../src/layout/layout_view.ml layout_view.ml))
 (rule
  (copy ../src/toasts/toast.ml toast.ml))
 (rule
