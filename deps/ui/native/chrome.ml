@@ -411,8 +411,8 @@ let performance_bar () : t =
            ~background:"var(--ls-primary-background-color)"
            [reactive
              (fun value ->
-               if not (visible value) then Logseq_el.fragment []
-               else Logseq_el.fragment
+               if not (visible value) then Logseq_el.nothing
+               else column ~key:"native-performance-content" ~gap:0
                  [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
                   Ui_components.native_performance
                     ~label:(I18n.t "profiler.native/metrics-dialog-label")
