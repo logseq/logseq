@@ -1718,12 +1718,14 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
                if alive () then
                  Runtime.signal_set selected (if remove then List.filter ((<>) key) keys
                    else if many then key :: keys else [key]);
-               S.refresh_all ();
+               (* Dismiss before the refresh: rebuilding the property owner can
+                  retire the popup scope first, making a later close a no-op. *)
                if not many
                   || (table_view && remove
                       && List.length (D.value_elems (Option.value
                            (D.getf (D.untag opened_block) ident) ~default:W.Nil)) <= 1)
                then close ();
+               S.refresh_all ();
                Js.Promise.resolve ())
            in
            let initial, on_search =
