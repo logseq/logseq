@@ -867,7 +867,37 @@ let static_item key kind title =
 let has_item st key =
   List.exists (fun (i : item) -> i.key = key) (Runtime.signal_get st.items)
 
+
+(* tiling migration (ADR 2026-12-05): legacy sidebar entries map onto
+   layout payloads; strip panes replace the item list as the dock content *)
+let layout_payload_of_item (item : item) =
+  match item.kind with
+  | "page" | "contents" -> (
+      match item.uuid with
+      | Some u -> Some (Layout_model.Page u)
+      | None -> (
+          match item.page_ref with
+          | Some r -> Some (Layout_model.Page r)
+          | None -> None))
+  | "block" | "block-ref" -> (
+      match item.uuid with
+      | Some u -> Some (Layout_model.Block u)
+      | None -> None)
+  | "contents-root" -> Some Layout_model.Contents
+  | "help" -> Some Layout_model.Help
+  | "search" -> Some (Layout_model.Search item.title)
+  | _ -> None
+
+let open_in_layout_strip (item : item) =
+  match !Layout_state.st_ref, layout_payload_of_item item with
+  | Some lst, Some p ->
+      Layout_state.open_in_strip lst p;
+      true
+  | _ -> false
+
 let push_item st it =
+  if open_in_layout_strip it then ()
+  else
   let items = Runtime.signal_get st.items in
   match List.find_opt (fun (current : item) -> current.key = it.key) items with
   | Some current ->
@@ -1475,25 +1505,8 @@ let restore_right_sidebar st (m : Model.t) =
              state carries over through right_sidebar_open above. *)
           (match !Layout_state.st_ref with
            | Some lst ->
-               let payload_of (item : item) =
-                 match item.kind with
-                 | "page" | "contents" -> (
-                     match item.uuid with
-                     | Some u -> Some (Layout_model.Page u)
-                     | None -> (
-                         match item.page_ref with
-                         | Some r -> Some (Layout_model.Page r)
-                         | None -> None))
-                 | "block" | "block-ref" -> (
-                     match item.uuid with
-                     | Some u -> Some (Layout_model.Block u)
-                     | None -> None)
-                 | "help" -> Some Layout_model.Help
-                 | "search" -> Some (Layout_model.Search item.title)
-                 | _ -> None
-               in
                let payloads =
-                 List.filter_map payload_of (Array.to_list items)
+                 List.filter_map layout_payload_of_item (Array.to_list items)
                in
                (* strip is newest-first; iterate reversed so the visual
                   order matches the legacy top-to-bottom order *)
