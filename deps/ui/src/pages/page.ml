@@ -525,8 +525,12 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
      mounts the editor state — the .ls-block class signal needs it *)
   let () = S.ensure ctx in
   Lui_elements.mount ctx ?parent (
-  let icon_el =
-    Option.map (Icon_picker.icon_el ~size:38.) (Model.page_node_icon page)
+  let page_icon = Model.page_node_icon page in
+  let icon_el = Option.map (Icon_picker.icon_el ~size:38.) page_icon in
+  let emoji_page_icon =
+    match page_icon with
+    | Some icon -> icon.Node_icon.icon_kind = "emoji"
+    | None -> false
   in
   let uuid = Option.value page.page_uuid ~default:"" in
   (* cljs db-page-title: tag/class and property pages render collapsed
@@ -721,7 +725,12 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                               ".ls-page-title .ls-page-icon")
                                           [ row ~key:"pt-cw" ~cross:`center
                                               ~style_class:"ls-icon-color-wrap"
-                                              [ ic ]
+                                              [ if emoji_page_icon then
+                                                  (* Native bitmap emoji sit high against the title glyphs.
+                                                     Paired margins translate the glyph without changing the
+                                                     38px icon box. *)
+                                                  box ~margin_top:6 ~margin_bottom:(-6) [ ic ]
+                                                else ic ]
                                           ]
                                       ])
                                   ])
