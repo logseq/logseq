@@ -77,7 +77,7 @@ let load_pane st leaf_id tab_id payload =
 
 let ensure_loads st =
   let layout = Runtime.signal_get st.Layout_state.layout in
-  let walk leaf =
+  let walk (leaf : L.leaf) =
     (* every tab loads, not only the active one: inactive tabs still need
        their titles in the tab strip, and switching tabs must be instant *)
     List.iter
