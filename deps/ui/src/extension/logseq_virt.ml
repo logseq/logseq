@@ -699,10 +699,26 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           | _ -> ()
         end
       in
+      (* adaptive estimation: unmeasured rows start at the caller's
+         static estimate, but once real measurements arrive the estimate
+         follows their exponential moving average. Fixed 32px guesses
+         undershoot real journal rows (~75px) so hard that fast
+         scrolling overshoots the estimated document end — the window
+         then covers pure gap and every row unmounts (white frames) *)
+      let measured_avg = ref 0. in
+      let estimate_adaptive i =
+        if !measured_avg > 0. then !measured_avg else estimate_size i
+      in
+      let note_measurement height =
+        if height > 0. then
+          measured_avg :=
+            if !measured_avg = 0. then height
+            else (!measured_avg *. 0.8) +. (height *. 0.2)
+      in
       let options () =
         V.options ~count:(Array.length !data)
           ~getScrollElement:(fun () -> Js.Nullable.return scroll_el)
-          ~estimateSize:estimate_size ~scrollToFn:V.element_scroll
+          ~estimateSize:estimate_adaptive ~scrollToFn:V.element_scroll
           ~observeElementRect:V.observe_element_rect
           ~observeElementOffset:V.observe_element_offset
           ~onChange:(fun inst _sync -> publish inst)
@@ -715,6 +731,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
              border-box rect keeps sub-pixel heights *)
           ~measureElement:(fun el _entry _inst ->
             let height = rect_height (bounding_rect el) in
+            note_measurement height;
             Option.iter
               (fun on_measure -> measure_projection_row on_measure el height)
               on_projection_measure;

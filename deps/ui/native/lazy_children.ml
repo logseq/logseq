@@ -231,6 +231,15 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
   let mounted = Hashtbl.create 32 in
   let measured = Hashtbl.create 64 in
+  (* Teleport republishes (fast scroll reversal, large jumps) would mount
+     every row of the new band in a single flush — hundreds of block
+     subtrees in one frame froze the main thread for seconds while the
+     viewport painted white. Cap fresh row mounts per layout pass; the
+     remainder stays a gap and each following pass mounts the next batch,
+     so content fills in progressively instead of freezing. *)
+  let mount_budget = ref 0 in
+  let mount_debt = ref false in
+  let chunk_estimates : (int, Outliner_projection.row array * float) Hashtbl.t = Hashtbl.create 8 in
   let previous_row_count = ref 0 in
   let last_page_request = ref None in
   let requested = Signal.state ctx.ui_scheduler None in
@@ -238,6 +247,8 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     {start=0.; stop=500.; visible_stop=500.; width=0.; revision=0; pinned=[]} in
   let own signal = Signal.own_signal ctx.ui_scope signal in
   let layout ((projection : Outliner_projection.t), bounds) (active, target) =
+    mount_budget := 60;
+    mount_debt := false;
     (* A deletion can pull a fresh block into the trailing preload band.
        Let the next viewport update fill that gap. Keep one estimated row
        beyond the visible edge to absorb height corrections in this frame. *)
@@ -249,9 +260,10 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     let corrections = Hashtbl.create 4 in
     Hashtbl.filter_map_inplace (fun id height ->
       match Outliner_projection.indexed_row projection id with
-      | Some {chunk=Some chunk; _} ->
+      | Some ({chunk=Some chunk; row} as indexed) ->
+          ignore indexed;
           let previous = Option.value (Hashtbl.find_opt corrections chunk) ~default:0. in
-          Hashtbl.replace corrections chunk (previous +. (height -. estimate_block_height));
+          Hashtbl.replace corrections chunk (previous +. (height -. estimate_height row));
           Some height
       | Some _ -> Some height
       | None -> None) measured;
@@ -280,7 +292,13 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
         && match row with
            | Outliner_projection.Block _ -> not (Hashtbl.mem mounted id)
            | _ -> false in
-      if pinned || (in_window && not defer) then begin
+      let fresh = in_window && not defer && not pinned && not (Hashtbl.mem mounted id) in
+      let affordable =
+        if not fresh then true
+        else if !mount_budget > 0 then begin decr mount_budget; true end
+        else begin mount_debt := true; false end
+      in
+      if pinned || (in_window && not defer && affordable) then begin
         flush_gap ();
         reversed := Window_row row :: !reversed;
         offsets.gap <- 0.
@@ -292,7 +310,21 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
       visit id row height in
     let visit_chunk (chunk : Outliner_projection.body_chunk) =
       let correction = Option.value (Hashtbl.find_opt corrections chunk.id) ~default:0. in
-      let height = Float.fma (float (Array.length chunk.entries)) estimate_block_height correction in
+      (* Bulk-priced chunks must use the same content-aware estimates as
+         individually visited rows, or distant multi-line rows skew every
+         position below them and the preload window lands off-target.
+         Entries arrays are physically shared across splices that do not
+         touch the chunk, so the cache validates by identity. *)
+      if Hashtbl.length chunk_estimates > 64 then Hashtbl.reset chunk_estimates;
+      let estimated =
+        match Hashtbl.find_opt chunk_estimates chunk.id with
+        | Some (entries, sum) when entries == chunk.entries -> sum
+        | _ ->
+            let sum = Array.fold_left (fun acc row -> acc +. estimate_height row) 0. chunk.entries in
+            Hashtbl.replace chunk_estimates chunk.id (chunk.entries, sum);
+            sum
+      in
+      let height = estimated +. correction in
       let first = offsets.offset in
       let last = first +. height in
       if (first >= bounds.stop || last <= bounds.start)
@@ -373,24 +405,50 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             let row = canonical row in
             if pinned row then pinned_keys := id :: !pinned_keys;
             match rect_of row with
-            | Some (_,w,h) when w>0. && Float.is_finite h && h>=0. ->
+            | Some (_,w,h) when w>0. && Float.is_finite h && h>=0. && not width_changed ->
+                (* A width change invalidates every height — re-measuring
+                   in this same pass would immediately reinsert rects
+                   laid out against the old width and defeat the drop.
+                   Mounted rows report fresh heights on the next pass. *)
                 (match Hashtbl.find_opt measured id with
                  | Some previous when previous = h -> ()
                  | _ ->
                      Hashtbl.replace measured id h;
                      changed := true)
             | _ -> ()) mounted;
-          (* Keep a preload band on both sides and ignore small shifts
-             within that band. The frame reports logical coordinates. *)
-          let start = max 0. (-. y -. 112.) and stop = max 0. (height -. y +. 176.) in
+          (* Keep a preload band on both sides. Scroll translation is
+             applied at paint time, so rows already inside the window
+             stay correctly positioned as the viewport moves — the
+             window only needs republishing when the viewport has
+             consumed half of either band. Republishing on every few
+             pixels of scroll (the old 4px shift check) re-laid out and
+             re-emitted the window every frame: the store journal churn
+             invalidated the retained fragments around the list and
+             scene rebuild saturated the main thread — fast scrolling
+             painted white. The frame reports logical coordinates. *)
+          let margin = Float.max 512. (height *. 3.) in
+          let start = max 0. (-. y -. margin) and stop = max 0. (height -. y +. margin) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
+          let half = margin *. 0.5 in
+          let viewport_visible_start = -. y in
+          let band_consumed =
+            previous.revision = 0
+            || (viewport_visible_start -. previous.start) < half
+            || (previous.stop -. visible_stop) < half
+            || viewport_visible_start < previous.start
+            || visible_stop > previous.stop in
           let bounds_changed =
-            !changed || pinned <> previous.pinned
-            || abs_float (start -. previous.start) >= 4.
-            || abs_float (stop -. previous.stop) >= 4. in
-          if bounds_changed then
+            !changed || pinned <> previous.pinned || band_consumed || !mount_debt in
+          if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+            Printf.eprintf "[wev] t=%.2f y=%.0f consumed=%b changed=%b rev=%d\n%!"
+              (Unix.gettimeofday ()) y band_consumed !changed previous.revision;
+          if bounds_changed then begin
             Signal.set bounds {start; stop; visible_stop; width; pinned; revision=previous.revision + 1};
+            if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+              Printf.eprintf "[win] t=%.2f rev=%d start=%.0f stop=%.0f vstart=%.0f vstop=%.0f y=%.0f h=%.0f mounted=%d\n%!"
+                (Unix.gettimeofday ()) (previous.revision + 1) start stop viewport_visible_start visible_stop y list_height (Hashtbl.length mounted)
+          end;
           let bottom = y +. list_height in
           let new_end = match !last_page_request with
             | None -> true

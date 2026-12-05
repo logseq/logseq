@@ -1846,6 +1846,54 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
       let r = call_resource ~runtime db resource_key in
       assert_resource_envelope db resource_key [] (Wire.Bool false) r)
 
+(* replication: unlinked-exists through the REAL trigram FTS search path —
+   production wires Search_index.search_blocks against the per-graph search
+   sqlite; the stub above cannot catch divergences in that path *)
+let test_block_unlinked_ref_exists_real_search_path () =
+  let conn, u = render_resource_fixture () in
+  tx conn
+    (Printf.sprintf
+       "[[:db/add %d :block/title \"Page 15\"]
+         [:db/add %d :block/title \"zz mention of Page 15\"]]"
+       (entity_id (db_of conn) (u "page")) (entity_id (db_of conn) (u "view-row")));
+  let db = db_of conn in
+  let sdb = Sqlite.open_db ~path:":memory:" in
+  Search_index.create_tables_and_triggers sdb;
+  Search_index.upsert_blocks sdb (Search_index.build_blocks_indice db);
+  let saved = !Render_deps.search_blocks_fn in
+  Render_deps.search_blocks_fn :=
+    Some (fun ~repo:_ ~db:qdb query limit ->
+      let opts =
+        { Search_index.default_opts with Search_index.opt_limit = limit }
+      in
+      let rows =
+        match
+          Search_index.search_blocks ~conn ~search_db:(Some sdb)
+            ~vector_index:None ~q0:query ~opts
+        with
+        | Search_index.Rows rows -> rows
+        | Search_index.Rows_with_count (rows, _) -> rows
+      in
+      List.filter_map
+        (fun (br : Search_index.block_result) ->
+          match List.assoc_opt "db/id" br with
+          | Some (Datascript.Int64 id) -> (
+              match Datascript.Util.int64_to_int id with
+              | Some id -> Ldb.ent_of_id qdb id
+              | None -> None)
+          | _ -> None)
+        rows);
+  Fun.protect ~finally:(fun () ->
+      Render_deps.search_blocks_fn := saved;
+      Sqlite.close sdb)
+    (fun () ->
+      let resource_key =
+        wkey [ kw "block-unlinked-ref-exists"; wu (u "page") ]
+      in
+      let runtime = { Render_resource.repo = Some test_repo } in
+      let r = call_resource ~runtime db resource_key in
+      assert_resource_envelope db resource_key [] (Wire.Bool true) r)
+
 (* block-comment-threads-resource-returns-only-ordered-thread-uuids-test *)
 let test_block_comment_threads_returns_only_ordered_thread_uuids () =
   let conn, u = render_resource_fixture () in
@@ -3719,6 +3767,8 @@ let cases : unit Alcotest.test_case list =
       test_block_ref_count_skips_property_incoming_refs
   ; Alcotest.test_case "block-unlinked-ref-exists-resource-gates-empty-reference-views-test" `Quick
       test_block_unlinked_ref_exists_gates_empty_reference_views
+  ; Alcotest.test_case "block-unlinked-ref-exists-real-search-path-test" `Quick
+      test_block_unlinked_ref_exists_real_search_path
   ; Alcotest.test_case "block-comment-threads-resource-returns-only-ordered-thread-uuids-test" `Quick
       test_block_comment_threads_returns_only_ordered_thread_uuids
   ; Alcotest.test_case "block-comment-threads-resource-has-an-authoritative-empty-value-test" `Quick
