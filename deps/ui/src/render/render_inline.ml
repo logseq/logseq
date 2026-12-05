@@ -500,8 +500,15 @@ let external_link ?(label = "") href label_els =
       ~style_class:(if local then "asset-ref" else "external-link")
       label_els
   in
+  (* Upstream .external-link carries a permanent underline affordance
+     (cljs uses border-bottom; the typed channel has no per-side border,
+     so text-decoration underline is the portable equivalent) plus a
+     hover accent shift — both are the link affordance upstream users
+     read as clickable. *)
   Ui_components.with_props
-    [ Ui_components.Prop.text_decoration "none" ]
+    [ Ui_components.Prop.text_decoration "underline"
+    ; Ui_components.Prop.hover_foreground
+        "var(--lx-accent-11, var(--ls-link-text-hover-color))" ]
     (if portable_hover then
        Lui_elements.scoped (fun ctx ->
          incr link_hover_serial;
