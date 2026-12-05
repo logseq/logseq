@@ -187,10 +187,8 @@ let children_indent = 30
 let collapse_control_width = 22
 
 let guide_offset ~library b =
-  let marker_center =
-    if b.Model.block_order_list = Some "number" then list_icon_width + number_width / 2
-    else bullet_size ~library b / 2 in
-  collapse_control_width + marker_center - children_indent
+  collapse_control_width + bullet_size ~library b / 2 - children_indent
+  - (if b.Model.block_order_list = Some "number" then 3 else 0)
 
 let native_collapse_rail_props =
   [ Ui_components.Prop.cursor `pointer

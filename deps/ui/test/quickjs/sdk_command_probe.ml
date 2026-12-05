@@ -144,7 +144,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 18);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 19);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -378,6 +378,14 @@ let run path =
   check "command authority does not imply reads"
     (task (Popups_state.run_portable_command popup ac (handle "greet")) = Error Permission_denied
      && buffer () = "/greet");
+  Plugin_host.unload_command_plugin runner;
+  ignore (invoke "thread-api/apply-outliner-ops" [Wire.String repo;
+    Wire.Array [Wire.Array [Wire.kw "set-block-property";
+      Wire.Array [Wire.Uuid uuid; Wire.kw "logseq.property/order-list-type";
+        Wire.String "number"]]];
+    Wire.Map []]);
+  let runner = load () in
+  run_preserving_editor "ordered-list-opt-out";
   Plugin_host.unload_command_plugin runner;
   Signal.dispose_scope scope;
   print_endline "SDK/QuickJS/command/configured/worker graph contract passed"
