@@ -4115,6 +4115,31 @@
                 (get-heading-block! test-repo "Foo" route-name))
              "The generated block-route-name resolves back to the same heading block."))))))
 
+(deftest named-block-route-omitted-for-heading-with-multiline-block-ref
+  (restoring-worker-state
+   (fn []
+     (let [get-page-route-info! (get-thread-api :thread-api/get-page-route-info)
+           conn (d/create-conn db-schema/schema)
+           page-uuid #uuid "11111111-1111-1111-1111-111111111111"
+           heading-uuid #uuid "22222222-2222-2222-2222-222222222222"
+           ref-target-uuid #uuid "44444444-4444-4444-4444-444444444444"
+           heading-title (str "[[" ref-target-uuid "]] Monday")]
+       (d/transact! conn [{:block/uuid page-uuid
+                           :block/title "Foo"
+                           :block/name "foo"}
+                          {:block/uuid ref-target-uuid
+                           :block/page [:block/uuid page-uuid]
+                           :block/title "Project\nDetails"}
+                          {:block/uuid heading-uuid
+                           :block/page [:block/uuid page-uuid]
+                           :block/title heading-title
+                           :block/refs [[:block/uuid ref-target-uuid]]
+                           :logseq.property/heading 2}])
+       (reset! worker-state/*datascript-conns {test-repo conn})
+       (is (nil? (:block-route-name (get-page-route-info! test-repo heading-uuid)))
+           "A multiline block ref on the first line drops user-visible text after
+            substitution, so no named route is published and the UUID route is used.")))))
+
 (deftest db-core-registers-all-thread-apis-test
   (let [missing (->> expected-db-core-thread-apis
                      (remove #(contains? @thread-api/*thread-apis %))

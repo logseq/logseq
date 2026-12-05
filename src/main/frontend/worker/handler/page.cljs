@@ -55,13 +55,37 @@
            second
            string/lower-case))
 
+(defn- first-line-has-multiline-block-ref?
+  "True when the first line of `raw-title` contains a [[uuid]] ref to a
+   non-page block whose own title spans multiple lines. Substituting such a
+   ref injects newlines into the first line, so first-line truncation drops
+   user-visible text and distinct headings can collapse onto one route name."
+  [raw-title ref-tags]
+  (let [first-line (second (re-find #"^#{0,}\s*(.*)(?:\n|$)" raw-title))
+        ref-by-uuid (into {}
+                          (keep (fn [ref]
+                                  (when-let [uuid (:block/uuid ref)]
+                                    [(str uuid) ref])))
+                          ref-tags)]
+    (boolean
+     (some (fn [[_ uuid]]
+             (when-let [ref (get ref-by-uuid uuid)]
+               (and (not (entity-util/page? ref))
+                    (string/includes? (str (:block/title ref)) "\n"))))
+           (re-seq db-content/id-ref-pattern (or first-line ""))))))
+
 (defn- heading-route-name
   [block]
-  (let [ref-tags (distinct (concat (:block/tags block) (:block/refs block)))]
-    (-> (:block/title block)
-        (db-content/id-ref->title-ref ref-tags)
-        (db-content/content-id-ref->page ref-tags)
-        heading-content->route-name)))
+  (let [ref-tags (distinct (concat (:block/tags block) (:block/refs block)))
+        raw-title (:block/title block)]
+    ;; No reliable first-line route exists when a multiline block ref sits on
+    ;; the first line; callers must fall back to the UUID route. Generation
+    ;; and resolution share this fn, so both sides agree.
+    (when-not (first-line-has-multiline-block-ref? raw-title ref-tags)
+      (-> raw-title
+          (db-content/id-ref->title-ref ref-tags)
+          (db-content/content-id-ref->page ref-tags)
+          heading-content->route-name))))
 
 (defn- page-route-info
   [db page-id-name-or-uuid]
