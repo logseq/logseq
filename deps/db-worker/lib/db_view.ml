@@ -3125,7 +3125,15 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
       match feat_type, class_id, row_limit with
       | Some "linked-references", Some id, Some n
         when n > 0 && (not filters.vf_present) && Unicode.trim input = ""
-             && Option.bind (Ldb.ent_of_id db id) get_filters = None ->
+             && Option.bind (Ldb.ent_of_id db id) get_filters = None
+             && (* the windowed fast path only emits two correct shapes:
+                   the page-list grouping for list views and a flat row
+                   array. A grouped non-list view (e.g. table display
+                   with group-by) must fall through to the generic path,
+                   which groups the materialized rows properly — feeding
+                   the flat array into the grouped normalizer produced
+                   groups of raw db/ids with no rows. *)
+             (group_by_ident = None || (list_view && group_by_ident = Some "block/page")) ->
           let ents, total = linked_refs_window db id ~limit:n in
           let result =
             { ref_blocks = ents
