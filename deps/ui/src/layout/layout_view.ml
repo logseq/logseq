@@ -231,10 +231,10 @@ let tab_strip st (leaf : L.leaf) =
                     (reactive
                        (fun l ->
                          if active && l.L.focus = leaf.leaf_id then
-                           "var(--lx-gray-03, var(--ls-tertiary-background-color))"
+                           "var(--ls-primary-background-color, hsl(var(--background)))"
                          else if active then
                            "var(--ls-primary-background-color, hsl(var(--background)))"
-                         else "transparent")
+                         else "var(--ls-tertiary-background-color, var(--lx-gray-03))")
                        (Signal.value st.Layout_state.layout))
                   [ text ~key:"t" ~value:(truncate_title title)
                       ~font_size:"0.8125rem" ~line_height:"1.25rem" ~white_space:`nowrap
@@ -478,8 +478,8 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
     (column ~key ~grow:1. ~min_height:0 ~min_width:0
        ~style_class:"ls-pane"
        ~accessibility_identifier:key
-       ~corner_radius:8 ~border_width:1
-       ~border_color:"var(--lx-gray-04, hsl(var(--border)))"
+       ~corner_radius:10 ~border_width:1
+       ~border_color:"var(--ls-border-color, hsl(var(--border)))"
        ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
        ~on_pointer_down:(fun _ -> Layout_state.focus st leaf.leaf_id)
        ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
