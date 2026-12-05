@@ -717,7 +717,8 @@ let quote_el ~self ?query_function body : t =
     [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
         ~attrs:[ ("data-style", "padding:8px 16px;border-left:4px solid var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)));background:var(--ls-page-blockquote-bg-color, var(--lx-gray-04, var(--ls-secondary-background-color)));margin:8px 0") ]
         [ D.el ~tag:"div" ~style_class:"is-paragraph"
-            (Render_inline.parse ~self ?query_function body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ]
+            (Render_inline.parse ~self ?query_function ~display_math_row:`Text_width
+               ~hard_breaks:true body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ]
 
 (* markdown pipe table — cljs markup renders
    .table-wrapper.classic-table.force-visible-scrollbar.markdown-table >
