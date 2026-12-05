@@ -808,6 +808,9 @@ let run path =
     (match Plugin_broker.renderer_owner "renderer" [":linkpreview"; "https://example.com"] with
      | Some owner -> Plugin_protocol.plugin_id_value owner = "ui-probe"
      | None -> false);
+  (* The probe drives the renderer hook directly, so it explicitly owns the
+     slot lease that mounted editor occurrences normally own. *)
+  Plugin_broker.retain_macro_slot id "macro-probe";
   !Plugin_renderer_hooks.fire_macro_hook id ~slot:"macro-probe" ~name:"renderer"
     ~arguments:[":linkpreview"; "https://example.com"] ~block_uuid:"block-probe";
   spin (fun () -> Plugin_broker.macro_tree_for id "macro-probe" <> None);

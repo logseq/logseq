@@ -1,5 +1,26 @@
 # Plugin API Migrations
 
+## Plugin hover and rendered-image capabilities
+
+`linkHover` subscriptions now require the plugin's `graph_read` capability in
+addition to subscribing to the event. Hover payloads contain link URLs and
+labels from graph content, so hosts reject subscriptions from plugins without
+that read capability. Plugins that already declare `graph_read` do not need
+migration; plugins that only displayed hover UI must add the capability to
+their manifest.
+
+Remote images emitted by plugin render trees are fetched with the same domain
+and private-network policy validated by the host. A private-address image is
+loaded only when the matching manifest network grant includes private-network
+access. Plugin image redirects are not followed, because a redirect target was
+not validated against the manifest; treat 3xx image responses as unavailable
+or use a final allowlisted URL.
+
+Stream chunk batching is time-bounded as well as size-bounded. Low-volume or
+SSE-style streams can observe small chunks while the response remains open,
+and complete UTF-8 bytes buffered before a timeout or transport error are
+delivered before the terminal error event.
+
 ## Portable plugin network capability
 
 Portable QuickJS plugins can declare the `network` capability together with a

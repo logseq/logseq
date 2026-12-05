@@ -107,6 +107,9 @@ val macro_tree : t -> session -> key:string -> Plugin_ui.node option
 val renderer_token_valid : string -> bool
 val renderer_matches : string -> string -> string list -> bool
 val renderer_owner : string -> string list -> Plugin_protocol.plugin_id option
+val renderer_owner_session : string -> string list -> (Plugin_protocol.plugin_id * session) option
 val macro_tree_for : Plugin_protocol.plugin_id -> string -> Plugin_ui.node option
+val retain_macro_slot : Plugin_protocol.plugin_id -> string -> unit
+val release_macro_slot : Plugin_protocol.plugin_id -> string -> unit
 val cancel : t -> invocation -> unit
 val close_session : t -> session -> unit

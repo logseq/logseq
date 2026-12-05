@@ -701,10 +701,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
        | "s" when (meta || ctrl) && shift -> wrap_model m "~~"
        | "h" when (meta || ctrl) && shift -> wrap_model m "=="
        | "l" when (meta || ctrl) && not shift -> insert_link_model m
-       | "v" when (meta || ctrl) && not shift && Ui_services.env_native_drag () ->
-           (* Native has no DOM paste event for the ordinary clipboard chord;
-              use the same one-block paste path as the native Paste menu. *)
-           paste_text_at_caret uuid; m
        | "v" when (meta || ctrl) && shift -> paste_text_at_caret uuid; m
        | "z" | "y" when meta || ctrl -> m
        | _ -> defer ())
@@ -834,11 +830,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "c" when (meta || ctrl) && shift ->
             (* cljs editor/copy-text — the block's text to clipboard *)
             Ui_services.clipboard_copy m.Edit_model.source;
-            m
-        | "v" when (meta || ctrl) && not shift && Ui_services.env_native_drag () ->
-            (* Native has no DOM paste event for the ordinary clipboard chord;
-               use the same one-block paste path as the native Paste menu. *)
-            paste_text_at_caret uuid;
             m
         | "v" when (meta || ctrl) && shift ->
             (* cljs editor/paste-text-in-one-block-at-point *)

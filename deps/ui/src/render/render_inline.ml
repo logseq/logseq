@@ -1559,15 +1559,37 @@ let portable_macro_slot ~self ~offset name arguments : t option =
     Some
       (Lui_elements.scoped (fun context ->
          let dirty = macro_dirty_signal context.Lui_ui.ui_scheduler in
-         let fired = ref false in
+         let fired_owner = ref None in
+         let leased_key = ref None in
+         let release_lease () =
+           match !leased_key with
+           | Some (plugin, key) ->
+               leased_key := None;
+               Plugin_broker.release_macro_slot plugin key
+           | None -> ()
+         in
+         Signal.on_dispose context.Lui_ui.ui_scope release_lease;
          reactive
            (fun _version ->
-             match Plugin_broker.renderer_owner name arguments with
-             | None -> D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" []
-             | Some plugin ->
+             match Plugin_broker.renderer_owner_session name arguments with
+             | None ->
+                 fired_owner := None;
+                 release_lease ();
+                 D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" []
+             | Some (plugin, owner) ->
                  let key = portable_macro_key ~plugin ~self ~offset name arguments in
-                 if not !fired then begin
-                   fired := true;
+                 if !leased_key <> Some (plugin, key) then begin
+                   release_lease ();
+                   Plugin_broker.retain_macro_slot plugin key;
+                   leased_key := Some (plugin, key)
+                 end;
+                 let owner_changed =
+                   match !fired_owner with
+                   | Some previous -> not (previous == owner)
+                   | None -> true
+                 in
+                 if owner_changed then begin
+                   fired_owner := Some owner;
                    !Plugin_renderer_hooks.fire_macro_hook plugin ~slot:key ~name ~arguments ~block_uuid:self
                  end;
                  let dispatch ~slot ~args =

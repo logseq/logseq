@@ -174,7 +174,11 @@ let activate_commands t session =
   require_owner t session;
   if session.closed then Error Cancelled
   else if not session.registering then Error Invalid_request
-  else begin session.registering <- false; Ok () end
+  else begin
+    session.registering <- false;
+    if session.renderers <> [] then !macro_change_hook ();
+    Ok ()
+  end
 
 let commands t session =
   require_owner t session;
@@ -210,16 +214,19 @@ let renderer_matches token name arguments =
      | [] -> false)
   else token = name
 
-let renderer_owner name arguments =
+let renderer_owner_session name arguments =
   let rec scan = function
     | [] -> None
     | session :: rest ->
         if (not session.closed) && (not session.registering)
            && List.exists (fun token -> renderer_matches token name arguments) session.renderers
-        then Some session.plugin
+        then Some (session.plugin, session)
         else scan rest
   in
   scan !live_sessions
+
+let renderer_owner name arguments =
+  Option.map fst (renderer_owner_session name arguments)
 
 let macro_tree_for plugin key =
   let wanted = Plugin_protocol.plugin_id_value plugin in
@@ -306,6 +313,7 @@ let required_capabilities = function
   | Datascript_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
+  | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
@@ -373,37 +381,96 @@ let network_grant session request =
 
 let network_allowed session request = network_grant session request <> None
 
-let remote_image_allowed session source =
-  if String.starts_with ~prefix:"asset:" source then true
+let remote_image_grant session source =
+  if String.starts_with ~prefix:"asset:" source then Some false
   else
     match Plugin_protocol.network_url_host source with
-    | None -> false
+    | None -> None
     | Some host ->
-        List.exists
-          (function
-            | Plugin_protocol.Network grant ->
-                List.exists (fun domain -> Plugin_protocol.network_domain_matches domain host) grant.Plugin_protocol.network_domains
-                && (grant.Plugin_protocol.network_private || not (Plugin_protocol.network_private_host host))
-            | _ -> false)
-          session.capabilities
+        let matching =
+          List.filter_map
+            (function
+              | Plugin_protocol.Network grant
+                when List.exists
+                       (fun domain -> Plugin_protocol.network_domain_matches domain host)
+                       grant.Plugin_protocol.network_domains
+                     && (grant.Plugin_protocol.network_private
+                         || not (Plugin_protocol.network_private_host host)) ->
+                  Some grant.Plugin_protocol.network_private
+              | _ -> None)
+            session.capabilities
+        in
+        if matching = [] then None else Some (List.exists Fun.id matching)
 
-let rec image_policy_ok session node =
+exception Invalid_image
+
+(* Images are validated where the tree enters the host because the wire
+   tree itself cannot express the plugin's network grant. The accepted
+   tree carries only the resulting private-connection bit; the renderer
+   forwards that bit to the platform image loader, which therefore never
+   has to trust a plugin-supplied policy field. *)
+let rec authorize_images session node =
   let open Plugin_ui in
+  let children values = Array.map (authorize_images session) values in
   match node with
-  | Image { image_source; _ } -> remote_image_allowed session image_source
-  | Button { children; _ } | Overlay { children; _ } | Grid { children; _ }
-  | Column { children; _ } | Row { children; _ } ->
-      Array.for_all (image_policy_ok session) children
-  | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child; _ } ->
-      image_policy_ok session child
-  | Canvas { children; _ } ->
-      Array.for_all
-        (function
-          | Canvas_node { child; _ } -> image_policy_ok session child
-          | Canvas_path _ -> true)
-        children
+  | Image image ->
+      (match remote_image_grant session image.image_source with
+       | None -> raise Invalid_image
+       | Some allow_private ->
+           Image { image with image_allow_private = allow_private })
+  | Button record -> Button { record with children = children record.children }
+  | Overlay record -> Overlay { record with children = children record.children }
+  | Grid record -> Grid { record with children = children record.children }
+  | Column record -> Column { record with children = children record.children }
+  | Row record -> Row { record with children = children record.children }
+  | Aligned record -> Aligned { record with child = authorize_images session record.child }
+  | Hoverable record -> Hoverable { record with child = authorize_images session record.child }
+  | Scroll record -> Scroll { child = authorize_images session record.child }
+  | Canvas record ->
+      Canvas
+        { record with
+          children =
+            Array.map
+              (function
+                | Canvas_node child ->
+                    Canvas_node { child with child = authorize_images session child.child }
+                | Canvas_path _ as path -> path)
+              record.children }
   | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
-  | Divider | Spacer _ | Progress _ | Block _ -> true
+  | Divider | Spacer _ | Progress _ | Block _ -> node
+
+(* Mounted inline macro occurrences lease their generated slot key. A
+   tree that arrives after the last occurrence unmounted is dropped rather
+   than spending the bounded per-session tree quota on unreachable UI. *)
+let macro_leases : (string * string, int) Hashtbl.t = Hashtbl.create 32
+
+let macro_lease_key plugin key = Plugin_protocol.plugin_id_value plugin, key
+
+let retain_macro_slot plugin key =
+  let lease = macro_lease_key plugin key in
+  let count = Option.value (Hashtbl.find_opt macro_leases lease) ~default:0 in
+  Hashtbl.replace macro_leases lease (count + 1)
+
+let macro_slot_leased plugin key =
+  match Hashtbl.find_opt macro_leases (macro_lease_key plugin key) with
+  | Some count -> count > 0
+  | None -> false
+
+let release_macro_slot plugin key =
+  let lease = macro_lease_key plugin key in
+  match Hashtbl.find_opt macro_leases lease with
+  | None -> ()
+  | Some count when count > 1 -> Hashtbl.replace macro_leases lease (count - 1)
+  | Some _ ->
+      Hashtbl.remove macro_leases lease;
+      let plugin_id = fst lease in
+      List.iter
+        (fun session ->
+          if Plugin_protocol.plugin_id_value session.plugin = plugin_id then
+            session.macro_trees <-
+              List.filter (fun (stored, _) -> stored <> key) session.macro_trees)
+        !live_sessions;
+      !macro_change_hook ()
 
 
 let service t invocation request =
@@ -471,8 +538,9 @@ let service t invocation request =
       let decode_node () =
         match Plugin_ui.decode tree with
         | Error error -> Error error
-        | Ok node when not (image_policy_ok session node) -> Error Plugin_ui.Invalid_url
-        | Ok node -> Ok node
+        | Ok node -> (
+            try Ok (authorize_images session node)
+            with Invalid_image -> Error Plugin_ui.Invalid_url)
       in
       let store_surface () =
         match decode_node () with
@@ -487,6 +555,7 @@ let service t invocation request =
       let store_macro () =
         if session.renderers = [] then Error Invalid_request
         else if not (String.starts_with ~prefix:"macro-" key) then Error Invalid_request
+        else if not (macro_slot_leased session.plugin key) then Error Invalid_request
         else if List.length session.macro_trees >= 256
                 && not (List.exists (fun (stored, _) -> stored = key) session.macro_trees)
         then Error Resource_limit
@@ -783,5 +852,6 @@ let close_session t session =
     live_sessions := List.filter (fun live -> live != session) !live_sessions;
     session.macro_trees <- [];
     session.commands <- [];
+    if session.renderers <> [] then !macro_change_hook ();
     List.iter (cancel t) session.invocations
   end

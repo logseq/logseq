@@ -526,6 +526,8 @@ let () = Plugin_broker.settings_event_hook := fire_settings_changed
 let hover_enter_timer = ref None
 let hover_leave_timer = ref None
 let hover_entered = ref false
+let hover_target = ref None
+let hover_pending_enter = ref None
 
 let cancel_timer slot =
   match !slot with
@@ -542,24 +544,69 @@ let json_string json key =
   | Some (Json.String value) -> value
   | _ -> ""
 
+let hover_identity args =
+  json_string args "url" ^ "\n" ^ json_string args "text"
+
+let hover_with_phase phase args =
+  match args with
+  | Json.Object fields ->
+      Json.Object (List.map (fun (key, value) -> if key = "phase" then key, Json.String phase else key, value) fields)
+  | _ -> args
+
+let cancel_enter () =
+  cancel_timer hover_enter_timer;
+  hover_pending_enter := None
+
 let () =
   Plugin_renderer_hooks.fire_link_hover_hook := (fun args ->
     let phase = json_string args "phase" in
-    let fire () = fire_event Plugin_protocol.Event_link_hover args in
+    let identity = hover_identity args in
+    let fire value = fire_event Plugin_protocol.Event_link_hover value in
+    let schedule_enter () =
+      cancel_enter ();
+      hover_pending_enter := Some identity;
+      hover_enter_timer := Some (Host.set_timeout (fun () ->
+        hover_enter_timer := None;
+        hover_pending_enter := None;
+        hover_entered := true;
+        hover_target := Some (identity, args);
+        fire args) 200)
+    in
     if phase = "enter" then begin
       cancel_timer hover_leave_timer;
-      if not !hover_entered && !hover_enter_timer = None then
-        hover_enter_timer := Some (Host.set_timeout (fun () ->
-          hover_enter_timer := None;
-          hover_entered := true;
-          fire ()) 200)
+      let switching =
+        match !hover_target with
+        | Some (current, _) -> !hover_entered && current <> identity
+        | None -> false
+      in
+      if switching then begin
+        (* Pointer input can deliver the next link's enter before the
+           previous link's leave. The enter is proof that the old target
+           ended; retire it explicitly instead of letting the global
+           entered flag suppress the new dwell. *)
+        match !hover_target with
+        | Some (_, previous) -> fire (hover_with_phase "leave" previous)
+        | None -> ()
+      end;
+      if switching then begin
+        hover_entered := false;
+        hover_target := None
+      end;
+      if not !hover_entered && !hover_pending_enter <> Some identity then
+        schedule_enter ()
     end else if phase = "leave" then begin
-      cancel_timer hover_enter_timer;
-      if !hover_entered && !hover_leave_timer = None then
+      if !hover_pending_enter = Some identity then cancel_enter ();
+      let current =
+        match !hover_target with
+        | Some (current, _) when !hover_entered -> current = identity
+        | _ -> false
+      in
+      if current && !hover_leave_timer = None then
         hover_leave_timer := Some (Host.set_timeout (fun () ->
           hover_leave_timer := None;
           hover_entered := false;
-          fire ()) 200)
+          hover_target := None;
+          fire args) 200)
     end);
   Plugin_renderer_hooks.fire_macro_hook := (fun plugin ~slot ~name ~arguments ~block_uuid ->
     fire_event ~only:(Plugin_protocol.plugin_id_value plugin)

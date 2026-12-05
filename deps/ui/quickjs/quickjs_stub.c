@@ -139,6 +139,15 @@ static void stop(Bridge *bridge) {
     bridge->result = JS_UNDEFINED;
     for (int i = 0; i < MAX_CALLS; i++) {
         if (bridge->pending[i].state) {
+            /* Dropping an activation must settle every host request it
+               owned. Leaving the promise pending retains the async
+               continuation forever and poisons SDK wrappers that serialize
+               later callbacks behind it. */
+            JSValue error = JS_NewString(bridge->context, error_names[CANCELLED]);
+            JSValue result = JS_Call(bridge->context, bridge->pending[i].reject,
+                                     JS_UNDEFINED, 1, &error);
+            JS_FreeValue(bridge->context, error);
+            JS_FreeValue(bridge->context, result);
             JS_FreeValue(bridge->context, bridge->pending[i].resolve);
             JS_FreeValue(bridge->context, bridge->pending[i].reject);
             JS_FreeValue(bridge->context, bridge->pending[i].arguments);

@@ -810,10 +810,10 @@ async function serializeUiTree(
     typeof node === 'object' &&
     stateRefs.has(node as object)
   )
-    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
+    return await serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
   if (typeof node === 'function')
     return { slot: await slotFor(path.join('/'), node as UiEventHandler, pending) }
-  if (node === null || typeof node === 'boolean') return node
+  if (node === null || typeof node === 'boolean') return node as Data
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
     return node

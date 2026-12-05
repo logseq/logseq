@@ -76,6 +76,10 @@ type node =
   | Link of { label : string; url_target : string }
   | Image of {
       image_source : string;
+      (* host-private loading policy filled in by the broker after it
+         validates the source against the plugin's network capability;
+         never part of the plugin wire form *)
+      image_allow_private : bool;
       alt : string;
       width : int option;
       height : int option;
@@ -748,7 +752,7 @@ and decode_kind budget depth kind obj =
          | Some image_source, Ok width, Ok height, Ok min_width, Ok min_height, Ok max_width, Ok max_height
            when valid_image_source image_source ->
              let alt = match get_string "alt" obj with Some alt -> alt | None -> "" in
-             Ok (Image { image_source; alt; width; height; min_width; min_height; max_width; max_height })
+             Ok (Image { image_source; image_allow_private = false; alt; width; height; min_width; min_height; max_width; max_height })
          | Some _, Error error, _, _, _, _, _ | Some _, _, Error error, _, _, _, _
          | Some _, _, _, Error error, _, _, _ | Some _, _, _, _, Error error, _, _
          | Some _, _, _, _, _, Error error, _ | Some _, _, _, _, _, _, Error error -> Error error

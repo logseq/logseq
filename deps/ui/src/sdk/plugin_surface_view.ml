@@ -26,6 +26,9 @@ let image_url source =
     !asset_url_hook (String.sub source 6 (String.length source - 6))
   else source
 
+let image_policy_attrs allow_private =
+  [ "data-plugin-image-private", if allow_private then "true" else "false" ]
+
 type wheel_handler =
   x:float -> y:float -> delta_x:float -> delta_y:float ->
   ctrl:bool -> shift:bool -> alt:bool -> meta:bool -> unit
@@ -145,8 +148,8 @@ let rec fingerprint node buffer =
       chr 'L';
       num (String.length label); chr ':'; str label;
       num (String.length url_target); chr ':'; str url_target
-  | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
-      chr 'R';
+  | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
+      chr 'R'; chr (if image_allow_private then 'p' else 'u');
       num (String.length image_source); chr ':'; str image_source; chr ',';
       num (String.length alt); chr ':'; str alt; chr ',';
       opt num width; chr ','; opt num height; chr ',';
@@ -842,8 +845,9 @@ let rec render_signaled dispatch tree_s path node =
             (json_bool "checked" checked))
         []
   | Link { label; url_target } -> link ~url:url_target ~text:label []
-  | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
-      image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
+  | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
+      image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
+        ~data_attrs:(image_policy_attrs image_allow_private) []
   | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
   | Circle { diameter; fill; stroke; stroke_width } ->
       circle_element diameter fill stroke stroke_width
@@ -1159,8 +1163,9 @@ let render dispatch node =
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
     | Link { label; url_target } -> link ~url:url_target ~text:label []
-    | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
-        image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
+    | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
+        image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
+          ~data_attrs:(image_policy_attrs image_allow_private) []
     | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
     | Circle { diameter; fill; stroke; stroke_width } ->
         circle_element diameter fill stroke stroke_width
