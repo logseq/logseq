@@ -20,6 +20,7 @@ type t = {
   gen : int Signal.state;
   mutable repo : string option;
   mutable route_follow_once : bool;
+  mutable last_main_leaf : int;
   mutable restore_pending : bool;
 }
 
@@ -208,6 +209,7 @@ let init (ms : Model.t Signal.signal) : t =
           gen = Signal.state owner 0;
           repo = None;
           route_follow_once = false;
+          last_main_leaf = -1;
           restore_pending = false;
         }
       in
@@ -219,12 +221,20 @@ let init (ms : Model.t Signal.signal) : t =
              (match m.Model.repo with
               | Some repo when st.repo <> Some repo -> restore st repo
               | _ -> ());
-             if st.repo <> None then
-               if st.route_follow_once then begin
+             if st.repo <> None then begin
+               let layout = Runtime.signal_get st.layout in
+               let mid = main_leaf_id layout in
+               if st.route_follow_once || (mid <> st.last_main_leaf && st.last_main_leaf <> -1) then begin
+                 (* boot restore OR the main leaf changed identity
+                    structurally (split collapse, tab move-out): the route
+                    must follow the new main tab — overwriting it would
+                    clobber the page the user is looking at *)
                  st.route_follow_once <- false;
                  follow_main_leaf st
                end
-               else sync_tab_from_route st m.Model.route));
+               else sync_tab_from_route st m.Model.route;
+               st.last_main_leaf <- mid
+             end));
       st
 
 let ensure ms = init ms
