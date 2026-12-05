@@ -780,14 +780,14 @@
       (let [property (d/entity db attr)
             existing-refs (into {}
                                 (keep (fn [value]
-                                        (let [type (db-property/property-value-content value)]
-                                          (when (list-types type)
-                                            [type (:db/id value)]))))
+                                        (let [list-type (db-property/property-value-content value)]
+                                          (when (list-types list-type)
+                                            [list-type (:db/id value)]))))
                                 (:logseq.property/_created-from-property property))
             new-types (remove existing-refs list-types)
             value-tx (mapv #(db-property-build/build-property-value-block property property %)
                            new-types)
-            refs (into existing-refs (map (fn [type value] [type [:block/uuid (:block/uuid value)]])
+            refs (into existing-refs (map (fn [list-type value] [list-type [:block/uuid (:block/uuid value)]])
                                          new-types value-tx))]
         [value-tx
          (mapv (fn [block]
@@ -1136,7 +1136,8 @@
     (when (contains? parent-ids (:db/id asset))
       (throw (ex-info "Cannot embed an asset inside itself" {:block/uuid (:block/uuid block)})))
     (assoc (select-keys block [:db/id :block/uuid :block/title
-                              :block/parent :block/order])
+                              :block/parent :block/order
+                              :logseq.property/order-list-type])
            :block/link (:db/id asset))))
 
 (defn- prepare-pasted-assets
