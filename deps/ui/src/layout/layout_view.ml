@@ -311,6 +311,7 @@ let pane_body _st (leaf : L.leaf) (tab : L.tab) =
           ensure_source ~scope ~repo it.Sidebar_state.blocks;
           scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0
             ~style_class:"scrollbar-spacing"
+            ~accessibility_identifier:(Printf.sprintf "pscroll-%d-%d" leaf.leaf_id tab.tab_id)
             ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
             [ blocks_body ~key:(key ^ "-bd") scope it ]
       | None -> box ~key ~grow:1. [])

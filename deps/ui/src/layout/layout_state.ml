@@ -36,7 +36,27 @@ let persist st =
         (L.serialize (Runtime.signal_get st.layout))
   | _ -> ()
 
+(* read each live pane scroller's offset into the model, so tab switches,
+   structural mutations and the persist that follows keep per-pane scroll *)
+let capture_scrolls st =
+  let layout = Runtime.signal_get st.layout in
+  let read l leaf_id tab_id =
+    match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d-%d" leaf_id tab_id) with
+    | Some el when el.Ui_services.connected () ->
+        let px = el.Ui_services.scroll_top () in
+        if Float.abs (px -. 0.) > 0.5 then L.set_scroll l leaf_id tab_id px else l
+    | _ -> l
+  in
+  let walk_leaf l (leaf : L.leaf) =
+    List.fold_left (fun acc (t : L.tab) -> read acc leaf.leaf_id t.tab_id) l leaf.tabs
+  in
+  let l1 = List.fold_left walk_leaf layout (L.all_leaves layout) in
+  let l2 = List.fold_left walk_leaf l1 layout.strip in
+  let l3 = List.fold_left (fun acc (f : L.floating) -> walk_leaf acc f.flo_leaf) l2 layout.floating in
+  if l3 != layout then Runtime.signal_set st.layout l3
+
 let apply st (f : L.t -> L.t) =
+  capture_scrolls st;
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
   persist st
 

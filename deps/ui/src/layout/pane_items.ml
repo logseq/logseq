@@ -71,7 +71,32 @@ let load_pane st leaf_id tab_id payload =
             | Some it when st.Layout_state.repo = Some repo ->
                 Hashtbl.replace items key (rekey_item leaf_id tab_id it);
                 Runtime.signal_set st.Layout_state.gen
-                  (Runtime.signal_get st.Layout_state.gen + 1)
+                  (Runtime.signal_get st.Layout_state.gen + 1);
+                (* re-anchor the pane's scroll position once content is
+                   in — at mount time the scroller is still empty *)
+                let layout = Runtime.signal_get st.Layout_state.layout in
+                let scroll_of (leaf : L.leaf) =
+                  match List.find_opt (fun (t : L.tab) -> t.tab_id = tab_id) leaf.tabs with
+                  | Some t -> Some t.scroll
+                  | None -> None
+                in
+                let px =
+                  match L.find_leaf_in layout leaf_id with
+                  | Some leaf -> scroll_of leaf
+                  | None -> (
+                      match List.find_opt (fun (l : L.leaf) -> l.leaf_id = leaf_id) layout.strip with
+                      | Some leaf -> scroll_of leaf
+                      | None -> (
+                          match List.find_opt (fun (f : L.floating) -> f.flo_leaf.leaf_id = leaf_id) layout.floating with
+                          | Some f -> scroll_of f.flo_leaf
+                          | None -> None))
+                in
+                (match px with
+                 | Some px when px > 0.5 -> (
+                     match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d-%d" leaf_id tab_id) with
+                     | Some el when el.Ui_services.connected () -> el.Ui_services.set_scroll_top px
+                     | _ -> ())
+                 | _ -> ())
             | _ -> ());
            Js.Promise.resolve ())
 
