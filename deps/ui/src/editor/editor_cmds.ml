@@ -188,7 +188,7 @@ let run ~scope ~command ~block ~value : outcome =
           | "edit-paste" -> (
               match Editor_actions.edit_model uuid with
               | Some _ ->
-                  ignore (Editor_actions.paste_clipboard_text uuid);
+                  ignore (Editor_actions.paste_clipboard_structured uuid);
                   Handled
               | None -> No_target)
           | "edit-select-all" -> (

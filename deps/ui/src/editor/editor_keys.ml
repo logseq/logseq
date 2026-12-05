@@ -701,10 +701,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
        | "s" when (meta || ctrl) && shift -> wrap_model m "~~"
        | "h" when (meta || ctrl) && shift -> wrap_model m "=="
        | "l" when (meta || ctrl) && not shift -> insert_link_model m
-       | "v" when (meta || ctrl) && not shift && Ui_services.env_native_drag () ->
-           (* Native has no DOM paste event for the ordinary clipboard chord;
-              use the same one-block paste path as the native Paste menu. *)
-           paste_text_at_caret uuid; m
        | "v" when (meta || ctrl) && shift -> paste_text_at_caret uuid; m
        | "z" | "y" when meta || ctrl -> m
        | _ -> defer ())
@@ -834,11 +830,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "c" when (meta || ctrl) && shift ->
             (* cljs editor/copy-text — the block's text to clipboard *)
             Ui_services.clipboard_copy m.Edit_model.source;
-            m
-        | "v" when (meta || ctrl) && not shift && Ui_services.env_native_drag () ->
-            (* Native has no DOM paste event for the ordinary clipboard chord;
-               use the same one-block paste path as the native Paste menu. *)
-            paste_text_at_caret uuid;
             m
         | "v" when (meta || ctrl) && shift ->
             (* cljs editor/paste-text-in-one-block-at-point *)
@@ -3079,7 +3070,9 @@ let on_mousedown (ev : Ui_services.ev) =
             else if not (A.draft_contains_target ev.Ui_services.target) then begin
               (* A native press can open an editor before its queued
                  mousedown reaches this handler. Keep the editor opened by
-                 that same control, including the matching field occurrence. *)
+                 that same control, including the add-block row whose whole
+                 purpose is to stage the new editing surface and the matching
+                 field occurrence. *)
               let activating_editor =
                 match S.editing () with
                 | None -> false
@@ -3089,8 +3082,9 @@ let on_mousedown (ev : Ui_services.ev) =
                       | Some el -> el.Ui_services.attr attr = Some value
                       | None -> false
                     in
-                    (matches ".block-content" "data-blockid" e.S.uuid
-                       && matches ".block-content" "data-edit-scope" e.S.scope)
+                    closest ".block-add-button" ev.Ui_services.target <> None
+                    || (matches ".block-content" "data-blockid" e.S.uuid
+                        && matches ".block-content" "data-edit-scope" e.S.scope)
                     || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
                     || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
               in
