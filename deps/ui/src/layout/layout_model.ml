@@ -336,8 +336,23 @@ let focus_leaf st leaf_id =
 (* strip pane operations: the strip is a list of leaves, each carrying
    its own tab list *)
 let open_in_strip st payload =
-  let leaf, next_id = mk_leaf ~next_id:st.next_id payload in
-  { st with strip = leaf :: st.strip; next_id }
+  (* opening an already-open payload promotes its card to the front
+     instead of duplicating it — the legacy sidebar's re-pin semantics *)
+  match
+    List.find_opt
+      (fun (l : leaf) ->
+        match l.tabs with
+        | t :: _ -> t.payload = payload
+        | [] -> false)
+      st.strip
+  with
+  | Some existing ->
+      { st with
+        strip = existing :: List.filter (fun l -> l.leaf_id <> existing.leaf_id) st.strip
+      }
+  | None ->
+      let leaf, next_id = mk_leaf ~next_id:st.next_id payload in
+      { st with strip = leaf :: st.strip; next_id }
 
 let strip_add_tab st leaf_id payload =
   let tab, next_id = mk_tab ~next_id:st.next_id payload in

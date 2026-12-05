@@ -328,6 +328,20 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
             (Ui_services.dom_query ".cp__right-sidebar-scrollable .sidebar-item-list")))
   ; sidebar_open_uuid =
       (fun uuid -> with_sidebar (fun sst -> Sidebar_state.open_uuid sst uuid))
+  ; layout_open_tab_uuid =
+      (fun uuid ->
+        match !Layout_state.st_ref with
+        | Some lst ->
+            let layout = Runtime.signal_get lst.Layout_state.layout in
+            Layout_state.open_tab lst (Layout_state.main_leaf_id layout) (Layout_model.Page uuid)
+        | None -> ())
+  ; layout_open_split_uuid =
+      (fun uuid ->
+        match !Layout_state.st_ref with
+        | Some lst ->
+            let layout = Runtime.signal_get lst.Layout_state.layout in
+            Layout_state.open_split lst (Layout_state.main_leaf_id layout) Layout_model.H (Layout_model.Page uuid)
+        | None -> ())
   ; sidebar_open_today = (fun () -> with_sidebar Sidebar_state.open_today_journal)
   ; sidebar_open_uuids =
       (fun us ->

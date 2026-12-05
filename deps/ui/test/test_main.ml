@@ -2265,7 +2265,9 @@ let test_cmdk_move_shift_return () =
           (uuids = selected && target = "destination");
         move_op);
       apply_ops = (fun ops -> applied := ops; Ui_task.resolve ());
-      sidebar_open_uuid = (fun uuid -> opened_in_sidebar := [ uuid ]) } in
+      sidebar_open_uuid = (fun uuid -> opened_in_sidebar := [ uuid ])
+    ; layout_open_tab_uuid = (fun _ -> ())
+    ; layout_open_split_uuid = (fun _ -> ()) } in
   let st = C.make ~register:false (Signal.scheduler ()) services in
   C.set st
     { C.initial_view with open_ = true; move_mode = true;
