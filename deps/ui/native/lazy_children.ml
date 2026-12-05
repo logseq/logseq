@@ -421,7 +421,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             | None -> true
             | Some (previous_height, previous_bottom) ->
                 list_height <> previous_height || bottom > previous_bottom in
-          if bottom < height +. 768. && new_end then begin
+          if bottom < height +. 2048. && new_end then begin
             last_page_request := Some (list_height, bottom);
             on_end ()
           end;
