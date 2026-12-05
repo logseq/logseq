@@ -218,9 +218,12 @@ let max_asset_bytes = 8 * 1024 * 1024
 
 (* Network requests stay inside the generic bridge budgets: a text body
    is one string below the 32KiB per-string cap and leaves headroom for
-   the URL, method and headers inside the 64KiB message cap. The stream
-   chunk cap has the same relation to event payloads; the stream total is
-   a host-side cumulative cap because no single bridge message sees it. *)
+   the URL, method and headers inside the 64KiB message cap. Stream chunks
+   are deliberately smaller: every chunk is a separate serialized plugin
+   invocation, and large incremental HTML parse units can exceed the
+   runtime's per-invocation CPU budget even though they fit the wire.
+   The stream total is a host-side cumulative cap because no single bridge
+   message sees it. *)
 let max_network_url_bytes = 2048
 let max_network_header_count = 32
 let max_network_header_name_bytes = 64
@@ -228,7 +231,7 @@ let max_network_header_value_bytes = 2048
 let max_network_response_headers_bytes = 8 * 1024
 let max_network_body_bytes = 24 * 1024
 let max_network_response_body_bytes = 24 * 1024
-let max_network_stream_chunk_bytes = 32 * 1024
+let max_network_stream_chunk_bytes = 8 * 1024
 let max_network_stream_bytes = 1024 * 1024
 let network_fetch_timeout_ms = 8000
 let network_stream_timeout_ms = 120000
