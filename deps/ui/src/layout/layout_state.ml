@@ -99,6 +99,20 @@ let main_leaf_id layout =
   | (l :: _) :: _ -> l.L.leaf_id
   | _ -> -1
 
+(* the focused leaf when it lives in the main tiling tree; strip cards
+   own their leaf records too, so focus pointing at one falls back to
+   the main leaf *)
+let target_leaf_id layout =
+  let in_main =
+    let rec walk node =
+      match node with
+      | L.Leaf lf -> lf.L.leaf_id = layout.L.focus
+      | L.Split sp -> walk sp.L.a || walk sp.L.b
+    in
+    walk layout.L.root
+  in
+  if in_main then layout.L.focus else main_leaf_id layout
+
 let payload_of_route (r : Model.route) =
   match r with
   | Model.Page name -> Some (L.Page name)
