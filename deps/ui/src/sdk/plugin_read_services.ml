@@ -949,3 +949,19 @@ let capture_editor_with_selection ~id selected_override =
 let capture ~id =
   let services, reads, _ = capture_editor ~id in
   services, reads
+
+
+(* Generic clipboard and notification actions are platform shell services.
+   They are exposed through the broker hook once this host service module is
+   linked; neither service carries any kanban/plugin-domain knowledge. *)
+let () =
+  Plugin_broker.ui_action_services_hook := (fun () ->
+    Some {
+      Plugin_broker.clipboard_write_text = (fun text ->
+        Ui_task.bind (Ui_services.clipboard_write_text text) (fun () -> Ui_task.resolve (Ok ())));
+      show_toast = (fun message severity ->
+        let key = Ui_services.env_random_uuid () in
+        Ui_services.dom_dispatch_json "ls:toast"
+          (Json.Object ["msg", Json.String message; "cls", Json.String severity; "key", Json.String key]);
+        Ui_task.resolve (Ok key));
+    })
