@@ -1263,8 +1263,26 @@ const forbiddenNetworkHeaders = new Set([
   'proxy-authorization',
 ])
 
+function omitUndefinedNetworkOptions(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const copy = Object.create(Object.getPrototypeOf(value))
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor) continue
+    if (
+      typeof key === 'string' &&
+      (key === 'method' || key === 'headers' || key === 'body') &&
+      'value' in descriptor &&
+      descriptor.value === undefined
+    )
+      continue
+    Object.defineProperty(copy, key, descriptor)
+  }
+  return copy
+}
+
 function networkRequest(value: unknown): Data {
-  const copy = data(value)
+  const copy = data(omitUndefinedNetworkOptions(value))
   if (!copy || typeof copy !== 'object' || Array.isArray(copy))
     failure('Invalid_request')
   const input = copy as Record<string, unknown>
