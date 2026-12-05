@@ -197,58 +197,204 @@ static int logseq_stream_append(struct logseq_stream_buf *buffer, const char *by
   return 1;
 }
 
-struct logseq_stream_state {
-  value on_headers;
-  value on_chunk;
+enum logseq_stream_node_kind {
+  LOGSEQ_STREAM_NODE_HEADERS,
+  LOGSEQ_STREAM_NODE_CHUNK
+};
+
+struct logseq_stream_node {
+  struct logseq_stream_node *next;
+  enum logseq_stream_node_kind kind;
+  size_t sequence;
+  size_t length;
+  char bytes[];
+};
+
+struct logseq_stream_exchange {
+  pthread_mutex_t lock;
+  pthread_cond_t available;
+  pthread_cond_t consumed;
+  struct logseq_stream_node *head;
+  struct logseq_stream_node *tail;
+  size_t next_sequence;
+  size_t completed_sequence;
+  int producer_done;
+  int abort;
+};
+
+struct logseq_stream_job {
+  LOGSEQ_CURL *curl;
+  char *body_copy;
+  struct logseq_curl_slist *header_list;
+  char error_buffer[256];
+  struct logseq_stream_exchange exchange;
   struct logseq_stream_buf headers;
   struct logseq_stream_buf header_block;
   size_t body_bytes;
-  int callback_failed;
+  int transport_failed;
+  int consumer_failed;
+  LOGSEQ_CURLcode rc;
+  long status;
 };
 
-static int logseq_stream_call(value callback, const char *bytes, size_t length) {
-  caml_acquire_runtime_system();
-  value text = caml_alloc_initialized_string((mlsize_t)length, bytes ? bytes : "");
-  value result = caml_callback_exn(callback, text);
-  int ok = !Is_exception_result(result);
-  caml_release_runtime_system();
+static void logseq_stream_abort(struct logseq_stream_job *job);
+
+/* libcurl invokes its callbacks on this raw producer pthread, which never
+   enters OCaml. It copies each wire chunk into a handoff node and waits
+   until the registered OCaml consumer has delivered it, preserving
+   incremental backpressure without reentering the runtime inside curl. */
+static int logseq_stream_enqueue(struct logseq_stream_job *job,
+                                 enum logseq_stream_node_kind kind,
+                                 const char *bytes, size_t length) {
+  struct logseq_stream_exchange *exchange = &job->exchange;
+  struct logseq_stream_node *node =
+    (struct logseq_stream_node *)malloc(sizeof(*node) + length);
+  if (!node) {
+    job->transport_failed = 1;
+    logseq_stream_abort(job);
+    return 0;
+  }
+  node->next = NULL;
+  node->kind = kind;
+  node->length = length;
+  if (length) memcpy(node->bytes, bytes, length);
+
+  pthread_mutex_lock(&exchange->lock);
+  node->sequence = ++exchange->next_sequence;
+  if (exchange->abort) {
+    pthread_mutex_unlock(&exchange->lock);
+    free(node);
+    return 0;
+  }
+  if (exchange->tail) exchange->tail->next = node;
+  else exchange->head = node;
+  exchange->tail = node;
+  pthread_cond_broadcast(&exchange->available);
+  while (!exchange->abort && exchange->completed_sequence < node->sequence)
+    pthread_cond_wait(&exchange->consumed, &exchange->lock);
+  int ok = !exchange->abort;
+  pthread_mutex_unlock(&exchange->lock);
   return ok;
 }
 
+static void logseq_stream_abort(struct logseq_stream_job *job) {
+  pthread_mutex_lock(&job->exchange.lock);
+  job->exchange.abort = 1;
+  pthread_cond_broadcast(&job->exchange.available);
+  pthread_cond_broadcast(&job->exchange.consumed);
+  pthread_mutex_unlock(&job->exchange.lock);
+}
+
 static size_t logseq_stream_header_cb(char *bytes, size_t size, size_t nmemb, void *userdata) {
-  struct logseq_stream_state *state = (struct logseq_stream_state *)userdata;
+  struct logseq_stream_job *job = (struct logseq_stream_job *)userdata;
   size_t length = size * nmemb;
-  if (!logseq_stream_append(&state->headers, bytes, length) ||
-      !logseq_stream_append(&state->header_block, bytes, length)) {
-    state->callback_failed = 1;
+  if (!logseq_stream_append(&job->headers, bytes, length) ||
+      !logseq_stream_append(&job->header_block, bytes, length)) {
+    job->transport_failed = 1;
+    logseq_stream_abort(job);
     return 0;
   }
   int block_end = (length == 1 && bytes[0] == '\n') ||
                   (length == 2 && bytes[0] == '\r' && bytes[1] == '\n');
   if (block_end) {
-    if (!logseq_stream_call(state->on_headers,
-                            state->header_block.bytes ? state->header_block.bytes : "",
-                            state->header_block.length)) {
-      state->callback_failed = 1;
+    if (!logseq_stream_enqueue(job, LOGSEQ_STREAM_NODE_HEADERS,
+                               job->header_block.bytes ? job->header_block.bytes : "",
+                               job->header_block.length)) {
+      job->transport_failed = 1;
+      logseq_stream_abort(job);
       return 0;
     }
-    state->header_block.length = 0;
+    job->header_block.length = 0;
   }
   return length;
 }
 
 static size_t logseq_stream_body_cb(char *bytes, size_t size, size_t nmemb, void *userdata) {
-  struct logseq_stream_state *state = (struct logseq_stream_state *)userdata;
+  struct logseq_stream_job *job = (struct logseq_stream_job *)userdata;
   size_t length = size * nmemb;
   if (length > LOGSEQ_STREAM_MAX_WIRE_BYTES ||
-      state->body_bytes + length > LOGSEQ_STREAM_MAX_WIRE_BYTES)
+      job->body_bytes + length > LOGSEQ_STREAM_MAX_WIRE_BYTES) {
+    job->transport_failed = 1;
+    logseq_stream_abort(job);
     return 0;
-  state->body_bytes += length;
-  if (!logseq_stream_call(state->on_chunk, bytes, length)) {
-    state->callback_failed = 1;
+  }
+  job->body_bytes += length;
+  if (!logseq_stream_enqueue(job, LOGSEQ_STREAM_NODE_CHUNK, bytes, length)) {
+    job->transport_failed = 1;
+    logseq_stream_abort(job);
     return 0;
   }
   return length;
+}
+
+static void *logseq_stream_produce(void *userdata) {
+  struct logseq_stream_job *job = (struct logseq_stream_job *)userdata;
+  job->rc = logseq_curl_easy_perform(job->curl);
+  logseq_curl_easy_getinfo(job->curl, LOGSEQ_CURLINFO_RESPONSE_CODE, &job->status);
+  logseq_curl_easy_cleanup(job->curl);
+  job->curl = NULL;
+  free(job->body_copy);
+  job->body_copy = NULL;
+  if (job->header_list) {
+    logseq_curl_slist_free_all(job->header_list);
+    job->header_list = NULL;
+  }
+  pthread_mutex_lock(&job->exchange.lock);
+  job->exchange.producer_done = 1;
+  pthread_cond_broadcast(&job->exchange.available);
+  pthread_mutex_unlock(&job->exchange.lock);
+  return NULL;
+}
+
+/* OCaml values are allocated and callbacks invoked only while the calling
+   registered thread owns the runtime; the runtime is released only while
+   waiting in the pthread condition variable or joining the producer. */
+static int logseq_stream_call(value callback, const char *bytes, size_t length) {
+  CAMLparam0();
+  CAMLlocal2(text, result);
+  text = caml_alloc_initialized_string((mlsize_t)length, bytes ? bytes : "");
+  result = caml_callback_exn(callback, text);
+  int ok = !Is_exception_result(result);
+  if (!ok) (void)Extract_exception(result);
+  CAMLreturnT(int, ok);
+}
+
+static struct logseq_stream_node *logseq_stream_pop(struct logseq_stream_job *job) {
+  struct logseq_stream_exchange *exchange = &job->exchange;
+  pthread_mutex_lock(&exchange->lock);
+  while (!exchange->head && !exchange->producer_done && !exchange->abort)
+    pthread_cond_wait(&exchange->available, &exchange->lock);
+  struct logseq_stream_node *node = exchange->head;
+  if (node) {
+    exchange->head = node->next;
+    if (!exchange->head) exchange->tail = NULL;
+  }
+  pthread_mutex_unlock(&exchange->lock);
+  return node;
+}
+
+static void logseq_stream_consume(struct logseq_stream_job *job,
+                                  value on_headers, value on_chunk) {
+  for (;;) {
+    caml_release_runtime_system();
+    struct logseq_stream_node *node = logseq_stream_pop(job);
+    caml_acquire_runtime_system();
+    if (!node) break;
+    value callback = node->kind == LOGSEQ_STREAM_NODE_HEADERS ? on_headers : on_chunk;
+    size_t sequence = node->sequence;
+    int ok = logseq_stream_call(callback, node->bytes, node->length);
+    free(node);
+    pthread_mutex_lock(&job->exchange.lock);
+    job->exchange.completed_sequence = sequence;
+    if (!ok) {
+      job->consumer_failed = 1;
+      job->exchange.abort = 1;
+      pthread_cond_broadcast(&job->exchange.available);
+    }
+    pthread_cond_broadcast(&job->exchange.consumed);
+    pthread_mutex_unlock(&job->exchange.lock);
+    if (!ok) break;
+  }
 }
 
 CAMLprim value logseq_plugin_stream_available(value unit) {
@@ -261,100 +407,107 @@ static value logseq_stream_perform_impl(value v_url, value v_method, value v_hea
                                         value v_on_headers, value v_on_chunk) {
   CAMLparam5(v_url, v_method, v_headers, v_body, v_timeout);
   CAMLxparam2(v_on_headers, v_on_chunk);
-  CAMLlocal4(v_error, v_raw_headers, v_result, v_unused);
+  CAMLlocal3(v_error, v_raw_headers, v_result);
 
   if (!logseq_curl_resolve())
     caml_failwith("plugin stream transport: libcurl not available");
 
-  LOGSEQ_CURL *curl = logseq_curl_easy_init();
-  if (!curl) caml_failwith("plugin stream transport: curl_easy_init failed");
+  struct logseq_stream_job job;
+  memset(&job, 0, sizeof(job));
+  pthread_mutex_init(&job.exchange.lock, NULL);
+  pthread_cond_init(&job.exchange.available, NULL);
+  pthread_cond_init(&job.exchange.consumed, NULL);
 
-  char error_buffer[256];
-  error_buffer[0] = '\0';
-  struct logseq_stream_state state;
-  state.on_headers = v_on_headers;
-  state.on_chunk = v_on_chunk;
-  state.headers.bytes = 0;
-  state.headers.length = 0;
-  state.headers.capacity = 0;
-  state.headers.failed = 0;
-  state.header_block.bytes = 0;
-  state.header_block.length = 0;
-  state.header_block.capacity = 0;
-  state.header_block.failed = 0;
-  state.body_bytes = 0;
-  state.callback_failed = 0;
+  job.curl = logseq_curl_easy_init();
+  if (!job.curl) {
+    pthread_cond_destroy(&job.exchange.consumed);
+    pthread_cond_destroy(&job.exchange.available);
+    pthread_mutex_destroy(&job.exchange.lock);
+    caml_failwith("plugin stream transport: curl_easy_init failed");
+  }
 
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_ERRORBUFFER, error_buffer);
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_URL, String_val(v_url));
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_CUSTOMREQUEST, String_val(v_method));
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_WRITEFUNCTION, logseq_stream_body_cb);
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_WRITEDATA, &state);
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_HEADERFUNCTION, logseq_stream_header_cb);
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_HEADERDATA, &state);
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_NOSIGNAL, 1L);
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_USERAGENT, "logseq-plugin-stream/1");
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_FOLLOWLOCATION, 0L);
-  logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_MAXREDIRS, 0L);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_ERRORBUFFER, job.error_buffer);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_URL, String_val(v_url));
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_CUSTOMREQUEST, String_val(v_method));
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_WRITEFUNCTION, logseq_stream_body_cb);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_WRITEDATA, &job);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_HEADERFUNCTION, logseq_stream_header_cb);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_HEADERDATA, &job);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_NOSIGNAL, 1L);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_USERAGENT, "logseq-plugin-stream/1");
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_FOLLOWLOCATION, 0L);
+  logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_MAXREDIRS, 0L);
   long timeout_ms = Int64_val(v_timeout);
   if (timeout_ms > 0) {
-    logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_TIMEOUT_MS, timeout_ms);
-    logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
+    logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_TIMEOUT_MS, timeout_ms);
+    logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
   }
 
   LOGSEQ_CURLcode rc = 0;
   mlsize_t body_length = caml_string_length(v_body);
-  char *body_copy = 0;
   if (body_length > 0) {
-    body_copy = (char *)malloc((size_t)body_length);
-    if (!body_copy) {
-      logseq_curl_easy_cleanup(curl);
+    job.body_copy = (char *)malloc((size_t)body_length);
+    if (!job.body_copy) {
+      logseq_curl_easy_cleanup(job.curl);
+      pthread_cond_destroy(&job.exchange.consumed);
+      pthread_cond_destroy(&job.exchange.available);
+      pthread_mutex_destroy(&job.exchange.lock);
       caml_failwith("plugin stream transport: out of memory");
     }
-    memcpy(body_copy, String_val(v_body), (size_t)body_length);
-    rc = logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_POSTFIELDSIZE, (long)body_length);
+    memcpy(job.body_copy, String_val(v_body), (size_t)body_length);
+    rc = logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_POSTFIELDSIZE, (long)body_length);
     if (rc == 0)
-      rc = logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_POSTFIELDS, body_copy);
+      rc = logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_POSTFIELDS, job.body_copy);
   }
   mlsize_t header_count = Wosize_val(v_headers);
-  struct logseq_curl_slist *header_list = 0;
   for (mlsize_t i = 0; i < header_count; i++)
-    header_list = logseq_curl_slist_append(header_list, String_val(Field(v_headers, i)));
-  if (header_list) logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_HTTPHEADER, header_list);
+    job.header_list = logseq_curl_slist_append(job.header_list, String_val(Field(v_headers, i)));
+  if (job.header_list) logseq_curl_easy_setopt(job.curl, LOGSEQ_CURLOPT_HTTPHEADER, job.header_list);
 
+  pthread_t producer;
+  int producer_started = 0;
   if (rc == 0) {
-    caml_release_runtime_system();
-    rc = logseq_curl_easy_perform(curl);
-    caml_acquire_runtime_system();
+    producer_started = pthread_create(&producer, NULL, logseq_stream_produce, &job) == 0;
+    if (producer_started) logseq_stream_consume(&job, v_on_headers, v_on_chunk);
+    else rc = -1;
   }
 
-  long status = 0;
-  logseq_curl_easy_getinfo(curl, LOGSEQ_CURLINFO_RESPONSE_CODE, &status);
-  logseq_curl_easy_cleanup(curl);
-  free(body_copy);
-  if (header_list) logseq_curl_slist_free_all(header_list);
+  if (producer_started) {
+    caml_release_runtime_system();
+    pthread_join(producer, NULL);
+    caml_acquire_runtime_system();
+  } else {
+    logseq_curl_easy_cleanup(job.curl);
+    free(job.body_copy);
+    if (job.header_list) logseq_curl_slist_free_all(job.header_list);
+  }
 
-  int ok = rc == 0 && !state.callback_failed && !state.headers.failed && !state.header_block.failed;
-  if (state.callback_failed)
+  int ok = producer_started && job.rc == 0 && !job.consumer_failed &&
+           !job.transport_failed && !job.headers.failed && !job.header_block.failed;
+  if (job.consumer_failed)
     v_error = caml_copy_string("plugin stream callback failed");
-  else if (state.headers.failed || state.header_block.failed)
+  else if (job.transport_failed || job.headers.failed || job.header_block.failed)
     v_error = caml_copy_string("plugin stream response exceeds transport cap");
-  else if (rc != 0) {
-    const char *message = error_buffer[0] ? error_buffer : logseq_curl_easy_strerror(rc);
+  else if (!producer_started)
+    v_error = caml_copy_string("plugin stream transport: producer thread failed");
+  else if (job.rc != 0) {
+    const char *message = job.error_buffer[0] ? job.error_buffer : logseq_curl_easy_strerror(job.rc);
     v_error = caml_copy_string(message);
   } else
     v_error = caml_copy_string("");
 
-  v_raw_headers = caml_alloc_initialized_string((mlsize_t)state.headers.length,
-                                                state.headers.bytes ? state.headers.bytes : "");
-  free(state.headers.bytes);
-  free(state.header_block.bytes);
+  v_raw_headers = caml_alloc_initialized_string((mlsize_t)job.headers.length,
+                                                job.headers.bytes ? job.headers.bytes : "");
+  free(job.headers.bytes);
+  free(job.header_block.bytes);
+  pthread_cond_destroy(&job.exchange.consumed);
+  pthread_cond_destroy(&job.exchange.available);
+  pthread_mutex_destroy(&job.exchange.lock);
   v_result = caml_alloc_tuple(4);
   Store_field(v_result, 0, Val_bool(ok));
-  Store_field(v_result, 1, Val_long(status));
+  Store_field(v_result, 1, Val_long(job.status));
   Store_field(v_result, 2, v_error);
   Store_field(v_result, 3, v_raw_headers);
-  v_unused = Val_unit;
   CAMLreturn(v_result);
 }
 
