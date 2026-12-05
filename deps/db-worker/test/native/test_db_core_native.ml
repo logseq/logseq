@@ -3327,6 +3327,26 @@ let test_worker_export_replaces_block_refs () =
        true
      with _ -> false)
 
+let test_worker_export_separates_math_from_next_block () =
+  let resolvers =
+    { Export_common_impl.block_ast = (fun _ -> [])
+    ; block_children_ast = (fun _ -> [])
+    ; page_ast = (fun _ -> []) }
+  in
+  let result =
+    Export_text_impl.export_helper ~resolvers
+      ~content:"-\n$$\nx^2 + y^2 = z^2\n$$\n- AfterMath"
+      ~format:"markdown" ~options:Datascript.Nil
+  in
+  check "displayed math export is separated from the next block"
+    (try
+       ignore
+         (Str.search_forward
+            (Str.regexp_string "$$\n- AfterMath")
+            result 0);
+       true
+     with Not_found -> false)
+
 (* epoch-ms arrives over transit as Int64 (a 31-bit int can't hold it
    under melange): it must stay numeric — never Instant-by-magnitude *)
 let test_worker_export_preserves_missing_refs_and_open_embed_options () =
@@ -3512,6 +3532,7 @@ let test_build_upsert_nodes_edn_resolves_uuid_page_ids () =
 
 let cases =
   [ Alcotest.test_case "worker-export-preserves-missing-refs-and-open-embed-options" `Quick test_worker_export_preserves_missing_refs_and_open_embed_options
+  ; Alcotest.test_case "worker-export-separates-math-from-next-block" `Quick test_worker_export_separates_math_from_next_block
   ; Alcotest.test_case "db-core-registers-db-sync-thread-apis" `Quick
       test_db_core_registers_db_sync_thread_apis
   ; Alcotest.test_case "db-core-registers-all-db-core-thread-apis" `Quick

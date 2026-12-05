@@ -301,7 +301,7 @@ and block_latex_env ~(st : state) (rest : value list) : simple_ast list =
 
 and block_displayed_math (ast_content : value) : simple_ast list =
   let s = match ast_content with String s -> s | _ -> "" in
-  [ space; raw_text ("$$" ^ s ^ "$$"); space ]
+  [ space; raw_text ("$$" ^ s ^ "$$"); newline_star 1 ]
 
 and block_drawer ~(st : state) (rest : value list) : simple_ast list =
   let level = st.current_level - 1 in

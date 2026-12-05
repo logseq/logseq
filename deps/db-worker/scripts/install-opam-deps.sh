@@ -5,6 +5,19 @@
 # because dune regenerates that file from dune-project
 # (generate_opam_files) and the runtest diff check rejects hand edits.
 set -eu
+# Native Windows builds compile inside the opam root. Keep it short enough
+# that package build paths stay within the Win32 MAX_PATH limit.
+if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
+  opam_root=$(opam var root)
+  case "$opam_root" in
+    /*) opam_root=$(cygpath -w "$opam_root" 2>/dev/null || printf '%s' "$opam_root") ;;
+  esac
+  if [ "${#opam_root}" -gt 48 ] && [ "${LOGSEQ_ALLOW_LONG_OPAM_ROOT:-}" != 1 ]; then
+    echo "opam root is too long for reliable native Windows builds: $opam_root" >&2
+    echo "Create the switch under a short root such as C:\\opamroot, or set LOGSEQ_ALLOW_LONG_OPAM_ROOT=1 to override." >&2
+    exit 1
+  fi
+fi
 # GitHub-hosted runners disallow creating the loopback address inside
 # bwrap (RTM_NEWADDR: Operation not permitted), which makes every sandboxed
 # opam build fail. Clear the sandbox wrappers; CI runners are disposable.
@@ -92,7 +105,7 @@ if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|
     SQLITE_TMP="$(mktemp -d)"
     curl -fsSL -o "$SQLITE_TMP/$SQLITE_ZIP" "https://sqlite.org/2025/$SQLITE_ZIP"
     echo "$SQLITE_SHA256  $SQLITE_TMP/$SQLITE_ZIP" | sha256sum -c -
-    (cd "$SQLITE_TMP" && tar -xf "$SQLITE_ZIP")
+    (cd "$SQLITE_TMP" && python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall()' "$SQLITE_ZIP")
     cp "$SQLITE_TMP/sqlite3.dll" "$SQLITE_BIN/libsqlite3-0.dll"
     rm -rf "$SQLITE_TMP"
   fi

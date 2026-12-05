@@ -156,6 +156,7 @@ let deferred_preferences_exist () = file_exists (deferred_preferences_file ())
 
 exception Incompatible_auth_record
 exception Credential_storage_error of string
+exception Credential_storage_unsupported
 
 let auth_tokens_of_json = function
   | `Assoc fields ->
