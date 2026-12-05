@@ -400,23 +400,27 @@ let performance_bar () : t =
         | Ui_services.Unavailable -> false
         | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> true
       in
+      let height_prop value = if visible value then performance_bar_height else 0 in
       Lui_elements.mount ctx ?parent
-        (reactive ~equal:(fun a b -> visible a = visible b)
-          (fun value ->
-            if not (visible value) then
-              box ~key:"native-performance-bar-off" ~display:`none []
-            else
-              column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
-                ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
-                ~background:"var(--ls-primary-background-color)"
-                [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
-                 Ui_components.native_performance
-                   ~label:(I18n.t "profiler.native/metrics-dialog-label")
-                   ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
-                   ~idle:(I18n.t "profiler.native/fps-idle-label")
-                   ~measuring:(I18n.t "profiler.native/fps-measuring-label")
-                   ~format_fps:(I18n.t1 "profiler.native/fps-label") ()])
-          (Signal.value sample)))
+        (Ui_parts.int_prop Lui_protocol.HeightValue
+          ~value:(reactive height_prop (Signal.value sample))
+        (Ui_parts.int_prop Lui_protocol.MinHeight
+          ~value:(reactive height_prop (Signal.value sample))
+        (column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
+           ~gap:0 ~cross:`stretch
+           ~background:"var(--ls-primary-background-color)"
+           [reactive
+             (fun value ->
+               if not (visible value) then Logseq_el.fragment []
+               else Logseq_el.fragment
+                 [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
+                  Ui_components.native_performance
+                    ~label:(I18n.t "profiler.native/metrics-dialog-label")
+                    ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
+                    ~idle:(I18n.t "profiler.native/fps-idle-label")
+                    ~measuring:(I18n.t "profiler.native/fps-measuring-label")
+                    ~format_fps:(I18n.t1 "profiler.native/fps-label") ()])
+             (Signal.value sample)]))))
 
 (* components/rtc/indicator.cljs — cloud status button + hidden rtc-tx
    element the e2e reads EDN from. Visible once the worker broadcasts

@@ -4199,9 +4199,10 @@ let () = with_test_entry (fun () ->
              apply (A.handle surface (W.Input.Button_up (fst !viewport-.20.,600.,W.Input.Left,W.Input.mods_none)));
              expect "Dragging off the native metrics button must cancel its press" (!requests=[]));
            publish Unavailable false;
-           expect "A missing presentation sample must remain explicitly unavailable"
-             (List.exists (fun id -> Lui_store.string_prop store id "text"=Some "n/a FPS")
-                (Lui_store.preorder store))
+           expect "A missing presentation sample must hide the native performance control"
+             (not (List.exists (fun id ->
+                    Lui_store.string_prop store id "accessibility-identifier"=Some "native-performance-toggle")
+                    (Lui_store.preorder store)))
          | _ -> ());
         Lui_host.set_reduced_motion (A.host surface) false;
         Lui_host.tick (A.host surface) ~now:0.;
