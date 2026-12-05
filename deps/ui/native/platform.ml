@@ -44,13 +44,14 @@ exception Keychain_access_required
 exception Keychain_access_cancelled
 
 let keychain_pending :
-    (string, string * (string option -> unit) * (exn -> unit)) Hashtbl.t = Hashtbl.create 4
+    (string, string * (string option -> unit) * (exn -> unit) * bool) Hashtbl.t = Hashtbl.create 4
 
-let secret_operation ~operation ~service ~account ?(interactive = true) ?value () =
+let secret_operation ~operation ~service ~account ?(interactive = true) ?value
+    ?(unsupported_as_none = false) () =
   incr keychain_sequence;
   let id = string_of_int !keychain_sequence in
   Js.Promise.make (fun ~resolve ~reject ->
-      Hashtbl.add keychain_pending id (operation, resolve, reject);
+      Hashtbl.add keychain_pending id (operation, resolve, reject, unsupported_as_none);
       let fields =
         [ "request-id", `String id; "operation", `String operation;
           "service", `String service; "account", `String account;
@@ -71,7 +72,7 @@ let note_keychain_result json =
   Host.enqueue (fun () ->
     match Hashtbl.find_opt keychain_pending id with
     | None -> invalid_arg "Unknown keychain request"
-    | Some (operation, resolve, reject) ->
+    | Some (operation, resolve, reject, unsupported_as_none) ->
         Hashtbl.remove keychain_pending id;
         try match string "status" with
         | "ok" -> resolve (match operation, List.assoc_opt "value" fields with
@@ -81,6 +82,7 @@ let note_keychain_result json =
         | "not-found" when operation = "get" || operation = "delete" -> resolve None
         | "access-required" when operation = "get" -> reject Keychain_access_required
         | "access-cancelled" when operation = "get" -> reject Keychain_access_cancelled
+        | "unsupported" when unsupported_as_none && operation = "get" -> resolve None
         | "unsupported" -> reject Credential_storage_unsupported
         | "error" -> reject (Credential_storage_error "OS keychain operation failed")
         | "invalid-data" -> reject (Credential_storage_error "OS keychain data is invalid")
@@ -88,7 +90,7 @@ let note_keychain_result json =
         with error -> reject error)
 
 let cancel_keychain_requests () =
-  let pending = Hashtbl.fold (fun _ (_, _, reject) acc -> reject :: acc) keychain_pending [] in
+  let pending = Hashtbl.fold (fun _ (_, _, reject, _) acc -> reject :: acc) keychain_pending [] in
   Hashtbl.clear keychain_pending;
   List.iter (fun reject -> reject (Failure "Keychain host disconnected")) pending
 
@@ -122,7 +124,8 @@ let saved_auth_recovery = ref None
 let has_saved_auth_recovery () = Option.is_some !saved_auth_recovery
 
 let read_saved_auth ~interactive =
-  secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive ()
+  secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive
+    ~unsupported_as_none:true ()
 
 let auth_storage_failure = function
   | Credential_storage_error _ | Incompatible_auth_record
@@ -143,12 +146,7 @@ let restore_auth () =
       install_saved_auth (parse_auth_record text);
       Js.Promise.resolve (Ok ())
   | _ ->
-  (let* stored =
-     read_saved_auth ~interactive:false
-     |> Js.Promise.catch (function
-       | Credential_storage_unsupported -> Js.Promise.resolve None
-       | error -> Js.Promise.reject error)
-   in
+  (let* stored = read_saved_auth ~interactive:false in
    load_state ();
    (match stored with
     | Some text -> install_saved_auth (parse_auth_record text)
