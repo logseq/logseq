@@ -1972,17 +1972,19 @@
   (async done
     (let [calls (atom [])]
       (-> (p/with-redefs [util/electron? (constantly true)
-                           ipc/ipc (fn [channel repo]
-                                     (swap! calls conj [channel repo])
+                           ipc/ipc (fn [& args]
+                                     (swap! calls conj (vec args))
                                      (p/resolved "created-generation"))
                            persist-db/<ensure-remote! (fn [repo opts]
                                                         (swap! calls conj [:open repo opts])
                                                         (p/resolved (->FakeRemote repo (fn [& _]))))]
             (p/let [_ (persist-db/<import-db "imported" (js/Uint8Array. 0))
-                    _ (persist-db/<open-and-fetch-schema "downloaded" {:sync-download-graph? true})
+                    _ (persist-db/<open-and-fetch-schema "downloaded" {:sync-download-graph? true
+                                                                      :on-created #(swap! calls conj [:created %])})
                     _ (persist-db/<open-and-fetch-schema "existing")]
               (is (= [["createGraph" "imported"] [:open "imported" {:generation "created-generation"}]
-                      ["createGraph" "downloaded"] [:open "downloaded" {:generation "created-generation"}]
+                      ["createGraph" "downloaded" true] [:created {:generation "created-generation"}]
+                      [:open "downloaded" {:generation "created-generation"}]
                       [:open "existing" nil]] @calls))))
           (p/catch (fn [error] (is false (str error))))
           (p/finally done)))))
@@ -2012,7 +2014,7 @@
                       :base-url (str "http://127.0.0.1:" (.-port result))}))
           ipc! (fn [channel repo & [opts]]
                  (case channel
-                   "createGraph" (lifecycle/createGraph (lifecycle/resolveStorage root (node-path/join root "graphs")) repo)
+                   "createGraph" (lifecycle/createGraph (lifecycle/resolveStorage root (node-path/join root "graphs")) repo (true? opts))
                    "db-worker-runtime" (start! repo (:generation opts))
                    "db-worker-release" (p/resolved true)))]
       (reset-runtime-state!)

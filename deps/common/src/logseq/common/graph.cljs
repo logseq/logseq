@@ -125,6 +125,12 @@ Rules:
   []
   (expand-home (get-default-graphs-dir)))
 
+(defn snapshot-import-dir?
+  "Identifies download staging directories left in the graphs directory."
+  [graphs-dir dir-name]
+  (and (string/starts-with? dir-name "logseq-pool-download-import-")
+       (not (fs/existsSync (node-path/join graphs-dir dir-name "db.sqlite")))))
+
 (defn get-db-based-graphs
   "Returns canonical DB graph repo names from the default DB graph directory."
   []
@@ -132,6 +138,7 @@ Rules:
     (fs/mkdirSync dir #js {:recursive true})
     (->> (read-directories dir)
          (remove (fn [s] (= s common-config/unlinked-graphs-dir)))
+         (remove #(snapshot-import-dir? dir %))
          (map graph-dir/decode-graph-dir-name)
          (keep (fn [s]
                  (when (and (string? s)

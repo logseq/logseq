@@ -2,7 +2,7 @@
  :deps
  {org.clojure/clojure                   {:mvn/version "1.12.4"}
   datascript/datascript                 {:git/url "https://github.com/logseq/datascript"
-                                         :sha     "3f141af97b70e1f14c65eaa119acd822ebece37e"}
+                                         :sha     "b08f3a38a7fa519571f488821ac14e1fd4f71b40"}
   datascript-transit/datascript-transit {:mvn/version "0.3.0"
                                          :exclusions [datascript/datascript]}
   com.cognitect/transit-cljs            {:mvn/version "0.8.280"}

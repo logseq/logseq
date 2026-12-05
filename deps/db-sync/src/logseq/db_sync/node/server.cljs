@@ -28,6 +28,7 @@
         admin-token (some-> js/process .-env (aget "DB_SYNC_ADMIN_TOKEN"))
         env (doto (js-obj)
               (aset "DB" index-db)
+              (aset "DB_SYNC_PAT_ALLOW_GRAPH_OWNERS" true)
               (aset "LOGSEQ_SYNC_ASSETS" assets-bucket)
               (aset "ASSET_LINK_SECRET" (:asset-link-secret cfg))
               ;; Node adapter serves snapshot transit stream without gzip to avoid

@@ -1021,8 +1021,10 @@ function transitValueGet(value, key) {
 
 export function checksumDiagnosticsMatch(result) {
   const recomputed = transitValueGet(result, "recomputed-checksum");
+  const local = transitValueGet(result, "local-checksum");
   const remote = transitValueGet(result, "remote-checksum");
-  return typeof recomputed === "string" && recomputed.length > 0 && recomputed === remote;
+  return typeof recomputed === "string" && recomputed.length > 0
+    && recomputed === local && recomputed === remote;
 }
 
 export function clientRuntimeOptions(opts, clientIndex) {

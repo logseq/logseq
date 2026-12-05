@@ -59,8 +59,7 @@
     (is (= #{"cloud" "on" "idle"}
            (set (.split class-name " "))))))
 
-(deftest indicator-shows-local-sync-failures-while-offline
-  (is (= "cloud failed"
-         (indicator/indicator-button-class
-          (assoc (indicator/rtc-state->detail-info {:failed-local-ops-count 1})
-                 :online? false)))))
+(deftest indicator-uses-connection-state-when-local-sync-failures-are-recorded
+  (let [detail-info (indicator/rtc-state->detail-info {:rtc-lock true :failed-local-ops-count 1})]
+    (is (= "cloud on idle" (indicator/indicator-button-class (assoc detail-info :online? true))))
+    (is (= "cloud" (indicator/indicator-button-class (assoc detail-info :online? false))))))

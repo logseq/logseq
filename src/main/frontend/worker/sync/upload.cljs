@@ -178,42 +178,45 @@
       nil)))
 (defn <prepare-upload-temp-sqlite!
   [repo graph-id source-conn aes-key update-progress]
-  (p/let [temp (sync-temp-sqlite/<create-temp-sqlite-conn (d/schema @source-conn) [])
-          datoms (remove #(contains? snapshot-local-only-attrs (:a %))
-                         (d/datoms @source-conn :eavt))
-          large-title-eids (into #{}
-                                 (keep (fn [datom]
-                                         (when (sync-large-title/large-title-datom? datom)
-                                           (:e datom))))
-                                 datoms)
-          _ (sync-large-title/process-upload-datoms-in-batches!
-             datoms
-             {:batch-size upload-prepare-datoms-batch-size
-              :process-batch-f
-              (fn [batch]
-                (p/let [datoms* (sync-large-title/offload-large-titles-in-datoms-batch
-                                 repo graph-id batch aes-key
-                                 sync-apply/upload-large-title! large-title-eids)
-                        {:keys [kept dropped]} (drop-oversized-upload-datoms datoms*)
-                        _ (when (seq dropped)
-                            (prn :db-sync/drop-oversized-upload-datoms
-                                 {:repo repo
-                                  :count (count dropped)
-                                  :attrs (vec (distinct (map :a dropped)))
-                                  :max-bytes (apply max (map :bytes dropped))}))
-                        encrypted-datoms (if aes-key
-                                           (sync-crypt/<encrypt-datoms aes-key kept)
-                                           kept)
-                        tx-data (mapv sync-large-title/datom->tx encrypted-datoms)]
-                  (d/transact! (:conn temp) tx-data {:initial-db? true})
-                  nil))
-              :progress-f
-              (fn [processed total]
-                (update-progress {:sub-type :upload-progress
-                                  :message (if aes-key
-                                             (str "Encrypting " processed "/" total)
-                                             (str "Preparing " processed "/" total))}))})]
-    temp))
+  (p/let [temp (sync-temp-sqlite/<create-temp-sqlite-conn (d/schema @source-conn) [])]
+    (-> (p/let [datoms (remove #(contains? snapshot-local-only-attrs (:a %))
+                               (d/datoms @source-conn :eavt))
+                large-title-eids (into #{}
+                                       (keep (fn [datom]
+                                               (when (sync-large-title/large-title-datom? datom)
+                                                 (:e datom))))
+                                       datoms)
+                _ (sync-large-title/process-upload-datoms-in-batches!
+                   datoms
+                   {:batch-size upload-prepare-datoms-batch-size
+                    :process-batch-f
+                    (fn [batch]
+                      (p/let [datoms* (sync-large-title/offload-large-titles-in-datoms-batch
+                                       repo graph-id batch aes-key
+                                       sync-apply/upload-large-title! large-title-eids)
+                              {:keys [kept dropped]} (drop-oversized-upload-datoms datoms*)
+                              _ (when (seq dropped)
+                                  (prn :db-sync/drop-oversized-upload-datoms
+                                       {:repo repo
+                                        :count (count dropped)
+                                        :attrs (vec (distinct (map :a dropped)))
+                                        :max-bytes (apply max (map :bytes dropped))}))
+                              encrypted-datoms (if aes-key
+                                                 (sync-crypt/<encrypt-datoms aes-key kept)
+                                                 kept)
+                              tx-data (mapv sync-large-title/datom->tx encrypted-datoms)]
+                        (d/transact! (:conn temp) tx-data {:initial-db? true})
+                        nil))
+                    :progress-f
+                    (fn [processed total]
+                      (update-progress {:sub-type :upload-progress
+                                        :message (if aes-key
+                                                   (str "Encrypting " processed "/" total)
+                                                   (str "Preparing " processed "/" total))}))})]
+          temp)
+        (p/catch (fn [error]
+                   (p/let [_ (sync-temp-sqlite/<cleanup-temp-sqlite! temp)]
+                     (throw error)))))))
 
 (defn- normalize-graph-e2ee?
   [graph-e2ee?]
@@ -371,9 +374,9 @@
               (p/let [_ (update-progress {:sub-type :upload-progress
                                           :message (if graph-e2ee? "Encrypting..." "Preparing...")})
                       {:keys [db] :as temp} (<prepare-upload-temp-sqlite!
-                                             repo graph-id source-conn aes-key update-progress)
-                      total-rows (count-kvs-rows db)]
-                (-> (p/loop [last-addr -1
+                                             repo graph-id source-conn aes-key update-progress)]
+                (-> (p/loop [total-rows (count-kvs-rows db)
+                             last-addr -1
                              first-batch? true
                              loaded 0]
                       (let [rows (fetch-kvs-rows db last-addr upload-kvs-batch-size)]
@@ -419,9 +422,9 @@
                                            {:response-schema :sync/snapshot-upload}))})]
                               (update-progress {:sub-type :upload-progress
                                                 :message (str "Uploading " loaded' "/" total-rows)})
-                              (p/recur max-addr false loaded'))))))
+                              (p/recur total-rows max-addr false loaded'))))))
                     (p/finally
                       (fn []
-                        (sync-temp-sqlite/cleanup-temp-sqlite! temp))))))))
+                        (sync-temp-sqlite/<cleanup-temp-sqlite! temp))))))))
         (p/rejected (ex-info "db-sync missing datascript conn"
                              {:repo repo}))))))

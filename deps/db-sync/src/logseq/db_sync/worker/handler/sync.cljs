@@ -21,6 +21,7 @@
             [promesa.core :as p]))
 
 (def ^:private snapshot-download-batch-size 10000)
+(def ^:private kvs-collection-interval 256)
 ;; (def ^:private snapshot-cache-control "private, max-age=300")
 (def ^:private snapshot-content-type "application/transit+json")
 (def ^:private snapshot-content-encoding "gzip")
@@ -68,6 +69,34 @@
 (defn snapshot-upload-finished? [^js self]
   (ensure-schema! self)
   (not= "true" (storage/get-meta (.-sql self) snapshot-uploading-meta-key)))
+
+(defn- maybe-collect-index-rows! [^js self t]
+  (let [previous-t (or (.-last-kvs-collection-t self) 0)
+        collected-t (if (<= previous-t t) previous-t 0)]
+    ;; Semantic requests may retain a DB across awaits. Snapshot streams retain
+    ;; node addresses until their last batch has been read.
+    (when (and (>= (- t collected-t) kvs-collection-interval)
+               (zero? (or (.-graph-readers self) 0))
+               (snapshot-upload-finished? self))
+      (storage/collect-unused-index-rows! (.-sql self))
+      (set! (.-last-kvs-collection-t self) t))))
+
+(defn- retain-graph-reader! [^js self]
+  (set! (.-graph-readers self) (inc (or (.-graph-readers self) 0)))
+  (fn [] (set! (.-graph-readers self) (dec (.-graph-readers self)))))
+
+(defn- handle-semantic-request [^js self context]
+  (when (.-schema-ready self)
+    (maybe-collect-index-rows! self (t-now self)))
+  (let [release! (retain-graph-reader! self)]
+    (try
+      (let [response (semantic-handler/handle context)]
+        (if (p/promise? response)
+          (p/finally response release!)
+          (do (release!) response)))
+      (catch :default error
+        (release!)
+        (throw error)))))
 
 (defn <ready-for-sync?
   [^js self graph-id]
@@ -204,39 +233,31 @@
     (.set out data 4)
     out))
 
-(defn- fetch-snapshot-kvs-rows
-  [sql last-addr limit]
-  (let [rows (common/get-sql-rows
-              (common/sql-exec sql
-                               "select addr, content, addresses from kvs where addr > ? order by addr asc limit ?"
-                               last-addr
-                               limit))]
-    (mapv (fn [row]
-            [(aget row "addr")
-             (aget row "content")
-             (aget row "addresses")])
-          rows)))
-
-(defn- snapshot-row-count
-  [sql]
-  (if-let [row (first (common/get-sql-rows
-                       (common/sql-exec sql "select count(*) as row_count from kvs")))]
-    (or (aget row "row_count") 0)
-    0))
-
-(defn- snapshot-export-stream [^js self]
-  (ensure-schema! self)
+(defn- snapshot-export-stream [^js self {:keys [metadata-rows node-addresses]}]
   (let [sql (.-sql self)
-        last-addr (volatile! -1)]
+        remaining (volatile! node-addresses)
+        metadata (volatile! metadata-rows)
+        release! (retain-graph-reader! self)]
     (js/ReadableStream.
      (clj->js
-      {:pull (fn [controller]
-               (let [batch (fetch-snapshot-kvs-rows sql @last-addr snapshot-download-batch-size)]
-                 (if (empty? batch)
-                   (.close controller)
-                   (let [payload (snapshot/encode-rows batch)]
-                     (vreset! last-addr (first (peek batch)))
-                     (.enqueue controller (frame-bytes payload))))))}))))
+      {:cancel (fn [_reason] (release!))
+       :pull (fn [controller]
+               (try
+                 (let [addresses @remaining
+                       end (min (count addresses) snapshot-download-batch-size)
+                       batch (if (pos? end)
+                               (into @metadata (storage/snapshot-node-rows sql (subvec addresses 0 end)))
+                               @metadata)]
+                   (vreset! metadata [])
+                   (vreset! remaining (subvec addresses end))
+                   (when (seq batch)
+                     (.enqueue controller (frame-bytes (snapshot/encode-rows batch))))
+                   (when (empty? @remaining)
+                     (.close controller)
+                     (release!)))
+                 (catch :default error
+                   (release!)
+                   (throw error))))}))))
 
 ;; (defn- upload-multipart!
 ;;   [^js bucket key stream opts]
@@ -502,9 +523,12 @@
     (import-snapshot-rows! sql "kvs" rows)))
 
 (defn- apply-client-tx-meta
-  [request-context {:keys [outliner-op tx-id]}]
+  [db request-context {:keys [outliner-op tx-id]}]
   (cond-> (merge {:op :apply-client-tx}
                  (request-context->tx-meta request-context))
+    (ldb/get-graph-rtc-e2ee? db)
+    (assoc :skip-ref-title-rewrite? true)
+
     outliner-op
     (assoc :outliner-op outliner-op)
     tx-id
@@ -516,7 +540,7 @@
 (defn- apply-large-tx-entry!
   [self conn tx-data {:keys [tx-id outliner-op]} request-context]
   (let [db-before @conn
-        tx-meta (apply-client-tx-meta request-context {:outliner-op outliner-op :tx-id tx-id})
+        tx-meta (apply-client-tx-meta db-before request-context {:outliner-op outliner-op :tx-id tx-id})
         sql (when self (.-sql ^js self))
         prev-checksum (when sql (storage/get-checksum sql))
         logical-tx-data (volatile! [])
@@ -613,7 +637,7 @@
                                                  (large-tx? tx-data))
                                           (apply-large-tx-entry! self conn tx-data tx-entry request-context)
                                           (do
-                                            (ldb/transact! conn tx-data (apply-client-tx-meta request-context tx-entry))
+                                            (ldb/transact! conn tx-data (apply-client-tx-meta db-before request-context tx-entry))
                                             true))
                                         (if (and (contains? delete-outliner-ops outliner-op)
                                                  (empty? input-tx-data))
@@ -716,6 +740,7 @@
        :else
        (if (seq txs)
          (try
+           (maybe-collect-index-rows! self current-t)
            (let [{:keys [t applied?]} (apply-tx! self txs request-context)
                  checksum (current-checksum self)]
              (when applied?
@@ -790,12 +815,15 @@
   (let [graph-id (graph-id-from-request request)]
     (if (not (seq graph-id))
       (http/bad-request "missing graph id")
-      (let [gzip? (and (snapshot-stream-gzip-enabled? self)
+      (let [t (t-now self)
+            _ (maybe-collect-index-rows! self t)
+            {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
+            gzip? (and (snapshot-stream-gzip-enabled? self)
                        (exists? js/CompressionStream))
-            stream (cond-> (snapshot-export-stream self)
+            stream (cond-> (snapshot-export-stream self snapshot-index)
                      gzip?
                      (maybe-compress-stream))
-            row-count (snapshot-row-count (.-sql self))
+            row-count (+ (count metadata-rows) (count node-addresses))
             headers (cond-> {"content-type" snapshot-content-type}
                       gzip?
                       (assoc "content-encoding" snapshot-content-encoding))]
@@ -803,7 +831,8 @@
                       #js {:status 200
                            :headers (js/Object.assign
                                      (clj->js headers)
-                                     #js {"x-snapshot-row-count" (str row-count)}
+                                     #js {"x-snapshot-row-count" (str row-count)
+                                          "x-snapshot-t" (str t)}
                                      (common/cors-headers))})))))
 
 (defn- handle-sync-snapshot-download
@@ -986,9 +1015,7 @@
                       (fn [e]
                         (log/error :db-sync/http-error {:error e})
                         (common/json-response
-                         {:error "server error"
-                          :debug-message (str e)
-                          :debug-stack (when (instance? js/Error e) (.-stack e))}
+                         {:error "server error"}
                          500)))
               resp))]
     (try
@@ -1005,7 +1032,7 @@
             (if-let [route (or (sync-routes/match-route method path)
                                (semantic-routes/match-internal method path))]
               (if (string/starts-with? path "/semantic/")
-                (semantic-handler/handle {:self self :request request :url url :route route})
+                (handle-semantic-request self {:self self :request request :url url :route route})
               (handle {:self self
                        :request request
                        :url url
@@ -1014,7 +1041,5 @@
       (catch :default e
         (log/error :db-sync/http-error {:error e})
         (common/json-response
-         {:error "server error"
-          :debug-message (str e)
-          :debug-stack (when (instance? js/Error e) (.-stack e))}
+         {:error "server error"}
          500)))))

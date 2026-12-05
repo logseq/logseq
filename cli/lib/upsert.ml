@@ -2644,16 +2644,14 @@ let execute_create_property mode invoke_config repo name schema =
             Edn_util.map_vec
               (Vec.of_array [| (kw "property-name", Edn_util.string name) |])
       in
-      bind (upsert_property invoke_config repo ~opts ident schema) (fun _ ->
-          bind (pull_property_by_name invoke_config repo name property_selector)
-            (fun property ->
-              match Option.bind (first_entity property) id_of_entity with
-              | Some id -> pure (ok_property_ids mode (Vec.singleton id))
-              | None ->
-                  pure
-                    (Cli_result.error ~command:Command_id.Upsert_property mode
-                       (Error.make Error.Property_not_found
-                          "property not found after upsert")))))
+      bind (upsert_property invoke_config repo ~opts ident schema) (fun response ->
+          match Option.bind (Edn_util.get response "result") id_of_entity with
+          | Some id -> pure (ok_property_ids mode (Vec.singleton id))
+          | None ->
+              pure
+                (Cli_result.error ~command:Command_id.Upsert_property mode
+                   (Error.make Error.Property_not_found
+                      "property not found after upsert"))))
 
 let execute_update_property mode invoke_config repo id schema =
   let open Cli_effect in

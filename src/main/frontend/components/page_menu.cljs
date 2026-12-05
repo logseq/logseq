@@ -27,14 +27,17 @@
 (hsx/defc publish-page-dialog
   [page]
   (let [[password set-password!] (hooks/use-state "")
+        [password-error? set-password-error!] (hooks/use-state false)
         [publishing? set-publishing!] (hooks/use-state false)
         submit! (fn []
                   (when-not publishing?
                     (set-publishing! true)
                     (-> (publish-handler/publish-page! page {:password password})
-                        (p/finally (fn []
-                                     (set-publishing! false)
-                                     (shui/dialog-close!))))))]
+                        (p/then (fn [result]
+                                  (if (= :publish/password-too-long result)
+                                    (set-password-error! true)
+                                    (shui/dialog-close!))))
+                        (p/finally #(set-publishing! false)))))]
     [:form.flex.flex-col.gap-4.p-2
      {:on-submit (fn [e]
                    (.preventDefault e)
@@ -45,8 +48,13 @@
      (shui/toggle-password
       {:placeholder (t :publish/password-optional-placeholder)
        :value password
+       :read-only publishing?
+       :aria-invalid password-error?
        :on-change (fn [e]
-                    (set-password! (util/evalue e)))})
+                    (set-password! (util/evalue e))
+                    (set-password-error! false))})
+     (when password-error?
+       [:div.text-sm {:role "alert"} (t :publish/password-too-long-error)])
      [:div.flex.justify-end.gap-2
       (shui/button
        {:variant "ghost"

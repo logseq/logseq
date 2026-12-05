@@ -12,6 +12,13 @@
                           e.g. {:db/ident :logseq.kv/xxx :kv/value value}"})
 
 (defkeywords
+  :cli/created-block-uuids {:doc "Block UUIDs requested by the CLI in the apply-outliner-ops call."}
+  :cli/created-block-ids {:doc "IDs of the requested blocks in the write response, in UUID request order."})
+
+(defkeywords
+  :publish/password-too-long {:doc "Publishing failed because the password is too long to submit through the unlock form."})
+
+(defkeywords
   :stress/create-tree-uuids {:doc "Requested block UUIDs for an opted-in CLI stress tree trace."}
   :stress/create-tree-apply {:doc "Snapshot of the worker DB immediately after the traced tree apply."}
   :stress/lookup {:doc "Entity lookup wrapped by a traced CLI pull request."}

@@ -7,6 +7,24 @@
   (render/render-hiccup
    (render/block-content-nodes {:block/title content} {:uuid->title {} :graph-uuid "g"} 1)))
 
+(deftest published-image-uses-confirmed-variant-widths
+  (let [id "10000000-0000-4000-8000-000000000001"
+        block {:block/uuid (uuid id) :logseq.property.asset/type "png"}
+        base (str "/asset/g/" id)
+        small (str base "@1024.png")
+        large (str base "@1600.png")]
+    (doseq [[variants expected]
+            [[nil nil]
+             [{"base" 800} nil]
+             [{1600 800} (str large " 800w")]
+             [{"base" 800 1024 512} (str small " 512w, " base ".png 800w")]
+             [{1024 512 1600 800} (str small " 512w, " large " 800w")]
+             [{"base" 400 1024 400 1600 400} (str small " 400w")]]]
+      (let [[_ attrs] (render/block-display-node
+                       block {:graph-uuid "g" :image-variants {id variants}} 1)]
+        (is (= (str base ".png") (:src attrs)))
+        (is (= expected (:srcset attrs)))))))
+
 (deftest entity-properties-filters-explicitly-hidden-properties
   (testing "property is filtered when ctx marks it hidden"
     (let [entity {:user.property/secret "value"}

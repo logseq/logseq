@@ -8,7 +8,7 @@
                                          :git/sha "d37aaceb37fcaf969c5cd04646dfdb985d65d3c2"}
 
   datascript/datascript                 {:git/url "https://github.com/logseq/datascript" ;; fork
-                                         :sha     "3f141af97b70e1f14c65eaa119acd822ebece37e"}
+                                         :sha     "b08f3a38a7fa519571f488821ac14e1fd4f71b40"}
   ;; datascript/datascript                 {:local/root "../../datascript"}
 
   datascript-transit/datascript-transit {:mvn/version "0.3.0"}

@@ -216,49 +216,47 @@
       (and (entity-op? item)
            (contains? #{:block/parent :block/page} (nth item 2)))))
 
-(defn- derive-block-page-fixups
+(defn derive-block-page-fixups
   "Derives `:block/page` for changed blocks and their descendants from the
-   final parent hierarchy. The immutable preview resolves tempids and retracts;
-   corrections are appended to the same transaction and journal entry."
-  [db tx-data]
-  (when (some hierarchy-op? tx-data)
-    (let [{:keys [db-after tx-data]} (d/with db tx-data)
-          roots (into #{} (keep #(when (contains? #{:block/parent :block/page} (:a %))
-                                  (:e %))) tx-data)
-          affected (loop [todo (vec roots) seen #{}]
-                     (if-let [eid (peek todo)]
-                       (let [entity (d/entity db-after eid)]
-                         (if (or (contains? seen eid) (nil? entity) (entity-util/page-anchor? entity))
-                           (recur (pop todo) seen)
-                           (recur (into (pop todo)
-                                        (map :e (d/datoms db-after :avet :block/parent eid)))
-                                  (conj seen eid))))
-                       seen))
-          pages (atom {})
-          entity-ref (fn [eid]
-                       (if-let [uuid (:block/uuid (d/entity db-after eid))]
-                         [:block/uuid uuid]
-                         eid))]
-      (letfn [(derive [eid visiting]
-                (if (contains? @pages eid)
-                  (get @pages eid)
-                  (when-not (contains? visiting eid)
-                    (let [parent (:block/parent (d/entity db-after eid))
-                          page (when parent
-                                 (if (entity-util/page-anchor? parent)
-                                   (:db/id parent)
-                                   (or (when (contains? affected (:db/id parent))
-                                         (derive (:db/id parent) (conj visiting eid)))
-                                       (some-> parent :block/page :db/id)
-                                       (:db/id parent))))]
-                      (swap! pages assoc eid page)
-                      page))))]
-        (into []
-              (keep (fn [eid]
-                      (when-let [page (derive eid #{})]
-                        (when (not= page (some-> (d/entity db-after eid) :block/page :db/id))
-                          [:db/add (entity-ref eid) :block/page (entity-ref page)]))))
-              (sort affected))))))
+   final parent hierarchy, using the resulting db and resolved datoms."
+  [db-after datoms]
+  (let [roots (into #{} (keep #(when (contains? #{:block/parent :block/page} (:a %))
+                                (:e %))) datoms)]
+    (when (seq roots)
+      (let [affected (loop [todo (vec roots) seen #{}]
+                       (if-let [eid (peek todo)]
+                         (let [entity (d/entity db-after eid)]
+                           (if (or (contains? seen eid) (nil? entity) (entity-util/page-anchor? entity))
+                             (recur (pop todo) seen)
+                             (recur (into (pop todo)
+                                          (map :e (d/datoms db-after :avet :block/parent eid)))
+                                    (conj seen eid))))
+                         seen))
+            pages (atom {})
+            entity-ref (fn [eid]
+                         (if-let [uuid (:block/uuid (d/entity db-after eid))]
+                           [:block/uuid uuid]
+                           eid))]
+        (letfn [(derive [eid visiting]
+                  (if (contains? @pages eid)
+                    (get @pages eid)
+                    (when-not (contains? visiting eid)
+                      (let [parent (:block/parent (d/entity db-after eid))
+                            page (when parent
+                                   (if (entity-util/page-anchor? parent)
+                                     (:db/id parent)
+                                     (or (when (contains? affected (:db/id parent))
+                                           (derive (:db/id parent) (conj visiting eid)))
+                                         (some-> parent :block/page :db/id)
+                                         (:db/id parent))))]
+                        (swap! pages assoc eid page)
+                        page))))]
+          (into []
+                (keep (fn [eid]
+                        (when-let [page (derive eid #{})]
+                          (when (not= page (some-> (d/entity db-after eid) :block/page :db/id))
+                            [:db/add (entity-ref eid) :block/page (entity-ref page)]))))
+                (sort affected)))))))
 
 (defn sanitize-tx
   ([db tx-data]
@@ -300,4 +298,7 @@
                                    (delete-blocks/detached-ids db tx-data*)
                                    sort)
          tx-data* (into tx-data* (map (fn [eid] [:db/retractEntity eid]) missing-retract-eids))]
-     (into tx-data* (derive-block-page-fixups db tx-data*)))))
+     (if (some hierarchy-op? tx-data*)
+       (let [{:keys [db-after tx-data]} (d/with db tx-data*)]
+         (into tx-data* (derive-block-page-fixups db-after tx-data)))
+       tx-data*))))

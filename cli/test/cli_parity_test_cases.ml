@@ -3956,7 +3956,6 @@ let () =
         (fun () ->
           let root_uuid = "00000000-0000-4000-8000-000000000801" in
           let child_uuid = "00000000-0000-4000-8000-000000000802" in
-          let ref_uuid = "00000000-0000-4000-8000-000000000899" in
           let entity id uuid =
             Printf.sprintf "[\"^ \",\"~:db/id\",%d,\"~:block/uuid\",\"~u%s\"]"
               id uuid
@@ -3967,13 +3966,13 @@ let () =
                   Js.String.includes ~search:"thread-api/apply-outliner-ops"
                     body
                 then
-                  "[" ^ entity 801 root_uuid ^ "," ^ entity 899 ref_uuid ^ "]"
-                else if Js.String.includes ~search:child_uuid body then
-                  if missing_child then "null" else entity 802 child_uuid
-                else if Js.String.includes ~search:root_uuid body then
-                  entity 801 root_uuid
-                else if Js.String.includes ~search:ref_uuid body then
-                  entity 899 ref_uuid
+                  "[\"^ \",\"~:cli/created-block-ids\",[801,"
+                  ^ (if missing_child then "null" else "802")
+                  ^ "],\"~:result\",[" ^ entity 801 root_uuid ^ ","
+                  ^ entity 899 "00000000-0000-4000-8000-000000000899" ^ "]]"
+                else if Js.String.includes ~search:child_uuid body
+                     || Js.String.includes ~search:root_uuid body then
+                  "null"
                 else entity 627 "00000000-0000-4000-8000-000000000627")
           in
           with_server server (fun base_url ->
@@ -4200,7 +4199,7 @@ let () =
                 "target-not-found"
                 (Error.code_to_string err.Error.code)
           | None -> fail_test "expected add error");
-          expect_int "target was rechecked" 3 !pull_count;
+          expect_int "target was rechecked" 2 !pull_count;
           Js.Promise.resolve pass));
 
   test "CLI parity update build action validates property and tag edn"
@@ -6818,6 +6817,22 @@ let () =
       expect_parse_error_code "graph validate rejects --fields"
         ":invalid-options"
         [| "graph"; "validate"; "--fields"; "id" |]);
+
+  test "CLI parity zsh completion quotes apostrophes in command descriptions"
+    (fun () ->
+      let registry = (Cli.make_app_context ()).Cli.registry in
+      let command =
+        expect_some "graph list command"
+          (Command_registry.find_by_path
+             (Vec.of_array [| "graph"; "list" |]) registry)
+      in
+      let registry =
+        Command_registry.make
+          (Vec.singleton { command with doc = "List today's Journal" })
+      in
+      let zsh = Completion.generate Cli_primitive.Zsh registry in
+      expect_named_contains "zsh subcommand description" zsh
+        "'list:List today'\\''s Journal'");
 
   test "CLI parity completion generation includes top nested and value cases"
     (fun () ->

@@ -55,7 +55,7 @@
            (set! js/fetch
                  (fn [_url _opts]
                    (swap! calls conj :snapshot-stream)
-                   (js/Promise.resolve #js {:ok true})))
+                   (js/Promise.resolve (js/Response.))))
            (-> (p/with-redefs [sync-download/fetch-json (fn [_url _opts schema]
                                                           (case schema
                                                             :sync/snapshot-download
@@ -65,11 +65,17 @@
                                sync-crypt/<fetch-graph-aes-key-for-download (fn [_graph-id]
                                                                               (swap! calls conj :e2ee-preflight)
                                                                               (p/resolved :aes-key))
-                               sync-download/<stream-snapshot-row-batches! (fn [_resp _batch-size _on-batch]
-                                                                             (p/resolved {:chunk-count 0}))]
+                               sync-download/<stream-snapshot-row-batches! (fn [_resp _batch-size on-batch]
+                                                                             (on-batch [[1 "snapshot-row" nil]]))
+                               sync-download/<prepare-import-with-key! (fn [_repo _reset? _graph-id _encrypted? _total aes-key]
+                                                                        (is (= :aes-key aes-key))
+                                                                        (swap! calls conj :prepare-import)
+                                                                        (p/resolved {:import-id "snapshot-import"}))
+                               sync-download/import-rows-chunk! (fn [& _] (p/resolved nil))
+                               sync-download/finalize-import! (fn [& _] (p/resolved nil))]
                  (sync-download/download-graph-by-id! "repo" "graph-1" true))
                (p/then (fn [_]
-                         (is (= [:e2ee-preflight :snapshot-stream] @calls))))
+                         (is (= [:e2ee-preflight :snapshot-stream :prepare-import] @calls))))
                (p/catch (fn [error]
                           (is false (str error))))
                (p/finally (fn []
@@ -113,7 +119,7 @@
                imported (atom [])
                finalized (atom [])
                rows [[1 "snapshot-row" nil]]
-               snapshot-t (atom 0)]
+               positions (atom {})]
            (reset! worker-state/*db-sync-config {:http-base "https://sync.example.test"})
            (swap! worker-state/*state assoc :auth/id-token "snapshot-test-token")
            (set! js/fetch
@@ -123,23 +129,25 @@
                     (case url
                       "https://sync.example.test/sync/graph-1/snapshot/download"
                       (js/Response. (js/JSON.stringify (clj->js {:ok true :key "stream/graph-1.snapshot"
-                                                               :url "https://sync.example.test/snapshot" :t @snapshot-t})))
+                                                               :url "https://sync.example.test/snapshot" :t (:metadata-t @positions)})))
                       "https://sync.example.test/snapshot"
-                      (js/Response. (stream-from-payload (frame-bytes (snapshot/encode-rows rows))))
+                      (js/Response. (stream-from-payload (frame-bytes (snapshot/encode-rows rows)))
+                                    (when-let [t (:stream-t @positions)]
+                                      #js {:headers #js {"x-snapshot-t" (str t)}}))
                       (throw (ex-info "Unexpected download request" {:url url}))))))
-           (-> (p/with-redefs [sync-download/prepare-import! (fn [& _] (p/resolved {:import-id "snapshot-import"}))
+           (-> (p/with-redefs [sync-download/<prepare-import-with-key! (fn [& _] (p/resolved {:import-id "snapshot-import"}))
                                sync-download/import-rows-chunk! (fn [batch _graph-id _import-id]
                                                                   (swap! imported conj batch)
                                                                   (p/resolved true))
                                sync-download/finalize-import! (fn [_repo _graph-id t _import-id]
                                                                 (swap! finalized conj t)
                                                                 (p/resolved true))]
-                 (p/loop [positions [0 42]]
-                   (when-let [t (first positions)]
-                     (reset! snapshot-t t)
+                 (p/loop [remaining [{:metadata-t 0} {:metadata-t 41 :stream-t 42}]]
+                   (when-let [{:keys [stream-t metadata-t] :as position} (first remaining)]
+                     (reset! positions position)
                      (p/let [result (sync-download/download-graph-by-id! "repo" "graph-1" false)]
-                       (is (= t (:remote-tx result)))
-                       (p/recur (next positions))))))
+                       (is (= (or stream-t metadata-t) (:remote-tx result)))
+                       (p/recur (next remaining))))))
                (p/then (fn []
                          (is (= [0 42] @finalized))
                          (is (= [rows rows] @imported))

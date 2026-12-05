@@ -710,11 +710,12 @@ test("detects idle sync status separately from cached checksums", () => {
   );
 });
 
-test("matches recomputed checksum diagnostics against remote checksum", () => {
+test("requires matching cached, recomputed, and remote checksums", () => {
   assert.equal(
     checksumDiagnosticsMatch(
       new Map([
         ["recomputed-checksum", "abc"],
+        ["local-checksum", "abc"],
         ["remote-checksum", "abc"],
       ]),
     ),
@@ -724,7 +725,18 @@ test("matches recomputed checksum diagnostics against remote checksum", () => {
     checksumDiagnosticsMatch(
       new Map([
         ["recomputed-checksum", "abc"],
+        ["local-checksum", "abc"],
         ["remote-checksum", "def"],
+      ]),
+    ),
+    false,
+  );
+  assert.equal(
+    checksumDiagnosticsMatch(
+      new Map([
+        ["recomputed-checksum", "abc"],
+        ["local-checksum", "def"],
+        ["remote-checksum", "abc"],
       ]),
     ),
     false,

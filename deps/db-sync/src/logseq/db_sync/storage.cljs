@@ -25,8 +25,6 @@
       (when-not (duplicate-column-error? error column-name)
         (throw error)))))
 
-;; TODO: GC kvs table
-
 (defn init-schema! [sql]
   (common/sql-exec sql "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)")
   (common/sql-exec sql
@@ -45,6 +43,60 @@
 
 (defn- select-one [sql sql-str & args]
   (first (common/get-sql-rows (apply common/sql-exec sql sql-str args))))
+
+(defn- kvs-rows [sql query & args]
+  (mapv (fn [row] [(aget row "addr") (aget row "content") (aget row "addresses")])
+        (common/get-sql-rows (apply common/sql-exec sql query args))))
+
+(def ^:private reachable-index-addresses-sql
+  (str "with recursive reachable(addr) as ("
+       " select cast(value as integer) from json_each(?)"
+       " union"
+       " select cast(child.value as integer) from reachable"
+       " join kvs on kvs.addr = reachable.addr"
+       " join json_each(kvs.addresses) as child"
+       ") select addr from reachable"))
+
+(defn- index-roots [metadata-content]
+  (when metadata-content
+    (let [{:keys [eavt aevt avet]} (common/read-transit metadata-content)
+          roots [eavt aevt avet]]
+      (when (every? pos-int? roots)
+        (js/JSON.stringify (to-array roots))))))
+
+(defn snapshot-index
+  "Capture DataScript's mutable metadata rows and the immutable node addresses they reference."
+  [sql]
+  (let [metadata-rows (kvs-rows sql "select addr, content, addresses from kvs where addr in (0, 1) order by addr")
+        roots (index-roots (some (fn [[addr content]] (when (= addr 0) content)) metadata-rows))]
+    {:metadata-rows metadata-rows
+     :node-addresses (if roots
+                       (mapv #(aget % "addr")
+                             (common/get-sql-rows
+                              (common/sql-exec sql
+                                               (str "select addr from (" reachable-index-addresses-sql ") order by addr")
+                                               roots)))
+                       [])}))
+
+(defn snapshot-node-rows [sql addresses]
+  (let [rows (kvs-rows sql
+                       (str "select addr, content, addresses from kvs"
+                            " where addr in (select value from json_each(?)) order by addr")
+                       (js/JSON.stringify (to-array addresses)))]
+    (when-not (= (count addresses) (count rows))
+      (throw (ex-info "Missing DataScript snapshot nodes"
+                      {:expected (count addresses) :found (count rows)})))
+    rows))
+
+(defn collect-unused-index-rows!
+  "Reclaim nodes outside the persisted indexes. Call only between graph operations."
+  [sql]
+  (when-let [roots (some-> (select-one sql "select content from kvs where addr = 0")
+                          (aget "content")
+                          index-roots)]
+    (common/sql-exec sql
+                     (str "delete from kvs where addr > 1 and addr not in (" reachable-index-addresses-sql ")")
+                     roots)))
 
 (defn get-meta [sql k]
   (when-let [row (select-one sql "select value from sync_meta where key = ?" (name k))]

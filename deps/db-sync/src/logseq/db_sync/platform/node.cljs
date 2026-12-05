@@ -1,5 +1,6 @@
 (ns logseq.db-sync.platform.node
   (:require [clojure.string :as string]
+            [lambdaisland.glogi :as log]
             [logseq.db-sync.platform.core :as core]
             [promesa.core :as p]))
 
@@ -61,7 +62,11 @@
                          (catch :default _ nil))]
         (if stream
           (do
-            (.pipe stream res)
+            (let [pipeline (.-pipeline (js/require "stream"))]
+              (pipeline stream res
+                        (fn [^js error]
+                          (when (and error (not= "ERR_STREAM_PREMATURE_CLOSE" (.-code error)))
+                            (log/error :db-sync/node-response-stream-failed {:error error})))))
             (js/Promise.resolve nil))
           (p/let [buf (.arrayBuffer response)]
             (.end res (js/Buffer.from buf)))))

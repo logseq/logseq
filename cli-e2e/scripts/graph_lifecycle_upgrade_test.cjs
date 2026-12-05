@@ -286,14 +286,16 @@ test('a slow healthy worker is verified without holding the upgrade lease', asyn
 for (const revision of ['current', 'old']) {
   test(`eight concurrent ensures preserve one worker after slow health, revision=${revision}`, async t => {
     const storage = fixture(t);
-    const target = await sqliteWorker(storage, 'demo', revision, 'slow-health');
+    const mode = revision === 'old' ? 'hold-first-health' : 'slow-health';
+    const target = await sqliteWorker(storage, 'demo', revision, mode);
     fs.writeFileSync(path.join(storage.root, 'delay-health'), 'yes');
-    const results = await Promise.allSettled(Array.from({ length: 8 }, async () => {
-      await lifecycle.stopOutdatedWorkers(storage, 'current', 'demo');
-      return lifecycle.startGraph({ storage, repo: 'demo',
-        script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'), extraArgs: ['--mode', 'normal'] });
-    }));
+    const ensure = () => lifecycle.startGraph({ storage, repo: 'demo', revision: 'current',
+      script: path.join(__dirname, 'db-worker-node-lifecycle-fixture.cjs'), extraArgs: ['--mode', 'normal'] });
+    const first = Promise.allSettled([ensure()]);
+    await healthRequested(storage);
+    const results = (await Promise.all([first, Promise.allSettled(Array.from({ length: 7 }, ensure))])).flat();
     assert.ok(results.every(result => result.status === 'fulfilled'), results.map(result => result.reason?.message).join('\n'));
+    assert.ok(results.every(result => result.value.revision === 'current'));
     const pids = new Set(results.map(result => result.value.pid));
     assert.equal(pids.size, 1);
     assert.equal(pids.has(target.pid), revision === 'current');

@@ -512,7 +512,7 @@
 (deftest pat-management-requires-rtc-group-login-jwt-test
   (async done
          (let [request (pat-management-request "GET" "/api/v1/personal-access-tokens")]
-           (-> (p/with-redefs [auth/auth-claims
+           (-> (p/with-redefs [auth/<verified-id-token-claims
                                (fn [_ _]
                                  (p/resolved #js {"sub" "user-1"
                                                   "cognito:groups" #js ["beta-tester"]}))]
@@ -547,7 +547,7 @@
                         "POST"
                         "/api/v1/personal-access-tokens"
                         {:graph-id "graph-1" :permission "both"})]
-           (-> (p/with-redefs [auth/auth-claims (fn [_ _] (p/resolved (rtc-claims)))
+           (-> (p/with-redefs [auth/<verified-id-token-claims (fn [_ _] (p/resolved (rtc-claims)))
                                common/now-ms (fn [] now)
                                index/<semantic-graph-get
                                (fn [_ _ graph-id]
@@ -590,7 +590,7 @@
                                        :headers #js {"authorization" "Bearer login-token"
                                                       "content-type" "application/json"}
                                        :body "{"})]
-           (-> (p/with-redefs [auth/auth-claims (fn [_ _] (p/resolved (rtc-claims)))
+           (-> (p/with-redefs [auth/<verified-id-token-claims (fn [_ _] (p/resolved (rtc-claims)))
                                common/now-ms (fn [] now)
                                index/<semantic-graph-get
                                (fn [_ _ graph-id]
@@ -627,7 +627,7 @@
                         "POST"
                         "/api/v1/personal-access-tokens"
                         {:graph-id "encrypted-graph" :permission "read"})]
-           (-> (p/with-redefs [auth/auth-claims (fn [_ _] (p/resolved (rtc-claims)))
+           (-> (p/with-redefs [auth/<verified-id-token-claims (fn [_ _] (p/resolved (rtc-claims)))
                                index/<user-has-access-to-graph? (fn [_ _ _] (p/resolved true))
                                index/<semantic-graph-get (fn [_ _ _] (p/resolved nil))
                                common/<d1-run (fn [& _] (p/resolved #js {:success true}))]
@@ -644,7 +644,7 @@
                env #js {"DB" #js {}}
                list-request (pat-management-request "GET" "/api/v1/personal-access-tokens")
                delete-request (pat-management-request "DELETE" "/api/v1/personal-access-tokens/pat-1")]
-           (-> (p/with-redefs [auth/auth-claims (fn [_ _] (p/resolved (rtc-claims)))
+           (-> (p/with-redefs [auth/<verified-id-token-claims (fn [_ _] (p/resolved (rtc-claims)))
                                common/<d1-all
                                (fn [_ sql & args]
                                  (swap! sql-calls conj {:op :all :sql sql :args args})
