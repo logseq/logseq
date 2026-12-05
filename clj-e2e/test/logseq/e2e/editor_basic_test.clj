@@ -1213,9 +1213,16 @@
         if (key === 'Backspace') return 8;
         if (key === 'Tab') return 9;
         if (key === 'Escape') return 27;
+        if (key === ' ') return 32;
+        if (key === '.') return 190;
         return key.toUpperCase().charCodeAt(0);
       };
-      const codeOf = (key) => key.length === 1 ? ('Key' + key.toUpperCase()) : key;
+      const codeOf = (key) => {
+        if (key === ' ') return 'Space';
+        if (key === '.') return 'Period';
+        if (/^[0-9]$/.test(key)) return 'Digit' + key;
+        return key.length === 1 ? ('Key' + key.toUpperCase()) : key;
+      };
       const target = document.activeElement;
       for (const key of keys) {
         const keyCode = keyCodeOf(key);
@@ -1239,6 +1246,20 @@
   (mapv (fn [block]
           (or (get block "content") (get block "title") ""))
         (ls-api-call! :editor.getPageBlocksTree page-name)))
+
+(deftest fast-numbered-list-prefix-continues-next-item-test
+  (b/save-block "lead in")
+  (press-keys-in-one-turn! ["Enter" "1" "." " " "f" "i" "r" "s" "t"])
+  (-> (w/-query util/editor-q) assert/assert-that (.hasValue "first"))
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (b/new-block "second")
+    (let [second-id (editing-block-uuid)]
+      (assert-list-number! second-id 2)
+      (util/exit-edit)
+      (w/refresh)
+      (assert-list-number! first-id 1)
+      (assert-list-number! second-id 2))))
 
 (defn- fast-pending-insert-keys-leave-titles
   [keys]
@@ -1928,9 +1949,9 @@
     (assert-list-number! first-id 1)
     (util/press-seq "copied first")
     (util/exit-edit)
-    (let [second (ls-api-call! :editor.insertBlock first-id "copied second"
-                               {:sibling true :autoOrderedList false})
-          second-id (get second "uuid")
+    (let [second-block (ls-api-call! :editor.insertBlock first-id "copied second"
+                                     {:sibling true :autoOrderedList false})
+          second-id (get second-block "uuid")
           pasted-markers ".ls-page-blocks .as-order-list label"]
       (b/jump-to-block "copied second")
       (b/select-blocks 2)

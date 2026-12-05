@@ -93,6 +93,8 @@
   [block]
   (some-> block (set-block-own-order-list-type! "number")))
 
+(def ^:private number-list-prefix "1. ")
+
 (defn toggle-blocks-as-own-order-list!
   [blocks]
   (when (seq blocks)
@@ -384,6 +386,18 @@
 (declare delete-block-aux!)
 (declare expand-collapsed-indent-target!)
 
+(defn- <start-pending-number-list!
+  [block]
+  (when-let [text (:typed-text (pending-new-block))]
+    (when (and (string/starts-with? text number-list-prefix)
+               (string/blank? (:block/title block))
+               (not (own-order-number-list? block)))
+      ;; Buffered text bypasses the textarea's input handler. Consume the
+      ;; prefix here and keep accepting text while the property is saved.
+      (state/update-state! :editor/pending-new-block
+                           #(update % :typed-text subs (count number-list-prefix)))
+      (make-block-as-own-order-list! block))))
+
 (defn- inserted-block-edit-fn
   [source-block block container-id]
   (fn [rows]
@@ -391,7 +405,7 @@
                      block)
           source-block' (or (some #(when (= (:block/uuid source-block) (:block/uuid %)) %) rows)
                             source-block)
-          {:keys [typed-text tab-indent? delete?]} (pending-new-block)]
+          {:keys [id typed-text tab-indent? delete?]} (pending-new-block)]
       (if delete?
         (let [source-title (:block/title source-block')
               block-title (:block/title block')]
@@ -413,19 +427,25 @@
                            :save-current-block? false
                            :skip-load? true}))
            (clear-pending-new-block!)))
-        (p/do!
-         (when (true? tab-indent?)
-           (expand-collapsed-indent-target! block'))
-         (when (some? tab-indent?)
-           (block-handler/indent-outdent-blocks! [block'] tab-indent? nil))
-         (edit-block! block' (count typed-text)
-                      (cond-> {:container-id container-id
-                               :save-code-editor? false
-                               :save-current-block? false
-                               :skip-load? true}
-                        (seq typed-text)
-                        (assoc :custom-content (str typed-text (:block/title block')))))
-         (clear-pending-new-block!))))))
+        (-> (p/do!
+             (when (true? tab-indent?)
+               (expand-collapsed-indent-target! block'))
+             (when (some? tab-indent?)
+               (block-handler/indent-outdent-blocks! [block'] tab-indent? nil))
+             (when (= id (:id (pending-new-block)))
+               (<start-pending-number-list! block'))
+             (let [{pending-id :id :keys [typed-text]} (pending-new-block)]
+               (when (= id pending-id)
+                 (edit-block! (latest-renderer-block block') (count typed-text)
+                              (cond-> {:container-id container-id
+                                       :save-code-editor? false
+                                       :save-current-block? false
+                                       :skip-load? true}
+                                (seq typed-text)
+                                (assoc :custom-content (str typed-text (:block/title block'))))))))
+            (p/finally (fn []
+                         (when (= id (:id (pending-new-block)))
+                           (clear-pending-new-block!)))))))))
 
 (defn insert-new-block-before-block-aux!
   [config block value]
@@ -2146,7 +2166,7 @@
     ;; TODO: is it cross-browser compatible?
     ;; (not= (gobj/get native-e "inputType") "insertFromPaste")
     (cond
-      (and (= content "1. ") (= last-input-char " ") input-id edit-block
+      (and (= content number-list-prefix) (= last-input-char " ") input-id edit-block
            (not (own-order-number-list? (latest-renderer-block edit-block))))
       (do
         ;; Consume the marker before the worker round trip so subsequent input
