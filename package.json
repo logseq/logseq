@@ -196,6 +196,7 @@
     "send-intent": "^7.0.0",
     "string-width": "8.2.0",
     "tiny-pinyin": "1.3.2",
+    "ts-fsrs": "6.0.1",
     "uniqolor": "1.1.1",
     "url": "^0.11.4",
     "util": "^0.12.5",
@@ -220,6 +221,9 @@
       "better-sqlite3",
       "electron",
       "keytar"
-    ]
+    ],
+    "patchedDependencies": {
+      "ts-fsrs@6.0.1": "patches/ts-fsrs@6.0.1.patch"
+    }
   }
 }

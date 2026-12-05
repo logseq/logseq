@@ -727,6 +727,7 @@
  :flashcard.review/practice-again "Practice again"
  :flashcard.review/show-answers "Show answers"
  :flashcard.review/show-clozes "Show clozes"
+ :flashcard.review/undo "Undo rating"
 
  :format/bold "Bold"
  :format/code "Code"

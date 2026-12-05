@@ -16,6 +16,7 @@
    [frontend.worker.handler.comments]
    [frontend.worker.handler.export]
    [frontend.worker.handler.flashcard]
+   [frontend.worker.handler.fsrs-revlog]
    [frontend.worker.handler.graph]
    [frontend.worker.handler.markdown]
    [frontend.worker.handler.maintenance]
