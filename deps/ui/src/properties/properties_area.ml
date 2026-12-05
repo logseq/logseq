@@ -118,7 +118,7 @@ let property_icon row =
    do not reset the active pane. cljs property-key-cp skips the
    .property-icon picker for other-position keys (pills) *)
 let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
-    ?(reorder_rows = []) ?drag_state
+    ?(reorder_rows = []) ?drag_state ?(drag_list = "main")
     row : t =
  Lui_elements.custom (fun context parent ->
   if Ui_services.env_publishing () then
@@ -170,6 +170,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
     |> List.find_map (fun el ->
       let rx, ry, rw, rh = el.Ui_services.rect () in
       if el.Ui_services.attr "data-property-panel-owner" = Some ctx.owner_key
+         && el.Ui_services.attr "data-property-panel-list" = Some drag_list
          && x >= rx && x <= rx +. rw && y >= ry && y <= ry +. rh then
         el.Ui_services.attr "data-property-panel-row"
       else None)
@@ -213,9 +214,9 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
   let finish_drag x y =
     if !dragged then update_drag x y;
     let drop =
-      match drag_state with
-      | Some st -> Runtime.signal_get st
-      | None -> None
+      match drag_state, hit_property x y with
+      | Some st, Some _ -> Runtime.signal_get st
+      | _ -> None
     in
     (match drag_state, drop with
      | Some st, Some drop ->
@@ -355,7 +356,8 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
           [ V.view ~panel_indent:true ~hover ctx row ]
       ])
 
-let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?drag_state row : t =
+let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?drag_state
+    ?(drag_list = "main") row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   (* cljs .property-panel-edit-btn reveals while the pointer is over
@@ -373,7 +375,8 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?dra
     ~padding_horizontal:0
     ~data_attrs:
       ([ ("data-property-type", D.row_type row)
-       ; ("data-property-panel-owner", ctx.owner_key) ]
+       ; ("data-property-panel-owner", ctx.owner_key)
+       ; ("data-property-panel-list", drag_list) ]
        @ (match D.row_ident row with
           | Some ident -> ["data-property-panel-row", ident]
           | None -> []))
@@ -388,14 +391,14 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?dra
         ~main:`center ~min_height:28
         ~foreground:"var(--ls-primary-text-color)"
         ~style_class:"property-key-panel"
-        [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state row ]
+        [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state ~drag_list row ]
     ; value_cell ~hover:(Some hover) ctx row
     ])))
 
 (* Hidden and class-schema rows are independent sortable lists in master. They
    use the same drag machinery as the main panel without sharing its drop
    target or keyed identity space. *)
-let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title rows : t =
+let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list rows : t =
   if rows = [] then Logseq_el.nothing else
   Lui_elements.scoped (fun context ->
     let drag_state = Signal.state context.Lui_ui.ui_scheduler None in
@@ -408,7 +411,7 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title rows : t =
     keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
       ~mount:(fun row_sig ->
         let row = Signal.get row_sig in
-        panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:rows ~drag_state row))
+        panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:rows ~drag_state ~drag_list row))
 
 (* hidden-properties toggle row — `p a` parity. Fresh element each
    render so the label + chevron follow the current [S.show_hidden]. *)
@@ -482,7 +485,9 @@ let active_hidden_row ctx editing (d : S.area_data) =
         d.hidden
 
 let visible_panel_rows ~show_hidden active (d : S.area_data) =
-  if show_hidden then d.rows, d.hidden
+  if show_hidden then
+    let visible, merged_hidden = List.partition (fun row -> not (D.row_hidden row)) d.rows in
+    visible, merged_hidden @ d.hidden
   else match active with
     | None -> d.rows, []
     | Some row ->
@@ -507,7 +512,7 @@ let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
   in
   let _, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
-  [ reorderable_rows_view ctx ~owner_is_tag ~owner_title revealed ]
+  [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~drag_list:"hidden" revealed ]
   @ (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row () ] else [])
 
 (* Re-render when `p a` flips show_hidden even if area_data is unchanged.
@@ -1049,7 +1054,7 @@ let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
             ~data_attrs:[ ("style", "margin-left:20px") ] []
         ])
     ; column ~gap:4
-        [ reorderable_rows_view ctx ~owner_is_tag:true ~owner_title class_rows
+        [ reorderable_rows_view ctx ~owner_is_tag:true ~owner_title ~drag_list:"class" class_rows
         ; column ~margin_left:20
             [ new_property_btn ctx ~for_class:true ~owner_title ]
         ]
