@@ -407,7 +407,7 @@ let entity_by_uuid uuid = entity (uuid_ref uuid)
    block.temp/positioned-properties. Every mounted .ls-block properties
    area calls this — batching callers in the same task into ONE request
    turns a page load's N+1 roundtrip storm into a single call. *)
-let rd_pending : (string * (W.t -> unit)) list ref = ref []
+let rd_pending : (string * bool * (W.t -> unit)) list ref = ref []
 let rd_scheduled = ref false
 
 let rd_result_of_pair pair =
@@ -436,14 +436,23 @@ let rd_flush () =
            [ repo ()
            ; W.Array
                (List.map
-                  (fun u ->
+                  (fun (u, show_hidden) ->
                     W.Map
                       [ (W.String "id", W.Uuid u)
                       ; ( W.String "opts"
                         , W.Map
-                            [ (W.Keyword "render-data?", W.Bool true) ]
+                            [ (W.Keyword "render-data?", W.Bool true)
+                            ; ( W.Keyword "show-empty-and-hidden-properties?"
+                              , W.Bool show_hidden ) ]
                         ) ])
-                  (List.sort_uniq String.compare (List.map fst pending)))
+                  (let seen = Hashtbl.create (List.length pending) in
+                   List.filter_map
+                     (fun (u, show_hidden, _) ->
+                       if Hashtbl.mem seen u then None
+                       else (
+                         Hashtbl.add seen u ();
+                         Some (u, show_hidden)))
+                     pending))
            ]
        in
        let results =
@@ -455,23 +464,23 @@ let rd_flush () =
            (W.elems w)
        in
        List.iter
-         (fun (uuid, resolve) ->
+         (fun (uuid, _, resolve) ->
            resolve
              (Option.value (List.assoc_opt uuid results) ~default:W.Nil))
          pending;
        Js.Promise.resolve ())
        |> Js.Promise.catch (fun _ ->
               Ui_services.log_error_message "[properties] render-data batch failed";
-              List.iter (fun (_, resolve) -> resolve W.Nil) pending;
+              List.iter (fun (_, _, resolve) -> resolve W.Nil) pending;
               Js.Promise.resolve ())
        |> ignore
       with _ ->
         Ui_services.log_error_message "[properties] render-data batch failed";
-        List.iter (fun (_, resolve) -> resolve W.Nil) pending)
+        List.iter (fun (_, _, resolve) -> resolve W.Nil) pending)
 
-let block_render_data uuid =
+let block_render_data ~show_hidden uuid =
   Js.Promise.make (fun ~resolve ~reject:_ ->
-      rd_pending := (uuid, (fun w -> resolve w [@u])) :: !rd_pending;
+      rd_pending := (uuid, show_hidden, (fun w -> resolve w [@u])) :: !rd_pending;
       if not !rd_scheduled then (
         rd_scheduled := true;
         ignore (Ui_services.timers_timeout rd_flush 0)))
@@ -480,7 +489,7 @@ let block_render_data uuid =
    render-data call for a known uuid set, resolved as (uuid, wire)
    pairs. Unlike [block_render_data] this is awaited before publish —
    no timer deferral. *)
-let render_data_batch uuids : (string * W.t) list Js.Promise.t =
+let render_data_batch ~show_hidden uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
@@ -500,7 +509,9 @@ let render_data_batch uuids : (string * W.t) list Js.Promise.t =
                          [ (W.String "id", W.Uuid u)
                          ; ( W.String "opts"
                            , W.Map
-                               [ (W.Keyword "render-data?", W.Bool true) ]
+                               [ (W.Keyword "render-data?", W.Bool true)
+                               ; ( W.Keyword "show-empty-and-hidden-properties?"
+                                 , W.Bool show_hidden ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]

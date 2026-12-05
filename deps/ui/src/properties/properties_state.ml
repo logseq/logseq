@@ -316,7 +316,7 @@ let prime_block_areas uuids : unit Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve ()
   | _ ->
-      let* pairs = D.render_data_batch uuids in
+      let* pairs = D.render_data_batch ~show_hidden:!show_hidden uuids in
       List.iter
         (fun (uuid, block_w) ->
           match block_w with

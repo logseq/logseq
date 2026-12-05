@@ -726,7 +726,7 @@ let block_key uuid = "block:" ^ uuid
    Drop icon/query/class-properties from the panel — master shows the
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
-  let* block_w = D.block_render_data uuid in
+  let* block_w = D.block_render_data ~show_hidden:!S.show_hidden uuid in
   publish (S.area_data_of_block_wire block_w);
   Js.Promise.resolve ()
 
