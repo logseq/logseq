@@ -924,6 +924,7 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
             (Ui_services.dom_active_element ()) in
         if mod_key then
           S.open_search_sidebar st
+        else if ev.Svs.ctrl && ev.Svs.alt then S.run_highlighted_floating st
         else if ev.Svs.alt && ev.Svs.shift then S.run_highlighted_layout st ~split:true
         else if ev.Svs.alt then S.run_highlighted_layout st ~split:false
         else if ev.Svs.shift then S.run_highlighted_sidebar st
