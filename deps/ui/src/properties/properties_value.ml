@@ -1317,6 +1317,13 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
                    ^ Ui_services.uri_encode_component
                        (Dates.journal_title_ymd ~y ~m ~d))
                  ~target:`self_
+                 ~on_press:(fun _ ->
+                   Runtime.mark_nav ();
+                   Ui_services.nav_set_hash
+                     (Runtime.nav_hash
+                        ("#/page/"
+                         ^ Ui_services.uri_encode_component
+                             (Dates.journal_title_ymd ~y ~m ~d))))
                  ~text:(date_display value) [])
            | None ->
                value_button
