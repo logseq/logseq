@@ -1008,24 +1008,25 @@ let configured_query ~(page : Model.page) query : t =
      (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
         [ header; results ])))
 
-let run_query ?(configure = Fun.id) inst =
+let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending = !(inst.V.pending_query_source) in
   let source = Option.value pending ~default:(V.get inst).V.qsrc in
   Views_query.run ~source inst (fun results ->
     load_query_results inst
       ~after:(fun () ->
         if !(inst.V.pending_query_source) = pending then
-          inst.V.pending_query_source := None)
+          inst.V.pending_query_source := None;
+        after ())
       (fun s -> results { (configure s) with V.qsrc = source }))
 
-let refresh inst =
+let refresh ?(after = fun () -> ()) inst =
   match inst.V.kind with
   | V.KQuery _ ->
       (* keep stale results visible during a refetch — only show the
          spinner when there is nothing rendered yet *)
       if (V.get inst).V.query_rows = [] then
         V.update inst (fun s -> { s with V.loading = true });
-      Views_query.refresh_block inst (fun () -> run_query inst)
+      Views_query.refresh_block inst (fun () -> run_query ~after inst)
   | _ ->
       V.update inst (fun s -> { s with V.loading = true });
       (match inst.V.kind with
@@ -1634,6 +1635,28 @@ let attached_view ~page_title ~kind ~owner : t =
 
 let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
 
+(* pre-mount priming for the load pipeline: run the query through the
+   shared instance cache so the first painted frame carries the results
+   instead of a spinner. Bounded — a query that cannot finish (worker
+   error paths never invoke the refresh continuation) must not hold the
+   page load hostage; it degrades to the old pop-in. *)
+let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
+  let kind = V.KQuery { block_uuid } in
+  let owner = W.Uuid block_uuid in
+  let inst, _ = query_inst ?page_title ~sched ~kind ~owner block_uuid in
+  if (V.get inst).V.query_rows <> [] then Js.Promise.resolve ()
+  else
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+      let settled = ref false in
+      let settle () =
+        if not !settled then begin
+          settled := true;
+          resolve () [@u]
+        end
+      in
+      ignore (Ui_services.timers_timeout settle 800);
+      refresh ~after:settle inst)
+
 let query_view ?page_title block_uuid =
   attached_view ~page_title ~kind:(V.KQuery { block_uuid }) ~owner:(W.Uuid block_uuid)
 
@@ -1679,4 +1702,16 @@ let refresh_live_insts () =
 
 let () =
   install_ops ();
+  Outliner_ops.prime_queries_hook :=
+    (fun uuids ->
+      match uuids with
+      | [] -> Js.Promise.resolve ()
+      | _ ->
+          let sched = Signal.scheduler () in
+          let open Promise_ext in
+          let* _ =
+            Js.Promise.all
+              (Array.of_list (List.map (fun u -> prime_query ~sched u) uuids))
+          in
+          Js.Promise.resolve ());
   ignore (Runtime.on_sync (fun _ -> refresh_live_insts ()))

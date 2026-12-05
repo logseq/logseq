@@ -1288,11 +1288,19 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
          pills, sibling of .block-main-container *)
       Properties_area.block_area ~scope ~uuid
     ; (* cljs custom-query* — the live query shell sits below
-         .block-main-container, not inside the title row *)
-      (if Render.is_query_block b then Render.query_below_el uuid
-       else if Render.is_cards_block b then
-         (* class-Cards blocks get the same results shell *)
-         Render.query_below_el uuid
+         .block-main-container, not inside the title row. A collapsed
+         block never mounts it: folding a query stops it executing. *)
+      (if Render.is_query_block b || Render.is_cards_block b then
+         Lui_elements.scoped (fun ctx ->
+           if_
+             ~test:(Logseq_el.own ctx
+                      (Signal.map
+                         (fun v ->
+                           not
+                             (effective_collapsed_cv ~scope uuid
+                                b.block_default_collapsed v))
+                         (S.collapse_sig ())))
+             (Render.query_below_el uuid))
        else Logseq_el.nothing)
     ] @ (match extras with None -> [] | Some extras -> Option.to_list (extras.below_block b))
       @ [ (if has_children && not (Comments.is_comments_area b) then
