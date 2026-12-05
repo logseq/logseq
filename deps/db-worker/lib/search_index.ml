@@ -611,6 +611,7 @@ let fts_phrase_input (match_input : string) : string =
           Buffer.contents b) ^ "\"*"
 
 let dangling_bool_re = Regexp.compile "(^|\\s)(AND|OR|NOT)\\s*$"
+let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
 let non_word_re = Regexp.compile "[^\\w\\s]"
 
@@ -641,6 +642,18 @@ let get_match_input (q : string) : string =
     && (Ns_util.str_contains match_input "\""
         || not (List.exists (Ns_util.str_contains match_input) [ "AND"; "OR"; "NOT" ])
         || Ns_util.str_contains q "/")
+  then fts_phrase_input match_input
+  else if
+    (* multi-word plain queries must be a single phrase: the trigram
+       tokenizer drops tokens shorter than 3 characters, so a bare
+       `page 15` silently degrades to the first word's trigrams and a
+       2-char token like `15` vanishes entirely. Phrase matching keeps
+       the intended full-string substring semantics (unlinked-reference
+       detection depends on it); non-adjacent multi-word matches still
+       surface through the fuzzy fallback, which is only skipped when
+       the phrase produced hits. *)
+    Regexp.test whitespace_re match_input
+    && not (List.exists (Ns_util.str_contains match_input) [ "AND"; "OR"; "NOT" ])
   then fts_phrase_input match_input
   else if q <> match_input then
     str_replace_literal match_input ~pattern:"," ~replacement:""
