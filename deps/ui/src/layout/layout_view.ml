@@ -476,7 +476,11 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
             ; box ~key:(key ^ "-tsb") ~height:1 ~min_height:1 ~shrink:0.
                 ~background:"var(--lx-gray-04, hsl(var(--border)))" [] ]) ]
      @ [
-         (if is_main then main_content
+         (if is_main then
+            (* the journal-style reading cap belongs to leaf content, not
+               the tiling container — split panes span the full window *)
+            row ~key:(key ^ "-center") ~grow:1. ~min_width:0 ~main:`center
+              [ column ~key:(key ^ "-cap") ~grow:1. ~max_width:960 [ main_content ] ]
           else
             match active with
             | Some tab -> pane_body st leaf tab

@@ -706,14 +706,6 @@ let main_content (ms : Model.t Signal.signal) : t =
                    grows up to the typed cap (data_attrs CSS is web-only) *)
              row ~key:"main-center" ~grow:1. ~min_width:0 ~main:`center
                [ column ~key:"main-inner" ~grow:1.
-                  ~max_width:(reactive (fun (m : Model.t) ->
-                    let wide =
-                      match Ui_services.storage_get "wide-mode" with
-                      | Some v -> Ui_services.storage_unquote v = "true" || v = "true"
-                      | None -> false
-                    in
-                    ignore m;
-                    if wide then 1440 else 960) ms)
                   ~style_class:"cp__sidebar-main-content"
                   ~data_attrs:
                     [ ( "style"
