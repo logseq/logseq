@@ -518,8 +518,9 @@ let block_ref_anchor uuid : t =
        [] )))
 
 let block_ref uuid =
-  D.el ~tag:"span" ~style_class:"page-reference"
-    ~attrs:[ ("data-ref", uuid) ]
+  Lui_elements.text ~as_:`Span ~style_class:"page-reference"
+    ~data_attrs:[ ("data-ref", uuid) ]
+    ~value:""
     [ block_ref_anchor uuid ]
 
 (* cljs .as-plain-image-link / asset-container sizes the image at its
