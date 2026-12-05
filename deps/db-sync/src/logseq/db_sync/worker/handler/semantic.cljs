@@ -563,7 +563,8 @@
     (let [claims (js/JSON.parse (js/decodeURIComponent encoded))]
       {:uuid (uuid (aget claims "sub"))
        :username (if e2ee? "" (aget claims "cognito:username"))
-       :email (aget claims "email")})))
+       :email (when-not e2ee?
+                (aget claims "email"))})))
 
 (defn- created-by-tx [before after datoms creator]
   (let [targets (into #{}
@@ -585,12 +586,15 @@
     (when (seq targets)
       (cond-> (mapv (fn [id] [:db/add id :logseq.property/created-by-ref actor-id]) targets)
         (nil? existing)
-        (conj {:db/id actor-id :block/uuid (:uuid creator)
-               :block/title (:username creator) :block/name (:username creator)
-               :block/tags #{:logseq.class/Page}
-               :block/created-at now :block/updated-at now
-               :logseq.property.user/name (:username creator)
-               :logseq.property.user/email (:email creator)})))))
+        (conj (cond-> {:db/id actor-id :block/uuid (:uuid creator)
+                       :block/title (:username creator) :block/name (:username creator)
+                       :block/tags #{:logseq.class/Page}
+                       :block/created-at now :block/updated-at now}
+                (seq (:username creator))
+                (assoc :logseq.property.user/name (:username creator))
+
+                (seq (:email creator))
+                (assoc :logseq.property.user/email (:email creator))))))))
 
 (defn- authored-write! [conn creator mutate & args]
   (if-not creator
