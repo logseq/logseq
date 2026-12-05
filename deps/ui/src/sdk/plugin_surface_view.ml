@@ -68,6 +68,30 @@ let keep_newer_input_echo value pending =
   in
   scan [] pending
 
+(* After an authoritative reset, the echo entries must not be forgotten
+   immediately: change events already queued behind the reset can still
+   re-publish those exact values later. Keep a bounded multiset of retired
+   echoes and suppress one occurrence when it comes back. Active post-reset
+   input is checked first, so typing the same text again is not mistaken
+   for a stale echo. *)
+let retire_input_echoes pending retired =
+  let rec keep count acc = function
+    | [] -> List.rev acc
+    | value :: rest ->
+        if count >= 128 then List.rev acc
+        else keep (count + 1) (value :: acc) rest
+  in
+  keep 0 [] (pending @ retired)
+
+let consume_retired_input_echo value retired =
+  let rec scan before = function
+    | [] -> None
+    | echo :: after ->
+        if echo = value then Some (List.rev_append before after)
+        else scan (echo :: before) after
+  in
+  scan [] retired
+
 (* structural identity: node kinds, child counts, and every prop that
    cannot be updated in place. Lensed props (text content/foreground,
    button text, input text/placeholder, checkbox text/checked state,
@@ -799,25 +823,40 @@ let rec render_signaled dispatch tree_s path node =
              (Array.to_list children)))
   | Text_input { value; placeholder; on_submit; _ } ->
       let pending_echoes = ref [] in
+      let retired_echoes = ref [] in
       let local_value = ref value in
-      let last_authoritative = ref value in
+      let accepted_authoritative = ref value in
+      let last_tree_value = ref value in
       let reconciled_text tree =
-        let authoritative =
+        let tree_value =
           match at_path tree path with
           | Some (Text_input input) -> input.value
           | _ -> value
         in
-        if authoritative <> !last_authoritative then begin
-          last_authoritative := authoritative;
-          match keep_newer_input_echo authoritative !pending_echoes with
-          | Some newer -> pending_echoes := newer
-          | None ->
-              (* A value outside the echo sequence is an authoritative
-                 plugin reset/transformation and must win immediately. *)
-              pending_echoes := [];
-              local_value := authoritative
+        if tree_value <> !last_tree_value then begin
+          last_tree_value := tree_value;
+          match keep_newer_input_echo tree_value !pending_echoes with
+          | Some newer ->
+              pending_echoes := newer;
+              accepted_authoritative := tree_value
+          | None -> (
+              match consume_retired_input_echo tree_value !retired_echoes with
+              | Some retired ->
+                  (* A pre-reset echo arriving late is not a new plugin
+                     write. Leave the programmatic value authoritative. *)
+                  retired_echoes := retired
+              | None ->
+                  (* A value outside every echo sequence is an authoritative
+                     plugin reset/transformation and wins immediately. Echoes
+                     already in flight are retired rather than forgotten:
+                     their late re-publication must not resurrect text that
+                     this reset just cleared. *)
+                  retired_echoes := retire_input_echoes !pending_echoes !retired_echoes;
+                  pending_echoes := [];
+                  local_value := tree_value;
+                  accepted_authoritative := tree_value)
         end;
-        if !pending_echoes = [] then authoritative else !local_value
+        if !pending_echoes = [] then !accepted_authoritative else !local_value
       in
       Ui_components.input
         ~text:(reactive reconciled_text tree_s)

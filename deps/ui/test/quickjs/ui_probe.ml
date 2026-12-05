@@ -550,6 +550,10 @@ let run path =
     (Plugin_surface_view.keep_newer_input_echo "a" ["c"; "b"; "a"] = Some ["c"; "b"]);
   check "input echo mismatch is an authoritative reset"
     (Plugin_surface_view.keep_newer_input_echo "x" ["c"; "b"; "a"] = None);
+  check "retired echo is consumed once"
+    (Plugin_surface_view.consume_retired_input_echo "b" ["b"; "a"; "b"] = Some ["a"; "b"]);
+  check "retired echo mismatch is not consumed"
+    (Plugin_surface_view.consume_retired_input_echo "x" ["b"; "a"] = None);
   let initial = tree_of () in
   check "initial tree renders count zero" (text_is "count:0 text: enabled:true label:def" initial);
   let children = children_of initial in
