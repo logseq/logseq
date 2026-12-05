@@ -251,7 +251,12 @@ let open_in_strip st payload =
   apply st (fun l -> L.open_in_strip l payload)
 
 let close_strip_tab st leaf_id tab_id =
-  apply st (fun l -> L.close_strip_tab l leaf_id tab_id)
+  apply st (fun l -> L.close_strip_tab l leaf_id tab_id);
+  (* cljs rule: the right dock closes itself once its last item goes away —
+     the strip is the dock's content model in the tiling layout *)
+  let layout = Runtime.signal_get st.layout in
+  if layout.L.strip = [] && (Runtime.model ()).Model.right_sidebar_open then
+    Runtime.send Action.Toggle_right_sidebar
 
 let activate_strip_tab st leaf_id tab_id =
   apply st (fun l -> L.activate_strip_tab l leaf_id tab_id)
