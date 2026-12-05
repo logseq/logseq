@@ -125,13 +125,13 @@ let run path =
   Runtime.schedule_flush := (fun callback -> callback ());
   Editor_state.ensure (Lui_ui.context application scope);
   let popup = Popups_state.make scheduler in
-  let editing text =
+  let editing ?(tpos = 0) text =
     model := initial;
     let editor = Editor_state.mk_editing ~uuid ~buffer:text ~scope:"main" ~base:"seed"
       ~caret:(String.length text) () in
     Editor_state.set_silent (fun state -> {state with editing=Some editor});
     ignore (Lui_runtime.flush application);
-    Popups_state.open_ac ~tpos:0 popup Popups_state.Slash;
+    Popups_state.open_ac ~tpos popup Popups_state.Slash;
     ignore (Lui_runtime.flush application);
     Option.get (Popups_state.get popup).ac in
   let buffer () = Option.get (Editor_state.editing ()) |> fun editor -> editor.buffer in
@@ -144,7 +144,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 18);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 19);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -248,6 +248,12 @@ let run path =
   check "same callback reuses initialized SDK"
     (task (Popups_state.run_portable_command popup ac greet) = Ok () && buffer () = "Hello 2 🦉");
   ignore (promise (Outliner_ops.flush_pending_save ()));
+  let replace_input = "https://example.com/repl" in
+  let ac = editing ~tpos:(String.length "https://example.com") replace_input in
+  check "replaceBlock consumes the reserved slash transaction"
+    (task (Popups_state.run_portable_command popup ac (handle "replace")) = Ok ()
+     && buffer () = "{{renderer :linkpreview,https://example.com}}");
+  spin (fun () -> Editor_state.editing () = None);
   let ac = editing "/empty" in
   let ticket = success (Popups_state.prepare_command popup ac (handle "empty")) in
   check "empty program succeeds without erasing trigger"

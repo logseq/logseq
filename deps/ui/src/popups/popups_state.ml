@@ -2261,6 +2261,10 @@ let configured_steps ?(at_block_start = false) output =
         Some (configured_input text)
     | Wire.Array [Wire.Keyword "editor/input"; Wire.String text; Wire.Map fields] ->
         input text fields
+    | Wire.Array [Wire.Keyword "editor/replace-block"; Wire.String text] ->
+        Some (fun (model : Edit_model.t) ->
+          Edit_model.select (Edit_model.splice model 0 (S.length model.source) text)
+            ~anchor:(S.length text) ~focus:(S.length text))
     | Wire.Array [Wire.Keyword "editor/cursor-back"; Wire.Int count] when count >= 0 ->
         Some (move Edit_model.Left count)
     | Wire.Array [Wire.Keyword "editor/cursor-forward"; Wire.Int count] when count >= 0 ->
@@ -2673,11 +2677,19 @@ let prepare_command t ac handle =
       (match prepare_configured ~lease t ac with
       | None -> Error Plugin_protocol.Stale_context
       | Some (current, execute) ->
-          (* The slash trigger is menu input, not document content. Remove it
-             before taking the editor coherence snapshot so portable commands
-             validate and edit the same buffer users see after execution. *)
-          erase_trigger_text ac;
-          let services, reads, writes = Plugin_read_services.capture_editor ~id:(Plugin_protocol.command_plugin handle) in
+          (* Reserve the physical trigger in place until a validated program
+             applies. Reads expose the logical document with that menu input
+             removed, while the configured editor transaction still replaces
+             the physical trigger atomically after validation. *)
+          let editing_transform text =
+            let n = S.length text in
+            let tpos = max 0 (min ac.tpos n) in
+            let pos = max tpos (min editor.model.caret n) in
+            if pos <= n then Some (S.sub text 0 tpos ^ S.sub text pos (n - pos))
+            else None
+          in
+          let services, reads, writes = Plugin_read_services.capture_editor_with_editing_transform ~editing_transform
+            ~id:(Plugin_protocol.command_plugin handle) in
           let services = {services with Plugin_broker.current =
             (fun () -> current () && services.current ())} in
           Ok {ticket_current=current; ticket_execute=execute;
