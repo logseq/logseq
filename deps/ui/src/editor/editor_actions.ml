@@ -2848,6 +2848,34 @@ let segmented_markdown text =
         else Some ("- " ^ p))
   |> String.concat "\n"
 
+(* Copy/export's space indentation style can represent an outline as lines
+   whose structure is carried only by leading tabs. That serialization is
+   still block-shaped even though it has no markdown bullet markers; restore
+   the bullets before extraction instead of splicing the literal whitespace
+   into one title. Only a tab-indented continuation below an unindented
+   first line opts in, so ordinary multiline text remains a text splice. *)
+let outline_serialization_text text =
+  let lines = String.split_on_char '\n' text in
+  let nonblank = List.filter (fun line -> String.trim line <> "") lines in
+  let starts_tab line = String.length line > 0 && line.[0] = '\t' in
+  let starts_space line = String.length line > 0 && (line.[0] = '\t' || line.[0] = ' ') in
+  match nonblank with
+  | first :: _ :: _
+    when not (starts_space first) && List.exists starts_tab nonblank ->
+      let bulletize line =
+        if String.trim line = "" then line
+        else
+          let len = String.length line in
+          let rec indent_stop i =
+            if i < len && (line.[i] = '\t' || line.[i] = ' ') then indent_stop (i + 1)
+            else i
+          in
+          let stop = indent_stop 0 in
+          String.sub line 0 stop ^ "- " ^ String.sub line stop (len - stop)
+      in
+      Some (String.concat "\n" (List.map bulletize lines))
+  | _ -> None
+
 (* the paste payload: html-converted markdown when it yields text, else
    a macro-wrapped url, else the plain text *)
 let paste_source_text ~text ~html =
@@ -2865,7 +2893,10 @@ let paste_source_text ~text ~html =
         match wrap_macro_url text with
         | Some m -> m
         | None -> text
-      else text)
+      else
+        match outline_serialization_text text with
+        | Some outline -> outline
+        | None -> text)
 
 let selection_within_link source lo hi =
   let n = String.length source in
