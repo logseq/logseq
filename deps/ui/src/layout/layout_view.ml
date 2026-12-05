@@ -317,11 +317,6 @@ let pane_body _st (leaf : L.leaf) (tab : L.tab) =
 
 (* strip-mode pane card: compact header + content-sized body, capped at
    80% of the viewport height *)
-let viewport_width () =
-  match Ui_services.dom_viewport_width () with
-  | w when w > 0. -> w
-  | _ -> 1200.
-
 let viewport_height () =
   match Ui_services.dom_viewport_height () with
   | h when h > 0. -> h
