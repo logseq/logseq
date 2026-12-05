@@ -1011,14 +1011,14 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'shrink', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'shrink', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'shrink', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'shrink', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {

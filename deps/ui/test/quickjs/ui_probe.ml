@@ -252,6 +252,7 @@ let math_render_probe application scheduler =
                          ; corner_radius = 0
                          ; shadow = false
                          ; width = None
+                         ; max_width = None
                          ; height = None
                          ; shrink = None
                          ; children =

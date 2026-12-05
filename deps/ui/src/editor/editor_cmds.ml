@@ -114,7 +114,7 @@ let current_block fallback =
 
 (* "upload" needs no block target — dispatch it before the uuid check
    like the event listeners it replaces did. *)
-let run ~scope ~command ~block ~value : outcome =
+let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome =
   let h = host () in
   match command with
   | "upload" ->
@@ -339,7 +339,7 @@ let run ~scope ~command ~block ~value : outcome =
                     Plugin_host.invoke_chrome_block_context
                       ~id:(String.sub rest 0 i)
                       ~key:(String.sub rest (i + 1) (String.length rest - i - 1))
-                      uuid;
+                      ~occurrence_id ~occurrence_type uuid;
                     Handled
                 | None -> Unknown command)
               else
