@@ -599,6 +599,10 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
     bridge->selected_slot = selected;
     bridge->calls = 0;
     bridge->execution = 0;
+    /* Invocation failures are isolated and the runtime is reusable, so the
+       error lattice and interrupt latch must not leak across epochs. */
+    bridge->error = -1;
+    bridge->interrupted = 0;
     /* 10s wall clock: this span includes host round-trips the plugin
        cannot control (db-worker queries behind startup indexing), and
        1s killed legitimate activations and rapid interaction chains on

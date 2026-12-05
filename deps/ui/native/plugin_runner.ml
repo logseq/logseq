@@ -101,9 +101,12 @@ let perform ?event_args runner ~read_only invocation callback =
            would start a new pump cycle while the runtime is still
            unwinding this one *)
         ignore (Host.set_timeout (fun () -> !flush_queued_ref runner) 0);
+        (* Terminal invocation classes are closed by Quickjs_runtime itself;
+           keep the runner/manager lifecycle in step. Typed nonterminal
+           errors only propagate to this invocation's caller. *)
         (match result with
-         | Error error -> crash runner error; close runner
-         | Ok _ -> ());
+         | Error ((Cancelled | Resource_limit) as error) -> crash runner error; close runner
+         | Ok _ | Error (Invalid_request | Unsupported | Permission_denied | Stale_context | Runtime_failure) -> ());
         resolve result;
         Ui_task.resolve ()) in
       ignore (Ui_task.catch observer (fun error ->
