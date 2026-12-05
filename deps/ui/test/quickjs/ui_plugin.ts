@@ -7,7 +7,21 @@ void logseq.ready(async () => {
   ])
   await logseq.App.registerToolbarItem(
     { key: 'probe-toolbar', label: 'Probe toolbar', icon: 'calendar' },
-    () => []
+    () => {
+      /* first-open regression shape: even when the chrome handler itself
+         returns void, the data-read continuation it fires must remain
+         inside the invocation drain and be able to push the final tree */
+      const open = async (): Promise<void> => {
+        await logseq.Editor.getCurrentPageBlocksTree()
+        text.value = 'opened'
+      }
+      void open()
+      /* Surface export is intentionally fire-and-forget here, matching
+         mark-map's menu action: the host operation must complete without
+         requiring the plugin to keep its event invocation open. */
+      void logseq.UI.exportSurfacePng('main', 'probe.png')
+      void logseq.UI.exportSurfaceSvg('main', 'probe.svg')
+    }
   )
   await logseq.App.registerShortcut(
     { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'mod+shift+k' },
@@ -37,6 +51,78 @@ void logseq.ready(async () => {
   })
   const count = logseq.state(0)
   const text = logseq.state('')
+  /* pen overlay regression: mirror the mark-map stroke model — committed
+     strokes in reactive state, the in-progress stroke in a plain variable
+     appended at render time. Pointer events arrive as host invocations;
+     every commit must ACCUMULATE in the tree the host receives. */
+  interface ProbeStroke {
+    points: Array<[number, number]>
+  }
+  const penStrokes = logseq.state<ProbeStroke[]>([])
+  let penCurrent: ProbeStroke | null = null
+  const penUndo: ProbeStroke[] = []
+  function penPointer(args: unknown): void {
+    const event = args as { type?: string; x?: number; y?: number } | null
+    if (!event || typeof event.x !== 'number' || typeof event.y !== 'number') return
+    if (event.type === 'down') {
+      penCurrent = { points: [[event.x, event.y]] }
+    } else if (event.type === 'move' && penCurrent) {
+      penCurrent.points.push([event.x, event.y])
+      /* the mark-map flush throttle copies the committed list so the
+         reactive write re-renders while drawing */
+      penStrokes.value = [...penStrokes.value]
+    } else if ((event.type === 'up' || event.type === 'cancel') && penCurrent) {
+      penCurrent.points.push([event.x, event.y])
+      penStrokes.value = [...penStrokes.value, penCurrent]
+      penCurrent = null
+    }
+  }
+  function penCanvas(): unknown {
+    const children: unknown[] = [
+      ui.positioned({ key: 'anchor', x: 0, y: 0, child: ui.text('pen') }),
+    ]
+    const strokesNow = penStrokes.value
+    const allStrokes = penCurrent ? [...strokesNow, penCurrent] : strokesNow
+    for (let index = 0; index < allStrokes.length; index++) {
+      const stroke = allStrokes[index]
+      if (stroke.points.length < 2) continue
+      const [x0, y0] = stroke.points[0]
+      children.push(
+        ui.path({
+          key: `pen-${index}-${stroke.points.length}`,
+          x: x0,
+          y: y0,
+          commands: stroke.points.map(([px, py], pi) => ({
+            type: pi === 0 ? 'move' : 'line',
+            x: px - x0,
+            y: py - y0,
+          })),
+          stroke: '#ff0000',
+          strokeWidth: 2,
+        })
+      )
+    }
+    return ui.canvas({ panEnabled: false, onPointer: penPointer }, children)
+  }
+  void logseq.UI.onKey((event) => {
+    /* q-close regression: the original device failure was a runtime kill
+       with Unsupported. The close request is a surface mutation issued
+       from inside an event callback — it must be servicable and the
+       runtime must survive. */
+    if (event.key === 'q' && !event.ctrl && !event.meta && !event.alt) {
+      void logseq.UI.setPopupVisible('main', false)
+      return
+    }
+    if ((event.ctrl || event.meta) && event.key === 'z' && !event.shift) {
+      const strokes = [...penStrokes.value]
+      const popped = strokes.pop()
+      if (popped) {
+        penUndo.push(popped)
+        penStrokes.value = strokes
+      }
+    }
+  })
+
   await logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
     const settings = await logseq.Settings.all()
     return ui.column({ gap: 8 }, [
@@ -88,7 +174,18 @@ void logseq.ready(async () => {
           text.value = 'g:' + String(graph && graph.name)
         },
       }),
+      ui.canvas({ panEnabled: false, onMeasure: () => {} }, [
+        ui.positioned({
+          key: 'measured',
+          x: 0,
+          y: 0,
+          measure: true,
+          child: ui.text('measure me'),
+        }),
+      ]),
+      penCanvas(),
     ])
   })
+
   await logseq.Editor.setBulletThreading({ enabled: true, width: 2, color: '#ff8800' })
 })

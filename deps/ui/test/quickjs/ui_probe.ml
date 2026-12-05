@@ -51,6 +51,272 @@ let rec find_text node =
   | Scroll scroll -> find_text scroll.child
   | _ -> None
 
+let probe_style =
+  { Plugin_ui.size = None; weight = None; line_height = None; color = None; mono = false; align = None }
+
+let probe_text content = Plugin_ui.Text { content; style = probe_style }
+
+let probe_canvas children =
+  Plugin_ui.Canvas
+    { children = Array.of_list children
+    ; background = None
+    ; offset_x = 0.
+    ; offset_y = 0.
+    ; scale = 1.
+    ; pan_enabled = false
+    ; on_pointer = None
+    ; on_wheel = None
+    ; on_viewport = None
+    ; on_measure = None }
+
+let probe_canvas_node key x content =
+  Plugin_ui.Canvas_node
+    { key; x; y = 0.; measure = false; child = probe_text content }
+
+let runtime_texts application root =
+  let rec walk node acc =
+    let acc =
+      match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+      | Some properties -> (
+          match Lui_protocol.Property_map.find_opt Lui_protocol.TextValue properties with
+          | Some (Lui_protocol.StringValue value) -> value :: acc
+          | _ -> acc)
+      | None -> acc
+    in
+    List.fold_left (fun acc child -> walk child acc) acc
+      (Lui_runtime.children application node)
+  in
+  List.rev (walk root [])
+
+let runtime_keys application root =
+  let rec walk node acc =
+    let acc =
+      match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+      | Some properties -> (
+          match Lui_protocol.Property_map.find_opt Lui_protocol.DataAttrs properties with
+          | Some (Lui_protocol.StringValue value) -> value :: acc
+          | _ -> acc)
+      | None -> acc
+    in
+    List.fold_left (fun acc child -> walk child acc) acc
+      (Lui_runtime.children application node)
+  in
+  List.rev (walk root [])
+
+let runtime_urls application root =
+  let rec walk node acc =
+    let acc =
+      match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+      | Some properties -> (
+          match Lui_protocol.Property_map.find_opt Lui_protocol.UrlValue properties with
+          | Some (Lui_protocol.StringValue value) -> value :: acc
+          | _ -> acc)
+      | None -> acc
+    in
+    List.fold_left (fun acc child -> walk child acc) acc
+      (Lui_runtime.children application node)
+  in
+  List.rev (walk root [])
+
+let wheel_registration_probe application scheduler =
+  let scope = Signal.scope "wheel-registration-probe" in
+  let context = Lui_ui.context application scope in
+  let canvas =
+    match probe_canvas [] with
+    | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
+    | _ -> assert false
+  in
+  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree_state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  check "canvas wheel handler key reaches the native hit-test surface"
+    (List.exists (String.starts_with ~prefix:"data-plugin-canvas-wheel\x1fplugin-canvas-wheel-") (runtime_keys application root));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
+let wheel_delivery_probe application scheduler =
+  let scope = Signal.scope "wheel-delivery-probe" in
+  let context = Lui_ui.context application scope in
+  let canvas =
+    match probe_canvas [] with
+    | Plugin_ui.Canvas canvas ->
+        Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
+    | _ -> assert false
+  in
+  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree_state = Signal.state scheduler tree in
+  let dispatched = ref [] in
+  let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let key =
+    match
+      List.filter_map
+        (fun attr ->
+          if String.starts_with ~prefix:"data-plugin-canvas-wheel\x1f" attr then
+            Some (String.sub attr 25 (String.length attr - 25))
+          else None)
+        (runtime_keys application root)
+    with
+    | [key] -> key
+    | _ -> failwith "wheel delivery probe: canvas wheel key missing"
+  in
+  (* wheel delivery must be deferred (entry ownership on native comes from
+     the mailbox drain, never the raw input call) and delta-coalescing: a
+     burst merges into one delivery instead of queueing one plugin
+     invocation per tick. The queueing scheduler models the host deferral;
+     the production wiring executes it inside the entry lock. *)
+  let queued = ref [] in
+  let flush_backup = !Runtime.schedule_flush in
+  Runtime.schedule_flush := (fun callback -> queued := callback :: !queued);
+  let wheel dx dy x y =
+    check "wheel key still registered"
+      (Plugin_surface_view.dispatch_wheel key ~x ~y ~delta_x:dx ~delta_y:dy
+         ~ctrl:false ~shift:false ~alt:false ~meta:false)
+  in
+  wheel 1. 4. 30. 40.;
+  wheel 2. 5. 32. 42.;
+  wheel 3. 6. 34. 44.;
+  check "wheel delivery is deferred, never synchronous" (!dispatched = []);
+  check "burst schedules exactly one delivery" (List.length !queued = 1);
+  List.iter (fun callback -> callback ()) !queued;
+  queued := [];
+  let field name args =
+    match args with
+    | Json.Object fields -> (
+        match List.assoc_opt name fields with
+        | Some (Json.Number n) -> n
+        | _ -> failwith ("wheel arg missing number field " ^ name))
+    | _ -> failwith "wheel args are not an object"
+  in
+  (match !dispatched with
+   | [args] ->
+       check "coalesced wheel sums deltas"
+         (field "deltaX" args = 6. && field "deltaY" args = 15.);
+       check "coalesced wheel keeps latest position"
+         (field "x" args = (34. -. 10.) /. 2. && field "y" args = (44. -. 0.) /. 2.)
+   | _ -> failwith "wheel burst must deliver exactly one merged event");
+  (* a tick after the drain starts a fresh accumulation *)
+  dispatched := [];
+  wheel 7. 8. 50. 60.;
+  List.iter (fun callback -> callback ()) !queued;
+  queued := [];
+  (match !dispatched with
+   | [args] ->
+       check "post-drain wheel delivers unmerged deltas"
+         (field "deltaX" args = 7. && field "deltaY" args = 8.)
+   | _ -> failwith "post-drain wheel must deliver exactly one event");
+  Runtime.schedule_flush := flush_backup;
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
+let math_render_probe application scheduler =
+  let scope = Signal.scope "math-render-probe" in
+  let context = Lui_ui.context application scope in
+  let tree =
+    probe_canvas
+      [ Plugin_ui.Canvas_node
+          { key = "math"
+          ; x = 0.
+          ; y = 0.
+          ; measure = false
+          ; child =
+              Plugin_ui.Button
+                { label = "math node"
+                ; on_press = 0
+                ; variant = Plugin_ui.Ghost
+                ; icon = None
+                ; children =
+                    [| Plugin_ui.Column
+                         { gap = 4
+                         ; padding = 0
+                         ; cross = None
+                         ; background = None
+                         ; border_color = None
+                         ; border_width = 0
+                         ; corner_radius = 0
+                         ; shadow = false
+                         ; children =
+                             [| Plugin_ui.Text { content = " "; style = probe_style }
+                              ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
+                              ; Plugin_ui.Math { tex = "x^2"; display = true; color = None; font_size = None } |] } |] } } ]
+  in
+  let tree_state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  check "plugin math typesets through the host image resource"
+    (List.length (List.filter (String.starts_with ~prefix:"logseq-math:") (runtime_urls application root)) = 2);
+  check "plugin math does not render raw source text"
+    (not (List.mem "E=mc^2" (runtime_texts application root)));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
+let canvas_reconcile_probe application scheduler =
+  let scope = Signal.scope "canvas-reconcile-probe" in
+  let context = Lui_ui.context application scope in
+  let tree_a =
+    probe_canvas
+      [ probe_canvas_node "root" 0. "Root"
+      ; probe_canvas_node "alpha" 100. "Alpha"
+      ; probe_canvas_node "grandchild" 200. "Grandchild"
+      ; probe_canvas_node "great" 300. "Great grandchild" ]
+  in
+  let tree_b =
+    probe_canvas
+      [ probe_canvas_node "grandchild" 20. "Grandchild updated"
+      ; probe_canvas_node "alpha" 120. "Alpha"
+      ; probe_canvas_node "new-root" 220. "New root" ]
+  in
+  let tree_state = Signal.state scheduler tree_a in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree_a)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let canvas_keys () =
+    List.filter_map
+      (fun node -> Hashtbl.find_opt application.Lui_runtime.runtime_reload_keys node)
+      (Lui_runtime.children application root)
+  in
+  check "probe canvas mounts all initial keys"
+    (canvas_keys () = [ "root"; "alpha"; "grandchild"; "great" ]);
+  Signal.set tree_state tree_b;
+  ignore (Lui_runtime.flush application);
+  check "removed canvas keys unmount and reordered survivors keep order"
+    (canvas_keys () = [ "grandchild"; "alpha"; "new-root" ]);
+  let texts = runtime_texts application root in
+  check "surviving canvas key updates lensed text after reindexing"
+    (List.mem "Grandchild updated" texts && not (List.mem "Grandchild" texts));
+  check "removed canvas text does not remain visible"
+    (not (List.mem "Root" texts) && not (List.mem "Great grandchild" texts));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
+
 let run path =
   check "owned graph root" (Sys.file_exists
     (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
@@ -71,7 +337,22 @@ let run path =
   let application = Lui_runtime.create scheduler backend in
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
-  ignore application;
+  canvas_reconcile_probe application scheduler;
+  wheel_registration_probe application scheduler;
+  wheel_delivery_probe application scheduler;
+  math_render_probe application scheduler;
+  (match Plugin_protocol.surface_descriptor
+      (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";
+        "kind", Json.String "popup"; "chrome", Json.String "frameless"]) with
+   | Ok descriptor ->
+       check "frameless surface descriptor"
+         (Plugin_protocol.surface_chrome_of descriptor = Plugin_protocol.Frameless)
+   | Error _ -> failwith "frameless surface descriptor rejected");
+  (match Plugin_protocol.surface_descriptor
+      (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";
+        "kind", Json.String "popup"; "chrome", Json.String "bare"]) with
+   | Error _ -> check "invalid surface chrome rejected" true
+   | Ok _ -> failwith "invalid surface chrome accepted");
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
@@ -133,7 +414,17 @@ let run path =
   let initial = tree_of () in
   check "initial tree renders count zero" (text_is "count:0 text: enabled:true label:def" initial);
   let children = children_of initial in
-  check "six root children" (Array.length children = 6);
+  check "eight root children" (Array.length children = 8);
+  check "canvas measurement contract decoded"
+    (match children.(6) with
+     | Plugin_ui.Canvas canvas ->
+         (not canvas.pan_enabled) && Option.is_some canvas.on_measure
+         && Array.length canvas.children = 1
+         && (match canvas.children.(0) with
+             | Plugin_ui.Canvas_node positioned ->
+                 positioned.key = "measured" && positioned.measure
+             | Plugin_ui.Canvas_path _ -> false)
+     | _ -> false);
   check "grid child renders seven columns"
     (match children.(4) with
      | Plugin_ui.Grid grid -> grid.columns = 7 && Array.length grid.children = 7
@@ -144,9 +435,9 @@ let run path =
         button.on_press, input.on_change, checkbox.on_toggle, nav.on_press
     | _ -> failwith "unexpected child kinds" in
 
-  let services, reads = Plugin_read_services.capture ~id in
+  let services, reads, writes = Plugin_read_services.capture_editor ~id in
   let fire slot args =
-    match task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot ~args services reads) with
+    match task (Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads) with
     | Ok _ -> ()
     | Error error -> failwith ("event: " ^ error_name error) in
 
@@ -175,18 +466,96 @@ let run path =
   check "sidebar page navigation recorded"
     (List.mem (Plugin_protocol.Navigate_page (Plugin_protocol.Page_name "contents"), true) !navigated);
 
+
+  (* pen overlay regression (mark-map device failure): strokes committed
+     through pointer-event invocations must ACCUMULATE in the pushed tree —
+     starting or completing a new stroke must not drop earlier ones *)
+  let pen_paths node =
+    match children_of node |> fun ch -> ch.(7) with
+    | Plugin_ui.Canvas canvas ->
+        List.length (List.filter (fun child -> match child with
+          | Plugin_ui.Canvas_path _ -> true
+          | Plugin_ui.Canvas_node _ -> false) (Array.to_list canvas.children))
+    | _ -> -1 in
+  let pen_slot =
+    match children_of (tree_of ()) |> fun ch -> ch.(7) with
+    | Plugin_ui.Canvas canvas -> (
+        match canvas.on_pointer with
+        | Some slot -> slot
+        | None -> failwith "pen canvas has no on_pointer")
+    | _ -> failwith "child 7 is not the pen canvas" in
+  check "pen canvas starts empty" (pen_paths (tree_of ()) = 0);
+  let pointer phase x y =
+    fire pen_slot
+      (Json.Object
+        [ "type", Json.String phase
+        ; "x", Json.Number x
+        ; "y", Json.Number y
+        ; "deltaX", Json.Number 0.
+        ; "deltaY", Json.Number 0. ]) in
+  (* stroke one: down, several moves, up — the commit lands on up *)
+  pointer "down" 10. 10.;
+  pointer "move" 20. 15.;
+  pointer "move" 30. 20.;
+  pointer "up" 40. 25.;
+  spin (fun () -> pen_paths (tree_of ()) = 1);
+  check "first stroke committed" (pen_paths (tree_of ()) = 1);
+  (* stroke two: the earlier stroke must survive the new stroke's
+     in-progress flushes AND its commit *)
+  pointer "down" 100. 100.;
+  pointer "move" 110. 105.;
+  check "first stroke survives second stroke start" (pen_paths (tree_of ()) = 2);
+  pointer "move" 120. 110.;
+  pointer "up" 130. 115.;
+  spin (fun () -> pen_paths (tree_of ()) = 2);
+  check "both strokes committed" (pen_paths (tree_of ()) = 2);
+  (* ctrl+z through the key-event subscription path pops the last stroke *)
+  Plugin_runner.fire_event ~writes runner.Plugin_host.runner Plugin_protocol.Event_key
+    ~args:(Json.Object
+      [ "key", Json.String "z"
+      ; "code", Json.String "KeyZ"
+      ; "shift", Json.Bool false
+      ; "ctrl", Json.Bool true
+      ; "alt", Json.Bool false
+      ; "meta", Json.Bool false
+      ; "repeat", Json.Bool false ])
+    services reads;
+  spin (fun () -> pen_paths (tree_of ()) = 1);
+  check "ctrl+z undoes the last stroke" (pen_paths (tree_of ()) = 1);
+  (* q-close regression (device: runtime died with Unsupported): a surface
+     visibility mutation issued from inside an event callback must be
+     servicable and the runtime must survive *)
+  Plugin_runner.fire_event ~writes runner.Plugin_host.runner Plugin_protocol.Event_key
+    ~args:(Json.Object
+      [ "key", Json.String "q"
+      ; "code", Json.String "KeyQ"
+      ; "shift", Json.Bool false
+      ; "ctrl", Json.Bool false
+      ; "alt", Json.Bool false
+      ; "meta", Json.Bool false
+      ; "repeat", Json.Bool false ])
+    services reads;
+  (* events are FIFO: the press behind the q event only completes if the
+     q invocation itself did not kill the runtime *)
+  fire press_slot Json.Null;
+  check "runtime survives event-callback surface mutation"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
+  check "plugin still interactive after q-close mutation"
+    (text_is "count:12 text:g:testgraph enabled:false label:set" (tree_of ()));
+
   (* rapid user-driven events must queue and all land: a burst of presses
      exercises the busy/queued flush path that kills runtimes on device *)
   let burst = List.init 8 (fun _ ->
     observe (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:press_slot ~args:Json.Null services reads)) in
   List.iter (fun pending -> ignore (await pending)) burst;
-  spin (fun () -> text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
-  check "burst of rapid presses all land" (text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
+  spin (fun () -> text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
+  check "burst of rapid presses all land" (text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
 
   let invalid =
     task (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:99999 ~args:Json.Null services reads) in
   check "unknown slot rejected" (invalid = Error Invalid_request);
-  check "plugin survives invalid slot" (text_is "count:19 text:g:testgraph enabled:false label:set" (tree_of ()));
+  check "plugin survives invalid slot" (text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
 
   (* host-side settings write — the plugins manager path: the write must
      land in the session AND deliver the settings-changed event, whose
@@ -208,7 +577,54 @@ let run path =
         | parts -> List.exists (fun part -> part = "label:host") parts) in
   spin host_value_visible;
   check "host-side settings write re-renders with fresh values" (host_value_visible ());
-  check "host-side value visible" (text_is "count:19 text:g:testgraph enabled:false label:host" (tree_of ()));
+  check "host-side value visible" (text_is "count:20 text:g:testgraph enabled:false label:host" (tree_of ()));
+
+  (* first-open regression shape: the toolbar handler performs an async
+     editor read and only then writes view state. The invocation must
+     retain its host context through that whole continuation so the final
+     tree push is accepted rather than dropped as context-free. The same
+     callback fire-and-forgets a surface export, matching the mark-map
+     menu; the operation must reach the installed host exporter even
+     though the plugin does not await it. *)
+  let exported = ref [] in
+  let exported_svg = ref [] in
+  Plugin_broker.surface_export_png_hook :=
+    (fun plugin key filename ->
+      let plugin = Plugin_protocol.plugin_id_value plugin in
+      Ok (fun () -> exported := (plugin, key, filename) :: !exported));
+  Plugin_broker.surface_export_svg_hook :=
+    (fun plugin key tree filename ->
+      let rec contains_canvas node =
+        let open Plugin_ui in
+        match node with
+        | Canvas _ -> true
+        | Button node -> Array.exists contains_canvas node.children
+        | Overlay node -> Array.exists contains_canvas node.children
+        | Column node -> Array.exists contains_canvas node.children
+        | Row node -> Array.exists contains_canvas node.children
+        | Grid node -> Array.exists contains_canvas node.children
+        | Aligned node -> contains_canvas node.child
+        | Hoverable node -> contains_canvas node.child
+        | Scroll node -> contains_canvas node.child
+        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+        | Slider _ | Divider | Spacer _ | Progress _ | Block _ -> false
+      in
+      let has_canvas = contains_canvas tree in
+      let plugin = Plugin_protocol.plugin_id_value plugin in
+      Ok (fun () -> exported_svg := (plugin, key, filename, has_canvas) :: !exported_svg));
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  Plugin_host.invoke_chrome_toolbar ~id:"ui-probe" ~key:"probe-toolbar";
+  spin (fun () -> text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
+  check "async chrome read can push the resulting tree"
+    (text_is "count:20 text:opened enabled:false label:host" (tree_of ()));
+  spin (fun () -> !exported <> [] && !exported_svg <> []);
+  check "fire-and-forget surface export reaches host operation"
+    (List.mem ("ui-probe", "main", "probe.png") !exported);
+  check "fire-and-forget SVG export reaches host operation with declarative tree"
+    (List.mem ("ui-probe", "main", "probe.svg", true) !exported_svg);
+  check "runtime survives fire-and-forget surface export"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

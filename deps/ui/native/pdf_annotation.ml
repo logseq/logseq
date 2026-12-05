@@ -93,6 +93,7 @@ let area_display (b : Model.block) context : Lui_elements.t =
       match r with
       | None -> spacer ~key:"hla-none" ~height:0 ~grow:0. []
       | Some r ->
+          let width = (r : hl_img).width in
           let clicked = ref None in
           let hovered = Signal.state context.Lui_ui.ui_scheduler false in
           let control icon label on_press =
@@ -108,7 +109,7 @@ let area_display (b : Model.block) context : Lui_elements.t =
                 ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b)
                 [ (Lui_elements.custom (fun context parent ->
                     let node =
-                      Lui_elements.mount context ?parent (image ~key:"hl-img" ~url:r.src ?width:r.width
+                      Lui_elements.mount context ?parent (image ~key:"hl-img" ~url:r.src ?width
                         ~border_color:"var(--ls-border-color)" ~border_width:1 ~corner_radius:6
                         ~alt:(r.asset_uuid ^ ".png")
                         ~accessibility_identifier:

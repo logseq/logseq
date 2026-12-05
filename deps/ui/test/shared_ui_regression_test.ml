@@ -2193,8 +2193,8 @@ let run_views ~registry ~profile ~finish =
   let popup_layer = Lui_elements.column
     [Lui_elements.button ~accessibility_identifier:"shared-popup-trigger"
        ~text:"Trigger" []; Views_popup.layer] in
-  let previous_popup_stack = !Views_popup.stack_st in
-  Views_popup.stack_st := None;
+  let previous_popup_stack = !Views_popup.stack_cells in
+  Views_popup.stack_cells := [];
   let anchored = mount (fun _ -> Lui_elements.column
     [Lui_elements.button ~accessibility_identifier:"retained-popup-trigger"
        ~text:"Trigger" []; Views_popup.layer]) in
@@ -2222,7 +2222,7 @@ let run_views ~registry ~profile ~finish =
     (Lui_elements.text ~value:"Content" []);
   assert_anchored "Custom popup";
   ignore (Lui_app.dispose anchored.S.app);
-  Views_popup.stack_st := previous_popup_stack;
+  Views_popup.stack_cells := previous_popup_stack;
   let previous_property = !Properties_dialog.current
   and previous_property_signal = !Properties_dialog.current_sig
   and previous_worker = !Runtime.worker in
@@ -2285,8 +2285,8 @@ let run_views ~registry ~profile ~finish =
     List.iter (fun f -> f ()) ready;
     check "disposing an inline Add property owner closes its workflow" (not (Properties_dialog.is_open ())));
   restore_inline ();
-  let previous_stack = !Views_popup.stack_st in
-  Views_popup.stack_st := None;
+  let previous_stack = !Views_popup.stack_cells in
+  Views_popup.stack_cells := [];
   let filter_instance = ref None in
   let delayed_filter = mount (fun _ -> Lui_elements.scoped (fun context ->
       let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
@@ -2340,12 +2340,12 @@ let run_views ~registry ~profile ~finish =
   check "Filter submission closes the open surface" (!Views_popup.open_popups=[]);
   Views_popup.close_all ();
   ignore (Lui_app.dispose delayed_filter.S.app);
-  Views_popup.stack_st := previous_stack;
+  Views_popup.stack_cells := previous_stack;
   let builder_property_values_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
-    and previous_stack = !Views_popup.stack_st and previous_flush = !Runtime.app_flush in
+    and previous_stack = !Views_popup.stack_cells and previous_flush = !Runtime.app_flush in
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "builder-property-values"});
-    Views_popup.stack_st := None;
+    Views_popup.stack_cells := [];
     let instance = ref None in
     let selector = mount (fun _ -> Lui_elements.scoped (fun context ->
       instance := Some (Views_state.make ~sched:context.Lui_ui.ui_scheduler
@@ -2369,7 +2369,7 @@ let run_views ~registry ~profile ~finish =
       | [] ->
           Views_popup.close_all ();ignore (Lui_app.dispose selector.S.app);
           Runtime.worker := previous_worker;Runtime.read_model := previous_model;
-          Views_popup.stack_st := previous_stack;Runtime.app_flush := previous_flush;done_ ()
+          Views_popup.stack_cells := previous_stack;Runtime.app_flush := previous_flush;done_ ()
       | (closed,used,label,argument)::rest ->
           saved := [];tree := Views_builder.COp ("and",[]);
           let worker = Fake_worker.install (fun name _ -> match name with
@@ -2416,7 +2416,7 @@ let run_views ~registry ~profile ~finish =
   in
   let reference_facet_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
-    and previous_stack = !Views_popup.stack_st and previous_ops = !Views_state.ops_ref in
+    and previous_stack = !Views_popup.stack_cells and previous_ops = !Views_state.ops_ref in
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-facets"});
     Views_state.install_ops
       {o_refresh=(fun _ -> ()); o_select_view=(fun _ _ -> ());
@@ -2428,9 +2428,9 @@ let run_views ~registry ~profile ~finish =
     let rec next = function
       | [] ->
           Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
-          Views_popup.stack_st:=previous_stack; Views_state.ops_ref:=previous_ops; done_ ()
+          Views_popup.stack_cells:=previous_stack; Views_state.ops_ref:=previous_ops; done_ ()
       | scenario::rest ->
-          Views_popup.stack_st:=None;
+          Views_popup.stack_cells := [];
           let selected = ref false and requests = ref 0 in
           let counts = ["Page",2;"tags",2;"Ref A",1;"Ref B",1;"Zebra",1;"Alpha",1] in
           let key = Views_db.key_ref_pages_count "facet-owner" in
@@ -2506,14 +2506,14 @@ let run_views ~registry ~profile ~finish =
   in
   let filter_value_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
-    and previous_stack = !Views_popup.stack_st in
+    and previous_stack = !Views_popup.stack_cells in
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "filter-value-fixture"});
     let rec next = function
       | [] ->
           Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-          Views_popup.stack_st:=previous_stack;done_ ()
+          Views_popup.stack_cells:=previous_stack;done_ ()
       | (column,data,expected,scenario)::rest ->
-          Views_popup.stack_st:=None;
+          Views_popup.stack_cells := [];
           Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
               if name="thread-api/get-view-filter-data" then
                 check "filter value requests include their complete property type"
@@ -2679,13 +2679,13 @@ let run_views ~registry ~profile ~finish =
   in
   let filter_edit_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
-    and previous_stack= !Views_popup.stack_st in
+    and previous_stack= !Views_popup.stack_cells in
     Runtime.read_model:=(fun () -> {Model.initial with repo=Some "filter-edit-fixture"});
     let rec next = function
       | [] -> Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-          Views_popup.stack_st:=previous_stack;done_ ()
+          Views_popup.stack_cells:=previous_stack;done_ ()
       | (column,operator,initial,source,many,choices)::rest ->
-          Views_popup.stack_st:=None;
+          Views_popup.stack_cells := [];
           Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
             if method_="thread-api/get-view-filter-data" then
               check "reopening a filter requests values for its current operator"
@@ -2789,13 +2789,13 @@ let run_views ~registry ~profile ~finish =
   in
   let filter_operator_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
-    and previous_stack= !Views_popup.stack_st in
+    and previous_stack= !Views_popup.stack_cells in
     Runtime.read_model:=(fun () -> {Model.initial with repo=Some "filter-operator-fixture"});
     let rec next = function
       | [] -> Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-          Views_popup.stack_st:=previous_stack;done_ ()
+          Views_popup.stack_cells:=previous_stack;done_ ()
       | (before,operand,after,normalized)::rest ->
-          Views_popup.stack_st:=None;
+          Views_popup.stack_cells := [];
           let requests=ref [] in
           Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
             let response=if method_="thread-api/get-view-filter-data" then begin
@@ -2875,8 +2875,8 @@ let run_views ~registry ~profile ~finish =
   in
   let page_name_filter_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
-    and previous_stack= !Views_popup.stack_st in
-    Views_popup.stack_st:=None;
+    and previous_stack= !Views_popup.stack_cells in
+    Views_popup.stack_cells := [];
     Runtime.read_model:=(fun () -> {Model.initial with repo=Some "page-name-filter-fixture"});
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ _ -> Js.Promise.resolve
       (if method_="thread-api/get-view-filter-data" then Wire.Map
@@ -2902,7 +2902,7 @@ let run_views ~registry ~profile ~finish =
              | Some id -> String.starts_with ~prefix:"vchip-input-" id | None -> false) (nodes selector));
       Views_popup.close_all ();ignore (Lui_app.dispose selector.S.app);
       Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-      Views_popup.stack_st:=previous_stack;done_ ();Js.Promise.resolve ()) (Js.Promise.resolve ()))
+      Views_popup.stack_cells:=previous_stack;done_ ();Js.Promise.resolve ()) (Js.Promise.resolve ()))
   in
   let filter_input_check () =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
@@ -4438,7 +4438,7 @@ let run_views ~registry ~profile ~finish =
   let custom_date_check done_ =
     let measured_options=Hashtbl.create 3 in
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
-    and previous_stack = !Views_popup.stack_st in
+    and previous_stack = !Views_popup.stack_cells in
     Runtime.read_model := (fun () -> {Model.initial with repo=Some "custom-date-fixture"});
     Runtime.worker := Some {Worker_client.invoke_fn=(fun name _ ->
       Js.Promise.resolve (if name="thread-api/get-view-filter-data" then
@@ -4446,9 +4446,9 @@ let run_views ~registry ~profile ~finish =
       on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let rec next = function
       | [] -> Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
-          Views_popup.stack_st:=previous_stack;done_ ()
+          Views_popup.stack_cells:=previous_stack;done_ ()
       | mode::rest ->
-          Views_popup.stack_st:=None;
+          Views_popup.stack_cells := [];
           let instance=ref None in
           let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
             let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
@@ -5727,8 +5727,8 @@ let run_views ~registry ~profile ~finish =
     check "the block menu keeps activation for its own rows" (key_in owned_item "Enter");
     check "owned context navigation and activation stay inside their menu" (!owned_actions=2));
   let previous_view_ops = !Views_state.ops_ref in
-  let previous_popup_stack = !Views_popup.stack_st in
-  Views_popup.stack_st := None;
+  let previous_popup_stack = !Views_popup.stack_cells in
+  Views_popup.stack_cells := [];
   let refreshes = ref 0 in
   let fold_presses = ref 0 in
   let sorting_inst = ref None in
@@ -6249,8 +6249,8 @@ let run_views ~registry ~profile ~finish =
   let () =
     let uuid = "00000000-0000-0000-0000-000000000091" in
     let cache_key = Runtime.repo (), uuid, None in
-    let previous_stack = !Views_popup.stack_st in
-    Views_popup.stack_st:=None;
+    let previous_stack = !Views_popup.stack_cells in
+    Views_popup.stack_cells := [];
     let title_revision = ref None in
     let owner = mount (fun _ -> Lui_elements.custom (fun context parent ->
       let open Lui_elements in
@@ -6269,7 +6269,7 @@ let run_views ~registry ~profile ~finish =
       ignore (Lui_app.dispose owner.S.app);
       Option.iter Views_builder.drop_tree (Hashtbl.find_opt Views_view.query_insts cache_key);
       Hashtbl.remove Views_view.query_insts cache_key;
-      Views_popup.stack_st:=previous_stack;
+      Views_popup.stack_cells:=previous_stack;
       Runtime.app_flush:=(fun () -> S.flush sorting)) (fun () ->
       let press label =
         let node = List.find (fun n -> button_label n=Some label) (nodes owner) in
@@ -6331,7 +6331,7 @@ let run_views ~registry ~profile ~finish =
              (List.exists (fun n -> button_label n=Some (I18n.t "query.builder/between-start-label")) (nodes owner))))
   in
   ignore (Lui_app.dispose sorting.S.app);
-  Views_popup.stack_st := previous_popup_stack;
+  Views_popup.stack_cells := previous_popup_stack;
   Views_state.ops_ref := previous_view_ops;
   let previous_cmdk =
     (!Cmdk_state.latest_vs, !Cmdk_state.latest_t, !Cmdk_state.latest_st,

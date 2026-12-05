@@ -725,7 +725,18 @@ let capture_editor ~id =
     | _ -> Error Runtime_failure
   in
   let current_page_blocks_tree () =
-    match snapshot.Model.repo, snapshot.Model.route_page with
+    (* same fallback as current_page: popup interactions capture the model
+       after navigation has replaced or cleared route_page (route settling,
+       non-page routes), while the user still means the page they opened
+       the surface from. last_route_page is exactly that page; without the
+       fallback the read resolved to an empty tree on a page with visible
+       blocks. *)
+    let route_page =
+      match snapshot.Model.route_page with
+      | Some _ as page -> page
+      | None -> !(Subs_state.last_route_page)
+    in
+    match snapshot.Model.repo, route_page with
     | Some repo, Some { Model.page_uuid = Some uuid; _ } ->
         await (fun () -> Runtime.invoke3 "thread-api/get-page-blocks-tree"
           (Wire.String repo)

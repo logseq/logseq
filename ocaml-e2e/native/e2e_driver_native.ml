@@ -3,6 +3,24 @@
 open Fest.Promise
 module Json = Js.Json
 
+external promise_error_message : Js.Promise.error -> string option = "message"
+[@@mel.get]
+
+let string_contains haystack needle =
+  let n = String.length needle in
+  let rec found i =
+    i + n > String.length haystack
+    || (String.sub haystack i n = needle || found (i + 1))
+  in
+  found 0
+
+(* The host rejects a click with target_not_found when no visible retained
+   node matches at the instant the click is processed. *)
+let is_target_not_found error =
+  match promise_error_message error with
+  | Some message -> string_contains message "target_not_found"
+  | None -> false
+
 let obj fields = Json.object_ (Js.Dict.fromList fields)
 
 let require name = function
@@ -97,6 +115,49 @@ let key_chord chord =
       key, modifiers
   | _ -> invalid_arg ("Invalid native key chord: " ^ chord)
 
+let click_send fixture target_fields =
+  let* _ = Native_fixture.request fixture "click" (obj ["target", obj target_fields]) in
+  let* _ = Native_fixture.request fixture "wait" (obj []) in
+  Js.Promise.resolve ()
+
+(* A click needs a visible retained layout rect at the instant the host
+   processes it. Layout can lag behind model readiness at boot, and
+   reconciliation can remount a row between resolution and the click.
+   Retry target_not_found briefly: selector targets are re-resolved by
+   the host on every attempt, so a later frame makes the click land. *)
+let click_target fixture target_fields =
+  let deadline = Js.Date.now () +. 4000. in
+  let rec attempt () =
+    Js.Promise.catch
+      (fun error ->
+        if not (is_target_not_found error) then Playwright.throw_error error
+        else if Js.Date.now () < deadline then
+          let* () = Native_fixture.delay 75. in
+          attempt ()
+        else Playwright.throw_error error)
+      (click_send fixture target_fields)
+  in
+  attempt ()
+
+(* Numeric retained ids go stale when reconciliation remounts the row.
+   [click_node] re-runs [resolve] against a fresh tree snapshot on every
+   attempt instead of retrying a dead id. *)
+let click_node fixture description resolve =
+  let deadline = Js.Date.now () +. 10_000. in
+  let rec loop () =
+    let* node = until description resolve in
+    Js.Promise.catch
+      (fun error ->
+        if not (is_target_not_found error) then Playwright.throw_error error
+        else if Js.Date.now () < deadline then
+          let* () = Native_fixture.delay 75. in
+          loop ()
+        else Playwright.throw_error error)
+      (click_send fixture
+        ["id", Json.number (float_of_int (int node "id"))])
+  in
+  loop ()
+
 let of_fixture fixture =
   let request op fields = Native_fixture.request fixture op (obj fields) in
   let state () = request "state" [] in
@@ -117,10 +178,10 @@ let of_fixture fixture =
     send "key" ["key", Json.string key; "modifiers", Json.array (Array.of_list (List.map Json.string modifiers))]
   in
   let type_text text = send "type" ["text", Json.string text] in
-  let click field value = send "click" ["target", obj [field, value]] in
-  let click_id node = click "id" (Json.number (float_of_int (int node "id"))) in
-  let find_search_result title =
-    until ("search result " ^ title) (fun () ->
+  let click_target target_fields = click_target fixture target_fields in
+  let click field value = click_target [field, value] in
+  let click_node description resolve = click_node fixture description resolve in
+  let search_result_node title () =
       let* nodes = tree ~visible:false [] in
       let by_id = Hashtbl.create (List.length nodes) in
       let children = Hashtbl.create 32 in
@@ -163,7 +224,13 @@ let of_fixture fixture =
                    in
                    if not is_fragment && text node = title && visible node
                    then Some node else None)
-          | _ -> None) nodes))
+          | _ -> None) nodes)
+  in
+  let find_search_result title =
+    until ("search result " ^ title) (search_result_node title)
+  in
+  let click_search_result title =
+    click_node ("search result " ^ title) (search_result_node title)
   in
   let await_editor ?uuid ?after () =
     until "the focused block editor" (fun () ->
@@ -209,11 +276,10 @@ let of_fixture fixture =
         then asset_uuid node else None) nodes))
   in
   let open_page_reference title =
-    let* reference = until ("page reference " ^ title) (fun () ->
+    let* () = click_node ("page reference " ^ title) (fun () ->
       let* nodes = tree ["kind", Json.string "link"; "text", Json.string title] in
       Js.Promise.resolve (match nodes with [node] -> Some node | _ -> None))
     in
-    let* () = click_id reference in
     let* _ = await_page title in
     Js.Promise.resolve ()
   in
@@ -236,11 +302,9 @@ let of_fixture fixture =
         then Some () else None))
   in
   let click_unique description target =
-    let* choice = until description (fun () ->
+    click_node description (fun () ->
       let* nodes = tree target in
       Js.Promise.resolve (match nodes with [node] -> Some node | _ -> None))
-    in
-    click_id choice
   in
   let click_text text =
     click_unique ("visible text " ^ text) ["kind", Json.string "text"; "text", Json.string text]
@@ -251,23 +315,23 @@ let of_fixture fixture =
     let* () = type_text command in
     click_text command
   in
+  let scoped_node matches scope () =
+    let* nodes = tree ~visible:false [] in
+    let ancestor = find_ancestor nodes in
+    Js.Promise.resolve (List.find_opt (fun node ->
+      optional node "rect" <> None && matches node && Option.is_some (ancestor scope node))
+      nodes)
+  in
   let find_scoped_node description matches scope =
-    until description (fun () ->
-      let* nodes = tree ~visible:false [] in
-      let ancestor = find_ancestor nodes in
-      Js.Promise.resolve (List.find_opt (fun node ->
-        optional node "rect" <> None && matches node && Option.is_some (ancestor scope node))
-        nodes))
+    until description (scoped_node matches scope)
   in
   let has_text text node = Option.bind (optional node "text") Json.decodeString = Some text in
   let insert_block_reference ~block_text =
     let* () = type_text "[" in
     let* () = type_text "[" in
     let* () = type_text block_text in
-    let* result = find_scoped_node ("Node reference result " ^ block_text)
-      (has_text block_text)
-      (identifier_starts_with "ac-") in
-    click_id result
+    click_node ("Node reference result " ^ block_text)
+      (scoped_node (has_text block_text) (identifier_starts_with "ac-"))
   in
   let wait_for_block_reference ~block_text =
     let* _ = find_scoped_node ("rendered block reference " ^ block_text)
@@ -303,11 +367,10 @@ let of_fixture fixture =
       Js.Promise.resolve (if List.exists matches nodes then Some () else None))
   in
   let add_query_text_filter text =
-    let* filter = until "query builder Filter button" (fun () ->
+    let* () = click_node "query builder Filter button" (fun () ->
       let* nodes = tree ["kind", Json.string "button"; "label", Json.string "Filter"] in
       Js.Promise.resolve (List.find_opt (identifier_starts_with "qba-") nodes))
     in
-    let* () = click_id filter in
     let* () = click_text "Full text search" in
     let* () = click_unique "query text filter input"
       ["identifier", Json.string "query-builder-search"] in
@@ -366,8 +429,7 @@ let of_fixture fixture =
   in
   let run_command title =
     let* () = search title in
-    let* result = find_search_result title in
-    click_id result
+    click_search_result title
   in
   let wait_for_text text =
     until text (fun () ->
@@ -384,9 +446,7 @@ let of_fixture fixture =
     let* () = await_focused_input ~kind:"textarea" "EDN import prompt focus" in
     let* () = Native_fixture.write_clipboard fixture data in
     let* () = press_key "Ctrl+V" in
-    let* () = send "click"
-      ["target", obj ["kind", Json.string "button"; "text", Json.string "Import"]]
-    in
+    let* () = click_target ["kind", Json.string "button"; "text", Json.string "Import"] in
     wait_for_text "Import successful!"
   in
   let search_open_in_right_sidebar title =
@@ -409,8 +469,7 @@ let of_fixture fixture =
     in
     let title = "page " ^ Native_fixture.random_uuid () in
     let* () = search title in
-    let* result = find_search_result (Printf.sprintf "Create page called '%s'" title) in
-    let* () = click_id result in
+    let* () = click_search_result (Printf.sprintf "Create page called '%s'" title) in
     let* _ = await_page title in
     let* _ = await_editor () in
     Js.Promise.resolve ()
@@ -455,10 +514,10 @@ let of_fixture fixture =
     let block = require ("block titled " ^ block_text)
       (find_block (fun block -> string block "title" = block_text) (list page "blocks")) in
     let uuid = string block "uuid" in
-    let* node = find_scoped_node ("main outliner block " ^ block_text)
-      (fun node -> retained_identifier node = Some ("block-content-" ^ uuid))
-      (fun node -> retained_identifier node = Some "main-content-container") in
-    let* () = click_id node in
+    let* () = click_node ("main outliner block " ^ block_text)
+      (scoped_node
+        (fun node -> retained_identifier node = Some ("block-content-" ^ uuid))
+        (fun node -> retained_identifier node = Some "main-content-container")) in
     let* _ = await_editor ~uuid () in
     move_caret_to_end uuid
   in
@@ -551,8 +610,7 @@ let of_fixture fixture =
   ; redo = (fun () -> press_key "ControlOrMeta+Y")
   ; search_open = (fun title ->
       let* () = search title in
-      let* result = find_search_result title in
-      let* () = click_id result in
+      let* () = click_search_result title in
       let* _ = await_page title in
       Js.Promise.resolve ())
   ; toggle_right_sidebar =

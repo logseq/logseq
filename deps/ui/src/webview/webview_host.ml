@@ -83,6 +83,7 @@ let send_event instance kind args =
     | Plugin_protocol.Event_graph_changed -> "graph"
     | Event_theme_changed -> "theme"
     | Event_settings_changed -> "settings"
+    | Event_key -> "key"
   in
   send instance
     (envelope

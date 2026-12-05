@@ -52,11 +52,18 @@ let fire_route_changed (_ : Model.route) = ()
    cycle; the shape must match Sdk_api.api_fn *)
 let api_methods = []
 
-let setup () = ()
+let popup_keydown_hook = ref (fun (_ : Js.Json.t) -> ())
+let key_listener_installed = ref false
 
-let palette_commands () : Commands_data.cmd list = []
+let setup () =
+  if not !key_listener_installed then begin
+    key_listener_installed := true;
+    (* capture phase: a plugin popup owns the keyboard while open, so
+       plugin strokes never fall through to editor/global shortcuts *)
+    Platform.add_document_listener ~capture:true "keydown" (fun event ->
+      !popup_keydown_hook event)
+  end
 
-let exec_palette_command (_cid : string) = report_unavailable "execPaletteCommand"
 
 let jobj pairs = Js.Json.object_ (Js.Dict.fromList pairs)
 let jstr_ s = Js.Json.string s
@@ -402,9 +409,58 @@ let rec fire_event ?only kind args =
           match Plugin_protocol.plugin_id id with
           | Error _ -> ()
           | Ok pid ->
-              let services, reads, _writes = Plugin_read_services.capture_editor ~id:pid in
-              Plugin_runner.fire_event runner kind ~args services reads)) 0)
+              let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+              Plugin_runner.fire_event ~writes runner kind ~args services reads)) 0)
   end
+
+let json_string_field event key =
+  match getf event key with
+  | value -> (match Js.Json.decodeString value with Some value -> value | None -> "")
+
+let json_bool_field event key =
+  match Js.Json.decodeBoolean (getf event key) with
+  | Some value -> value
+  | None -> false
+
+let popup_keydown event =
+  match !(Popup_visible.st) with
+  | None -> ()
+  | Some cell -> (
+      match Runtime.signal_get cell with
+      | Some (plugin_id, _, _) ->
+          let key = json_string_field event "key" in
+          let args =
+            Json.Object
+              [ "key", Json.String key
+              ; "code", Json.String (json_string_field event "code")
+              ; "shift", Json.Bool (json_bool_field event "shiftKey")
+              ; "ctrl", Json.Bool (json_bool_field event "ctrlKey")
+              ; "alt", Json.Bool (json_bool_field event "altKey")
+              ; "meta", Json.Bool (json_bool_field event "metaKey")
+              ; "repeat", Json.Bool (json_bool_field event "repeat") ]
+          in
+          (* Editing owns the keyboard: capture-all prevention made it
+             impossible to type into blocks while a popup was open (the
+             user types into the outliner far more often than they drive
+             the popup). While a block edit session is live the stroke
+             belongs to the editor — no delivery, no prevention. The
+             fullscreen-overlay surface type, when it lands, owns keys
+             modally instead and can revisit this. *)
+          let editing_active = Editor_state.editing () <> None in
+          if not editing_active then begin
+            fire_event ~only:plugin_id Plugin_protocol.Event_key args;
+            (* The QuickJS invocation cannot synchronously return a consume
+               flag. Escape is therefore delivered to both sides: it is not
+               prevented here, so the host popover/default key path can still
+               close the popup while the plugin receives the same stroke. *)
+            if key <> "Escape" then begin
+              Platform.request_prevent ();
+              Platform.request_stop ()
+            end
+          end
+      | None -> ())
+
+let () = popup_keydown_hook := popup_keydown
 
 let fire_theme_mode_changed mode =
   fire_event Plugin_protocol.Event_theme_changed
@@ -544,7 +600,7 @@ let write_portable_setting ~id key value =
   | None -> false
 
 
-let toggle_popup id chrome_key =
+let toggle_popup ?chrome_key id =
   match !(Popup_visible.st) with
   | None -> ()
   | Some cell ->
@@ -568,7 +624,7 @@ let toggle_popup id chrome_key =
            Runtime.signal_set cell
              (match current with
               | Some (open_id, open_key, _) when open_id = id && open_key = key -> None
-              | _ -> Some (id, key, Some chrome_key));
+              | _ -> Some (id, key, chrome_key));
            bump ()
        | _ -> ())
 
@@ -601,16 +657,55 @@ let popup_anchor_target id chrome_key =
       Some "plugin-toolbar-plugins-manager"
 
 
-let invoke_chrome_toolbar ~id ~key =
+let invoke_chrome_toolbar_now ~id ~key =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
       let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_chrome ~writes ~id ~key services reads)
 
+let invoke_chrome_toolbar = invoke_chrome_toolbar_now
+
+let invoke_chrome_toolbar_after_editor_drain ~id ~key =
+  ignore
+    (Editor_actions.after_pending_input (fun () ->
+       invoke_chrome_toolbar_now ~id ~key;
+       Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("plugin chrome editor drain failed", error);
+          Js.Promise.resolve ()))
+
 let invoke_chrome_toolbar_click ~id ~key =
-  toggle_popup id key;
-  invoke_chrome_toolbar ~id ~key
+  toggle_popup ~chrome_key:key id;
+  invoke_chrome_toolbar_after_editor_drain ~id ~key
+
+(* Portable command-palette contributions reuse chrome callbacks. They
+   reuse the legacy plugin command id shape so cmdk needs no special UI. *)
+let palette_commands () : Commands_data.cmd list =
+  List.filter_map
+    (fun item ->
+      let descriptor = item.chrome_descriptor in
+      if Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_command_palette then
+        Some
+          { Commands_data.id = "plugin." ^ item.chrome_plugin_id ^ "/" ^ Plugin_protocol.chrome_key descriptor
+          ; label = Plugin_protocol.chrome_label_of descriptor
+          ; i18n = false
+          ; dev = false
+          ; sc = Commands_data.Unbound
+          }
+      else None)
+    (portable_chrome_items ())
+
+let exec_palette_command (cid : string) =
+  if String.starts_with ~prefix:"plugin." cid then
+    let rest = String.sub cid 7 (String.length cid - 7) in
+    match String.rindex_opt rest '/' with
+    | Some i ->
+        let id = String.sub rest 0 i in
+        let key = String.sub rest (i + 1) (String.length rest - i - 1) in
+        toggle_popup id;
+        invoke_chrome_toolbar_after_editor_drain ~id ~key
+    | None -> ()
 
 (* Single-stroke chord match against shortcut-kind contributions,
    canonicalized exactly like the host keymap (sorted modifiers, ctrl
