@@ -1048,28 +1048,62 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
       | _ ->
           (* same chrome button component and sizing as every other
              topbar trailing icon — plugin UI must be indistinguishable
-             from host UI *)
-          let chrome_icon_button ~key ~icon_name ~label ?owner on_press =
-            Ui_components.icon_button ~key ~label ~icon:(Icons.name_ref icon_name)
-              ~variant:`ghost ~size:`icon ~width:32 ~height:32
-              ~main:`center ~cross:`center
-              ~accessibility_identifier:("plugin-toolbar-"
-                ^ (match owner with Some id -> id ^ "-" | None -> "") ^ key)
-              ~on_press:(fun _ -> on_press ())
-              []
+             from host UI: 32×32 ghost, 4px padding, radius 6, resting
+             opacity .7 through chrome_button, tooltip from the label.
+             Contributions may carry a text glyph (Tags' `#`) instead of
+             a vector icon, or ask for the mirrored icon variant. *)
+          let chrome_identifier ~key ?owner () =
+            "plugin-toolbar-"
+            ^ (match owner with Some id -> id ^ "-" | None -> "")
+            ^ key
+          in
+          let chrome_icon_button ~key ~icon_name ?(flip = false) ~label ?owner on_press =
+            let identifier = chrome_identifier ~key ?owner () in
+            Ui_components.chrome_button
+              (Ui_components.icon_button ~key ~label
+                 ~icon:(if flip then Icons.name_ref_flip_h icon_name else Icons.name_ref icon_name)
+                 ~variant:`ghost ~size:`icon ~width:32 ~height:32
+                 ~padding:4 ~corner_radius:6
+                 ~main:`center ~cross:`center
+                 ~accessibility_identifier:identifier
+                 ~data_attrs:[ "data-tooltip", label ]
+                 ~on_press:(fun _ -> on_press ())
+                 [])
+          in
+          let chrome_text_button ~key ~glyph ~label ?owner on_press =
+            let identifier = chrome_identifier ~key ?owner () in
+            Ui_components.chrome_button
+              (Ui_components.button ~key ~text:glyph ~label
+                 ~variant:`ghost ~width:32 ~height:32
+                 ~padding:4 ~corner_radius:6
+                 ~main:`center ~cross:`center
+                 ~style:(Slot_style.typography ~font_size:"20px" ())
+                 ~accessibility_identifier:identifier
+                 ~data_attrs:[ "data-tooltip", label ]
+                 ~on_press:(fun _ -> on_press ())
+                 [])
           in
           let portable_button item =
             let key =
               Plugin_protocol.chrome_key item.Plugin_host.chrome_descriptor
             in
-            chrome_icon_button ~key ~owner:item.Plugin_host.chrome_plugin_id
-              ~icon_name:(match Plugin_protocol.chrome_icon_of item.Plugin_host.chrome_descriptor with
-                | Some name -> name
-                | None -> "puzzle")
-              ~label:(Plugin_protocol.chrome_label_of item.Plugin_host.chrome_descriptor)
-              (fun () ->
-                Plugin_host.invoke_chrome_toolbar_click
-                  ~id:item.Plugin_host.chrome_plugin_id ~key)
+            let descriptor = item.Plugin_host.chrome_descriptor in
+            let on_press () =
+              Plugin_host.invoke_chrome_toolbar_click
+                ~id:item.Plugin_host.chrome_plugin_id ~key
+            in
+            let label = Plugin_protocol.chrome_label_of descriptor in
+            match Plugin_protocol.chrome_text_of descriptor with
+            | Some glyph ->
+                chrome_text_button ~key ~glyph ~label
+                  ~owner:item.Plugin_host.chrome_plugin_id on_press
+            | None ->
+                chrome_icon_button ~key
+                  ~icon_name:(match Plugin_protocol.chrome_icon_of descriptor with
+                    | Some name -> name
+                    | None -> "puzzle")
+                  ~flip:(Plugin_protocol.chrome_flip_of descriptor)
+                  ~label ~owner:item.Plugin_host.chrome_plugin_id on_press
           in
           row ~key:"ui-items" ~cross:`center
             (List.map portable_button portable_toolbar
