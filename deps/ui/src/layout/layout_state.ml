@@ -191,28 +191,18 @@ let open_tab st leaf_id payload =
    separate batch — the native host interpolates the ratio change with
    spring physics. V splits render as plain flex columns and snap. *)
 let open_split st leaf_id dir payload =
-  let animated = dir = L.H in
-  apply st (fun l ->
-      L.split_leaf ?initial_ratio:(if animated then Some 0.98 else None)
-        l leaf_id dir payload);
-  if animated then begin
-    (* the new leaf owns focus after the split; its parent split is the
-       one just created *)
+  apply st (fun l -> L.split_leaf l leaf_id dir payload);
+  if dir = L.H then begin
+    (* write every horizontal ancestor's balanced ratio in the same
+       commit as the split itself — a single static write per split.
+       (the previous two-phase 0.98-then-retarget sequence froze the
+       host spring mid-flight; open-grow motion returns once the
+       retarget path is fixed in the host) *)
     let layout = Runtime.signal_get st.layout in
-    (match L.parent_split_of_leaf layout layout.L.focus with
-     | Some (s, `B) when s.L.dir = L.H ->
-         ignore
-           (Ui_services.timers_timeout
-              (fun () ->
-                let layout = Runtime.signal_get st.layout in
-                (* spring every horizontal ancestor of the new leaf to its
-                   balanced ratio — columns auto-layout to equal widths *)
-                List.iter
-                  (fun (split_id, target) ->
-                    apply st (fun l -> L.set_ratio_anim l split_id target))
-                  (L.h_path_targets layout.L.focus layout.L.root))
-              50)
-     | _ -> ())
+    List.iter
+      (fun (split_id, target) ->
+        apply st (fun l -> L.set_ratio_anim l split_id target))
+      (L.h_path_targets layout.L.focus layout.L.root)
   end
 
 (* settle delay for split-close spring — matches the response-0.28
