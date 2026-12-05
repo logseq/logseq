@@ -126,7 +126,7 @@ let wheel_registration_probe application scheduler =
     | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
   let root =
@@ -151,7 +151,7 @@ let wheel_delivery_probe application scheduler =
         Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -253,6 +253,7 @@ let math_render_probe application scheduler =
                          ; shadow = false
                          ; width = None
                          ; height = None
+                         ; shrink = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
                               ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
@@ -764,6 +765,8 @@ let run path =
         | Aligned node -> contains_canvas node.child
         | Hoverable node -> contains_canvas node.child
         | Scroll node -> contains_canvas node.child
+        | Drop_target node -> contains_canvas node.target_child
+        | Drag_source node -> contains_canvas node.source_child
         | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
         | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in

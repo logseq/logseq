@@ -137,23 +137,6 @@ let rec fingerprint node buffer =
         chr 'i'; num (String.length url); chr ':'; str url; chr ',';
         num (String.length alt); chr ':'; str alt; chr ','; opt num width; chr ','; opt num height
   in
-  let board_fp marker board =
-    chr marker;
-    num (String.length board.occurrence_id); chr ':'; str board.occurrence_id; chr ',';
-    num board.revision; chr ','; num board.card_width; chr ',';
-    num (Array.length board.board_columns);
-    Array.iter
-      (fun column ->
-        chr ';'; num (String.length column.column_uuid); chr ':'; str column.column_uuid;
-        num (String.length column.column_title); chr ':'; str column.column_title;
-        num (Array.length column.column_cards);
-        Array.iter
-          (fun card ->
-            chr ','; num (String.length card.card_uuid); chr ':'; str card.card_uuid;
-            chr '.'; fingerprint card.card_body buffer)
-          column.column_cards)
-      board.board_columns
-  in
   match node with
   | Text { style; _ } ->
       chr 'T';
@@ -202,25 +185,25 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt num width; chr ','; opt num height; chr ',';
+      opt num width; chr ','; opt num height; chr ','; opt flt shrink; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt num width; chr ','; opt num height; chr ',';
+      opt num width; chr ','; opt num height; chr ','; opt flt shrink; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
       chr 'G'; num columns; chr ','; num gap; chr ','; num padding; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Scroll { child } -> chr 'S'; fingerprint child buffer
+  | Scroll { child; orientation } -> chr 'S'; chr (match orientation with Plugin_ui.Scroll_vertical -> 'v' | Plugin_ui.Scroll_horizontal -> 'h'); fingerprint child buffer
   | Divider -> chr 'D'
   | Spacer { size } -> (
       chr 's';
@@ -235,8 +218,15 @@ let rec fingerprint node buffer =
       str (if editable then "1" else "0")
   | Rich_text { runs } ->
       chr 'Q'; num (Array.length runs); Array.iter (fun run -> chr ';'; inline_fp run) runs
-  | Kanban_standard_board board -> board_fp 'q' board
-  | Kanban_dnd_board board -> board_fp 'w' board
+  | Drop_target { target_key; target_group; target_child } ->
+      chr 'd'; num (String.length target_key); chr ':'; str target_key; chr ',';
+      num (String.length target_group); chr ':'; str target_group; chr ',';
+      fingerprint target_child buffer
+  | Drag_source { source_key; source_group; activation_delay_ms; activation_tolerance_px; source_child; _ } ->
+      chr 'g'; num (String.length source_key); chr ':'; str source_key; chr ',';
+      num (String.length source_group); chr ':'; str source_group; chr ',';
+      num activation_delay_ms; chr ','; num activation_tolerance_px; chr ',';
+      fingerprint source_child buffer
   | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_wheel; on_viewport; on_measure } ->
       (* canvas children are deliberately EXCLUDED: they reconcile through
          the keyed collection inside the canvas renderer, so a child
@@ -723,28 +713,8 @@ let rec scale_node zoom node =
                         ; height = Option.map (scaled_px zoom) image.height }
                   | run -> run)
                 rich.runs }
-    | Kanban_standard_board board ->
-        Kanban_standard_board
-          { board with
-            card_width = scaled_px zoom board.card_width
-          ; board_columns =
-              Array.map
-                (fun column ->
-                  { column with
-                    column_cards =
-                      Array.map (fun card -> { card with card_body = scale_node zoom card.card_body }) column.column_cards })
-                board.board_columns }
-    | Kanban_dnd_board board ->
-        Kanban_dnd_board
-          { board with
-            card_width = scaled_px zoom board.card_width
-          ; board_columns =
-              Array.map
-                (fun column ->
-                  { column with
-                    column_cards =
-                      Array.map (fun card -> { card with card_body = scale_node zoom card.card_body }) column.column_cards })
-                board.board_columns }
+    | Drop_target target -> Drop_target { target with target_child = scale_node zoom target.target_child }
+    | Drag_source source -> Drag_source { source with source_child = scale_node zoom source.source_child }
     | Image image ->
         let scaled = Option.map (scaled_px zoom) in
         Image
@@ -780,7 +750,7 @@ let rec scale_node zoom node =
     | Overlay overlay -> Overlay { overlay with children = children overlay.children }
     | Aligned aligned -> Aligned { aligned with child = scale_node zoom aligned.child }
     | Hoverable hoverable -> Hoverable { hoverable with child = scale_node zoom hoverable.child }
-    | Scroll scroll -> Scroll { child = scale_node zoom scroll.child }
+    | Scroll scroll -> Scroll { scroll with child = scale_node zoom scroll.child }
     | Spacer { size = Px n } -> Spacer { size = Px (scaled_px zoom n) }
     | Spacer _ -> node
     | Canvas _ -> node
@@ -804,10 +774,8 @@ let rec subtree_has_canvas node =
   | Aligned aligned -> subtree_has_canvas aligned.child
   | Hoverable hoverable -> subtree_has_canvas hoverable.child
   | Scroll scroll -> subtree_has_canvas scroll.child
-  | Kanban_standard_board board | Kanban_dnd_board board ->
-      Array.exists
-        (fun column -> Array.exists (fun card -> subtree_has_canvas card.card_body) column.column_cards)
-        board.board_columns
+  | Drop_target target -> subtree_has_canvas target.target_child
+  | Drag_source source -> subtree_has_canvas source.source_child
   | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
 
@@ -886,298 +854,307 @@ let layout_color (layout : Json.t) key default =
 
 let int_layout layout key default = int_of_float (layout_number layout key (float_of_int default))
 
-(* Semantic drag runtime lives outside the view closure. Every drag event can
-   cause the plugin to push a mirroring tree; if the hit-test state lived in
-   the element closure, that legitimate mid-gesture reconciliation would lose
-   the gesture even when the captured native view survives. *)
-type kanban_frame_map = (string, Lui_elements.frame) Hashtbl.t
+(* Generic element-drag runtime. The vocabulary names only element identity,
+   grouping, pointer geometry and lifecycle callbacks: plugins own the
+   interaction meaning (sortable cards, resize handles, palette drops, ...)
+   while the host owns pointer capture, activation timing and hit testing.
+   State lives outside the view closure because plugins legitimately push a
+   mirroring tree in response to drag-over edges; that reconciliation must
+   not lose the active gesture. *)
+type drag_frame_map = (string, Lui_elements.frame) Hashtbl.t
+type drag_parent_map = (string, string) Hashtbl.t
+type drag_kind_map = (string, [ `target | `source ]) Hashtbl.t
 
-type kanban_hit = {
-  hit_column_uuid : string;
-  hit_placement : string;
-  hit_anchor_uuid : string option;
-}
-
-type kanban_gesture = {
-  gesture_card_uuid : string;
-  gesture_from_column_uuid : string;
+type drag_gesture = {
+  gesture_key : string;
+  gesture_group : string;
   gesture_start_x : float;
   gesture_start_y : float;
-  gesture_origin_x : float;
-  gesture_origin_y : float;
+  mutable gesture_x : float;
+  mutable gesture_y : float;
+  gesture_tolerance : int;
   mutable gesture_active : bool;
-  mutable gesture_target : kanban_hit option;
+  mutable gesture_target : string option;
+  mutable gesture_timer : int option;
 }
 
-type kanban_runtime = {
-  runtime_frames : kanban_frame_map;
-  mutable runtime_columns : Plugin_ui.kanban_column array;
-  mutable runtime_gesture : kanban_gesture option;
+type drag_runtime = {
+  drag_frames : drag_frame_map;
+  drag_parents : drag_parent_map;
+  drag_kinds : drag_kind_map;
+  mutable drag_gesture_state : drag_gesture option;
 }
 
-let kanban_runtimes : (string, kanban_runtime) Hashtbl.t = Hashtbl.create 8
+let drag_runtimes : (string, drag_runtime) Hashtbl.t = Hashtbl.create 8
 
-let kanban_runtime board =
-  match Hashtbl.find_opt kanban_runtimes board.Plugin_ui.occurrence_id with
-  | Some runtime ->
-      runtime.runtime_columns <- board.Plugin_ui.board_columns;
-      runtime
+let drag_runtime group =
+  match Hashtbl.find_opt drag_runtimes group with
+  | Some runtime -> runtime
   | None ->
-      let runtime = { runtime_frames = Hashtbl.create 32; runtime_columns = board.Plugin_ui.board_columns; runtime_gesture = None } in
-      if Hashtbl.length kanban_runtimes >= 64 then Hashtbl.reset kanban_runtimes;
-      Hashtbl.replace kanban_runtimes board.Plugin_ui.occurrence_id runtime;
+      let runtime =
+        { drag_frames = Hashtbl.create 32
+        ; drag_parents = Hashtbl.create 32
+        ; drag_kinds = Hashtbl.create 32
+        ; drag_gesture_state = None }
+      in
+      if Hashtbl.length drag_runtimes >= 64 then Hashtbl.reset drag_runtimes;
+      Hashtbl.replace drag_runtimes group runtime;
       runtime
 
-let frame_key prefix uuid = prefix ^ uuid
-
-let composed_card_frame runtime column_uuid card_uuid =
-  match Hashtbl.find_opt runtime.runtime_frames (frame_key "c:" column_uuid),
-        Hashtbl.find_opt runtime.runtime_frames (frame_key "k:" card_uuid) with
-  | Some column_frame, Some card_frame ->
-      Some Lui_elements.
-        { x = column_frame.x +. card_frame.x
-        ; y = column_frame.y +. card_frame.y
-        ; width = card_frame.width
-        ; height = card_frame.height }
-  | _ -> None
-
-let same_hit a b =
-  match a, b with
-  | Some a, Some b ->
-      a.hit_column_uuid = b.hit_column_uuid
-      && a.hit_placement = b.hit_placement
-      && a.hit_anchor_uuid = b.hit_anchor_uuid
-  | None, None -> true
-  | _ -> false
-
-let hit_test runtime x y exclude_card =
-  let in_range value start size = value >= start && value <= start +. size in
-  let column_frame column = Hashtbl.find_opt runtime.runtime_frames (frame_key "c:" column.Plugin_ui.column_uuid) in
-  let chosen =
-    Array.fold_left
-      (fun best column ->
-        match best, column_frame column with
-        | Some _ , _ -> best
-        | None, Some frame when in_range x frame.x frame.width -> Some column
-        | _ -> best)
-      None runtime.runtime_columns
-  in
-  let nearest =
-    match chosen with
-    | Some _ -> chosen
-    | None ->
-        Array.fold_left
-          (fun best column ->
-            match column_frame column with
-            | None -> best
-            | Some frame ->
-                let center = frame.x +. (frame.width /. 2.) in
-                let distance = Float.abs (x -. center) in
-                (match best with
-                 | Some (_, best_distance) when best_distance <= distance -> best
-                 | _ -> Some (column, distance)))
-          None runtime.runtime_columns
-        |> Option.map fst
-  in
-  match nearest with
-  | None -> None
-  | Some column ->
-      let cards = Array.to_list column.Plugin_ui.column_cards in
-      let hit_card =
-        List.fold_left
-          (fun best card ->
-            match best with
-            | Some _ -> best
-            | None -> (
-                match composed_card_frame runtime column.column_uuid card.Plugin_ui.card_uuid with
-                | Some frame when in_range y frame.y frame.height ->
-                    Some (card, frame)
-                | _ -> None))
-          None cards
-      in
-      (match hit_card with
-       | Some (card, frame) when card.Plugin_ui.card_uuid <> exclude_card ->
-           let placement = if y < frame.y +. (frame.height /. 2.) then "before" else "after" in
-           Some { hit_column_uuid = column.column_uuid; hit_placement = placement; hit_anchor_uuid = Some card.card_uuid }
-       | Some _ -> None
-       | None ->
-           let last =
-             List.fold_left
-               (fun best card ->
-                 if card.Plugin_ui.card_uuid = exclude_card then best
-                 else match composed_card_frame runtime column.column_uuid card.card_uuid with
-                   | Some frame when y > frame.y +. frame.height -> Some card
-                   | _ -> best)
-               None cards
-           in
-           (match last, cards with
-            | Some card, _ ->
-                Some { hit_column_uuid = column.column_uuid; hit_placement = "after"; hit_anchor_uuid = Some card.card_uuid }
-            | None, first :: _ when first.Plugin_ui.card_uuid <> exclude_card ->
-                Some { hit_column_uuid = column.column_uuid; hit_placement = "before"; hit_anchor_uuid = Some first.card_uuid }
-            | _ ->
-                Some { hit_column_uuid = column.column_uuid; hit_placement = "first"; hit_anchor_uuid = None }))
-
-let kanban_event_args board card_uuid from_column_uuid =
-  Json.Object
-    [ "occurrenceId", Json.String board.Plugin_ui.occurrence_id
-    ; "cardUuid", Json.String card_uuid
-    ; "fromColumnUuid", Json.String from_column_uuid
-    ; "revision", Json.Number (float_of_int board.Plugin_ui.revision) ]
-
-let kanban_target_args board card_uuid from_column_uuid hit =
-  Json.Object
-    [ "occurrenceId", Json.String board.Plugin_ui.occurrence_id
-    ; "cardUuid", Json.String card_uuid
-    ; "fromColumnUuid", Json.String from_column_uuid
-    ; "toColumnUuid", Json.String hit.hit_column_uuid
-    ; "placement", Json.String hit.hit_placement
-    ; "anchorUuid", (match hit.hit_anchor_uuid with Some uuid -> Json.String uuid | None -> Json.Null)
-    ; "revision", Json.Number (float_of_int board.Plugin_ui.revision) ]
-
-let render_kanban_board dispatch render_child dnd board =
+let each_drag_node tree f =
   let open Plugin_ui in
-  let optional_slot = function Some slot -> [ slot ] | None -> [] in
-  let fire slots args = match slots with [] -> () | slot :: _ -> dispatch ~slot ~args in
-  let column_padding = int_layout board.layout "columnPadding" (if dnd then 10 else 15) in
-  let column_gap = int_layout board.layout "columnMargin" (int_layout board.layout "boardGap" 5) in
-  let card_padding = int_layout board.layout "cardPadding" (int_layout board.layout "cardPaddingX" 8) in
-  let card_gap = int_layout board.layout "cardGap" 7 in
-  let column_width = max 120 (int_layout board.layout "columnWidth" board.card_width) in
-  let runtime = if dnd then Some (kanban_runtime board) else None in
-  let column_el kcolumn =
-    let cards =
-      Array.to_list kcolumn.column_cards
-      |> List.map (fun card ->
-           let body = render_child card.card_body in
-           let base =
-             column ~key:("kc-body-" ^ card.card_key) ~gap:0 ~padding:card_padding ~width:board.card_width
-               ~background:(layout_color board.layout "cardBackground" "#ffffff")
-               ~border_width:1 ~border_color:"var(--ls-border-color)"
-               ~corner_radius:(int_layout board.layout "cardRadius" 3)
-               [ body ]
-           in
-           match runtime with
-           | None -> base
-           | Some runtime ->
-               let opacity = if board.active_card_uuid = Some card.card_uuid then 0.45 else 1. in
-               let remember_frame frame = Hashtbl.replace runtime.runtime_frames (frame_key "k:" card.card_uuid) frame in
-               let start_drag detail =
-                 if detail.Lui_protocol.button = 0
-                    && detail.target_class <> "plugin-inline-link"
-                    && detail.target_class <> "tag plugin-inline-link"
-                    && detail.target_class <> "page-ref plugin-inline-link"
-                 then begin
-                   match composed_card_frame runtime kcolumn.column_uuid card.card_uuid with
-                   | Some frame ->
-                       let center_x = frame.x +. (frame.width /. 2.) in
-                       let center_y = frame.y +. (frame.height /. 2.) in
-                       runtime.runtime_gesture <- Some
-                         { gesture_card_uuid = card.card_uuid
-                         ; gesture_from_column_uuid = kcolumn.column_uuid
-                         ; gesture_start_x = detail.x
-                         ; gesture_start_y = detail.y
-                         ; gesture_origin_x = detail.x -. center_x
-                         ; gesture_origin_y = detail.y -. center_y
-                         ; gesture_active = false
-                         ; gesture_target = None }
-                   | None -> ()
-                 end
-               in
-               let move_drag (detail : Lui_protocol.pointer_detail) =
-                 match runtime.runtime_gesture with
-                 | Some gesture when gesture.gesture_card_uuid = card.card_uuid ->
-                     let dx = detail.x -. gesture.gesture_start_x in
-                     let dy = detail.y -. gesture.gesture_start_y in
-                     let distance = Float.sqrt ((dx *. dx) +. (dy *. dy)) in
-                     if (not gesture.gesture_active) && distance >= 5. then begin
-                       gesture.gesture_active <- true;
-                       fire (optional_slot board.on_drag_start)
-                         (kanban_event_args board card.card_uuid kcolumn.column_uuid)
-                     end;
-                     if gesture.gesture_active then begin
-                       let x = detail.x -. gesture.gesture_origin_x in
-                       let y = detail.y -. gesture.gesture_origin_y in
-                       let hit = hit_test runtime x y card.card_uuid in
-                       if not (same_hit hit gesture.gesture_target) then begin
-                         gesture.gesture_target <- hit;
-                         match hit with
-                         | Some hit ->
-                             fire (optional_slot board.on_drag_over)
-                               (kanban_target_args board card.card_uuid kcolumn.column_uuid hit)
-                         | None -> ()
-                       end
-                     end
-                 | _ -> ()
-               in
-               let finish_drag (detail : Lui_protocol.pointer_detail) cancelled =
-                 match runtime.runtime_gesture with
-                 | Some gesture when gesture.gesture_card_uuid = card.card_uuid ->
-                     if gesture.gesture_active then begin
-                       if not cancelled then begin
-                         let x = detail.x -. gesture.gesture_origin_x in
-                         let y = detail.y -. gesture.gesture_origin_y in
-                         let hit = match hit_test runtime x y card.card_uuid with Some hit -> Some hit | None -> gesture.gesture_target in
-                         match hit with
-                         | Some hit ->
-                             fire (optional_slot board.on_drop)
-                               (kanban_target_args board card.card_uuid kcolumn.column_uuid hit)
-                         | None ->
-                             fire (optional_slot board.on_drag_cancel)
-                               (kanban_event_args board card.card_uuid kcolumn.column_uuid)
-                       end
-                       else
-                         fire (optional_slot board.on_drag_cancel)
-                           (kanban_event_args board card.card_uuid kcolumn.column_uuid)
-                     end;
-                     runtime.runtime_gesture <- None
-                 | _ -> ()
-               in
-               box ~key:("kc-" ^ card.card_key) ~opacity ~pointer_capture:true
-                 ~on_frame:remember_frame
-                 ~on_pointer_down:start_drag
-                 ~on_pointer_move:move_drag
-                 ~on_pointer_up:(fun (detail : Lui_protocol.pointer_detail) -> finish_drag detail false)
-                 ~on_pointer_cancel:(fun (detail : Lui_protocol.pointer_detail) -> finish_drag detail true)
-                 [ base ])
-    in
-    let content =
-      column ~key:("kb-cards-" ^ kcolumn.column_key) ~gap:card_gap ~padding:0
-        (if cards = [] then [ spacer ~width:column_width ~height:24 [] ] else cards)
-    in
-    let shell =
-      column ~key:("kb-col-" ^ kcolumn.column_key) ~gap:0 ~padding:column_padding ~width:(column_width + (2 * column_padding))
-        ~background:(layout_color board.layout "columnBackground" (if dnd then "#ebecf0" else "#eeeeee"))
-        ~corner_radius:(int_layout board.layout "columnRadius" 3)
-        [ text ~key:"kb-title" ~font_weight:(int_layout board.layout "titleWeight" 700)
-            ~foreground:(layout_color board.layout "titleColor" "var(--ls-primary-text-color)")
-            ~font_size:(Printf.sprintf "%dpx" (int_layout board.layout "titleSize" 14))
-            ~value:kcolumn.column_title []
-        ; spacer ~height:(int_layout board.layout "headerPaddingBottom" 8) ~width:1 []
-        ; content ]
-    in
-    match runtime with
-    | None -> shell
-    | Some runtime ->
-        box ~key:("kb-col-frame-" ^ kcolumn.column_key)
-          ~on_frame:(fun frame -> Hashtbl.replace runtime.runtime_frames (frame_key "c:" kcolumn.column_uuid) frame)
-          [ shell ]
+  let rec visit node =
+    (match node with
+     | Drop_target target -> f target.target_group target.target_key `target
+     | Drag_source source -> f source.source_group source.source_key `source
+     | _ -> ());
+    match node with
+    | Button node -> Array.iter visit node.children
+    | Column node -> Array.iter visit node.children
+    | Row node -> Array.iter visit node.children
+    | Grid node -> Array.iter visit node.children
+    | Overlay node -> Array.iter visit node.children
+    | Aligned node -> visit node.child
+    | Hoverable node -> visit node.child
+    | Scroll node -> visit node.child
+    | Drop_target node -> visit node.target_child
+    | Drag_source node -> visit node.source_child
+    | Canvas canvas ->
+        Array.iter
+          (function Canvas_node positioned -> visit positioned.child | Canvas_path _ -> ())
+          canvas.children
+    | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+    | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> ()
   in
-  let columns = Array.to_list board.board_columns |> List.map column_el in
-  let refresh =
-    match board.on_refresh with
-    | Some slot when board.refresh_label <> "" ->
-        [ Ui_components.button ~key:"kb-refresh" ~text:board.refresh_label ~label:board.refresh_label
-            ~variant:`outline ~on_press:(fun () -> dispatch ~slot ~args:Json.Null) [] ]
-    | _ -> []
+  visit tree
+
+(* Parent links are derived from the declarative tree rather than exposed as
+   plugin data. Frame events are parent-relative on LUI backends; composing
+   the chain of drag participants keeps nested targets in one coordinate
+   space without teaching the host anything about the plugin's domain. *)
+let refresh_drag_hierarchy tree =
+  let groups = Hashtbl.create 8 in
+  each_drag_node tree (fun group _ _ -> Hashtbl.replace groups group ());
+  Hashtbl.iter
+    (fun group () ->
+      let runtime = drag_runtime group in
+      Hashtbl.reset runtime.drag_parents;
+      Hashtbl.reset runtime.drag_kinds)
+    groups;
+  let rec visit node parent =
+    let open Plugin_ui in
+    let register group key kind =
+      let runtime = drag_runtime group in
+      Hashtbl.replace runtime.drag_kinds key kind;
+      (match parent with
+       | Some (parent_group, parent_key) when parent_group = group ->
+           Hashtbl.replace runtime.drag_parents key parent_key
+       | Some _ | None -> ());
+      Some (group, key)
+    in
+    let next_parent =
+      match node with
+      | Drop_target target -> register target.target_group target.target_key `target
+      | Drag_source source -> register source.source_group source.source_key `source
+      | _ -> parent
+    in
+    match node with
+    | Button node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Column node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Row node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Grid node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Overlay node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
+    | Aligned node -> ignore (visit node.child next_parent)
+    | Hoverable node -> ignore (visit node.child next_parent)
+    | Scroll node -> ignore (visit node.child next_parent)
+    | Drop_target node -> ignore (visit node.target_child next_parent)
+    | Drag_source node -> ignore (visit node.source_child next_parent)
+    | Canvas canvas ->
+        Array.iter
+          (function Canvas_node positioned -> ignore (visit positioned.child next_parent) | Canvas_path _ -> ())
+          canvas.children
+    | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+    | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> ()
   in
-  let body =
-    if columns = [] then [ text ~key:"kb-empty" ~value:board.empty_text ~foreground:"var(--ls-secondary-text-color)" [] ]
-    else [ scroll ~grow:1. ~min_width:0 [ row ~key:"kb-row" ~gap:column_gap ~cross:`start columns ] ]
+  ignore (visit tree None)
+
+let remember_drag_frame group key frame =
+  let runtime = drag_runtime group in
+  Hashtbl.replace runtime.drag_frames key frame
+
+let rec composed_drag_frame runtime key depth =
+  if depth > 64 then None
+  else
+    match Hashtbl.find_opt runtime.drag_frames key with
+    | None -> None
+    | Some frame -> (
+        match Hashtbl.find_opt runtime.drag_parents key with
+        | None -> Some frame
+        | Some parent -> (
+            match composed_drag_frame runtime parent (depth + 1) with
+            | None -> Some frame
+            | Some parent_frame ->
+                Some Lui_elements.
+                  { x = parent_frame.x +. frame.x
+                  ; y = parent_frame.y +. frame.y
+                  ; width = frame.width
+                  ; height = frame.height }))
+
+let drag_hit runtime x y =
+  let inside frame = x >= frame.Lui_elements.x && x <= frame.x +. frame.width
+                     && y >= frame.y && y <= frame.y +. frame.height in
+  let best = ref None in
+  Hashtbl.iter
+    (fun key kind ->
+      match kind with
+      | `source -> ()
+      | `target -> (
+          match composed_drag_frame runtime key 0 with
+          | Some frame when inside frame ->
+              let area = frame.Lui_elements.width *. frame.height in
+              (match !best with
+               | Some (_, best_area) when best_area <= area -> ()
+               | _ -> best := Some (key, area))
+          | Some _ | None -> ()))
+    runtime.drag_kinds;
+  match !best with
+  | None -> None
+  | Some (key, _) -> (
+      match composed_drag_frame runtime key 0 with
+      | Some frame -> Some (key, frame)
+      | None -> None)
+
+let drag_event_args group key x y hit =
+  Json.Object
+    [ "key", Json.String key
+    ; "group", Json.String group
+    ; "x", Json.Number x
+    ; "y", Json.Number y
+    ; "targetKey", (match hit with Some (target, _) -> Json.String target | None -> Json.Null)
+    ; "targetX", (match hit with Some (_, frame) -> Json.Number (x -. frame.Lui_elements.x) | None -> Json.Null)
+    ; "targetY", (match hit with Some (_, frame) -> Json.Number (y -. frame.Lui_elements.y) | None -> Json.Null)
+    ; "targetWidth", (match hit with Some (_, frame) -> Json.Number frame.width | None -> Json.Null)
+    ; "targetHeight", (match hit with Some (_, frame) -> Json.Number frame.height | None -> Json.Null) ]
+
+let clear_drag_timer gesture =
+  match gesture.gesture_timer with
+  | Some timer ->
+      Ui_services.timers_clear_timeout timer;
+      gesture.gesture_timer <- None
+  | None -> ()
+
+let finish_drag_gesture runtime gesture =
+  clear_drag_timer gesture;
+  if runtime.drag_gesture_state == Some gesture then runtime.drag_gesture_state <- None
+  else runtime.drag_gesture_state <- None
+
+let string_contains haystack needle =
+  let haystack_length = String.length haystack and needle_length = String.length needle in
+  let rec scan index =
+    index + needle_length <= haystack_length
+    && (String.sub haystack index needle_length = needle || scan (index + 1))
   in
-  column ~key:("kanban-" ^ board.occurrence_id) ~gap:4 ~padding:(int_layout board.layout "boardPadding" 0)
-    ?max_width:board.board_max_width
-    (refresh @ body)
+  needle_length = 0 || scan 0
+
+let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
+  let open Plugin_ui in
+  let runtime = drag_runtime source.source_group in
+  let fire slot x y =
+    match slot with
+    | None -> ()
+    | Some slot ->
+        let hit = drag_hit runtime x y in
+        dispatch ~slot ~args:(drag_event_args source.source_group source.source_key x y hit)
+  in
+  let activate gesture =
+    match runtime.drag_gesture_state with
+    | Some current when current == gesture && not current.gesture_active ->
+        current.gesture_active <- true;
+        current.gesture_target <- None;
+        fire source.on_drag_start current.gesture_x current.gesture_y
+    | _ -> ()
+  in
+  let start (detail : Lui_protocol.pointer_detail) =
+    if detail.Lui_protocol.button = 0 && not (string_contains detail.target_class "plugin-inline-link") then begin
+      (match runtime.drag_gesture_state with
+       | Some previous -> finish_drag_gesture runtime previous
+       | None -> ());
+      let gesture =
+        { gesture_key = source.source_key
+        ; gesture_group = source.source_group
+        ; gesture_start_x = detail.x
+        ; gesture_start_y = detail.y
+        ; gesture_x = detail.x
+        ; gesture_y = detail.y
+        ; gesture_tolerance = source.activation_tolerance_px
+        ; gesture_active = false
+        ; gesture_target = None
+        ; gesture_timer = None }
+      in
+      runtime.drag_gesture_state <- Some gesture;
+      let timer =
+        Ui_services.timers_timeout
+          (fun () ->
+            gesture.gesture_timer <- None;
+            activate gesture)
+          source.activation_delay_ms
+      in
+      gesture.gesture_timer <- Some timer
+    end
+  in
+  let move (detail : Lui_protocol.pointer_detail) =
+    match runtime.drag_gesture_state with
+    | Some gesture when gesture.gesture_key = source.source_key ->
+        gesture.gesture_x <- detail.x;
+        gesture.gesture_y <- detail.y;
+        if gesture.gesture_active then begin
+          let hit = drag_hit runtime detail.x detail.y in
+          let target = Option.map fst hit in
+          (* Drag-over is a coordinate-bearing input event, not a semantic
+             plugin decision: emit it for movement as well as target-edge
+             changes. Plugins quantize those coordinates into their own
+             before/after/reorder semantics and may ignore redundant events. *)
+          gesture.gesture_target <- target;
+          fire source.on_drag_over detail.x detail.y
+        end else begin
+          let dx = detail.x -. gesture.gesture_start_x in
+          let dy = detail.y -. gesture.gesture_start_y in
+          let distance = Float.sqrt ((dx *. dx) +. (dy *. dy)) in
+          if distance > float_of_int gesture.gesture_tolerance then begin
+            (* During the activation delay, tolerance is an abort threshold:
+               a deliberate large movement before the delay means this was not
+               a held drag activation. *)
+            finish_drag_gesture runtime gesture
+          end
+        end
+    | _ -> ()
+  in
+  let finish (detail : Lui_protocol.pointer_detail) cancelled =
+    match runtime.drag_gesture_state with
+    | Some gesture when gesture.gesture_key = source.source_key ->
+        if gesture.gesture_active then begin
+          if cancelled then fire source.on_drag_cancel detail.x detail.y
+          else
+            match drag_hit runtime detail.x detail.y with
+            | Some _ -> fire source.on_drop detail.x detail.y
+            | None -> fire source.on_drag_cancel detail.x detail.y
+        end;
+        finish_drag_gesture runtime gesture
+    | _ -> ()
+  in
+  box ~key:("plugin-drag-" ^ source.source_group ^ "-" ^ source.source_key)
+    ~pointer_capture:true
+    ~on_frame:(remember_drag_frame source.source_group source.source_key)
+    ~on_pointer_down:start ~on_pointer_move:move
+    ~on_pointer_up:(fun detail -> finish detail false)
+    ~on_pointer_cancel:(fun detail -> finish detail true)
+    [ render_child source.source_child ]
+
+let render_drop_target render_child (target : Plugin_ui.drag_target) =
+  let open Plugin_ui in
+  box ~key:("plugin-drop-" ^ target.target_group ^ "-" ^ target.target_key)
+    ~on_frame:(remember_drag_frame target.target_group target.target_key)
+    [ render_child target.target_child ]
 
 let rec render_signaled dispatch tree_s path node =
   let open Plugin_ui in
@@ -1185,6 +1162,7 @@ let rec render_signaled dispatch tree_s path node =
     match slot_at (Signal.get tree_s) path extract with
     | Some slot -> dispatch ~slot ~args
     | None -> () in
+  if path = [] then refresh_drag_hierarchy (Signal.get tree_s);
   match node with
   | Text { content; style } ->
       let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
@@ -1302,20 +1280,20 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
         (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?width ?height ?grow ?min_width ?min_height
+           ?width ?height ?shrink ?grow ?min_width ?min_height
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
         (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?width ?height ?grow ?min_width ?min_height
+           ?width ?height ?shrink ?grow ?min_width ?min_height
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
   | Grid { columns; gap; padding; children } ->
@@ -1323,9 +1301,9 @@ let rec render_signaled dispatch tree_s path node =
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
            (Array.to_list children))
-  | Scroll { child } ->
+  | Scroll { child; orientation } ->
       let grow, min_width, min_height = flex_fill (subtree_has_canvas child) in
-      scroll ?grow ?min_width ?min_height
+      scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) ?grow ?min_width ?min_height
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
   | Divider -> divider []
   | Spacer { size } -> (
@@ -1543,10 +1521,10 @@ let rec render_signaled dispatch tree_s path node =
         | None, None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Rich_text { runs } ->
       render_inline_runs (render_signaled dispatch tree_s path) runs
-  | Kanban_standard_board board ->
-      render_kanban_board dispatch (fun child -> render_signaled dispatch tree_s path child) false board
-  | Kanban_dnd_board board ->
-      render_kanban_board dispatch (fun child -> render_signaled dispatch tree_s path child) true board
+  | Drop_target target ->
+      render_drop_target (fun child -> render_signaled dispatch tree_s path child) target
+  | Drag_source source ->
+      render_drag_source dispatch (fun child -> render_signaled dispatch tree_s path child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
@@ -1554,6 +1532,7 @@ let rec render_signaled dispatch tree_s path node =
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =
+  refresh_drag_hierarchy node;
   let rec static node =
     let open Plugin_ui in
     match node with
@@ -1612,21 +1591,21 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
+    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children } ->
         with_panel_shadow shadow
           (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-             ?width ?height
+             ?width ?height ?shrink
              (List.map static (Array.to_list children)))
-    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
+    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children } ->
         with_panel_shadow shadow
           (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-             ?width ?height
+             ?width ?height ?shrink
              (List.map static (Array.to_list children)))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
-    | Scroll { child } -> scroll [static child]
+    | Scroll { child; orientation } -> scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) [static child]
     | Divider -> divider []
     | Spacer { size } -> (
         match size with
@@ -1652,8 +1631,8 @@ let render dispatch node =
          | Some background -> canvas_container ~background rendered
          | None -> canvas_container rendered)
     | Rich_text { runs } -> render_inline_runs static runs
-    | Kanban_standard_board board -> render_kanban_board dispatch static false board
-    | Kanban_dnd_board board -> render_kanban_board dispatch static true board
+    | Drop_target target -> render_drop_target static target
+    | Drag_source source -> render_drag_source dispatch static source
     | Block { uuid; editable } -> block_embed [] uuid editable
   in
   static node

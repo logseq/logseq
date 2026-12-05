@@ -188,7 +188,8 @@ let rec measure node =
   | Block _ -> { w = 320.; h = 80. }
   | Canvas _ -> { w = 0.; h = 0. }
   | Rich_text _ -> { w = 240.; h = 20. }
-  | Kanban_standard_board _ | Kanban_dnd_board _ -> { w = 520.; h = 180. }
+  | Drop_target target -> measure target.target_child
+  | Drag_source source -> measure source.source_child
 
 and measure_row_children gap children =
   let rec loop width height count = function
@@ -406,9 +407,8 @@ let rec render_node b x y node =
   | Rich_text { runs } ->
       let plain = Array.fold_left (fun acc -> function Plugin_ui.Inline_text r -> acc ^ r.text | Plugin_ui.Inline_link r -> acc ^ r.text | Plugin_ui.Inline_image r -> acc ^ r.alt) "" runs in
       render_text b x y plain { size = Some 13.; weight = None; line_height = Some 18.; color = Some "foreground"; mono = false; align = None }
-  | Kanban_standard_board board | Kanban_dnd_board board ->
-      rect_element x y d ~rx:3. (Some "background") (Some "border") 1. 1. b;
-      render_text b (x +. 8.) (y +. 8.) ("kanban board " ^ board.Plugin_ui.occurrence_id) { size = Some 12.; weight = None; line_height = Some 16.; color = Some "foreground"; mono = true; align = None }
+  | Drop_target target -> render_node b x y target.target_child
+  | Drag_source source -> render_node b x y source.source_child
 
 and render_row_items b x y gap children =
   let cursor = ref x in
@@ -476,8 +476,8 @@ let rec find_canvas node =
   | Aligned aligned -> find_canvas aligned.child
   | Hoverable hoverable -> find_canvas hoverable.child
   | Scroll scroll -> find_canvas scroll.child
-  | Kanban_standard_board board | Kanban_dnd_board board ->
-      Array.find_map (fun column -> Array.find_map (fun card -> find_canvas card.Plugin_ui.card_body) column.Plugin_ui.column_cards) board.Plugin_ui.board_columns
+  | Drop_target target -> find_canvas target.target_child
+  | Drag_source source -> find_canvas source.source_child
   | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
   | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 

@@ -422,11 +422,8 @@ let rec image_policy_ok session node =
           | Inline_image { url; _ } -> remote_image_allowed session url
           | Inline_text _ | Inline_link _ -> true)
         runs
-  | Kanban_standard_board board | Kanban_dnd_board board ->
-      Array.for_all
-        (fun column ->
-          Array.for_all (fun card -> image_policy_ok session card.card_body) column.column_cards)
-        board.board_columns
+  | Drop_target target -> image_policy_ok session target.target_child
+  | Drag_source source -> image_policy_ok session source.source_child
   | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> true
 
