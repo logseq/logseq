@@ -1468,12 +1468,41 @@ let restore_right_sidebar st (m : Model.t) =
               Js.Promise.resolve (Array.of_list originals)) in
       ignore (let* items = hydrated in
         if !(st.restored_repo) = Some repo && Runtime.repo () = repo then begin
-          let current = Runtime.signal_get st.items in
-          let restored = Array.to_list items |> List.filter (fun (item : item) ->
-            not (List.exists (fun (live : item) -> live.key = item.key) current)) in
-          set_items st (current @ restored);
-          st.restoring := false;
-          persist_right_sidebar st
+          (* tiling migration (ADR 2026-12-05): legacy right-sidebar items
+             become strip panes in the layout, once. The legacy list stays
+             empty — the dock no longer renders it — and the legacy storage
+             key is cleared so the migration never repeats. The dock open
+             state carries over through right_sidebar_open above. *)
+          (match !Layout_state.st_ref with
+           | Some lst ->
+               let payload_of (item : item) =
+                 match item.kind with
+                 | "page" | "contents" -> (
+                     match item.uuid with
+                     | Some u -> Some (Layout_model.Page u)
+                     | None -> (
+                         match item.page_ref with
+                         | Some r -> Some (Layout_model.Page r)
+                         | None -> None))
+                 | "block" | "block-ref" -> (
+                     match item.uuid with
+                     | Some u -> Some (Layout_model.Block u)
+                     | None -> None)
+                 | "help" -> Some Layout_model.Help
+                 | "search" -> Some (Layout_model.Search item.title)
+                 | _ -> None
+               in
+               let payloads =
+                 List.filter_map payload_of (Array.to_list items)
+               in
+               (* strip is newest-first; iterate reversed so the visual
+                  order matches the legacy top-to-bottom order *)
+               List.iter
+                 (fun p -> Layout_state.open_in_strip lst p)
+                 (List.rev payloads);
+               Ui_services.storage_remove right_sidebar_storage_key
+           | None -> ());
+          st.restoring := false
         end;
         Js.Promise.resolve ())
   | _ -> ()
