@@ -6550,8 +6550,28 @@ let test_delete_inverse_includes_property_value_children () =
   check "restore payload includes the property-value child"
     (List.mem value_uuid insert_uuids)
 
+let test_undo_restores_a_bullet_between_numbered_lists () =
+  let attr = "logseq.property/order-list-type" in
+  let conn = create_conn_with_blocks
+      ~pages_and_blocks:[{page = {default_page with pg_title = Some "Ordered"};
+        blocks = List.map (fun title -> {default_block with b_title = Some title})
+          ["First"; "Separator"; "Second"]}] () in
+  List.iter (fun title ->
+    let block = find_block conn title in
+    Outliner_property.set_block_property conn
+      (Wire.Array [Wire.Keyword "block/uuid"; Wire.Uuid (uuid_of block)])
+      attr (Wire.String "number")) ["First"; "Second"];
+  let separator = find_block conn "Separator" in
+  ignore (undo_delete_blocks_bang conn separator);
+  check "undo restores the bullet without inheriting list style"
+    (Plain_value.order_list_type (entity_by_uuid_exn conn (uuid_of separator)) = None);
+  check "the ordered list after the restored bullet starts at one"
+    (Plain_value.order_list_index (find_block conn "Second") "number" = Some (Wire.Int 1))
+
 let cut_paste_undo_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "undo-delete-restores-all-property-types" `Quick test_undo_delete_restores_all_property_types;
+    Alcotest.test_case "undo-restores-a-bullet-between-numbered-lists" `Quick
+      test_undo_restores_a_bullet_between_numbered_lists;
     Alcotest.test_case "delete-inverse-includes-property-value-children" `Quick test_delete_inverse_includes_property_value_children ]
 
 (* ========== src/test/logseq/outliner/page_updated_at_test.cljs ==========

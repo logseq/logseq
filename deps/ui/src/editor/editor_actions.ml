@@ -1288,10 +1288,11 @@ let split_at_cursor uuid =
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
       if drop_own_order_list uuid b buf parent then (
-        with_focus_after ~restore:(Some e) uuid 0
-          (Ops.apply_parsed_and_refresh
-             ~rest:[Ops.remove_block_property uuid "logseq.property/order-list-type"]
-             [uuid, buf]))
+        let remove = Ops.remove_block_property uuid "logseq.property/order-list-type" in
+        let apply =
+          if buffer_needs_save uuid buf then Ops.apply_parsed_and_refresh ~rest:[remove] [uuid, buf]
+          else Ops.apply_and_refresh [remove] in
+        with_focus_after ~restore:(Some e) uuid 0 apply)
       else if outdent_empty_last_child uuid e parent then ()
       else
         let pos = max 0 (min pos (String.length buf)) in

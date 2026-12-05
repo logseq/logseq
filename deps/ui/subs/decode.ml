@@ -96,9 +96,9 @@ let nest_get_blocks (pair : Wire.t) : Wire.t option =
 ;;
 
 let order_list_type_of_wire (w : Wire.t) : string option =
-  match prop_label w "logseq.property/order-list-type" with
-  | Some s -> Some (String.lowercase_ascii s)
-  | None -> None
+  match Wire.map_get_string w "block.temp/order-list-type" with
+  | Some _ as label -> label
+  | None -> Option.map String.lowercase_ascii (prop_label w "logseq.property/order-list-type")
 ;;
 
 (* block.temp/reactions — raw {emoji-id} entity maps grouped by emoji

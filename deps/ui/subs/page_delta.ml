@@ -394,7 +394,6 @@ let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
                   { n with
                     Model.block_children = c.Model.block_children
                   ; block_order_index = c.Model.block_order_index
-                  ; block_order_marker = c.Model.block_order_marker
                   }
                 in
                 (* wire records are rebuilt whole, so an unchanged block

@@ -769,11 +769,40 @@ let () =
     let* () = B.new_block env "second" in
     let* second = Util.wait_editing_uuid env in
     let second = Option.get second in
-    let marker id index =
+    let marker id value =
       E2e_assert.to_have_text_re (Pw.q env ("#dot-" ^ id ^ " label"))
-        (Js.Re.fromString (Printf.sprintf "^%d[.]$" index)) in
-    let* () = marker first 1 in
-    let* () = marker second 2 in
+        (Js.Re.fromString ("^" ^ value ^ "[.]$")) in
+    let* () = marker first "1" in
+    let* () = marker second "2" in
+    let* () = K.press_in_editor env "Tab" in
+    let* () = marker second "a" in
+    let* () = B.new_block env "third" in
+    let* third = Util.wait_editing_uuid env in
+    let third = Option.get third in
+    let* () = marker third "b" in
+    let edit uuid =
+      let* _ = Api.ls_api_call env "editor.editBlock" [| Api.str uuid |] in
+      Pw.wait_for env ("#edit-block-" ^ uuid ^ ":visible") in
+    let* () = edit first in
+    let* () = Util.input_command env "Number children" in
+    let* () = wait_order_list env second false in
+    let* () = wait_order_list env third false in
+    let* () = Util.input_command env "Number children" in
+    let* () = marker second "a" in
+    let* () = marker third "b" in
+    let* () = edit second in
+    let* () = Util.move_cursor_to_start env in
+    let* () = K.press_in_editor env "Backspace" in
+    let* () = wait_order_list env second false in
+    let* () = marker third "a" in
+    let* () = edit first in
+    let* () = Util.input_command env "Number children" in
+    let* () = marker second "a" in
+    let* () = marker third "b" in
+    let* _ = Api.ls_api_call env "editor.removeBlock" [| Api.str third |] in
+    let* () = edit second in
+    let* () = K.press_in_editor env "Shift+Tab" in
+    let* () = marker second "2" in
     let* plain = Api.ls_api_call env "editor.insertBlock"
       [| Api.str second; Api.str "Separate bullet";
          Api.obj ["sibling", Api.bool true; "autoOrderedList", Api.bool false] |] in
@@ -781,8 +810,8 @@ let () =
     let* () = wait_order_list env plain false in
     let* () = Util.exit_edit env in
     let* () = Pw.refresh env in
-    let* () = marker first 1 in
-    let* () = marker second 2 in
+    let* () = marker first "1" in
+    let* () = marker second "2" in
     let* () = wait_order_list env plain false in
     Fixtures.validate_graph env)
 

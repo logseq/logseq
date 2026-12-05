@@ -3912,14 +3912,18 @@ let test_editor_actions () =
   let ordered = Option.get (Editor_state.find "top") in
   let unordered = Option.get (Editor_state.find "p1") in
   let top_level = lazy (Some (None, 0)) in
+  let numbered_parent = {ordered with Model.block_children = [ordered; ordered]} in
+  let nested index = lazy (Some (Some numbered_parent, index)) in
   check "drop_own_order_list ok"
-    (Editor_actions.drop_own_order_list ordered "  " top_level);
-  check "drop_own_order_list parent ordered"
-    (not (Editor_actions.drop_own_order_list ordered "  " (lazy (Some (Some ordered, 0)))));
+    (Editor_actions.drop_own_order_list "top" ordered "  " top_level);
+  check "a trailing empty numbered child can outdent"
+    (not (Editor_actions.drop_own_order_list "top" ordered "  " (nested 1)));
+  check "an empty numbered child before another item exits the list in place"
+    (Editor_actions.drop_own_order_list "top" ordered "  " (nested 0));
   check "drop_own_order_list nonempty"
-    (not (Editor_actions.drop_own_order_list ordered "text" top_level));
+    (not (Editor_actions.drop_own_order_list "top" ordered "text" top_level));
   check "drop_own_order_list no prop"
-    (not (Editor_actions.drop_own_order_list unordered "  " top_level));
+    (not (Editor_actions.drop_own_order_list "p1" unordered "  " top_level));
   check "library_context false" (not (Editor_actions.library_context ()));
   set_page
     (Some { (page []) with Model.page_is_library = true });
