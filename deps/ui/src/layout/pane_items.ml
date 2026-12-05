@@ -59,11 +59,11 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
 
 let load_pane st leaf_id tab_id payload =
   let key = (leaf_id, tab_id) in
-  if (not (Hashtbl.mem items key)) && not (Hashtbl.mem loading key) then (
-    Hashtbl.replace loading key ();
+  if (not (Hashtbl.mem items key)) && not (Hashtbl.mem loading key) then
     match st.Layout_state.repo with
     | None -> ()
     | Some repo ->
+        Hashtbl.replace loading key ();
         ignore
           (let* item = item_of_payload repo payload in
            Hashtbl.remove loading key;
@@ -73,7 +73,7 @@ let load_pane st leaf_id tab_id payload =
                 Runtime.signal_set st.Layout_state.gen
                   (Runtime.signal_get st.Layout_state.gen + 1)
             | _ -> ());
-           Js.Promise.resolve ()))
+           Js.Promise.resolve ())
 
 let ensure_loads st =
   let layout = Runtime.signal_get st.Layout_state.layout in
@@ -87,9 +87,39 @@ let ensure_loads st =
   List.iter walk layout.strip;
   List.iter (fun (f : L.floating) -> walk f.flo_leaf) layout.floating
 
+let refresh_all st =
+  match st.Layout_state.repo with
+  | None -> ()
+  | Some repo ->
+      let keys = Hashtbl.fold (fun k _ acc -> k :: acc) items [] in
+      List.iter
+        (fun key ->
+          match Hashtbl.find_opt items key with
+          | None -> ()
+          | Some it ->
+              if not (Hashtbl.mem loading key) then (
+                Hashtbl.replace loading key ();
+                ignore
+                  (let* fresh = Sidebar_state.refresh_item repo it in
+                   Hashtbl.remove loading key;
+                   if st.Layout_state.repo = Some repo then (
+                     let leaf_id, tab_id = key in
+                     Hashtbl.replace items key
+                       (rekey_item leaf_id tab_id fresh);
+                     Runtime.signal_set st.Layout_state.gen
+                       (Runtime.signal_get st.Layout_state.gen + 1));
+                   Js.Promise.resolve ()))
+        )
+        keys
+
+let hook_installed = ref false
+
 (* follow graph switches: pane content is per-repo *)
 let init st =
   ignore
     (Signal.subscribe ~emit_initial:true (Signal.value st.Layout_state.layout)
        (fun _ -> ensure_loads st));
+  if not !hook_installed then (
+    hook_installed := true;
+    ignore (Runtime.on_sync (fun _affected -> refresh_all st)));
   ensure_loads st

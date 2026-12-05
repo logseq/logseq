@@ -57,7 +57,7 @@ let payload_title item payload =
       | L.Plugin (id, _) -> id
       | L.Browser url -> url
       | L.Terminal _ -> "terminal"
-      | L.Page _ | L.Block _ -> "…")
+      | L.Page _ | L.Block _ -> "...")
 
 let close_btn ~key ~on_press =
   Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
@@ -141,7 +141,12 @@ let blocks_body ~key scope (it : Sidebar_state.item) =
            [ Ui_components.Prop.position `relative
            ; Ui_components.Prop.padding_bottom 32 ]
            (column ~key:("inner-" ^ key) ~gap:16 ~style_class:"page-inner"
-              ((match it.Sidebar_state.breadcrumb, it.Sidebar_state.kind with
+              ((match it.Sidebar_state.kind with
+                | "page" when it.Sidebar_state.title <> "" ->
+                    [ text ~key:("ptitle-" ^ key) ~value:it.Sidebar_state.title
+                        ~font_size:"24px" ~font_weight:600 ~padding_horizontal:8 [] ]
+                | _ -> [])
+               @ (match it.Sidebar_state.breadcrumb, it.Sidebar_state.kind with
                 | [], _ -> []
                 | crumbs, "block" ->
                     [ row ~key:("crumbs-" ^ key) ~gap:4 ~padding_horizontal:8
