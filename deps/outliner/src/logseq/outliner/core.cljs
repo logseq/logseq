@@ -1212,7 +1212,8 @@
                            :or {update-timestamps? true}}]
   {:pre [(seq blocks)]}
   (when (m/validate block-map-or-entity target-block)
-    (let [blocks (cond->>
+    (let [clipboard-copy? (and (= :paste outliner-op) (false? ordered-list?) (not keep-uuid?))
+          blocks (cond->>
                  (keep (fn [b]
                          (if-let [eid (or (:db/id b)
                                           (when-let [id (:block/uuid b)]
@@ -1221,7 +1222,10 @@
                                                 b
                                                 (d/entity db eid))]
                                       (merge
-                                       (into {} e)
+                                       (cond-> (into {} e)
+                                         ;; A clipboard snapshot without a list type represents a bullet.
+                                         (and clipboard-copy? (not (de/entity? b)))
+                                         (dissoc :logseq.property/order-list-type))
                                        {:db/id (:db/id e)
                                         :block/title (or (:block/raw-title e) (:block/title e))}
                                        b)

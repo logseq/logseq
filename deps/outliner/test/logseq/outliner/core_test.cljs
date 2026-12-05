@@ -760,11 +760,13 @@
           report (db-test/find-block-by-content @conn "report")
           photo (db-test/find-block-by-content @conn "photo")
           target (db-test/find-block-by-content @conn "target")
+          copied-blocks [(assoc (clipboard-asset-block report) :logseq.property/order-list-type "number")
+                         (clipboard-asset-block photo)]
+          list-type-id (:db/id (:logseq.property/order-list-type report))
+          _ (d/transact! conn [[:db/retract (:db/id report) :logseq.property/order-list-type list-type-id]
+                               [:db/add (:db/id photo) :logseq.property/order-list-type list-type-id]])
           _ (outliner-core/insert-blocks!
-             conn
-             [(assoc (clipboard-asset-block report) :logseq.property/order-list-type "number")
-              (clipboard-asset-block photo)]
-             target
+             conn copied-blocks target
              {:sibling? true
               :outliner-op :paste
               :ordered-list? false
