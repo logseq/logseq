@@ -6,7 +6,7 @@ type selector = Id of int | Kind of string | Identifier of string
 type command =
   | Tree of selector list * bool
   | State
-  | Click of selector list
+  | Click of selector list * int
   | Type of string
   | Keypress of string * string list
   | Navigate of string
@@ -60,7 +60,11 @@ let parse line =
   | "click" | "activate" ->
       let target = selectors (required "target") in
       if target = [] then invalid "A click requires a selector";
-      Click target
+      let button = match field "button" with
+        | None -> 1
+        | Some (`Int i) when i >= 1 && i <= 3 -> i
+        | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
+      Click (target, button)
   | "type" -> Type (string (required "text"))
   | "key" ->
       let modifiers = match field "modifiers" with

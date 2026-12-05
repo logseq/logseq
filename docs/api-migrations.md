@@ -21,6 +21,18 @@ SSE-style streams can observe small chunks while the response remains open,
 and complete UTF-8 bytes buffered before a timeout or transport error are
 delivered before the terminal error event.
 
+## Chrome contribution invocation payloads
+
+Chrome contribution handlers registered through
+`Editor.registerBlockContextMenuItem` (and the other chrome kinds) now receive
+the invocation event payload the host passes to the registered callback.
+Block-context-menu invocations carry `{blockUuid}` for the context block;
+payload-free kinds (toolbar, shortcut, command palette) pass `undefined`.
+Previously the portable QuickJS SDK dropped the second callback argument, so
+handlers always observed `undefined`. No plugin changes are required: handlers
+that ignored the argument are unaffected, and handlers that expected the
+documented event now receive it.
+
 ## Portable plugin network capability
 
 Portable QuickJS plugins can declare the `network` capability together with a
