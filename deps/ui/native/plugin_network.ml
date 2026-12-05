@@ -11,35 +11,58 @@ open Plugin_protocol
 
 let emit_event = ref (fun (_ : string) (_ : Json.t) -> ())
 
+let response_header_wire_bytes (name, value) =
+  String.length name + utf8_byte_length value + 4
+
+let valid_response_header (name, value) =
+  name <> "" && valid_utf8 name && valid_utf8 value
+  && String.length name <= max_network_header_name_bytes
+  && utf8_byte_length value <= max_network_header_value_bytes
+
 let valid_response_headers headers =
   let wire_bytes =
-    List.fold_left
-      (fun total (name, value) -> total + String.length name + utf8_byte_length value + 4)
-      0 headers
+    List.fold_left (fun total header -> total + response_header_wire_bytes header) 0 headers
   in
   List.length headers <= max_network_header_count
   && wire_bytes <= max_network_response_headers_bytes
-  && List.for_all
-       (fun (name, value) ->
-         name <> "" && valid_utf8 name && valid_utf8 value
-         && String.length name <= max_network_header_name_bytes
-         && utf8_byte_length value <= max_network_header_value_bytes)
-       headers
+  && List.for_all valid_response_header headers
+
+(* Response metadata must fit the plugin wire budget, but real-world sites
+   routinely carry multi-kilobyte policy headers (github.com's CSP is over
+   4 KiB). Those headers are optional metadata, not evidence that the response
+   itself is malformed: omit entries that cannot cross the wire and truncate
+   the tail deterministically instead of failing the whole fetch. The status
+   line remains strict; content-type ordinarily survives because it is one of
+   the first response headers. *)
+let response_headers_for_wire headers =
+  let rec loop count wire_bytes kept = function
+    | [] -> List.rev kept
+    | header :: rest ->
+        let item_bytes = response_header_wire_bytes header in
+        if count < max_network_header_count
+           && wire_bytes + item_bytes <= max_network_response_headers_bytes
+           && valid_response_header header
+        then loop (count + 1) (wire_bytes + item_bytes) (header :: kept) rest
+        else loop count wire_bytes kept rest
+  in
+  loop 0 0 [] headers
 
 let valid_response_status status = status >= 100 && status <= 599
 
 let response_of_lui response body_cap =
   if not (valid_utf8 response.Lui_plugin_fetch.body) then Error Runtime_failure
   else if utf8_byte_length response.Lui_plugin_fetch.body > body_cap then Error Resource_limit
-  else if not (valid_response_status response.Lui_plugin_fetch.status)
-          || not (valid_response_headers response.Lui_plugin_fetch.headers)
-  then Error Runtime_failure
   else
-    Ok
-      { network_status = response.Lui_plugin_fetch.status
-      ; network_response_headers = response.Lui_plugin_fetch.headers
-      ; network_response_body = response.Lui_plugin_fetch.body
-      }
+    let headers = response_headers_for_wire response.Lui_plugin_fetch.headers in
+    if not (valid_response_status response.Lui_plugin_fetch.status)
+       || not (valid_response_headers headers)
+    then Error Runtime_failure
+    else
+      Ok
+        { network_status = response.Lui_plugin_fetch.status
+        ; network_response_headers = headers
+        ; network_response_body = response.Lui_plugin_fetch.body
+        }
 
 let perform_request request ~body_cap ~timeout_ms =
   match validate_network_request request with
@@ -287,7 +310,7 @@ let run_stream_progressive stream request =
       match status_of_header_block raw with
       | Some status when status >= 100 && status < 200 -> ()
       | Some status ->
-          let headers = Lui_plugin_fetch.Private.parse_headers raw in
+          let headers = response_headers_for_wire (Lui_plugin_fetch.Private.parse_headers raw) in
           if not (valid_response_status status) || not (valid_response_headers headers) then
             fail "invalid response metadata"
           else begin
@@ -359,22 +382,24 @@ let run_stream_buffered stream request =
         emit stream "error" [ "error", Json.String "response body is not valid UTF-8" ];
         remove_stream stream
       end
-      else if not (valid_response_status response.Lui_plugin_fetch.status)
-              || not (valid_response_headers response.Lui_plugin_fetch.headers)
-      then begin
-        emit stream "error" [ "error", Json.String "invalid response metadata" ];
-        remove_stream stream
-      end
-      else begin
-        let truncated = utf8_byte_length response.Lui_plugin_fetch.body > max_network_stream_bytes in
-        let body =
-          if truncated then utf8_prefix response.Lui_plugin_fetch.body max_network_stream_bytes
-          else response.Lui_plugin_fetch.body
-        in
-        emit stream "response"
-          [ "status", Json.Number (float_of_int response.Lui_plugin_fetch.status)
-          ; "headers", network_headers_value response.Lui_plugin_fetch.headers
-          ];
+      else
+        let headers = response_headers_for_wire response.Lui_plugin_fetch.headers in
+        if not (valid_response_status response.Lui_plugin_fetch.status)
+           || not (valid_response_headers headers)
+        then begin
+          emit stream "error" [ "error", Json.String "invalid response metadata" ];
+          remove_stream stream
+        end
+        else begin
+          let truncated = utf8_byte_length response.Lui_plugin_fetch.body > max_network_stream_bytes in
+          let body =
+            if truncated then utf8_prefix response.Lui_plugin_fetch.body max_network_stream_bytes
+            else response.Lui_plugin_fetch.body
+          in
+          emit stream "response"
+            [ "status", Json.Number (float_of_int response.Lui_plugin_fetch.status)
+            ; "headers", network_headers_value headers
+            ];
         List.iter
           (fun chunk -> emit stream "chunk" [ "chunk", Json.String chunk ])
           (utf8_chunks body max_network_stream_chunk_bytes);
