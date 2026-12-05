@@ -1726,7 +1726,7 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
                then close ();
                Js.Promise.resolve ())
            in
-           let initial, on_search =
+           let initial_choices, search_nodes =
             node_items_source ~block ~block_uuid:ctx.block_uuid ~prop ~on_pick
            in
            let clear_item current =
@@ -1759,11 +1759,14 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
              let value = Option.value (D.getf (D.untag current) ident) ~default:W.Nil in
              let* keys = reference_keys value in
              if alive () then Runtime.signal_set selected keys;
-             let* items = initial in
+             let* items = initial_choices in
              Js.Promise.resolve
                (match clear_item value with
-                | Some item -> items @ [ item ]
+                | Some item -> List.take 99 items @ [ item ]
                 | None -> items)
+           in
+           let on_search q =
+             if String.trim q = "" then initial else search_nodes q
            in
            (picker_content ~selected_keys:(Signal.value selected)
               ~multiple_choices:many
