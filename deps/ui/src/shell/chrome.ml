@@ -744,7 +744,7 @@ let header_breadcrumb_items (m : Model.t) =
       @ [ "leaf", page.page_title, href page.page_uuid ]
   | _ -> []
 
-let header (ms : Model.t Signal.signal) =
+let header (ms : Model.t Signal.signal) ~(tabs : t) =
   if Ui_services.env_publishing () then
     row ~accessibility_identifier:"head" ~style_class:"cp__header"
       ~gap:12 ~cross:`center
@@ -767,16 +767,20 @@ let header (ms : Model.t Signal.signal) =
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
         [ Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
-          (row ~key:"head-crumb" ~grow:1. ~min_width:0
-            [ reactive
+          (row ~key:"head-mid" ~grow:1. ~min_width:0 ~cross:`center ~gap:8
+            [ tabs
+            ; reactive
                 ~equal:(fun a b ->
                   (a.Model.route = b.Model.route && a.route_page == b.route_page)
                   || header_breadcrumb_items a = header_breadcrumb_items b)
                 (fun m ->
-                  row ~key:"head-bc" ~grow:1. ~min_width:0 ~cross:`center
+                  row ~key:"head-bc" ~min_width:0 ~cross:`center
                     (Page.breadcrumb_row ~padding_vertical:0 (header_breadcrumb_items m)))
                 ms ])
-        ; row ~key:"head-acts" ~cross:`center
+        ; (* plugin toolbar icons and window actions keep a clear gap
+             from the tab strip — the visual grouping boundary *)
+          Ui_components.with_props [ Ui_components.Prop.padding_left 16 ]
+          (row ~key:"head-acts" ~cross:`center
             [ recent_slider ms; document_mode_button
             ; (* cljs header.cljs: inside the same rtc-indicator-visible?
                  gate — collaborators then the cloud indicator *)
@@ -793,7 +797,7 @@ let header (ms : Model.t Signal.signal) =
               Left_sidebar_view.plugins_toolbar ms
             ; (* cljs: (when (util/electron?) (back-and-forward)) *)
               back_and_forward_if_electron ()
-            ; dots_button; right_toggle_button ms ]
+            ; dots_button; right_toggle_button ms ])
         ])
     ]
 
@@ -1192,7 +1196,7 @@ let shell (ms : Model.t Signal.signal) : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ header ms
+                        [ header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
                         ; Layout_view.render lst
                             ~main_content:(main_content ms) ]))))
             (right_sidebar ms)

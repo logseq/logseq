@@ -382,7 +382,8 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
   column ~key ~grow:1. ~min_height:0 ~min_width:0
     ~style_class:"ls-pane"
     ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
-    ([ tab_strip st leaf ]
+    ([ (if is_main then box ~key:(key ^ "-ts-x") ~height:0 ~display:`none []
+        else tab_strip st leaf) ]
      @ [
          (if is_main then main_content
           else
@@ -390,6 +391,17 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
             | Some tab -> pane_body st leaf tab
             | None -> box ~key:(key ^ "-empty") ~grow:1. []);
        ])
+
+(* the main leaf's tab strip, mounted in the window header *)
+let main_tab_strip st : t =
+  reactive
+    (fun (layout : L.t) _gen ->
+      let cols = L.columns layout in
+      match cols with
+      | (l :: _) :: _ -> tab_strip st l
+      | _ -> box ~key:"mts-empty" ~height:0 ~display:`none [])
+    (Signal.value st.Layout_state.layout)
+    (Signal.value st.Layout_state.gen)
 
 (* public entry: render the whole tiling area. [main_content] is the
    route-driven view chrome already builds; it is embedded as the main
