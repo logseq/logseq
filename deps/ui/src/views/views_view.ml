@@ -918,7 +918,7 @@ let configured_query ~(page : Model.page) query : t =
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
   let refresh () =
-    if Ui_effect.alive ctx.Lui_ui.ui_scope && not (Runtime.signal_get collapsed) then
+    if Ui_effect.alive ctx.Lui_ui.ui_scope then
       Views_query.run ~page_title:page.page_title ~built_in:true inst
         (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst) in
   refresh_ref := refresh;
@@ -1009,12 +1009,17 @@ let configured_query ~(page : Model.page) query : t =
                           | _ -> query_content inst s)
                         (sig_of inst) ]) ] ])
   in
-  (* the shell renders unconditionally: a collapsed query never executes
-     (folded queries must not query), so gating the shell on results
-     would remove the caret the user needs to expand it — and primed
-     queries carry their rows in the first frame regardless *)
-  (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
-     [ header; results ]))
+  (* journal configured queries hide entirely while empty — they exist to
+     surface matching tasks, so a zero-result one is pure noise. The query
+     still executes and re-appears the moment rows land; expansion state is
+     instance state, independent of visibility *)
+  reactive
+    (fun s ->
+      if s.V.query_rows = [] && s.V.query_scalar_rows = [] then Logseq_el.nothing
+      else
+        column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
+          [ header; results ])
+    (sig_of inst))
 
 let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending = !(inst.V.pending_query_source) in
