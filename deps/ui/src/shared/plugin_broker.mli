@@ -39,6 +39,12 @@ type asset_services = {
   asset_list : string -> (string list, Plugin_protocol.error) result Ui_task.t;
   asset_delete : string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
+type network_services = {
+  network_fetch : allow_private:bool -> Plugin_protocol.network_request ->
+    (Plugin_protocol.network_response, Plugin_protocol.error) result Ui_task.t;
+  network_fetch_stream : Plugin_protocol.plugin_id -> allow_private:bool -> Plugin_protocol.network_request ->
+    ((int * (unit -> unit)), Plugin_protocol.error) result Ui_task.t;
+}
 
 val create : unit -> t
 val open_session : t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability list -> session
@@ -88,6 +94,7 @@ val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) r
 val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
+val network_services_hook : (unit -> network_services option) ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list

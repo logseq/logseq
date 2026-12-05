@@ -69,6 +69,12 @@ let cases = [
     (Error Permission_denied);
   case ~grants:[Editor_read] "command capability required"
     {|export function run() { return []; }|} (Error Permission_denied);
+  case ~grants:[Editor_command; Network { network_domains = ["api.example.com"]; network_private = false }] "host network fetch typed roundtrip"
+    {|export async function run(host) {
+      const response = await host.networkFetch({url:"https://api.example.com/v1/chat",method:"POST",headers:{authorization:"Bearer test"},body:"{}"});
+      if (response.status !== 200 || response.body !== "{\"ok\":true}") throw new Error("network response");
+      return [];
+    }|} (Ok []);
   case "no UI source execution"
     {|export function run() { return [{kind:"eval",text:"anything"}]; }|} (Error Unsupported);
   case "unknown fields rejected"
@@ -197,7 +203,193 @@ let execute case =
         if case.repeat && invoke () <> Ok [] then failwith "First invocation failed";
         invoke ())
 
+let network_probe () =
+  let request_value ?(url = "https://api.example.com/v1/chat") ?body () =
+    Json.Object
+      ( [ "url", Json.String url
+        ; "method", Json.String "POST"
+        ; "headers", Json.Object [ "authorization", Json.String "Bearer test" ] ]
+      @ match body with None -> [] | Some body -> [ "body", Json.String body ] )
+  in
+  let decoded = get (decode_network_request (request_value ())) in
+  let network_grant ?(private_network = false) domains =
+    Network { network_domains = domains; network_private = private_network }
+  in
+  if decoded.network_host <> "api.example.com" then failwith "network host parsing failed";
+  if network_domain_matches "*.example.com" "example.com" then failwith "wildcard matched apex domain";
+  if not (network_domain_matches "*.example.com" "api.example.com") then failwith "wildcard rejected subdomain";
+  if decode_network_request (request_value ~url:"https://example.com\\evil.invalid/" ()) <> Error Invalid_request then
+    failwith "ambiguous authority accepted";
+  if decode_network_request (request_value ~url:"https://éxample.com/" ()) <> Error Invalid_request then
+    failwith "non-ASCII authority accepted";
+  if decode_network_request (request_value ~url:"file:///etc/passwd" ()) <> Error Invalid_request then
+    failwith "non-http URL accepted";
+  if decode_network_request (request_value ~url:"https://user@example.com/x" ()) <> Error Invalid_request then
+    failwith "userinfo URL accepted";
+  if decode_network_request (request_value ~body:(String.make (max_network_body_bytes + 1) 'x') ()) <> Error Resource_limit then
+    failwith "oversized network body accepted";
+  if utf8_byte_length "é" <> 2 || utf8_byte_length "🦉" <> 4 then
+    failwith "native UTF-8 byte length miscounted";
+  List.iter
+    (fun host ->
+      if not (network_private_host host) then failwith ("private network host accepted as public: " ^ host))
+    [ "127.0.0.1"; "127.1"; "0x7f000001"; "0177.1"; "2130706433"; "10.0.0.1"; "172.16.0.1"; "192.168.0.1"
+    ; "169.254.0.1"; "0.0.0.0"; "[::]"; "[::1]"; "[fe80::1]"; "[fc00::1]"; "[64:ff9b::a00:1]"
+    ; "[::ffff:127.0.0.1]"; "localhost"; "printer"; "example.local"; "router.home.arpa" ];
+  List.iter
+    (fun host ->
+      if network_private_host host then failwith ("public network host classified as private: " ^ host))
+    [ "api.example.com"; "8.8.8.8"; "1.1.1.1"; "172.32.0.1"; "100.128.0.1"; "[2606:4700:4700::1111]"; "example.com" ];
+
+  let manifest_with capabilities network =
+    Plugin_manifest.validate
+      (Json.Object
+         ( [ "id", Json.String "network-probe"
+           ; "name", Json.String "Network probe"
+           ; "version", Json.String "1.0.0"
+           ; "main", Json.String "main.js"
+           ; "capabilities", Json.Array (Array.of_list (List.map (fun name -> Json.String name) capabilities)) ]
+         @ network ))
+  in
+  (match manifest_with [ "network" ]
+     [ "network", Json.Object [ "domains", Json.Array [| Json.String "API.EXAMPLE.com" |] ] ] with
+   | Ok manifest when manifest.Plugin_manifest.capabilities = [network_grant [ "api.example.com" ]] -> ()
+   | _ -> failwith "network manifest domains not validated");
+  if manifest_with [ "network" ] [] <> Error (Plugin_manifest.Invalid_field "network") then
+    failwith "network capability without domains accepted";
+  (match manifest_with [ "network" ]
+     [ "network", Json.Object
+         [ "domains", Json.Array [| Json.String "API.EXAMPLE.com" |]
+         ; "privateNetwork", Json.Bool true ] ] with
+   | Ok manifest when manifest.Plugin_manifest.capabilities = [network_grant ~private_network:true [ "api.example.com" ]] -> ()
+   | _ -> failwith "network manifest private opt-in not validated");
+  if manifest_with [ "network" ]
+     [ "network", Json.Object
+         [ "domains", Json.Array [| Json.String "example.com" |]
+         ; "privateNetwork", Json.String "yes" ] ]
+     <> Error (Plugin_manifest.Invalid_field "network") then
+    failwith "non-boolean privateNetwork accepted";
+  if manifest_with [ "network" ]
+     [ "network", Json.Object
+         [ "domains", Json.Array [| Json.String "example.com" |]
+         ; "private-network", Json.Bool true ] ]
+     <> Error (Plugin_manifest.Invalid_field "network") then
+    failwith "unknown network object key accepted";
+  if manifest_with []
+     [ "network", Json.Object [ "domains", Json.Array [| Json.String "example.com" |] ] ]
+     <> Error (Plugin_manifest.Invalid_field "network") then
+    failwith "network configuration without capability accepted";
+
+  let broker = Plugin_broker.create () in
+  let plugin = get (plugin_id "network-probe") in
+  let services : Plugin_broker.services =
+    { get_editing_context = (fun () -> Ui_task.resolve (Ok context)); current = (fun () -> true) }
+  in
+  let opened_session grants = Plugin_broker.open_session broker plugin grants in
+  let invocation session = Plugin_broker.begin_invocation broker session services in
+  let settle task =
+    let observed = observe task in
+    flush ();
+    Option.get !observed
+  in
+  let response =
+    { network_status = 200
+    ; network_response_headers = [ "content-type", "application/json" ]
+    ; network_response_body = "{\"ok\":true}"
+    }
+  in
+  let started = ref false in
+  let fetch_private = ref None in
+  let stream_private = ref None in
+  let services_hook = !Plugin_broker.network_services_hook in
+  Plugin_broker.network_services_hook :=
+    (fun () ->
+      Some
+        { Plugin_broker.network_fetch =
+            (fun ~allow_private _ ->
+              fetch_private := Some allow_private;
+              Ui_task.resolve (Ok response))
+        ; network_fetch_stream =
+            (fun _plugin ~allow_private _request ->
+              stream_private := Some allow_private;
+              Ui_task.resolve (Ok (42, fun () -> started := true)))
+        });
+  Fun.protect
+    ~finally:(fun () -> Plugin_broker.network_services_hook := services_hook)
+    (fun () ->
+      let allowed_session = opened_session [network_grant [ "*.example.com" ]] in
+      let allowed_invocation = invocation allowed_session in
+      (match settle (Plugin_broker.dispatch broker allowed_session allowed_invocation (Network_fetch decoded)) with
+       | Ok (Network_response reply) when reply.network_status = 200 -> ()
+       | _ -> failwith "allowed network fetch rejected");
+
+      let denied_session = opened_session [network_grant [ "other.example.com" ]] in
+      let denied_invocation = invocation denied_session in
+      if settle (Plugin_broker.dispatch broker denied_session denied_invocation (Network_fetch decoded)) <> Error Permission_denied then
+        failwith "network domain allowlist not enforced";
+
+      let stream_session = opened_session [network_grant [ "*.example.com" ]] in
+      let stream_invocation = invocation stream_session in
+      (match settle (Plugin_broker.dispatch broker stream_session stream_invocation (Network_fetch_stream decoded)) with
+       | Ok (Network_stream_started 42) -> ()
+       | _ -> failwith "stream registration failed");
+      if !started then failwith "stream started before invocation retirement";
+      Plugin_broker.cancel broker stream_invocation;
+      if not !started then failwith "stream start hook did not run at invocation retirement";
+      if !fetch_private <> Some false || !stream_private <> Some false then
+        failwith "public network request did not use the default private policy";
+
+      let loopback = get (decode_network_request (request_value ~url:"http://127.0.0.1:8787/v1" ())) in
+      let private_denied_session = opened_session [network_grant [ "*" ]] in
+      let private_denied_invocation = invocation private_denied_session in
+      if settle (Plugin_broker.dispatch broker private_denied_session private_denied_invocation (Network_fetch loopback))
+         <> Error Permission_denied then
+        failwith "loopback fetch allowed without privateNetwork opt-in";
+      if settle (Plugin_broker.dispatch broker private_denied_session private_denied_invocation (Network_fetch_stream loopback))
+         <> Error Permission_denied then
+        failwith "loopback stream allowed without privateNetwork opt-in";
+
+      let wrong_domain_session = opened_session [network_grant ~private_network:true [ "example.com" ]] in
+      let wrong_domain_invocation = invocation wrong_domain_session in
+      if settle (Plugin_broker.dispatch broker wrong_domain_session wrong_domain_invocation (Network_fetch loopback))
+         <> Error Permission_denied then
+        failwith "privateNetwork bypassed the domain allowlist";
+
+      let private_session = opened_session [network_grant ~private_network:true [ "*" ]] in
+      let private_invocation = invocation private_session in
+      (match settle (Plugin_broker.dispatch broker private_session private_invocation (Network_fetch loopback)) with
+       | Ok (Network_response reply) when reply.network_status = 200 -> ()
+       | _ -> failwith "loopback fetch rejected despite privateNetwork opt-in");
+      if !fetch_private <> Some true then failwith "buffered transport did not receive private opt-in";
+      started := false;
+      (match settle (Plugin_broker.dispatch broker private_session private_invocation (Network_fetch_stream loopback)) with
+       | Ok (Network_stream_started 42) -> ()
+       | _ -> failwith "loopback stream rejected despite privateNetwork opt-in");
+      if !stream_private <> Some true then failwith "streaming transport did not receive private opt-in";
+      Plugin_broker.cancel broker private_invocation;
+
+      Plugin_broker.close_session broker private_session;
+      Plugin_broker.close_session broker wrong_domain_session;
+      Plugin_broker.close_session broker private_denied_session;
+      Plugin_broker.close_session broker stream_session;
+      Plugin_broker.close_session broker denied_session;
+      Plugin_broker.close_session broker allowed_session);
+  Printf.printf "PASS network validation and broker probes\n%!"
+
 let () =
+  network_probe ();
+  Plugin_broker.network_services_hook :=
+    (fun () ->
+      Some
+        { Plugin_broker.network_fetch =
+            (fun ~allow_private:_ _ ->
+              Ui_task.resolve
+                (Ok { network_status = 200
+                    ; network_response_headers = [ "content-type", "application/json" ]
+                    ; network_response_body = "{\"ok\":true}"
+                    }))
+        ; network_fetch_stream = (fun _plugin ~allow_private:_ _request -> Ui_task.resolve (Error Unsupported))
+        });
   List.iter (fun case ->
     let result = execute case in
     if result <> case.expected then

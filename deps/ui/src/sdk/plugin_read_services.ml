@@ -51,12 +51,17 @@ let checked_json convert value =
   | Ok () -> json
   | Error error -> raise (Rejected error)
 
-let capture_editor ~id =
+let capture_editor_impl ?selected_override ~id () =
   let snapshot = Runtime.model () in
   let generation = !(Runtime.load_gen) in
   let editing = Option.map (fun editor ->
     editor, Editor_actions.live_buffer editor.Editor_state.uuid) (Editor_state.editing ()) in
-  let selected = Editor_actions.selected_uuids () in
+  (* Command invocation can capture the user's selection before the host
+     opens chrome whose focus side effects collapse it. The live selection
+     still guards write coherence; the override is only the point-in-time
+     selection exposed to reads. *)
+  let live_selected = Editor_actions.selected_uuids () in
+  let selected = Option.value ~default:live_selected selected_override in
   let selection_scope = Editor_state.selection_scope () in
   let today = Dates.today () in
   let editing_current () =
@@ -67,6 +72,24 @@ let capture_editor ~id =
         && before.scope = after.scope && before.model == after.model
         && Editor_actions.live_buffer after.uuid = text
     | _ -> false
+  in
+  (* Plugin "current page" reads follow the host's page-menu semantics:
+     the journals home routes mean today's journal, not whichever page
+     happened to be loaded before navigation. last_route_page remains the
+     fallback for non-page routes reached from a page (notably surfaces
+     opened while route state is settling), but using it on Home/Journals
+     would report a stale page while the visible journal is right there. *)
+  let context_page () =
+    match snapshot.Model.route_page with
+    | Some _ as page -> page
+    | None ->
+        (match snapshot.Model.route with
+         | Model.Home | Model.Journals ->
+             List.find_opt
+               (fun (page : Model.page) ->
+                 page.Model.page_journal_day = Some (Dates.today_journal_day ()))
+               snapshot.Model.journals
+         | _ -> !(Subs_state.last_route_page))
   in
   (* Two coherence levels. `coherent` is the strict invocation snapshot:
      route, editing state and selection all unchanged — required for
@@ -86,7 +109,7 @@ let capture_editor ~id =
     && !(Runtime.load_gen) = generation
     && editing_current ()
     && Editor_state.selection_scope () = selection_scope
-    && Editor_actions.selected_uuids () = selected
+    && Editor_actions.selected_uuids () = live_selected
   in
   let current () =
     let model = Runtime.model () in
@@ -697,12 +720,7 @@ let capture_editor ~id =
     | None, [] -> immediate (fun () -> Ok None)
   in
   let current_page () =
-    let route_page =
-      match snapshot.Model.route_page with
-      | Some _ as page -> page
-      | None -> !(Subs_state.last_route_page)
-    in
-    match snapshot.Model.repo, route_page with
+    match snapshot.Model.repo, context_page () with
     | Some repo, Some page ->
         (match page.Model.page_uuid with
          | Some uuid ->
@@ -725,18 +743,7 @@ let capture_editor ~id =
     | _ -> Error Runtime_failure
   in
   let current_page_blocks_tree () =
-    (* same fallback as current_page: popup interactions capture the model
-       after navigation has replaced or cleared route_page (route settling,
-       non-page routes), while the user still means the page they opened
-       the surface from. last_route_page is exactly that page; without the
-       fallback the read resolved to an empty tree on a page with visible
-       blocks. *)
-    let route_page =
-      match snapshot.Model.route_page with
-      | Some _ as page -> page
-      | None -> !(Subs_state.last_route_page)
-    in
-    match snapshot.Model.repo, route_page with
+    match snapshot.Model.repo, context_page () with
     | Some repo, Some { Model.page_uuid = Some uuid; _ } ->
         await (fun () -> Runtime.invoke3 "thread-api/get-page-blocks-tree"
           (Wire.String repo)
@@ -845,7 +852,7 @@ let capture_editor ~id =
           |> List.map (fun value -> Sdk_convert.wire_of_json value) in
         let options = Wire.Map (
           (Wire.kw "today-title", Wire.String (Dates.today ())) ::
-          (match Option.bind snapshot.Model.route_page (fun page -> page.Model.page_uuid) with
+          (match Option.bind (context_page ()) (fun page -> page.Model.page_uuid) with
            | None -> []
            | Some uuid -> [Wire.kw "current-page", Wire.String uuid])) in
         let resolved = await (fun () ->
@@ -898,6 +905,11 @@ let capture_editor ~id =
       Ok ()));
   } in
   services, reads, ({apply} : Plugin_broker.write_services)
+
+let capture_editor ~id = capture_editor_impl ~id ()
+
+let capture_editor_with_selection ~id selected_override =
+  capture_editor_impl ~selected_override ~id ()
 
 let capture ~id =
   let services, reads, _ = capture_editor ~id in

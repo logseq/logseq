@@ -184,18 +184,52 @@ let invoke_event_now ?writes runner ~slot ~args services reads =
       let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
       perform ~event_args:args runner ~read_only:false invocation callback
 
+let text_state_event_args = function
+  | Json.Object [ "value", Json.String _ ] -> true
+  | _ -> false
+
 let invoke_event ?writes runner ~slot ~args services reads =
   (Ui_services.get ()).assert_owner ();
   if not (current runner) then Ui_task.resolve (Error Cancelled)
   else if runner.busy || runner.queued_events <> [] then
-    (* event invocations never drop on contention: they queue FIFO and
-       resolve when the flush reaches them — user-driven surface events
-       keep their order behind advisory change events *)
+    (* Event invocations never drop on contention: discrete events queue
+       FIFO. Text-input changes are different — they synchronize a value,
+       not a keystroke count — so an undelivered queued value for the same
+       callback is superseded by the newest value, but only inside the
+       contiguous tail run of text events: superseding across an
+       intervening discrete event (a submit, a click) would reorder the
+       newer value ahead of it, and the discrete handler would read a
+       draft the user had not yet typed when they acted. Values typed
+       after Enter must land behind the submit, not before it. *)
     Ui_task.create (fun ~resolve ~reject:_ ->
-      Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
-        (List.length runner.queued_events + 1);
-      runner.queued_events <-
-        runner.queued_events @ [slot, args, writes, services, reads, resolve])
+      let superseded, queued =
+        if not (text_state_event_args args) then None, runner.queued_events
+        else
+          (* Supersede only when the queue's tail entry is itself a
+             same-slot text sync: replacing within the contiguous tail
+             run preserves ordering with any discrete events (submit,
+             click) queued before it. Replacing across a discrete event
+             would move post-Enter typing ahead of the submit, and the
+             submit handler would read a draft the user typed after
+             acting. *)
+          match List.rev runner.queued_events with
+          | (queued_slot, queued_args, _, _, _, queued_resolve) :: rev_rest
+            when queued_slot = slot && text_state_event_args queued_args ->
+              (Some queued_resolve,
+               List.rev ((slot, args, writes, services, reads, resolve) :: rev_rest))
+          | _ -> None, runner.queued_events
+      in
+      match superseded with
+      | Some queued_resolve ->
+          queued_resolve (program []);
+          Printf.eprintf "[plugin:%s] text input event coalesced (slot=%d depth=%d)\n%!" runner.id slot
+            (List.length runner.queued_events);
+          runner.queued_events <- queued
+      | None ->
+          Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
+            (List.length runner.queued_events + 1);
+          runner.queued_events <-
+            runner.queued_events @ [slot, args, writes, services, reads, resolve])
   else invoke_event_now ?writes runner ~slot ~args services reads
 
 let has_subscription runner kind =

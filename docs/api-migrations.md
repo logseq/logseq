@@ -1,5 +1,21 @@
 # Plugin API Migrations
 
+## Portable plugin network capability
+
+Portable QuickJS plugins can declare the `network` capability together with a
+`network.domains` manifest allowlist. Such plugins can use
+`logseq.Network.fetch(request)` for a bounded buffered HTTP(S) response and
+`logseq.Network.fetchStream(request, handlers)` for stream lifecycle events.
+Requests are host-mediated; plugins do not receive raw sockets or ambient fetch
+access. Redirects are returned as 3xx responses rather than followed across the
+domain allowlist.
+
+The wire protocol adds host operations 56 and 57 and a `network` event kind.
+Stream registration resolves with `streamId`; response, chunk, done, and error
+notifications arrive as later event invocations. Older hosts do not implement
+the operations, and older plugins are unaffected because the capability and SDK
+calls are additive and opt-in.
+
 ## Demo graph removal
 
 The All Graphs menu updates its Delete local graph action for Demo as the
@@ -1055,3 +1071,49 @@ is retired. Plugins should therefore treat both methods as fire-and-forget
 export requests rather than completion notifications. A plugin that must know
 whether export is available should still catch `Unsupported` or
 `Invalid_request`; there is no user-cancellation or write-completion event.
+
+## Incremental plugin stream chunks and input event coalescing
+
+On hosts with the progressive libcurl transport, `logseq.Network.fetchStream`
+now emits `chunk` events as response bytes arrive instead of waiting for the
+complete body. The event names, ordering, chunk-size limit, total stream
+budget, cancellation semantics, and fallback behavior on hosts without the
+progressive transport are unchanged. Plugins that already handle `response`,
+`chunk`, `done`, and `error` independently need no migration; plugins must not
+assume that the first `chunk` implies the transport has reached the end of the
+response.
+
+Plugin text-input change events now synchronize the newest input value rather
+than guaranteeing one invocation for every intermediate keystroke. Undelivered
+queued changes for the same input callback may be superseded by a newer value,
+while discrete events remain ordered. This matches controlled-input state
+semantics: `onChange` handlers must treat `{value}` as authoritative state, not
+as a key-level delta stream. No plugin migration is required for handlers that
+already store the whole value.
+
+## Plugin private-network manifest opt-in
+
+Portable plugin manifests now accept optional `"privateNetwork": true` inside
+the top-level `network` object. The default is false: loopback, LAN/private,
+link-local, unspecified, and obviously local destinations are denied even when
+the domain allowlist matches (including `"*"`). For example:
+
+```json
+{
+  "capabilities": ["network"],
+  "network": {"domains": ["*"], "privateNetwork": true}
+}
+```
+
+Plugins that only call public HTTPS API hosts need no migration. Plugins that
+intentionally test against or integrate with loopback/LAN services must add the
+explicit boolean; there is no inferred compatibility grant. The domain
+allowlist remains mandatory and is still enforced independently. Both
+`logseq.Network.fetch` and `logseq.Network.fetchStream` reject disallowed
+private destinations with `Permission_denied`.
+
+In the OCaml contract, `Plugin_protocol.Network` now carries a
+`network_capability` record (`network_domains`, `network_private`) rather than
+only a domain string list. Host-side constructors such as `Network domains`
+must migrate to `Network {network_domains = domains; network_private = false}`
+unless the manifest explicitly granted private-network access.

@@ -41,6 +41,14 @@ type asset_services = {
   asset_list : string -> (string list, error) result Ui_task.t;
   asset_delete : string -> (unit, error) result Ui_task.t;
 }
+(* platform HTTP service. fetch stays inside the invoking activation and is
+   therefore short-timeout; fetch_stream only allocates/registers the stream
+   and returns a start thunk — the broker fires that thunk when the invoking
+   activation retires, so chunk events are separate later invocations. *)
+type network_services = {
+  network_fetch : allow_private:bool -> network_request -> (network_response, error) result Ui_task.t;
+  network_fetch_stream : plugin_id -> allow_private:bool -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
+}
 type t = { identity : unit ref }
 type session = {
   broker : t;
@@ -119,6 +127,11 @@ let navigation_hook = ref None
 (* None until the shell installs its asset store; asset requests fail
    closed with Unsupported before that. *)
 let asset_services_hook : (unit -> asset_services option) ref = ref (fun () -> None)
+
+(* None until the shell installs its platform HTTP service. Network requests
+   fail closed with Unsupported before that; manifest capability and domain
+   policy are broker-enforced before this hook is consulted. *)
+let network_services_hook : (unit -> network_services option) ref = ref (fun () -> None)
 
 (* Host projection: graph identity and user preferences plugins are
    allowed to see. The shell installs this with its live state; requests
@@ -232,6 +245,7 @@ let required_capabilities = function
   | Mutate _ -> [Graph_write]
   | Datascript_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
+  | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
@@ -246,6 +260,7 @@ let required_capabilities = function
   | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward -> []
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
+  | Network_fetch _ | Network_fetch_stream _ -> [Network { network_domains = []; network_private = false }]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -283,6 +298,20 @@ let write_setting_host t session key value =
   require_owner t session;
   write_setting session key value
 
+
+let network_grant session request =
+  match validate_network_request request with
+  | Error _ -> None
+  | Ok () -> (
+      match List.find_map (function Network grant -> Some grant | _ -> None) session.capabilities with
+      | None -> None
+      | Some grant ->
+          if List.exists (fun domain -> network_domain_matches domain request.network_host) grant.network_domains
+             && (grant.network_private || not (network_private_host request.network_host))
+          then Some grant
+          else None)
+
+let network_allowed session request = network_grant session request <> None
 
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
@@ -460,6 +489,29 @@ let service t invocation request =
       match !asset_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
       | Some store -> map (store.asset_delete path) (fun () -> Asset_deleted))
+  | Network_fetch request -> (
+      match !network_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some network ->
+          let allow_private =
+            match network_grant invocation.session request with
+            | Some grant -> grant.network_private
+            | None -> false
+          in
+          map (network.network_fetch ~allow_private request) (fun response -> Network_response response))
+  | Network_fetch_stream request -> (
+      match !network_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some network ->
+          let allow_private =
+            match network_grant invocation.session request with
+            | Some grant -> grant.network_private
+            | None -> false
+          in
+          map (network.network_fetch_stream invocation.session.plugin ~allow_private request)
+            (fun (stream_id, start_stream) ->
+              invocation.cancel_hooks <- start_stream :: invocation.cancel_hooks;
+              Network_stream_started stream_id))
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -498,13 +550,23 @@ let service t invocation request =
           | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
+          | Network_fetch _ | Network_fetch_stream _
            | Subscribe_event _ | Set_surface_visible _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
+
+let capability_covers granted required =
+  match granted, required with
+  | Network _, Network _ -> true
+  | _ -> granted = required
+
 
 let dispatch t session invocation request =
   match check t session invocation with
   | Error error -> Ui_task.resolve (Error error)
-  | Ok () when not (List.for_all (fun capability -> List.mem capability session.capabilities)
+  | Ok () when not (List.for_all (fun required ->
+                     List.exists (fun granted -> capability_covers granted required) session.capabilities)
                     (required_capabilities request)) ->
+      Ui_task.resolve (Error Permission_denied)
+  | Ok () when (match request with Network_fetch request | Network_fetch_stream request -> not (network_allowed session request) | _ -> false) ->
       Ui_task.resolve (Error Permission_denied)
   | Ok () when invocation.calls >= max_activation_calls -> Ui_task.resolve (Error Resource_limit)
   | Ok () ->
