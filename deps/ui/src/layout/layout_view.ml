@@ -193,7 +193,7 @@ let truncate_title title =
 
 (* ---------- tab strip ---------- *)
 
-let tab_strip st (leaf : L.leaf) =
+let tab_strip ?(actions = true) st (leaf : L.leaf) =
   (* chrome stays invisible only for a single-tab leaf in an UNSPLIT
      tree; once the tree splits every leaf shows its strip so its last
      tab — and with it the split — can be closed *)
@@ -252,8 +252,10 @@ let tab_strip st (leaf : L.leaf) =
                  Layout_state.close_tab st leaf.leaf_id tab.tab_id);
            ])
          leaf.tabs
-       @ [ box ~key:(Printf.sprintf "ts-sp-%d" leaf.leaf_id) ~grow:1. ~height:1 []
-         ; (let active_payload =
+       @ (if not actions then []
+          else
+            [ box ~key:(Printf.sprintf "ts-sp-%d" leaf.leaf_id) ~grow:1. ~height:1 []
+            ; (let active_payload =
               match List.find_opt (fun tb -> tb.L.tab_id = leaf.L.active) leaf.tabs with
               | Some tb -> Some tb.L.payload
               | None -> (match leaf.tabs with tb :: _ -> Some tb.L.payload | [] -> None)
@@ -296,7 +298,7 @@ let tab_strip st (leaf : L.leaf) =
                      ~width:20 ~height:20 ~padding:2 ~corner_radius:4
                      ~label:"Close pane" ~icon:(`app "x")
                      ~foreground:"hsl(var(--muted-foreground))"
-                     ~on_press:(fun _ -> Layout_state.close_leaf st leaf.leaf_id) []) ]) ])
+                     ~on_press:(fun _ -> Layout_state.close_leaf st leaf.leaf_id) []) ]) ]))
 
 (* ---------- pane body ---------- *)
 
@@ -609,7 +611,7 @@ let main_tab_strip st : t =
     (fun (layout : L.t) _gen ->
       let cols = L.columns layout in
       match cols with
-      | (l :: _) :: _ -> tab_strip st l
+      | (l :: _) :: _ -> tab_strip ~actions:false st l
       | _ -> box ~key:"mts-empty" ~height:0 ~display:`none [])
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
