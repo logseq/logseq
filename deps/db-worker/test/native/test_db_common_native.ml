@@ -798,7 +798,8 @@ let test_get_block_and_children_has_children_flag () =
     ; Endpoint_block.gb_render_data = None
     ; Endpoint_block.gb_root_render_data = false
     ; Endpoint_block.gb_include_collapsed_children = false
-    ; Endpoint_block.gb_include_property_block = false }
+    ; Endpoint_block.gb_include_property_block = false
+    ; Endpoint_block.gb_show_empty_and_hidden_properties = false }
   in
   let has_children_flag result =
     match result with
@@ -868,7 +869,8 @@ let test_get_block_tag_summary_exposes_card_extends () =
     ; Endpoint_block.gb_render_data = None
     ; Endpoint_block.gb_root_render_data = false
     ; Endpoint_block.gb_include_collapsed_children = false
-    ; Endpoint_block.gb_include_property_block = false }
+    ; Endpoint_block.gb_include_property_block = false
+    ; Endpoint_block.gb_show_empty_and_hidden_properties = false }
   in
   let conn =
     create_conn_with_blocks
