@@ -225,6 +225,14 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
   let mounted = Hashtbl.create 32 in
   let measured = Hashtbl.create 64 in
+  (* Teleport republishes (fast scroll reversal, large jumps) would mount
+     every row of the new band in a single flush — hundreds of block
+     subtrees in one frame froze the main thread for seconds while the
+     viewport painted white. Cap fresh row mounts per layout pass; the
+     remainder stays a gap and each following pass mounts the next batch,
+     so content fills in progressively instead of freezing. *)
+  let mount_budget = ref 0 in
+  let mount_debt = ref false in
   let chunk_estimates : (int, Outliner_projection.row array * float) Hashtbl.t = Hashtbl.create 8 in
   let previous_row_count = ref 0 in
   let last_page_request = ref None in
@@ -233,6 +241,8 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     {start=0.; stop=500.; visible_stop=500.; width=0.; revision=0; pinned=[]} in
   let own signal = Signal.own_signal ctx.ui_scope signal in
   let layout ((projection : Outliner_projection.t), bounds) (active, target) =
+    mount_budget := 60;
+    mount_debt := false;
     (* A deletion can pull a fresh block into the trailing preload band.
        Let the next viewport update fill that gap. Keep one estimated row
        beyond the visible edge to absorb height corrections in this frame. *)
@@ -276,7 +286,13 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
         && match row with
            | Outliner_projection.Block _ -> not (Hashtbl.mem mounted id)
            | _ -> false in
-      if pinned || (in_window && not defer) then begin
+      let fresh = in_window && not defer && not pinned && not (Hashtbl.mem mounted id) in
+      let affordable =
+        if not fresh then true
+        else if !mount_budget > 0 then begin decr mount_budget; true end
+        else begin mount_debt := true; false end
+      in
+      if pinned || (in_window && not defer && affordable) then begin
         flush_gap ();
         reversed := Window_row row :: !reversed;
         offsets.gap <- 0.
@@ -417,9 +433,16 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             || viewport_visible_start < previous.start
             || visible_stop > previous.stop in
           let bounds_changed =
-            !changed || pinned <> previous.pinned || band_consumed in
-          if bounds_changed then
+            !changed || pinned <> previous.pinned || band_consumed || !mount_debt in
+          if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+            Printf.eprintf "[wev] t=%.2f y=%.0f consumed=%b changed=%b rev=%d\n%!"
+              (Unix.gettimeofday ()) y band_consumed !changed previous.revision;
+          if bounds_changed then begin
             Signal.set bounds {start; stop; visible_stop; width; pinned; revision=previous.revision + 1};
+            if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+              Printf.eprintf "[win] t=%.2f rev=%d start=%.0f stop=%.0f vstart=%.0f vstop=%.0f y=%.0f h=%.0f mounted=%d\n%!"
+                (Unix.gettimeofday ()) (previous.revision + 1) start stop viewport_visible_start visible_stop y list_height (Hashtbl.length mounted)
+          end;
           let bottom = y +. list_height in
           let new_end = match !last_page_request with
             | None -> true

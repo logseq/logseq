@@ -10,6 +10,7 @@ type command =
   | Type of string
   | Keypress of string * string list
   | Navigate of string
+  | Scroll of float * float * float * int
   | Rtc of bool
   | Wait of int option * float
 
@@ -67,6 +68,14 @@ let parse line =
         | Some _ -> invalid "Expected an array of modifiers" in
       Keypress (string (required "key"), modifiers)
   | "navigate" -> Navigate (string (required "path"))
+  | "scroll" ->
+      let num name = match required name with
+        | `Int i -> float_of_int i | `Float f -> f
+        | _ -> invalid ("Expected a numeric " ^ name) in
+      let count = match field "count" with
+        | None -> 1 | Some (`Int i) when i >= 1 -> i
+        | Some _ -> invalid "Expected a positive integer count" in
+      Scroll (num "x", num "y", num "dy", count)
   | "rtc" -> Rtc (match required "running" with `Bool b -> b | _ -> invalid "Expected a boolean running")
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
