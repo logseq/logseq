@@ -2855,6 +2855,15 @@
                           (is false (str error))
                           (done)))))))
 
+(deftest import-snapshot-reset-preserves-uploading-state-test
+  (let [sql (test-sql/make-sql)
+        self #js {:sql sql
+                  :conn (d/create-conn db-schema/schema)
+                  :schema-ready true}]
+    (storage/set-meta! sql :snapshot-uploading? true)
+    (#'sync-handler/import-snapshot! self [] true)
+    (is (= "true" (storage/get-meta sql :snapshot-uploading?)))))
+
 (deftest tx-batch-rejects-when-a-tx-entry-fails-test
   (testing "db transact failure rejects the batch"
     (let [sql (test-sql/make-sql)
