@@ -287,7 +287,7 @@ let run path =
     let before = buffer () in
     check (key ^ " rejects without changing trigger")
       (task (Popups_state.run_portable_command popup ac (handle key)) = Error expected && buffer () = before);
-    check (key ^ " retires registrations") (Plugin_host.portable_commands () = []);
+    check (key ^ " does not retire registrations") (Plugin_host.portable_commands () <> []);
     Plugin_host.unload_command_plugin runner)
     ["invalid", Invalid_request; "late", Unsupported];
   let runner = load () in
@@ -332,8 +332,8 @@ let run path =
     let before = buffer () in
     resolve (Ok None);
     check (name ^ " invalidates pending command") (await result = Error Stale_context && buffer () = before);
-    check (name ^ " retires session") (not (Plugin_host.command_current ticket.ticket_handle));
-    check "retired command releases subscription deferral" (not (reload_deferred ()));
+    check (name ^ " does not retire the session") (Plugin_host.command_current ticket.ticket_handle);
+    check "completed command releases subscription deferral" (not (reload_deferred ()));
     Plugin_host.unload_command_plugin runner) mutations;
   List.iter (fun cancel ->
     let runner = load () in
@@ -384,6 +384,15 @@ let run path =
   check "command authority does not imply reads"
     (task (Popups_state.run_portable_command popup ac (handle "greet")) = Error Permission_denied
      && buffer () = "/greet");
+  check "typed permission failure does not retire the command"
+    (Plugin_host.command_current (handle "greet"));
+  Plugin_host.unload_command_plugin runner;
+  let runner = load ~grants:[Editor_command; Editor_read] () in
+  let ac = editing ~tpos:(String.length "https://example.com") "https://example.com/repl" in
+  check "editor command and read grants convert a reserved URL"
+    (task (Popups_state.run_portable_command popup ac (handle "replace")) = Ok ()
+     && buffer () = "{{renderer :linkpreview,https://example.com}}");
+  spin (fun () -> Editor_state.editing () = None);
   Plugin_host.unload_command_plugin runner;
   Signal.dispose_scope scope;
   print_endline "SDK/QuickJS/command/configured/worker graph contract passed"

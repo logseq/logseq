@@ -376,7 +376,44 @@ let network_probe () =
       Plugin_broker.close_session broker allowed_session);
   Printf.printf "PASS network validation and broker probes\n%!"
 
+
+let invocation_survival_probe () =
+  let broker = Plugin_broker.create () in
+  let plugin = get (plugin_id "invocation-survival-probe") in
+  let session = Plugin_broker.open_session broker plugin [Editor_command] in
+  let runtime = get (Quickjs_runtime.create broker session) in
+  Fun.protect ~finally:(fun () -> Quickjs_runtime.close runtime; flush ()) (fun () ->
+    let source =
+      {|let invocations = 0;
+        export async function run(host) {
+          invocations++;
+          if (invocations === 1) await host.getEditingContext();
+          return [];
+        }|}
+    in
+    match Quickjs_runtime.load runtime ~source with
+    | Error error -> failwith ("survival probe load: " ^ error_name error)
+    | Ok callback ->
+        let services : Plugin_broker.services =
+          { get_editing_context = (fun () -> Ui_task.resolve (Ok context))
+          ; current = (fun () -> true) }
+        in
+        let invoke_once () =
+          let invocation = Plugin_broker.begin_invocation broker session services in
+          let observed = observe (Quickjs_runtime.invoke_command runtime invocation callback) in
+          until runtime (fun () -> Option.is_some !observed);
+          Option.get !observed
+        in
+        if invoke_once () <> Error Permission_denied then
+          failwith "permission rejection did not settle as a typed invocation error";
+        (match invoke_once () with
+         | Ok program when actions program = [] -> ()
+         | Ok _ -> failwith "survival probe returned unexpected actions"
+         | Error error -> failwith ("permission rejection poisoned the runtime: " ^ error_name error));
+        Printf.printf "PASS typed invocation failure leaves runtime usable\n%!")
+
 let () =
+  invocation_survival_probe ();
   network_probe ();
   Plugin_broker.network_services_hook :=
     (fun () ->

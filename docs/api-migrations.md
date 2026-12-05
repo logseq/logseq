@@ -803,8 +803,13 @@ Keys are unique per plugin, use ASCII letters/digits/`-_.`, and are limited to
 64 bytes. Labels are nonempty, control-free UTF-8, limited to 128 bytes.
 Registration/callback storage is bounded by the existing 32-call budget;
 initialization and reads consume that budget too. Registration after activation
-is unsupported. Unload, cancellation, runtime failure or stale invocation
-retires the runtime and withdraws its commands.
+is unsupported. Typed invocation failures (`Invalid_request`, `Unsupported`,
+`Permission_denied`, `Stale_context` and ordinary `Runtime_failure` rejections)
+retire only that invocation: the command remains registered and later
+invocations receive a fresh editing snapshot. Unload, explicit cancellation and
+`Resource_limit` remain terminal because the host cannot prove pending
+microtasks or interrupted execution are quiescent; those paths retire the
+runtime and withdraw its commands.
 
 Each handler must return an explicit array (`[]` is valid; `undefined` is not).
 Actions are `insertText`, `replaceBlock`, `showDatePicker` and `exitEditing`;
