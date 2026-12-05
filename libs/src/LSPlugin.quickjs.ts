@@ -2063,7 +2063,13 @@ Object.defineProperty(globalThis, 'console', {
 
 async function drainHostContinuations(): Promise<void> {
   for (;;) {
-    while (pending.size) await Promise.all([...pending])
+    /* Pending tracks the lifetime of host round-trips, never their
+       fulfillment value: a plugin may deliberately catch a typed host
+       rejection (for example a network stream concurrency limit) and
+       continue. Awaiting the raw promises here would rethrow that already
+       handled rejection in the invocation itself and needlessly close the
+       runtime as Resource_limit. */
+    while (pending.size) await Promise.allSettled([...pending])
     /* A fire-and-forget async handler can cross already-resolved or plain
        JavaScript promises before its next host call (fetchStream does this
        once its network subscription already exists). Those intermediate
