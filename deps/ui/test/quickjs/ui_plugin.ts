@@ -51,6 +51,19 @@ void logseq.ready(async () => {
     sequence += 1
     events.value = 'graph' + String(sequence)
   })
+  await logseq.App.onLinkHover((payload) => {
+    sequence += 1
+    events.value = 'hover:' + String(payload.phase ?? '') + ':' + String(payload.url ?? '')
+  })
+  await logseq.Editor.onMacroRenderer(async (payload) => {
+    const slot = String(payload.slot ?? '')
+    const args = Array.isArray(payload.arguments) ? payload.arguments.map(String) : []
+    if (!slot || !args[0]?.startsWith(':linkpreview')) return
+    await logseq.UI.setTree(slot, ui.row({ width: 400, height: 80 }, [
+      ui.image({ url: 'https://example.com/cover.png', alt: 'cover', width: 16, height: 16 }),
+      ui.text('macro:' + String(args[1] ?? '')),
+    ]) as never)
+  })
   const count = logseq.state(0)
   const text = logseq.state('')
   /* pen overlay regression: mirror the mark-map stroke model — committed

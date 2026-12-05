@@ -36,6 +36,7 @@ type t = {
   author : string option;
   settings_schema : Json.t option;
   min_host_version : string option;
+  renderers : string list;
   raw : Json.t;
 }
 
@@ -52,7 +53,7 @@ let error_name = function
 
 let known_keys =
   [ "id"; "name"; "version"; "main"; "capabilities"; "description"
-  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "network" ]
+  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "network"; "renderers" ]
 
 (* Ids are lowercase reverse-dns-ish tokens: letters, digits, '-', '_',
    '.', 1-128 chars, no leading/trailing separator. They become
@@ -137,6 +138,24 @@ let valid_version s =
   && String.length s <= 64
   && String.for_all (fun c -> (c >= '0' && c <= '9') || c = '.' || c = '-' || (c >= 'a' && c <= 'z')) s
 
+let valid_renderer_token token =
+  let body = if String.length token > 0 && token.[0] = ':' then String.sub token 1 (String.length token - 1) else token in
+  String.length body >= 1 && String.length body <= 64
+  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' || c = '_') body
+
+let parse_renderers json =
+  match Json.get "renderers" json with
+  | None | Some Json.Null -> Ok []
+  | Some (Json.Array entries) when Array.length entries <= 16 ->
+      let rec loop acc i =
+        if i >= Array.length entries then Ok (List.rev acc)
+        else match entries.(i) with
+        | Json.String token when valid_renderer_token token -> loop (token :: acc) (i + 1)
+        | _ -> Error (Invalid_field "renderers")
+      in
+      loop [] 0
+  | Some _ -> Error (Invalid_field "renderers")
+
 let validate json =
   match Json.as_object json with
   | None -> Error Not_an_object
@@ -207,10 +226,11 @@ let validate json =
               let* description = optional_string json "description" in
               let* author = optional_string json "author" in
               let* min_host_version = optional_string json "minHostVersion" in
+              let* renderers = parse_renderers json in
               let settings_schema = Json.get "settings" json in
               Ok {
                 id; name; version; main; kind; capabilities;
-                description; author; settings_schema; min_host_version;
+                description; author; settings_schema; min_host_version; renderers;
                 raw = json;
               }
 
@@ -221,3 +241,5 @@ let validate json =
 let load_mode t =
   if List.mem Plugin_protocol.Editor_command t.capabilities then `commands
   else `read_only
+
+let renderers t = t.renderers

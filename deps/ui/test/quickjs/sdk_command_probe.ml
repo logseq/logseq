@@ -139,7 +139,7 @@ let run path =
   let source = source path in
   let grants = [Editor_read; Editor_command; Graph_read; Db_query; Graph_write] in
   let load ?(id=id) ?(grants=grants) ?(source=source) () =
-    task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants ~source) |> success in
   let handle key =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
@@ -237,7 +237,7 @@ let run path =
   Plugin_broker.close_session broker session;
   set_title "portable updated";
   check "duplicate live plugin ID denied"
-    (task (Plugin_host.load_command_plugin ~id ~grants ~source) = Error Invalid_request);
+    (task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants ~source) = Error Invalid_request);
   let greet = handle "greet" in
   let ac = editing "/greet" in
   let item = List.find (fun item -> match item.Popups_state.ai_act with
@@ -356,7 +356,7 @@ let run path =
     Plugin_host.unload_command_plugin runner) [false; true];
   List.iter (fun (name, source, expected) ->
     let id = success (plugin_id ("failed-" ^ name)) in
-    check name (task (Plugin_host.load_command_plugin ~id ~grants ~source) = Error expected);
+    check name (task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants ~source) = Error expected);
     check "failed activation publishes nothing" (Plugin_host.portable_commands () = [])) [
     "activation", {|export async function run(host) {
       await host.registerEditorCommand({key:"test",label:"Test"},()=>[]);
@@ -379,7 +379,7 @@ let run path =
      && buffer () = "/missing");
   Plugin_host.unload_command_plugin runner;
   check "command loader needs command authority"
-    (task (Plugin_host.load_command_plugin ~id ~grants:[Editor_read] ~source) = Error Permission_denied);
+    (task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants:[Editor_read] ~source) = Error Permission_denied);
   let runner = load ~grants:[Editor_command] () in
   let ac = editing "/greet" in
   check "command authority does not imply reads"

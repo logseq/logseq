@@ -448,16 +448,43 @@ let name_uuid_state context name =
   sync := false;
   st
 
-let external_link href label_els =
+let external_link ?(label = "") href label_els =
   let local = Platform.is_file_url href in
+  let portable_hover = String.starts_with ~prefix:"http" href in
+  let make_anchor frame_ref =
+    let emit phase =
+      let frame = !frame_ref in
+      let x, y, width, height =
+        match frame with
+        | Some frame -> frame.Lui_elements.x, frame.y, frame.width, frame.height
+        | None -> 0., 0., 0., 0.
+      in
+      !Plugin_renderer_hooks.fire_link_hover_hook
+        (Json.Object
+           [ ("phase", Json.String phase)
+           ; ("url", Json.String href)
+           ; ("text", Json.String label)
+           ; ("rect", Json.Object
+               [ ("x", Json.Number x); ("y", Json.Number y)
+               ; ("width", Json.Number width); ("height", Json.Number height) ]) ])
+    in
+    link ~url:href ~target:`blank
+      ?icon:(if local then Some (`app "file") else None)
+      ?on_press:(if local && Daemon_client.is_electron ()
+        then Some (fun _ -> Ui_services.env_open_url href) else None)
+      ?on_frame:(if portable_hover then Some (fun frame -> frame_ref := Some frame) else None)
+      ?on_pointer_enter:(if portable_hover then Some (fun _ -> emit "enter") else None)
+      ?on_pointer_leave:(if portable_hover then Some (fun _ -> emit "leave") else None)
+      ~style_class:(if local then "asset-ref" else "external-link")
+      label_els
+  in
   Ui_components.with_props
     [ Ui_components.Prop.text_decoration "none" ]
-    (link ~url:href ~target:`blank
-       ?icon:(if local then Some (`app "file") else None)
-       ?on_press:(if local && Daemon_client.is_electron ()
-         then Some (fun _ -> Ui_services.env_open_url href) else None)
-       ~style_class:(if local then "asset-ref" else "external-link")
-       label_els)
+    (if portable_hover then
+       Lui_elements.scoped (fun _ ->
+         let frame_ref = ref None in
+         make_anchor frame_ref)
+     else make_anchor (ref None))
 
 (* ((uuid)) (deprecated form) / #[[uuid]] -> resolved block title via
    thread-api/pull — lazy: the anchor mounts empty and fills when the
@@ -1458,6 +1485,51 @@ let tweet_iframe id =
       ; ("min-height", Lui_protocol.StringValue "240px") ]
     []
 
+(* ---------- portable plugin macro slots ---------- *)
+
+let macro_dirty_cells = ref []
+
+let macro_dirty_signal scheduler =
+  match List.find_opt (fun (owner, _) -> owner == scheduler) !macro_dirty_cells with
+  | Some (_, cell) -> Signal.value cell
+  | None ->
+      let cell = Signal.state scheduler 0 in
+      macro_dirty_cells := (scheduler, cell) :: !macro_dirty_cells;
+      Signal.value cell
+
+let bump_macro_slots () =
+  List.iter (fun (_, cell) -> Runtime.signal_set cell (Runtime.signal_get cell + 1)) !macro_dirty_cells
+
+let () = Plugin_broker.macro_change_hook := bump_macro_slots
+
+let portable_macro_key ~plugin ~self ~offset name arguments =
+  let raw =
+    Plugin_protocol.plugin_id_value plugin ^ "|" ^ self ^ "|" ^ string_of_int offset
+    ^ "|" ^ name ^ "|" ^ String.concat "\n" arguments
+  in
+  "macro-" ^ Digest.to_hex (Digest.string raw)
+
+let portable_macro_slot ~self ~offset name arguments : t option =
+  match Plugin_broker.renderer_owner name arguments with
+  | None -> None
+  | Some plugin ->
+      let key = portable_macro_key ~plugin ~self ~offset name arguments in
+      Some
+        (Lui_elements.scoped (fun context ->
+           !Plugin_renderer_hooks.fire_macro_hook plugin ~slot:key ~name ~arguments ~block_uuid:self;
+           let dirty = macro_dirty_signal context.Lui_ui.ui_scheduler in
+           let dispatch ~slot ~args =
+             !Plugin_renderer_hooks.dispatch_macro_hook plugin ~slot ~args
+           in
+           reactive
+             (fun _version ->
+               match Plugin_broker.macro_tree_for plugin key with
+               | Some tree ->
+                   row ~style_class:"plugin-macro-slot" ~container_relative_frame:`horizontal
+                     [ (!Plugin_renderer_hooks.render_tree_hook) dispatch tree ]
+               | None -> D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" [])
+             dirty))
+
 (* ---------- custom macros (cljs state/get-macros) ---------- *)
 
 (* cljs state/built-in-macros *)
@@ -2247,7 +2319,7 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
                         target_start, target_end) )
              | None ->
                  Some
-                   ( external_link url (parse ~refs ~self ~table ?query_function label)
+                   ( external_link ~label url (parse ~refs ~self ~table ?query_function label)
                    , k + 1 - i
                    , Rs_atomic ((if label = "" then url else label), "ed-link") ))
         | _ -> None)
@@ -2538,7 +2610,7 @@ and zotero_linked_file_el arguments : t =
        | _ -> D.txt "")
      config_sig))
 
-and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0) ?source body =
+and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0) ?(macro_offset = 0) ?source body =
   let name, arg_str = macro_args body in
   let arguments = macro_arguments arg_str in
   match name with
@@ -2585,7 +2657,12 @@ and macro_el ~refs ~self ?(table = false) ?query_function ?(video_occurrence = 0
             | Some id -> tweet_iframe id
             | None -> D.txt "")
       | [] -> D.txt "")
-  | _ -> macro_else_el ~refs ~self ~table ~query_function ?source name arguments
+  | _ ->
+      if not table then
+        (match portable_macro_slot ~self ~offset:macro_offset name arguments with
+         | Some slot -> slot
+         | None -> macro_else_el ~refs ~self ~table ~query_function ?source name arguments)
+      else macro_else_el ~refs ~self ~table ~query_function ?source name arguments
 
 (* cljs macro-else-cp + render-macro — user macros from config.edn
    :macros render their expanded content through the inline renderer;
@@ -2782,7 +2859,7 @@ and try_macro ~refs ~self ~table ~query_function s i =
         let piece =
           Macro (i, fun start ->
             let source = Option.map (fun start -> start, sub s i len) start in
-            macro_el ~refs ~self ~table ?query_function ?source body) in
+            macro_el ~refs ~self ~table ?query_function ~macro_offset:i ?source body) in
         Some (piece, len, Rs_atomic ("{{" ^ name ^ "}}", "ed-macro"))
     | _ -> None
   else None
@@ -2891,7 +2968,7 @@ and try_url s i =
     let j = stop i in
     let url = sub s i (j - i) in
     Some
-      (external_link url [ D.txt url ], j - i, Rs_atomic (url, "ed-url")))
+      (external_link ~label:url url [ D.txt url ], j - i, Rs_atomic (url, "ed-url")))
   else None
 
 (* Parse before separating heading and body. Newlines inside atomic

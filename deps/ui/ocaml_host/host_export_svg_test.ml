@@ -35,6 +35,7 @@ let () =
                               { gap = 4; padding = 0; cross = None; background = None;
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false; grow = None;
+                                width = None; height = None;
                                 children = [| text_style "A&B<node>" "#112233" |] } |] } }
            |];
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;

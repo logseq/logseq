@@ -1109,3 +1109,32 @@ while discrete events remain ordered. This matches controlled-input state
 semantics: `onChange` handlers must treat `{value}` as authoritative state, not
 as a key-level delta stream. No plugin migration is required for handlers that
 already store the whole value.
+
+## Plugin link hover, inline renderer slots, popup anchors, and container dimensions
+
+Portable manifests may declare up to 16 renderer tokens in a top-level
+`renderers` array. A bare token owns an exact macro name; a colon-prefixed
+token such as `:linkpreview` owns `{{renderer :linkpreview,...}}` invocations
+whose first renderer argument starts with that token. The host emits the new
+`macro-render` event with `{slot,name,arguments,blockUuid}` when an owned
+macro occurrence mounts. The plugin replies asynchronously by pushing a
+declarative tree to the supplied `macro-*` slot key with `logseq.UI.setTree`.
+Trees in macro slots use the same callback and validation rules as surface
+trees.
+
+The host emits debounced `link-hover` events for external HTTP(S) links:
+`{phase,url,text,rect}`, where `rect` is viewport geometry. QuickJS plugins
+subscribe with `logseq.App.onLinkHover`. The 200 ms dwell/cancel behavior is
+part of the host input primitive because QuickJS has no timer facility.
+
+`logseq.UI.setPopupAnchor(key, rectOrNull)` uses wire operation 58 to associate
+a popup surface with viewport anchor geometry. When visible, an anchored popup
+prefers placement above that rect with an 8 px offset; passing `null` restores
+normal toolbar/cover placement. The operation requires `editor-command` and a
+registered surface. Older hosts reject it as `Unsupported`.
+
+`ui.column` and `ui.row` accept optional integer `width` and `height` in the
+range 1 through 4096 logical pixels. Remote `ui.image` URLs are additionally
+checked against the plugin's manifest network domains before a tree is stored;
+`asset:` images remain governed by asset confinement rather than network
+domains. Older hosts reject the dimension keys as unknown fields.

@@ -626,7 +626,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"allocateCallback", 35, 1}, {"registerSurface", 36, 1}, {"setUiTree", 37, 2},
         {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
         {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
-        {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2},
+        {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2}, {"setSurfaceAnchor", 58, 2},
         {"navigateBack", 48, 0}, {"navigateForward", 49, 0},
         {"setBulletThreading", 47, 1}, {"exportSurfacePng", 54, 2},
         {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},

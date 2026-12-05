@@ -84,6 +84,10 @@ end)
 
 let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
 
+let popup_anchor_rects : (string, Plugin_protocol.popup_anchor) Hashtbl.t = Hashtbl.create 8
+let popup_anchor_table_key id key = id ^ "\000" ^ key
+let popup_anchor_rect id key = Hashtbl.find_opt popup_anchor_rects (popup_anchor_table_key id key)
+
 let close_popup () =
   match !(Popup_visible.st) with
   | None -> ()
@@ -136,6 +140,14 @@ let () =
                Runtime.signal_set cell None;
                bump ()
            | _ -> ()))
+
+let () =
+  Plugin_broker.surface_anchor_hook := (fun plugin key anchor ->
+    let table_key = popup_anchor_table_key (Plugin_protocol.plugin_id_value plugin) key in
+    (match anchor with
+     | Some anchor -> Hashtbl.replace popup_anchor_rects table_key anchor
+     | None -> Hashtbl.remove popup_anchor_rects table_key);
+    bump ())
 
 (* Minimal HTTPS fetch through the platform curl binary — the daemon's
    HTTP client is localhost-only and the switch has no TLS stack, so
@@ -321,7 +333,7 @@ type command_plugin = { id : string; generation : int; runner : Plugin_runner.t 
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
 let command_generation = ref 0
 
-let load_command_plugin ~id ~grants ~source =
+let load_command_plugin ~renderers ~id ~grants ~source =
   let key = Plugin_protocol.plugin_id_value id in
   (match Hashtbl.find_opt command_plugins key with
    | Some slot when Option.fold ~none:false ~some:(fun plugin ->
@@ -337,7 +349,7 @@ let load_command_plugin ~id ~grants ~source =
       match Hashtbl.find_opt command_plugins key with
       | Some live when live == slot -> Hashtbl.remove command_plugins key
       | Some _ | None -> () in
-    let activation = Plugin_runner.start_commands ~id ~grants ~source in
+    let activation = Plugin_runner.start_commands ~renderers ~id ~grants ~source in
     Ui_task.create ~cancel:(fun () ->
       Option.iter (fun plugin -> Plugin_runner.close plugin.runner) !slot;
       Ui_task.cancel activation; remove (); bump ())
@@ -477,6 +489,57 @@ let fire_settings_changed plugin =
     Plugin_protocol.Event_settings_changed (Json.Object [])
 
 let () = Plugin_broker.settings_event_hook := fire_settings_changed
+
+(* Link hover is a debounced host input primitive: QuickJS has no timer
+   facility, and the event contract intentionally exposes stable hover
+   intent rather than raw pointer noise. The 200 ms dwell/cancel timing
+   is part of the input primitive; card composition remains plugin-side. *)
+let hover_enter_timer = ref None
+let hover_leave_timer = ref None
+let hover_entered = ref false
+
+let cancel_timer slot =
+  match !slot with
+  | Some id -> Host.clear_timeout id; slot := None
+  | None -> ()
+
+let json_field json key =
+  match json with
+  | Json.Object fields -> List.assoc_opt key fields
+  | _ -> None
+
+let json_string json key =
+  match json_field json key with
+  | Some (Json.String value) -> value
+  | _ -> ""
+
+let () =
+  Plugin_renderer_hooks.fire_link_hover_hook := (fun args ->
+    let phase = json_string args "phase" in
+    let fire () = fire_event Plugin_protocol.Event_link_hover args in
+    if phase = "enter" then begin
+      cancel_timer hover_leave_timer;
+      if not !hover_entered && !hover_enter_timer = None then
+        hover_enter_timer := Some (Host.set_timeout (fun () ->
+          hover_enter_timer := None;
+          hover_entered := true;
+          fire ()) 200)
+    end else if phase = "leave" then begin
+      cancel_timer hover_enter_timer;
+      if !hover_entered && !hover_leave_timer = None then
+        hover_leave_timer := Some (Host.set_timeout (fun () ->
+          hover_leave_timer := None;
+          hover_entered := false;
+          fire ()) 200)
+    end);
+  Plugin_renderer_hooks.fire_macro_hook := (fun plugin ~slot ~name ~arguments ~block_uuid ->
+    fire_event ~only:(Plugin_protocol.plugin_id_value plugin)
+      Plugin_protocol.Event_macro_render
+      (Json.Object
+         [ ("slot", Json.String slot)
+         ; ("name", Json.String name)
+         ; ("arguments", Json.Array (Array.of_list (List.map (fun value -> Json.String value) arguments)))
+         ; ("blockUuid", Json.String block_uuid) ]))
 let () =
   Plugin_network.install ~emit:(fun plugin_id args ->
     fire_event ~only:plugin_id Plugin_protocol.Event_network args)
@@ -816,3 +879,9 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
               if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+
+let () =
+  Plugin_renderer_hooks.dispatch_macro_hook := (fun plugin ~slot ~args ->
+    let id = Plugin_protocol.plugin_id_value plugin in
+    let services, reads, writes = Plugin_read_services.capture_editor ~id:plugin in
+    ignore (invoke_surface_event ~writes ~id ~slot ~args services reads))

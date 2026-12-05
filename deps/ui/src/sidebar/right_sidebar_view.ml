@@ -986,11 +986,19 @@ let plugin_popup_overlay ctx =
                       ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)) in
             None, Some centered
           else
-            match Plugin_host.popup_anchor_target id chrome_key with
-            | Some target ->
-                Some (Anchor { side = `below; source = Target target;
-                  align = `end_; offset = 4.; align_offset = 0. }), None
-            | None -> Some Cover, None in
+            let key = Plugin_protocol.surface_key descriptor in
+            match Plugin_host.popup_anchor_rect id key with
+            | Some rect ->
+                Some (Anchor { side = `above;
+                  source = Rect { x = rect.Plugin_protocol.anchor_x; y = rect.Plugin_protocol.anchor_y;
+                    width = rect.Plugin_protocol.anchor_width; height = rect.Plugin_protocol.anchor_height };
+                  align = `center; offset = 8.; align_offset = 0. }), None
+            | None ->
+                (match Plugin_host.popup_anchor_target id chrome_key with
+                 | Some target ->
+                     Some (Anchor { side = `below; source = Target target;
+                       align = `end_; offset = 4.; align_offset = 0. }), None
+                 | None -> Some Cover, None) in
         let frame =
           popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
             ~role:`dialog

@@ -120,6 +120,8 @@ type node =
       corner_radius : int;
       shadow : bool;
       grow : float option;
+      width : int option;
+      height : int option;
       children : node array;
     }
   | Row of {
@@ -132,6 +134,8 @@ type node =
       corner_radius : int;
       shadow : bool;
       grow : float option;
+      width : int option;
+      height : int option;
       children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
@@ -659,12 +663,23 @@ and decode_kind budget depth kind obj =
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "grow"; "children" ]
+      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "grow"; "width"; "height"; "children" ]
         (match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
                bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, get_grow "grow" obj with
          | Error error, _, _, _, _, _ | _, Error error, _, _, _, _ | _, _, Error error, _, _, _
          | _, _, _, Error error, _, _ | _, _, _, _, Error error, _ | _, _, _, _, _, Error error -> Error error
          | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow, Ok grow ->
+             let dimension key =
+               match List.assoc_opt key obj with
+               | None -> Ok None
+               | Some value -> (
+                   match valid_dimension value with
+                   | Some value -> Ok (Some value)
+                   | None -> Error (Invalid_field key))
+             in
+             (match dimension "width", dimension "height" with
+              | Error error, _ | _, Error error -> Error error
+              | Ok width, Ok height ->
              let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let cross = (match List.assoc_opt "cross" obj with
@@ -679,8 +694,8 @@ and decode_kind budget depth kind obj =
               | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
               | Some _ when border_color = None -> Error (Invalid_field "borderColor")
               | _ ->
-                  if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; children })
-                  else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; children })))
+                  if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; width; height; children })
+                  else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; width; height; children }))))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
