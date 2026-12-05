@@ -700,7 +700,13 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
             | Some n
               when n.Model.block_title <> ""
                    && n.Model.block_title <> page'.Model.page_title ->
-                { page' with Model.page_title = n.Model.block_title }
+                (* journal rows carry the stored date-format title while
+                   the model holds the user-format display title — and
+                   journals are never renamed, so only non-journal pages
+                   adopt the canon title *)
+                if page'.Model.page_journal_day = None then
+                  { page' with Model.page_title = n.Model.block_title }
+                else page'
             | _ -> page')
         | None -> page'
       in
