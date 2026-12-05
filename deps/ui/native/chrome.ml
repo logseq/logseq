@@ -401,7 +401,7 @@ let performance_bar () : t =
           (fun (value : Ui_services.native_performance_sample) ->
             match value.Ui_services.fps with
             | Ui_services.Unavailable -> "none"
-            | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> "flex")
+            | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> "inline-flex")
           (column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
             ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
             ~background:"var(--ls-primary-background-color)"
