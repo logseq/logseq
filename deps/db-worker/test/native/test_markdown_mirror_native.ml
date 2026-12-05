@@ -974,6 +974,11 @@ let test_page_mirror_preserves_numbered_list_markers_status_and_tags_test () =
                   ; blk "second"
                       ~properties:
                         [ "logseq.property/order-list-type", Str "number" ]
+                      ()
+                  ; blk "separator" ()
+                  ; blk "restart"
+                      ~properties:
+                        [ "logseq.property/order-list-type", Str "number" ]
                       () ]
                 () ]
           ~properties:
@@ -984,7 +989,7 @@ let test_page_mirror_preserves_numbered_list_markers_status_and_tags_test () =
           ()
       in
       check_mirrored_content "numbered list markers preserved" conn "Ordered"
-        "pages/Ordered.md" "1. TODO first #Project\n  - child\n2. second")
+        "pages/Ordered.md" "1. TODO first #Project\n  - child\n2. second\n- separator\n1. restart")
 
 (* (deftest page-mirror-does-not-treat-numbered-content-lines-as-blocks-test ...) *)
 let test_page_mirror_does_not_treat_numbered_content_lines_as_blocks_test () =

@@ -20,7 +20,8 @@ type program = action list
 type identity = Entity_id of int | Uuid of string | Page_name of string
 type sibling_direction = Previous_sibling | Next_sibling
 type insertion_position = First_child | Last_child | Before | After
-type insert_options = { position : insertion_position; custom_uuid : string option }
+type insert_options =
+  { position : insertion_position; custom_uuid : string option; auto_ordered_list : bool }
 type property_key = string
 type property_value = Text_value of string | Number_value of float | Checkbox_value of bool
 type property_patch = (property_key * property_value option) list
@@ -1049,6 +1050,7 @@ let property_key key =
 let property_key_value key = key
 let insertion_position options = options.position
 let custom_uuid options = options.custom_uuid
+let auto_ordered_list options = options.auto_ordered_list
 
 let insert_options value =
   let* () = validate_value value in
@@ -1058,9 +1060,9 @@ let insert_options value =
         | [] -> Ok ()
         | ("customUUID", Json.String uuid) :: rest ->
             let* _ = editing_context ~block_uuid:uuid ~text:"" in validate rest
-        | (("before" | "sibling" | "start" | "end"), Json.Bool _) :: rest -> validate rest
-        | (("before" | "sibling" | "start" | "end" | "customUUID"), _) :: _ -> Error Invalid_request
-        | (("properties" | "schema" | "autoOrderedList"), _) :: _ -> Error Unsupported
+        | (("before" | "sibling" | "start" | "end" | "autoOrderedList"), Json.Bool _) :: rest -> validate rest
+        | (("before" | "sibling" | "start" | "end" | "customUUID" | "autoOrderedList"), _) :: _ -> Error Invalid_request
+        | (("properties" | "schema"), _) :: _ -> Error Unsupported
         | _ :: _ -> Error Invalid_request in
       let* () = validate fields in
       let flag name = Json.get name value = Some (Json.Bool true) in
@@ -1070,7 +1072,8 @@ let insert_options value =
       else Ok { position = (if before then Before else if sibling then After
                              else if start then First_child else Last_child);
                 custom_uuid = (match Json.get "customUUID" value with
-                  | Some (Json.String uuid) -> Some uuid | _ -> None) }
+                  | Some (Json.String uuid) -> Some uuid | _ -> None);
+                auto_ordered_list = Json.get "autoOrderedList" value <> Some (Json.Bool false) }
   | _ -> Error Invalid_request
 
 let decode_property_value = function

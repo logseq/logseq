@@ -325,6 +325,7 @@ let paste_blocks blocks target_uuid ~cut ~sibling ~replace_empty =
     ; Wire.Map
         [ kw "sibling?" (Wire.Bool sibling)
         ; kw "keep-uuid?" (Wire.Bool cut)
+        ; kw "ordered-list?" (Wire.Bool false)
         ; kw "replace-empty-target?" (Wire.Bool replace_empty)
         ; kw "outliner-op" (Wire.Keyword "paste")
         ]

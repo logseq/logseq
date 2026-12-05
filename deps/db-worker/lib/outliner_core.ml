@@ -1479,7 +1479,7 @@ let blocks_with_ordered_list_props (blocks : Block_map.t list)
       List.map
         (fun b ->
           match mget_uuid b "block/uuid" with
-          | Some _ -> (
+          | Some _ when mget_int b "block/level" = Some 1 -> (
               let has_list =
                 match mget b "logseq.property/order-list-type" with
                 | Some _ -> true
@@ -1488,9 +1488,38 @@ let blocks_with_ordered_list_props (blocks : Block_map.t list)
               if has_list then b
               else
                 Block_map.put b "logseq.property/order-list-type" (Ref lt.id))
-          | None -> b)
+          | _ -> b)
         blocks
   | None -> blocks
+
+let resolve_insert_list_types db blocks =
+  let attr = "logseq.property/order-list-type" in
+  let labels = List.filter_map (fun b -> match mget b attr with
+    | Some (String label) -> Some label | _ -> None) blocks |> List.sort_uniq String.compare in
+  if labels = [] then [], blocks
+  else
+    let property = Option.get (entity db (Ident attr)) in
+    let property_map = Block_map.of_entity property in
+    let existing = Hashtbl.create (List.length labels) in
+    Seq.iter (fun (d : datom) ->
+      match Ldb.ent_of_id db d.e with
+      | Some value ->
+          (match Db_property.property_value_content value with
+           | Some (String label) when List.mem label labels ->
+               Hashtbl.replace existing label (Ref value.id)
+           | _ -> ())
+      | None -> ())
+      (datoms db Avet ~a:"logseq.property/created-from-property" ~v:(Ref property.id) ());
+    let tx = List.filter_map (fun label ->
+      if Hashtbl.mem existing label then None
+      else
+        let uuid = Common_uuid.new_block_id () in
+        let value = Db_property_build.build_property_value_block ~block_uuid:uuid property_map property_map (String label) in
+        Hashtbl.add existing label (Ref_to (Lookup_ref ("block/uuid", Uuid uuid)));
+        Some (Entity (Block_map.to_tx_entity db value))) labels in
+    tx, List.map (fun b -> match mget b attr with
+      | Some (String label) -> Block_map.put b attr (Hashtbl.find existing label)
+      | _ -> b) blocks
 
 let get_block_orders (blocks : Block_map.t list) (target_block : entity)
     (sibling : bool) (keep_block_order : bool) : string list =
@@ -1617,6 +1646,7 @@ type insert_opts =
   ; up : bool
   ; keep_uuid : bool
   ; keep_block_order : bool
+  ; inherit_list_type : bool
   ; outliner_op : string option
   ; outliner_real_op : string option
   ; replace_empty_target : bool
@@ -1633,6 +1663,7 @@ let default_insert_opts =
   ; up = false
   ; keep_uuid = false
   ; keep_block_order = false
+  ; inherit_list_type = true
   ; outliner_op = None
   ; outliner_real_op = None
   ; replace_empty_target = false
@@ -2474,6 +2505,7 @@ let insert_opts_value (opts : insert_opts) : value =
     ; Keyword "replace-empty-target?", Bool opts.replace_empty_target
     ; Keyword "keep-uuid?", Bool true
     ; Keyword "keep-block-order?", Bool opts.keep_block_order
+    ; Keyword "ordered-list?", Bool false
     ; ( Keyword "outliner-op"
       , match opts.outliner_op with Some o -> Keyword o | None -> Nil )
     ; Keyword "insert-template?", Bool opts.insert_template ]
@@ -2586,7 +2618,7 @@ let link_copied_assets db blocks (target : entity) ~sibling assets =
              keeps the link pointed at the file-owning entity. *)
           let link = List.filter (fun (attr, _) ->
               List.mem attr [ "db/id"; "block/uuid"; "block/title";
-                              "block/parent"; "block/order" ]) block in
+                              "block/parent"; "block/order"; "logseq.property/order-list-type" ]) block in
           let link = Block_map.put link "block/link"
               (Ref_to (Lookup_ref ("block/uuid", Uuid uuid))) in
           loop (link :: acc) (Some level) rest
@@ -2606,6 +2638,8 @@ let link_copied_assets db blocks (target : entity) ~sibling assets =
 (* insert-blocks — full port *)
 let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_map.t)
     (opts : insert_opts) : tx_result * Block_map.t list =
+  let list_attr = "logseq.property/order-list-type" in
+  let clipboard_snapshot = opts.outliner_op = Some "paste" && not opts.inherit_list_type in
   let blocks =
     List.filter_map
       (fun b ->
@@ -2639,6 +2673,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                    | Some rt -> Block_map.put m "block/title" (String rt)
                    | None -> m)
                 in
+                let base = if clipboard_snapshot then Block_map.dissoc base [list_attr] else base in
                 Block_map.merge base b
             | None -> b
           in
@@ -2724,7 +2759,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
             in
             let blocks' =
               let bl = blocks_with_level blocks in
-              let bl = blocks_with_ordered_list_props bl target_block sibling in
+              let bl = if opts.inherit_list_type then blocks_with_ordered_list_props bl target_block sibling else bl in
               let bl =
                 if opts.update_timestamps then
                   List.map
@@ -2742,6 +2777,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                   bl
               else bl
             in
+            let list_tx, blocks' = resolve_insert_list_types db blocks' in
             let insert_opts' =
               { opts with sibling; replace_empty_target }
             in
@@ -2852,6 +2888,10 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
               let full_tx =
                 List.concat page_txs
                 @ (if replace_with_asset then [ RetractEntity (Entity_id target_block.id) ] else [])
+                @ list_tx
+                @ (if replace_empty_target && not replace_with_asset && not opts.inherit_list_type
+                    && not (Block_map.mem (List.hd blocks') list_attr)
+                   then [ RetractAttr (Entity_id target_block.id, list_attr) ] else [])
                 @ uuids_tx
                 @ List.map (fun m -> Entity (Block_map.to_tx_entity db m)) tx
                 @ property_values_tx
