@@ -228,13 +228,23 @@ let tab_strip st (leaf : L.leaf) =
                   ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:6
                   ~max_width:150
                   ~background:
-                    (if active then "var(--ls-primary-background-color, hsl(var(--background)))"
-                     else "transparent")
+                    (reactive
+                       (fun l ->
+                         if active && l.L.focus = leaf.leaf_id then
+                           "var(--lx-gray-03, var(--ls-tertiary-background-color))"
+                         else if active then
+                           "var(--ls-primary-background-color, hsl(var(--background)))"
+                         else "transparent")
+                       (Signal.value st.Layout_state.layout))
                   [ text ~key:"t" ~value:(truncate_title title)
                       ~font_size:"0.8125rem" ~line_height:"1.25rem" ~white_space:`nowrap
                       ~foreground:
-                        (if active then "var(--ls-primary-text-color)"
-                         else "hsl(var(--muted-foreground))")
+                        (reactive
+                           (fun l ->
+                             if active && l.L.focus = leaf.leaf_id then
+                               "var(--ls-primary-text-color)"
+                             else "hsl(var(--muted-foreground))")
+                           (Signal.value st.Layout_state.layout))
                       [] ]));
              close_btn
                ~key:(Printf.sprintf "tx-%d-%d" leaf.leaf_id tab.tab_id)
