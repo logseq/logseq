@@ -175,28 +175,21 @@ let blocks_body ~key scope (it : Sidebar_state.item) =
                       [ Page.references_view ~page_uuid:uuid ~has_refs:true () ]
                   | _ -> []))) ])
 
+let plugin_pane_renderer :
+    (string -> string -> string option -> t) ref =
+  ref (fun key id _scene ->
+    box ~key ~grow:1. ~padding:16
+      [ text ~value:("Plugin pane: " ^ id) [] ])
+
 let pane_body _st (leaf : L.leaf) (tab : L.tab) =
   let scope = pane_scope leaf.leaf_id tab.tab_id in
   let key = Printf.sprintf "pb-%d-%d" leaf.leaf_id tab.tab_id in
   match tab.L.payload with
-  | L.Plugin (id, scene) -> (
-      match Webview_host.find id with
-      | Some instance ->
-          let entry = Webview_host.entry_url instance in
-          let entry =
-            match scene with Some s -> entry ^ "?scene=" ^ s | None -> entry
-          in
-          column ~key ~grow:1. ~min_height:0 ~style_class:"ls-webview-plugin"
-            [ Logseq_el.el ~key:(key ^ "-frame") ~tag:"iframe"
-                ~attrs:
-                  [ "src", entry
-                  ; "sandbox", "allow-scripts"
-                  ; "style", "border:0;width:100%;height:100%;display:block;flex:1;min-height:0" ]
-                ~style_class:"ls-webview-plugin-frame"
-                [] ]
-      | None ->
-          box ~key ~grow:1. ~padding:16
-            [ text ~value:("Unknown plugin: " ^ id) [] ])
+  | L.Plugin (id, scene) ->
+      (* the renderer is platform-specific: web installs the sandboxed
+         iframe island at startup; native shows the placeholder until
+         the island runtime lands there *)
+      !plugin_pane_renderer key id scene
   | L.Browser url ->
       box ~key ~grow:1. ~padding:16
         [ text ~value:("Browser pane (native desktop only): " ^ url) [] ]
