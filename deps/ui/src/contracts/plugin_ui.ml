@@ -124,6 +124,7 @@ type node =
       corner_radius : int;
       shadow : bool;
       width : int option;
+      max_width : int option;
       height : int option;
       shrink : float option;
       children : node array;
@@ -138,6 +139,7 @@ type node =
       corner_radius : int;
       shadow : bool;
       width : int option;
+      max_width : int option;
       height : int option;
       shrink : float option;
       children : node array;
@@ -772,7 +774,7 @@ and decode_kind budget depth kind obj =
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "width"; "height"; "shrink"; "children" ]
+      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "width"; "maxWidth"; "height"; "shrink"; "children" ]
         (let shrink_result =
            match List.assoc_opt "shrink" obj with
            | None -> Ok None
@@ -792,9 +794,9 @@ and decode_kind budget depth kind obj =
                    | Some value -> Ok (Some value)
                    | None -> Error (Invalid_field key))
              in
-             (match dimension "width", dimension "height" with
-              | Error error, _ | _, Error error -> Error error
-              | Ok width, Ok height ->
+             (match dimension "width", dimension "maxWidth", dimension "height" with
+              | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error
+              | Ok width, Ok max_width, Ok height ->
                   let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                   let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                   let cross = (match List.assoc_opt "cross" obj with
@@ -809,8 +811,8 @@ and decode_kind budget depth kind obj =
                    | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
                    | Some _ when border_color = None -> Error (Invalid_field "borderColor")
                    | _ ->
-                       if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children })
-                       else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; shrink; children }))))
+                       if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children })
+                       else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children }))))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]

@@ -1598,6 +1598,7 @@ let portable_macro_slot ~self ~offset name arguments : t option =
                  (match Plugin_broker.macro_tree_for plugin key with
                   | Some tree ->
                       row ~style_class:"plugin-macro-slot" ~container_relative_frame:`horizontal
+                        ~data_attrs:[ ("data-plugin-macro-slot", key); ("data-plugin-macro-type", (match arguments with first :: _ -> first | [] -> "")) ]
                         [ (!Plugin_renderer_hooks.render_tree_hook) dispatch tree ]
                   | None -> D.el ~tag:"span" ~style_class:"macro plugin-macro-slot-pending" []))
            dirty))

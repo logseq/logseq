@@ -1335,3 +1335,22 @@ This recognition applies only to that outline shape; ordinary multiline text
 without leading-tab structure still splices into the current block, markdown
 lists and blank-line paragraph paste are unchanged, and clipboard payload
 formats are unchanged.
+
+## Portable macro context-menu occurrence identity
+
+Block context-menu invocation events for portable renderer macros now include
+`occurrenceId` (the stable inline macro occurrence key) and `occurrenceType`
+(the first renderer macro argument) when the invocation originates inside a
+macro-rendered surface. Older hosts omit both fields; plugins must keep the
+block-uuid fallback. Hosts that render portable macros should expose the same
+occurrence identity for any interaction whose behavior depends on which of
+several renderer macros in one block was invoked.
+
+## Row and column maximum width
+
+The portable declarative UI wire contract for `row` and `column` nodes now
+accepts optional integer `maxWidth` alongside `width`, `height`, and `shrink`.
+`width` remains an exact horizontal size; `maxWidth` only caps the layout
+width and does not force expansion. Older hosts reject nodes containing
+`maxWidth`, so plugins that must support them should omit the field or provide
+a fallback tree.

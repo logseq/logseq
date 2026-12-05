@@ -819,14 +819,21 @@ let invoke_chrome_toolbar_now ~id ~key =
 
 let invoke_chrome_toolbar = invoke_chrome_toolbar_now
 
-let invoke_chrome_block_context ~id ~key uuid =
+let invoke_chrome_block_context ~id ~key ?(occurrence_id = None) ?(occurrence_type = None) uuid =
   match Plugin_protocol.plugin_id id with
   | Error _ -> ()
   | Ok pid ->
       let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
       ignore
         (invoke_chrome ~writes ~id ~key services reads
-           ~event_args:(Json.Object [ "blockUuid", Json.String uuid ]))
+           ~event_args:(Json.Object
+              ([ "blockUuid", Json.String uuid ]
+               @ (match occurrence_id with
+                  | Some occurrence -> [ "occurrenceId", Json.String occurrence ]
+                  | None -> [])
+              @ (match occurrence_type with
+                 | Some kind -> [ "occurrenceType", Json.String kind ]
+                 | None -> []))))
 
 
 let invoke_chrome_toolbar_after_editor_drain ~selected_override ~id ~key =
