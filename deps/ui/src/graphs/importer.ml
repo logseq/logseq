@@ -239,9 +239,11 @@ let file_item (path, (file : Ui_services.file)) =
   Js.Promise.resolve (Wire.Map ((Wire.kw "path", Wire.String path) :: modified @ payload))
 
 (* Streaming import: file contents are not read upfront. Entries carry
-   only path + timestamps; the worker pulls each file lazily through the
-   read-import-file ui-request, which this table answers. Keeps UI-thread
-   memory flat for large graphs (thousands of pages + binary assets). *)
+   only path, timestamps, and a native filesystem path when available; the
+   worker either reads that path directly or pulls each file lazily through
+   the read-import-file ui-request, which this table answers. Keeps
+   UI-thread memory flat for large graphs (thousands of pages + binary
+   assets). *)
 (* file handles are keyed by path in one shared table, so a second import
    starting mid-import would overwrite the first import's handles and mix
    graph contents — serialize imports instead *)
@@ -261,7 +263,12 @@ let file_item_lazy (path, (file : Ui_services.file)) =
         let time = Wire.Date_ms (Int64.of_float ms) in
         [ Wire.kw "last-modified-at", time; Wire.kw "file-updated-at", time ]
   in
-  Wire.Map ((Wire.kw "path", Wire.String path) :: modified)
+  let fs_path =
+    match file.file_fs_path with
+    | None -> []
+    | Some path -> [ Wire.kw "fs-path", Wire.String path ]
+  in
+  Wire.Map ((Wire.kw "path", Wire.String path) :: fs_path @ modified)
 
 let read_import_file_content (path : string) =
   match Hashtbl.find_opt import_file_handles path with

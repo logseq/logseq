@@ -118,7 +118,7 @@ let read_import_asset_payload (file : BM.t) : string option Eff.t =
          |> Fun.flip Eff.catch (fun e ->
             Worker_log.error "read-import-asset"
               [ ("fs-path", p); ("error", Printexc.to_string e) ];
-            Eff.pure None)
+            Eff.error e)
        | None -> Eff.pure None)
     else
       (match bm_get_string file "path" with
