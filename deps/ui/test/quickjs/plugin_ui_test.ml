@@ -113,6 +113,14 @@ let () =
        "html", str "evil"]) false;
   check_decode "scroll child"
     (obj ["type", str "scroll"; "child", obj ["type", str "text"; "content", str "x"]]) true;
+  check_decode "scroll grow valid"
+    (obj ["type", str "scroll"; "grow", num 1.; "child", obj ["type", str "text"; "content", str "x"]]) true;
+  check_decode "scroll grow zero rejected"
+    (obj ["type", str "scroll"; "grow", num 0.; "child", obj ["type", str "text"; "content", str "x"]]) false;
+  check_decode "column grow valid"
+    (obj ["type", str "column"; "grow", num 1.; "children", Json.Array [||]]) true;
+  check_decode "column grow malformed rejected"
+    (obj ["type", str "column"; "grow", str "fill"; "children", Json.Array [||]]) false;
   check_decode "spacer px"
     (obj ["type", str "spacer"; "size", num 12.]) true;
   check_decode "canvas empty"

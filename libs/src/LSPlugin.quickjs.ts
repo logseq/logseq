@@ -965,14 +965,14 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; grow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'grow', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; grow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'grow', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -1029,8 +1029,12 @@ export const ui = surface({
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
   },
-  scroll(child: unknown): UiTree {
-    return frozenNode('scroll', { child })
+  scroll(child: unknown, options?: { grow?: unknown }): UiTree {
+    if (options === undefined) return frozenNode('scroll', { child })
+    if (!options || typeof options !== 'object' || Array.isArray(options))
+      failure('Invalid_request')
+    checkedKeys(options as UiProps, ['grow'], 'scroll')
+    return frozenNode('scroll', { child, ...(options as UiProps) })
   },
   divider(): UiTree {
     return frozenNode('divider', {})

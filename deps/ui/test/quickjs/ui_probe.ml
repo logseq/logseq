@@ -126,7 +126,7 @@ let wheel_registration_probe application scheduler =
     | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree = Plugin_ui.Scroll { child = canvas; grow = None } in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
   let root =
@@ -151,7 +151,7 @@ let wheel_delivery_probe application scheduler =
         Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree = Plugin_ui.Scroll { child = canvas; grow = None } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -250,6 +250,7 @@ let math_render_probe application scheduler =
                          ; border_width = 0
                          ; corner_radius = 0
                          ; shadow = false
+                         ; grow = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
                               ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
@@ -316,6 +317,7 @@ let canvas_reconcile_probe application scheduler =
   Lui_runtime.drop_subtree application root;
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
+
 
 let write_all fd text =
   let payload = Bytes.of_string text in

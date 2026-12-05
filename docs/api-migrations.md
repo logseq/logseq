@@ -1072,6 +1072,25 @@ export requests rather than completion notifications. A plugin that must know
 whether export is available should still catch `Unsupported` or
 `Invalid_request`; there is no user-cancellation or write-completion event.
 
+## Explicit flexible growth in plugin surfaces
+
+Portable `ui.column`, `ui.row`, and `ui.scroll` nodes accept optional numeric
+`grow` in the range `(0, 64]`. Growth participates in the host's existing flex
+layout and also gives the node zero minimum width and height, which lets a
+scrolling region shrink inside a fixed-size popup instead of overflowing it.
+For example:
+
+```ts
+ui.column({ grow: 1 }, [
+  ui.scroll(ui.column([], messageRows), { grow: 1 }),
+  ui.input({ value, onChange, onSubmit }),
+])
+```
+
+Omitting `grow` preserves the prior intrinsic sizing and the existing
+canvas-inference behavior. Older hosts reject trees containing `grow` as an
+unknown key; plugins that target those hosts must not use the field.
+
 ## Incremental plugin stream chunks and input event coalescing
 
 On hosts with the progressive libcurl transport, `logseq.Network.fetchStream`

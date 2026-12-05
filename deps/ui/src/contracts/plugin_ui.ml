@@ -119,6 +119,7 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      grow : float option;
       children : node array;
     }
   | Row of {
@@ -130,10 +131,11 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      grow : float option;
       children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
-  | Scroll of { child : node }
+  | Scroll of { child : node; grow : float option }
   | Divider
   | Spacer of { size : length }
   | Progress of { value : float } (* 0..1 *)
@@ -297,6 +299,12 @@ let get_bool key default obj =
   match List.assoc_opt key obj with
   | None -> Ok default
   | Some (Json.Bool value) -> Ok value
+  | Some _ -> Error (Invalid_field key)
+
+let get_grow key obj =
+  match List.assoc_opt key obj with
+  | None -> Ok None
+  | Some (Json.Number value) when value > 0. && value <= 64. -> Ok (Some value)
   | Some _ -> Error (Invalid_field key)
 
 let decode_length = function
@@ -651,12 +659,12 @@ and decode_kind budget depth kind obj =
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "children" ]
+      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "grow"; "children" ]
         (match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
-               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj with
-         | Error error, _, _, _, _ | _, Error error, _, _, _ | _, _, Error error, _, _
-         | _, _, _, Error error, _ | _, _, _, _, Error error -> Error error
-         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow ->
+               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, get_grow "grow" obj with
+         | Error error, _, _, _, _, _ | _, Error error, _, _, _, _ | _, _, Error error, _, _, _
+         | _, _, _, Error error, _, _ | _, _, _, _, Error error, _ | _, _, _, _, _, Error error -> Error error
+         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow, Ok grow ->
              let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
              let cross = (match List.assoc_opt "cross" obj with
@@ -671,8 +679,8 @@ and decode_kind budget depth kind obj =
               | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
               | Some _ when border_color = None -> Error (Invalid_field "borderColor")
               | _ ->
-                  if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })
-                  else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })))
+                  if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; children })
+                  else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; children })))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -683,13 +691,14 @@ and decode_kind budget depth kind obj =
              | Error error -> Error error)
          | None -> Ok (Spacer { size = Hug }))
   | "scroll" ->
-      finish [ "child" ]
-        (match List.assoc_opt "child" obj with
-         | Some child -> (
+      finish [ "child"; "grow" ]
+        (match List.assoc_opt "child" obj, get_grow "grow" obj with
+         | Some child, Ok grow -> (
              match decode_node budget (depth + 1) child with
-             | Ok node -> Ok (Scroll { child = node })
+             | Ok node -> Ok (Scroll { child = node; grow })
              | Error error -> Error error)
-         | None -> Error (Invalid_field "child"))
+         | _, Error error -> Error error
+         | None, _ -> Error (Invalid_field "child"))
   | "text-input" ->
       finish [ "value"; "placeholder"; "onChange"; "onSubmit" ]
         (match get_callback "onChange" obj, get_callback "onSubmit" obj with

@@ -34,13 +34,13 @@ let () =
                          [| Column
                               { gap = 4; padding = 0; cross = None; background = None;
                                 border_color = None; border_width = 0; corner_radius = 0;
-                                shadow = false;
+                                shadow = false; grow = None;
                                 children = [| text_style "A&B<node>" "#112233" |] } |] } }
            |];
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;
         pan_enabled = false; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
   in
-  let tree = Overlay { alignment = Center; children = [| Scroll { child = canvas } |] } in
+  let tree = Overlay { alignment = Center; children = [| Scroll { child = canvas; grow = None } |] } in
   match Host_export_svg.render ~width:100. ~height:80. tree with
   | None ->
       check "nested canvas serializes" false

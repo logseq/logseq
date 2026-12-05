@@ -170,23 +170,25 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
+      opt flt grow; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
+      opt flt grow; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
       chr 'G'; num columns; chr ','; num gap; chr ','; num padding; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Scroll { child } -> chr 'S'; fingerprint child buffer
+  | Scroll { child; grow } -> chr 'S'; opt flt grow; chr ','; fingerprint child buffer
   | Divider -> chr 'D'
   | Spacer { size } -> (
       chr 's';
@@ -708,17 +710,17 @@ let rec scale_node zoom node =
     | Overlay overlay -> Overlay { overlay with children = children overlay.children }
     | Aligned aligned -> Aligned { aligned with child = scale_node zoom aligned.child }
     | Hoverable hoverable -> Hoverable { hoverable with child = scale_node zoom hoverable.child }
-    | Scroll scroll -> Scroll { child = scale_node zoom scroll.child }
+    | Scroll scroll -> Scroll { child = scale_node zoom scroll.child; grow = scroll.grow }
     | Spacer { size = Px n } -> Spacer { size = Px (scaled_px zoom n) }
     | Spacer _ -> node
     | Canvas _ -> node
 
 (* Canvas surfaces are viewport content, not inline content: every
    container on the ancestor chain must participate in flexible layout or
-   the canvas' own [grow]/100% frame has no definite space to fill. The
-   closed plugin vocabulary has no grow property, so the host infers the
-   propagation structurally — containers whose subtree carries a canvas
-   grow, while sibling chrome keeps its intrinsic size. *)
+   the canvas' own [grow]/100% frame has no definite space to fill. Before
+   explicit grow entered the closed vocabulary the host inferred that
+   propagation structurally; containers whose subtree carries a canvas
+   still grow by default, while an explicit grow value always wins. *)
 let rec subtree_has_canvas node =
   let open Plugin_ui in
   let children nodes = Array.exists subtree_has_canvas nodes in
@@ -735,8 +737,10 @@ let rec subtree_has_canvas node =
   | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ | Circle _ | Slider _ -> false
 
-let flex_fill filled =
-  if filled then (Some 1., Some 0, Some 0) else (None, None, None)
+let flex_fill filled explicit_grow =
+  match explicit_grow with
+  | Some growth -> (Some growth, Some 0, Some 0)
+  | None -> if filled then (Some 1., Some 0, Some 0) else (None, None, None)
 
 let plugin_panel_shadow = "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)"
 
@@ -855,7 +859,7 @@ let rec render_signaled dispatch tree_s path node =
             (Json.Object ["value", Json.Number next]))
         []
   | Overlay { alignment; children } ->
-      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) None in
       overlay ~alignment:(overlay_align_of alignment) ?grow ?min_width ?min_height
         (List.mapi
            (fun index child ->
@@ -879,16 +883,16 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
-      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow = explicit_grow; children } ->
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) explicit_grow in
       with_panel_shadow shadow
         (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
            ?grow ?min_width ?min_height
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
-      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow = explicit_grow; children } ->
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) explicit_grow in
       with_panel_shadow shadow
         (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
@@ -896,12 +900,12 @@ let rec render_signaled dispatch tree_s path node =
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
   | Grid { columns; gap; padding; children } ->
-      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) None in
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
         (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
            (Array.to_list children))
-  | Scroll { child } ->
-      let grow, min_width, min_height = flex_fill (subtree_has_canvas child) in
+  | Scroll { child; grow = explicit_grow } ->
+      let grow, min_width, min_height = flex_fill (subtree_has_canvas child) explicit_grow in
       scroll ?grow ?min_width ?min_height
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
   | Divider -> divider []
@@ -1183,19 +1187,25 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow = explicit_grow; children } ->
+        let grow, min_width, min_height = flex_fill false explicit_grow in
         with_panel_shadow shadow
           (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?grow ?min_width ?min_height
              (List.map static (Array.to_list children)))
-    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; grow = explicit_grow; children } ->
+        let grow, min_width, min_height = flex_fill false explicit_grow in
         with_panel_shadow shadow
           (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?grow ?min_width ?min_height
              (List.map static (Array.to_list children)))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
-    | Scroll { child } -> scroll [static child]
+    | Scroll { child; grow = explicit_grow } ->
+        let grow, min_width, min_height = flex_fill false explicit_grow in
+        scroll ?grow ?min_width ?min_height [static child]
     | Divider -> divider []
     | Spacer { size } -> (
         match size with
