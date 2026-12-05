@@ -1,7 +1,7 @@
 type t
 val source_of_url : string -> Lui_resource_loaders.source
 val create : ?executor:Lui_resource.executor ->
-  ?source:(string -> Lui_resource_loaders.source) -> ?visible:(int -> bool) ->
+  ?source:(Lui_store.t -> int -> string -> Lui_resource_loaders.source) -> ?visible:(int -> bool) ->
   ?defer_webp:bool -> on_change:(int -> unit) -> unit -> t
 val sync_batch : t -> Lui_store.t -> Lui_protocol.patch_batch -> unit
 val sync_visible : t -> Lui_store.t -> unit

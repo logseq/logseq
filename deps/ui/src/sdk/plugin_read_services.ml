@@ -51,11 +51,14 @@ let checked_json convert value =
   | Ok () -> json
   | Error error -> raise (Rejected error)
 
-let capture_editor_impl ?selected_override ~id () =
+let capture_editor_impl ?selected_override ?editing_transform ~id () =
   let snapshot = Runtime.model () in
   let generation = !(Runtime.load_gen) in
   let editing = Option.map (fun editor ->
-    editor, Editor_actions.live_buffer editor.Editor_state.uuid) (Editor_state.editing ()) in
+    let physical = Editor_actions.live_buffer editor.Editor_state.uuid in
+    editor, physical, Option.value ~default:physical
+      (Option.bind editing_transform (fun transform -> transform physical)))
+    (Editor_state.editing ()) in
   (* Command invocation can capture the user's selection before the host
      opens chrome whose focus side effects collapse it. The live selection
      still guards write coherence; the override is only the point-in-time
@@ -67,10 +70,10 @@ let capture_editor_impl ?selected_override ~id () =
   let editing_current () =
     match editing, Editor_state.editing () with
     | None, None -> true
-    | Some (before, text), Some after ->
+    | Some (before, physical, _), Some after ->
         before.epoch == after.epoch && before.uuid = after.uuid
         && before.scope = after.scope && before.model == after.model
-        && Editor_actions.live_buffer after.uuid = text
+        && Editor_actions.live_buffer after.uuid = physical
     | _ -> false
   in
   (* Plugin "current page" reads follow the host's page-menu semantics:
@@ -139,9 +142,9 @@ let capture_editor_impl ?selected_override ~id () =
   let context () =
     match editing with
     | None -> Ok None
-    | Some (editor, text) ->
+    | Some (editor, _, exposed) ->
         Result.map Option.some
-          (editing_context ~block_uuid:editor.uuid ~text)
+          (editing_context ~block_uuid:editor.uuid ~text:exposed)
   in
   let entity_result convert wire =
     match wire with
@@ -285,7 +288,7 @@ let capture_editor_impl ?selected_override ~id () =
         then stop Unsupported;
         match editing with
         | None -> Js.Promise.resolve ()
-        | Some (editor, _) ->
+        | Some (editor, _, _) ->
             if editor.Editor_state.uuid = uuid then stop Unsupported;
             let* chain = parents editor.uuid in
             if List.mem uuid chain then stop Unsupported;
@@ -715,7 +718,7 @@ let capture_editor_impl ?selected_override ~id () =
   in
   let current_block () =
     match editing, selected with
-    | Some (editor, _), _ -> lookup Sdk_convert.json_of_wire (Uuid editor.uuid)
+    | Some (editor, _, _), _ -> lookup Sdk_convert.json_of_wire (Uuid editor.uuid)
     | None, uuid :: _ -> lookup Sdk_convert.json_of_wire (Uuid uuid)
     | None, [] -> immediate (fun () -> Ok None)
   in
@@ -907,6 +910,9 @@ let capture_editor_impl ?selected_override ~id () =
   services, reads, ({apply} : Plugin_broker.write_services)
 
 let capture_editor ~id = capture_editor_impl ~id ()
+
+let capture_editor_with_editing_transform ~editing_transform ~id =
+  capture_editor_impl ~editing_transform ~id ()
 
 let capture_editor_with_selection ~id selected_override =
   capture_editor_impl ~selected_override ~id ()

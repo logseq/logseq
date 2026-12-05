@@ -27,7 +27,7 @@ let () =
   let execute,pump=Lui_resource.executor_queued () in
   let loads=ref 0 and changed=ref [] in
   let images=Host_images.create ~executor:execute
-    ~source:(fun url -> incr loads;Lui_resource_loaders.Bytes (if url="bad" then Bytes.of_string "invalid" else png ()))
+    ~source:(fun _store _id url -> incr loads;Lui_resource_loaders.Bytes (if url="bad" then Bytes.of_string "invalid" else png ()))
     ~on_change:(fun id -> changed:=id::!changed) () in
   let store=Lui_store.create () in
   let apply ops=let batch=batch ops in Lui_store.apply_batch store batch;Host_images.sync_batch images store batch in
@@ -85,7 +85,7 @@ let () =
   let execute,pump=Lui_resource.executor_queued () in
   let loads=ref 0 and visible=ref false in
   let images=Host_images.create ~executor:execute ~visible:(fun _ -> !visible)
-    ~source:(fun _ -> incr loads;Lui_resource_loaders.Bytes (png ()))
+    ~source:(fun _store _id _url -> incr loads;Lui_resource_loaders.Bytes (png ()))
     ~on_change:(fun _ -> ()) () in
   let store=Lui_store.create () in
   let apply ops=let patch=batch ops in
@@ -107,7 +107,7 @@ let () =
 
 let () =
   let executor,pump=Lui_resource.executor_queued () in
-  let images=Host_images.create ~executor ~source:(fun _ -> Lui_resource_loaders.Bytes (png ()))
+  let images=Host_images.create ~executor ~source:(fun _store _id _url -> Lui_resource_loaders.Bytes (png ()))
     ~on_change:(fun _ -> ()) () in
   let store=Lui_store.create () in
   let apply ops=let batch=batch ops in Lui_store.apply_batch store batch;Host_images.sync_batch images store batch in
@@ -182,7 +182,7 @@ let () =
     Bytes.set_uint16_le oversized 6 2049;
     Bytes.set_uint16_le oversized 8 2049;
     let executor, pump = Lui_resource.executor_queued () in
-    let source = function
+    let source _store _id = function
       | "oversized.gif" -> Lui_resource_loaders.Bytes oversized
       | _ -> Lui_resource_loaders.Bytes encoded in
     let images = Host_images.create ~executor
@@ -235,7 +235,7 @@ let () =
   let executor, pump = Lui_resource.executor_queued () in
   let ready = ref [] and painted = ref [] and visible = ref [1; 2] in
   let images = Host_images.create ~executor
-    ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+    ~source:(fun _store _id _url -> Lui_resource_loaders.Bytes encoded)
     ~on_change:(fun id -> ready := id :: !ready) () in
   Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
     let store = Lui_store.create () in
@@ -301,7 +301,7 @@ let () =
     let encoded = animation_fixture () in
     let executor, pump = Lui_resource.executor_queued () in
     let images = Host_images.create ~executor ~defer_webp:true
-      ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+      ~source:(fun _store _id _url -> Lui_resource_loaders.Bytes encoded)
       ~on_change:(fun _ -> ()) () in
     Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
       let store = Lui_store.create () in
@@ -590,7 +590,7 @@ let () = begin
     [|0;2;1;3|];[|2;0;3;1|];[|3;1;2;0|];[|1;3;0;2|]|] in
   let load name encoded accept =
     let executor,pump=Lui_resource.executor_queued () in
-    let images=Host_images.create ~executor ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+    let images=Host_images.create ~executor ~source:(fun _store _id _url -> Lui_resource_loaders.Bytes encoded)
       ~on_change:(fun _ -> ()) () in
     let store=Lui_store.create () in
     Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
@@ -632,7 +632,7 @@ let () = begin
        Bytes.get_uint8 image.ipix 1=101 && Bytes.get_uint8 image.ipix 2=101 && Bytes.get_uint8 image.ipix 3=255));
   List.iter (fun encoded ->
     let executor,pump=Lui_resource.executor_queued () in
-    let images=Host_images.create ~executor ~source:(fun _ -> Lui_resource_loaders.Bytes encoded)
+    let images=Host_images.create ~executor ~source:(fun _store _id _url -> Lui_resource_loaders.Bytes encoded)
       ~on_change:(fun _ -> expect "Malformed JPEG must not publish a bitmap" false) () in
     Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
       let store=Lui_store.create () and initial=batch (add 1 "malformed-jpeg") in
