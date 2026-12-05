@@ -484,6 +484,12 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
 
 (* ---------- floating layer ---------- *)
 
+(* drag origin keyed by flo_id: the position write re-renders the card on
+   the first move, so a per-render ref would lose the origin and freeze the
+   drag after a few pixels *)
+let floating_drag_origins : (int, float * float * float * float) Hashtbl.t =
+  Hashtbl.create 4
+
 let floating_card st (f : L.floating) : t =
   let leaf = f.L.flo_leaf in
   let tab =
@@ -495,7 +501,6 @@ let floating_card st (f : L.floating) : t =
         | [] -> { L.tab_id = -1; payload = L.Home; scroll = 0. })
   in
   let title = payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.payload in
-  let origin = ref None in
   Ui_components.with_props
     [ Ui_components.Prop.pointer_enabled true
     ; Ui_components.Prop.position `absolute
@@ -516,9 +521,10 @@ let floating_card st (f : L.floating) : t =
             ~pointer_capture:true
             ~data_attrs:[ ("style", "cursor:move;display:flex;align-items:center") ]
             ~on_pointer_down:(fun (d : pointer_detail) ->
-              if d.button = 0 then origin := Some (d.x, d.y, f.x, f.y))
+              if d.button = 0 then
+                Hashtbl.replace floating_drag_origins f.flo_id (d.x, d.y, f.x, f.y))
             ~on_pointer_move:(fun (d : pointer_detail) ->
-              match !origin with
+              match Hashtbl.find_opt floating_drag_origins f.flo_id with
               | Some (ox, oy, fx, fy) ->
                   let nx = fx +. (d.x -. ox) in
                   let ny = fy +. (d.y -. oy) in
@@ -526,8 +532,8 @@ let floating_card st (f : L.floating) : t =
                     Layout_state.apply st (fun l ->
                       L.move_floating l f.flo_id ~x:(Float.max 0. nx) ~y:(Float.max 0. ny))
               | None -> ())
-            ~on_pointer_up:(fun _ -> origin := None)
-            ~on_pointer_cancel:(fun _ -> origin := None)
+            ~on_pointer_up:(fun _ -> Hashtbl.remove floating_drag_origins f.flo_id)
+            ~on_pointer_cancel:(fun _ -> Hashtbl.remove floating_drag_origins f.flo_id)
             [ text ~key:(Printf.sprintf "flot-%d" f.flo_id) ~value:title ~font_size:"12px"
                 ~foreground:"hsl(var(--muted-foreground))" [] ]
         ; close_btn ~key:(Printf.sprintf "flox-%d" f.flo_id)
