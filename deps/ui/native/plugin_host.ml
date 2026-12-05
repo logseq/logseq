@@ -570,6 +570,9 @@ let () =
          ; ("arguments", Json.Array (Array.of_list (List.map (fun value -> Json.String value) arguments)))
          ; ("blockUuid", Json.String block_uuid) ]))
 let () =
+  Plugin_network.stream_cancelled_hook := (fun plugin_id stream_id ->
+    Plugin_runner.iter_instances (fun id runner ->
+      if id = plugin_id then Plugin_runner.drop_network_stream runner stream_id));
   Plugin_network.install ~emit:(fun plugin_id args ->
     fire_event ~only:plugin_id Plugin_protocol.Event_network args)
 let cancel_network_streams runner =

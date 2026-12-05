@@ -10,6 +10,7 @@
 open Plugin_protocol
 
 let emit_event = ref (fun (_ : string) (_ : Json.t) -> ())
+let stream_cancelled_hook = ref (fun (_ : string) (_ : int) -> ())
 
 let response_header_wire_bytes (name, value) =
   String.length name + utf8_byte_length value + 4
@@ -116,6 +117,8 @@ let fetch request =
            Host.enqueue (fun () -> finish result))
          ());
     task
+
+exception Stream_cancelled
 
 type stream = {
   stream_id : int;
@@ -340,7 +343,11 @@ let run_stream_progressive stream request =
       end
     end
   in
+  let ensure_not_cancelled () =
+    if not (stream_not_cancelled stream) then raise Stream_cancelled
+  in
   let on_headers raw =
+    ensure_not_cancelled ();
     if not !failed then
       match status_of_header_block raw with
       | Some status when status >= 100 && status < 200 -> ()
@@ -358,6 +365,7 @@ let run_stream_progressive stream request =
       | None -> fail "invalid response metadata"
   in
   let on_chunk wire_chunk =
+    ensure_not_cancelled ();
     if not !failed && not !truncated then begin
       incr wire_chunks;
       wire_bytes := !wire_bytes + String.length wire_chunk;
@@ -379,7 +387,7 @@ let run_stream_progressive stream request =
   in
   (match result with
    | Error error ->
-       if not !failed then emit stream "error" [ "error", Json.String (transport_error_text error) ]
+       if not !failed && stream_not_cancelled stream then emit stream "error" [ "error", Json.String (transport_error_text error) ]
    | Ok _ ->
        if not !failed then begin
          flush_pending ~final:true;
@@ -394,7 +402,10 @@ let run_stream_progressive stream request =
     Printf.eprintf
       "[plugin:%s] stream %d finished: wire_chunks=%d wire_bytes=%d chunk_events=%d body_bytes=%d truncated=%b result=%s\n%!"
       stream.stream_plugin stream.stream_id !wire_chunks !wire_bytes !chunk_events !body_bytes !truncated
-      (match result with Ok _ -> "ok" | Error error -> "error:" ^ transport_error_text error);
+      (match result with
+       | _ when not (stream_not_cancelled stream) -> "cancelled"
+       | Ok _ -> "ok"
+       | Error error -> "error:" ^ transport_error_text error);
   remove_stream stream
 
 let run_stream_buffered stream request =
@@ -491,6 +502,7 @@ let cancel_stream plugin stream_id =
     | _ -> false
   in
   Mutex.unlock streams_lock;
+  if accepted then !stream_cancelled_hook owner stream_id;
   accepted
 
 let install ~emit =
