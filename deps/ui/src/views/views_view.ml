@@ -807,6 +807,7 @@ let configured_query ~(page : Model.page) query : t =
   let inst = {inst with V.virtualize=false} in
   let show_breadcrumbs = W.get query "breadcrumb-show?" <> Some (W.Bool false) in
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler true in
+  let refresh_ref = ref (fun () -> ()) in
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler false in
   let breadcrumbs = Signal.state ctx.Lui_ui.ui_scheduler V.Smap.empty in
   let breadcrumb_request = Ui_effect.request () in
@@ -876,7 +877,10 @@ let configured_query ~(page : Model.page) query : t =
     let next = not (Runtime.signal_get collapsed) in
     if not next then Signal.set render_content true;
     Signal.set collapsed next;
-    if not next then refresh_breadcrumbs ();
+    if not next then begin
+      refresh_breadcrumbs ();
+      !refresh_ref ()
+    end;
     if next then
       if Ui_services.env_css_animations () then
         collapse_timer :=
@@ -913,9 +917,10 @@ let configured_query ~(page : Model.page) query : t =
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
   let refresh () =
-    if Ui_effect.alive ctx.Lui_ui.ui_scope then
+    if Ui_effect.alive ctx.Lui_ui.ui_scope && not (Runtime.signal_get collapsed) then
       Views_query.run ~page_title:page.page_title ~built_in:true inst
         (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst) in
+  refresh_ref := refresh;
   let refresh_pending = ref false in
   let schedule_refresh () =
     if not !refresh_pending then begin
