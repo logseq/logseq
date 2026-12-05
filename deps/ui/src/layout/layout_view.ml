@@ -445,7 +445,8 @@ let rec render_node st ~main_leaf_id ~main_content node : t =
       match s.dir with
       | L.H ->
           split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
-            ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:0.5
+            ~gap:1 ~resize_handle_width:5 ~resize_handle_offset:0.5
+            ~background:"var(--lx-gray-04, hsl(var(--border)))"
             ~sizing:(Fraction s.ratio)
             ~motion:split_motion
             ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
