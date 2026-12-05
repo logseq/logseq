@@ -227,6 +227,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                   ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:6
                   ~max_width:150
+                  ~transition:"background-color 150ms ease-out"
                   ~background:
                     (reactive
                        (fun l ->
@@ -238,6 +239,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                        (Signal.value st.Layout_state.layout))
                   [ text ~key:"t" ~value:(truncate_title title)
                       ~font_size:"0.8125rem" ~line_height:"1.25rem" ~white_space:`nowrap
+                      ~transition:"color 150ms ease-out"
                       ~foreground:
                         (reactive
                            (fun l ->
