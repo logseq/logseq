@@ -162,7 +162,11 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                      s.V.view_uuid = v0.Wr.vu
                      && inst.V.feature <> "query-result"
                      && inst.V.kind <> V.KUnlinkedRefs
-                     && count_of s > 0)
+                     && (count_of s > 0
+                         || (* a filter combination can yield zero rows —
+                               cljs still shows the 0/total suffix so the
+                               filtered state stays visible *)
+                            (inst.V.kind = V.KLinkedRefs && s.V.refs_total > 0)))
                    isig))
            (text ~font_size:"0.75rem" ~line_height:"1rem"
               ~foreground:"hsl(var(--muted-foreground))"
@@ -1422,9 +1426,9 @@ let refs_filter_btn inst : t =
   (Ui_parts.string_prop L.ForegroundValue
     ~value:(reactive (fun (s : V.vstate) (model : Model.t) ->
       match s.V.ref_includes <> [], s.V.ref_excludes <> [] with
-      | true, true -> if model.Model.theme_dark then
-          "color-mix(in oklab, oklch(79.5% 0.184 86.047) 70%, transparent)"
-          else "oklch(68.1% 0.162 75.834)"
+      | true, true ->
+          if model.Model.theme_dark then "var(--rx-yellow-10)"
+          else "var(--rx-yellow-09)"
       | true, false -> "var(--rx-green-09)"
       | false, true -> "var(--rx-red-09)"
       | false, false -> "hsl(var(--muted-foreground))")
