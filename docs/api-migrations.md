@@ -1281,3 +1281,12 @@ and notification presentation remain with the platform shell. Both require the
 `success`, `warning`, or `error` and resolves with a host notification key.
 These operations are intended for interaction completions such as copy/export
 feedback; they are not a general imperative DOM channel.
+
+## Native paste targets the semantic editor during focus publication
+
+On native desktop, a paste chord that arrives in the same input frame that opens
+a block editor now targets that editing block even if native focus publication
+has not caught up yet. This affects only event routing; clipboard formats,
+structured paste semantics, and non-editing paste behavior are unchanged.
+Downstream clients must continue to treat paste as an editing operation rather
+than relying on the transient focus/frame ordering of the native host.
