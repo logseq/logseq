@@ -2531,15 +2531,14 @@
                          :on-drag-end (fn [_e]
                                         (reset! *bullet-dragging? false))))
 
-                      (if with-icon?
-                        icon
+                      (when (or order-list? (not with-icon?))
                         [:span.bullet (cond->
                                        {:blockid (str uuid)}
                                         selected?
                                         (assoc :class "selected"))
-                         (when
-                          order-list?
-                           [:label (str order-list-idx ".")])])]]
+                         (when order-list?
+                           [:label (str order-list-idx ".")])])
+                      (when with-icon? icon)]]
              bullet' (cond
                        (and (or (mobile-util/native-platform?)
                                 (:ui/show-empty-bullets? (state/get-config))

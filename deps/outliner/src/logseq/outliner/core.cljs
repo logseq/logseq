@@ -11,6 +11,8 @@
             [logseq.db :as ldb]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
+            [logseq.db.frontend.property :as db-property]
+            [logseq.db.frontend.property.build :as db-property-build]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as sqlite-create-graph]
             [logseq.outliner.datascript :as ds]
@@ -758,20 +760,42 @@
 
 (defn- blocks-with-ordered-list-props
   [blocks target-block sibling?]
-  (let [target-block (if sibling? target-block (when target-block (ldb/get-down target-block)))
-        list-type-fn (fn [block]
-                       (:db/id (:logseq.property/order-list-type block)))]
-    (if-let [list-type (and target-block (list-type-fn target-block))]
+  (let [neighbor (if sibling? target-block (ldb/get-down target-block))]
+    (if-let [list-type (get-in neighbor [:logseq.property/order-list-type :db/id])]
       (mapv
        (fn [block]
-         (let [list?' (and (some? (:block/uuid block))
-                           (nil? (list-type-fn block)))]
-           (cond-> block
-             list?'
-             ((fn [b]
-                (assoc b :logseq.property/order-list-type list-type))))))
+         (cond-> block
+           (and (= 1 (:block/level block))
+                (some? (:block/uuid block))
+                (not (contains? block :logseq.property/order-list-type)))
+           (assoc :logseq.property/order-list-type list-type)))
        blocks)
       blocks)))
+
+(defn- resolve-insert-list-types
+  [db blocks]
+  (let [attr :logseq.property/order-list-type
+        list-types (into #{} (comp (map attr) (filter string?)) blocks)]
+    (if (seq list-types)
+      (let [property (d/entity db attr)
+            existing-refs (into {}
+                                (keep (fn [value]
+                                        (let [type (db-property/property-value-content value)]
+                                          (when (list-types type)
+                                            [type (:db/id value)]))))
+                                (:logseq.property/_created-from-property property))
+            new-types (remove existing-refs list-types)
+            value-tx (mapv #(db-property-build/build-property-value-block property property %)
+                           new-types)
+            refs (into existing-refs (map (fn [type value] [type [:block/uuid (:block/uuid value)]])
+                                         new-types value-tx))]
+        [value-tx
+         (mapv (fn [block]
+                 (if-let [ref (refs (get block attr))]
+                   (assoc block attr ref)
+                   block))
+               blocks)])
+      [nil blocks])))
 
 ;;; ### insert-blocks, delete-blocks, move-blocks
 
@@ -1172,6 +1196,7 @@
       `keep-block-order?`: whether to replace `:block/order` from the parameter `blocks`.
                            A top-level block keeps its order only while that
                            order falls at `target-block`.
+      `ordered-list?`: pass false to disable inheriting the neighboring list type.
       `outliner-op`: what's the current outliner operation.
       `created-from-property`: property ident/ref used to restore a deleted property
                                value as a property value instead of a child block.
@@ -1179,7 +1204,7 @@
                                to replace it, it defaults to be `false`.
       `update-timestamps?`: whether to update `blocks` timestamps.
     ``"
-  [db blocks target-block {:keys [_sibling? keep-uuid? keep-block-order?
+  [db blocks target-block {:keys [_sibling? keep-uuid? keep-block-order? ordered-list?
                                   outliner-op outliner-real-op replace-empty-target? update-timestamps?
                                   insert-template? created-from-property]
                            :as opts
@@ -1234,7 +1259,9 @@
                                             from-property
                                             (= :db.cardinality/many (:db/cardinality from-property)))
              blocks' (let [blocks' (blocks-with-level blocks)]
-                       (cond->> (blocks-with-ordered-list-props blocks' target-block sibling?)
+                       (cond->> blocks'
+                         (not (false? ordered-list?))
+                         (#(blocks-with-ordered-list-props % target-block sibling?))
                          update-timestamps?
                          (mapv #(dissoc % :block/created-at :block/updated-at))
                          true
@@ -1259,6 +1286,7 @@
                             :blocks (vec blocks)
                             :target-block target-block}))
            (let [tx (assign-temp-id blocks-tx target-block replace-empty-target?)
+                 [list-type-tx block-tx] (resolve-insert-list-types db tx)
                  old-db-id-blocks (->> (filter :block.temp/use-old-db-id? tx)
                                        (map :block/uuid)
                                        (set))
@@ -1294,7 +1322,8 @@
                                                                     (not= (:block/uuid (first blocks-tx)) (:block/uuid target-block)))
                                                            [[:db/retractEntity (:db/id target-block)]])
                                                          (if (and keep-uuid? replace-empty-target?) (rest uuids-tx) uuids-tx)
-                                                         tx
+                                                         list-type-tx
+                                                         block-tx
                                                          property-values-tx
                                                          page-updated-txs)
                 ;; Replace entities with eid because Datascript doesn't support entity transaction
@@ -1311,10 +1340,13 @@
                                f))
                            full-tx)]
              {:tx-data full-tx'
-              :blocks tx
+              :blocks block-tx
+              ;; Replay the captured list types, including copies whose
+              ;; property value entity may have been removed in the meantime.
               :tx-meta {:outliner-ops [[:insert-blocks [(insert-history-blocks tx page-txs id->new-uuid)
                                                        (:block/uuid target-block)
-                                                       (assoc insert-opts :keep-uuid? true)]]]}})))))))
+                                                       (assoc insert-opts :keep-uuid? true
+                                                                          :ordered-list? false)]]]}})))))))
 
 (defn- outline-order-path
   "The :block/order keys from a root ancestor down to `block`, root-first.

@@ -712,9 +712,12 @@ html.is-mobile .ls-block-content-indent {
       height: var(--ls-block-icon-size, 24px);
 
       .bullet-container {
-        width: var(--ls-block-icon-size, 1em);
         height: var(--ls-block-icon-size, 1em);
-        min-width: var(--ls-block-icon-size, 1em);
+
+        &:not(.as-order-list) {
+          width: var(--ls-block-icon-size, 1em);
+          min-width: var(--ls-block-icon-size, 1em);
+        }
       }
     }
   }
@@ -1312,9 +1315,9 @@ html.is-mobile .ls-block-content-indent {
   }
 
   &.as-order-list {
-    width: 1.4em;
+    width: max-content;
     min-width: 1.4em;
-    @apply whitespace-nowrap justify-center pl-[3px];
+    @apply gap-1 whitespace-nowrap justify-center pl-[3px];
   }
 
   .bullet {

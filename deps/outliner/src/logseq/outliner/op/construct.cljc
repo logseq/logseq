@@ -839,6 +839,7 @@
   [:insert-blocks [blocks
                    (stable-entity-ref db-before target-id)
                    (cond-> {:sibling? (boolean sibling?)
+                            :ordered-list? false
                             :keep-uuid? true
                             :keep-block-order? true}
                      created-from-property

@@ -597,6 +597,9 @@
                                                                   :logseq.property/order-list-type "number"}
                                                :build/children [{:block/title "child"}]}
                                               {:block/title "second"
+                                               :build/properties {:logseq.property/order-list-type "number"}}
+                                              {:block/title "separator"}
+                                              {:block/title "new list"
                                               :build/properties {:logseq.property/order-list-type "number"}}]}]})
           page (db-test/find-page-by-title @conn "Ordered")]
       (-> (markdown-mirror/<mirror-page! test-repo @conn (:db/id page) {:platform platform})
@@ -605,7 +608,9 @@
                       (is (= (str (page-marker (:block/uuid page)) "\n\n"
                                   "1. TODO first #Project\n"
                                   "  - child\n"
-                                  "2. second")
+                                  "2. second\n"
+                                  "- separator\n"
+                                  "1. new list")
                              content)))))
           (p/catch (fn [e] (is false (str "unexpected error: " e))))
           (p/finally done)))))

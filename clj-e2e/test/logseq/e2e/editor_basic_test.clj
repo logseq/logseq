@@ -1056,10 +1056,119 @@
 
 (defn- wait-for-order-list!
   [block-uuid present?]
-  (let [selector (str "#ls-block-" block-uuid " .as-order-list")]
+  (let [selector (str "#ls-block-" block-uuid " > .block-main-container .as-order-list")]
     (if present?
       (w/wait-for selector)
       (w/wait-for-not-visible selector))))
+
+(defn- editing-block-uuid
+  []
+  (.evaluate (util/get-editor) "input => input.closest('.ls-block').getAttribute('blockid')"))
+
+(defn- assert-list-number!
+  [block-uuid number]
+  (-> (w/-query (str "#ls-block-" block-uuid " > .block-main-container .as-order-list label"))
+      assert/assert-that
+      (.hasText (str number "."))))
+
+(deftest numbered-list-updates-as-blocks-move-test
+  (b/save-block "plain")
+  (b/new-block "")
+  (util/press-seq "1. ")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/press-seq "first item")
+    (ls-api-call! :editor.setBlockIcon first-id "tabler-icon" "star")
+    (assert/assert-is-visible (str "#ls-block-" first-id " .as-order-list .icon-cp-container"))
+    (assert-list-number! first-id 1)
+    (b/new-block "second item")
+    (let [second-id (editing-block-uuid)]
+      (b/new-block "third item")
+      (let [third-id (editing-block-uuid)]
+        (assert-list-number! third-id 3)
+        (util/exit-edit)
+        (b/jump-to-block "first item")
+        (util/move-cursor-to-start)
+        (k/enter)
+        (assert-list-number! first-id 2)
+        (assert-list-number! (editing-block-uuid) 1)
+        (k/enter)
+        (assert-list-number! first-id 1)
+        (util/exit-edit)
+        (b/jump-to-block "second item")
+        (k/tab)
+        (assert-list-number! second-id "a")
+        (assert-list-number! third-id 2)
+        (k/shift+tab)
+        (assert-list-number! second-id 2)
+        (assert-list-number! third-id 3)
+        (util/exit-edit)
+        (b/jump-to-block "third item")
+        (k/meta+shift+arrow-up)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (util/exit-edit)
+        (b/undo)
+        (assert-list-number! second-id 2)
+        (assert-list-number! third-id 3)
+        (b/redo)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (w/refresh)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (b/jump-to-block "third item")
+        (util/move-cursor-to-start)
+        (k/backspace)
+        (assert-list-number! second-id 1)
+        (util/exit-edit)
+        (ls-api-call! :editor.removeBlock third-id)
+        (assert-list-number! second-id 2)
+        (b/undo)
+        (b/assert-blocks-visible ["third item"])
+        (wait-for-order-list! third-id false)
+        (assert-list-number! second-id 1)))))
+
+(deftest numbered-list-preserves-input-and-supports-unformatting-test
+  ;; Both input events arrive before the list property transaction returns.
+  (w/eval-js
+   "() => {
+      const input = document.activeElement;
+      for (const chars of ['1. ', 'first item']) {
+        input.setRangeText(chars, input.selectionStart, input.selectionEnd, 'end');
+        input.dispatchEvent(new InputEvent('input', {
+          data: chars, inputType: 'insertText', bubbles: true
+        }));
+      }
+    }")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/wait-edit-content "first item")
+    (let [plain (ls-api-call! :editor.insertBlock first-id "plain item"
+                              {:sibling true :autoOrderedList false})]
+      (b/assert-blocks-visible ["plain item"])
+      (wait-for-order-list! (get plain "uuid") false))
+    (util/move-cursor-to-start)
+    (k/backspace)
+    (wait-for-order-list! first-id false)
+    (util/wait-edit-content "first item")))
+
+(deftest enter-in-an-empty-numbered-child-outdents-test
+  (util/press-seq "1. ")
+  (let [parent-id (editing-block-uuid)]
+    (assert-list-number! parent-id 1)
+    (util/press-seq "parent")
+    (b/new-block "child")
+    (let [child-id (editing-block-uuid)]
+      (k/tab)
+      (assert-list-number! child-id "a")
+      (b/new-block "")
+      (let [empty-id (editing-block-uuid)]
+        (assert-list-number! empty-id "b")
+        (k/enter)
+        (assert-list-number! empty-id 2)
+        (assert-list-number! child-id "a")
+        (is (= empty-id (editing-block-uuid)))))))
 
 (deftest backspace-deletes-empty-block-after-removing-ordered-list-test
   (testing "after Backspace removes an ordered-list marker, the next Backspace deletes the empty block"
@@ -1812,6 +1921,42 @@
       (let [{:keys [missing-blocks] :as copy-result}
             (wait-for-copied-blocks! ["copy parent" "copy child"])]
         (is (empty? missing-blocks) (pr-str copy-result))))))
+
+(deftest clipboard-preserves-numbered-list-after-source-changes-test
+  (util/press-seq "1. ")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/press-seq "copied first")
+    (util/exit-edit)
+    (let [second (ls-api-call! :editor.insertBlock first-id "copied second"
+                               {:sibling true :autoOrderedList false})
+          second-id (get second "uuid")
+          pasted-markers ".ls-page-blocks .as-order-list label"]
+      (b/jump-to-block "copied second")
+      (b/select-blocks 2)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 2)
+      (k/press "t")
+      (k/press "n")
+      (assert-list-number! second-id 2)
+      (clipboard-text! "")
+      (b/copy)
+      (.waitForFunction (w/get-page)
+                        "async () => (await navigator.clipboard.read()).some(
+                           item => item.types.includes('web application/logseq'))")
+      (k/press "t")
+      (k/press "n")
+      (wait-for-order-list! first-id false)
+      (wait-for-order-list! second-id false)
+      (p/new-page "numbered clipboard target")
+      (b/paste)
+      (b/assert-blocks-visible ["copied first"])
+      (util/wait-edit-content "copied second")
+      (-> (w/-query pasted-markers) assert/assert-that (.hasText (into-array String ["1." "2."])))
+      (util/exit-edit)
+      (b/undo)
+      (assert/assert-have-count pasted-markers 0)
+      (b/redo)
+      (-> (w/-query pasted-markers) assert/assert-that (.hasText (into-array String ["1." "2."]))))))
 
 (deftest plain-multiline-and-html-paste-test
   (testing "paste mode preserves cursor text, multiline structure and safe rich content"
