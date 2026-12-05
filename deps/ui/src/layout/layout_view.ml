@@ -495,13 +495,17 @@ let floating_card st (f : L.floating) : t =
   in
   let title = payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.payload in
   let origin = ref None in
-  Ui_components.with_props [ Ui_components.Prop.pointer_enabled true ]
+  Ui_components.with_props
+    [ Ui_components.Prop.pointer_enabled true
+    ; Ui_components.Prop.position `absolute
+    ; Ui_components.Prop.inset_left f.x
+    ; Ui_components.Prop.inset_top f.y
+    ; Ui_components.Prop.shadow "0 8px 30px rgb(0 0 0 / 0.18)"
+    ]
   (box ~key:(Printf.sprintf "flo-%d" f.flo_id)
-    ~data_attrs:
-      [ ( "style"
-        , Printf.sprintf
-            "position:absolute;left:%dpx;top:%dpx;width:%dpx;height:%dpx;z-index:%d;             background:var(--ls-primary-background-color,hsl(var(--background)));             border:1px solid hsl(var(--border));border-radius:8px;pointer-events:auto;             box-shadow:0 8px 30px rgb(0 0 0 / 0.18);display:flex;flex-direction:column;overflow:hidden"
-            (int_of_float f.x) (int_of_float f.y) (int_of_float f.w) (int_of_float f.h) (40 + f.z) ) ]
+    ~width:(int_of_float f.w) ~height:(int_of_float f.h)
+    ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+    ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:8
     [ row ~key:(Printf.sprintf "floh-%d" f.flo_id) ~height:30 ~min_height:30
         ~cross:`center ~main:`space_between ~padding_horizontal:8
         ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
