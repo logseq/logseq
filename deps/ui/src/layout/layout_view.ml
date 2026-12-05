@@ -287,7 +287,10 @@ let tab_strip st (leaf : L.leaf) =
                  (* the first-column leaf hosts the route content — closing
                     it would destroy the main view, so it never gets a close
                     button (its tabs close individually instead) *)
-                 if is_first_column then box ~key:"act-close-x" ~width:0 ~height:0 []
+                 (* single-tab panes: the tab's own x already closes the
+                    pane — a second one is pure duplication *)
+                 if is_first_column || List.length leaf.tabs <= 1 then
+                   box ~key:"act-close-x" ~width:0 ~height:0 []
                  else
                    Ui_components.icon_button ~key:"act-close" ~variant:`ghost ~size:`icon
                      ~width:20 ~height:20 ~padding:2 ~corner_radius:4
