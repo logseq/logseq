@@ -1729,11 +1729,41 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
            let initial, on_search =
             node_items_source ~block ~block_uuid:ctx.block_uuid ~prop ~on_pick
            in
+           let clear_item current =
+             let same_default key =
+               match D.getf prop key with
+               | Some default -> default = current
+               | None -> false
+             in
+             if many || D.value_empty_p current
+                || ident = "logseq.property.class/extends"
+                || ident = "logseq.property.view/type"
+                || same_default "logseq.property/default-value"
+                || same_default "logseq.property/scalar-default-value"
+             then None
+             else
+               Some
+                 (Sel.item ~key:"clear-value" ~icon:"x"
+                    (I18n.t "property/clear-value")
+                    (fun () ->
+                      ignore
+                        (let* _ =
+                           D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
+                         in
+                         close ();
+                         S.refresh_all ();
+                         Js.Promise.resolve ())))
+           in
            let initial =
              let* current = opening_block in
-             let* keys = reference_keys (Option.value (D.getf (D.untag current) ident) ~default:W.Nil) in
+             let value = Option.value (D.getf (D.untag current) ident) ~default:W.Nil in
+             let* keys = reference_keys value in
              if alive () then Runtime.signal_set selected keys;
-             initial
+             let* items = initial in
+             Js.Promise.resolve
+               (match clear_item value with
+                | Some item -> items @ [ item ]
+                | None -> items)
            in
            (picker_content ~selected_keys:(Signal.value selected)
               ~multiple_choices:many
