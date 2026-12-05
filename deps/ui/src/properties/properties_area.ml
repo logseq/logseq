@@ -546,7 +546,7 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
         ~mount:(fun row_sig ->
           let row = Signal.get row_sig in
           panel_row ctx ~owner_is_tag ~owner_title
-          ~reorder_rows:(List.filter (fun row -> not (D.row_hidden row)) d.rows)
+          ~reorder_rows:d.rows
           ~drag_state row)
     ; reactive
         (fun _ ->
