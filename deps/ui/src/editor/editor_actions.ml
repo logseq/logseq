@@ -2916,6 +2916,25 @@ let paste_context_current () =
   fun () ->
     context = action_context () && generation = !Runtime.load_gen && session_current ()
 
+(* Native has no DOM paste event for the ordinary clipboard chord. Once
+   the asynchronous clipboard read completes, replay the same structured
+   paste pipeline a real paste event uses: internal block payloads stay
+   trees, block-shaped markdown extracts into outliner blocks, and only
+   unstructured text splices into the editing block. *)
+let paste_from_clipboard_hook = ref (fun ~cached:_ (_ : Ui_services.ev) -> ())
+
+let synthetic_clipboard_event text =
+  { Ui_services.x = 0.; y = 0.; shift = false; meta = false; ctrl = false
+  ; alt = false; composing = false; key = None; key_char = None; buttons = 0
+  ; button = 0; repeat = false; movement_x = 0.; movement_y = 0.
+  ; default_prevented = false; target = None; touches = []
+  ; detail = (fun _ -> None); detail_json = (fun _ -> None)
+  ; clipboard_get = (fun mime -> if mime = "text/plain" then text else "")
+  ; clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot)
+  ; clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "")
+  ; files = []; has_files = false
+  ; prevent_default = ignore; stop_propagation = ignore; stop_immediate = ignore }
+
 let paste_clipboard_text uuid =
   match edit_model uuid with
   | None -> Ui_task.resolve ()
@@ -2929,6 +2948,19 @@ let paste_clipboard_text uuid =
                  splice_range uuid lo hi text;
                  Ops.schedule_save uuid (live_buffer uuid)
              | None -> ());
+          Ui_task.resolve ())
+
+(* The native Paste menu has no keydown/paste event pair. Run the same
+   structured pipeline the synthesized native paste event uses. *)
+let paste_clipboard_structured uuid =
+  match edit_model uuid with
+  | None -> Ui_task.resolve ()
+  | Some _ ->
+      let current = paste_context_current () in
+      Ui_task.bind (Ui_services.clipboard_read_text ()) (fun text ->
+          if current () then
+            !paste_from_clipboard_hook ~cached:!(S.clipboard)
+              (synthetic_clipboard_event text);
           Ui_task.resolve ())
 
 let paste_focus () =
@@ -3222,6 +3254,8 @@ let paste_from_clipboard ~cached ev =
       ignore (Ui_task.bind read (fun data ->
           if current () then paste_blocks ~clipboard:(Option.bind data decode) saved;
           Ui_task.resolve ()))
+
+let () = paste_from_clipboard_hook := paste_from_clipboard
 
 (* ---- misc ---- *)
 

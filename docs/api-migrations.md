@@ -1299,3 +1299,17 @@ and notification presentation remain with the platform shell. Both require the
 `success`, `warning`, or `error` and resolves with a host notification key.
 These operations are intended for interaction completions such as copy/export
 feedback; they are not a general imperative DOM channel.
+
+## Native ordinary paste has a single structured event path
+
+The native host already synthesizes a clipboard `paste` event for the ordinary
+platform paste chord. The editor keydown handler no longer performs a second
+asynchronous one-block paste for that same chord; the native Paste menu now
+uses the same structured paste pipeline as the event path. This changes only
+redundant native input delivery: block-shaped markdown and internal Logseq
+clipboard payloads paste as outliner structure once, while plain text still
+splices at the caret. Shift+platform-modifier+V remains the explicit
+one-block text paste command. Downstream keymap code must not reintroduce a
+keydown paste fallback for the ordinary chord on the native host; doing so
+races the synthesized paste event and can overwrite or duplicate structured
+inserts.
