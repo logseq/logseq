@@ -220,24 +220,22 @@ let tab_strip st (leaf : L.leaf) =
              (Ui_components.with_props
                [ Ui_components.Prop.hover_background
                    "var(--lx-gray-04, var(--ls-tertiary-background-color))" ]
-               (Ui_components.button
-                  ~key:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
+               (* a styled label, not a button: any press-enabled node inside
+                  the capture box cancels the drag sequence on native — the
+                  wrapper's pointer-up fallback owns activation *)
+               (row ~key:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
-                  ~variant:`ghost ~size:`sm ~text:(truncate_title title) ~label:title
-                  ~on_press:(fun _ -> Layout_state.activate st leaf.leaf_id tab.tab_id)
-                  ~height:26 ~padding_horizontal:10 ~corner_radius:6
+                  ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:6
                   ~max_width:150
                   ~background:
                     (if active then "var(--ls-primary-background-color, hsl(var(--background)))"
                      else "transparent")
-                  ~foreground:
-                    (if active then "var(--ls-primary-text-color)"
-                     else "hsl(var(--muted-foreground))")
-                  ~data_attrs:
-                    [ ( "style"
-                      , "text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:180px"
-                        ^ (if active then ";box-shadow:0 1px 2px rgb(0 0 0 / 0.08)" else "") ) ]
-                  []));
+                  [ text ~key:"t" ~value:(truncate_title title)
+                      ~font_size:"0.8125rem" ~line_height:"1.25rem" ~white_space:`nowrap
+                      ~foreground:
+                        (if active then "var(--ls-primary-text-color)"
+                         else "hsl(var(--muted-foreground))")
+                      [] ]));
              close_btn
                ~key:(Printf.sprintf "tx-%d-%d" leaf.leaf_id tab.tab_id)
                ~on_press:(fun () ->
