@@ -210,6 +210,7 @@ def materialize_windows_symlink_placeholders():
     originals = {}
     if sys.platform != "win32":
         return originals
+    replacements = []
     for relative in (
         "deps/ui/native/jump_state.ml",
         "deps/ui/native/services/graph_dir.ml",
@@ -228,8 +229,10 @@ def materialize_windows_symlink_placeholders():
         source = (path.parent / target_text).resolve()
         if not source.is_file():
             raise ValueError(f"Windows symlink placeholder target is missing: {path} -> {target_text}")
-        originals[path] = path.read_bytes()
-        path.write_bytes(source.read_bytes())
+        replacements.append((path, path.read_bytes(), source.read_bytes()))
+    for path, original, replacement in replacements:
+        originals[path] = original
+        path.write_bytes(replacement)
     return originals
 
 
