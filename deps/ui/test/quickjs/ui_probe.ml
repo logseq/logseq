@@ -394,7 +394,7 @@ let progressive_stream_probe () =
       ; network_host = "127.0.0.1"
       }
     in
-    let stream_id, start = success (task (Plugin_network.fetch_stream plugin request)) in
+    let stream_id, start = success (task (Plugin_network.fetch_stream plugin ~allow_private:true request)) in
     ignore stream_id;
     start ();
     let done_seen () =
