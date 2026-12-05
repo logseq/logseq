@@ -228,8 +228,7 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   | V.KQuery _ ->
       (* cljs get-query-columns: build-columns over view-data :properties
          (idents); created/updated only when pulled for advanced queries *)
-      let qcols = List.filter_map (fun ident ->
-        if ident = "block/page" then None else column_of_ident s ident) s.V.query_idents in
+      let qcols = List.filter_map (column_of_ident s) s.V.query_idents in
       let tail =
         if s.V.is_advanced then []
         else [ (created_column ()); (updated_column ()) ]

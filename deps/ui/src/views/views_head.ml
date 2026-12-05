@@ -626,9 +626,10 @@ let groupable_columns inst =
         && (not c.V.c_many || List.mem c.V.c_type [ "class"; "default"; "node" ]))
       s.V.columns
   in
-  if List.exists (fun c -> c.V.c_id = "block/page") s.V.columns
-     || List.mem inst.V.feature
-          [ "query-result"; "linked-references"; "unlinked-references" ]
+  if List.exists (fun c -> c.V.c_id = "block/page") cols then cols
+  else if List.exists (fun c -> c.V.c_id = "block/page") s.V.columns
+       || List.mem inst.V.feature
+            [ "query-result"; "linked-references"; "unlinked-references" ]
   then (Views_table.page_column ()) :: cols
   else cols
 
