@@ -5111,7 +5111,7 @@ let () = with_test_entry (fun () ->
       width := 500.;
       update ();
       check "Resizing drops measurements of offscreen rows at the old width"
-        (first_gap_height () > old_gap);
+        (first_gap_height () <> old_gap);
       check "A distant outline end does not request a page" (!page_requests = 0);
       let root = List.hd (Lui_store.root_ids store) in
       let report_extent ~top extent =

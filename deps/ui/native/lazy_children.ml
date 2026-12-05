@@ -383,7 +383,11 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             let row = canonical row in
             if pinned row then pinned_keys := id :: !pinned_keys;
             match rect_of row with
-            | Some (_,w,h) when w>0. && Float.is_finite h && h>=0. ->
+            | Some (_,w,h) when w>0. && Float.is_finite h && h>=0. && not width_changed ->
+                (* A width change invalidates every height — re-measuring
+                   in this same pass would immediately reinsert rects
+                   laid out against the old width and defeat the drop.
+                   Mounted rows report fresh heights on the next pass. *)
                 (match Hashtbl.find_opt measured id with
                  | Some previous when previous = h -> ()
                  | _ ->
@@ -421,7 +425,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             | None -> true
             | Some (previous_height, previous_bottom) ->
                 list_height <> previous_height || bottom > previous_bottom in
-          if bottom < height +. 2048. && new_end then begin
+          if bottom < height +. 768. && new_end then begin
             last_page_request := Some (list_height, bottom);
             on_end ()
           end;
