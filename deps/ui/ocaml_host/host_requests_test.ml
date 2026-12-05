@@ -4079,6 +4079,7 @@ let () = with_test_entry (fun () ->
     List.iter (fun scale -> List.iter (fun width ->
       List.iter Ui_services.storage_remove keys;
       let mount width =
+        Platform.update_native_performance {Ui_services.fps=Measured 60.;panel_open=false};
         viewport:=width,720.;Host.set_window_size width 720.;
         reset_view_state ();
         Sidebar_state.st_ref:=None;Sidebar_state.model_signal:=None;
