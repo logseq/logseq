@@ -187,6 +187,7 @@ let tab_strip st (leaf : L.leaf) =
                    "var(--lx-gray-04, var(--ls-tertiary-background-color))" ]
                (Ui_components.button
                   ~key:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
+                  ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~variant:`ghost ~size:`sm ~text:title ~label:title
                   ~height:26 ~padding_horizontal:10 ~corner_radius:6
                   ~background:
@@ -380,6 +381,7 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
   in
   column ~key ~grow:1. ~min_height:0 ~min_width:0
     ~style_class:"ls-pane"
+    ~accessibility_identifier:key
     ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
     ([ (if is_main then box ~key:(key ^ "-ts-x") ~height:0 ~display:`none []
         else tab_strip st leaf) ]
