@@ -404,7 +404,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
              invalidated the retained fragments around the list and
              scene rebuild saturated the main thread — fast scrolling
              painted white. The frame reports logical coordinates. *)
-          let margin = Float.max 512. height in
+          let margin = Float.max 512. (height *. 3.) in
           let start = max 0. (-. y -. margin) and stop = max 0. (height -. y +. margin) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in

@@ -940,7 +940,7 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
      (tag resolution, publish prep) — by the time rows mount the primed
      data has landed in practice, and a late arrival degrades to the
      old fetch-on-mount path rather than breaking anything *)
-  let* () = Properties_state.prime_block_areas (collect [] blocks) in
+  let* () = if Sys.getenv_opt "LOGSEQ_NO_PRIME" = Some "1" then Js.Promise.resolve () else Properties_state.prime_block_areas (collect [] blocks) in
   (* query blocks: warm the shared query instances in the same pipeline
      so first paint carries results. Collapsed query blocks are skipped —
      a folded query must not execute at all. *)
@@ -958,7 +958,7 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
         collect_queries acc b.Model.block_children)
       acc bs
   in
-  let* () = !prime_queries_hook (collect_queries [] blocks) in
+  let* () = if Sys.getenv_opt "LOGSEQ_NO_PRIME" = Some "1" then Js.Promise.resolve () else !prime_queries_hook (collect_queries [] blocks) in
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =
