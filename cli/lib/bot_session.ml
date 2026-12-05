@@ -11,7 +11,15 @@ type input = {
   legacy_digest : string;
 }
 
-type reply = { conclusion : string; details : string list; tasks : string list }
+type attachment = { name : string; title : string }
+type attachments = { session_id : thread_id; files : attachment list }
+
+type reply = {
+  conclusion : string;
+  details : string list;
+  tasks : string list;
+  attachments : attachments option;
+}
 
 type agent_run = {
   steer : input -> unit;
@@ -239,13 +247,29 @@ let decode_input value =
     human_blocks = strings (field value "blocks");
     legacy_digest = text (field value "legacy-digest") }
 
+let encode_attachments attachments =
+  let file { name; title } = map [ "name", str name; "title", str title ] in
+  map [ "session-id", str attachments.session_id;
+        "files", Edn_util.vector (List.map file attachments.files) ]
+
+let decode_attachments value =
+  let file entry =
+    { name = text (field entry "name"); title = text (field entry "title") }
+  in
+  { session_id = text (field value "session-id");
+    files = List.map file (values (field value "files")) }
+
 let encode_reply reply =
-  map [ "conclusion", str reply.conclusion; "details", list reply.details;
-        "tasks", list reply.tasks ]
+  map ([ "conclusion", str reply.conclusion; "details", list reply.details;
+         "tasks", list reply.tasks ]
+       @ Option.fold ~none:[]
+           ~some:(fun attachments -> [ "attachments", encode_attachments attachments ])
+           reply.attachments)
 
 let decode_reply value =
   { conclusion = text (field value "conclusion"); details = strings (field value "details");
-    tasks = strings (field value "tasks") }
+    tasks = strings (field value "tasks");
+    attachments = Option.map decode_attachments (Edn_util.get value "attachments") }
 
 let encode_result result =
   map [ "reply", optional encode_reply result.reply; "memory", list result.memory;

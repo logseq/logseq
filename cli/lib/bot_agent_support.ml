@@ -52,19 +52,55 @@ let string_array object_ key =
   Json_util.field object_ key |> Option.get |> Js.Json.decodeArray |> Option.get
   |> Array.to_list |> List.map decode |> List.filter (( <> ) "")
 
-let decode_response text =
+let max_attachments = 6
+
+let decode_attachments cloud object_ =
+  match Json_util.field object_ "attachments" with
+  | None -> None
+  | Some field ->
+      let entries = Option.get (Js.Json.decodeArray field) in
+      match cloud with
+      | _ when Array.length entries = 0 -> None
+      | Some (session_id, prefix) when Array.length entries <= max_attachments ->
+          let seen = Hashtbl.create (Array.length entries) in
+          let decode entry =
+            let entry = Option.get (Js.Json.decodeObject entry) in
+            let name = Option.get (Json_util.string_field entry "name") in
+            let prefix_length = String.length prefix in
+            if String.length name <= prefix_length || String.length name > 240
+               || not (String.starts_with ~prefix name)
+               || not (String.for_all (fun c -> c >= ' ' && c <> '\x7f' && c <> '/' && c <> '\\') name)
+               || Hashtbl.mem seen name
+            then failwith "Invalid or repeated attachment filename";
+            Hashtbl.add seen name ();
+            let title =
+              match Json_util.field entry "caption" with
+              | None -> String.sub name prefix_length (String.length name - prefix_length)
+              | Some caption -> Option.get (Js.Json.decodeString caption) |> String.trim
+            in
+            if title = "" || String.length title > 2_000 then
+              failwith "Invalid attachment caption";
+            Bot_session.{ name; title }
+          in
+          let files = Array.to_list entries |> List.map decode in
+          Some Bot_session.{ session_id; files }
+      | _ -> failwith "Attachments are unavailable or exceed the reply limit"
+
+let decode_response ?cloud text =
   let object_ = Json_util.object_of_json_string text |> Option.get in
   let conclusion = Json_util.string_field object_ "conclusion" |> Option.get |> String.trim in
   let details = string_array object_ "details" in
   let tasks = string_array object_ "tasks" in
   let memory = string_array object_ "memory" in
+  let attachments = decode_attachments cloud object_ in
   if List.length details + List.length tasks + List.length memory > 24
      || List.exists (fun value -> String.length value > 2_000)
           (conclusion :: details @ tasks @ memory)
   then failwith "The result is too large for a journal reply";
   let reply =
-    if conclusion <> "" then Some Bot_session.{ conclusion; details; tasks }
-    else if details <> [] || tasks <> [] then failwith "The reply needs a conclusion"
+    if conclusion <> "" then Some Bot_session.{ conclusion; details; tasks; attachments }
+    else if details <> [] || tasks <> [] || Option.is_some attachments then
+      failwith "The reply needs a conclusion"
     else None
   in
   let revision = Json_util.string_field object_ "revision" |> Option.get |> Int64.of_string in

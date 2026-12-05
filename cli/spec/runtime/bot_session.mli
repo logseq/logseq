@@ -41,7 +41,19 @@ val same_content : input -> input -> bool
 (** Compare the human outline using its original digest, independent of the
     reference labels included in [outline_edn] as model context. *)
 
-type reply = { conclusion : string; details : string list; tasks : string list }
+type attachment = { name : string; title : string }
+(** [name] is the exact name of the uploaded file. [title] is the text shown in
+    the graph. Neither field is a local path. *)
+
+type attachments = { session_id : thread_id; files : attachment list }
+(** The adapter supplies the cloud session ID from its connection. *)
+
+type reply = {
+  conclusion : string;
+  details : string list;
+  tasks : string list;
+  attachments : attachments option;
+}
 
 type agent_run = {
   steer : input -> unit;

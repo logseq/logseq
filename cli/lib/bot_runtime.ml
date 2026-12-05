@@ -54,13 +54,13 @@ let rec first_observation config repo ~bot_page =
   | Some roots -> Cli_effect.pure roots
   | None -> Cli_effect.sleep 250. >>= fun () -> first_observation config repo ~bot_page
 
-let publication_ops bot config bot_page ~root (result : Session.turn_result) =
+let publication_ops bot config bot_page ~root ~attachments (result : Session.turn_result) =
   let reply_ops =
     match result.reply with
     | None -> Vec.empty
     | Some reply ->
         Bot_graph.append_ops ~bot_page ~target:root ~uuid:result.response_id
-          ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks
+          ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks ~attachments
   in
   match result.memory with
   | [] -> Cli_effect.pure (reply_ops, false)
@@ -78,42 +78,66 @@ let publication_ops bot config bot_page ~root (result : Session.turn_result) =
         in
         let memory_ops =
           Bot_graph.append_ops ~bot_page ~target ~uuid:result.memory_id
-            ~title ~children ~tasks:[]
+            ~title ~children ~tasks:[] ~attachments:Vec.empty
         in
         Cli_effect.pure (Vec.append reply_ops (Vec.append page_ops memory_ops), false)
 
-let rec publish bot config bot_page ~root ~(expected : Session.input) (result : Session.turn_result) =
+let publish bot config bot_page ~root ~(expected : Session.input) ~directory ~active
+    (result : Session.turn_result) =
   let repo = bot.repo in
-  (* A stable worker revision covers every query used to check the outline.
-     The final write compares that same revision in the worker. *)
-  Bot_graph.revision config repo >>= fun revision ->
-  let already_committed =
-    if Option.is_some result.reply then Bot_graph.creation_revision config repo result.response_id
-    else if result.memory <> [] then Bot_graph.creation_revision config repo result.memory_id
-    else Cli_effect.pure None
+  let batch = Option.bind result.reply (fun reply -> reply.attachments) in
+  let cleanup () =
+    match directory, batch with
+    | Some directory, Some batch ->
+        (try Bot_attachments.cleanup directory ~response_id:result.response_id batch
+         with _ -> warn bot (root ^ " could not remove unpublished attachment files"))
+    | _ -> ()
   in
-  already_committed >>= function
-  | Some revision -> Cli_effect.pure (Session.Committed revision)
-  | None ->
-      Bot_graph.journal config repo ~bot_page >>= fun roots ->
-      let current = List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots in
-      let current = Option.map (input revision) current in
-      (match current with
-      | Some current when Session.same_content current expected ->
-          publication_ops bot config bot_page ~root result >>= fun (ops, memory_changed) ->
-          Bot_graph.commit config repo ~revision ops >>= fun committed ->
-          if committed then (
-            if memory_changed then
-              warn bot "Memory page changed during the turn. Skipped saving new memory.";
-            Cli_effect.pure (Session.Committed revision))
-          else publish bot config bot_page ~root ~expected result
-      | _ ->
-          Bot_graph.revision config repo >>= fun observed ->
-          if observed <> revision then publish bot config bot_page ~root ~expected result
-          else
-            match current with
-            | Some current -> Cli_effect.pure (Session.Input_changed current)
-            | None -> Cli_effect.pure Session.Root_unavailable)
+  let rec check prepared =
+    if not (active ()) then Cli_effect.pure Session.Root_unavailable
+    else
+      (* A stable worker revision covers every query used to check the outline.
+         The final write compares that same revision in the worker. *)
+      Bot_graph.revision config repo >>= fun revision ->
+      let already_committed =
+        if Option.is_some result.reply then Bot_graph.creation_revision config repo result.response_id
+        else if result.memory <> [] then Bot_graph.creation_revision config repo result.memory_id
+        else Cli_effect.pure None
+      in
+      already_committed >>= function
+      | Some revision -> Cli_effect.pure (Session.Committed revision)
+      | None ->
+          Bot_graph.journal config repo ~bot_page >>= fun roots ->
+          let current = List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots in
+          let current = Option.map (input revision) current in
+          (match current with
+          | Some current when Session.same_content current expected ->
+              (match prepared, batch with
+              | None, Some batch ->
+                  Bot_attachments.prepare directory config repo ~active ~response_id:result.response_id batch
+                  >>= fun blocks -> check (Some blocks)
+              | _ ->
+                  let attachments = Option.value prepared ~default:Vec.empty in
+                  publication_ops bot config bot_page ~root ~attachments result
+                  >>= fun (ops, memory_changed) ->
+                  if not (active ()) then Cli_effect.pure Session.Root_unavailable
+                  else
+                    Bot_graph.commit config repo ~revision ops >>= fun committed ->
+                    if committed then (
+                      if memory_changed then
+                        warn bot "Memory page changed during the turn. Skipped saving new memory.";
+                      Cli_effect.pure (Session.Committed revision))
+                    else check prepared)
+          | _ ->
+              Bot_graph.revision config repo >>= fun observed ->
+              if observed <> revision then check prepared
+              else (
+                if active () then cleanup ();
+                match current with
+                | Some current -> Cli_effect.pure (Session.Input_changed current)
+                | None -> Cli_effect.pure Session.Root_unavailable))
+  in
+  check None
 
 type active_run = {
   session : Manager.session;
@@ -122,7 +146,7 @@ type active_run = {
   mutable agent_run : Session.agent_run option;
 }
 
-let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
+let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
   let scope =
     Manager.{ graph = Cli_primitive.string_of_repo bot.repo; bot_page = bot_page.uuid; startup }
   in
@@ -185,7 +209,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
         acknowledge ()
     | Session.Publish { run; expected; result; _ } ->
         Cli_effect.on_any (Cli_effect.pure () >>= fun () ->
-          publish bot config bot_page ~root ~expected result)
+          publish bot config bot_page ~root ~expected ~directory ~active:(fun () -> !watching) result)
           (fun outcome -> event (Session.Publication_finished (run, outcome)))
           block
     | Session.Start { run; thread; input; _ } ->
@@ -294,6 +318,10 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
     |> Cli_effect.map ignore)
 
 let listen cli_config bot =
+  let directory =
+    if Option.is_none cli_config.Cli_config.base_url then Some (Asset_file.directory cli_config bot.repo)
+    else None
+  in
   let finished, resolver = Cli_effect.wait () in
   let startup = ref None in
   let fail exn =
@@ -318,7 +346,7 @@ let listen cli_config bot =
                  warn bot ("Listening for [[" ^ bot.name ^ "]] in today's Journal.");
                  roots
            in
-           watch bot config bot_page ~startup:baseline ~roots >>= fun () ->
+           watch bot config bot_page ~startup:baseline ~roots ~directory >>= fun () ->
            Cli_effect.pure (Ok ()))
     in
     Cli_effect.on_any watch_graph (Cli_effect.wakeup resolver)

@@ -250,12 +250,15 @@ let creation_revision config repo uuid =
     [ Edn_util.uuid uuid ]
   |> Cli_effect.map Edn_util.as_int64
 
-let reaction_uuid ~(bot_page : page) target =
-  let hash = Digest.to_hex (Digest.string ("journal-bot:eyes:" ^ bot_page.uuid ^ ":" ^ target)) in
+let stable_uuid seed =
+  let hash = Digest.to_hex (Digest.string seed) in
   let part = String.sub hash in
   let variant = "89ab".[(int_of_string ("0x" ^ part 16 1)) land 3] in
   Printf.sprintf "%s-%s-3%s-%c%s-%s"
     (part 0 8) (part 8 4) (part 13 3) variant (part 17 3) (part 20 12)
+
+let reaction_uuid ~(bot_page : page) target =
+  stable_uuid ("journal-bot:eyes:" ^ bot_page.uuid ^ ":" ^ target)
 
 let acknowledge config repo ~bot_page uuids =
   if uuids = [] then Cli_effect.pure ()
@@ -296,10 +299,10 @@ let acknowledge config repo ~bot_page uuids =
         in
         Cli_effect.map ignore (Add.apply_outliner_ops config repo (Vec.singleton op))
 
-let append_ops ~bot_page ~target ~uuid ~title ~children ~tasks =
+let append_ops ~bot_page ~target ~uuid ~title ~children ~tasks ~attachments =
       let block title = Block.make ~uuid:(Add.generate_uuid ()) ~title () in
       let task_blocks = Vec.of_list (List.map block tasks) in
-      let children = Vec.append (Vec.of_list (List.map block children)) task_blocks in
+      let children = Vec.append (Vec.append (Vec.of_list (List.map block children)) task_blocks) attachments in
       let root = Block.make ~uuid ~title ~children () in
       let blocks =
         Add.flatten_blocks (Vec.singleton root)

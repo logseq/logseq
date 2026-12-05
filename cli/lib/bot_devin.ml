@@ -22,6 +22,7 @@ type activity = Waiting | Active | Idle of string option
 
 type turn = {
   revision : Bot_session.revision;
+  attachment_prefix : string;
   mutable accepted : bool;
   mutable cancelling : bool;
   messages : (string, Buffer.t) Hashtbl.t;
@@ -63,14 +64,14 @@ let collect_message turn ~replace update =
           turn.reply_bytes <- turn.reply_bytes + length) (text_of_content content)) parts
   | _ -> ()
 
-let decode_reply text =
+let decode_reply ~cloud text =
   let text = String.trim text in
-  try decode_response text with _ ->
+  try decode_response ~cloud text with _ ->
     (* The cloud session can send progress before the final fenced response. *)
     let rec json_lines lines = function
       | [] -> failwith "Missing Journal reply"
       | line :: _ when String.trim line = "```json" ->
-          decode_response (String.concat "\n" lines)
+          decode_response ~cloud (String.concat "\n" lines)
       | line :: rest -> json_lines (line :: lines) rest
     in
     match List.rev (String.split_on_char '\n' text) with
@@ -122,7 +123,8 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
     applied := input.revision;
     activity := Waiting;
     let current =
-      { revision = input.revision; accepted = false; cancelling = false; messages = Hashtbl.create 4;
+      { revision = input.revision; attachment_prefix = Add.generate_uuid () ^ "-";
+        accepted = false; cancelling = false; messages = Hashtbl.create 4;
         latest_message = None; reply_bytes = 0 }
     in
     turn := Some current;
@@ -134,6 +136,12 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
     let text =
       prompt ~workspace:"operating in the cloud session's workspace"
         ~request:request_text ~outline:input.outline_edn ~memory
+      ^ Printf.sprintf
+          "\nIf the user needs files, upload them as downloadable attachments in this session \
+           before sending the final JSON. Use filenames beginning with %s. Include an optional \
+           \"attachments\" array with at most %d objects. Each object has the exact uploaded \
+           filename as \"name\" and an optional \"caption\". Leave it empty if no files were uploaded."
+          current.attachment_prefix max_attachments
       ^ "\nPut the final JSON in a single ```json code block at the end of your response."
       |> versioned_prompt input
     in
@@ -154,7 +162,8 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
           outcome := Some (match reason, current.latest_message with
             | (Some "end_turn" | None), Some reply ->
                 (try
-                   let ((revision, _, _) as result) = decode_reply (Buffer.contents reply) in
+                   let cloud = (id, current.attachment_prefix) in
+                   let ((revision, _, _) as result) = decode_reply ~cloud (Buffer.contents reply) in
                    if revision = current.revision then Ok result
                    else Error "Devin returned an unexpected input revision"
                  with _ -> Error "Devin did not return a valid final reply")
