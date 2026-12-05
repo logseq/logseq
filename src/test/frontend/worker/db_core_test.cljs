@@ -2296,6 +2296,8 @@
                            :block/title "Doing"}
                           {:db/ident :logseq.property/status.done
                            :block/title "Done"}
+                          {:db/ident :logseq.property/priority}
+                          {:db/ident :logseq.property/priority.high :block/title "High"}
                           {:block/uuid block-uuid
                            :block/title "task"}])
        (reset! worker-state/*datascript-conns {test-repo conn})
@@ -2308,6 +2310,10 @@
                              :logseq.property.history/block block-id
                              :logseq.property.history/property :logseq.property/status
                              :logseq.property.history/ref-value :logseq.property/status.doing}
+                            {:block/created-at 2500
+                             :logseq.property.history/block block-id
+                             :logseq.property.history/property :logseq.property/priority
+                             :logseq.property.history/ref-value :logseq.property/priority.high}
                             {:block/created-at 4000
                              :logseq.property.history/block block-id
                              :logseq.property.history/property :logseq.property/status
@@ -2318,6 +2324,10 @@
                   :property-ident :logseq.property/status
                   :status-ident :logseq.property/status.doing
                   :status-title "Doing"}
+                 {:created-at 2500
+                  :property-ident :logseq.property/priority
+                  :status-ident :logseq.property/priority.high
+                  :status-title "High"}
                  {:created-at 4000
                   :property-ident :logseq.property/status
                   :status-ident :logseq.property/status.done
@@ -2541,7 +2551,6 @@
                             first
                             :block)]
            (is (contains? hydrated :block.temp/display-properties))
-           (is (contains? hydrated :block.temp/task-spent-time))
            (is (contains? hydrated :block.temp/sync-conflicts))))))))
 
 (deftest get-blocks-includes-render-critical-property-data

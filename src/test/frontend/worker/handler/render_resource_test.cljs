@@ -1883,6 +1883,31 @@
                                 {:history [] :seconds 0}
                                 response))))
 
+(deftest block-task-time-resource-includes-non-status-property-history-test
+  (let [{:keys [conn journal-child-b]} (render-resource-fixture)
+        tracked-uuid (random-uuid)
+        priority-uuid (:block/uuid (d/entity @conn :logseq.property/priority))
+        high-uuid (:block/uuid (d/entity @conn :logseq.property/priority.high))
+        target [:block/uuid journal-child-b]]
+    (d/transact! conn [{:db/ident :user.property/tracked :block/uuid tracked-uuid}
+                       {:block/created-at 5000
+                        :logseq.property.history/block target
+                        :logseq.property.history/property :user.property/tracked
+                        :logseq.property.history/scalar-value false}
+                       {:block/created-at 8000
+                        :logseq.property.history/block target
+                        :logseq.property.history/property :logseq.property/priority
+                        :logseq.property.history/ref-value :logseq.property/priority.high}])
+    (let [resource-key [:block-task-time journal-child-b]]
+      (assert-resource-envelope
+       @conn resource-key #{[:task-time journal-child-b]}
+       {:history [{:created-at 5000 :property-ident :user.property/tracked
+                   :property-uuid tracked-uuid :scalar-value false}
+                  {:created-at 8000 :property-ident :logseq.property/priority
+                   :property-uuid priority-uuid :value-uuid high-uuid}]
+        :seconds 0}
+       (call-resource (render-resource-api) conn resource-key)))))
+
 (deftest route-block-resource-watches-the-page-lookup-and-resolved-entities-test
   (when-let [api (render-resource-api)]
     (let [{:keys [conn page route-heading]} (render-resource-fixture)

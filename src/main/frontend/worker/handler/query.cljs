@@ -4,6 +4,7 @@
             [clojure.string :as string]
             [clojure.walk :as walk]
             [datascript.core :as d]
+            [datascript.db :as ddb]
             [frontend.common.thread-api :refer [def-thread-api]]
             [frontend.worker.plain-value :as worker-plain]
             [frontend.worker.query-dsl :as query-dsl]
@@ -55,52 +56,94 @@
          :stress/at-ms (js/Date.now)}
         entity))))
 
-(defn- block-status-history
+(defn- history-ref-entity
+  [db history-id]
+  (when-let [value (:v (first (d/datoms db :eavt history-id :logseq.property.history/ref-value)))]
+    (d/entity db value)))
+
+(defn- history-item
+  [db history-id created-at property-id]
+  (let [property (d/entity db property-id)
+        ref-value (history-ref-entity db history-id)
+        scalar-value (:v (first (d/datoms db :eavt history-id :logseq.property.history/scalar-value)))]
+    (cond-> {:db/id history-id
+             :block/created-at created-at
+             :logseq.property.history/property-ident (:db/ident property)}
+      (:block/uuid property)
+      (assoc :logseq.property.history/property-uuid (:block/uuid property)
+             :logseq.property.history/property-title (:block/title property))
+      ref-value
+      (assoc :logseq.property.history/ref-value-ident (:db/ident ref-value)
+             :logseq.property.history/ref-value-uuid (:block/uuid ref-value)
+             :logseq.property.history/ref-value-title (:block/title ref-value))
+      (some? scalar-value)
+      (assoc :logseq.property.history/scalar-value scalar-value))))
+
+(defn- block-history-rows
   [db block-id]
-  (->> (d/q '[:find ?history ?created-at ?status
-              :in $ ?block-id
-              :where
-              [?history :logseq.property.history/block ?block-id]
-              [?history :logseq.property.history/property :logseq.property/status]
-              [?history :logseq.property.history/ref-value ?status]
-              [?history :block/created-at ?created-at]]
-            db
-            block-id)
-       (map (fn [[history-id created-at status-id]]
-              (let [status (d/entity db status-id)]
-                {:db/id history-id
-                 :block/created-at created-at
-                 :logseq.property.history/property-ident :logseq.property/status
-                 :logseq.property.history/ref-value-ident (:db/ident status)
-                 :logseq.property.history/ref-value-uuid (:block/uuid status)
-                 :logseq.property.history/ref-value-title (:block/title status)})))
-       (sort-by :block/created-at)))
+  (d/q '[:find ?history ?created-at ?property
+         :in $ ?block-id
+         :where
+         [?history :logseq.property.history/block ?block-id]
+         [?history :logseq.property.history/property ?property]
+         [?history :block/created-at ?created-at]]
+       db block-id))
+
+(defn- block-status-history
+  [history]
+  (filterv (fn [item]
+             (and (= :logseq.property/status
+                     (:logseq.property.history/property-ident item))
+                  (:logseq.property.history/ref-value-ident item)))
+           history))
+
+(defn- status-timing
+  [status-history]
+  (loop [[last-item item & others] status-history
+         time 0]
+    (if item
+      (let [last-status (:logseq.property.history/ref-value-ident last-item)
+            this-status (:logseq.property.history/ref-value-ident item)]
+        (if (and (= this-status :logseq.property/status.doing)
+                 (empty? others))
+          {:elapsed-ms time :active-since (:block/created-at item)}
+          (let [time' (if (or
+                           (= last-status :logseq.property/status.doing)
+                           (and
+                            (not (contains? #{:logseq.property/status.canceled
+                                              :logseq.property/status.backlog
+                                              :logseq.property/status.done} last-status))
+                            (= this-status :logseq.property/status.done)))
+                        (+ time (- (:block/created-at item) (:block/created-at last-item)))
+                        time)]
+            (recur (cons item others) time'))))
+      {:elapsed-ms time})))
+
+(defn block-history-summary
+  [db block-id]
+  (when (and (ddb/indexing? db :logseq.property.history/block)
+             (first (d/datoms db :avet :logseq.property.history/block block-id)))
+    (when-let [rows (seq (block-history-rows db block-id))]
+      (let [status-id (d/entid db :logseq.property/status)
+            status-rows (filter #(= status-id (nth % 2)) rows)
+            statuses (keep (fn [[id at]]
+                             (when-let [ident (:db/ident (history-ref-entity db id))]
+                               {:block/created-at at :logseq.property.history/ref-value-ident ident}))
+                           (sort-by (juxt second first) status-rows))]
+        (assoc (status-timing statuses)
+               :latest-created-at (reduce max (map second rows))
+               :non-status? (< (count status-rows) (count rows)))))))
 
 (defn task-spent-time
   [db block-id now-ms]
-  (let [status-history (block-status-history db block-id)]
-    (when (seq status-history)
-      (let [time (loop [[last-item item & others] status-history
-                        time 0]
-                   (if item
-                     (let [last-status (:logseq.property.history/ref-value-ident last-item)
-                           this-status (:logseq.property.history/ref-value-ident item)]
-                       (if (and (= this-status :logseq.property/status.doing)
-                                (empty? others))
-                         (-> (+ time (- now-ms (:block/created-at item)))
-                             (quot 1000))
-                         (let [time' (if (or
-                                          (= last-status :logseq.property/status.doing)
-                                          (and
-                                           (not (contains? #{:logseq.property/status.canceled
-                                                             :logseq.property/status.backlog
-                                                             :logseq.property/status.done} last-status))
-                                           (= this-status :logseq.property/status.done)))
-                                       (+ time (- (:block/created-at item) (:block/created-at last-item)))
-                                       time)]
-                           (recur (cons item others) time'))))
-                     (quot time 1000)))]
-        [(vec status-history) time]))))
+  (let [history (->> (block-history-rows db block-id)
+                     (sort-by (juxt second first))
+                     (mapv (fn [[id at property]] (history-item db id at property))))]
+    (when (seq history)
+      (let [{:keys [elapsed-ms active-since]}
+            (status-timing (block-status-history history))
+            active-ms (if active-since (- now-ms active-since) 0)]
+        [history (quot (+ elapsed-ms active-ms) 1000)]))))
 
 (def-thread-api :thread-api/task-spent-time
   [repo block-id]
