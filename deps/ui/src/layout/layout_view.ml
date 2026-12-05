@@ -101,6 +101,8 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
             else drop_leaves x y layout)
           ~error:(fun _ -> ())
       and drop_leaves x y layout =
+        let ticket = Ui_effect.issue request in
+        let current () = Ui_effect.is_current request ticket in
         let leaves = L.all_leaves layout in
         let tasks =
           List.map (fun (lf : L.leaf) -> measure (Printf.sprintf "leaf-%d" lf.leaf_id)) leaves
