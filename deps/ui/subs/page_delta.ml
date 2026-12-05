@@ -689,6 +689,21 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
             h.refresh_page_fields page'
         | _ -> Ui_task.resolve page'
       in
+      (* the page entity's own canon row carries its scalar fields — a
+         rename changes nothing else in the tree, so unless the title is
+         copied here the republished model keeps the pre-rename title
+         forever (refresh_page_fields only re-resolves tag chips) *)
+      let page' =
+        match page.Model.page_uuid with
+        | Some u -> (
+            match Hashtbl.find_opt canon_nodes u with
+            | Some n
+              when n.Model.block_title <> ""
+                   && n.Model.block_title <> page'.Model.page_title ->
+                { page' with Model.page_title = n.Model.block_title }
+            | _ -> page')
+        | None -> page'
+      in
       let visible = Model.page_outliner_blocks page' page'.Model.page_blocks in
       let page' = if visible == page'.Model.page_blocks then page'
         else {page' with Model.page_blocks=renumber_tree visible} in
