@@ -1,0 +1,334 @@
+(* Tiling layout view — renders the Layout_model tree as LUI elements.
+
+   The tree owns all geometry in the main content area:
+   - H splits render through the split element (draggable, spring motion)
+   - V splits stack as a weighted flex column
+   - the first leaf of column 0 is the MAIN leaf: its content is the
+     existing route-driven view (journals, pages, all-pages — unchanged
+     editing/navigation behavior), embedded as a parameter so this module
+     never depends on chrome
+   - other leaves render sidebar-style scoped panes
+   - a subtree whose leaves exactly cover one strip-mode column renders
+     as the strip: a vertical scroll of content-sized cards (the right
+     sidebar replacement)
+
+   Lean-chrome rule: tab strips hide while a leaf has a single tab. *)
+
+open Lui_elements
+module L = Layout_model
+
+let t = I18n.t
+
+(* ---------- per-pane block sources ---------- *)
+
+type pane_source = {
+  repo : string;
+  blocks : Model.block list ref;
+  unregister : unit -> unit;
+}
+
+let sources : (string, pane_source) Hashtbl.t = Hashtbl.create 8
+
+let ensure_source ~scope ~repo (blocks_list : Model.block list) =
+  match Hashtbl.find_opt sources scope with
+  | Some src when src.repo = repo -> src.blocks := blocks_list
+  | _ ->
+      (match Hashtbl.find_opt sources scope with
+       | Some old -> old.unregister ()
+       | None -> ());
+      let blocks = ref blocks_list in
+      let unregister =
+        Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+          (fun () -> if Runtime.repo () = repo then !blocks else [])
+      in
+      Hashtbl.replace sources scope { repo; blocks; unregister }
+
+(* ---------- payload labels ---------- *)
+
+let payload_title item payload =
+  match item with
+  | Some it when it.Sidebar_state.title <> "" -> it.Sidebar_state.title
+  | _ -> (
+      match payload with
+      | L.Contents -> t "page/contents"
+      | L.Help -> t "nav/help"
+      | L.Home -> t "nav/home"
+      | L.Search q -> if q = "" then t "nav/search" else q
+      | L.Plugin (id, _) -> id
+      | L.Browser url -> url
+      | L.Terminal _ -> "terminal"
+      | L.Page _ | L.Block _ -> "…")
+
+let close_btn ~key ~on_press =
+  Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
+    ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+    ~label:(t "ui/close") ~icon:(`app "x")
+    ~foreground:"hsl(var(--muted-foreground))"
+    ~on_press:(fun _ -> on_press ()) []
+
+(* ---------- tab strip ---------- *)
+
+let tab_strip st (leaf : L.leaf) =
+  if List.length leaf.tabs <= 1 then box ~key:"ts-empty" ~height:0 ~display:`none []
+  else
+    row ~key:("tabs-" ^ string_of_int leaf.leaf_id)
+      ~height:32 ~min_height:32 ~cross:`center ~gap:2
+      ~padding_horizontal:4
+      ~style_class:"ls-tab-strip"
+      ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
+      (List.concat_map
+         (fun (tab : L.tab) ->
+           let active = tab.tab_id = leaf.active in
+           let title =
+             payload_title
+               (Layout_state.find_item st leaf.leaf_id tab.tab_id)
+               tab.payload
+           in
+           [
+             Ui_components.with_props
+               [ Ui_components.Prop.hover_background
+                   "var(--lx-gray-04, var(--ls-tertiary-background-color))" ]
+               (Ui_components.button
+                  ~key:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
+                  ~variant:`ghost ~size:`sm ~text:title ~label:title
+                  ~height:26 ~padding_horizontal:10 ~corner_radius:6
+                  ~background:
+                    (if active then "var(--ls-primary-background-color, hsl(var(--background)))"
+                     else "transparent")
+                  ~foreground:
+                    (if active then "var(--ls-primary-text-color)"
+                     else "hsl(var(--muted-foreground))")
+                  ~data_attrs:
+                    [ ( "style"
+                      , "text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:180px"
+                        ^ (if active then ";box-shadow:0 1px 2px rgb(0 0 0 / 0.08)" else "") ) ]
+                  ~on_press:(fun _ ->
+                    Layout_state.activate st leaf.leaf_id tab.tab_id)
+                  []);
+             close_btn
+               ~key:(Printf.sprintf "tx-%d-%d" leaf.leaf_id tab.tab_id)
+               ~on_press:(fun () ->
+                 Layout_state.close_tab st leaf.leaf_id tab.tab_id);
+           ])
+         leaf.tabs)
+
+(* ---------- pane body ---------- *)
+
+let pane_scope = Layout_state.pane_scope
+
+let blocks_body ~key scope (it : Sidebar_state.item) =
+  let indented =
+    match it.Sidebar_state.uuid, it.Sidebar_state.blocks with
+    | Some u, [ b ] -> b.Model.block_uuid = Some u
+    | _ -> false
+  in
+  let has_children =
+    if indented then
+      match it.Sidebar_state.blocks with
+      | [ b ] -> b.Model.block_children <> []
+      | _ -> false
+    else it.Sidebar_state.blocks <> []
+  in
+  Ui_components.with_props
+    [ Ui_components.Prop.position `relative ]
+    (column ~key ~grow:1. ~min_width:0
+       ~margin_horizontal:12 ~margin_bottom:20
+       ~style_class:"page cp__page-inner-wrap"
+       [ Ui_components.with_props
+           [ Ui_components.Prop.position `relative
+           ; Ui_components.Prop.padding_bottom 32 ]
+           (column ~key:("inner-" ^ key) ~gap:16 ~style_class:"page-inner"
+              ((match it.Sidebar_state.breadcrumb, it.Sidebar_state.kind with
+                | [], _ -> []
+                | crumbs, "block" ->
+                    [ row ~key:("crumbs-" ^ key) ~gap:4 ~padding_horizontal:8
+                        (List.map (fun c -> text ~key:("c-" ^ c) ~value:c ~font_size:"12px"
+                             ~foreground:"hsl(var(--muted-foreground))" []) crumbs) ]
+                | _ -> [])
+               @ [ box ~key:("pbi-" ^ key)
+                     ~style_class:"ls-page-blocks"
+                     ~data_attrs:[ ("style", "overflow:hidden") ]
+                     [ Ui_components.with_props
+                         [ Ui_components.Prop.position `relative ]
+                         (box ~key:("pbin-" ^ key)
+                            ~style_class:"page-blocks-inner"
+                            ~data_attrs:[ ("data-cid", scope) ]
+                            (List.map (Tree.block_row ~scope) it.Sidebar_state.blocks
+                             @ [ Lui_elements.scoped (fun mount_ctx ->
+                                     Editor_state.ensure mount_ctx;
+                                     Add_button.el ?puuid:it.Sidebar_state.uuid ~scope
+                                       ~previous_blank:
+                                         (reactive
+                                            (Add_button.previous_blank ~scope it.Sidebar_state.blocks)
+                                            (Editor_state.collapse_sig ()))
+                                       ~library:
+                                         (match it.Sidebar_state.page with
+                                          | Some page -> page.Model.page_is_library
+                                          | None -> false)
+                                       ~flags:(fun ctx ->
+                                         Signal.constant ctx.Lui_ui.ui_scheduler
+                                           (has_children, indented))
+                                       ()) ])) ]
+                 ]
+               @ (match it.Sidebar_state.kind, it.Sidebar_state.uuid with
+                  | "page", Some uuid when it.Sidebar_state.linked_refs <> [] ->
+                      [ Page.references_view ~page_uuid:uuid ~has_refs:true () ]
+                  | _ -> []))) ])
+
+let pane_body st (leaf : L.leaf) (tab : L.tab) =
+  let scope = pane_scope leaf.leaf_id tab.tab_id in
+  let key = Printf.sprintf "pb-%d-%d" leaf.leaf_id tab.tab_id in
+  match tab.L.payload with
+  | L.Plugin (id, scene) -> (
+      match Webview_host.find id with
+      | Some instance ->
+          let entry = Webview_host.entry_url instance in
+          let entry =
+            match scene with Some s -> entry ^ "?scene=" ^ s | None -> entry
+          in
+          column ~key ~grow:1. ~min_height:0 ~style_class:"ls-webview-plugin"
+            [ Logseq_el.el ~key:(key ^ "-frame") ~tag:"iframe"
+                ~attrs:
+                  [ "src", entry
+                  ; "sandbox", "allow-scripts"
+                  ; "style", "border:0;width:100%;height:100%;display:block;flex:1;min-height:0" ]
+                ~style_class:"ls-webview-plugin-frame"
+                [] ]
+      | None ->
+          box ~key ~grow:1. ~padding:16
+            [ text ~value:("Unknown plugin: " ^ id) [] ])
+  | L.Browser url ->
+      box ~key ~grow:1. ~padding:16
+        [ text ~value:("Browser pane (native desktop only): " ^ url) [] ]
+  | L.Terminal s ->
+      box ~key ~grow:1. ~padding:16
+        [ text ~value:("Terminal pane (native desktop only): " ^ s) [] ]
+  | _ -> (
+      match Layout_state.find_item st leaf.leaf_id tab.tab_id with
+      | Some it ->
+          let repo = Runtime.repo () in
+          ensure_source ~scope ~repo it.Sidebar_state.blocks;
+          scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0
+            ~style_class:"scrollbar-spacing"
+            ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
+            [ blocks_body ~key:(key ^ "-bd") scope it ]
+      | None -> box ~key ~grow:1. [])
+
+(* strip-mode pane card: compact header + content-sized body, capped at
+   80% of the viewport height *)
+let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
+  let key = Printf.sprintf "sc-%d-%d" leaf.leaf_id tab.tab_id in
+  let cap = int_of_float (viewport_h *. 0.8) in
+  Ui_components.with_props
+    [ Ui_components.Prop.position `relative
+    ; Ui_components.Prop.shadow
+        "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)" ]
+    (column ~key ~corner_radius:6 ~margin_bottom:8
+       ~max_height:cap
+       ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+       ~style_class:"sidebar-item content color-level ls-strip-card"
+       ~accessibility_identifier:("strip-pane-" ^ key)
+       [ row ~key:(key ^ "-hd") ~height:32 ~min_height:32 ~cross:`center
+           ~main:`space_between ~padding_horizontal:8
+           ~corner_radius:6
+           ~background:"var(--color-level-2)"
+           ~style_class:"sidebar-item-header"
+           [ text ~key:(key ^ "-ttl")
+               ~value:(payload_title (Layout_state.find_item st leaf.leaf_id tab.tab_id) tab.L.payload)
+               ~font_size:"13px" ~font_weight:500 []
+           ; close_btn ~key:(key ^ "-x")
+               ~on_press:(fun () -> Layout_state.close_strip_tab st leaf.leaf_id tab.tab_id) ]
+       ; box ~key:(key ^ "-bd") ~min_height:0
+           ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0;flex:1") ]
+           [ pane_body st leaf tab ] ])
+
+(* ---------- recursive tree rendering ---------- *)
+
+let split_motion : Lui_elements.split_motion =
+  { duration_ms = 150; easing = `standard; origin = None }
+
+let rec render_node st ~main_leaf_id ~main_content node : t =
+  match node with
+  | L.Leaf leaf -> leaf_view st leaf ~is_main:(leaf.L.leaf_id = main_leaf_id) ~main_content
+  | L.Split s -> (
+      match s.dir with
+      | L.H ->
+          split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
+            ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:0.5
+            ~sizing:(Fraction s.ratio)
+            ~motion:split_motion
+            ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
+            (render_node st ~main_leaf_id ~main_content s.L.a)
+            (render_node st ~main_leaf_id ~main_content s.L.b)
+      | L.V ->
+          column ~key:(Printf.sprintf "vsp-%d" s.split_id) ~grow:1. ~min_height:0
+            [ box ~key:"va" ~grow:s.ratio ~min_height:0
+                ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0") ]
+                [ render_node st ~main_leaf_id ~main_content s.L.a ]
+            ; box ~key:"vb" ~grow:(1. -. s.ratio) ~min_height:0
+                ~data_attrs:[ ("style", "display:flex;flex-direction:column;min-height:0") ]
+                [ render_node st ~main_leaf_id ~main_content s.L.b ]
+            ])
+
+and viewport_height () =
+  match Ui_services.dom_viewport_height () with
+  | h when h > 0. -> h
+  | _ -> 800.
+
+and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
+  let key = Printf.sprintf "leaf-%d" leaf.leaf_id in
+  let active =
+    match List.find_opt (fun tb -> tb.L.tab_id = leaf.active) leaf.tabs with
+    | Some tb -> Some tb
+    | None -> ( match leaf.tabs with tb :: _ -> Some tb | [] -> None)
+  in
+  column ~key ~grow:1. ~min_height:0 ~min_width:0
+    ~style_class:"ls-pane"
+    ~data_attrs:[ ("data-leaf-id", string_of_int leaf.leaf_id) ]
+    ([ tab_strip st leaf ]
+     @ [
+         (if is_main then main_content
+          else
+            match active with
+            | Some tab -> pane_body st leaf tab
+            | None -> box ~key:(key ^ "-empty") ~grow:1. []);
+       ])
+
+(* public entry: render the whole tiling area. [main_content] is the
+   route-driven view chrome already builds; it is embedded as the main
+   leaf's content. *)
+let render st ~main_content : t =
+  reactive
+    (fun (layout : L.t) _gen ->
+      let cols = L.columns layout in
+      let main_leaf_id =
+        match cols with
+        | (l :: _) :: _ -> l.L.leaf_id
+        | _ -> -1
+      in
+      render_node st ~main_leaf_id ~main_content layout.L.root)
+    (Signal.value st.Layout_state.layout)
+    (Signal.value st.Layout_state.gen)
+
+(* the strip dock content — chrome mounts this inside the right dock.
+   Leaves render newest-first, matching the legacy right sidebar's
+   cons ordering *)
+let render_strip st : t =
+  reactive
+    (fun (layout : L.t) _gen ->
+      let vh = viewport_height () in
+      let cards =
+        List.concat_map
+          (fun (leaf : L.leaf) ->
+            match List.find_opt (fun tb -> tb.L.tab_id = leaf.L.active) leaf.L.tabs with
+            | Some tab -> [ strip_card st leaf tab ~viewport_h:vh ]
+            | None -> [])
+          layout.L.strip
+      in
+      scroll ~key:"strip-scroll" ~orientation:`vertical ~grow:1. ~min_height:0
+        ~style_class:"cp__right-sidebar-scrollable scrollbar-spacing"
+        ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
+        [ Ui_components.with_props [ Ui_components.Prop.padding_bottom 96 ]
+            (column ~key:"strip-items" ~padding_horizontal:8 ~padding_vertical:8 ~gap:0 cards) ])
+    (Signal.value st.Layout_state.layout)
+    (Signal.value st.Layout_state.gen)

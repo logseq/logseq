@@ -821,7 +821,7 @@ let right_sidebar (ms : Model.t Signal.signal) =
           ~inert:(reactive (fun (m : Model.t) -> not m.right_sidebar_open) ms)
           ~style_class:"cp__right-sidebar closed"
           ~data_attrs:[ ("style", "container-type:inline-size") ]
-          [ Right_sidebar_view.render ms ]))))
+          [ Layout_view.render_strip lst ]))))
 
 (* left_sidebar.cljs:570 — div#left-sidebar.cp__sidebar-left-layout
    holds .left-sidebar-inner (contents) + .shade-mask. The element is
@@ -1160,6 +1160,7 @@ let leading_overlay : t =
 
 let shell (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in
+  let lst = Layout_state.ensure ms in
   Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       let wide_mode =
@@ -1190,7 +1191,9 @@ let shell (ms : Model.t Signal.signal) : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ header ms; main_content ms ]))))
+                        [ header ms
+                        ; Layout_view.render lst
+                            ~main_content:(main_content ms) ]))))
             (right_sidebar ms)
         ; box ~key:"asc" ~accessibility_identifier:"app-single-container"
             []

@@ -1595,10 +1595,31 @@ let page_ref_destination el =
       | _ -> el.Ui_services.attr "data-ref"
 
 let activate_page_ref st ev ref_ =
-  (* cljs open-page-ref: Shift opens in the sidebar. *)
-  if ev.Ui_services.shift then begin
+  (* tiling gesture dispatcher (ADR 2026-12-05):
+     plain click  — navigate the current tab (unchanged)
+     shift        — open in the right strip
+     cmd/ctrl     — new tab in the main column
+     cmd+shift    — split right of the main leaf *)
+  let open_layout fn =
+    match !Layout_state.st_ref with
+    | Some lst ->
+        let layout = Runtime.signal_get lst.Layout_state.layout in
+        let mid = Layout_state.main_leaf_id layout in
+        fn lst mid
+    | None -> ()
+  in
+  if ev.Ui_services.shift && (ev.meta || ev.ctrl) then begin
     Page_ops.cancel_title_navigation ();
-    open_ref st ref_
+    open_layout (fun lst mid -> Layout_state.open_split lst mid Layout_model.H (Layout_model.Page ref_))
+  end
+  else if ev.Ui_services.meta || ev.ctrl then begin
+    Page_ops.cancel_title_navigation ();
+    open_layout (fun lst mid -> Layout_state.open_tab lst mid (Layout_model.Page ref_))
+  end
+  else if ev.Ui_services.shift then begin
+    Page_ops.cancel_title_navigation ();
+    open_layout (fun lst _ -> Layout_state.open_in_strip lst (Layout_model.Page ref_));
+    ensure_right_open ()
   end else
     Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
 

@@ -263,6 +263,14 @@
 (rule
  (copy ../src/sidebar/sidebar_state.ml sidebar_state.ml))
 (rule
+ (copy ../src/layout/layout_model.ml layout_model.ml))
+(rule
+ (copy ../src/layout/layout_json.ml layout_json.ml))
+(rule
+ (copy ../src/layout/layout_state.ml layout_state.ml))
+(rule
+ (copy ../src/layout/layout_view.ml layout_view.ml))
+(rule
  (copy ../src/toasts/toast.ml toast.ml))
 (rule
  (copy ../src/toasts/toasts_view.ml toasts_view.ml))

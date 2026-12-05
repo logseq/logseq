@@ -33,6 +33,7 @@ let () = Test_lui_apply.test_quick_add_retained_store ()
 let () = Test_lui_apply.test_internal_link_targets ()
 let () = Test_lui_apply.test_menu_document_keyboard ()
 let () = Theme_web_test.run ()
+let () = ignore Layout_model_test.force
 
 let () =
   check "Zotero file URLs encode UTF-8 under Melange"
