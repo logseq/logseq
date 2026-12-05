@@ -16,6 +16,7 @@ val invoke_chrome : ?writes:Plugin_broker.write_services -> t -> key:string -> P
 val settings_snapshot : t -> (Plugin_protocol.settings_entry * Json.t) list
 val write_setting : t -> string -> Json.t -> (Plugin_protocol.reply, Plugin_protocol.error) result
 val iter_instances : (string -> t -> unit) -> unit
+val drop_network_stream : t -> int -> unit
 val forget_instance : t -> unit
 val close_hook_ref : (t -> unit) ref
 val has_subscription : t -> Plugin_protocol.event_kind -> bool

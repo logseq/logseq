@@ -1227,3 +1227,16 @@ an individual event as a semantic frame. `response` still precedes all
 chunks, `done` or `error` still terminates the stream, and cancellation
 and total stream budgets are unchanged. Older hosts simply deliver smaller
 or more numerous chunks; no plugin migration is required.
+
+## Terminal plugin network stream cancellation
+
+Cancelling a `logseq.Network.fetchStream` stream is now terminal for both
+sides of the stream boundary: the host aborts the underlying transfer instead
+of merely suppressing future callback dispatch, and undelivered queued chunk
+notifications for that stream are discarded. A cancelled stream does not
+guarantee a trailing `done` or `error` event. Plugins must therefore treat
+`cancel()` as fire-and-forget cleanup and must not wait for a terminal event
+after calling it. Event ordering and byte concatenation for chunks delivered
+before cancellation are unchanged. Consumers that cancel only after they have
+already produced a result need no migration; consumers that need an explicit
+end of data must wait for `done` or `error` without cancelling.

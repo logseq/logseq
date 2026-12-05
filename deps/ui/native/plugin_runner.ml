@@ -1,5 +1,14 @@
 open Plugin_protocol
 
+type network_trace = {
+  mutable trace_response : bool;
+  mutable trace_status : int;
+  mutable trace_chunks : int;
+  mutable trace_bytes : int;
+  mutable trace_done : bool;
+  mutable trace_error : bool;
+}
+
 type t = {
   id : string;
   mutable last_error : Plugin_protocol.error option;
@@ -9,6 +18,7 @@ type t = {
   mutable timer : int option;
   mutable busy : bool;
   mutable closed : bool;
+  network_traces : (int, network_trace) Hashtbl.t;
   mutable queued_events :
     (int * Json.t * Plugin_broker.write_services option * Plugin_broker.services * Plugin_broker.read_services
      * ((program, error) result -> unit)) list;
@@ -77,8 +87,60 @@ let owned runner task =
         (Ui_task.bind task (fun result -> resolve result; Ui_task.resolve ()))
         (fun error -> reject error; Ui_task.resolve ())))
 
+let stream_debug_enabled () =
+  match Sys.getenv_opt "LOGSEQ_PLUGIN_STREAM_DEBUG" with
+  | Some ("1" | "true" | "yes") -> true
+  | _ -> false
+
+let json_number_field name = function
+  | Json.Object fields -> (
+      match List.assoc_opt name fields with
+      | Some (Json.Number value) -> value
+      | _ -> nan)
+  | _ -> nan
+
+let json_string_field name = function
+  | Json.Object fields -> (
+      match List.assoc_opt name fields with
+      | Some (Json.String value) -> value
+      | _ -> "")
+  | _ -> ""
+
+let trace_network_event runner args =
+  if stream_debug_enabled () then
+    match json_string_field "type" args, json_number_field "streamId" args with
+    | "", _ -> ()
+    | kind, stream_id when Float.is_finite stream_id ->
+        let stream_id = int_of_float stream_id in
+        let trace =
+          match Hashtbl.find_opt runner.network_traces stream_id with
+          | Some trace -> trace
+          | None ->
+              let trace = { trace_response = false; trace_status = 0; trace_chunks = 0;
+                            trace_bytes = 0; trace_done = false; trace_error = false } in
+              Hashtbl.replace runner.network_traces stream_id trace;
+              trace
+        in
+        (match kind with
+         | "response" ->
+             trace.trace_response <- true;
+             trace.trace_status <- int_of_float (json_number_field "status" args)
+         | "chunk" ->
+             trace.trace_chunks <- trace.trace_chunks + 1;
+             trace.trace_bytes <- trace.trace_bytes + String.length (json_string_field "chunk" args)
+         | "done" -> trace.trace_done <- true
+         | "error" -> trace.trace_error <- true
+         | _ -> ());
+        Printf.eprintf
+          "[plugin:%s] network stream %d event=%s status=%d response=%b chunks=%d bytes=%d done=%b error=%b\n%!"
+          runner.id stream_id kind trace.trace_status trace.trace_response trace.trace_chunks
+          trace.trace_bytes trace.trace_done trace.trace_error
+    | _, _ -> ()
+
 let perform ?event_args runner ~read_only invocation callback =
   runner.busy <- true;
+  let started_at = Unix.gettimeofday () in
+  Option.iter (trace_network_event runner) event_args;
   Printf.eprintf "[plugin:%s] invoke start (queued=%d)\n%!" runner.id
     (List.length runner.queued_events);
   let activation =
@@ -94,8 +156,9 @@ let perform ?event_args runner ~read_only invocation callback =
       let observer = Ui_task.bind activation (fun result ->
         pending := false;
         runner.busy <- false;
-        Printf.eprintf "[plugin:%s] invoke end (%s)\n%!" runner.id
-          (match result with Ok _ -> "ok" | Error error -> error_name error);
+        Printf.eprintf "[plugin:%s] invoke end (%s wall=%.3fs)\n%!" runner.id
+          (match result with Ok _ -> "ok" | Error error -> error_name error)
+          (Unix.gettimeofday () -. started_at);
         stop_timer runner;
         (* deferred: invoking the next queued event synchronously here
            would start a new pump cycle while the runtime is still
@@ -133,7 +196,8 @@ let start ~commands ~renderers ~id ~grants ~source =
   | Ok runtime ->
       let id_string = Plugin_protocol.plugin_id_value id in
       let runner =
-        { id = id_string; last_error = None; runtime; broker; session; timer = None; busy = false; closed = false; queued_events = [] }
+        { id = id_string; last_error = None; runtime; broker; session; timer = None; busy = false; closed = false;
+          network_traces = Hashtbl.create 8; queued_events = [] }
       in
       (match Hashtbl.find_opt instances id_string with
        | Some stale when not (current stale) -> Hashtbl.remove instances id_string
@@ -201,6 +265,32 @@ let network_chunk_parts args =
   | Some (Json.String "chunk"), Some (Json.Number stream_id), Some (Json.String chunk) ->
       Some (stream_id, chunk)
   | _ -> None
+
+let network_stream_id args =
+  match Json.get "streamId" args with
+  | Some (Json.Number stream_id) when Float.is_finite stream_id -> Some (int_of_float stream_id)
+  | _ -> None
+
+(* Cancellation is terminal for the stream's undelivered notifications as
+   well as its transport. Network events are coarse host callbacks by the
+   time they reach this queue; leaving already-queued chunks behind would
+   still make a cancelled large response occupy the serialized runtime for
+   dozens of empty invocations. Resolve their waiters as successful no-ops:
+   the events themselves were never delivered. *)
+let drop_network_stream runner stream_id =
+  let kept, dropped =
+    List.partition
+      (fun (_slot, args, _writes, _services, _reads, _resolve) ->
+        network_stream_id args <> Some stream_id)
+      runner.queued_events
+  in
+  if dropped <> [] then begin
+    runner.queued_events <- kept;
+    List.iter (fun (_slot, _args, _writes, _services, _reads, resolve) -> resolve (program [])) dropped;
+    if stream_debug_enabled () then
+      Printf.eprintf "[plugin:%s] network stream %d purged %d queued events\n%!"
+        runner.id stream_id (List.length dropped)
+  end
 
 let network_chunk_with args chunk =
   match args with
