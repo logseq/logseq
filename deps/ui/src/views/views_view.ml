@@ -1648,18 +1648,18 @@ let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
    instead of a spinner. Bounded — a query that cannot finish (worker
    error paths never invoke the refresh continuation) must not hold the
    page load hostage; it degrades to the old pop-in. *)
-let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
+let prime_query ?page_title ~sched block_uuid : bool Js.Promise.t =
   let kind = V.KQuery { block_uuid } in
   let owner = W.Uuid block_uuid in
   let inst, _ = query_inst ?page_title ~sched ~kind ~owner block_uuid in
-  if (V.get inst).V.query_rows <> [] then Js.Promise.resolve ()
+  if (V.get inst).V.query_rows <> [] then Js.Promise.resolve true
   else
     Js.Promise.make (fun ~resolve ~reject:_ ->
       let settled = ref false in
       let settle () =
         if not !settled then begin
           settled := true;
-          resolve () [@u]
+          resolve true [@u]
         end
       in
       ignore (Ui_services.timers_timeout settle 800);
