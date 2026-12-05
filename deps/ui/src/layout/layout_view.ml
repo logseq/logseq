@@ -355,9 +355,10 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
                    ~on_press:(fun _ ->
                      (* pop the strip pane out into a floating card near
                         the right edge of the window *)
-                     let w = 420. and h = 480. in
-                     let x = viewport_width () -. w -. 380. in
-                     Layout_state.open_floating st tab.L.payload ~x:(Float.max 40. x) ~y:80. ~w ~h;
+                     (* coordinates are relative to the tiling area, not
+                        the window — spawn inset where the title bar is
+                        always reachable; the user drags from there *)
+                     Layout_state.open_floating st tab.L.payload ~x:120. ~y:64. ~w:420. ~h:480.;
                      Layout_state.close_strip_tab st leaf.leaf_id tab.tab_id)
                    []
                ; close_btn ~key:(key ^ "-x")
