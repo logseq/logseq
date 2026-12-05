@@ -279,6 +279,7 @@ let file_of_json (f : Js.Json.t) : Ui_services.file =
   ; file_relative_path = relative_path
   ; file_last_modified =
       Option.bind (j_field f "lastModified") Js.Json.decodeNumber
+  ; file_fs_path = None
   ; file_text = (fun () -> task_of (Web_dom.file_text f))
   ; file_binary =
       (fun () ->
