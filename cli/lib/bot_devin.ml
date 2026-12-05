@@ -18,6 +18,51 @@ let field = Json_util.field
 let object_field = Json_util.object_field
 let string_field = Json_util.string_field
 
+type activity = Waiting | Active | Idle of string option
+
+type turn = {
+  revision : Bot_session.revision;
+  mutable accepted : bool;
+  mutable cancelling : bool;
+  messages : (string, Buffer.t) Hashtbl.t;
+  mutable latest_message : Buffer.t option;
+  mutable reply_bytes : int;
+}
+
+let collect_message turn ~replace update =
+  let text_of_content content =
+    match Js.Json.decodeObject content with
+    | Some item when string_field item "type" = Some "text" -> string_field item "text"
+    | _ -> None
+  in
+  match string_field update "messageId", field update "content" with
+  | Some id, Some content ->
+      let parts =
+        if replace then
+          Js.Json.decodeArray content |> Option.map Array.to_list |> Option.value ~default:[]
+        else [ content ]
+      in
+      let buffer =
+        match Hashtbl.find_opt turn.messages id with
+        | Some buffer -> buffer
+        | None ->
+            let buffer = Buffer.create 128 in
+            Hashtbl.add turn.messages id buffer;
+            turn.latest_message <- Some buffer;
+            buffer
+      in
+      if replace then (
+        turn.reply_bytes <- turn.reply_bytes - Buffer.length buffer;
+        Buffer.clear buffer);
+      List.iter (fun content ->
+        Option.iter (fun text ->
+          let length = String.length text in
+          if length > 4_000_000 - turn.reply_bytes then
+            failwith "Devin reply exceeded its size limit";
+          Buffer.add_string buffer text;
+          turn.reply_bytes <- turn.reply_bytes + length) (text_of_content content)) parts
+  | _ -> ()
+
 let decode_reply text =
   let text = String.trim text in
   try decode_response text with _ ->
@@ -65,18 +110,22 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
   let session = ref None in
   let latest = ref input in
   let applied = ref input.revision in
-  let prompting = ref false in
-  let cancelling = ref false in
+  let activity = ref (Idle None) in
+  let turn = ref None in
+  let preparing_resume = ref false in
   let stopped = ref false in
   let outcome = ref None in
-  let reply = Buffer.create 4096 in
   let session_fields id = [ "sessionId", str id ] in
+  let cancel id = notify "session/cancel" (session_fields id) in
   let rec start_prompt id ~resumed =
     let input = !latest in
     applied := input.revision;
-    prompting := true;
-    cancelling := false;
-    Buffer.clear reply;
+    activity := Waiting;
+    let current =
+      { revision = input.revision; accepted = false; cancelling = false; messages = Hashtbl.create 4;
+        latest_message = None; reply_bytes = 0 }
+    in
+    turn := Some current;
     let request_text =
       if resumed then
         "Continue using the current outline. Finish outstanding work and avoid repeating actions already completed."
@@ -89,36 +138,54 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
       |> versioned_prompt input
     in
     let content = Js.Json.array [| json [ "type", str "text"; "text", str text ] |] in
-    request "session/prompt" (("prompt", content) :: session_fields id) (fun result ->
-      prompting := false;
-      if !latest.revision > input.revision then start_prompt id ~resumed:true
-      else (
-        outcome := Some (match string_field result "stopReason" with
-          | Some "end_turn" ->
-              (try
-                 let ((revision, _, _) as result) = decode_reply (Buffer.contents reply) in
-                 if revision = input.revision then Ok result
-                 else Error "Devin returned an unexpected input revision"
-               with _ -> Error "Devin did not return a valid final reply")
-          | reason ->
-              Error ("Devin stopped before completing the turn: "
-                     ^ Option.value ~default:"unknown stop reason" reason));
-        process.close_input ()))
+    (* ACP v2 acknowledges submission separately from foreground completion. *)
+    request "session/prompt" (("prompt", content) :: session_fields id) (fun _ ->
+      current.accepted <- true;
+      advance id)
+  and advance id =
+    match !turn, !activity with
+    | None, Idle _ when !preparing_resume ->
+        preparing_resume := false;
+        start_prompt id ~resumed:true
+    | Some current, Idle reason when current.accepted ->
+        turn := None;
+        if !latest.revision > current.revision then start_prompt id ~resumed:true
+        else (
+          outcome := Some (match reason, current.latest_message with
+            | (Some "end_turn" | None), Some reply ->
+                (try
+                   let ((revision, _, _) as result) = decode_reply (Buffer.contents reply) in
+                   if revision = current.revision then Ok result
+                   else Error "Devin returned an unexpected input revision"
+                 with _ -> Error "Devin did not return a valid final reply")
+            | (Some "end_turn" | None), None -> Error "Devin did not send a final reply"
+            | Some reason, _ -> Error ("Devin stopped before completing the turn: " ^ reason));
+          process.close_input ())
+    | Some current, Active when current.accepted && not current.cancelling
+                                && !latest.revision > current.revision ->
+        current.cancelling <- true;
+        cancel id
+    | _ -> ()
   in
   let on_update event =
     match !session, object_field event "params" with
-    | Some id, Some params when !prompting && not !cancelling
-                                && string_field params "sessionId" = Some id ->
+    | Some id, Some params when string_field params "sessionId" = Some id ->
         (match object_field params "update" with
-        | Some update when string_field update "sessionUpdate" = Some "agent_message_chunk" ->
-            (match object_field update "content" with
-            | Some content when string_field content "type" = Some "text" ->
-                Option.iter (fun text ->
-                  if String.length text > 4_000_000 - Buffer.length reply then
-                    failwith "Devin reply exceeded its size limit";
-                  Buffer.add_string reply text) (string_field content "text")
+        | None -> ()
+        | Some update ->
+            match string_field update "sessionUpdate", !turn with
+            | Some "state_update", _ ->
+                (match string_field update "state" with
+                | Some ("running" | "requires_action") -> activity := Active
+                (* Session setup can emit an idle snapshot before the turn starts. *)
+                | Some "idle" when !activity <> Waiting ->
+                    activity := Idle (string_field update "stopReason")
+                | _ -> ());
+                advance id
+            | Some ("agent_message_chunk" | "agent_message" as kind), Some current
+              when not current.cancelling && !activity = Active ->
+                collect_message current ~replace:(kind = "agent_message") update
             | _ -> ())
-        | _ -> ())
     | _ -> ()
   in
   on_event := (fun event ->
@@ -138,35 +205,34 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
           | _ -> ())
       | _ -> ());
   request "initialize"
-    [ "protocolVersion", Js.Json.number 1.; "clientCapabilities", json [];
-      "clientInfo", json [ "name", str "logseq-journal"; "version", str "1" ] ]
+    [ "protocolVersion", Js.Json.number 2.; "capabilities", json [];
+      "info", json [ "name", str "logseq-journal"; "version", str "1" ] ]
     (fun result ->
-      if Json_util.number_field result "protocolVersion" <> Some 1. then
-        failwith "Devin did not negotiate ACP version 1";
+      if Json_util.number_field result "protocolVersion" <> Some 2. then
+        failwith "Devin did not negotiate ACP version 2";
       let base = [ "cwd", str workspace; "mcpServers", Js.Json.array [||] ] in
-      let ready ~resumed id =
+      let bind id =
         if id = "" then failwith "Devin returned an empty session ID";
         on_thread id;
-        session := Some id;
-        start_prompt id ~resumed
+        session := Some id
       in
       match thread with
       | None ->
           request "session/new" base (fun result ->
             match string_field result "sessionId" with
-            | Some id -> ready ~resumed:false id
+            | Some id ->
+                bind id;
+                start_prompt id ~resumed:false
             | None -> failwith "Devin did not return a session ID")
       | Some id ->
-          let method_ =
-            match object_field result "agentCapabilities" with
-            | Some caps when (match object_field caps "sessionCapabilities" with
-                              | Some session_caps -> Option.is_some (object_field session_caps "resume")
-                              | None -> false) -> "session/resume"
-            | Some caps when Option.bind (field caps "loadSession") Js.Json.decodeBoolean = Some true ->
-                "session/load"
-            | _ -> failwith "This Devin cloud connection cannot resume sessions"
-          in
-          request method_ (session_fields id @ base) (fun _ -> ready ~resumed:true id));
+          session := Some id;
+          request "session/resume" (session_fields id @ base) (fun _ ->
+            bind id;
+            match !activity with
+            | Active ->
+                preparing_resume := true;
+                cancel id
+            | _ -> start_prompt id ~resumed:true));
   let completed =
     Cli_effect.catch
       (process.finished >>= fun status ->
@@ -180,12 +246,8 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bo
       (fun exn -> Cli_effect.pure (Error (!applied, Printexc.to_string exn)))
   in
   { steer = (fun input ->
-      if input.Bot_session.revision > !latest.revision then (
+      if not !stopped && !outcome = None && input.Bot_session.revision > !latest.revision then (
         latest := input;
-        match !session with
-        | Some id when !prompting && not !cancelling && not !stopped ->
-            cancelling := true;
-            notify "session/cancel" (session_fields id)
-        | _ -> ()));
+        Option.iter advance !session));
     stop = (fun () -> stopped := true; process.stop ());
     completed }
