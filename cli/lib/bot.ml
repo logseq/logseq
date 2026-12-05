@@ -1,9 +1,18 @@
-type parsed = Parsed_listen of { name : string option; workspace : string option }
-type action = { name : string; workspace : string option; repo : Cli_primitive.repo }
+type parsed = Parsed_listen of {
+  name : string option;
+  workspace : string option;
+  agent : string option;
+}
+type action = {
+  name : string;
+  workspace : string option;
+  repo : Cli_primitive.repo;
+  agent : Bot_runtime.agent;
+}
 
 let command_id _ = Command_id.Bot_listen
 
-let validate_parsed (Parsed_listen { name; workspace }) =
+let validate (Parsed_listen { name; workspace; agent }) =
   let valid_name name =
     let letter = function 'a' .. 'z' -> true | _ -> false in
     let valid = function 'a' .. 'z' | '0' .. '9' | '-' | '_' -> true | _ -> false in
@@ -19,15 +28,21 @@ let validate_parsed (Parsed_listen { name; workspace }) =
            "--bot must start with a letter and contain at most 64 letters, digits, hyphens or underscores")
   | Some _ when workspace = Some "" ->
       Error (Error.invalid_options "--workspace must be a directory")
-  | Some _ -> Ok ()
+  | Some _ ->
+      (match agent with
+      | None | Some "codex" -> Ok Bot_runtime.Codex
+      | Some "devin" -> Ok Bot_runtime.Devin
+      | Some _ -> Error (Error.invalid_options "--agent must be codex or devin"))
 
-let build ?registry:_ config globals (Parsed_listen { name; workspace } as parsed) =
-  Error.bind (validate_parsed parsed) (fun () ->
+let validate_parsed parsed = Result.map ignore (validate parsed)
+
+let build ?registry:_ config globals (Parsed_listen { name; workspace; _ } as parsed) =
+  Error.bind (validate parsed) (fun agent ->
       match Cli_config.pick_graph config globals with
       | None -> Error (Error.make Error.Missing_graph "graph is required")
       | Some graph ->
           Ok { name = Option.get name |> String.lowercase_ascii;
-               workspace; repo = Cli_config.graph_to_repo graph })
+               workspace; repo = Cli_config.graph_to_repo graph; agent })
 
 let execute action config =
   let (Output.Mode.Packed mode) = Output_mode.for_config config in
@@ -59,7 +74,7 @@ let execute action config =
        let release = Bot_store.lock store in
        Cli_effect.finally
          (Bot_runtime.listen config
-            Bot_runtime.{ repo = action.repo; name = action.name; store; workspace }
+            Bot_runtime.{ repo = action.repo; name = action.name; store; workspace; agent = action.agent }
           |> Cli_effect.map finish)
          (fun () -> release (); Cli_effect.pure ()))
     (fun exn ->

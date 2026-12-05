@@ -435,7 +435,8 @@ let options_for_command =
   | Bot_listen ->
       Vec.of_array
         [| value ~required:true "bot" "name" "Bot name";
-           value "workspace" "directory" "Workspace for Codex execution" |]
+           value "agent" "codex|devin" "Agent backend (default: codex)";
+           value "workspace" "directory" "Local workspace directory" |]
   | Server_list | Server_cleanup | Server_start | Server_stop | Server_restart
   | Sync_status | Sync_stop | Sync_remote_graphs | Sync_config_get
   | Sync_config_unset | Sync_config_set | Logout | Example

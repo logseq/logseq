@@ -3,11 +3,32 @@ open Cli_effect.Infix
 module Session = Bot_session
 module Manager = Bot_session_manager
 
+type agent = Codex | Devin
+
+let backend = function
+  | Codex -> (module Bot_codex : Session.AGENT)
+  | Devin -> (module Bot_devin : Session.AGENT)
+
+(* Existing unprefixed checkpoint IDs belong to the default backend. *)
+let cloud_prefix = "devin:"
+let checkpoint_thread agent id =
+  match agent with Codex -> id | Devin -> cloud_prefix ^ id
+
+let resume_thread agent thread =
+  match agent, thread with
+  | _, None -> Ok None
+  | Codex, Some id when not (String.starts_with ~prefix:cloud_prefix id) -> Ok thread
+  | Devin, Some id when String.starts_with ~prefix:cloud_prefix id ->
+      let offset = String.length cloud_prefix in
+      Ok (Some (String.sub id offset (String.length id - offset)))
+  | _ -> Error "Saved session uses a different agent. Restart the listener with its original --agent"
+
 type t = {
   repo : Cli_primitive.repo;
   name : string;
   store : Bot_store.t;
   workspace : string;
+  agent : agent;
 }
 
 let digest text = Digest.string text |> Digest.to_hex
@@ -98,7 +119,7 @@ type active_run = {
   session : Manager.session;
   run : Session.run_id;
   mutable input : Session.input;
-  mutable codex : Bot_codex.run option;
+  mutable agent_run : Session.agent_run option;
 }
 
 let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
@@ -136,7 +157,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
     | Manager.Report_failure { key; reason } ->
         let running = Hashtbl.find_opt active key.root in
         Hashtbl.remove active key.root;
-        Option.iter (fun slot -> Option.iter (fun run -> run.Bot_codex.stop ()) slot.codex) running;
+        Option.iter (fun slot -> Option.iter (fun run -> run.Session.stop ()) slot.agent_run) running;
         warn bot (key.root ^ " " ^ reason ^ ". Retrying the session in 5 seconds.");
         Cli_effect.on_any (Cli_effect.sleep 5_000.)
           (fun () -> send (Manager.Retry_session key.root)) ignore
@@ -149,7 +170,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
         (match Hashtbl.find_opt active root with
         | Some slot when slot.session = session && slot.run = run ->
             slot.input <- input;
-            Option.iter (fun codex -> codex.Bot_codex.steer input) slot.codex
+            Option.iter (fun run -> run.Session.steer input) slot.agent_run
         | _ -> ())
     | Session.Acknowledge ids ->
         let rec acknowledge () =
@@ -168,7 +189,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
           (fun outcome -> event (Session.Publication_finished (run, outcome)))
           block
     | Session.Start { run; thread; input; _ } ->
-        let slot = { session; run; input; codex = None } in
+        let slot = { session; run; input; agent_run = None } in
         Hashtbl.replace active root slot;
         let current () =
           !watching
@@ -192,14 +213,21 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
               else if not (Manager.is_eligible !manager session) then (
                 finish (Session.Start_deferred run);
                 failwith "Bot root is no longer eligible");
-              event (Session.Thread_bound (run, id));
+              event (Session.Thread_bound (run, checkpoint_thread bot.agent id));
               if not (current ()) then failwith "Could not checkpoint the Bot thread"
             in
-            let codex = Bot_codex.start ~workspace:bot.workspace ~thread ~on_thread
-              ~memory:(Bot_graph.outline ~include_references:true nodes) slot.input
+            let completed =
+              match resume_thread bot.agent thread with
+              | Error reason -> Cli_effect.pure (Error (slot.input.revision, reason))
+              | Ok thread ->
+                  let module Agent = (val backend bot.agent) in
+                  let agent_run = Agent.start ~workspace:bot.workspace ~thread ~on_thread
+                    ~memory:(Bot_graph.outline ~include_references:true nodes) slot.input
+                  in
+                  slot.agent_run <- Some agent_run;
+                  agent_run.completed
             in
-            slot.codex <- Some codex;
-            codex.completed >>= fun outcome ->
+            completed >>= fun outcome ->
             (match outcome with
             | Ok (applied, reply, memory) ->
                 let result =
@@ -258,11 +286,11 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots =
   Cli_effect.finally (finished >>= Cli_effect.error) (fun () ->
     watching := false;
     let runners =
-      Hashtbl.to_seq_values active |> List.of_seq |> List.filter_map (fun slot -> slot.codex)
+      Hashtbl.to_seq_values active |> List.of_seq |> List.filter_map (fun slot -> slot.agent_run)
     in
-    List.iter (fun runner -> runner.Bot_codex.stop ()) runners;
+    List.iter (fun runner -> runner.Session.stop ()) runners;
     Cli_effect.both (!stop_watching ())
-      (Cli_effect.all (Vec.of_list (List.map (fun runner -> runner.Bot_codex.completed) runners)))
+      (Cli_effect.all (Vec.of_list (List.map (fun runner -> runner.Session.completed) runners)))
     |> Cli_effect.map ignore)
 
 let listen cli_config bot =

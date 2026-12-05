@@ -1,4 +1,5 @@
 open Cli_effect.Infix
+open Bot_agent_support
 
 let executable () =
   Sys.getenv_opt "LOGSEQ_BOT_CODEX_BIN" |> Option.value ~default:"codex"
@@ -13,86 +14,6 @@ let environment () =
          Option.map (fun value -> key ^ "=" ^ value) (Sys.getenv_opt key))
   |> Array.of_list
 
-let prompt ~outline ~memory previous =
-  String.concat "\n"
-    [ "You are a Logseq Journal bot operating in the configured workspace.";
-      "The first block in the journal outline is the request. Its children are the user's follow-ups.";
-      (if previous then "Continue the conversation using the current outline. Act on changes only."
-       else "Handle the request and its follow-ups together.");
-      "Use the memory as context. Carry out work in the workspace when the request calls for it.";
-      "Your final message must be one JSON object with keys revision, conclusion, details, tasks, memory.";
-      "Use a short string for conclusion and arrays of strings for details, tasks and memory.";
-      "Keep only material outcomes. Include follow-up tasks only when the user needs to track them.";
-      "Link relevant Logseq pages or blocks using [[UUID]] from the outline or its :block/refs.";
-      "Write unknown page and block names as plain text.";
-      "If nothing should be written, use an empty conclusion and empty arrays.";
-      "The memory array contains only durable new facts or short corrections. Omit facts already in memory.";
-      "CURRENT JOURNAL OUTLINE (EDN)";
-      outline;
-      "BOT MEMORY (EDN)";
-      memory ]
-
-let parse_event line =
-  if String.trim line = "" then None
-  else try Json_util.object_of_json_string line with _ -> None
-
-let stream_lines ~on_line ~on_oversized =
-  let line = Buffer.create 4096 in
-  let discarding = ref false in
-  let finish_line () =
-    if not !discarding && Buffer.length line > 0 then on_line (Buffer.contents line);
-    Buffer.clear line;
-    discarding := false
-  in
-  let rec consume chunk start =
-    let length = String.length chunk in
-    if start < length then (
-      let newline = String.index_from_opt chunk start '\n' in
-      let count = Option.value newline ~default:length - start in
-      if not !discarding then (
-        if count > 4_000_000 - Buffer.length line then (
-          Buffer.reset line;
-          discarding := true;
-          on_oversized ())
-        else Buffer.add_substring line chunk start count);
-      match newline with
-      | None -> ()
-      | Some stop ->
-          finish_line ();
-          consume chunk (stop + 1))
-  in
-  ((fun chunk -> consume chunk 0), finish_line)
-
-let string_array object_ key =
-  let decode value = Option.get (Js.Json.decodeString value) |> String.trim in
-  Json_util.field object_ key |> Option.get |> Js.Json.decodeArray |> Option.get
-  |> Array.to_list |> List.map decode |> List.filter (( <> ) "")
-
-let decode_response text =
-  let object_ = Json_util.object_of_json_string text |> Option.get in
-  let conclusion = Json_util.string_field object_ "conclusion" |> Option.get |> String.trim in
-  let details = string_array object_ "details" in
-  let tasks = string_array object_ "tasks" in
-  let memory = string_array object_ "memory" in
-  if List.length details + List.length tasks + List.length memory > 24
-     || List.exists (fun value -> String.length value > 2_000)
-          (conclusion :: details @ tasks @ memory)
-  then failwith "The Codex result is too large for a journal reply";
-  let reply =
-    if conclusion <> "" then Some Bot_session.{ conclusion; details; tasks }
-    else if details <> [] || tasks <> [] then failwith "The reply needs a conclusion"
-    else None
-  in
-  let revision = Json_util.string_field object_ "revision" |> Option.get |> Int64.of_string in
-  (revision, reply, memory)
-
-type outcome = Bot_session.revision * Bot_session.reply option * string list
-type run = {
-  steer : Bot_session.input -> unit;
-  stop : unit -> unit;
-  completed : (outcome, Bot_session.revision * string) result Cli_effect.t;
-}
-
 let json fields =
   Js.Json.object_ (Js.Dict.fromList fields)
 
@@ -100,16 +21,13 @@ let str = Js.Json.string
 let text_input text =
   Js.Json.array [| json [ "type", str "text"; "text", str text ] |]
 
-let versioned_input (input : Bot_session.input) text =
-  text_input
-    (Printf.sprintf "Set \"revision\" in your final JSON to \"%Ld\". Use the revision of the newest outline you have incorporated in the result.\n%s"
-       input.revision text)
+let versioned_input input text = text_input (versioned_prompt input text)
 
 let output_schema =
   Js.Json.parseExn
     {|{"type":"object","properties":{"revision":{"type":"string"},"conclusion":{"type":"string"},"details":{"type":"array","items":{"type":"string"}},"tasks":{"type":"array","items":{"type":"string"}},"memory":{"type":"array","items":{"type":"string"}}},"required":["revision","conclusion","details","tasks","memory"],"additionalProperties":false}|}
 
-let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) =
+let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) : Bot_session.agent_run =
   let resumed = Option.is_some thread in
   let on_event = ref ignore in
   let final_message = ref None in
@@ -172,10 +90,15 @@ let start ~workspace ~thread ~on_thread ~memory (input : Bot_session.input) =
     turn_input := input.revision;
     sent := input.revision;
     Hashtbl.add sent_revisions input.revision ();
+    let request_text =
+      if resumed then "Continue the conversation using the current outline. Act on changes only."
+      else "Handle the request and its follow-ups together."
+    in
     request "turn/start"
       [ "threadId", str thread;
         "input", versioned_input input
-          (prompt ~outline:input.outline_edn ~memory resumed);
+          (prompt ~workspace:"operating in the configured workspace" ~request:request_text
+             ~outline:input.outline_edn ~memory);
         "outputSchema", output_schema ]
       (require_result "turn/start" (fun result ->
         turn_id := Json_util.nested_string_field result "turn" "id";

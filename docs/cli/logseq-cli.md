@@ -183,13 +183,21 @@ Utility commands:
 
 ### Journal bots
 
-Install a Codex CLI version that supports App Server and `turn/steer`, sign in, then start one listener for each bot you want to run.
+Start one listener for each bot you want to run. The default agent requires a signed-in Codex CLI with App Server and `turn/steer` support.
 
 ```bash
 logseq bot listen --graph work --bot review --workspace ~/projects/release
 ```
 
-Reference the bot page with `[[review]]` in a top-level block in today's Journal. The listener resumes saved sessions on startup. For blocks already present at startup without a saved session, it records their current content and waits for an edit or a new child block. Newly added requests run as soon as the listener sees them. Each top-level block runs in its own session, and sessions run concurrently. Edits and new child blocks steer the current turn until its reply is written. Later changes continue in the same session. The listener appends important results as child blocks. A block referencing the bot page can start work automatically in the configured workspace. If you omit `--workspace`, the listener creates a workspace in that bot's graph-local state directory.
+For Devin Cloud, install a Devin CLI version that supports `acp --cloud` and sign in with `devin auth login`.
+
+```bash
+logseq bot listen --graph work --bot cloud-review --agent devin
+```
+
+The cloud listener sends the Journal outline and Bot memory to the signed-in Devin account. Each turn runs on the cloud session's VM. An edit or a new child block during execution cancels the active cloud prompt and continues with the latest outline in the same cloud session.
+
+Reference the bot page with `[[review]]` or `[[cloud-review]]` in a top-level block in today's Journal. The listener reuses saved agent sessions when a block receives new input. Use the same `--agent` to continue an existing session. For blocks already present at startup without a saved session, the listener records their current content and waits for an edit or a new child block. Newly added requests run as soon as the listener sees them. Each top-level block runs in its own session, and sessions run concurrently. Edits and new child blocks steer the current turn until its reply is written. Later changes continue in the same session. The listener appends important results as child blocks. If you omit `--workspace`, the listener creates a local working directory in that bot's graph-local state directory.
 
 At startup, the listener creates `[[review/memory]]`, a child page of `[[review]]`, if it is missing. You can edit the page directly. The listener reads it each turn, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
 

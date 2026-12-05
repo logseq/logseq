@@ -1,9 +1,9 @@
 (** Pure state machine for one Bot session. The listener keeps one instance per
     graph, Bot page and top-level Journal block. All human descendants of that
-    block feed the same instance and reuse its Codex thread.
+    block feed the same instance and reuse its agent session.
 
     The listener dispatches events serially within each instance and runs
-    effects asynchronously. It continues observing graph changes while Codex
+    effects asynchronously. It continues observing graph changes while the agent
     runs. An active instance never blocks another instance from starting,
     steering or publishing. *)
 
@@ -19,8 +19,8 @@ type turn_id
 (** Identifies one logical Journal turn through publication. *)
 
 type run_id
-(** Identifies one Codex run. A logical turn may use more than one run in the
-    same thread if Codex finishes before a steer can reach it. *)
+(** Identifies one adapter run. A logical turn may use more than one run in the
+    same thread if the agent finishes before a steer can reach it. *)
 
 type revision = int64
 (** Increases within a session whenever its effective human input changes. *)
@@ -42,6 +42,31 @@ val same_content : input -> input -> bool
     reference labels included in [outline_edn] as model context. *)
 
 type reply = { conclusion : string; details : string list; tasks : string list }
+
+type agent_run = {
+  steer : input -> unit;
+  (** Supply the full latest input during execution. The adapter may interrupt
+      and resubmit the work on the same session. *)
+  stop : unit -> unit;
+  (** Stop the adapter and release its resources. The session remains resumable. *)
+  completed : (revision * reply option * string list, revision * string) result Cli_effect.t;
+  (** Report the revision used by the reply and memory, or the revision at
+      which execution failed. *)
+}
+
+module type AGENT = sig
+  val start :
+    workspace:string ->
+    thread:thread_id option ->
+    on_thread:(thread_id -> unit) ->
+    memory:string ->
+    input ->
+    agent_run
+  (** Create or resume the backend's session. Call [on_thread] before
+      submitting work, so the listener can persist the ID. If checkpointing
+      fails, stop without sending the request. *)
+end
+
 type turn_result = {
   reply : reply option;
   memory : string list;
@@ -84,10 +109,10 @@ type output_instruction =
       thread : thread_id option;
       input : input;
     }
-      (** Start a Codex run. Create the session's thread only on its first run.
+      (** Start an agent run. Create the session's thread only on its first run.
           A session has at most one active run. *)
   | Steer of { run : run_id; input : input }
-      (** Send the latest outline to the active Codex turn immediately.
+      (** Send the latest outline to the active adapter immediately.
           The adapter retains the newest pending steer while the turn starts.
           If the turn ends before the steer is applied, its [Finished] event
           reports the input it actually used. *)

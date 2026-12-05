@@ -13,6 +13,22 @@ type input = {
 
 type reply = { conclusion : string; details : string list; tasks : string list }
 
+type agent_run = {
+  steer : input -> unit;
+  stop : unit -> unit;
+  completed : (revision * reply option * string list, revision * string) result Cli_effect.t;
+}
+
+module type AGENT = sig
+  val start :
+    workspace:string ->
+    thread:thread_id option ->
+    on_thread:(thread_id -> unit) ->
+    memory:string ->
+    input ->
+    agent_run
+end
+
 type turn_result = {
   reply : reply option;
   memory : string list;
