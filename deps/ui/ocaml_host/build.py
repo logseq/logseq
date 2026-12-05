@@ -242,7 +242,6 @@ def build(output, lui_source=None, build_root=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
     windows = sys.platform == "win32"
-    symlink_originals = materialize_windows_symlink_placeholders()
     if build_root is not None:
         build_root = build_root.resolve()
         build_root.mkdir(parents=True, exist_ok=True)
@@ -264,6 +263,7 @@ def build(output, lui_source=None, build_root=None):
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
     run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
+    symlink_originals = materialize_windows_symlink_placeholders()
     try:
         worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
                                   build_root / "db" if build_root is not None else None)
