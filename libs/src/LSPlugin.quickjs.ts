@@ -481,6 +481,12 @@ function surface<T extends object>(value: T): Readonly<T> {
   })
 }
 
+function headerSurface(
+  headers: Record<string, string>
+): Readonly<Record<string, string>> {
+  return Object.freeze(Object.assign(Object.create(null), headers))
+}
+
 function insertionOptions(value: unknown): InsertBlockOptions {
   const copy = data(value === undefined ? {} : value)
   if (!copy || typeof copy !== 'object' || Array.isArray(copy))
@@ -1333,7 +1339,7 @@ function networkResponse(value: unknown): NetworkResponse {
     failure('Invalid_request')
   return surface({
     status: input.status,
-    headers: surface({ ...(input.headers as Record<string, string>) }),
+    headers: headerSurface(input.headers as Record<string, string>),
     body: input.body,
   })
 }
@@ -1380,9 +1386,9 @@ async function dispatchNetworkStreamEvent(
   if (type === 'response' && handlers.onResponse) {
     await handlers.onResponse({
       status: typeof payload.status === 'number' ? payload.status : 0,
-      headers: surface({
-        ...((payload.headers || {}) as Record<string, string>),
-      }),
+      headers: headerSurface(
+        (payload.headers || {}) as Record<string, string>
+      ),
     })
   } else if (type === 'chunk' && handlers.onChunk) {
     await handlers.onChunk(typeof payload.chunk === 'string' ? payload.chunk : '')
