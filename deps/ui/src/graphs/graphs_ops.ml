@@ -574,6 +574,9 @@ let () =
       (* cljs graph_tab/set-tab-graph! — sessionStorage keys so a
                  reload reopens this tab's graph *)
       Ui_services.session_set "ls-tab-repo" repo;
+      (* Persistent (cross-restart) counterpart of the tab-scoped key:
+         boot prefers the last opened graph over the alphabetical first. *)
+      Ui_services.storage_set "ls-last-repo" repo;
       (match Wire.as_uuid w with
        | Some uuid ->
            Ui_services.session_set "ls-tab-graph-id" uuid;

@@ -377,17 +377,41 @@ let topbar (ms : Model.t Signal.signal) : t =
 
 let performance_bar_height = 29
 
-let performance_bar () =
-  column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
-    ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
-    ~background:"var(--ls-primary-background-color)"
-    [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
-     Ui_components.native_performance
-       ~label:(I18n.t "profiler.native/metrics-dialog-label")
-       ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
-       ~idle:(I18n.t "profiler.native/fps-idle-label")
-       ~measuring:(I18n.t "profiler.native/fps-measuring-label")
-       ~format_fps:(I18n.t1 "profiler.native/fps-label") ()]
+(* FPS presentation telemetry is Metal-only; on hosts without it the
+   bar can only render the meaningless "n/a FPS" residue, so hide the
+   strip — reactively: Unavailable is the initial sample on every host,
+   and Metal transitions out of it once the first frame measures. *)
+let performance_bar () : t =
+ Lui_elements.custom (fun ctx parent ->
+  match Ui_services.native_performance () with
+  | None ->
+      Lui_elements.mount ctx ?parent
+        (box ~key:"native-performance-bar-off" ~display:`none [])
+  | Some service ->
+      let sample = Signal.state ctx.Lui_ui.ui_scheduler (service.current ()) in
+      let cancel =
+        service.subscribe (fun value ->
+          Signal.set sample value;
+          Ui_services.request_flush ())
+      in
+      Signal.on_dispose ctx.Lui_ui.ui_scope cancel;
+      let source = Signal.value sample in
+      Lui_elements.mount ctx ?parent
+        (Ui_parts.prop_signal Lui_protocol.DisplayValue source
+          (fun (value : Ui_services.native_performance_sample) ->
+            match value.Ui_services.fps with
+            | Ui_services.Unavailable -> "none"
+            | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> "flex")
+          (column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
+            ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
+            ~background:"var(--ls-primary-background-color)"
+            [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
+             Ui_components.native_performance
+               ~label:(I18n.t "profiler.native/metrics-dialog-label")
+               ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
+               ~idle:(I18n.t "profiler.native/fps-idle-label")
+               ~measuring:(I18n.t "profiler.native/fps-measuring-label")
+               ~format_fps:(I18n.t1 "profiler.native/fps-label") ()])))
 
 (* components/rtc/indicator.cljs — cloud status button + hidden rtc-tx
    element the e2e reads EDN from. Visible once the worker broadcasts

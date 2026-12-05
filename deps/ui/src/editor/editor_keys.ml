@@ -648,6 +648,20 @@ let visual_line_key (key : Edit_model.key_event) =
    produces: buffer ops build it with pure Edit_model transforms, ops
    outside the buffer run their side effect and return [m]; keys the
    layer doesn't own fall through to Edit_input.handle *)
+(* the hardcoded editing-mode zoom default survives only while the
+   customizable zoom-in binding still carries a mod+. chord — binding
+   table entries are already canonical *)
+let zoom_in_binding_live () =
+  match Keymap_data.effective_shortcut "editor/zoom-in" with
+  | Commands_data.Binds bindings ->
+      List.exists
+        (fun binding ->
+          List.exists
+            (fun chord -> chord = "mod+." || chord = "mod+shift+.")
+            (String.split_on_char ' ' binding))
+        bindings
+  | _ -> false
+
 let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
@@ -812,8 +826,13 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             Popups_state.emit_cmd "add-property"
               [ "block", Json.String uuid ];
             m
-        | "." when meta ->
-            (* editor/zoom-in: meta+. and meta+shift+. both zoom *)
+        | "." when (meta || ctrl) && zoom_in_binding_live () ->
+            (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
+               non-mac ctrl is the primary modifier and does not fold
+               into meta inside the editing keymap. The case is a
+               hardcoded default: it must die when the user customizes
+               the binding away, same as the chord layer's
+               blocked_default. *)
             A.zoom_to uuid;
             m
         | "a" when meta && shift ->
