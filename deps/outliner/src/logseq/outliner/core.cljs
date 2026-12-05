@@ -11,9 +11,13 @@
             [logseq.db :as ldb]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
+            [logseq.db.frontend.malli-schema :as db-malli-schema]
+            [logseq.db.frontend.property :as db-property]
+            [logseq.db.frontend.property.type :as db-property-type]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as sqlite-create-graph]
             [logseq.outliner.datascript :as ds]
+            [logseq.outliner.op.construct :as op-construct]
             [logseq.outliner.page :as outliner-page]
             [logseq.outliner.pipeline :as outliner-pipeline]
             [logseq.outliner.recycle :as outliner-recycle]
@@ -726,26 +730,84 @@
         (mapcat #(tree-seq map? children-key %))
         (map #(dissoc % :block/children)))))
 
+(defn- ref-value-delta-tx
+  [db entity deltas]
+  (let [eid (:db/id entity)
+        ref-ids (fn [refs]
+                  (into [] (keep #(some-> (d/entity db %) :db/id)) refs))]
+    (into []
+          (mapcat (fn [[attr {:keys [add retract titles]}]]
+                    (let [property (d/entity db attr)
+                          many? (db-property/many? property)
+                          validate-value (last (get db-property-type/built-in-validation-schemas
+                                                    (:logseq.property/type property)))
+                          add-ids (cond->> (ref-ids add)
+                                    validate-value
+                                    (filterv (fn [id]
+                                               (db-malli-schema/validate-property-value
+                                                db validate-value [property (if many? [id] id)]))))
+                          retract-ids (ref-ids retract)
+                          single-value-id (:db/id (get entity attr))
+                          [expected-title restored-title] titles]
+                      ;; A different current value on a single-valued ref is
+                      ;; a newer change. Multi-valued refs can be restored independently.
+                      (when (and (= :db.type/ref (:db/valueType property))
+                                 (or (nil? titles)
+                                     (and (= attr :block/refs)
+                                          (= expected-title (:v (first (d/datoms db :eavt eid :block/title))))
+                                          (= (count add) (count add-ids))))
+                                 (or (empty? add) (seq add-ids))
+                                 (or many?
+                                     (and (nil? single-value-id) (empty? retract))
+                                     (some #{single-value-id} retract-ids)
+                                     (some #{single-value-id} add-ids)))
+                        (cond-> (into (mapv (fn [id] [:db/retract eid attr id]) retract-ids)
+                                      (map (fn [id] [:db/add eid attr id]))
+                                      add-ids)
+                          (and (string? restored-title) (not= restored-title expected-title))
+                          (conj [:db/add eid :block/title restored-title]))))))
+          deltas)))
+
+(defn- built-in-ref-deltas-allowed?
+  [db entity deltas]
+  (and (seq deltas)
+       (not (ldb/private-built-in-page? entity))
+       (every? (fn [attr]
+                 (if (= :logseq.property.class/properties attr)
+                   (ldb/class? entity)
+                   (and (db-property/property? attr)
+                        (not (db-property/db-attribute-properties attr))
+                        (not (db-property/read-only-properties attr))
+                        (not= :logseq.property.class/extends attr)
+                        (or (not (db-property/internal-property? attr))
+                            (db-property/public-built-in-property? (d/entity db attr))))))
+               (keys deltas))))
+
 (defn ^:api save-block
   "Save the `block`."
   [db block opts]
   {:pre [(map? block)]}
-  (let [eid (or (:db/id block) (when-let [id (:block/uuid block)] [:block/uuid id]))]
+  (let [eid (or (:db/id block) (when-let [id (:block/uuid block)] [:block/uuid id]))
+        deltas (op-construct/ref-value-deltas opts)]
     (when (nil? eid)
       (throw (ex-info "Block eid doesn't exist"
                       {:block block})))
     (when-let [entity (d/entity db eid)]
-      (when (outliner-validate/built-in-entity? entity)
+      (when (and (outliner-validate/built-in-entity? entity)
+                 (not (built-in-ref-deltas-allowed? db entity deltas)))
         (throw (ex-info "Built-in nodes can't be modified"
                         {:type :notification
                          :payload {:message "Built-in nodes can't be modified"
                                    :type :error}})))
-      (let [*txs-state (atom [])
-            block' (if (de/entity? block)
-                     block
-                     (merge entity block))]
-        (otree/-save block' *txs-state db opts)
-        {:tx-data @*txs-state}))))
+      (if deltas
+        (when-let [tx-data (seq (ref-value-delta-tx db entity deltas))]
+          {:tx-data tx-data})
+        (let [*txs-state (atom [])
+              block' (if (de/entity? block)
+                       block
+                       (merge entity block))]
+          (otree/-save block' *txs-state db opts)
+          {:tx-data @*txs-state})))))
 
 (defn- get-right-siblings
   "Get `node`'s right siblings."
