@@ -25,6 +25,33 @@ let find_main_content store =
             | _ -> ()));
   if !found = 0 then None else Some !found
 
+let node_has_class store id wanted =
+  match Lui_store.string_prop store id "style-class" with
+  | None -> false
+  | Some classes -> List.mem wanted (String.split_on_char ' ' classes)
+
+(* A portable plugin surface carries the deterministic accessibility
+   identifier sbi-plugin-<plugin>/<surface>. The positional key with the
+   same text is reload-only reconciliation metadata and never reaches the
+   retained store, so it cannot be used to find the mounted surface.
+   The canvas child is the exportable content: returning it deliberately
+   excludes panel chrome and overlay controls from the image. *)
+let find_plugin_surface_canvas store plugin surface_key =
+  let wanted_identifier = "sbi-plugin-" ^ plugin ^ "/" ^ surface_key in
+  let surface = ref 0 in
+  Lui_store.iter_preorder store (fun id ->
+      if !surface = 0 then
+        match Lui_store.string_prop store id "accessibility-identifier" with
+        | Some identifier when identifier = wanted_identifier -> surface := id
+        | _ -> ());
+  if !surface = 0 then None
+  else begin
+    let canvas = ref 0 in
+    Lui_store.iter_preorder ~root:!surface store (fun id ->
+        if !canvas = 0 && node_has_class store id "plugin-canvas" then canvas := id);
+    if !canvas = 0 then None else Some !canvas
+  end
+
 let find_block_node store uuid =
   let data_attr id name =
     match Lui_store.string_prop store id "data-attrs" with
@@ -52,21 +79,14 @@ let find_block_node store uuid =
       if !found = 0 && matches id then found := id);
   if !found = 0 then None else Some !found
 
-(* popup chrome — the export dialog itself included — must not
-   contaminate the snapshot, the same way html2canvas captures only the
-   target element *)
-let popup_kind = function
-  | "dialog" | "drawer" | "sheet" | "tooltip" | "toast"
-  | "dropdown-menu" | "context-menu" | "popover" | "alert" -> true
-  | _ -> false
-
-let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
+let render (env : env) ~(target : [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent
     () : (string * int * int) option =
   let store = env.store () in
   let node_id =
     match target with
     | `Page -> find_main_content store
     | `Block uuid -> find_block_node store uuid
+    | `Plugin_surface (plugin, surface_key) -> find_plugin_surface_canvas store plugin surface_key
   in
   match node_id with
   | None -> None
@@ -190,6 +210,23 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
             scene.Lui_scene.text <- Text_engine.scene_text_params;
             scene_cell := Some scene;
             let target_entry_ops = ref (-1) in
+            (* Paint exactly the target subtree. Ancestors must remain
+               visible to the tree walk or it never reaches the target;
+               every sibling/ancestor-only branch is hidden instead. This
+               is stronger than merely hiding popup chrome: floating
+               controls that overlap a plugin canvas are outside the
+               target subtree and therefore cannot contaminate its image. *)
+            let target_nodes = Hashtbl.create 128 in
+            Lui_store.iter_preorder ~root:node_id store (fun id ->
+                Hashtbl.replace target_nodes id ());
+            let target_ancestors = Hashtbl.create 16 in
+            let rec mark_ancestor id =
+              Hashtbl.replace target_ancestors id ();
+              match Lui_store.parent store id with
+              | Some parent -> mark_ancestor parent
+              | None -> ()
+            in
+            mark_ancestor node_id;
             let rec hooks =
               Lui_paint.
                 { color_of = Theme_vars.color_of
@@ -200,7 +237,9 @@ let render (env : env) ~(target : [ `Page | `Block of string ]) ~transparent
                       Lui_paint.placement_of_rect (rect_of id))
                 ; state_of = (fun _ -> Lui_paint.state_neutral)
                 ; hidden =
-                    (fun id -> popup_kind (Lui_store.kind store id))
+                    (fun id ->
+                      (not (Hashtbl.mem target_nodes id))
+                      && not (Hashtbl.mem target_ancestors id))
                 ; scroll_of = (fun _ -> None)
                 ; mounted_children = (fun _ -> None)
                 ; text_ops =

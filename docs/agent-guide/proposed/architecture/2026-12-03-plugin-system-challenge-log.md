@@ -396,6 +396,472 @@ is the correct clock for a CPU budget; the wall-clock deadline stays on
 `CLOCK_MONOTONIC` since it bounds real elapsed time including host
 round-trips.
 
+## Canvas vector paint is a platform primitive gap (2026-12-05)
+
+The typed positioning half of the plugin canvas already exists: LUI carries
+`position` and per-edge insets as real properties (exposed in this repo by
+`deps/ui/src/shared/ui_parts.ml`), so canvas children can be absolutely
+positioned portably inside a relative, clipped box. Vector paint does not.
+`Lui_elements.box` has uniform borders and fills but no path/canvas kind,
+and `overlay` positions by named alignments rather than coordinates.
+
+Platform investigation:
+
+- Web/Melange has real SVG construction only inside the application-icon
+  resolver (`lui/platform/web/melange/widgets/lui_web_widgets.ml`: it uses
+  `createElementNS` for icon shapes). That code is not an element primitive
+  and cannot be reused for scene graph paint without a new host feature.
+- The generic raw-DOM extension whitelist contains `canvas`, `svg`, and
+  `path` (`lui/platform/web/melange/extensions/lui_web_dom_ext.ml`), but its
+  adapter creates every tag with plain `Document.createElement`, not the SVG
+  namespace, and exposes attributes/text/events only. It has no canvas
+  context or paint-command channel, so it is not a working portable vector
+  primitive.
+- Apple already ships SVG *icon* support through SwiftDraw
+  (`LUIHostQueries.swift` validates registered SVG data and
+  `LUISwiftUIRoot.swift` renders registered SVG icons), but there is no
+  exposed wire/schema node for application-authored paths. Android likewise
+  shows no `Canvas`/`CustomPaint` draw hook in the LUI platform sources.
+
+Conclusion: correct cubic paint needs a typed LUI path primitive implemented
+per platform; it cannot be honestly completed inside the plugin renderer
+alone. The v1 plugin canvas therefore accepts typed move/line/cubic data in
+the contract (so the wire vocabulary is stable) but paints only straight
+line segments, as thin rotated boxes. Cubic commands advance the current
+point and paint nothing: they are not approximated with polylines and no
+curves are faked. Even the straight-line rotation is a web inline-style
+escape because LUI has no transform property; native vector paint remains
+host-platform work.
+
+Pan/zoom is deliberately out of scope for v1: the viewport is fixed at the
+canvas origin, `onViewport` is decoded and enumerated for future use but no
+viewport event is emitted. A related layout constraint is explicit: the
+canvas fills its layout box (`container_relative_frame: both`), so the host
+layout must give that box a height; the v1 contract has no canvas width or
+height fields.
+
+## 2026-12-04 — vector paint primitive lands cross-platform; SDK-line integration hell
+
+The typed vector paint primitive is now real on all four backends
+(lui#526): flattened self-contained stroke/fill ops over
+move/line/cubic/close, structured JSON on the wire rather than SVG strings.
+Web replays into declarative SVG, Apple into SwiftUI `Path`, Android into
+Compose `Canvas` (clipped to bounds), and the native SDL backend — the one
+the logseq desktop app actually uses — scan-converts cubic paths to
+pixel-row coverage spans at paint time, so the CPU rasterizer blends them
+directly and every GPU backend compiles them through the existing
+rectangle instance pipeline without per-backend curve shaders.
+
+Integration surprises worth recording:
+
+- The pin dance is the bottleneck, not the code. logseq deps/ui pins LUI
+  to a moving experimental branch tip (currently a perf branch carrying
+  webview host APIs like `zoom_shortcut`), NOT main. The paint branch
+  forked off main, so neither branch alone compiles logseq anymore: paint
+  needed the merge of #525 plus the SDK-line merge (37 vs 25 divergent
+  commits). Resolution was a three-way merge branch
+  `devin/lui-vector-paint-sdk`; install-opam-deps.sh now pins that merge
+  commit. Every future LUI feature branch faces the same tax until the
+  SDK line and main reconverge.
+- opam pin by branch ref does not reliably re-resolve upstream movement —
+  `opam reinstall` reported "synchronised (no changes)" while the branch
+  had moved; verify the actual commit in `.opam-switch/sources/lui` after
+  every repin.
+- The schema codegen has a circular gate: the generator refuses to run
+  when apple admission is stale, but admission can only be exported from
+  a successful build, and the build fails when generated files lack the
+  new entries. Break the cycle by temporarily disabling the staleness
+  `fail()` in tooling/generate_component_schema.mjs, generating,
+  restoring, building, then exporting admission — in that order.
+- diff3 conflict style in the lui repo (the `|||||||` base marker) breaks
+  naive regex-based union mergers that only handle two-way markers.
+- `LUI_WRITE_WIRE_FIXTURE=1 dune exec test/test_lui_wire.exe` regenerates
+  the canonical wire fixture — never hand-edit that one-line JSON.
+- The plugin_fetch loopback test failures on this machine are
+  environmental: the python http.server child cannot serve in this
+  sandboxed setup even in isolation; CI passes them. Don't chase them.
+- Apple admission values need a per-type decoder in the contract test —
+  the paint-ops entry fell through to the default double cast and failed
+  CI on exactly one test out of 265.
+
+## 2026-12-04 — input plumbing and the frame-event rediscovery
+
+- KEY DISCOVERY: Apple frame reporting already existed on lui main
+  (LUIFrameReporter.swift, ownership-fenced, producer-overlap aware) —
+  discovered only AFTER a frame-event agent was already launched. The
+  mission shrank from "build on four platforms" to "mirror the existing
+  contract on web/SDL/Android". Lesson: before scoping cross-platform
+  infra work, check what main already has — the SDK line's divergence
+  means main carries things the working branch does not.
+- Viewport state ownership: host owns the pan/zoom transform (native
+  feel), plugin owns the props (initial/authoritative on re-render).
+  The protocol hazard: any unrelated plugin re-render with stale
+  viewport props resets the user's pan position. Resolution pattern:
+  plugin mirrors onViewport events into plain (non-reactive) variables
+  and always renders with the latest values; reactive state only bumps
+  when the plugin itself drives the viewport (zoom keys). Writing
+  viewport to reactive state directly would re-serialize the tree at
+  pan gesture frame rate.
+- Escape key cannot be intercepted first by plugins: key delivery is
+  async through the quickjs bridge, so host-default popup dismissal
+  always happens. Plugin-visible consequence: `q` is the reliable
+  close binding, esc is host-owned.
+- Toolbar-click blurs editing before the plugin invocation snapshots
+  editor state, so getCurrentBlock-based block mode fails through
+  mouse entry points. Keyboard shortcuts never blur — matches the
+  original plugin, whose primary entry IS a keybinding. Mouse-entry
+  block mode needs a host editing-grace-window (not yet implemented).
+- DB-graph properties reach plugins namespaced, not as raw user keys —
+  property checks must tolerate key-shape variation
+  (`markMapDisplay` matched case-insensitively across key shapes).
+- Hit-testing anomaly on native: clicks behind/around overlays can
+  fall through the experimental native window and foreground other
+  apps (observed twice with Safari). Uninvestigated; possibly
+  overlay-window hit-region related.
+- Disk pressure is a real constraint with multiple lui worktrees and
+  opam switches: the frame-event agent hit ENOSPC during swift build,
+  leaving Apple/Android compile verification incomplete. Budget
+  ~1GB per active lui worktree plus build dirs.
+
+## 2026-12-04 — popup input, pen strokes, page reads, surface sizing
+
+Device verification of the mark-map port exposed four coupled failures;
+root causes and resolutions:
+
+- q-close killing the runtime with Unsupported was NOT a host invocation
+  defect. The host path is servicable end to end (writes flow into event
+  invocations since 3d7f02bafe, Set_surface_visible needs no write
+  authority, and the quickjs withHost drain keeps event-invoked host
+  requests inside the invocation). The actual root cause was SDK-side:
+  the plugin called `logseq.UI.setSurfaceVisible`, which does not exist —
+  the SDK surfaces are fail-fast proxies, so reading the missing method
+  throws PluginError(Unsupported), the event invocation fails, the
+  runtime crash-closes, and session teardown closes the popup — exactly
+  the observed "popup closes, then runtime dies with Unsupported". The
+  portable API is `logseq.UI.setPopupVisible`. Lesson: when a plugin dies
+  with an error code that "cannot happen" host-side, check the SDK proxy
+  failure paths first — they surface host error vocabulary for SDK
+  authoring mistakes. A regression probe in test/quickjs now drives a
+  surface-visibility mutation from inside an event callback and asserts
+  the runtime survives.
+- Pen strokes vanishing + ctrl+z doing nothing are ONE defect, and it is
+  host-side: path commands were part of the canvas structural
+  fingerprint, so every in-progress stroke flush (every 6 pointer moves)
+  remounted the entire panel — including the canvas native view holding
+  the pointer capture — mid-gesture. The up event then never reached the
+  plugin, the stroke never committed, and the next down replaced the
+  in-progress stroke: earlier strokes "disappeared" and the undo stack
+  stayed empty. The synthetic probe harness never reproduces this because
+  it fires pointer events without native gesture capture — a useful
+  reminder that headless greens do not prove gesture-path correctness.
+  Fix: canvas children no longer contribute to the surface fingerprint;
+  they reconcile through a keyed collection (key = child key +
+  non-lensed content fingerprint), so a child update mounts or updates
+  only that child while the canvas element — and its pointer capture —
+  survives. Position lenses follow children by key rather than index.
+- getCurrentPageBlocksTree flakiness: the read required the capture-time
+  route_page, but navigation settling and non-page routes leave it empty
+  exactly when a popup interacts. current_page already fell back to
+  Subs_state.last_route_page (installed for exactly this purpose — plugin
+  surfaces have no route of their own); the blocks-tree read did not. It
+  now uses the same fallback. Chosen over capturing page identity at
+  surface-open time because the read must also serve later invocations
+  (refresh keys, graph-change events) where "the page the user is looking
+  at" remains the right answer — matching the original plugin semantics.
+- Popup sizing: the popover was hardcoded to 300px anchored below the
+  toolbar button — unusable for a mindmap. The surface descriptor now
+  carries optional width/height viewport fractions in (0, 1] (contract,
+  SDK, host rendering): sized surfaces float centered over the window at
+  that fraction of the viewport, unsized popups keep the small anchored
+  behavior (journals-calendar unaffected). User-drag resizing is not
+  implemented — the native popover has no resize affordance yet; the
+  declarative size request covers the parity need since the original
+  opens near-fullscreen.
+
+## 2026-12-04 — fractional popup frames, first-open activation reads, vim semantics
+
+The final mark-map device triage corrected three different layers that
+had been conflated because all three presented as "the popup does not
+work":
+
+- The blank near-fullscreen popup was not a data failure. Sized popups
+  still used the popover's Cover target, a fullscreen surface mode, and
+  fractional width/height were only reactive props written after mount;
+  platform popup layout therefore produced a wide but content-height
+  strip. Even with the right outer frame, the plugin canvas could not
+  fill it because intermediate row/column/scroll containers had no grow
+  or zero minimum dimensions. The host now gives sized popups an
+  authoritative point target and creation-time fractional dimensions,
+  keeps unsized popups on the original 300px anchor path, and
+  structurally propagates flexible space through containers that carry
+  a canvas subtree, including a real column host container inside the
+  popup (a plain box does not flex its children). The harness does not render native flex geometry, so
+  this fix is build-verified but still needs device visual confirmation.
+- First-open Loading was a plugin lifecycle defect, not proof that async
+  chrome continuations lose their host context. The ui_probe now
+  exercises exactly the fire-and-forget async continuation shape and the
+  final tree push is accepted. The real ordering hazard was the mark-map
+  activation preload: it started graph reads while startup was still
+  settling; when one never settled, activation never completed, the
+  first chrome invocation stayed queued behind it, and the already
+  registered surface remained at Loading. The port now matches the
+  reference behavior and fetches when the map is opened rather than
+  during activation. This is the strongest available static/probe
+  explanation, but a device rerun is still required because the harness
+  uses an already warm worker and cannot reproduce a startup read that
+  never settles.
+- h/l/j/k were never focus-movement keys in the reference plugin. Its
+  hotkeys use h/l to move expansion one depth level outward/inward and
+  k/j to collapse/expand one node step; focus movement is p/n/b/,/. .
+  The port now implements those expansion semantics and keeps focus on
+  the reference keys. Connector-only dimming was also objectively too
+  subtle, so focused-subtree dimming now reaches node label text as well.
+
+## 2026-12-04 — keyed canvas lenses must follow keys, not indices
+
+The mark-map re-root corruption and close/reopen "ghost" nodes were a
+host-side lensing defect in the keyed canvas reconciliation introduced
+with the pen-stroke fix. Child wrapper positions already followed stable
+canvas keys, but every lensed property inside the child (notably text)
+still resolved through the child index captured when that keyed child was
+mounted. A re-rooting replacement can shrink and reorder the canvas child
+array while a key survives at a different index. Because text content is
+intentionally lensed rather than part of the structural fingerprint, that
+surviving child is not remounted; its text lens then reads whatever now
+lives at the old index, or falls back to the mount-time value when the
+index is gone. The result is exactly the device symptoms: missing new
+roots, stale duplicated labels at updated positions, and apparent ghost
+nodes superimposed after a close/reopen cycle. A full theme rerender
+cleared them because it remounted the whole surface.
+
+The regression probe answer to the removal question is important: the
+keyed diff did unmount absent keys in the shrink/reorder model. The
+"ghosts" were not extra removed children that failed to unmount; they
+were surviving keyed children drawing stale content through positional
+lenses. The root fix is to make host lens paths typed: ordinary container
+steps remain positional, while canvas child steps are `Canvas_key` lookups
+against the latest pushed tree. Lensed props and lazy callback-slot
+resolution therefore follow the same stable identity as the keyed child
+and its position signals.
+
+Probe evidence: `test/quickjs/ui_probe.ml` now mounts a real canvas
+through `Plugin_surface_view.render_signaled`, pushes tree A, then pushes
+tree B with overlapping keys, fewer children, reordered survivors, a new
+child, and changed lensed text at a reindexed surviving key. It asserts
+that removed keys are absent from the runtime canvas, survivor order is
+correct, the updated text appears, and removed labels do not. Before the
+fix it failed with `surviving canvas key updates lensed text after
+reindexing`; after the fix the complete ui probe is green.
+
+## 2026-12-04 — wheel hit coordinates, palette visibility, math extraction, editor drain
+
+The next mark-map device triage separated four symptoms that all sat at
+the host/plugin boundary:
+
+- Wheel input was generated, but the plugin canvas never owned it. SDL
+  reaches `native_window.ml` as `Wheel_mods`, and `logseq_native.ml` had
+  a plugin-canvas dispatch path. Two independent wiring defects stopped
+  it. First, the renderer stored the handler identity through LUI's
+  reload-only `key`; reload keys are reconciliation metadata, not
+  queryable scene properties, so the host hit path could never find the
+  `plugin-canvas-wheel-*` string it was looking for. The canvas now also
+  exposes the handler identity in `data-plugin-canvas-wheel`, which the
+  native hit path reads. The regression probe is red before that change
+  and green after. Second, `Ui.pointer` is logical window geometry while
+  hit-test rectangles are scaled scene geometry; the wheel path now
+  multiplies by the scale before `hit_path`, like every ordinary pointer
+  path, while keeping the callback's local point in logical canvas
+  coordinates for conversion to canvas-world coordinates.
+- Command-palette activation was not a lost invocation. The device log
+  already showed invocation and tree pushes because `exec_palette_command`
+  called the same chrome callback path as toolbar activation. What it did
+  not call was `toggle_popup`, the separate visibility transition that
+  toolbar clicks perform before invocation. Palette execution now toggles
+  an unambiguous single popup surface for the target plugin, then invokes
+  the contribution. Plugins with several popups still own visibility
+  explicitly through `setPopupVisible`; guessing among multiple surfaces
+  would be worse than no automatic toggle.
+- Raw TeX in a plugin node was not a missing host math renderer. A
+  regression probe mounts a realistic canvas/button/column subtree with
+  inline and display `ui.math` children and asserts two `logseq-math:`
+  image resources plus no raw-source text node. The extraction gap was
+  plugin-side: Logseq display-type math blocks expose bare TeX content
+  with `:logseq.property.node/display-type = "math"` rather than
+  `$$...$$` delimiters, and inline single-dollar math was not recognized.
+  The port now extracts both forms and passes the correct display flag.
+- The post-edit first-open empty tree was an editor lifecycle race, not
+  a route fallback gap. Toolbar mousedown only schedules blur commit;
+  palette/menu activation can likewise happen while input or structure
+  work is still queued. Invoking immediately snapshots read services
+  before the save has reached the worker, so a newly edited page can
+  truthfully answer with no committed blocks. Chrome activations that
+  originate outside the editor now run through
+  `Editor_actions.after_pending_input` before capturing plugin read
+  services. Keyboard shortcut invocation intentionally keeps the old
+  immediate path because it does not blur the editor and block mode must
+  retain the live editing context.
+
+Probe/build evidence: the QuickJS UI probe covers canvas math rendering;
+the full QuickJS SDK probe and the native `dune build` are green. These
+harnesses prove the ownership/render contracts but not native visual
+geometry, so the four device interactions still merit a final on-device
+pass.
+
+## 2026-12-04 — wheel delivery entry ownership and coalescing
+
+Device repro: open the mark-map popup, move the cursor over the plugin
+canvas, scroll once — the native process died with
+`Invalid_argument("UI services require ownership of the application entry")`.
+
+Root cause: the round8 wiring exposed canvas wheel handlers through
+`data-plugin-canvas-wheel` and made the host hit path invoke
+`Plugin_surface_view.dispatch_wheel` synchronously from raw input
+processing in `logseq_native.ml`. That call ran the canvas wheel handler
+— and with it `dispatch` → `Plugin_read_services.capture_editor` /
+`Plugin_host.invoke_surface_event` — directly on the bare input path,
+outside the application entry. Every other input class reaches the same
+dispatch machinery from inside an entry that already holds ownership:
+pointer events travel through `Native_embed.dispatch_lui`, keys through
+`keyboard_event`/`document_event`, and all of those wrap the dispatch and
+flush in `with_entry_lock`/`with_ordered_input_entry`. The wheel shortcut
+bypassed the runtime event channel entirely, so `(Ui_services.get ()).assert_owner`
+in `Plugin_runner.invoke_event` correctly rejected the entry-less
+invocation — as a fatal `invalid_arg` on the main thread.
+
+Root fix: wheel delivery is now deferred and coalescing inside the
+canvas wheel handler itself (`plugin_surface_view.ml`). A wheel tick no
+longer invokes the plugin at hit-test time; it merges into a per-canvas
+pending accumulator and schedules exactly one trailing delivery through
+the runtime flush deferral, which on native is a zero-delay host timer.
+Host timers enqueue onto the host mailbox, and the mailbox is only ever
+drained inside the entry lock (`pump` and the ordered input entries), so
+delivery lands under exactly the ownership pointer and key events run
+under — the same deferred-delivery contract `Plugin_host.fire_event`
+already documents for broadcast events.
+
+Coalescing semantics (documented choice): wheel is a continuous signal,
+not a counted one — the number of ticks carries no meaning, only how far
+the scroll travelled. At most one delivery is pending per canvas; a burst
+sums `deltaX`/`deltaY` and keeps the latest position and modifiers, with
+world coordinates resolved against the viewport at delivery time. This
+matches the graph-change edge treatment (continuous signals coalesce
+rather than queue) and means rapid successive scrolls can neither
+deadlock the entry nor queue unboundedly behind the plugin runner's FIFO
+invocation channel — one QuickJS invocation per raw tick would have been
+the unbounded-pathology version of the same defect.
+
+Probe evidence: `test/quickjs/ui_probe.ml` gained `wheel_delivery_probe`,
+which mounts a real canvas with `onWheel`, extracts the registered
+`plugin-canvas-wheel-*` key from the runtime data attributes, and drives
+`Plugin_surface_view.dispatch_wheel` through a queueing flush scheduler.
+It asserts delivery is never synchronous, a three-tick burst schedules
+exactly one delivery with summed deltas and latest position transformed
+through the canvas viewport, and a post-drain tick starts a fresh
+unmerged accumulation. `scripts/check-quickjs-sdk.sh` (read, command, UI
+and package probes) and the native `dune build` are green.
+
+## 2026-12-04 — PNG export surface lookup used reload-only keys
+
+Device repro: in mark-map's control menu, clicking Save as PNG immediately
+closed the popup, removed the plugin toolbar entry, produced no save dialog or
+file, and logged `invoke end (Unsupported)` followed by
+`runtime closed: Unsupported`.
+
+The first two failure hypotheses were false. The plugin bundle and
+`libs/src/LSPlugin.quickjs.ts` both contained `UI.exportSurfacePng`; the QuickJS
+host object exposed `exportSurfacePng` as operation 54; the protocol decoder,
+reply variant and broker service were present; and the manifest's
+`editor-command` grant satisfied the broker capability gate. The Unsupported was
+therefore not an SDK-vocabulary or manifest failure.
+
+Root cause: round12's renderer tried to find the mounted surface by scanning the
+retained store for `key = plugin-surface-<plugin>/<surface>`. LUI positional keys
+are reconciliation-only reload metadata: `Lui_ui.key` writes
+`runtime_reload_keys`, not a `KeyValue` scene property, so the scan never found a
+popup surface. `Host_export_png.render` returned `None`, the shell mapped that to
+`Unsupported`, and the plugin's fire-and-forget promise rejection was unhandled,
+which killed the QuickJS runtime and removed the surface/chrome. The correct
+queryable identity already existed on the surface container:
+`accessibility-identifier = sbi-plugin-<plugin>/<surface>`. The renderer now uses
+that identifier and then selects the descendant `plugin-canvas` as before.
+
+This is the same structural lesson as the wheel-handler regression: runtime
+metadata needed by the host must be a queryable scene/data property, never a
+reload key. It is also why surface-level harnesses must drive the operation in
+the plugin's real fire-and-forget shape. `test/quickjs/ui_probe.ml` now installs
+an exporter hook, invokes the toolbar callback whose handler calls
+`void logseq.UI.exportSurfacePng('main', 'probe.png')`, verifies that the hook
+receives exactly that plugin/surface/filename triple, and verifies that the
+runtime remains current and error-free. The plugin additionally catches and logs
+export rejection so a future platform export failure cannot become an unhandled
+rejection that kills the runtime; this is defense in depth, not the root fix.
+
+Destination decision: upstream mark-map uses the browser download flow for PNG
+(and SVG). The native host's normal save-file dialog is the equivalent host-owned
+destination, so export does not write into graph assets. SVG was initially left
+unimplemented because the retained scene lowers text to glyph bitmaps; the later
+round-14 solution does not invert that scene and instead serializes the typed
+declarative canvas tree directly.
+
+Validation: `cd deps/ui && eval $(opam env) && dune build` green;
+`ocaml_host/host_requests_test.exe` green, including a direct retained-store
+regression for accessibility-identifier surface lookup;
+`deps/ui/scripts/check-quickjs-sdk.sh` green, including the new fire-and-forget
+export probe. Device verification of the actual save dialog and pixels remains
+pending because this pass is harness-level.
+
+## 2026-12-04 — export work inherited the QuickJS activation wall clock
+
+Device repro at the post-round-13 build: Save as PNG opened the native save
+dialog, the chosen file was a valid correct PNG, and immediately afterwards the
+popup closed with `invoke end (Resource_limit)` followed by
+`runtime closed: Resource_limit`.
+
+The modal dialog was not invoked synchronously by `exportSurfacePng`; native
+`download-binary` is a queued host operation. The ordering was still fatal.
+`Host_export_png.render` re-layouted, repainted, rasterized, cropped,
+unpremultiplied and PNG-encoded inside the broker service path. Even after the
+operation enqueued its download request, the frame loop drained host requests
+before the pending QuickJS activation had necessarily been pumped to completion.
+The modal save dialog therefore ran while that activation's 10-second wall-clock
+deadline was still live. When JavaScript re-entered after rasterization and user
+decision time, the C deadline check observed `monotonic() >= wall_deadline`,
+classified the activation as `Resource_limit`, and the existing fatal-invocation
+policy closed the runtime. The thread-CPU 0.1-second runaway guard was not the
+important budget here; user/host wait time was the wall-clock problem.
+
+The root fix is not to make `Resource_limit` non-fatal. Invocation errors still
+close runtimes; the export invocation must simply not include export execution.
+PNG and SVG export now use a narrow two-phase lifetime: the broker performs cheap
+ownership/filename validation and captures immutable inputs inside the invocation;
+the host returns a deferred operation closure; the broker stores that closure in
+the invocation retire hooks; `Quickjs_runtime.finish` runs those hooks only after
+`native_stop`; and native code timer-defers actual rasterization/serialization
+before enqueueing the normal binary download. Rasterization, serialization and
+save-dialog wait time are therefore outside the measured activation rather than
+discounted after the fact.
+
+SVG export was added as wire operation 55 and
+`logseq.UI.exportSurfaceSvg(surfaceKey, filename)`. It serializes the first typed
+canvas in the plugin-owned declarative tree instead of reversing the retained
+raster scene. Move/line/cubic commands, positions, scale, stroke width/color,
+container boxes, circles, opacity, text content and font size/weight/family/color
+are vector SVG data. Fidelity limits are documented in
+`ocaml_host/host_export_svg.ml`: viewer-side text shaping/wrapping/fallback can
+differ from the host text engine, KaTeX and host-native controls are
+approximations, and `asset:` image references remain references rather than
+embedded bytes.
+
+Harness evidence: `ocaml_host/host_export_svg_test.exe` verifies SVG viewport,
+clipping, escaping, typed path serialization, viewport transform, scaled stroke
+and scaled font output. The QuickJS UI probe fire-and-forgets both export methods;
+its hooks record receipt only when the post-invocation operation closures execute,
+then verifies the runtime remains current and error-free.
+`cd deps/ui && eval $(opam env) && dune build` and
+`deps/ui/scripts/check-quickjs-sdk.sh` are green. Device verification of this
+exact post-export lifetime fix remains pending.
+||||||| 94c8bb327a
+
 ## Portable themes — data validation is the runtime (2026-12-05)
 
 The first theme port exposed the central inversion from executable plugins:

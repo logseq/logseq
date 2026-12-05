@@ -184,12 +184,16 @@ export interface QuickjsHost {
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
+  exportSurfacePng(key: string, filename: string): Promise<void>
+  exportSurfaceSvg(key: string, filename: string): Promise<void>
   setBulletThreading(config: Data): Promise<void>
   useSettingsSchema(schema: Data[]): Promise<void>
   getSettings(): Promise<Data>
   updateSetting(key: string, value: Data): Promise<void>
   navigate(target: Data): Promise<void>
   openInSidebar(target: Data): Promise<void>
+  navigateBack(): Promise<void>
+  navigateForward(): Promise<void>
   getHostInfo(): Promise<Data>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
@@ -207,10 +211,83 @@ export interface SettingSchemaEntry {
 export interface UiSurfaceDescriptor {
   readonly key: string
   readonly title: string
+  /* optional popup size as a fraction of the host viewport, in (0, 1].
+     Popups without it stay small and anchored below the toolbar button;
+     canvas-scale surfaces (mindmaps) request a near-fullscreen overlay. */
+  readonly width?: number
+  readonly height?: number
+  /* framed surfaces carry the host popover title/header, border and padding;
+     frameless is for full-window overlay experiences whose content owns all
+     visual chrome. The surface title remains accessibility metadata. */
+  readonly chrome?: 'framed' | 'frameless'
 }
 
 export type UiEventHandler = (args: Data) => unknown
+export interface UiKeyEvent {
+  readonly key: string
+  readonly code: string
+  readonly shift: boolean
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly meta: boolean
+  readonly repeat: boolean
+}
+export interface UiPointerEvent {
+  readonly type: 'down' | 'move' | 'up' | 'cancel'
+  readonly x: number
+  readonly y: number
+  readonly deltaX: number
+  readonly deltaY: number
+  readonly button: number
+  readonly shift: boolean
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly meta: boolean
+}
+export interface UiWheelEvent {
+  /* canvas-world coordinates, matching UiPointerEvent x/y; deltas are
+     host wheel units with the platform's native sign convention */
+  readonly x: number
+  readonly y: number
+  readonly deltaX: number
+  readonly deltaY: number
+  readonly shift: boolean
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly meta: boolean
+}
+export interface UiViewport {
+  readonly offsetX: number
+  readonly offsetY: number
+  readonly scale: number
+}
+export interface UiMeasuredNode {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+export interface UiMeasureEvent {
+  readonly measurements: Readonly<Record<string, UiMeasuredNode>>
+}
+export type UiMeasureHandler = (event: UiMeasureEvent) => unknown
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
+export type UiCanvasChild = {
+  readonly type: 'node' | 'path'
+  readonly [key: string]: unknown
+}
+export type UiPathCommand =
+  | { readonly type: 'move'; readonly x: number; readonly y: number }
+  | { readonly type: 'line'; readonly x: number; readonly y: number }
+  | {
+      readonly type: 'cubic'
+      readonly x1: number
+      readonly y1: number
+      readonly x2: number
+      readonly y2: number
+      readonly x: number
+      readonly y: number
+    }
 
 export class PluginError extends Error {
   constructor(readonly code: ErrorCode) {
@@ -807,10 +884,10 @@ function frozenNode(kind: string, props: UiProps): UiTree {
 
 export const ui = surface({
   text(
-    props: string | { content: unknown; size?: unknown; weight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
+    props: string | { content: unknown; size?: unknown; weight?: unknown; lineHeight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
   ): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
-    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'color', 'mono', 'align'], 'text')
+    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'], 'text')
     return frozenNode('text', props as UiProps)
   },
   button(props: {
@@ -854,14 +931,14 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -875,6 +952,49 @@ export const ui = surface({
       failure('Invalid_request')
     return frozenNode('grid', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
+  /* host-painted vector circle primitive for compact swatches and
+     affordances. Geometry is logical pixels before canvas scaling. */
+  circle(props: {
+    diameter: unknown
+    fill: unknown
+    stroke?: unknown
+    strokeWidth?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['diameter', 'fill', 'stroke', 'strokeWidth'], 'circle')
+    return frozenNode('circle', props as UiProps)
+  },
+  /* normalized 0..1 scalar input; callers map it into their own units. */
+  slider(props: {
+    value: unknown
+    label: unknown
+    onChange: UiEventHandler
+  }): UiTree {
+    checkedKeys(props as UiProps, ['value', 'label', 'onChange'], 'slider')
+    if (typeof props.onChange !== 'function') failure('Invalid_request')
+    return frozenNode('slider', props as UiProps)
+  },
+  /* first child is the layout base; later children float over it. Wrap
+     floating children in ui.align to choose an edge or corner. */
+  overlay(props: { alignment?: unknown; children?: unknown[] } | unknown[], children?: unknown[]): UiTree {
+    if (Array.isArray(props)) return frozenNode('overlay', { children: props })
+    checkedKeys(props as UiProps, ['alignment', 'children'], 'overlay')
+    return frozenNode('overlay', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  },
+  align(props: { alignment: unknown; child: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['alignment', 'child'], 'align')
+    return frozenNode('align', props as UiProps)
+  },
+  /* pointer-enter/leave wrapper for hover-reveal chrome. The callback
+     receives {hovered:boolean}; opacity is ordinary reactive tree data. */
+  hoverable(props: {
+    child: unknown
+    opacity?: unknown
+    onHover: UiEventHandler
+  }): UiTree {
+    checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'], 'hoverable')
+    if (typeof props.onHover !== 'function') failure('Invalid_request')
+    return frozenNode('hoverable', props as UiProps)
+  },
   scroll(child: unknown): UiTree {
     return frozenNode('scroll', { child })
   },
@@ -887,10 +1007,100 @@ export const ui = surface({
   progress(value: unknown): UiTree {
     return frozenNode('progress', { value })
   },
+  /* drawing surface for positioned declarative content and typed connector
+     paths. Children come from ui.positioned/ui.path so paths cannot escape
+     the canvas coordinate space. */
+  canvas(
+    props: {
+      children?: unknown[]
+      background?: unknown
+      offsetX?: unknown
+      offsetY?: unknown
+      scale?: unknown
+      panEnabled?: boolean
+      onPointer?: UiEventHandler
+      onWheel?: UiEventHandler
+      onViewport?: UiEventHandler
+      onMeasure?: UiMeasureHandler
+    } | unknown[],
+    children?: unknown[]
+  ): UiTree {
+    if (Array.isArray(props)) return frozenNode('canvas', { children: props })
+    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'], 'canvas')
+    if (
+      (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
+      (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
+      (props.onWheel !== undefined && typeof props.onWheel !== 'function') ||
+      (props.onMeasure !== undefined && typeof props.onMeasure !== 'function') ||
+      (props.panEnabled !== undefined && typeof props.panEnabled !== 'boolean')
+    )
+      failure('Invalid_request')
+    return frozenNode('canvas', {
+      ...(props as UiProps),
+      children: children ?? (props as UiProps).children,
+    })
+  },
+  positioned(props: {
+    key: unknown
+    x: unknown
+    y: unknown
+    measure?: boolean
+    child: unknown
+  }): UiCanvasChild {
+    checkedKeys(props as UiProps, ['key', 'x', 'y', 'measure', 'child'], 'positioned')
+    if (props.measure !== undefined && typeof props.measure !== 'boolean')
+      failure('Invalid_request')
+    return Object.freeze({ type: 'node', ...(props as UiProps) }) as UiCanvasChild
+  },
+  path(props: {
+    key: unknown
+    x: unknown
+    y: unknown
+    commands: readonly UiPathCommand[]
+    stroke: unknown
+    strokeWidth: unknown
+  }): UiCanvasChild {
+    checkedKeys(
+      props as UiProps,
+      ['key', 'x', 'y', 'commands', 'stroke', 'strokeWidth'],
+      'path'
+    )
+    return Object.freeze({ type: 'path', ...(props as UiProps) }) as UiCanvasChild
+  },
+  /* raster/vector image. url is http(s), or asset:<path> for a file in
+     the open graph's asset store (for example asset:photo.png). Dimension
+     props are logical pixels before canvas scaling; min/max constraints
+     mirror CSS image sizing while preserving the host's aspect handling. */
+  image(props: {
+    url: unknown
+    alt?: unknown
+    width?: unknown
+    height?: unknown
+    minWidth?: unknown
+    minHeight?: unknown
+    maxWidth?: unknown
+    maxHeight?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'], 'image')
+    return frozenNode('image', props as UiProps)
+  },
+  /* host-typeset KaTeX math. display=true uses displayMode; the host
+     owns platform rendering and may fall back to source text. */
+  math(props: { tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'], 'math')
+    return frozenNode('math', props as UiProps)
+  },
+  /* host-rendered outliner block embed: the host renders and edits the
+     block with the sidebar machinery — plugins never reimplement block
+     rendering */
+  block(props: { uuid: unknown; editable?: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['uuid', 'editable'], 'block')
+    return frozenNode('block', props as UiProps)
+  },
 })
 
 function registerChromeContribution(
-  kind: 'toolbar' | 'shortcut',
+  kind: 'toolbar' | 'shortcut' | 'command-palette',
   descriptor: { key: string; label: string; icon?: string; binding?: string },
   handler: () => unknown
 ): Promise<void> {
@@ -967,13 +1177,14 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'settings' | 'theme' | 'graph'
+type EventKind = 'settings' | 'theme' | 'graph' | 'key'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   settings: [],
   theme: [],
   graph: [],
+  key: [],
 }
-const eventSubscribed: Record<EventKind, boolean> = { settings: false, theme: false, graph: false }
+const eventSubscribed: Record<EventKind, boolean> = { settings: false, theme: false, graph: false, key: false }
 
 function onHostEvent(
   kind: EventKind,
@@ -1003,22 +1214,38 @@ async function registerSurfaceWithKind(
 ): Promise<void> {
   if (typeof view !== 'function') failure('Invalid_request')
   const copy = data(descriptor)
+  const allowedKeys = ['key', 'title', 'width', 'height', 'chrome']
   if (
     !copy ||
     typeof copy !== 'object' ||
     Array.isArray(copy) ||
-    Object.keys(copy).length !== 2 ||
+    Object.keys(copy).some((key) => !allowedKeys.includes(key)) ||
     typeof copy.key !== 'string' ||
     typeof copy.title !== 'string' ||
     !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
-    !copy.title.length
+    !copy.title.length ||
+    (copy.width !== undefined &&
+      (typeof copy.width !== 'number' || copy.width <= 0 || copy.width > 1)) ||
+    (copy.height !== undefined &&
+      (typeof copy.height !== 'number' || copy.height <= 0 || copy.height > 1)) ||
+    (copy.chrome !== undefined && copy.chrome !== 'framed' && copy.chrome !== 'frameless')
   )
     failure('Invalid_request')
   if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
     failure('Resource_limit')
   const key = copy.key as string
-  const surface = { key, title: copy.title as string, kind }
-  await call((host) => host.registerSurface(surface))
+  const surface = { key, title: copy.title as string, kind } as {
+    key: string
+    title: string
+    kind: string
+    width?: number
+    height?: number
+    chrome?: string
+  }
+  if (typeof copy.width === 'number') surface.width = copy.width
+  if (typeof copy.height === 'number') surface.height = copy.height
+  if (typeof copy.chrome === 'string') surface.chrome = copy.chrome
+  await call((host) => host.registerSurface(surface as unknown as UiSurfaceDescriptor))
   panelBindings.set(key, view)
   const pending = new Map<string, UiEventHandler>()
   const tree = await serializeUiTree(await view(), 0, [key], pending)
@@ -1393,6 +1620,44 @@ export const logseq = surface({
       if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
       await call((host) => host.setSurfaceVisible(key, visible))
     },
+    /* Ask the host to rasterize the live canvas inside one of this
+       plugin's declarative surfaces and offer the PNG through the host's
+       normal save-file flow. The plugin supplies only a display filename;
+       pixels and destination selection stay host-owned. */
+    async exportSurfacePng(key: string, filename: string): Promise<void> {
+      const surface = surfaceKey(key)
+      if (
+        typeof filename !== 'string' ||
+        filename.length === 0 ||
+        filename.length > 120 ||
+        filename.indexOf('/') !== -1 ||
+        filename.indexOf('\\') !== -1
+      )
+        failure('Invalid_request')
+      await call((host) => host.exportSurfacePng(surface, filename))
+    },
+    /* Vector-export the same canvas viewport. The request resolves once
+       the host accepts it; rasterization/serialization and the save dialog
+       are host-side asynchronous work outside the invocation budget. */
+    async exportSurfaceSvg(key: string, filename: string): Promise<void> {
+      const surface = surfaceKey(key)
+      if (
+        typeof filename !== 'string' ||
+        filename.length === 0 ||
+        filename.length > 120 ||
+        filename.indexOf('/') !== -1 ||
+        filename.indexOf('\\') !== -1
+      )
+        failure('Invalid_request')
+      await call((host) => host.exportSurfaceSvg(surface, filename))
+    },
+    /* Popup keyboard input. The host delivers keydown while this plugin's
+       popup surface is open and suppresses host shortcuts for that stroke.
+       Delivery is asynchronous through the QuickJS event bridge, so Escape
+       also performs its host default (popup dismissal) in v1. */
+    onKey(handler: (event: UiKeyEvent) => unknown): Promise<void> {
+      return onHostEvent('key', handler as unknown as (payload: Record<string, unknown>) => unknown)
+    },
   }),
   App: surface({
     navigate(target: unknown): Promise<void> {
@@ -1400,6 +1665,14 @@ export const logseq = surface({
     },
     openInSidebar(target: unknown): Promise<void> {
       return call((host) => host.openInSidebar(navigationTarget(target) as Data))
+    },
+    /* Browser-style navigation history. These are the portable equivalent
+       of Logseq's go/backward and go/forward command invocations. */
+    navigateBack(): Promise<void> {
+      return call((host) => host.navigateBack())
+    },
+    navigateForward(): Promise<void> {
+      return call((host) => host.navigateForward())
     },
     /* Chrome contributions are activation-time registrations, same
        lifecycle as editor commands: the callback slot is stashed by the
@@ -1419,6 +1692,15 @@ export const logseq = surface({
     ): Promise<void> {
       return registerChromeContribution('shortcut', descriptor, handler)
     },
+    /* Register a command-palette entry. Palette invocation uses the same
+       activation-time callback lifecycle as toolbar and shortcut chrome;
+       host-reserved keybindings are a separate shortcut contribution. */
+    registerCommandPalette(
+      descriptor: { key: string; label: string },
+      handler: () => unknown
+    ): Promise<void> {
+      return registerChromeContribution('command-palette', descriptor, handler)
+    },
     /* Change notifications: the callback fires when the plugin's own
        settings are written, when the effective theme mode flips, or
        (rate-limited) when graph data changes. The payload is advisory;
@@ -1433,8 +1715,10 @@ export const logseq = surface({
       return onHostEvent('graph', handler)
     },
     /* Host projection: graph identity and user preferences the host
-       chooses to expose. Shape is host-owned; unknown or missing keys
-       must be tolerated by plugins. */
+       chooses to expose. `preferences.themeMode` is 'light' or 'dark'
+       when the host exposes app-theme state; use onThemeModeChanged to
+       follow subsequent switches. Shape is host-owned; unknown or
+       missing keys must be tolerated by plugins. */
     async getHostInfo(): Promise<Record<string, unknown>> {
       const value = data(await call((host) => host.getHostInfo()))
       if (!value || typeof value !== 'object' || Array.isArray(value))

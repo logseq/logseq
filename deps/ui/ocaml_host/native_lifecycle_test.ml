@@ -12,7 +12,7 @@ let () =
       | Native_katex.Text item when item.text = glyph -> Some item
       | _ -> None) layout.items |> Option.get in
     let normalize value extent =
-      (value *. Native_katex.raster_unit +. Native_katex.raster_pad)
+      (value *. Native_katex.raster_unit () +. Native_katex.raster_pad)
         /. Native_katex.raster_extent extent
     in
     let x = normalize (item.x +. Option.value x_in_glyph ~default:(item.advance /. 2.))

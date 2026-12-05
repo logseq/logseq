@@ -158,6 +158,8 @@ type file = {
   file_relative_path : string option;
   (* Epoch milliseconds; None when the host cannot supply a timestamp. *)
   file_last_modified : float option;
+  (* Native absolute filesystem path when the host can supply one. *)
+  file_fs_path : string option;
   file_text : unit -> string Ui_task.t;
   file_binary : unit -> string Ui_task.t;
 }

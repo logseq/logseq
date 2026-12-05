@@ -1,0 +1,521 @@
+(* Declarative-plugin-canvas SVG export.
+
+   PNG export necessarily repaints the retained host tree. SVG export instead
+   starts from the plugin's typed UI tree, where connector ink is already
+   vector geometry. The serializer deliberately covers the portable canvas
+   vocabulary rather than trying to invert scene glyph bitmaps.
+
+   Fidelity contract: positioned canvas children, paths, circles, container
+   boxes, text content/font size/weight/family/color, opacity and image
+   references are represented as SVG. Text is shaped by the SVG viewer, not
+   by the host text engine, so glyph advances, wrapping, fallback fonts and
+   complex-script shaping can differ from the PNG. KaTeX math and host-native
+   control chrome are approximations; asset: image references remain textual
+   references rather than embedded bytes. *)
+
+type dims = { w : float; h : float }
+
+let add a b = { w = a.w +. b.w; h = a.h +. b.h }
+
+let escape text =
+  let b = Buffer.create (String.length text + 16) in
+  String.iter
+    (fun ch ->
+      match ch with
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | '"' -> Buffer.add_string b "&quot;"
+      | '\'' -> Buffer.add_string b "&apos;"
+      | _ -> Buffer.add_char b ch)
+    text;
+  Buffer.contents b
+
+let num value =
+  if Float.abs (value -. Float.round value) < 0.0005 then
+    string_of_int (int_of_float (Float.round value))
+  else begin
+    let s = Printf.sprintf "%.3f" value in
+    let rec trim i =
+      if i > 0 && s.[i] = '0' then trim (i - 1)
+      else if i >= 0 && s.[i] = '.' then i - 1
+      else i
+    in
+    let last = trim (String.length s - 1) in
+    if last < 0 then "0" else String.sub s 0 (last + 1)
+  end
+
+let attr name value = " " ^ name ^ "=\"" ^ escape value ^ "\""
+
+let hex_pairs value =
+  let validHex c =
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+  in
+  let n = String.length value in
+  if n >= 7 && value.[0] = '#' && (n = 7 || n = 9)
+     && String.for_all validHex (String.sub value 1 (n - 1))
+  then
+    let byte at = int_of_string ("0x" ^ String.sub value at 2) in
+    Some (byte 1, byte 3, byte 5, if n = 9 then byte 7 else 255)
+  else None
+
+let color_parts value =
+  match hex_pairs value with
+  | Some parts -> parts
+  | None -> (
+      match Theme_vars.color_of value with
+      | Some (c : Lui_scene.color) -> (c.r, c.g, c.b, c.a)
+      | None -> (0, 0, 0, 255))
+
+let paint_attrs name value =
+  let r, g, b, a = color_parts value in
+  let base = attr name (Printf.sprintf "#%02x%02x%02x" r g b) in
+  if a >= 255 then base
+  else base ^ attr (name ^ "-opacity") (num (float_of_int a /. 255.))
+
+let fill_attrs value = paint_attrs "fill" value
+let stroke_attrs value = paint_attrs "stroke" value
+
+let font_family mono =
+  if mono then "monospace" else "Inter, sans-serif"
+
+let text_size (style : Plugin_ui.text_style) = Option.value style.size ~default:14.
+let text_line_height (style : Plugin_ui.text_style) =
+  Option.value style.line_height ~default:(text_size style *. 1.2)
+
+(* A compact width estimate used only for layout inside declarative node
+   boxes. Canvas child positions themselves are already typed data, so this
+   estimate does not move nodes relative to one another. *)
+let text_width content size =
+  let len = String.length content in
+  let rec loop i units =
+    if i >= len then units
+    else
+      let c = Char.code content.[i] in
+      let step, width =
+        if c < 0x80 then
+          1, if c = 32 || c = 9 then 0.34 else 0.56
+        else if c < 0xe0 then 2, 0.72
+        else if c < 0xf0 then 3, 0.95
+        else 4, 0.95
+      in
+      loop (i + step) (units +. width)
+  in
+  loop 0 0. *. size
+
+let text_dims ?(weight = 400) content (style : Plugin_ui.text_style) =
+  ignore weight;
+  let size = text_size style in
+  { w = Float.max 1. (text_width content size); h = text_line_height style }
+
+let dimension explicit min_v max_v fallback =
+  match explicit, min_v, max_v with
+  | Some value, _, _ -> float_of_int value
+  | None, _, Some maximum -> float_of_int maximum
+  | None, Some minimum, None -> float_of_int minimum
+  | None, None, None -> fallback
+
+open Plugin_ui
+
+let rec measure node =
+  match node with
+  | Text { content; style } -> text_dims content style
+  | Button { label; children; _ } ->
+      if Array.length children = 0 then
+        let style = { size = Some 14.; weight = Some 500; line_height = Some 20.; color = None; mono = false; align = None } in
+        let text = text_dims label style in
+        { w = text.w +. 32.; h = 40. }
+      else begin
+        let content = measure_row_children 4. (Array.to_list children) in
+        { w = content.w +. 32.; h = content.h +. 16. }
+      end
+  | Text_input _ -> { w = 180.; h = 32. }
+  | Checkbox { label; _ } ->
+      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
+      let text = text_dims label style in
+      { w = text.w +. 24.; h = 20. }
+  | Link { label; _ } ->
+      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
+      text_dims label style
+  | Image image ->
+      let width = dimension image.width image.min_width image.max_width 100. in
+      let height = dimension image.height image.min_height image.max_height width in
+      { w = width; h = height }
+  | Math { tex; font_size; display; _ } ->
+      let size = Option.value font_size ~default:15. in
+      { w = Float.max 24. (text_width tex (size *. 0.72));
+        h = size *. if display then 2.2 else 1.4 }
+  | Circle { diameter; _ } -> { w = float_of_int diameter; h = float_of_int diameter }
+  | Slider _ -> { w = 120.; h = 24. }
+  | Overlay { children; _ } ->
+      Array.fold_left
+        (fun acc child -> { w = Float.max acc.w (measure child).w; h = Float.max acc.h (measure child).h })
+        { w = 0.; h = 0. } children
+  | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure child
+  | Column column -> measure_column_children column.gap column.padding (Array.to_list column.children)
+  | Row row -> measure_row_in row.gap row.padding (Array.to_list row.children)
+  | Grid grid ->
+      let columns = max 1 grid.columns in
+      let items = Array.to_list grid.children in
+      let widths = Array.make columns 0. in
+      let rows = ref [] in
+      let rec collect row acc = function
+        | [] ->
+            if row <> [] then rows := List.rev row :: !rows;
+            acc
+        | child :: rest ->
+            let d = measure child in
+            let index = List.length row mod columns in
+            widths.(index) <- Float.max widths.(index) d.w;
+            if List.length row + 1 = columns then begin
+              rows := List.rev (d :: row) :: !rows;
+              collect [] (acc +. d.h) rest
+            end else collect (d :: row) (acc +. d.h) rest
+      in
+      ignore (collect [] 0. items);
+      let content_w = Array.fold_left (+.) 0. widths +. float_of_int ((columns - 1) * grid.gap) in
+      let row_count = max 1 ((Array.length grid.children + columns - 1) / columns) in
+      let content_h =
+        if items = [] then 0.
+        else float_of_int row_count *. 24. +. float_of_int ((row_count - 1) * grid.gap)
+      in
+      { w = content_w +. (2. *. float_of_int grid.padding);
+        h = content_h +. (2. *. float_of_int grid.padding) }
+  | Divider -> { w = 1.; h = 1. }
+  | Spacer { size = Px n } -> { w = float_of_int n; h = float_of_int n }
+  | Spacer _ -> { w = 0.; h = 0. }
+  | Progress _ -> { w = 120.; h = 6. }
+  | Block _ -> { w = 320.; h = 80. }
+  | Canvas _ -> { w = 0.; h = 0. }
+
+and measure_row_children gap children =
+  let rec loop width height count = function
+    | [] ->
+        { w = width +. (if count > 1 then float_of_int (count - 1) *. gap else 0.); h = height }
+    | child :: rest ->
+        let d = measure child in
+        loop (width +. d.w) (Float.max height d.h) (count + 1) rest
+  in
+  loop 0. 0. 0 children
+
+and measure_row_in gap padding children =
+  let content = measure_row_children (float_of_int gap) children in
+  add content { w = 2. *. float_of_int padding; h = 2. *. float_of_int padding }
+
+and measure_column_children gap padding children =
+  let rec loop width height count = function
+    | [] ->
+        { w = width +. (2. *. float_of_int padding);
+          h = height +. (if count > 1 then float_of_int (count - 1) *. float_of_int gap else 0.)
+              +. (2. *. float_of_int padding) }
+    | child :: rest ->
+        let d = measure child in
+        loop (Float.max width d.w) (height +. d.h) (count + 1) rest
+  in
+  loop 0. 0. 0 children
+
+let rect_element x y (d : dims) ?(rx = 0.) fill stroke stroke_width opacity b =
+  if d.w > 0. && d.h > 0. then begin
+    Buffer.add_string b "<rect";
+    Buffer.add_string b (attr "x" (num x));
+    Buffer.add_string b (attr "y" (num y));
+    Buffer.add_string b (attr "width" (num d.w));
+    Buffer.add_string b (attr "height" (num d.h));
+    if rx > 0. then Buffer.add_string b (attr "rx" (num rx));
+    (match fill with
+     | Some color -> Buffer.add_string b (fill_attrs color)
+     | None -> Buffer.add_string b (attr "fill" "none"));
+    (match stroke with
+     | Some color when stroke_width > 0. ->
+         Buffer.add_string b (stroke_attrs color);
+         Buffer.add_string b (attr "stroke-width" (num stroke_width))
+     | _ -> ());
+    if opacity < 1. then Buffer.add_string b (attr "opacity" (num opacity));
+    Buffer.add_string b "/>"
+  end
+
+let render_text b x y ?(weight = 400) content (style : Plugin_ui.text_style) =
+  let size = text_size style in
+  let line_height = text_line_height style in
+  let baseline = y +. ((line_height -. size) /. 2.) +. (0.8 *. size) in
+  Buffer.add_string b "<text";
+  Buffer.add_string b (attr "x" (num x));
+  Buffer.add_string b (attr "y" (num baseline));
+  Buffer.add_string b (attr "font-family" (font_family style.mono));
+  Buffer.add_string b (attr "font-size" (num size));
+  Buffer.add_string b (attr "font-weight" (string_of_int (Option.value style.weight ~default:weight)));
+  (match style.color with
+   | Some color -> Buffer.add_string b (fill_attrs color)
+   | None -> Buffer.add_string b (fill_attrs "foreground"));
+  Buffer.add_string b (attr "xml:space" "preserve");
+  Buffer.add_string b ">";
+  Buffer.add_string b (escape content);
+  Buffer.add_string b "</text>"
+
+let path_d commands =
+  let b = Buffer.create 128 in
+  Array.iter
+    (fun command ->
+      match command with
+      | Move_to { x; y } ->
+          Buffer.add_string b "M";
+          Buffer.add_string b (num x);
+          Buffer.add_char b ' ';
+          Buffer.add_string b (num y)
+      | Line_to { x; y } ->
+          Buffer.add_string b " L";
+          Buffer.add_string b (num x);
+          Buffer.add_char b ' ';
+          Buffer.add_string b (num y)
+      | Cubic_to { x1; y1; x2; y2; x; y } ->
+          Buffer.add_string b "C";
+          List.iter
+            (fun (x, y) ->
+              Buffer.add_string b (num x);
+              Buffer.add_char b ' ';
+              Buffer.add_string b (num y);
+              Buffer.add_char b ' ')
+            [ x1, y1; x2, y2; x, y ];
+          if Buffer.length b > 0 then Buffer.truncate b (Buffer.length b - 1))
+    commands;
+  Buffer.contents b
+
+let scaled_path_commands factor commands =
+  Array.map
+    (fun command ->
+      match command with
+      | Move_to { x; y } -> Move_to { x = x *. factor; y = y *. factor }
+      | Line_to { x; y } -> Line_to { x = x *. factor; y = y *. factor }
+      | Cubic_to { x1; y1; x2; y2; x; y } ->
+          Cubic_to { x1 = x1 *. factor; y1 = y1 *. factor;
+                     x2 = x2 *. factor; y2 = y2 *. factor;
+                     x = x *. factor; y = y *. factor })
+    commands
+
+let rec render_node b x y node =
+  match node with
+  | Text { content; style } -> render_text b x y content style
+  | Button { label; variant; children; _ } ->
+      let d = measure node in
+      (match variant with
+       | Ghost -> ()
+       | Default | Primary ->
+           rect_element x y d ~rx:6. (Some "primary") None 0. 1. b
+       | Outline ->
+           rect_element x y d ~rx:6. (Some "background") (Some "border") 1. 1. b
+       | Destructive ->
+           rect_element x y d ~rx:6. (Some "destructive") None 0. 1. b);
+      if Array.length children = 0 then begin
+        let style = { size = Some 14.; weight = Some 500; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
+        let td = text_dims label style in
+        render_text b (x +. ((d.w -. td.w) /. 2.)) (y +. ((d.h -. td.h) /. 2.)) label style
+      end else begin
+        let content_width = (measure_row_children 4. (Array.to_list children)).w in
+        let child_x = x +. 16. +. Float.max 0. ((d.w -. 32. -. content_width) /. 2.) in
+        ignore (render_row_items b child_x (y +. 8.) 4. (Array.to_list children))
+      end
+  | Text_input { value; placeholder; _ } ->
+      let d = measure node in
+      rect_element x y d ~rx:6. (Some "background") (Some "border") 1. 1. b;
+      let content = if value <> "" then value else placeholder in
+      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
+      render_text b (x +. 10.) (y +. 6.) content style
+  | Checkbox { checked; label; _ } ->
+      rect_element x y { w = 16.; h = 16. } ~rx:3. (Some "background") (Some "border") 1. 1. b;
+      if checked then begin
+        Buffer.add_string b "<path d=\"M4 8 L7 11 L12 4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+      end;
+      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
+      render_text b (x +. 22.) (y -. 1.) label style
+  | Link { label; _ } ->
+      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "primary"; mono = false; align = None } in
+      render_text b x y label style;
+      let d = measure node in
+      rect_element x (y +. d.h -. 1.) { w = d.w; h = 1. } (Some "primary") None 0. 1. b
+  | Image image ->
+      let d = measure node in
+      Buffer.add_string b "<image";
+      Buffer.add_string b (attr "x" (num x));
+      Buffer.add_string b (attr "y" (num y));
+      Buffer.add_string b (attr "width" (num d.w));
+      Buffer.add_string b (attr "height" (num d.h));
+      Buffer.add_string b (attr "href" image.image_source);
+      Buffer.add_string b (attr "preserveAspectRatio" "xMidYMid meet");
+      if image.alt <> "" then Buffer.add_string b (attr "aria-label" image.alt);
+      Buffer.add_string b "/>"
+  | Math { tex; color; font_size; _ } ->
+      let style = { size = font_size; weight = None; line_height = Option.map (fun s -> s *. 1.4) font_size; color; mono = false; align = None } in
+      render_text b x y tex style
+  | Circle { diameter; fill; stroke; stroke_width } ->
+      let radius = float_of_int diameter /. 2. in
+      Buffer.add_string b "<circle";
+      Buffer.add_string b (attr "cx" (num (x +. radius)));
+      Buffer.add_string b (attr "cy" (num (y +. radius)));
+      Buffer.add_string b (attr "r" (num radius));
+      Buffer.add_string b (fill_attrs fill);
+      (match stroke with
+       | Some stroke when stroke_width > 0. ->
+           Buffer.add_string b (stroke_attrs stroke);
+           Buffer.add_string b (attr "stroke-width" (num stroke_width))
+       | _ -> ());
+      Buffer.add_string b "/>"
+  | Slider { value; _ } ->
+      rect_element x (y +. 10.) { w = 120.; h = 4. } ~rx:2. (Some "border") None 0. 1. b;
+      rect_element x (y +. 10.) { w = 120. *. value; h = 4. } ~rx:2. (Some "primary") None 0. 1. b;
+      Buffer.add_string b "<circle";
+      Buffer.add_string b (attr "cx" (num (x +. (120. *. value))));
+      Buffer.add_string b (attr "cy" (num (y +. 12.)));
+      Buffer.add_string b (attr "r" "7");
+      Buffer.add_string b (fill_attrs "background");
+      Buffer.add_string b (stroke_attrs "border");
+      Buffer.add_string b "/>"
+  | Overlay { children; _ } | Grid { children; _ } ->
+      Array.iter (render_node b x y) children
+  | Aligned { child; _ } | Scroll { child } -> render_node b x y child
+  | Hoverable { child; opacity; _ } ->
+      Buffer.add_string b "<g";
+      Buffer.add_string b (attr "opacity" (num opacity));
+      Buffer.add_string b ">";
+      render_node b x y child;
+      Buffer.add_string b "</g>"
+  | Column column ->
+      render_column b x y ~gap:column.gap ~padding:column.padding ~cross:column.cross
+        ~background:column.background ~border_color:column.border_color
+        ~border_width:column.border_width ~corner_radius:column.corner_radius
+        (Array.to_list column.children)
+  | Row row ->
+      render_row b x y ~gap:row.gap ~padding:row.padding ~cross:row.cross
+        ~background:row.background ~border_color:row.border_color
+        ~border_width:row.border_width ~corner_radius:row.corner_radius
+        (Array.to_list row.children)
+  | Divider ->
+      let width = Float.max 1. (measure node).w in
+      rect_element x y { w = width; h = 1. } (Some "border") None 0. 1. b
+  | Spacer _ -> ()
+  | Progress { value } ->
+      rect_element x y { w = 120.; h = 6. } ~rx:3. (Some "border") None 0. 1. b;
+      rect_element x y { w = 120. *. value; h = 6. } ~rx:3. (Some "primary") None 0. 1. b
+  | Block { uuid; _ } ->
+      let d = measure node in
+      rect_element x y d ~rx:4. (Some "background") (Some "border") 1. 1. b;
+      let style = { size = Some 12.; weight = None; line_height = Some 16.; color = Some "foreground"; mono = true; align = None } in
+      render_text b (x +. 8.) (y +. 8.) ("block " ^ uuid) style
+  | Canvas _ -> ()
+
+and render_row_items b x y gap children =
+  let cursor = ref x in
+  List.iter
+    (fun child ->
+      let d = measure child in
+      render_node b !cursor y child;
+      cursor := !cursor +. d.w +. gap)
+    children;
+  !cursor
+
+and render_column_items b x y width gap cross children =
+  let cursor = ref y in
+  List.iter
+    (fun child ->
+      let d = measure child in
+      let child_x =
+        match cross with
+        | Some "center" -> x +. ((width -. d.w) /. 2.)
+        | Some "end" -> x +. width -. d.w
+        | _ -> x
+      in
+      render_node b child_x !cursor child;
+      cursor := !cursor +. d.h +. float_of_int gap)
+    children
+
+and container_box b x y d ?(rx = 0.) background border_color border_width =
+  if background <> None || (border_width > 0 && border_color <> None) then
+    rect_element x y d ~rx background border_color (float_of_int border_width) 1. b
+
+and render_column b x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
+  let d = measure_column_children gap padding children in
+  container_box b x y d ~rx:(float_of_int corner_radius) background border_color border_width;
+  let padding_f = float_of_int padding in
+  let content_width = d.w -. (2. *. padding_f) in
+  render_column_items b (x +. padding_f) (y +. padding_f) content_width gap cross children
+
+and render_row b x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
+  let d = measure_row_in gap padding children in
+  container_box b x y d ~rx:(float_of_int corner_radius) background border_color border_width;
+  let padding_f = float_of_int padding in
+  let content_height = d.h -. (2. *. padding_f) in
+  let cursor = ref (x +. padding_f) in
+  List.iter
+    (fun child ->
+      let cd = measure child in
+      let child_y =
+        match cross with
+        | Some "center" -> y +. padding_f +. ((content_height -. cd.h) /. 2.)
+        | Some "end" -> y +. d.h -. padding_f -. cd.h
+        | _ -> y +. padding_f
+      in
+      render_node b !cursor child_y child;
+      cursor := !cursor +. cd.w +. float_of_int gap)
+    children
+
+let rec find_canvas node =
+  match node with
+  | Canvas _ -> Some node
+  | Button button -> Array.find_map find_canvas button.children
+  | Overlay overlay -> Array.find_map find_canvas overlay.children
+  | Column column -> Array.find_map find_canvas column.children
+  | Row row -> Array.find_map find_canvas row.children
+  | Grid grid -> Array.find_map find_canvas grid.children
+  | Aligned aligned -> find_canvas aligned.child
+  | Hoverable hoverable -> find_canvas hoverable.child
+  | Scroll scroll -> find_canvas scroll.child
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+  | Slider _ | Divider | Spacer _ | Progress _ | Block _ -> None
+
+let render ~width ~height tree =
+  match find_canvas tree with
+  | None -> None
+  | Some (Canvas canvas) ->
+      if width < 1. || height < 1. then None
+      else begin
+        let b = Buffer.create 8192 in
+        Buffer.add_string b "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+        Buffer.add_string b "<svg xmlns=\"http://www.w3.org/2000/svg\"";
+        Buffer.add_string b (attr "width" (num width));
+        Buffer.add_string b (attr "height" (num height));
+        Buffer.add_string b (attr "viewBox" (Printf.sprintf "0 0 %s %s" (num width) (num height)));
+        Buffer.add_string b ">\n";
+        Buffer.add_string b "<defs><clipPath id=\"viewport\"><rect x=\"0\" y=\"0\"";
+        Buffer.add_string b (attr "width" (num width));
+        Buffer.add_string b (attr "height" (num height));
+        Buffer.add_string b "/></clipPath></defs>\n";
+        let background =
+          match canvas.background with
+          | Some color -> color
+          | None -> "background"
+        in
+        rect_element 0. 0. { w = width; h = height } (Some background) None 0. 1. b;
+        Buffer.add_string b "<g clip-path=\"url(#viewport)\">\n";
+        Array.iter
+          (fun child ->
+            match child with
+            | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                let tx = canvas.offset_x +. (x *. canvas.scale) in
+                let ty = canvas.offset_y +. (y *. canvas.scale) in
+                Buffer.add_string b "<path";
+                Buffer.add_string b (attr "d" (path_d (scaled_path_commands canvas.scale commands)));
+                Buffer.add_string b (attr "transform" (Printf.sprintf "translate(%s %s)" (num tx) (num ty)));
+                Buffer.add_string b (attr "fill" "none");
+                Buffer.add_string b (stroke_attrs stroke);
+                Buffer.add_string b (attr "stroke-width" (num (stroke_width *. canvas.scale)));
+                Buffer.add_string b (attr "stroke-linecap" "round");
+                Buffer.add_string b (attr "stroke-linejoin" "round");
+                Buffer.add_string b "/>\n"
+            | Canvas_node { x; y; child; _ } ->
+                let tx = canvas.offset_x +. (x *. canvas.scale) in
+                let ty = canvas.offset_y +. (y *. canvas.scale) in
+                render_node b tx ty (Plugin_surface_view.scale_node canvas.scale child))
+          canvas.children;
+        Buffer.add_string b "</g>\n</svg>\n";
+        Some (Buffer.contents b)
+      end
+  | Some _ -> None

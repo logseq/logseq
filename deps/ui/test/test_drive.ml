@@ -2699,6 +2699,7 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
   let file path : Ui_services.file =
     { file_name = Filename.basename path; file_parent_name = Some "Notes"
     ; file_size = 8.; file_relative_path = Some path; file_last_modified = None
+    ; file_fs_path = Some ("/picked-root/" ^ path)
     ; file_text = read; file_binary = read }
   in
   let original_worker = !Runtime.worker in
@@ -2717,7 +2718,9 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
         let dialogs = Dialogs_state.value () in
         check "Directory import scans a plain folder before asking to create a graph"
           (match !requests with
-           | [[Wire.Nil; Wire.Array [_]; Wire.Map []]] -> dialogs.prompt = None
+           | [[Wire.Nil; Wire.Array [entry]; Wire.Map []]] ->
+             Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
+             && dialogs.prompt = None
            | _ -> false);
         check "Import preview shows ignored paths"
           (Option.exists (fun (preview : Dialogs_state.confirm) ->

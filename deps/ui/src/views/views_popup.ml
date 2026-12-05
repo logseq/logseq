@@ -38,36 +38,37 @@ type popup =
   }
 
 let open_popups : popup list ref = ref []
-let stack_st : popup list Signal.state option ref = ref None
-let open_st : bool Signal.state option ref = ref None
+(* one cell per scheduler, memoized: a single global cell binds the first
+   mounting instance's scheduler, and any view head or chrome layer mounted
+   on another scheduler (tests, reload, prepared route handoffs) would then
+   derive cross-scheduler map inputs — "map inputs must share one
+   scheduler". publish() fans every write out to all cells, so each
+   scheduler observes the same stack through its own cell. *)
+let stack_cells : (Signal.scheduler * popup list Signal.state) list ref = ref []
+let open_cells : (Signal.scheduler * bool Signal.state) list ref = ref []
 let listeners_installed = ref false
 let next_id = ref 0
 let noop (_ : U.ev) = ()
 
 let publish () =
-  (match !open_st with
-   | Some st -> Signal.set st (!open_popups <> [])
-   | None -> ());
-  (match !stack_st with
-  | Some st -> Signal.set st !open_popups
-  | None -> ());
+  List.iter (fun (_, st) -> Signal.set st (!open_popups <> [])) !open_cells;
+  List.iter (fun (_, st) -> Signal.set st !open_popups) !stack_cells;
   Runtime.flush ()
 
-let ensure_open_st sched =
-  match !open_st with
-  | Some st -> st
+let cell_for cells sched init =
+  match List.find_opt (fun (owner, _) -> owner == sched) !cells with
+  | Some (_, st) -> st
   | None ->
-      let st = Signal.state sched (!open_popups <> []) in
-      open_st := Some st;
+      let st = Signal.state sched init in
+      cells := (sched, st) :: !cells;
       st
+
+let ensure_open_st sched = cell_for open_cells sched (!open_popups <> [])
 
 let open_signal sched = Signal.value ((ensure_open_st sched))
 
 let stack_signal sched =
-  let st = match !stack_st with
-    | Some st -> st
-    | None -> let st = Signal.state sched !open_popups in stack_st := Some st; st in
-  Signal.value st
+  Signal.value (cell_for stack_cells sched !open_popups)
 
 let open_for_anchors sched anchors =
   Signal.map (List.exists (fun p ->

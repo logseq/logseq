@@ -17,7 +17,8 @@ let schema =
 let register registry = Lui_extension.register_component registry schema
 
 let source_of_element (el : Ui_services.el) =
-  Option.bind (el.attr "src") Native_katex.resource_of_url
+  Option.map (fun (resource : Native_katex.resource) -> resource.tex, resource.display)
+    (Option.bind (el.attr "src") Native_katex.resource_of_url)
 
 let fallback ?key ~block ~tex () =
   if block then
@@ -32,11 +33,11 @@ let fallback ?key ~block ~tex () =
 
 let source_attr = "data-math-source"
 
-let el ?key ?(display_row = false) ?(source_formula = false) ~block ~display ~tex () : Lui_elements.t =
+let el ?key ?(display_row = false) ?(source_formula = false) ?color ?font_size ~block ~display ~tex () : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   match Native_katex.layout ~tex ~display with
   | Ok layout when layout.Native_katex.items <> [] ->
-      let width, height, _depth = Native_katex.logical_size layout in
+      let width, height, _depth = Native_katex.logical_size ?font_size layout in
       let dark =
         match Platform.theme_mode () with
         | "system" -> Host.prefers_dark ()
@@ -48,7 +49,7 @@ let el ?key ?(display_row = false) ?(source_formula = false) ~block ~display ~te
           if block then [source_attr, "block"]
           else if source_formula then [source_attr, "inline"] else [] in
         Lui_elements.image ?key
-          ~url:(Native_katex.resource_url ~tex ~display ~dark)
+          ~url:(Native_katex.resource_url ?ink:color ?font_size ~tex ~display ~dark ())
           ~width ~height ~alt:tex ~label:tex ~data_attrs []
       in
       let source =

@@ -629,9 +629,10 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
         let decoded = Wr.row_count data in
         let items_count = max decoded
             (Option.value (W.map_get_int v "count") ~default:0) in
-        let query_idents = match data with
-          | Wr.VFlat { qprops; _ } -> qprops
-          | _ -> state.V.query_idents
+        let query_idents =
+          match Wr.query_property_idents v with
+          | Some idents -> idents
+          | None -> state.V.query_idents
         in
         let ref_pages_count = Wr.decode_ref_counts v in
         let limit =
