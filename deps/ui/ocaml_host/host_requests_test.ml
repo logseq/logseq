@@ -5051,7 +5051,7 @@ let () = with_test_entry (fun () ->
         ~on_window_target:(fun _ reveal -> request := Some reveal)
         ~on_end:(fun () -> incr page_requests)
         ~mount:(fun row ->
-          Lui_elements.column ~key:(P.key (Signal.get row)) ~height:24 [])
+          Lui_elements.column ~key:(P.key (Signal.get row)) ~height:40 [])
         (Signal.value items)) in
   let previous_flush = !Runtime.app_flush in
   let previous_schedule = !Runtime.schedule_flush in
