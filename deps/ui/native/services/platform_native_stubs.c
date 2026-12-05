@@ -323,9 +323,20 @@ static value logseq_stream_perform_impl(value v_url, value v_method, value v_hea
   if (header_list) logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_HTTPHEADER, header_list);
 
   if (rc == 0) {
+    /* The runtime lock is released for the whole transfer, so other
+       threads allocate and trigger minor GCs while libcurl fires the
+       callbacks. The CAMLparam roots on v_on_headers/v_on_chunk protect
+       the parameters, but the copies inside `state` are invisible to the
+       GC: a young closure can be moved (or, unreferenced, collected)
+       mid-transfer and the callback would jump into a stale address.
+       Generational global roots keep the copies both alive and updated. */
+    caml_register_generational_global_root(&state.on_headers);
+    caml_register_generational_global_root(&state.on_chunk);
     caml_release_runtime_system();
     rc = logseq_curl_easy_perform(curl);
     caml_acquire_runtime_system();
+    caml_remove_generational_global_root(&state.on_headers);
+    caml_remove_generational_global_root(&state.on_chunk);
   }
 
   long status = 0;

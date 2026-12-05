@@ -195,23 +195,29 @@ let invoke_event ?writes runner ~slot ~args services reads =
     (* Event invocations never drop on contention: discrete events queue
        FIFO. Text-input changes are different — they synchronize a value,
        not a keystroke count — so an undelivered queued value for the same
-       callback is superseded by the newest value. This preserves ordering
-       semantics without letting fast typing build an unbounded invocation
-       backlog behind the serialized QuickJS runtime. *)
+       callback is superseded by the newest value, but only inside the
+       contiguous tail run of text events: superseding across an
+       intervening discrete event (a submit, a click) would reorder the
+       newer value ahead of it, and the discrete handler would read a
+       draft the user had not yet typed when they acted. Values typed
+       after Enter must land behind the submit, not before it. *)
     Ui_task.create (fun ~resolve ~reject:_ ->
       let superseded, queued =
         if not (text_state_event_args args) then None, runner.queued_events
         else
-          let rec scan before = function
-            | [] -> None, List.rev before
-            | ((queued_slot, queued_args, _, _, _, queued_resolve) as entry) :: rest ->
-                if queued_slot = slot && text_state_event_args queued_args then
-                  (Some queued_resolve,
-                   List.rev_append before
-                     ((slot, args, writes, services, reads, resolve) :: rest))
-                else scan (entry :: before) rest
-          in
-          scan [] runner.queued_events
+          (* Supersede only when the queue's tail entry is itself a
+             same-slot text sync: replacing within the contiguous tail
+             run preserves ordering with any discrete events (submit,
+             click) queued before it. Replacing across a discrete event
+             would move post-Enter typing ahead of the submit, and the
+             submit handler would read a draft the user typed after
+             acting. *)
+          match List.rev runner.queued_events with
+          | (queued_slot, queued_args, _, _, _, queued_resolve) :: rev_rest
+            when queued_slot = slot && text_state_event_args queued_args ->
+              (Some queued_resolve,
+               List.rev ((slot, args, writes, services, reads, resolve) :: rev_rest))
+          | _ -> None, runner.queued_events
       in
       match superseded with
       | Some queued_resolve ->
