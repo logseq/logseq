@@ -878,7 +878,9 @@ let layout_payload_of_item (item : item) =
       | None -> (
           match item.page_ref with
           | Some r -> Some (Layout_model.Page r)
-          | None -> None))
+          | None ->
+              if item.kind = "contents" then Some Layout_model.Contents
+              else None))
   | "block" | "block-ref" -> (
       match item.uuid with
       | Some u -> Some (Layout_model.Block u)
