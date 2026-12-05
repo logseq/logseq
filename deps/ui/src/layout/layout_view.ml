@@ -434,22 +434,26 @@ let floating_card st (f : L.floating) : t =
     [ row ~key:(Printf.sprintf "floh-%d" f.flo_id) ~height:30 ~min_height:30
         ~cross:`center ~main:`space_between ~padding_horizontal:8
         ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
-        ~pointer_capture:true
-        ~on_pointer_down:(fun (d : pointer_detail) ->
-          if d.button = 0 then origin := Some (d.x, d.y, f.x, f.y))
-        ~on_pointer_move:(fun (d : pointer_detail) ->
-          match !origin with
-          | Some (ox, oy, fx, fy) ->
-              let nx = fx +. (d.x -. ox) in
-              let ny = fy +. (d.y -. oy) in
-              if nx <> f.x || ny <> f.y then
-                Layout_state.apply st (fun l ->
-                  L.move_floating l f.flo_id ~x:(Float.max 0. nx) ~y:(Float.max 0. ny))
-          | None -> ())
-        ~on_pointer_up:(fun _ -> origin := None)
-        ~on_pointer_cancel:(fun _ -> origin := None)
-        [ text ~key:(Printf.sprintf "flot-%d" f.flo_id) ~value:title ~font_size:"12px"
-            ~foreground:"hsl(var(--muted-foreground))" []
+        [ (* the drag handle owns capture so the close button's click is
+             never retargeted away *)
+          box ~key:(Printf.sprintf "flog-%d" f.flo_id) ~grow:1. ~height:30
+            ~pointer_capture:true
+            ~data_attrs:[ ("style", "cursor:move;display:flex;align-items:center") ]
+            ~on_pointer_down:(fun (d : pointer_detail) ->
+              if d.button = 0 then origin := Some (d.x, d.y, f.x, f.y))
+            ~on_pointer_move:(fun (d : pointer_detail) ->
+              match !origin with
+              | Some (ox, oy, fx, fy) ->
+                  let nx = fx +. (d.x -. ox) in
+                  let ny = fy +. (d.y -. oy) in
+                  if nx <> f.x || ny <> f.y then
+                    Layout_state.apply st (fun l ->
+                      L.move_floating l f.flo_id ~x:(Float.max 0. nx) ~y:(Float.max 0. ny))
+              | None -> ())
+            ~on_pointer_up:(fun _ -> origin := None)
+            ~on_pointer_cancel:(fun _ -> origin := None)
+            [ text ~key:(Printf.sprintf "flot-%d" f.flo_id) ~value:title ~font_size:"12px"
+                ~foreground:"hsl(var(--muted-foreground))" [] ]
         ; close_btn ~key:(Printf.sprintf "flox-%d" f.flo_id)
             ~on_press:(fun () -> Layout_state.close_floating st f.flo_id) ]
     ; box ~key:(Printf.sprintf "flob-%d" f.flo_id) ~grow:1. ~min_height:0
