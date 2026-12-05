@@ -206,7 +206,7 @@ let tab_strip st (leaf : L.leaf) =
       ~height:32 ~min_height:32 ~cross:`center ~gap:2 ~shrink:0.
       ~padding_horizontal:4
       ~style_class:"ls-tab-strip"
-      ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+      ~background:"var(--ls-tertiary-background-color, hsl(var(--secondary)))"
       (List.concat_map
          (fun (tab : L.tab) ->
            let active = tab.tab_id = leaf.active in
@@ -234,7 +234,7 @@ let tab_strip st (leaf : L.leaf) =
                            "var(--ls-primary-background-color, hsl(var(--background)))"
                          else if active then
                            "var(--ls-primary-background-color, hsl(var(--background)))"
-                         else "var(--ls-tertiary-background-color, var(--lx-gray-03))")
+                         else "transparent")
                        (Signal.value st.Layout_state.layout))
                   [ text ~key:"t" ~value:(truncate_title title)
                       ~font_size:"0.8125rem" ~line_height:"1.25rem" ~white_space:`nowrap
