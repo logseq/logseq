@@ -1008,10 +1008,12 @@ let configured_query ~(page : Model.page) query : t =
                           | _ -> query_content inst s)
                         (sig_of inst) ]) ] ])
   in
-  (if_ ~test:(reactive (fun s -> s.V.query_error<>None || s.V.query_rows<>[]
-          || s.V.query_scalar_rows<>[]) (sig_of inst))
-     (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
-        [ header; results ])))
+  (* the shell renders unconditionally: a collapsed query never executes
+     (folded queries must not query), so gating the shell on results
+     would remove the caret the user needs to expand it — and primed
+     queries carry their rows in the first frame regardless *)
+  (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
+     [ header; results ]))
 
 let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending = !(inst.V.pending_query_source) in
