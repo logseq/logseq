@@ -1419,16 +1419,28 @@ let ref_filter_dialog ~owner_scope inst anchor =
 
 let refs_filter_btn inst : t =
  Lui_elements.scoped (fun ctx ->
+  (* the instance signals live on this mount's scheduler, but the global
+     model signal belongs to whichever application mounted last — a view
+     head attached after another surface took over (deferred attachments
+     straddling surfaces in tests, hot reload) would map across owners.
+     Mirror theme_dark into this scheduler and combine locally instead. *)
+  let dark =
+    Signal.state ctx.Lui_ui.ui_scheduler (Runtime.model ()).Model.theme_dark
+  in
+  ignore
+    (Signal.own ctx.Lui_ui.ui_scope
+       (Signal.subscribe ~emit_initial:false (Runtime.model_signal ())
+          (fun (model : Model.t) -> Signal.set dark model.Model.theme_dark)));
   (Ui_parts.string_prop L.ForegroundValue
-    ~value:(reactive (fun (s : V.vstate) (model : Model.t) ->
+    ~value:(reactive (fun (s : V.vstate) theme_dark ->
       match s.V.ref_includes <> [], s.V.ref_excludes <> [] with
-      | true, true -> if model.Model.theme_dark then
+      | true, true -> if theme_dark then
           "color-mix(in oklab, oklch(79.5% 0.184 86.047) 70%, transparent)"
           else "oklch(68.1% 0.162 75.834)"
       | true, false -> "var(--rx-green-09)"
       | false, true -> "var(--rx-red-09)"
       | false, false -> "hsl(var(--muted-foreground))")
-      (sig_of inst) (Runtime.model_signal ()))
+      (sig_of inst) (Signal.value dark))
     (action_button ~label:(I.t "reference/page-filter")
        ~accessibility_identifier:("vrefcog-" ^ string_of_int inst.V.id)
        ~on_press:(fun _ ->
@@ -1478,9 +1490,8 @@ let render_head inst : t =
   let popup_open = Logseq_el.own ctx (P.open_for_anchors sched
     (List.map (fun prefix -> prefix ^ "-" ^ string_of_int inst.V.id)
       ["vsort"; "vfilter"; "vtype"; "vmore"; "vrefcog"])) in
-  (* Views_popup's open_st is a global singleton — its owner is
-     whichever scheduler created it first, so map2 inputs must both
-     live on popup_open's scheduler, not this ctx's *)
+  (* Views_popup's cells are memoized per scheduler, so popup_open and
+     every input derived in this head live on this ctx's scheduler *)
   let hover = Signal.state (Signal.signal_owner popup_open) false in
   (* lit = head hovered || a popup is open; the same opacity derivation
      drives .view-actions and .ls-add-view *)

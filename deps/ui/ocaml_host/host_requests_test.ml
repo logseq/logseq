@@ -8875,9 +8875,9 @@ let () = with_test_entry (fun () ->
   let failures = ref [] in
   let expect message condition = if not condition then failures:=message::!failures in
   let previous_popups = !Views_popup.open_popups
-  and previous_stack = !Views_popup.stack_st and previous_open = !Views_popup.open_st in
+  and previous_stack = !Views_popup.stack_cells and previous_open = !Views_popup.open_cells in
   List.iter (fun scale ->
-    Views_popup.open_popups:=[];Views_popup.stack_st:=None;Views_popup.open_st:=None;
+    Views_popup.open_popups:=[];Views_popup.stack_cells := [];Views_popup.open_cells := [];
     let surface_cell = ref None and painted = ref [] and drawn_text = ref [] and inst_cell = ref None in
     let surface () = Option.get !surface_cell in
     let engine = lazy (Text_engine.create ~scene:(fun () -> Lui_host.scene (A.host (surface ())))
@@ -9026,7 +9026,7 @@ let () = with_test_entry (fun () ->
         (Views_state.Sset.elements (selected ())=["row-a";"row-b"]);
       expect "Selection updates replace checkbox identities" (find "header-checkbox"=header && find "row-a-checkbox"=first))
     ) [1.;2.];
-  Views_popup.open_popups:=previous_popups;Views_popup.stack_st:=previous_stack;Views_popup.open_st:=previous_open;
+  Views_popup.open_popups:=previous_popups;Views_popup.stack_cells:=previous_stack;Views_popup.open_cells:=previous_open;
   List.iter prerr_endline (List.rev !failures);
   check "Native table selection geometry, visibility and input" (!failures=[]);
   print_endline "native table selection geometry, visibility and input: OK")
@@ -9039,8 +9039,8 @@ let () =
       and previous_model = !Runtime.read_model
       and previous_flush = !Runtime.app_flush
       and previous_popups = !Views_popup.open_popups
-      and previous_stack = !Views_popup.stack_st
-      and previous_open = !Views_popup.open_st
+      and previous_stack = !Views_popup.stack_cells
+      and previous_open = !Views_popup.open_cells
       and previous_host_op = !Host.host_op in
       Fun.protect
         ~finally:(fun () ->
@@ -9048,8 +9048,8 @@ let () =
           Runtime.read_model := previous_model;
           Runtime.app_flush := previous_flush;
           Views_popup.open_popups := previous_popups;
-          Views_popup.stack_st := previous_stack;
-          Views_popup.open_st := previous_open;
+          Views_popup.stack_cells := previous_stack;
+          Views_popup.open_cells := previous_open;
           Host.host_op := previous_host_op)
         (fun () ->
           (Runtime.read_model :=
@@ -9071,8 +9071,8 @@ let () =
           List.iter
             (fun scale ->
               Views_popup.open_popups := [];
-              Views_popup.stack_st := None;
-              Views_popup.open_st := None;
+              Views_popup.stack_cells := [];
+              Views_popup.open_cells := [];
               let surface_cell = ref None and instance = ref None in
               let surface () = Option.get !surface_cell in
               let engine =
@@ -11426,17 +11426,17 @@ let () = with_test_entry (fun () ->
   in
   let previous_flush = !Runtime.app_flush
   and previous_popups = !Views_popup.open_popups
-  and previous_stack = !Views_popup.stack_st
-  and previous_open = !Views_popup.open_st in
+  and previous_stack = !Views_popup.stack_cells
+  and previous_open = !Views_popup.open_cells in
   Fun.protect ~finally:(fun () ->
     Runtime.app_flush:=previous_flush;
     Views_popup.open_popups:=previous_popups;
-    Views_popup.stack_st:=previous_stack;
-    Views_popup.open_st:=previous_open) (fun () ->
+    Views_popup.stack_cells:=previous_stack;
+    Views_popup.open_cells:=previous_open) (fun () ->
     List.iter (fun scale ->
       Views_popup.open_popups:=[];
-      Views_popup.stack_st:=None;
-      Views_popup.open_st:=None;
+      Views_popup.stack_cells := [];
+      Views_popup.open_cells := [];
       let host = Lui_host.create ~hooks:Lui_paint.default_hooks
         ~layout:(module Lui_layout)
         ~measure:(fun _ _ _ _ -> Some (80.*.scale,20.*.scale))
@@ -13342,7 +13342,7 @@ let () = with_test_entry (fun () ->
   and previous_flush= !Runtime.app_flush and previous_send= !Runtime.app_send
   and previous_editor= !Editor_state.st and previous_fields= !Editor_state.field_sigs_opt
   and previous_sources= !Editor_state.extra_sources and previous_sink= !Editor_sink.current
-  and previous_stack= !Views_popup.stack_st and previous_open= !Views_popup.open_st
+  and previous_stack= !Views_popup.stack_cells and previous_open= !Views_popup.open_cells
   and previous_popups= !Views_popup.open_popups
   and previous_pending= !Editor_state.structure_pending
   and previous_queue=Queue.copy Editor_state.pending_edit_actions
@@ -13356,7 +13356,7 @@ let () = with_test_entry (fun () ->
     Runtime.app_flush:=previous_flush;Runtime.app_send:=previous_send;
     Editor_state.st:=previous_editor;Editor_state.field_sigs_opt:=previous_fields;
     Editor_state.extra_sources:=previous_sources;Editor_sink.current:=previous_sink;
-    Views_popup.stack_st:=previous_stack;Views_popup.open_st:=previous_open;
+    Views_popup.stack_cells:=previous_stack;Views_popup.open_cells:=previous_open;
     Views_popup.open_popups:=previous_popups;
     Editor_state.structure_pending:=previous_pending;
     Queue.clear Editor_state.pending_edit_actions;
@@ -13372,8 +13372,8 @@ let () = with_test_entry (fun () ->
       let expect message condition=expect
         (Printf.sprintf "%s changed=%b typing=%b: %s" exit changed type_during_save message) condition in
       reset_view_state ();
-      Editor_state.extra_sources:=[];Views_popup.stack_st:=None;
-      Views_popup.open_st:=None;Views_popup.open_popups:=[];
+      Editor_state.extra_sources:=[];Views_popup.stack_cells := [];
+      Views_popup.open_cells := [];Views_popup.open_popups:=[];
       Editor_state.structure_pending:=false;Queue.clear Editor_state.pending_edit_actions;
       Editor_state.pending_edit_real:=0;
       Runtime.reload_current_view:=(fun () -> Js.Promise.resolve ());
