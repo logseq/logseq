@@ -157,7 +157,13 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
 (* ---------- tab strip ---------- *)
 
 let tab_strip st (leaf : L.leaf) =
-  if List.length leaf.tabs <= 1 then box ~key:"ts-empty" ~height:0 ~display:`none []
+  (* chrome stays invisible only for a single-tab leaf in an UNSPLIT
+     tree; once the tree splits every leaf shows its strip so its last
+     tab — and with it the split — can be closed *)
+  let leaf_count =
+    List.length (L.all_leaves (Runtime.signal_get st.Layout_state.layout))
+  in
+  if List.length leaf.tabs <= 1 && leaf_count <= 1 then box ~key:"ts-empty" ~height:0 ~display:`none []
   else
     row ~key:("tabs-" ^ string_of_int leaf.leaf_id)
       ~height:32 ~min_height:32 ~cross:`center ~gap:2
@@ -270,6 +276,9 @@ let blocks_body ~key scope (it : Sidebar_state.item) =
                @ (match it.Sidebar_state.kind, it.Sidebar_state.uuid with
                   | "page", Some uuid when it.Sidebar_state.linked_refs <> [] ->
                       [ Page.references_view ~page_uuid:uuid ~has_refs:true () ]
+                  | _, Some uuid when it.Sidebar_state.linked_refs <> [] ->
+                      [ Page.references_view ~page_uuid:uuid
+                          ~has_refs:(it.Sidebar_state.linked_refs <> []) () ]
                   | _ -> []))) ])
 
 let plugin_pane_renderer :

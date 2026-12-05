@@ -19,6 +19,7 @@ type t = {
      re-render even though the tree itself did not change *)
   gen : int Signal.state;
   mutable repo : string option;
+  mutable route_follow_once : bool;
   mutable restore_pending : bool;
 }
 
@@ -51,6 +52,9 @@ let restore st repo =
   in
   Runtime.signal_set st.layout layout;
   st.restore_pending <- false;
+  (* the restored active tab wins over the boot route: navigate the route
+     to it once instead of letting the route sync overwrite the tab *)
+  st.route_follow_once <- true;
   persist st
 
 (* the main leaf is the first leaf of column 0 — its content is the
@@ -202,6 +206,7 @@ let init (ms : Model.t Signal.signal) : t =
           layout = Signal.state owner (L.empty ());
           gen = Signal.state owner 0;
           repo = None;
+          route_follow_once = false;
           restore_pending = false;
         }
       in
@@ -213,7 +218,12 @@ let init (ms : Model.t Signal.signal) : t =
              (match m.Model.repo with
               | Some repo when st.repo <> Some repo -> restore st repo
               | _ -> ());
-             if st.repo <> None then sync_tab_from_route st m.Model.route));
+             if st.repo <> None then
+               if st.route_follow_once then begin
+                 st.route_follow_once <- false;
+                 follow_main_leaf st
+               end
+               else sync_tab_from_route st m.Model.route));
       st
 
 let ensure ms = init ms

@@ -75,7 +75,16 @@ let load_pane st leaf_id tab_id payload =
             | _ -> ());
            Js.Promise.resolve ())
 
+let seen_repo = ref None
+
 let ensure_loads st =
+  (* pane content is per-repo: a graph switch invalidates every cached
+     item, or panes would keep showing the previous graph's blocks *)
+  if st.Layout_state.repo <> !seen_repo then begin
+    seen_repo := st.Layout_state.repo;
+    Hashtbl.reset items;
+    Hashtbl.reset loading
+  end;
   let layout = Runtime.signal_get st.Layout_state.layout in
   let walk (leaf : L.leaf) =
     (* every tab loads, not only the active one: inactive tabs still need

@@ -1516,7 +1516,14 @@ let restore_right_sidebar st (m : Model.t) =
                  (fun p -> Layout_state.open_in_strip lst p)
                  (List.rev payloads);
                Ui_services.storage_remove right_sidebar_storage_key
-           | None -> ());
+           | None ->
+               (* no tiling layout mounted (native shell) — keep the
+                  legacy restore path so saved panes are not dropped *)
+               let current = Runtime.signal_get st.items in
+               let restored = Array.to_list items |> List.filter (fun (item : item) ->
+                 not (List.exists (fun (live : item) -> live.key = item.key) current)) in
+               set_items st (current @ restored);
+               persist_right_sidebar st);
           st.restoring := false
         end;
         Js.Promise.resolve ())
@@ -1638,7 +1645,7 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-let activate_page_ref _st ev ref_ =
+let activate_page_ref st ev ref_ =
   (* tiling gesture dispatcher (ADR 2026-12-05):
      plain click  — navigate the current tab (unchanged)
      shift        — open in the right strip
@@ -1662,7 +1669,9 @@ let activate_page_ref _st ev ref_ =
   end
   else if ev.Ui_services.shift then begin
     Page_ops.cancel_title_navigation ();
-    open_layout (fun lst _ -> Layout_state.open_in_strip lst (Layout_model.Page ref_));
+    (match !Layout_state.st_ref with
+     | Some lst -> Layout_state.open_in_strip lst (Layout_model.Page ref_)
+     | None -> open_ref st ref_);
     ensure_right_open ()
   end else
     Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
