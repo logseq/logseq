@@ -1178,15 +1178,18 @@ Plugins must already treat response headers as optional metadata; no migration
 is required. The status line, body streaming order, truncation behavior, and
 error handling for malformed bodies or missing response metadata are unchanged.
 
-## Native ordinary paste chord
+## Native ordinary paste has a single structured event path
 
-On native desktop, Cmd+V/Ctrl+V in an editing block now uses the same
-single-block clipboard insertion path as the native Paste menu. The web
-clipboard-event path is unchanged, and Cmd+Shift+V/Ctrl+Shift+V retains the
-same behavior. Structured clipboard transformations still belong to paste
-events where the platform supplies them; native applications that need those
-transformations should use the Edit menu paste command or a platform paste
-event when one becomes available.
+The native host synthesizes a clipboard `paste` event for the ordinary
+platform paste chord. The editor keydown handler does not perform a second
+asynchronous one-block paste for that same chord; the native Paste menu uses
+the same structured paste pipeline as the event path. Block-shaped markdown
+and internal Logseq clipboard payloads paste as outliner structure once,
+while plain text still splices at the caret. Shift+platform-modifier+V
+remains the explicit one-block text paste command. Downstream keymap code
+must not reintroduce a keydown paste fallback for the ordinary chord on the
+native host; doing so races the synthesized paste event and can overwrite or
+duplicate structured inserts.
 
 ## Plugin popup fallback placement and Escape evacuation
 
@@ -1278,17 +1281,3 @@ and notification presentation remain with the platform shell. Both require the
 `success`, `warning`, or `error` and resolves with a host notification key.
 These operations are intended for interaction completions such as copy/export
 feedback; they are not a general imperative DOM channel.
-
-## Native ordinary paste has a single structured event path
-
-The native host already synthesizes a clipboard `paste` event for the ordinary
-platform paste chord. The editor keydown handler no longer performs a second
-asynchronous one-block paste for that same chord; the native Paste menu now
-uses the same structured paste pipeline as the event path. This changes only
-redundant native input delivery: block-shaped markdown and internal Logseq
-clipboard payloads paste as outliner structure once, while plain text still
-splices at the caret. Shift+platform-modifier+V remains the explicit
-one-block text paste command. Downstream keymap code must not reintroduce a
-keydown paste fallback for the ordinary chord on the native host; doing so
-races the synthesized paste event and can overwrite or duplicate structured
-inserts.
