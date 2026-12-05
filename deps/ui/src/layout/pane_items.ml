@@ -54,6 +54,16 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
              collapsed = false;
              page_ref = None;
            })
+  | L.Sidebar_item key ->
+      (* passthrough kinds keep their content in the legacy item list —
+         the strip pane is a view onto that entry *)
+      Js.Promise.resolve
+        (match !Sidebar_state.st_ref with
+         | Some sst ->
+             List.find_opt
+               (fun (it : Sidebar_state.item) -> it.Sidebar_state.key = key)
+               (Runtime.signal_get sst.Sidebar_state.items)
+         | None -> None)
   | L.Home | L.Plugin _ | L.Browser _ | L.Terminal _ ->
       Js.Promise.resolve None
 

@@ -24,6 +24,7 @@ type payload =
   | Help
   | Home
   | Search of string
+  | Sidebar_item of string (* legacy item key — passthrough kinds like shortcut-settings *)
 
 type tab = {
   tab_id : id;
@@ -470,6 +471,7 @@ let payload_to_json p =
   | Help -> {|["help"]|}
   | Home -> {|["home"]|}
   | Search q -> Printf.sprintf {|["search",%s]|} (js_str q)
+  | Sidebar_item k -> Printf.sprintf {|["sidebar-item",%s]|} (js_str k)
 
 let payload_of_json arr =
   let strs =
@@ -486,6 +488,7 @@ let payload_of_json arr =
   | [ "help" ] -> Some Help
   | [ "home" ] -> Some Home
   | [ "search"; q ] -> Some (Search q)
+  | [ "sidebar-item"; k ] -> Some (Sidebar_item k)
   | _ -> None
 
 let version = 1

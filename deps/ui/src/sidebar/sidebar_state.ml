@@ -888,7 +888,7 @@ let layout_payload_of_item (item : item) =
   | "contents-root" -> Some Layout_model.Contents
   | "help" -> Some Layout_model.Help
   | "search" -> Some (Layout_model.Search item.title)
-  | _ -> None
+  | _ -> Some (Layout_model.Sidebar_item item.key)
 
 let open_in_layout_strip (item : item) =
   match !Layout_state.st_ref, layout_payload_of_item item with
@@ -898,8 +898,20 @@ let open_in_layout_strip (item : item) =
   | _ -> false
 
 let push_item st it =
-  if open_in_layout_strip it then ()
-  else
+  (* passthrough kinds (shortcut-settings, rtc, …) keep their entry in the
+     legacy item list as the content store AND open a strip pane keyed to
+     it; natively-mapped payloads (page/block/contents/help/search) live
+     only in the layout strip *)
+  let passthrough =
+    match layout_payload_of_item it with
+    | Some (Layout_model.Sidebar_item _) -> true
+    | _ -> false
+  in
+  if (not passthrough) && open_in_layout_strip it then ()
+  else begin
+  (match passthrough, layout_payload_of_item it, !Layout_state.st_ref with
+   | true, Some p, Some lst -> Layout_state.open_in_strip lst p
+   | _ -> ());
   let items = Runtime.signal_get st.items in
   match List.find_opt (fun (current : item) -> current.key = it.key) items with
   | Some current ->
@@ -918,6 +930,7 @@ let push_item st it =
     (* cljs sidebar-add-block! conses the entry — newest pane is on
        TOP of the sidebar item list, not appended at the bottom *)
     set_items st (it :: items)
+  end
   end
 
 (* cljs sidebar-add-block! :search — a cmdk-block pane pinned to the

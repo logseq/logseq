@@ -57,6 +57,7 @@ let payload_title item payload =
       | L.Plugin (id, _) -> id
       | L.Browser url -> url
       | L.Terminal _ -> "terminal"
+      | L.Sidebar_item key -> key
       | L.Page _ | L.Block _ -> "...")
 
 let close_btn ~key ~on_press =
@@ -304,6 +305,27 @@ let pane_body _st (leaf : L.leaf) (tab : L.tab) =
   | L.Terminal s ->
       box ~key ~grow:1. ~padding:16
         [ text ~value:("Terminal pane (native desktop only): " ^ s) [] ]
+  | L.Sidebar_item item_key -> (
+      (* passthrough kinds: the legacy items list is the live content
+         model — read it reactively instead of the async pane cache, so
+         collapse/edits in the entry stay in sync *)
+      match !Sidebar_state.st_ref with
+      | Some sst -> (
+          match
+            List.find_opt
+              (fun (it : Sidebar_state.item) -> it.Sidebar_state.key = item_key)
+              (Runtime.signal_get sst.Sidebar_state.items)
+          with
+          | Some it ->
+              let repo = Runtime.repo () in
+              ensure_source ~scope ~repo it.Sidebar_state.blocks;
+              scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0
+                ~style_class:"scrollbar-spacing"
+                ~accessibility_identifier:(Printf.sprintf "pscroll-%d-%d" leaf.leaf_id tab.tab_id)
+                ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
+                [ Right_sidebar_view.item_body sst 0 it ]
+          | None -> box ~key ~grow:1. [])
+      | None -> box ~key ~grow:1. [])
   | _ -> (
       match Pane_items.find_item leaf.leaf_id tab.tab_id with
       | Some it ->

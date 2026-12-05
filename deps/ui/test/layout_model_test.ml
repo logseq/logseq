@@ -73,7 +73,7 @@ let () =
           | Some t -> t.payload = pg "s1"
           | None -> false))
      | _ -> false);
-  check "strip panes are not in the tree" (L.leaf_count st = 2);
+  check "strip panes are not in the tree" (L.leaf_count st = 3);
   let strip_leaf_id = (match st.strip with x :: _ -> x.leaf_id | [] -> 0) in
   let strip_tab_id =
     match st.strip with

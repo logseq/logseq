@@ -770,10 +770,16 @@ let test_help () =
   let saved=Runtime.signal_get st.Sidebar_state.items in
   let was_open=(Signal.get ms).Model.right_sidebar_open in
   let previous_read= !Runtime.read_model in
+  let saved_strip=(match !Layout_state.st_ref with
+    | Some lst -> (Runtime.signal_get lst.Layout_state.layout).Layout_model.strip
+    | None -> []) in
   Runtime.read_model:=(fun () -> Signal.get ms);
   Fun.protect ~finally:(fun () ->
     Runtime.read_model:=previous_read;
     Sidebar_state.set_items st saved;
+    (match !Layout_state.st_ref with
+     | Some lst -> Layout_state.apply lst (fun l -> { l with Layout_model.strip = saved_strip })
+     | None -> ());
     if (Signal.get ms).Model.help_open then send Action.Help_toggle;
     if (Signal.get ms).Model.right_sidebar_open<>was_open then send Action.Toggle_right_sidebar;
     Runtime.flush ()) (fun () ->
@@ -1513,9 +1519,11 @@ let async_checks () =
   check "worker fav item rendered"
     (find_where (fun n -> has_tok n "favorite-item") <> []);
   at_least "text:\"Fav Page\"" 1;
-  let st = sidebar_st () in
-  let items = Signal.get_state st.Sidebar_state.items in
-  check "right sidebar items non-empty" (items <> []);
+  (match !Layout_state.st_ref with
+   | Some lst ->
+       check "right sidebar strip panes non-empty"
+         ((Runtime.signal_get lst.Layout_state.layout).Layout_model.strip <> [])
+   | None -> check "right sidebar strip panes non-empty" false);
   (* views table: snapshots -> view ents -> view-data -> rows/props
      -> render *)
   (match !views_session with
