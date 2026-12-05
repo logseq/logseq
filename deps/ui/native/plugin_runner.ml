@@ -191,23 +191,46 @@ let text_state_event_args = function
   | Json.Object [ "value", Json.String _ ] -> true
   | _ -> false
 
+(* Network chunks are a byte-stream segmentation, not discrete semantic
+   events. When transport outruns the serialized runtime, adjacent queued
+   chunks for the same stream callback can be concatenated without changing
+   ordering or content; this keeps large progressive responses from turning
+   into one plugin invocation per socket read. *)
+let network_chunk_parts args =
+  match Json.get "type" args, Json.get "streamId" args, Json.get "chunk" args with
+  | Some (Json.String "chunk"), Some (Json.Number stream_id), Some (Json.String chunk) ->
+      Some (stream_id, chunk)
+  | _ -> None
+
+let network_chunk_with args chunk =
+  match args with
+  | Json.Object fields ->
+      Json.Object
+        (List.map
+           (fun (key, value) ->
+             if key = "chunk" then key, Json.String chunk else key, value)
+           fields)
+  | _ -> args
+
 let invoke_event ?writes runner ~slot ~args services reads =
   (Ui_services.get ()).assert_owner ();
   if not (current runner) then Ui_task.resolve (Error Cancelled)
   else if runner.busy || runner.queued_events <> [] then
     (* Event invocations never drop on contention: discrete events queue
-       FIFO. Text-input changes are different — they synchronize a value,
-       not a keystroke count — so an undelivered queued value for the same
-       callback is superseded by the newest value, but only inside the
-       contiguous tail run of text events: superseding across an
-       intervening discrete event (a submit, a click) would reorder the
-       newer value ahead of it, and the discrete handler would read a
-       draft the user had not yet typed when they acted. Values typed
-       after Enter must land behind the submit, not before it. *)
+       FIFO. Continuous state/byte-stream events are different: text input
+       synchronizes the newest value rather than a keystroke count, and
+       adjacent network chunks concatenate without changing stream order.
+       A text value is superseded only inside the contiguous tail run of
+       text events: superseding across an intervening discrete event (a
+       submit, a click) would reorder the newer value ahead of it, and the
+       discrete handler would read a draft the user had not yet typed when
+       they acted. Values typed after Enter must land behind the submit,
+       not before it. Coalescing those undelivered events preserves their
+       semantics without letting fast producers build an unbounded
+       invocation backlog behind the serialized QuickJS runtime. *)
     Ui_task.create (fun ~resolve ~reject:_ ->
       let superseded, queued =
-        if not (text_state_event_args args) then None, runner.queued_events
-        else
+        if text_state_event_args args then
           (* Supersede only when the queue's tail entry is itself a
              same-slot text sync: replacing within the contiguous tail
              run preserves ordering with any discrete events (submit,
@@ -221,11 +244,28 @@ let invoke_event ?writes runner ~slot ~args services reads =
               (Some queued_resolve,
                List.rev ((slot, args, writes, services, reads, resolve) :: rev_rest))
           | _ -> None, runner.queued_events
+        else
+          match network_chunk_parts args, List.rev runner.queued_events with
+          | Some (stream_id, chunk),
+            (queued_slot, queued_args, queued_writes, queued_services, queued_reads, queued_resolve) :: rest_rev
+            when queued_slot = slot ->
+              (match network_chunk_parts queued_args with
+               | Some (queued_stream_id, queued_chunk)
+                 when queued_stream_id = stream_id
+                   && String.length queued_chunk + String.length chunk <= max_string_bytes ->
+                   let merged_args =
+                     network_chunk_with queued_args (queued_chunk ^ chunk)
+                   in
+                   (Some queued_resolve,
+                    List.rev_append rest_rev
+                      [queued_slot, merged_args, queued_writes, queued_services, queued_reads, resolve])
+               | _ -> None, runner.queued_events)
+          | _ -> None, runner.queued_events
       in
       match superseded with
       | Some queued_resolve ->
           queued_resolve (program []);
-          Printf.eprintf "[plugin:%s] text input event coalesced (slot=%d depth=%d)\n%!" runner.id slot
+          Printf.eprintf "[plugin:%s] continuous event coalesced (slot=%d depth=%d)\n%!" runner.id slot
             (List.length runner.queued_events);
           runner.queued_events <- queued
       | None ->

@@ -1179,3 +1179,32 @@ same behavior. Structured clipboard transformations still belong to paste
 events where the platform supplies them; native applications that need those
 transformations should use the Edit menu paste command or a platform paste
 event when one becomes available.
+
+## Plugin popup fallback placement and Escape evacuation
+
+Plugin popup surfaces no longer fall back to the fullscreen `Cover` placement
+when neither an explicit rect anchor nor a toolbar anchor target exists. They
+remain popovers and receive a deterministic point placement inside the
+viewport instead. This prevents a missing anchor from stretching plugin UI
+across the window and removing every outside-press dismissal path.
+
+Escape is now host-owned dismissal for plugin popups: the host closes the
+popup before delivering the same key event to the plugin. Plugins must not
+rely on being able to veto Escape, and they already could not synchronously
+return a consume flag through the serialized QuickJS event path. Other key
+strokes keep their existing capture behavior. No plugin migration is
+required.
+
+## Larger and coalesced plugin stream chunks
+
+Progressive `logseq.Network.fetchStream` chunk events may now carry up to
+32 KiB rather than 8 KiB. When network delivery outruns the serialized
+plugin runtime, the host may also concatenate adjacent undelivered `chunk`
+events for the same stream callback before invocation. Event ordering and
+the concatenated byte sequence are unchanged; only transport segmentation
+changes. Network chunks have never guaranteed socket-read boundaries, so
+consumers must already append `chunk` strings in order and must not treat an
+individual event as a semantic frame. `response` still precedes all chunks,
+`done` or `error` still terminates the stream, and cancellation and total
+stream budgets are unchanged. Older hosts simply deliver smaller chunks; no
+plugin migration is required.

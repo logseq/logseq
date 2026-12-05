@@ -998,7 +998,13 @@ let plugin_popup_overlay ctx =
                  | Some target ->
                      Some (Anchor { side = `below; source = Target target;
                        align = `end_; offset = 4.; align_offset = 0. }), None
-                 | None -> Some Cover, None) in
+                 | None ->
+                     (* Never degrade a plugin popup to Cover: Cover stretches
+                        across the viewport, leaving no outside press to dismiss
+                        it. A plugin surface is always a popover; absent every
+                        anchor, place it deterministically inside the viewport. *)
+                     let width = Ui_services.dom_viewport_width () in
+                     Some (At (Float.max 8. (width -. 316.), 64.)), None) in
         let frame =
           popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
             ~role:`dialog
