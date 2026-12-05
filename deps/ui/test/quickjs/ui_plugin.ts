@@ -24,8 +24,10 @@ void logseq.ready(async () => {
     }
   )
   await logseq.App.registerShortcut(
-    { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'mod+shift+k' },
-    () => []
+    { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'ctrl+alt+a' },
+    () => {
+      text.value = 'shortcut'
+    }
   )
   const events = logseq.state('none')
   /* a repeating kind must still re-render: append a sequence number so

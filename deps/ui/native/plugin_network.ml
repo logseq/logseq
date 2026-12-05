@@ -185,7 +185,161 @@ let transport_error_text error =
   let text = if error = "" then "network request failed" else error in
   if utf8_byte_length text > 512 then utf8_prefix text 512 else text
 
-let run_stream stream request =
+
+type utf8_scan =
+  | Utf8_complete
+  | Utf8_incomplete of int
+  | Utf8_invalid
+
+(* Incremental UTF-8 validation. The scanner returns the byte index at
+   which a well-formed prefix ends when the final scalar is split across
+   transport chunks; malformed input is distinguished from that ordinary
+   streaming condition. *)
+let scan_utf8 text =
+  let length = String.length text in
+  let byte index = Char.code text.[index] in
+  let continuation index =
+    let code = byte index in
+    code >= 0x80 && code <= 0xbf
+  in
+  let rec loop index =
+    if index >= length then Utf8_complete
+    else
+      let code = byte index in
+      if code < 0x80 then loop (index + 1)
+      else if code >= 0xc2 && code <= 0xdf then
+        if index + 2 > length then Utf8_incomplete index
+        else if continuation (index + 1) then loop (index + 2)
+        else Utf8_invalid
+      else if code = 0xe0 then
+        if index + 3 > length then Utf8_incomplete index
+        else if byte (index + 1) >= 0xa0 && byte (index + 1) <= 0xbf
+                && continuation (index + 2)
+        then loop (index + 3)
+        else Utf8_invalid
+      else if (code >= 0xe1 && code <= 0xec) || (code >= 0xee && code <= 0xef) then
+        if index + 3 > length then Utf8_incomplete index
+        else if continuation (index + 1) && continuation (index + 2) then loop (index + 3)
+        else Utf8_invalid
+      else if code = 0xed then
+        if index + 3 > length then Utf8_incomplete index
+        else if byte (index + 1) >= 0x80 && byte (index + 1) <= 0x9f
+                && continuation (index + 2)
+        then loop (index + 3)
+        else Utf8_invalid
+      else if code = 0xf0 then
+        if index + 4 > length then Utf8_incomplete index
+        else if byte (index + 1) >= 0x90 && byte (index + 1) <= 0xbf
+                && continuation (index + 2) && continuation (index + 3)
+        then loop (index + 4)
+        else Utf8_invalid
+      else if code >= 0xf1 && code <= 0xf3 then
+        if index + 4 > length then Utf8_incomplete index
+        else if continuation (index + 1) && continuation (index + 2)
+                && continuation (index + 3)
+        then loop (index + 4)
+        else Utf8_invalid
+      else if code = 0xf4 then
+        if index + 4 > length then Utf8_incomplete index
+        else if byte (index + 1) >= 0x80 && byte (index + 1) <= 0x8f
+                && continuation (index + 2) && continuation (index + 3)
+        then loop (index + 4)
+        else Utf8_invalid
+      else Utf8_invalid
+  in
+  loop 0
+
+let status_of_header_block raw =
+  match String.split_on_char '\n' raw with
+  | status_line :: _ ->
+      let parts = List.filter (( <> ) "") (String.split_on_char ' ' (String.trim status_line)) in
+      (match parts with
+       | version :: status :: _ when String.length version >= 5 && String.sub version 0 5 = "HTTP/" ->
+           int_of_string_opt status
+       | _ -> None)
+  | [] -> None
+
+let run_stream_progressive stream request =
+  let failed = ref false in
+  let response_emitted = ref false in
+  let truncated = ref false in
+  let body_bytes = ref 0 in
+  let utf8_tail = ref "" in
+  let fail text =
+    if not !failed then begin
+      failed := true;
+      emit stream "error" [ "error", Json.String text ]
+    end
+  in
+  let emit_body_text text =
+    if text <> "" && not !failed && not !truncated then begin
+      let remaining = max_network_stream_bytes - !body_bytes in
+      let allowed = utf8_prefix text remaining in
+      body_bytes := !body_bytes + String.length allowed;
+      List.iter
+        (fun chunk -> emit stream "chunk" [ "chunk", Json.String chunk ])
+        (utf8_chunks allowed max_network_stream_chunk_bytes);
+      if String.length text > String.length allowed then truncated := true
+    end
+  in
+  let on_headers raw =
+    if not !failed then
+      match status_of_header_block raw with
+      | Some status when status >= 100 && status < 200 -> ()
+      | Some status ->
+          let headers = Lui_plugin_fetch.Private.parse_headers raw in
+          if not (valid_response_status status) || not (valid_response_headers headers) then
+            fail "invalid response metadata"
+          else begin
+            response_emitted := true;
+            emit stream "response"
+              [ "status", Json.Number (float_of_int status)
+              ; "headers", network_headers_value headers
+              ]
+          end
+      | None -> fail "invalid response metadata"
+  in
+  let on_chunk wire_chunk =
+    if not !failed && not !truncated then begin
+      let data = !utf8_tail ^ wire_chunk in
+      match scan_utf8 data with
+      | Utf8_invalid ->
+          utf8_tail := "";
+          fail "response body is not valid UTF-8"
+      | Utf8_complete ->
+          utf8_tail := "";
+          emit_body_text data
+      | Utf8_incomplete cut ->
+          utf8_tail := String.sub data cut (String.length data - cut);
+          if cut > 0 then emit_body_text (String.sub data 0 cut)
+    end
+  in
+  let result =
+    Plugin_stream_transport.perform
+      ~url:request.network_url
+      ~meth:request.network_method
+      ~headers:(List.map (fun (name, value) -> name ^ ": " ^ value) request.network_headers)
+      ~body:(Option.value ~default:"" request.network_body)
+      ~timeout_ms:(Int64.of_int network_stream_timeout_ms)
+      ~on_headers ~on_chunk
+  in
+  (match result with
+   | Error error ->
+       if not !failed then emit stream "error" [ "error", Json.String (transport_error_text error) ]
+   | Ok _ ->
+       if not !failed then begin
+         if !utf8_tail <> "" then
+           emit stream "error" [ "error", Json.String "response body is not valid UTF-8" ]
+         else begin
+           if not !response_emitted then
+             emit stream "error" [ "error", Json.String "missing response headers" ]
+           else
+             emit stream "done" [ "truncated", Json.Bool !truncated ]
+         end
+       end);
+  remove_stream stream
+
+let run_stream_buffered stream request =
   let lui_request =
     { (Lui_plugin_fetch.request request.network_url) with
       meth = request.network_method
@@ -227,6 +381,11 @@ let run_stream stream request =
         emit stream "done" [ "truncated", Json.Bool truncated ];
         remove_stream stream
       end
+
+
+let run_stream stream request =
+  if Plugin_stream_transport.available () then run_stream_progressive stream request
+  else run_stream_buffered stream request
 
 let fetch_stream plugin request =
   match validate_network_request request with

@@ -184,18 +184,46 @@ let invoke_event_now ?writes runner ~slot ~args services reads =
       let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
       perform ~event_args:args runner ~read_only:false invocation callback
 
+let text_state_event_args = function
+  | Json.Object [ "value", Json.String _ ] -> true
+  | _ -> false
+
 let invoke_event ?writes runner ~slot ~args services reads =
   (Ui_services.get ()).assert_owner ();
   if not (current runner) then Ui_task.resolve (Error Cancelled)
   else if runner.busy || runner.queued_events <> [] then
-    (* event invocations never drop on contention: they queue FIFO and
-       resolve when the flush reaches them — user-driven surface events
-       keep their order behind advisory change events *)
+    (* Event invocations never drop on contention: discrete events queue
+       FIFO. Text-input changes are different — they synchronize a value,
+       not a keystroke count — so an undelivered queued value for the same
+       callback is superseded by the newest value. This preserves ordering
+       semantics without letting fast typing build an unbounded invocation
+       backlog behind the serialized QuickJS runtime. *)
     Ui_task.create (fun ~resolve ~reject:_ ->
-      Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
-        (List.length runner.queued_events + 1);
-      runner.queued_events <-
-        runner.queued_events @ [slot, args, writes, services, reads, resolve])
+      let superseded, queued =
+        if not (text_state_event_args args) then None, runner.queued_events
+        else
+          let rec scan before = function
+            | [] -> None, List.rev before
+            | ((queued_slot, queued_args, _, _, _, queued_resolve) as entry) :: rest ->
+                if queued_slot = slot && text_state_event_args queued_args then
+                  (Some queued_resolve,
+                   List.rev_append before
+                     ((slot, args, writes, services, reads, resolve) :: rest))
+                else scan (entry :: before) rest
+          in
+          scan [] runner.queued_events
+      in
+      match superseded with
+      | Some queued_resolve ->
+          queued_resolve (program []);
+          Printf.eprintf "[plugin:%s] text input event coalesced (slot=%d depth=%d)\n%!" runner.id slot
+            (List.length runner.queued_events);
+          runner.queued_events <- queued
+      | None ->
+          Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
+            (List.length runner.queued_events + 1);
+          runner.queued_events <-
+            runner.queued_events @ [slot, args, writes, services, reads, resolve])
   else invoke_event_now ?writes runner ~slot ~args services reads
 
 let has_subscription runner kind =

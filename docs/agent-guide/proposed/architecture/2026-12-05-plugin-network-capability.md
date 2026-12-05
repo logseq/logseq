@@ -84,22 +84,23 @@ logically cancels its streams and suppresses their events; the buffered v1
 transport cannot abort an already-running libcurl operation, so the underlying
 request still runs until completion or timeout.
 
-## Streaming transport limitation
+## Streaming transport
 
-The event-facing lifecycle is streaming, but v1 transport is not incrementally
-read from the wire. The platform HTTP service currently exposes libcurl only as
-a buffered `perform` operation. The host therefore waits for the complete
-response body, then emits bounded protocol chunks in order. The transport's own
-hard stop is 32 MiB, so an oversized response cannot grow without bound even
-though it may be discarded after the smaller plugin-facing cap is enforced.
-This preserves the
-correct streaming API and invocation lifetime without falsely claiming network
-incrementality. When `Lui_plugin_fetch` exposes a progressive callback, the host
-can emit chunks as bytes arrive without changing the plugin SDK.
+The event-facing lifecycle is streaming and, on the POSIX libcurl backends,
+the transport is incrementally read from the wire. The host's progressive
+libcurl transport releases the OCaml runtime around `curl_easy_perform` and
+re-enters it only inside libcurl's header and write callbacks. Header blocks
+produce the serialized `response` event; body bytes are incrementally decoded
+as UTF-8, split on scalar boundaries into at most 8 KiB protocol chunks, and
+emitted as those bytes arrive. Stream events are bounded by the 1 MiB stream
+budget, so the serialized invocation backlog is bounded even when a plugin is
+slow to consume events. The transport retains a 32 MiB hard stop as a last
+line of defense.
 
-This limitation matters for perceived time-to-first-token in LLM chat, but not
-for correctness: plugins still process output incrementally after the response
-is available, and memory/bridge bounds remain enforced.
+Platforms without the progressive transport use the original buffered
+`Lui_plugin_fetch.perform` transport. In that case the host waits for the
+complete response body and then emits the same bounded protocol chunks in
+order. This fallback does not change the plugin SDK or event contract.
 
 ## Security notes
 
