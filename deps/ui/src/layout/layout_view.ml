@@ -203,7 +203,7 @@ let tab_strip st (leaf : L.leaf) =
   if List.length leaf.tabs <= 1 && leaf_count <= 1 then box ~key:"ts-empty" ~height:0 ~display:`none []
   else
     row ~key:("tabs-" ^ string_of_int leaf.leaf_id)
-      ~height:32 ~min_height:32 ~cross:`center ~gap:2
+      ~height:32 ~min_height:32 ~cross:`center ~gap:2 ~shrink:0.
       ~padding_horizontal:4
       ~style_class:"ls-tab-strip"
       ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
