@@ -182,15 +182,19 @@
        (when (and property (or (and many? reset-property-values) (nil? value'))) ; delete property from this block
          (outliner-op/remove-block-property! block-id property-ident))
 
-       (let [set-property! (fn [value]
-                             (if (and (= :number property-type) (some? value))
-                               (outliner-op/batch-set-property! [block-id] property-ident value
-                                                                {:entity-id? (true? entity-id?)})
-                               (outliner-op/set-block-property! block-id property-ident
-                                                                (convert-json-and-string property-type value))))
-             values (if (sequential? value') value' [value'])]
-         (doseq [value values]
-           (set-property! value)))))))
+       ;; `nil` already ran remove-block-property! above. Calling set with nil
+       ;; would queue a second remove in the same transact and retract the
+       ;; empty-placeholder that keeps a default from being re-applied.
+       (when (some? value')
+         (let [set-property! (fn [value]
+                               (if (and (= :number property-type) (some? value))
+                                 (outliner-op/batch-set-property! [block-id] property-ident value
+                                                                  {:entity-id? (true? entity-id?)})
+                                 (outliner-op/set-block-property! block-id property-ident
+                                                                  (convert-json-and-string property-type value))))
+               values (if (sequential? value') value' [value'])]
+           (doseq [value values]
+             (set-property! value))))))))
 
 (defn db-based-save-block-properties!
   [block properties & {:keys [page-id plugin schema reset-property-values entity-id?]}]
