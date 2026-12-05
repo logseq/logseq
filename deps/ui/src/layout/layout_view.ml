@@ -77,10 +77,30 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
       let origin = ref None and dragged = ref false in
       let request = Ui_effect.request () in
       let measure key = Ui_services.dom_measure_rect key in
-      let drop x y =
-        let ticket = Ui_effect.issue request in
-        let current () = Ui_effect.is_current request ticket in
-        let layout = Runtime.signal_get st.Layout_state.layout in
+      let rec try_reorder x y layout =
+        let tabs = leaf.L.tabs in
+        let ttasks =
+          List.map (fun (tb : L.tab) ->
+            measure (Printf.sprintf "tab-%d-%d" leaf.leaf_id tb.tab_id)) tabs
+        in
+        Ui_effect.task ~scope:context.Lui_ui.ui_scope
+          (Ui_task.all (Array.of_list ttasks))
+          ~ok:(fun trects ->
+            let on_strip =
+              Array.exists (fun (tleft, ttop, twidth, theight) ->
+                x >= tleft -. 4. && x <= tleft +. twidth +. 4.
+                && y >= ttop -. 4. && y <= ttop +. theight +. 4.) trects
+            in
+            if on_strip then begin
+              let before = ref (-1) in
+              Array.iteri (fun i (tleft, _, twidth, _) ->
+                if x < tleft +. twidth /. 2. && !before = -1 then
+                  before := (List.nth tabs i).L.tab_id) trects;
+              Layout_state.reorder st leaf.leaf_id tab.tab_id !before
+            end
+            else drop_leaves x y layout)
+          ~error:(fun _ -> ())
+      and drop_leaves x y layout =
         let leaves = L.all_leaves layout in
         let tasks =
           List.map (fun (lf : L.leaf) -> measure (Printf.sprintf "leaf-%d" lf.leaf_id)) leaves
@@ -95,25 +115,7 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
               match !hit with
               | None -> ()
               | Some (target, left, top, width, height) ->
-                  if target.L.leaf_id = leaf.L.leaf_id then begin
-                    let tabs = target.L.tabs in
-                    let ttasks =
-                      List.map (fun (tb : L.tab) ->
-                        measure (Printf.sprintf "tab-%d-%d" leaf.leaf_id tb.tab_id)) tabs
-                    in
-                    Ui_effect.task ~scope:context.Lui_ui.ui_scope
-                      (Ui_task.all (Array.of_list ttasks))
-                      ~ok:(fun trects ->
-                        if current () then begin
-                          let before = ref (-1) in
-                          Array.iteri (fun i (tleft, _, twidth, _) ->
-                            if x < tleft +. twidth /. 2. && !before = -1 then
-                              before := (List.nth tabs i).L.tab_id) trects;
-                          Layout_state.reorder st leaf.leaf_id tab.tab_id !before
-                        end)
-                      ~error:(fun _ -> ())
-                  end
-                  else begin
+                  if target.L.leaf_id <> leaf.L.leaf_id then begin
                     let fx = if width > 0. then (x -. left) /. width else 0.5 in
                     let fy = if height > 0. then (y -. top) /. height else 0.5 in
                     if fx >= 0.25 && fx <= 0.75 && fy >= 0.25 && fy <= 0.75 then
@@ -144,7 +146,7 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
             let started = !origin in
             origin := None;
             match started with
-            | Some _ when !dragged -> drop d.x d.y
+            | Some _ when !dragged -> try_reorder d.x d.y (Runtime.signal_get st.Layout_state.layout)
             | Some _ ->
                 (* pointer capture retargets the click away from the inner
                    button, so activation is handled here instead of on_press *)
