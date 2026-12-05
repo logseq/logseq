@@ -6561,6 +6561,10 @@ let () =
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
   let frame = ref 0 in
   let test_last_activity = ref (0, 0.) in
+  (* In-flight scripted drag: press-and-hold, then one move step per host
+     tick so activation timers and hit-testing see the same event cadence
+     as hardware input. Wall-clock only paces the injection itself. *)
+  let test_drag = ref None in
   let run_test_command ~idle =
     let open Host_test_control in
     let enqueue kind =
@@ -6620,6 +6624,34 @@ let () =
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         for _ = 1 to count do enqueue (Mouse_wheel (0., dy)) done;
         Some input_reply
+    | Drag (x1, y1, x2, y2, steps, hold_ms) ->
+        let backing = !backing_scale in
+        let sx x = x /. backing and sy y = y /. backing in
+        (match !test_drag with
+         | None ->
+             let x = sx x1 and y = sy y1 in
+             enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+             enqueue (Mouse_button_down { x; y; button = 1; clicks = 1 });
+             test_drag := Some (perf_s (), 1);
+             None
+         | Some (pressed, step) ->
+             let held_ms = (perf_s () -. pressed) *. 1000. in
+             if held_ms < float_of_int hold_ms then None
+             else if step <= steps then begin
+               let t = float_of_int step /. float_of_int steps in
+               let x = sx (x1 +. ((x2 -. x1) *. t))
+               and y = sy (y1 +. ((y2 -. y1) *. t)) in
+               enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               test_drag := Some (pressed, step + 1);
+               None
+             end
+             else begin
+               let x = sx x2 and y = sy y2 in
+               enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
+               test_drag := None;
+               Some input_reply
+             end)
     | Navigate path ->
         Native_embed.with_entry_lock (fun () ->
           Ui_services.nav_set_hash (Runtime.nav_hash path));
