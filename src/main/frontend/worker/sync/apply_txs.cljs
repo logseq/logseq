@@ -1634,11 +1634,11 @@
           root (d/entity @conn root-ref)
           tx-data (when root
                     (seq (outliner-recycle/restore-tx-data @conn root)))]
-      (when-not tx-data
-        (invalid-rebase-op! op {:args args
-                                :reason :invalid-restore-target}))
-      (ldb/transact! conn tx-data
-                     {:outliner-op :restore-recycled}))
+      (if tx-data
+        (ldb/transact! conn tx-data {:outliner-op :restore-recycled})
+        (when-not (and (:block/uuid root) (not (ldb/recycled? root)))
+          (invalid-rebase-op! op {:args args
+                                  :reason :invalid-restore-target}))))
 
     :recycle-delete-permanently
     (let [[root-id] args

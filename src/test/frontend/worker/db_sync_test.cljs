@@ -4366,8 +4366,8 @@
                    (get-in forward-outliner-ops [0 1 0])))
             (is (seq inverse-outliner-ops))))))))
 
-(deftest delete-page-rewrites-node-refs-and-semantic-undo-redo-test
-  (testing "moving a page to recycle rewrites node refs and semantic undo/redo restores and reapplies them"
+(deftest delete-page-preserves-node-refs-through-semantic-undo-redo-test
+  (testing "page links survive recycling, undo, and redo"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks [{:page {:block/title "Delete Me"}}
                                     {:page {:block/title "Ref Page"}
@@ -4379,50 +4379,27 @@
           ref-block (db-test/find-block-by-content @conn "seed")
           ref-block-uuid (:block/uuid ref-block)
           node-ref-content (str "ref " (page-ref/->page-ref page-uuid))
-          title-content "ref Delete Me"]
+          assert-state (fn [recycled?]
+                         (let [page (d/entity @conn page-id)
+                               ref (d/entity @conn [:block/uuid ref-block-uuid])]
+                           (is (= recycled? (ldb/recycled? page)))
+                           (is (= node-ref-content (:block/raw-title ref)))
+                           (is (contains? (set (map :db/id (:block/refs ref))) page-id))))]
       (with-datascript-conns conn client-ops-conn
         (fn []
           (ldb/transact! conn [{:db/id (:db/id ref-block)
                                 :block/title node-ref-content
                                 :block/refs #{page-id}}])
           (outliner-page/delete! conn page-uuid {})
-          (let [{:keys [tx-id forward-outliner-ops inverse-outliner-ops]}
-                (->> (#'sync-apply/pending-txs test-repo)
+          (let [tx-id (->> (#'sync-apply/pending-txs test-repo)
                      (filter #(= :delete-page (:outliner-op %)))
-                     last)]
-            (is (= :delete-page (ffirst forward-outliner-ops)))
-            (is (some (fn [[op [block]]]
-                        (and (= :save-block op)
-                             (= ref-block-uuid (:block/uuid block))
-                             (= title-content (:block/title block))))
-                      forward-outliner-ops))
-            (is (some (fn [[op [target-page-uuid]]]
-                        (and (= :restore-recycled op)
-                             (= page-uuid target-page-uuid)))
-                      inverse-outliner-ops))
-            (is (some (fn [[op [block]]]
-                        (and (= :save-block op)
-                             (= ref-block-uuid (:block/uuid block))
-                             (= node-ref-content (:block/title block))))
-                      inverse-outliner-ops))
-            (is (= title-content
-                   (:block/raw-title (d/entity @conn [:block/uuid ref-block-uuid]))))
-            (is (not (contains? (set (map :db/id (:block/refs (d/entity @conn [:block/uuid ref-block-uuid]))))
-                                page-id)))
-            (is (= true
-                   (:applied? (#'sync-apply/apply-history-action! test-repo tx-id true {}))))
-            (is (= node-ref-content
-                   (:block/raw-title (d/entity @conn [:block/uuid ref-block-uuid]))))
-            (is (contains? (set (map :db/id (:block/refs (d/entity @conn [:block/uuid ref-block-uuid]))))
-                           page-id))
-            (is (nil? (:logseq.property/deleted-at (d/entity @conn [:block/uuid page-uuid]))))
-            (is (= true
-                   (:applied? (#'sync-apply/apply-history-action! test-repo tx-id false {}))))
-            (is (= title-content
-                   (:block/raw-title (d/entity @conn [:block/uuid ref-block-uuid]))))
-            (is (not (contains? (set (map :db/id (:block/refs (d/entity @conn [:block/uuid ref-block-uuid]))))
-                                page-id)))
-            (is (integer? (:logseq.property/deleted-at (d/entity @conn [:block/uuid page-uuid]))))))))))
+                     last
+                     :tx-id)]
+            (assert-state true)
+            (is (true? (:applied? (#'sync-apply/apply-history-action! test-repo tx-id true {}))))
+            (assert-state false)
+            (is (true? (:applied? (#'sync-apply/apply-history-action! test-repo tx-id false {}))))
+            (assert-state true)))))))
 
 (deftest direct-outliner-property-set-persists-set-block-property-outliner-op-test
   (testing "direct outliner-property/set-block-property! persists tx without semantic property forward ops"
@@ -4725,6 +4702,18 @@
           (let [result (#'sync-apply/apply-history-action! test-repo tx-id true {})]
             (is (false? (:applied? result)))
             (is (= :unsupported-history-action (:reason result)))))))))
+
+(deftest replay-restore-after-a-remote-restore-keeps-the-namespace-test
+  (let [conn (db-test/create-conn-with-blocks [])
+        [_ child-uuid] (outliner-page/create! conn "Parent/Child" {:split-namespace? true})
+        child-ref [:block/uuid child-uuid]
+        parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)
+        restore-op [:restore-recycled [child-ref]]]
+    (outliner-page/delete! conn child-uuid)
+    (#'sync-apply/replay-canonical-outliner-op! conn restore-op nil)
+    (is (= parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)))
+    (#'sync-apply/replay-canonical-outliner-op! conn restore-op nil)
+    (is (= parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)))))
 
 (deftest replay-recycle-delete-permanently-removes-recycled-page-test
   (testing "replay should permanently delete a recycled page subtree"

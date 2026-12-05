@@ -12,15 +12,16 @@
   [block ref-raw-title]
   (let [block-content (if (entity-util/asset? block)
                         ""
-                        (:block/title block))]
+                        (:block/title block))
+        replacement (constantly block-content)]
     (some-> ref-raw-title
             (string/replace (re-pattern (common-util/format "(?i){{embed \\(\\(%s\\)\\)\\s?}}" (str (:block/uuid block))))
-                            block-content)
+                            replacement)
 
             (string/replace (block-ref/->block-ref (str (:block/uuid block)))
-                            block-content)
+                            replacement)
             (string/replace (page-ref/->page-ref (str (:block/uuid block)))
-                            block-content))))
+                            replacement))))
 
 (defn- build-retracted-tx
   [retracted-blocks extra-retract-ids skip-ref-title-rewrite?]
@@ -31,7 +32,7 @@
      (fn [ref]
        (let [id (:db/id ref)
              replaced-title (when-not (or skip-ref-title-rewrite? (contains? retract-ids id))
-                              (when-let [raw-title (:block/raw-title ref)]
+                              (when-let [raw-title (entity-plus/lookup-kv-then-entity ref :block/raw-title)]
                                 (reduce
                                  (fn [raw-title block]
                                    (replace-ref-with-deleted-block-title block raw-title))
@@ -220,7 +221,10 @@
 
 (defn- direct-cleanup-tx
   [entities skip-ref-title-rewrite?]
-  (let [retracted-blocks (filter block-entity? entities)
+  (let [retracted-ref-targets (filter #(or (block-entity? %)
+                                           (and (entity-util/page? %)
+                                                (entity-util/recycled? %)))
+                                      entities)
         retracted-history-self-entities (filter property-history-entity? entities)
         retracted-history-self-tx (map (fn [history] [:db/retractEntity (:db/id history)])
                                        retracted-history-self-entities)
@@ -240,13 +244,13 @@
                               (common-util/distinct-by :db/id))
         retract-history-tx (map (fn [history] [:db/retractEntity (:db/id history)])
                                 history-entities)
-        cleanup-retract-ids (->> (concat retracted-history-self-entities
+        cleanup-retract-ids (->> (concat entities
                                           reaction-entities
                                           view-entities
                                           history-entities)
                                  (keep :db/id)
                                  set)
-        retracted-tx (build-retracted-tx retracted-blocks cleanup-retract-ids skip-ref-title-rewrite?)
+        retracted-tx (build-retracted-tx retracted-ref-targets cleanup-retract-ids skip-ref-title-rewrite?)
         delete-views (map (fn [view] [:db/retractEntity (:db/id view)]) view-entities)]
     (vec (concat retracted-tx delete-views retracted-history-self-tx retract-history-tx retract-reactions-tx))))
 
