@@ -162,6 +162,16 @@ let focus st leaf_id = apply st (fun l -> L.focus_leaf l leaf_id)
 
 let move_tab st ~from ~to_ tab_id = apply st (fun l -> L.move_tab l ~from ~to_ tab_id)
 
+(* drag-to-split: split [target_leaf] with a fresh tab carrying [payload],
+   then close the dragged tab in its source leaf. When source and target
+   are the same leaf this is "tear the tab out into a split". *)
+let split_with_payload st ~target_leaf dir payload ~close_from =
+  apply st (fun l ->
+      let l1 = L.split_leaf l target_leaf dir payload in
+      match close_from with
+      | Some (src_leaf, tab_id) -> L.close_tab l1 src_leaf tab_id
+      | None -> l1)
+
 let reorder st leaf_id tab_id before_id =
   apply st (fun l -> L.reorder_tab l leaf_id tab_id before_id)
 

@@ -66,6 +66,94 @@ let close_btn ~key ~on_press =
     ~foreground:"hsl(var(--muted-foreground))"
     ~on_press:(fun _ -> on_press ()) []
 
+(* ---------- tab drag ---------- *)
+
+
+(* drag a tab: reorder inside its own strip, merge onto another leaf's
+   middle, split the target leaf on its horizontal/vertical edges *)
+let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
+  Lui_elements.scoped (fun context ->
+      let origin = ref None and dragged = ref false in
+      let request = Ui_effect.request () in
+      let measure key = Ui_services.dom_measure_rect key in
+      let drop x y =
+        let ticket = Ui_effect.issue request in
+        let current () = Ui_effect.is_current request ticket in
+        let layout = Runtime.signal_get st.Layout_state.layout in
+        let leaves = L.all_leaves layout in
+        let tasks =
+          List.map (fun (lf : L.leaf) -> measure (Printf.sprintf "leaf-%d" lf.leaf_id)) leaves
+        in
+        Ui_effect.task ~scope:context.Lui_ui.ui_scope (Ui_task.all (Array.of_list tasks))
+          ~ok:(fun rects ->
+            if current () then begin
+              let hit = ref None in
+              Array.iteri (fun i (left, top, width, height) ->
+                if x >= left && x <= left +. width && y >= top && y <= top +. height then
+                  hit := Some (List.nth leaves i, left, top, width, height)) rects;
+              match !hit with
+              | None -> ()
+              | Some (target, left, top, width, height) ->
+                  if target.L.leaf_id = leaf.L.leaf_id then begin
+                    (* reorder within the strip by x position *)
+                    let tabs = target.L.tabs in
+                    let ttasks =
+                      List.map (fun (tb : L.tab) ->
+                        measure (Printf.sprintf "tab-%d-%d" leaf.leaf_id tb.tab_id)) tabs
+                    in
+                    Ui_effect.task ~scope:context.Lui_ui.ui_scope
+                      (Ui_task.all (Array.of_list ttasks))
+                      ~ok:(fun trects ->
+                        if current () then begin
+                          let before = ref (-1) in
+                          let count = ref 0 in
+                          Array.iteri (fun i (tleft, _, twidth, _) ->
+                            if x < tleft +. twidth /. 2. && !before = -1 then
+                              before := (List.nth tabs i).L.tab_id;
+                            if x >= tleft +. twidth /. 2. then incr count) trects;
+                          ignore count;
+                          Layout_state.reorder st leaf.leaf_id tab.tab_id !before
+                        end)
+                      ~error:(fun _ -> ())
+                  end
+                  else begin
+                    let fx = if width > 0. then (x -. left) /. width else 0.5 in
+                    let fy = if height > 0. then (y -. top) /. height else 0.5 in
+                    if fx >= 0.25 && fx <= 0.75 && fy >= 0.25 && fy <= 0.75 then
+                      Layout_state.move_tab st ~from:leaf.leaf_id ~to_:target.L.leaf_id tab.tab_id
+                    else
+                      let dir = if fy < 0.25 || fy > 0.75 then L.V else L.H in
+                      Layout_state.split_with_payload st ~target_leaf:target.L.leaf_id dir
+                        tab.payload ~close_from:(Some (leaf.leaf_id, tab.tab_id))
+                  end
+            end)
+          ~error:(fun _ -> ())
+      in
+      box ~key:(Printf.sprintf "tdrag-%d-%d" leaf.leaf_id tab.tab_id) ~pointer_capture:true
+        ~on_pointer_down:(fun (d : pointer_detail) ->
+          if d.button = 0 then begin
+            ignore (Ui_effect.issue request);
+            dragged := false;
+            origin := Some (d.x, d.y)
+          end)
+        ~on_pointer_move:(fun (d : pointer_detail) ->
+          match !origin with
+          | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
+              dragged := true
+          | _ -> ())
+        ~on_pointer_up:(fun (d : pointer_detail) ->
+          if d.button = 0 then begin
+            let started = !origin in
+            origin := None;
+            match started with
+            | Some _ when !dragged -> drop d.x d.y
+            | _ -> ()
+          end)
+        ~on_pointer_cancel:(fun _ ->
+          origin := None;
+          ignore (Ui_effect.issue request))
+        [ inner ])
+
 (* ---------- tab strip ---------- *)
 
 let tab_strip st (leaf : L.leaf) =
@@ -85,7 +173,8 @@ let tab_strip st (leaf : L.leaf) =
                tab.payload
            in
            [
-             Ui_components.with_props
+             tab_drag st leaf tab
+             (Ui_components.with_props
                [ Ui_components.Prop.hover_background
                    "var(--lx-gray-04, var(--ls-tertiary-background-color))" ]
                (Ui_components.button
@@ -107,7 +196,7 @@ let tab_strip st (leaf : L.leaf) =
                       Layout_state.close_tab st leaf.leaf_id tab.tab_id)
                   ~on_press:(fun _ ->
                     Layout_state.activate st leaf.leaf_id tab.tab_id)
-                  []);
+                  []));
              close_btn
                ~key:(Printf.sprintf "tx-%d-%d" leaf.leaf_id tab.tab_id)
                ~on_press:(fun () ->
