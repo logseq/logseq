@@ -111,6 +111,7 @@ struct logseq_curl_slist {
 #define LOGSEQ_CURLOPT_HEADERDATA     10029
 #define LOGSEQ_CURLOPT_HEADERFUNCTION 20079
 #define LOGSEQ_CURLOPT_CUSTOMREQUEST  10036
+#define LOGSEQ_CURLOPT_NOBODY         44
 #define LOGSEQ_CURLOPT_FOLLOWLOCATION 52
 #define LOGSEQ_CURLOPT_POSTFIELDSIZE  60
 #define LOGSEQ_CURLOPT_NOSIGNAL       99
@@ -288,6 +289,8 @@ static value logseq_stream_perform_impl(value v_url, value v_method, value v_hea
   logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_ERRORBUFFER, error_buffer);
   logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_URL, String_val(v_url));
   logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_CUSTOMREQUEST, String_val(v_method));
+  if (strcmp(String_val(v_method), "HEAD") == 0)
+    logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_NOBODY, 1L);
   logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_WRITEFUNCTION, logseq_stream_body_cb);
   logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_WRITEDATA, &state);
   logseq_curl_easy_setopt(curl, LOGSEQ_CURLOPT_HEADERFUNCTION, logseq_stream_header_cb);
