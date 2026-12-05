@@ -1015,9 +1015,7 @@
                       (fn [e]
                         (log/error :db-sync/http-error {:error e})
                         (common/json-response
-                         {:error "server error"
-                          :debug-message (str e)
-                          :debug-stack (when (instance? js/Error e) (.-stack e))}
+                         {:error "server error"}
                          500)))
               resp))]
     (try
@@ -1043,7 +1041,5 @@
       (catch :default e
         (log/error :db-sync/http-error {:error e})
         (common/json-response
-         {:error "server error"
-          :debug-message (str e)
-          :debug-stack (when (instance? js/Error e) (.-stack e))}
+         {:error "server error"}
          500)))))
