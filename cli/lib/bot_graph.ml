@@ -326,10 +326,10 @@ let input_uuids nodes =
   let rec collect ids node = List.fold_left collect (node.uuid :: ids) node.children in
   List.fold_left collect [] nodes
 
-let creation_revision config repo uuid =
-  query config repo "[:find ?tx . :in $ ?uuid :where [?b :block/uuid ?uuid ?tx]]"
+let block_exists config repo uuid =
+  query config repo "[:find ?b . :in $ ?uuid :where [?b :block/uuid ?uuid]]"
     [ Edn_util.uuid uuid ]
-  |> Cli_effect.map Edn_util.as_int64
+  |> Cli_effect.map (fun result -> not (Edn_util.is_null result))
 
 let stable_uuid seed =
   let hash = Digest.to_hex (Digest.string seed) in
@@ -407,20 +407,13 @@ let append_ops ~bot_page ~target ~uuid ~title ~children ~tasks ~attachments =
       let task_ops = Add.metadata_ops task_uuids status Vec.empty Vec.empty in
       Vec.push_front task_ops insert
 
-let commit config repo ~revision ops =
-  let guard = Edn_util.vector
-    [ kw "logseq.outliner/commit-at-revision";
-      Edn_util.vector [ Edn_util.int64 revision; Edn_util.vector_vec ops ] ]
-  in
-  Add.apply_outliner_ops config repo (Vec.singleton guard)
-  |> Cli_effect.map (fun result -> Option.get (Edn_util.get_bool result "result"))
+let write config repo ops =
+  if Vec.is_empty ops then Cli_effect.pure ()
+  else Cli_effect.map ignore (Add.apply_outliner_ops config repo ops)
 
-let rec ensure_memory_page config repo ~bot_page =
-  revision config repo >>= fun revision ->
+let ensure_memory_page config repo ~bot_page =
   memory_page config repo ~bot_page >>= function
   | Some _ -> Cli_effect.pure ()
   | None ->
       let op = create_memory_page_op ~bot_page (Add.generate_uuid ()) in
-      commit config repo ~revision (Vec.singleton op) >>= fun committed ->
-      if committed then Cli_effect.pure ()
-      else ensure_memory_page config repo ~bot_page
+      write config repo (Vec.singleton op)

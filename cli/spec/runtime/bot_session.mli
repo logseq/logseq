@@ -127,8 +127,8 @@ type input_event =
   | Acknowledged of string list
   | Publication_finished of run_id * publication
       (** [Input_changed] continues the same logical turn. [Committed] closes
-          it and records the graph revision at its cutoff. Input ordered
-          after the commit can start a new logical turn.
+          it with the last graph revision known to match its input. A change
+          after that revision can start a new logical turn.
           [Root_unavailable] pauses publication until the root is eligible. *)
 
 type output_instruction =
@@ -154,19 +154,19 @@ type output_instruction =
       expected : input;
       result : turn_result;
     }
-      (** Append the reply and its tasks under the root only if the effective
-          graph input still matches [expected] and the root remains routed to
-          this Bot. Check and append atomically. If the input has changed,
-          report [Input_changed] and leave the graph untouched. Publish
-          memory updates in the same transaction when the memory page has
-          not changed. An empty reply still checks freshness before
-          committing the turn. *)
+      (** Before writing, check that the effective graph input still matches
+          [expected] and the root remains routed to this Bot. If that check
+          finds changed input, report [Input_changed]. Otherwise append the
+          reply and tasks under the root and include memory if its page still
+          matches the memory read for this turn. A change between the check
+          and the write is processed as follow-up input. An empty reply
+          still checks freshness before committing the turn. *)
 
 (** Only events for the active run and its outstanding publication can change
     that turn. Observations during publication update the latest input. The
     publication result determines whether that input continues the current
-    turn or starts the next one. The graph commit defines the cutoff for
-    input visible to the listener. *)
+    turn or starts the next one. The last confirmed input revision defines
+    the cutoff for follow-ups. *)
 
 type t
 type snapshot

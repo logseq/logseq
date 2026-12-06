@@ -92,17 +92,17 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
   let rec check prepared =
     if not (active ()) then Cli_effect.pure Session.Root_unavailable
     else
-      (* A stable worker revision covers every query used to check the outline.
-         The final write compares that same revision in the worker. *)
-      Bot_graph.revision config repo >>= fun revision ->
       let already_committed =
-        if Option.is_some result.reply then Bot_graph.creation_revision config repo result.response_id
-        else if result.memory <> [] then Bot_graph.creation_revision config repo result.memory_id
-        else Cli_effect.pure None
+        if Option.is_some result.reply then Bot_graph.block_exists config repo result.response_id
+        else if result.memory <> [] then Bot_graph.block_exists config repo result.memory_id
+        else Cli_effect.pure false
       in
       already_committed >>= function
-      | Some revision -> Cli_effect.pure (Session.Committed revision)
-      | None ->
+      | true ->
+          (* A follow-up can predate the stored reply and still need processing. *)
+          Cli_effect.pure (Session.Committed expected.revision)
+      | false ->
+          Bot_graph.revision config repo >>= fun revision ->
           Bot_graph.journal config repo ~bot_page >>= fun roots ->
           let current = List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots in
           let current = Option.map (input revision) current in
@@ -117,14 +117,14 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
                   let attachments = Option.value prepared ~default:Vec.empty in
                   publication_ops bot config bot_page ~root ~attachments result
                   >>= fun (ops, memory_changed) ->
+                  Bot_graph.revision config repo >>= fun observed ->
                   if not (active ()) then Cli_effect.pure Session.Root_unavailable
-                  else
-                    Bot_graph.commit config repo ~revision ops >>= fun committed ->
-                    if committed then (
-                      if memory_changed then
-                        warn bot "Memory page changed during the turn. Skipped saving new memory.";
-                      Cli_effect.pure (Session.Committed revision))
-                    else check prepared)
+                  else if observed <> revision then check prepared
+                  else (
+                    Bot_graph.write config repo ops >>= fun () ->
+                    if memory_changed then
+                      warn bot "Memory page changed during the turn. Skipped saving new memory.";
+                    Cli_effect.pure (Session.Committed revision)))
           | _ ->
               Bot_graph.revision config repo >>= fun observed ->
               if observed <> revision then check prepared
@@ -146,11 +146,13 @@ let rec publish_progress config repo ~bot_page ~root ~valid ~expected ~summary =
                      && Option.for_all (Session.same_content (input revision node)) expected ->
         Bot_graph.progress_op config repo node summary >>= (function
         | None -> Cli_effect.pure false
-        | Some _ when not (valid ()) -> Cli_effect.pure false
         | Some op ->
-            Bot_graph.commit config repo ~revision (Vec.singleton op) >>= fun committed ->
-            if committed then Cli_effect.pure true
-            else publish_progress config repo ~bot_page ~root ~valid ~expected ~summary)
+            Bot_graph.revision config repo >>= fun observed ->
+            if not (valid ()) then Cli_effect.pure false
+            else if observed <> revision then
+              publish_progress config repo ~bot_page ~root ~valid ~expected ~summary
+            else
+              Cli_effect.map (fun () -> true) (Bot_graph.write config repo (Vec.singleton op)))
     | _ -> Cli_effect.pure false
 
 type active_run = {
