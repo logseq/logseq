@@ -347,7 +347,6 @@
  :command.go/electron-jump-to-the-previous "Nhảy đến kết quả khớp trước trong thanh tìm kiếm"
  :command.go/flashcards "Chuyển đổi thẻ ghi nhớ"
  :command.go/forward "Tiến"
- :command.go/graph-view "Đi đến chế độ xem đồ thị"
  :command.go/home "Đi đến trang chủ"
  :command.go/journals "Đi đến nhật ký"
  :command.go/keyboard-shortcuts "Đi đến phím tắt"

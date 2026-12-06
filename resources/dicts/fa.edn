@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "پرش به قبلی"
  :command.go/flashcards "فلش‌کارت‌ها"
  :command.go/forward "جلو"
- :command.go/graph-view "نمای گراف"
  :command.go/home "خانه"
  :command.go/journals "روزنامه‌ها"
  :command.go/keyboard-shortcuts "میان‌برهای صفحه‌کلید"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "آیا مطمئن هستید که می‌خواهید این گراف را ترک کنید؟"
  :graph/leave-error "ترک گراف ناموفق بود"
  :graph/left "ترک شد"
- :graph/link-count "{1} پیوند"
  :graph/local-graphs "گراف‌های محلی"
  :graph/name-placeholder "نام گراف شما"
  :graph/preparing "در حال آماده‌سازی"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite صادر شد: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "هیچ گرافی پیدا نشد."
 
- :graph.page/title "گراف صفحه"
 
  :graph.switch/add-graph-action "افزودن گراف"
  :graph.switch/empty-desc "موردی در دسترس نیست"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "نمی‌توان به صفحه داخلی رفت"
  :nav/flashcards "فلش‌کارت‌ها"
  :nav/graph "گراف"
- :nav/graph-view "نمای گراف"
  :nav/help "راهنما"
  :nav/home "خانه"
  :nav/invalid-jump-error "پرش نامعتبر"

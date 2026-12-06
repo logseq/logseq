@@ -1,5 +1,14 @@
 # Plugin API Migrations
 
+## Graph view removal
+
+The unimplemented graph-view surface has been removed from the LUI application:
+the `go/graph-view` command and its `g g` default binding are no longer
+registered, and the db-worker no longer exposes the `thread-api/build-graph`
+endpoint. Consumers must stop calling `thread-api/build-graph`; there is no
+replacement endpoint because graph visualization is not part of the current LUI
+surface. Existing graph data remains unchanged.
+
 ## Plugin hover and rendered-image capabilities
 
 `linkHover` subscriptions now require the plugin's `graph_read` capability in

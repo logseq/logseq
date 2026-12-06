@@ -108,6 +108,7 @@ Intentional differences (out of scope for G2): graph view; rich-text inline form
 Notes:
 
 - Master keeps `:ui/toggle-document-mode`, `:ui/goto-plugins`, and `:ui/select-theme-color` as live `global-non-editing-only` handlers without Keymap category rows. LUI mirrors that via `Keymap_data.hidden_handler_rows` / `dispatch_items` so `t d` / `t p` / `t i` still dispatch while Settings → Keymap stays at 116.
+- After the earlier listing comparison, `go/graph-view` and its `g g` binding were intentionally removed from LUI together with the unimplemented graph-view surface. Current LUI counts are therefore 115 Keymap rows and 85 command-palette commands.
 - Chord chips use one outer `shui-shortcut-chord` with a single `data-shortcut-binding` and `->` separators, matching cljs `chord-sequence-keys`.
 - G1 also has a follow-link sidebar change on its branch; G3 already merged the same `open_ref` path into `refactor/lui-parity`, so G4 does not duplicate it.
 - Module 14b `p-p` / `p-s-clean` / `p-d` / `p-t` share one root: `Properties_dialog.open_for_block_with_property` now merges `closed-values` and anchors at the block.

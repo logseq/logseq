@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Vai al precedente risultato nella ricerca"
  :command.go/flashcards "Attiva/disattiva carte flash"
  :command.go/forward "Avanti"
- :command.go/graph-view "Vai alla visualizzazione diagramma"
  :command.go/home "Vai all'inizio"
  :command.go/journals "Vai ai diari"
  :command.go/keyboard-shortcuts "Vai alle scorciatoie da tastiera"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Sei sicuro di voler abbandonare questo grafo?"
  :graph/leave-error "Uscita dal grafo fallita"
  :graph/left "Grafo lasciato"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "collegamento" "collegamenti")))
  :graph/local-graphs "Grafi locali:"
  :graph/name-placeholder "nome del tuo grafo"
  :graph/preparing "preparazione"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite esportato: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "Nessun grafo trovato."
 
- :graph.page/title "Grafo della pagina"
 
  :graph.switch/add-graph-action "Sì, aggiungi un nuovo grafo"
  :graph.switch/empty-desc "Non ci sono grafi corrispondenti. Vuoi aggiungerne uno nuovo?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "Impossibile navigare alla pagina interna"
  :nav/flashcards "Flashcard"
  :nav/graph "Grafo"
- :nav/graph-view "Vista del grafo"
  :nav/help "Aiuto"
  :nav/home "Home"
  :nav/invalid-jump-error "Salto non valido"

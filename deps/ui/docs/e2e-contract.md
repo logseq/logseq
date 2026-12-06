@@ -147,7 +147,6 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 
 ### 3.9 Graphs, sync & login
 `.new-graph` dialog (`h2:text("Create a new graph")`, `input[placeholder="your graph name"]`, `button:not([disabled]):text("Submit")`, `button#rtc-sync`, `button#rtc-graph-e2ee`), `div[data-testid='logseq_db_<name>']`, `.graph-action-btn`, `.delete-local-graph-menu-item`, `.delete-remote-graph-menu-item`, `div[role='alertdialog'] button:text('Confirm')`, "Last opened at:" text, `button:not([disabled]):has-text("Refresh")`, `.ui__toast.warning` ("Graph name can't contain"), `.ui__toast.error` ("already exists"), `.e2ee-password-modal-content` (`input[placeholder="Enter password"]`, `input[placeholder="Enter password again"]`, `.ls-toggle-password-input input`, `button:text("Submit")`), `button.cloud.on.idle`, `[data-testid='rtc-tx']`, `.cp__user-login` (`input[name='username']`/`[name='password']`, `button[type="submit"]`), `div:text("Login")`, `localStorage "login-enabled"`.
-Graph view: `#global-graph.graph-root`, `[role='application'][aria-label='Graph canvas']`, `.graph-settings-toggle`, `.graph-mode-tab` (+ `[aria-selected='true']`, tabs "Tags"/"All pages"), `.graph-error`, `.graph-node, [data-node-id]`, `button[title*='Time']`/`button:has-text('Time travel')`, `input[type='range']`, `.graph-time-travel-reset[title='Now']`, `.graph-time-travel-label`.
 
 ### 3.10 Plugins
 `.cp__plugins-page`, tabs `button:has-text('Plugins'|'Marketplace'|'Installed'|'Themes')`, `.cp__plugins-marketplace-cnt`, `.cp__plugins-item-card` (+ `h3`, `.ctl a.btn` "Install"/"Installed", `.disabled`), `.cp__plugins-installed`, `input[placeholder*='Search']`, `button[role='switch'][aria-checked]`, `.toolbar-plugins-manager-trigger`, `a.button[data-on-click=goToToday]`; plugin API surface = all `window.logseq.api` calls in §2; idents `:plugin.property._test_plugin/*`, `:plugin.class._test_plugin/*`, built-ins `:logseq.class/Template|Query|Math-block|Task|Code-block|Card|Quote-block|Cards|Page|Tag`.
@@ -160,7 +159,7 @@ Graph view: `#global-graph.graph-root`, `[role='application'][aria-label='Graph 
 
 ---
 
-## 4. Per-test inventory (242 tests)
+## 4. Per-test inventory (240 tests)
 
 ### editor_basic_test.clj (72)
 - `recycle-restore-removes-row-immediately-test` — recycle bin row removal on restore.
@@ -369,14 +368,12 @@ Graph view: `#global-graph.graph-root`, `[role='application'][aria-label='Graph 
 - `undo-latest-saved-block-content-once` — single undo of latest save.
 - `cut-and-paste-preserves-multiple-block-trees` — structured cut/paste of nested trees.
 
-### graph_navigation_basic_test.clj (8)
+### graph_navigation_basic_test.clj (6)
 - `graph-empty-state-and-name-validation-test` — all-graphs + name validation toasts.
 - `graph-refresh-and-browser-history-test` — refresh + back/forward.
 - `direct-page-and-block-route-test` — `#/page/<uuid>` & `#/block/<uuid>` deep links.
 - `local-graph-delete-and-list-metadata-test` — delete local graph + "Last opened at:".
 - `default-home-route-test` — `default-home` config routing.
-- `graph-view-mode-settings-test` — graph view tabs/settings.
-- `graph-time-travel-playback-test` — time-travel slider.
 - `restoring-graph-gates-and-recovers-interaction-test` — restore blocks input.
 
 ### left_sidebar_basic_test.clj (1)
