@@ -227,7 +227,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                   ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:6
                   ~max_width:150
-                  ~transition:"background-color 150ms ease-out"
+                  ~transition:"background-color 150ms ease-out, transform 150ms ease-out"
                   ~background:
                     (reactive
                        (fun l ->
@@ -456,17 +456,18 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
   let cap = int_of_float (viewport_h *. 0.8) in
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.shadow
-        "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)" ]
-    (column ~key ~corner_radius:6 ~margin_bottom:8
+    ; Ui_components.Prop.overflow `hidden
+    ; Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.06)" ]
+    (column ~key ~corner_radius:10 ~margin_bottom:6
        ~max_height:cap
-       ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+       ~border_width:1
+       ~border_color:"var(--ls-border-color, hsl(var(--border)))"
+       ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
        ~style_class:"sidebar-item content color-level ls-strip-card"
        ~accessibility_identifier:(Printf.sprintf "strip-pane-%d-%d" leaf.leaf_id tab.tab_id)
        [ row ~key:(key ^ "-hd") ~height:32 ~min_height:32 ~cross:`center
            ~main:`space_between ~padding_horizontal:8
-           ~corner_radius:6
-           ~background:"var(--color-level-2)"
+           ~background:"var(--ls-tertiary-background-color, hsl(var(--secondary)))"
            ~style_class:"sidebar-item-header"
            [ text ~key:(key ^ "-ttl")
                ~value:(payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.L.payload)
