@@ -163,14 +163,10 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
                 x >= tleft -. 4. && x <= tleft +. twidth +. 4.
                 && y >= ttop -. 4. && y <= ttop +. theight +. 4.) trects
             in
-            if on_strip then begin
-              let before = ref (-1) in
-              Array.iteri (fun i (tleft, _, twidth, _) ->
-                if x < tleft +. twidth /. 2. && !before = -1 then
-                  before := (List.nth tabs i).L.tab_id) trects;
-              Layout_state.reorder st leaf.leaf_id tab.tab_id !before
-            end
-            else drop_leaves x y layout)
+            (* same-strip drops never re-commit: the live reorder already
+               arranged the tabs during the drag, and measuring here would
+               read flip-shifted positions and clobber the result *)
+            if not on_strip then drop_leaves x y layout)
           ~error:(fun _ -> ())
       and drop_leaves x y layout =
         let ticket = Ui_effect.issue request in
