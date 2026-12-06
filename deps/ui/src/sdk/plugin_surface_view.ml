@@ -854,22 +854,16 @@ let render_inline_runs render_child runs =
   ignore render_child;
   row ~flex_wrap:`wrap ~gap:0 ~cross:`center (List.mapi render_run (Array.to_list runs))
 
-(* Embedded media uses the same host-owned element family as asset media:
-   native hosts paint their player/transport implementation while web hosts
-   receive ordinary controls-bearing media elements. The declarative node
-   carries only source, kind and dimensions; playback remains host-owned. *)
+(* Embedded media reuses the host's asset media player through a per-platform
+   entry point: native hosts mount the full transport (keyboard focus target,
+   mute control, cleartext WebKit fallback) while web hosts receive ordinary
+   controls-bearing media elements. The declarative node carries only source,
+   kind and dimensions; playback remains host-owned. *)
 let media_element (media : Plugin_ui.media_kind) source width height =
-  let tag = match media with Plugin_ui.Audio_media -> "audio" | Plugin_ui.Video_media -> "video" in
-  let width = Option.value width ~default:(match media with Plugin_ui.Audio_media -> 320 | Plugin_ui.Video_media -> 400) in
-  let height = Option.value height ~default:(match media with Plugin_ui.Audio_media -> 40 | Plugin_ui.Video_media -> 225) in
-  let px value = Lui_protocol.StringValue (Printf.sprintf "%dpx" value) in
-  Logseq_el.el ~tag ~attrs:[ "controls", ""; "src", source; "preload", "metadata" ]
-    ~ext_props:
-      [ "src", Lui_protocol.StringValue source
-      ; "width", px width
-      ; "height", px height
-      ; "mute-control", Lui_protocol.BoolValue true ]
-    []
+  let is_video = match media with Plugin_ui.Audio_media -> false | Plugin_ui.Video_media -> true in
+  let width = Option.value width ~default:(if is_video then 400 else 320) in
+  let height = Option.value height ~default:(if is_video then 225 else 40) in
+  Asset_dom.plugin_media_element ~is_video ~source ~width ~height
 
 let layout_number (layout : Json.t) key default =
   match layout with
