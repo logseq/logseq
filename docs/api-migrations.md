@@ -30,6 +30,18 @@ SSE-style streams can observe small chunks while the response remains open,
 and complete UTF-8 bytes buffered before a timeout or transport error are
 delivered before the terminal error event.
 
+## Chrome contribution invocation payloads
+
+Chrome contribution handlers registered through
+`Editor.registerBlockContextMenuItem` (and the other chrome kinds) now receive
+the invocation event payload the host passes to the registered callback.
+Block-context-menu invocations carry `{blockUuid}` for the context block;
+payload-free kinds (toolbar, shortcut, command palette) pass `undefined`.
+Previously the portable QuickJS SDK dropped the second callback argument, so
+handlers always observed `undefined`. No plugin changes are required: handlers
+that ignored the argument are unaffected, and handlers that expected the
+documented event now receive it.
+
 ## Portable plugin network capability
 
 Portable QuickJS plugins can declare the `network` capability together with a
@@ -1208,15 +1220,18 @@ Plugins must already treat response headers as optional metadata; no migration
 is required. The status line, body streaming order, truncation behavior, and
 error handling for malformed bodies or missing response metadata are unchanged.
 
-## Native ordinary paste chord
+## Native ordinary paste has a single structured event path
 
-On native desktop, Cmd+V/Ctrl+V in an editing block now uses the same
-single-block clipboard insertion path as the native Paste menu. The web
-clipboard-event path is unchanged, and Cmd+Shift+V/Ctrl+Shift+V retains the
-same behavior. Structured clipboard transformations still belong to paste
-events where the platform supplies them; native applications that need those
-transformations should use the Edit menu paste command or a platform paste
-event when one becomes available.
+The native host synthesizes a clipboard `paste` event for the ordinary
+platform paste chord. The editor keydown handler does not perform a second
+asynchronous one-block paste for that same chord; the native Paste menu uses
+the same structured paste pipeline as the event path. Block-shaped markdown
+and internal Logseq clipboard payloads paste as outliner structure once,
+while plain text still splices at the caret. Shift+platform-modifier+V
+remains the explicit one-block text paste command. Downstream keymap code
+must not reintroduce a keydown paste fallback for the ordinary chord on the
+native host; doing so races the synthesized paste event and can overwrite or
+duplicate structured inserts.
 
 ## Plugin popup fallback placement and Escape evacuation
 
@@ -1270,3 +1285,81 @@ after calling it. Event ordering and byte concatenation for chunks delivered
 before cancellation are unchanged. Consumers that cancel only after they have
 already produced a result need no migration; consumers that need an explicit
 end of data must wait for `done` or `error` without cancelling.
+
+## Generic plugin rich text, drag elements, and layout control
+
+Portable plugin UI trees now include three generic primitives. `rich-text`
+expresses inline text/link/image runs without parsed markup or outliner chrome;
+plugins supply structured runs and the host owns wrapping, navigation and image
+policy. `drag-source` and `drop-target` wrap arbitrary declarative elements in a
+same-group pointer drag lifecycle. Their callbacks carry only element keys,
+group identity, pointer coordinates and hit-target geometry; plugins implement
+their own domain-specific reorder or reparent semantics. `ui.scroll` accepts
+`orientation: "horizontal"`, and `ui.row`/`ui.column` accept numeric `shrink`
+from 0 through 16 so fixed-width content can participate correctly in flex and
+horizontal scrolling layout. These keys are additive: older hosts reject trees
+using them as unknown fields, and trees that do not use them are unchanged.
+
+The portable host never names or interprets kanban concepts. The earlier WIP
+`kanban-standard-board`, `kanban-dnd-board` and `kanban-rich-text` wire types
+were removed before release and must not be reintroduced by downstream plugins;
+compose boards from containers plus the generic rich-text and drag primitives
+instead.
+
+Portable plugins can contribute block context menu items through operation 57
+chrome registration kind `block-context-menu`; invocation supplies the context
+block UUID. `DB.querySimple` uses operation 60 as a capability-gated bridge to
+the legacy simple-query DSL because that DSL is host graph semantics rather
+than raw DataScript. Both APIs follow the existing invocation, validation and
+capability rules; older hosts report `Unsupported`.
+
+## Portable plugin UI actions: clipboard text and toast notifications
+
+The portable QuickJS host protocol now includes generic UI action operations:
+`writeClipboardText` (operation 61) and `showToast` (operation 62). They are
+host-owned shell services rather than plugin-domain semantics: clipboard policy
+and notification presentation remain with the platform shell. Both require the
+`editor-command` capability. `showToast` accepts the closed severity vocabulary
+`success`, `warning`, or `error` and resolves with a host notification key.
+These operations are intended for interaction completions such as copy/export
+feedback; they are not a general imperative DOM channel.
+
+## Native paste targets the semantic editor during focus publication
+
+On native desktop, a paste chord that arrives in the same input frame that opens
+a block editor now targets that editing block even if native focus publication
+has not caught up yet. This affects only event routing; clipboard formats,
+structured paste semantics, and non-editing paste behavior are unchanged.
+Downstream clients must continue to treat paste as an editing operation rather
+than relying on the transient focus/frame ordering of the native host.
+
+## Tab-indented outline text paste
+
+Plain-text paste now recognizes the outline serialization shape produced when
+indentation is represented only by leading tabs: an unindented first line with
+one or more tab-indented continuation lines. The host restores markdown bullet
+markers before worker extraction, so the paste creates the encoded block
+hierarchy instead of one block containing literal newline and tab characters.
+This recognition applies only to that outline shape; ordinary multiline text
+without leading-tab structure still splices into the current block, markdown
+lists and blank-line paragraph paste are unchanged, and clipboard payload
+formats are unchanged.
+
+## Portable macro context-menu occurrence identity
+
+Block context-menu invocation events for portable renderer macros now include
+`occurrenceId` (the stable inline macro occurrence key) and `occurrenceType`
+(the first renderer macro argument) when the invocation originates inside a
+macro-rendered surface. Older hosts omit both fields; plugins must keep the
+block-uuid fallback. Hosts that render portable macros should expose the same
+occurrence identity for any interaction whose behavior depends on which of
+several renderer macros in one block was invoked.
+
+## Row and column maximum width
+
+The portable declarative UI wire contract for `row` and `column` nodes now
+accepts optional integer `maxWidth` alongside `width`, `height`, and `shrink`.
+`width` remains an exact horizontal size; `maxWidth` only caps the layout
+width and does not force expansion. Older hosts reject nodes containing
+`maxWidth`, so plugins that must support them should omit the field or provide
+a fallback tree.

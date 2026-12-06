@@ -27,6 +27,7 @@ type read_services = {
   page_blocks_tree : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   block_children : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
+  simple_query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
   log : Plugin_protocol.log_level -> string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
 type write_services = {
@@ -39,6 +40,11 @@ type asset_services = {
   asset_list : string -> (string list, Plugin_protocol.error) result Ui_task.t;
   asset_delete : string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
+type ui_action_services = {
+  clipboard_write_text : string -> (unit, Plugin_protocol.error) result Ui_task.t;
+  show_toast : string -> string -> (string, Plugin_protocol.error) result Ui_task.t;
+}
+
 type network_services = {
   network_fetch : allow_private:bool -> Plugin_protocol.network_request ->
     (Plugin_protocol.network_response, Plugin_protocol.error) result Ui_task.t;
@@ -98,6 +104,7 @@ val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
 val network_services_hook : (unit -> network_services option) ref
+val ui_action_services_hook : (unit -> ui_action_services option) ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list

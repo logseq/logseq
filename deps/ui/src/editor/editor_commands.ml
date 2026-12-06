@@ -1571,7 +1571,7 @@ let run_editor_cmd uuid command from to_ =
          splice above regardless of whether a file gets chosen *)
       ignore
         (Editor_cmds.run ~scope:(S.interaction_scope ()) ~command
-           ~block:(Some uuid) ~value:None)
+           ~block:(Some uuid) ~value:None ~occurrence_id:None ~occurrence_type:None)
   | "scheduled" ->
       open_cal (Cal_prop ("logseq.property/scheduled", "")) uuid caret
   | "deadline" ->
@@ -1613,7 +1613,7 @@ let run_editor_cmd uuid command from to_ =
             (W.Keyword "logseq.property/empty-placeholder")
         else
           set_closed_prop ~caret uuid "logseq.property/priority" s)
-      else ignore (Editor_cmds.run ~scope:(S.interaction_scope ()) ~command ~block:None ~value:None)
+      else ignore (Editor_cmds.run ~scope:(S.interaction_scope ()) ~command ~block:None ~value:None ~occurrence_id:None ~occurrence_type:None)
 
 let on_command (ev : Ui_services.ev) =
   if S.ready () then
@@ -1670,11 +1670,13 @@ let on_command (ev : Ui_services.ev) =
             | _ ->
                 ignore
                   (Editor_cmds.run ~scope ~command ~block:(Some uuid)
-                     ~value:(detail_str ev "value")))
+                     ~value:(detail_str ev "value")
+                     ~occurrence_id:(detail_str ev "occurrenceId")
+                     ~occurrence_type:(detail_str ev "occurrenceType")))
         | _, _, None ->
             ignore
               (Editor_cmds.run ~scope ~command ~block:None
-                 ~value:(detail_str ev "value")))
+                 ~value:(detail_str ev "value") ~occurrence_id:None ~occurrence_type:None))
 
 let run_configured_ui (checkpoint : Popups_state.configured_checkpoint) ~current action =
   let uuid = checkpoint.configured_uuid and caret = checkpoint.configured_caret in

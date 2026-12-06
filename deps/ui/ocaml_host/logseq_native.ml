@@ -3602,7 +3602,26 @@ let () =
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
   in
+  let editing_editor_node () =
+    match Editor_state.editing () with
+    | None -> 0
+    | Some editing -> (
+        match
+          List.find_opt
+            (fun id ->
+              Lui_store.kind store id = "extension:logseq-editor"
+              && Lui_store.string_prop store id "block-id" = Some editing.uuid)
+            (Lui_store.preorder store)
+        with
+        | Some id -> id
+        | None -> 0)
+  in
   let emit_clipboard_paste node clipboard_data =
+    (* Focus publication can lag the editing model by a frame after a row
+       is created. Clipboard paste is editor semantics, not hit-testing:
+       keep the semantic editing target instead of degrading that chord
+       into a targetless document paste. *)
+    let node = if node <> 0 then node else editing_editor_node () in
     let fields = [ "clipboardData", clipboard_data ] in
     let fields =
       if node > 0 then ("nodeId", Js.Json.JNumber (float_of_int node)) :: fields
@@ -6542,6 +6561,10 @@ let () =
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
   let frame = ref 0 in
   let test_last_activity = ref (0, 0.) in
+  (* In-flight scripted drag: press-and-hold, then one move step per host
+     tick so activation timers and hit-testing see the same event cadence
+     as hardware input. Wall-clock only paces the injection itself. *)
+  let test_drag = ref None in
   let run_test_command ~idle =
     let open Host_test_control in
     let enqueue kind =
@@ -6557,7 +6580,7 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
           Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame))
-    | Click target ->
+    | Click (target, mouse_button) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
             Option.map (fun rect -> id, rect) (visible_rect_in_viewport id)
@@ -6571,7 +6594,7 @@ let () =
         if not (List.mem id path) then
           fail "target_obscured" "Target center is outside its current hit path";
         let x = x /. !backing_scale and y = y /. !backing_scale in
-        let button : Sdl.Event.button = { x; y; button = 1; clicks = 1 } in
+        let button : Sdl.Event.button = { x; y; button = mouse_button; clicks = 1 } in
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         enqueue (Mouse_button_down button);
         enqueue (Mouse_button_up button);
@@ -6601,6 +6624,34 @@ let () =
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         for _ = 1 to count do enqueue (Mouse_wheel (0., dy)) done;
         Some input_reply
+    | Drag (x1, y1, x2, y2, steps, hold_ms) ->
+        let backing = !backing_scale in
+        let sx x = x /. backing and sy y = y /. backing in
+        (match !test_drag with
+         | None ->
+             let x = sx x1 and y = sy y1 in
+             enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+             enqueue (Mouse_button_down { x; y; button = 1; clicks = 1 });
+             test_drag := Some (perf_s (), 1);
+             None
+         | Some (pressed, step) ->
+             let held_ms = (perf_s () -. pressed) *. 1000. in
+             if held_ms < float_of_int hold_ms then None
+             else if step <= steps then begin
+               let t = float_of_int step /. float_of_int steps in
+               let x = sx (x1 +. ((x2 -. x1) *. t))
+               and y = sy (y1 +. ((y2 -. y1) *. t)) in
+               enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               test_drag := Some (pressed, step + 1);
+               None
+             end
+             else begin
+               let x = sx x2 and y = sy y2 in
+               enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
+               test_drag := None;
+               Some input_reply
+             end)
     | Navigate path ->
         Native_embed.with_entry_lock (fun () ->
           Ui_services.nav_set_hash (Runtime.nav_hash path));

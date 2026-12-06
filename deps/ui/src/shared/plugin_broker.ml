@@ -23,6 +23,7 @@ type read_services = {
   page_blocks_tree : identity -> (entity list, error) result Ui_task.t;
   block_children : identity -> (entity list, error) result Ui_task.t;
   query : query -> (Json.t, error) result Ui_task.t;
+  simple_query : query -> (Json.t, error) result Ui_task.t;
   log : log_level -> string -> (unit, error) result Ui_task.t;
 }
 type write_services = {
@@ -45,6 +46,10 @@ type asset_services = {
    therefore short-timeout; fetch_stream only allocates/registers the stream
    and returns a start thunk — the broker fires that thunk when the invoking
    activation retires, so chunk events are separate later invocations. *)
+type ui_action_services = {
+  clipboard_write_text : string -> (unit, error) result Ui_task.t;
+  show_toast : string -> string -> (string, error) result Ui_task.t;
+}
 type network_services = {
   network_fetch : allow_private:bool -> network_request -> (network_response, error) result Ui_task.t;
   network_fetch_stream : plugin_id -> allow_private:bool -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
@@ -143,6 +148,11 @@ let asset_services_hook : (unit -> asset_services option) ref = ref (fun () -> N
    fail closed with Unsupported before that; manifest capability and domain
    policy are broker-enforced before this hook is consulted. *)
 let network_services_hook : (unit -> network_services option) ref = ref (fun () -> None)
+
+(* Platform clipboard/toast hooks. These are generic host UI actions, not
+   kanban- or plugin-domain services, and fail closed until a shell binds
+   its platform implementation. *)
+let ui_action_services_hook : (unit -> ui_action_services option) ref = ref (fun () -> None)
 
 (* Host projection: graph identity and user preferences plugins are
    allowed to see. The shell installs this with its live state; requests
@@ -310,7 +320,7 @@ let required_capabilities = function
   | Get_block_children _ | Get_block_property _ | Get_page_properties _
   | Get_today_page | Get_all_pages -> [Graph_read]
   | Mutate _ -> [Graph_write]
-  | Datascript_query _ -> [Graph_read; Db_query]
+  | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
@@ -329,6 +339,7 @@ let required_capabilities = function
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
   | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _ -> [Network { network_domains = []; network_private = false }]
+  | Write_clipboard_text _ | Show_toast _ -> [Editor_command]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -425,7 +436,7 @@ let rec authorize_images session node =
   | Row record -> Row { record with children = children record.children }
   | Aligned record -> Aligned { record with child = authorize_images session record.child }
   | Hoverable record -> Hoverable { record with child = authorize_images session record.child }
-  | Scroll record -> Scroll { child = authorize_images session record.child }
+  | Scroll record -> Scroll { record with child = authorize_images session record.child }
   | Canvas record ->
       Canvas
         { record with
@@ -436,6 +447,22 @@ let rec authorize_images session node =
                     Canvas_node { child with child = authorize_images session child.child }
                 | Canvas_path _ as path -> path)
               record.children }
+  | Rich_text { runs } ->
+      Rich_text
+        { runs =
+            Array.map
+              (function
+                | Inline_image image ->
+                    (match remote_image_grant session image.url with
+                     | None -> raise Invalid_image
+                     | Some allow_private ->
+                         Inline_image { image with allow_private })
+                | (Inline_text _ | Inline_link _) as run -> run)
+              runs }
+  | Drop_target target ->
+      Drop_target { target with target_child = authorize_images session target.target_child }
+  | Drag_source source ->
+      Drag_source { source with source_child = authorize_images session source.source_child }
   | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
@@ -703,6 +730,16 @@ let service t invocation request =
             (fun (stream_id, start_stream) ->
               invocation.cancel_hooks <- start_stream :: invocation.cancel_hooks;
               Network_stream_started stream_id))
+  | Write_clipboard_text text -> (
+      match !ui_action_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some actions -> map (actions.clipboard_write_text text) (fun () -> Ui_tree_updated))
+  | Show_toast (message, severity) -> (
+      match !ui_action_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some actions ->
+          map (actions.show_toast message severity) (fun key ->
+            Query_result (Json.Object ["key", Json.String key])))
   | Network_cancel_stream stream_id -> (
       match !network_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -738,6 +775,7 @@ let service t invocation request =
           | Get_today_page -> map (reads.today_page ()) (fun value -> Page value)
           | Get_all_pages -> map (reads.all_pages ()) (fun value -> Entity_list value)
           | Datascript_query query -> map (reads.query query) (fun value -> Query_result value)
+          | Simple_query query -> map (reads.simple_query query) (fun value -> Query_result value)
           | Log (level, text) ->
               invocation.diagnostic_bytes <- invocation.diagnostic_bytes + String.length text;
               if invocation.diagnostic_bytes > 8192 then Ui_task.resolve (Error Resource_limit)
@@ -749,6 +787,7 @@ let service t invocation request =
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
+          | Write_clipboard_text _ | Show_toast _
            | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
 let capability_covers granted required =

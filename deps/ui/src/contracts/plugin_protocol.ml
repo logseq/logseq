@@ -1,7 +1,7 @@
 type plugin_id = string
 type callback_id = { owner : int; slot : int }
 type command_descriptor = { key : string; label : string }
-type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette | Chrome_block_context_menu
 type chrome_descriptor = {
   chrome_kind : chrome_kind;
   chrome_key : string;
@@ -126,6 +126,7 @@ type request =
   | Get_block_children of identity
   | Mutate of mutation
   | Datascript_query of query
+  | Simple_query of query
   | Log of log_level * string
   | Register_editor_command of command_descriptor * callback_id
   | Allocate_callback of callback_id
@@ -153,6 +154,8 @@ type request =
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
   | Set_surface_anchor of string * popup_anchor option
+  | Write_clipboard_text of string
+  | Show_toast of string * string
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -946,6 +949,7 @@ let chrome_descriptor value =
               if kind = "toolbar" then Some Chrome_toolbar
               else if kind = "shortcut" then Some Chrome_shortcut
               else if kind = "command-palette" then Some Chrome_command_palette
+              else if kind = "block-context-menu" then Some Chrome_block_context_menu
               else None in
             match chrome_kind with
             | None -> Error Invalid_request
@@ -956,7 +960,7 @@ let chrome_descriptor value =
                   Error Invalid_request
                 else if (match icon with Some i -> not (valid_icon i) | None -> false) then
                   Error Invalid_request
-                else if (chrome_kind = Chrome_toolbar || chrome_kind = Chrome_command_palette) && binding <> None then
+                else if (chrome_kind = Chrome_toolbar || chrome_kind = Chrome_command_palette || chrome_kind = Chrome_block_context_menu) && binding <> None then
                   Error Invalid_request
                 else
                   Ok { chrome_kind; chrome_key = key; chrome_label = label; chrome_binding = binding; chrome_icon = icon })
@@ -972,6 +976,7 @@ let chrome_kind_name = function
   | Chrome_toolbar -> "toolbar"
   | Chrome_shortcut -> "shortcut"
   | Chrome_command_palette -> "command-palette"
+  | Chrome_block_context_menu -> "block-context-menu"
 
 let editing_context ~block_uuid ~text =
   let uuid_valid = String.length block_uuid = 36 &&
@@ -1317,6 +1322,11 @@ let decode_request ~operation value =
       Ok (Mutate (Insert_page_block (identity, text, edge, properties)))
   | 7, Json.Array [|Json.String text; Json.Array inputs|] ->
       let* query = query ~text ~inputs in Ok (Datascript_query query)
+  | 60, Json.Array [|Json.Object fields|] -> (
+      match List.assoc_opt "text" fields with
+      | Some (Json.String text) ->
+          let* query = query ~text ~inputs:[||] in Ok (Simple_query query)
+      | _ -> Error Invalid_request)
   | 27, Json.Array [||] -> Ok Get_current_page_blocks_tree
   | 28, Json.Array [||] -> Ok Get_selected_blocks
   | 29, Json.Array [|value; Json.String key|] ->
@@ -1392,6 +1402,10 @@ let decode_request ~operation value =
       Result.map (fun request -> Network_fetch request) (decode_network_request request)
   | 57, Json.Array [|request|] ->
       Result.map (fun request -> Network_fetch_stream request) (decode_network_request request)
+  | 61, Json.Array [|Json.String text|] -> Ok (Write_clipboard_text text)
+  | 62, Json.Array [|Json.String message; Json.String severity|]
+    when (match severity with "success" | "warning" | "error" -> true | _ -> false) ->
+      Ok (Show_toast (message, severity))
   | 59, Json.Array [|Json.Number stream_id|]
     when Float.is_integer stream_id && stream_id >= 0. && stream_id <= 2147483647. ->
       Ok (Network_cancel_stream (int_of_float stream_id))
@@ -1430,7 +1444,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
