@@ -1322,7 +1322,7 @@ let decode_request ~operation value =
       Ok (Mutate (Insert_page_block (identity, text, edge, properties)))
   | 7, Json.Array [|Json.String text; Json.Array inputs|] ->
       let* query = query ~text ~inputs in Ok (Datascript_query query)
-  | 60, Json.Object fields -> (
+  | 60, Json.Array [|Json.Object fields|] -> (
       match List.assoc_opt "text" fields with
       | Some (Json.String text) ->
           let* query = query ~text ~inputs:[||] in Ok (Simple_query query)
