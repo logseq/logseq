@@ -6620,9 +6620,9 @@ let () =
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
         Some input_reply
-    | Scroll (x, y, dy, count) ->
+    | Scroll (x, y, dx, dy, count) ->
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
-        for _ = 1 to count do enqueue (Mouse_wheel (0., dy)) done;
+        for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
         Some input_reply
     | Drag (x1, y1, x2, y2, steps, hold_ms) ->
         let backing = !backing_scale in
@@ -6692,6 +6692,32 @@ let () =
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
   let trace_frames = Sys.getenv_opt "LOGSEQ_NATIVE_FRAME_TRACE" = Some "1" in
+  (* Scroll offsets are host input state rather than layout/store edits.
+     Without an explicit geometry mark the retained painter keeps the
+     fragment pieces it culled at the previous offset, so horizontally
+     scrolling a non-virtualized plugin surface can reveal blank holes.
+     The scrollport itself repaints for its scrollbar; descendants use
+     geometry-only marks, preserving the retained painter's translation
+     fast path. *)
+  let painted_scroll_offsets = Hashtbl.create 32 in
+  let note_scroll_geometry_moves () =
+    Host_interaction.Node_ids.iter
+      (fun id ->
+        if Lui_store.mem store id && Ui.scrollable store id then begin
+          let current = (Ui.scroll_offset_x ui id, Ui.scroll_offset ui id) in
+          let previous =
+            Option.value ~default:(0., 0.)
+              (Hashtbl.find_opt painted_scroll_offsets id)
+          in
+          if previous <> current then begin
+            Lui_host.note_paint host id;
+            Lui_store.iter_preorder ~root:id store (fun child ->
+              if child <> id then Lui_host.note_moved host child)
+          end;
+          Hashtbl.replace painted_scroll_offsets id current
+        end)
+      geometry_nodes.scrollables
+  in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -6700,6 +6726,7 @@ let () =
     let layout_before = metrics.layout_count in
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
+    note_scroll_geometry_moves ();
     incr webview_overlay_epoch;
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;

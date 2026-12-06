@@ -10,7 +10,7 @@ type command =
   | Type of string
   | Keypress of string * string list
   | Navigate of string
-  | Scroll of float * float * float * int
+  | Scroll of float * float * float * float * int
   | Drag of float * float * float * float * int * int
   | Rtc of bool
   | Wait of int option * float
@@ -77,10 +77,15 @@ let parse line =
       let num name = match required name with
         | `Int i -> float_of_int i | `Float f -> f
         | _ -> invalid ("Expected a numeric " ^ name) in
+      let optional_num name = match field name with
+        | None -> 0.
+        | Some (`Int i) -> float_of_int i
+        | Some (`Float f) -> f
+        | Some _ -> invalid ("Expected a numeric " ^ name) in
       let count = match field "count" with
         | None -> 1 | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid "Expected a positive integer count" in
-      Scroll (num "x", num "y", num "dy", count)
+      Scroll (num "x", num "y", optional_num "dx", num "dy", count)
   | "drag" ->
       let num name = match required name with
         | `Int i -> float_of_int i | `Float f -> f

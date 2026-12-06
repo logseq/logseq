@@ -894,7 +894,17 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
               in
               flatten rest (List.rev (one row [] ) @ acc)
         in
-        let opts = Wire.Map [ Wire.kw "block-attrs", Wire.Array [ Wire.kw "db/id"; Wire.kw "block/uuid"; Wire.kw "block/title"; Wire.kw "block/raw-title" ] ] in
+        (* cljs db-block-attrs: `*` is required for user and built-in
+           properties such as logseq.property/status and priority; the
+           nested page/parent pulls preserve the legacy simple-query row
+           shape expected by plugins. *)
+        let opts =
+          Wire.Map
+            [ ( Wire.kw "block-attrs"
+              , Wire.String
+                  "[* {:block/page [:db/id :block/name :block/title :block/journal-day]} {:block/_parent ...} {:logseq.property/status [:db/id :db/ident :block/name :block/title]} {:logseq.property/priority [:db/id :db/ident :block/name :block/title]}]" )
+            ]
+        in
         await
           (fun () -> Runtime.invoke3 "thread-api/query-dsl-query" (Wire.String repo) (Wire.String (query_text request)) opts)
           (fun value ->
