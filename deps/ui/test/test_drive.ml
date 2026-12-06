@@ -2298,7 +2298,7 @@ let props_host () : (Model.t, Action.t) Shared_scenarios_props.host =
              (fun w ->
                props_resolved := (uuid, w) :: !props_resolved;
                Js.Promise.resolve ())
-             (Properties_data.block_render_data uuid)))
+             (Properties_data.block_render_data ~show_hidden:false uuid)))
   ; flush_pending = Properties_data.flush_render_data
   ; positioned_rows = Properties_data.positioned_rows
   ; split_display = Properties_data.split_display
