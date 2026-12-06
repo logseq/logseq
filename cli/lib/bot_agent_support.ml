@@ -6,18 +6,6 @@ let progress_title title =
   if title <> "" && String.length title <= 120 && String.for_all plain title then Some title
   else None
 
-let progress_open = "<progress>"
-let progress_close = "</progress>"
-
-let progress_message text =
-  let text = String.trim text in
-  let start = String.length progress_open in
-  let length = String.length text - start - String.length progress_close in
-  if length > 0 && String.starts_with ~prefix:progress_open text
-     && String.ends_with ~suffix:progress_close text
-  then progress_title (String.sub text start length)
-  else None
-
 let plan_progress ~active ~title_field plan =
   Option.bind (Js.Json.decodeArray plan) (fun steps ->
     Array.find_map (fun step ->

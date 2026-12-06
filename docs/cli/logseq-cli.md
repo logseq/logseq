@@ -222,7 +222,7 @@ At startup, the listener creates `[[review/memory]]`, a child page of `[[review]
 
 Devin Cloud streams its ACP v2 plan into the top-level block's Description property (`:logseq.property/description`). The property value is a native block tree with a `Bot progress` heading and one child per plan step, in plan order. Steps are marked `[ ]` (pending), `[>]` (in progress), or `[x]` (completed). If the block already has its own Description, the plan appears beneath the existing value.
 
-Codex adds a line such as `Bot progress: Inspecting creator assignment paths` to the same property when it reports an activity title. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
+Codex uses App Server's `turn/plan/updated` notification. When a step is in progress, its title appears in the same property as a line such as `Bot progress: Inspecting creator assignment paths`. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash

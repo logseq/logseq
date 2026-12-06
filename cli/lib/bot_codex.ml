@@ -111,9 +111,8 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
         "input", versioned_input input
           (prompt ~workspace:"operating in the configured workspace" ~request:request_text
              ~progress_instructions:
-               [ "For work that takes time, share short activity titles in the user's language, such as Inspecting creator assignment paths.";
-                 "Use a plan with short step titles and mark the current step in progress, if your plan is sent to the user.";
-                 "Otherwise send each title as a separate interim message: <progress>Inspecting creator assignment paths</progress>." ]
+               [ "For work that takes time, use the update_plan tool with short step titles in the user's language, such as Inspecting creator assignment paths.";
+                 "Keep the current plan step marked in progress." ]
              ~outline:input.outline_edn ~memory);
         "outputSchema", output_schema ]
       (require_result "turn/start" (fun result ->
@@ -132,10 +131,7 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
         | "item/completed" when current_turn params ->
             (match Json_util.object_field params "item" with
             | Some item when Json_util.string_field item "type" = Some "agentMessage" ->
-                let text = Json_util.string_field item "text" in
-                (match Option.bind text progress_message with
-                | Some title -> report title
-                | None -> final_message := text)
+                final_message := Json_util.string_field item "text"
             | _ -> ())
         | "turn/completed" when !turn_id = None
                               || Json_util.nested_string_field params "turn" "id" = !turn_id ->
