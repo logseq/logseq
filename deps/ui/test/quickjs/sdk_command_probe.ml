@@ -125,13 +125,13 @@ let run path =
   Runtime.schedule_flush := (fun callback -> callback ());
   Editor_state.ensure (Lui_ui.context application scope);
   let popup = Popups_state.make scheduler in
-  let editing text =
+  let editing ?(tpos = 0) text =
     model := initial;
     let editor = Editor_state.mk_editing ~uuid ~buffer:text ~scope:"main" ~base:"seed"
       ~caret:(String.length text) () in
     Editor_state.set_silent (fun state -> {state with editing=Some editor});
     ignore (Lui_runtime.flush application);
-    Popups_state.open_ac ~tpos:0 popup Popups_state.Slash;
+    Popups_state.open_ac ~tpos popup Popups_state.Slash;
     ignore (Lui_runtime.flush application);
     Option.get (Popups_state.get popup).ac in
   let buffer () = Option.get (Editor_state.editing ()) |> fun editor -> editor.buffer in
@@ -139,12 +139,12 @@ let run path =
   let source = source path in
   let grants = [Editor_read; Editor_command; Graph_read; Db_query; Graph_write] in
   let load ?(id=id) ?(grants=grants) ?(source=source) () =
-    task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants ~source) |> success in
   let handle key =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 18);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 19);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -230,7 +230,7 @@ let run path =
   Plugin_broker.close_session broker session;
   set_title "portable updated";
   check "duplicate live plugin ID denied"
-    (task (Plugin_host.load_command_plugin ~id ~grants ~source) = Error Invalid_request);
+    (task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants ~source) = Error Invalid_request);
   let greet = handle "greet" in
   let ac = editing "/greet" in
   let item = List.find (fun item -> match item.Popups_state.ai_act with
@@ -248,6 +248,12 @@ let run path =
   check "same callback reuses initialized SDK"
     (task (Popups_state.run_portable_command popup ac greet) = Ok () && buffer () = "Hello 2 🦉");
   ignore (promise (Outliner_ops.flush_pending_save ()));
+  let replace_input = "https://example.com/repl" in
+  let ac = editing ~tpos:(String.length "https://example.com") replace_input in
+  check "replaceBlock consumes the reserved slash transaction"
+    (task (Popups_state.run_portable_command popup ac (handle "replace")) = Ok ()
+     && buffer () = "{{renderer :linkpreview,https://example.com}}");
+  spin (fun () -> Editor_state.editing () = None);
   let ac = editing "/empty" in
   let ticket = success (Popups_state.prepare_command popup ac (handle "empty")) in
   check "empty program succeeds without erasing trigger"
@@ -281,7 +287,7 @@ let run path =
     let before = buffer () in
     check (key ^ " rejects without changing trigger")
       (task (Popups_state.run_portable_command popup ac (handle key)) = Error expected && buffer () = before);
-    check (key ^ " retires registrations") (Plugin_host.portable_commands () = []);
+    check (key ^ " does not retire registrations") (Plugin_host.portable_commands () <> []);
     Plugin_host.unload_command_plugin runner)
     ["invalid", Invalid_request; "late", Unsupported];
   let runner = load () in
@@ -326,8 +332,8 @@ let run path =
     let before = buffer () in
     resolve (Ok None);
     check (name ^ " invalidates pending command") (await result = Error Stale_context && buffer () = before);
-    check (name ^ " retires session") (not (Plugin_host.command_current ticket.ticket_handle));
-    check "retired command releases subscription deferral" (not (reload_deferred ()));
+    check (name ^ " does not retire the session") (Plugin_host.command_current ticket.ticket_handle);
+    check "completed command releases subscription deferral" (not (reload_deferred ()));
     Plugin_host.unload_command_plugin runner) mutations;
   List.iter (fun cancel ->
     let runner = load () in
@@ -349,7 +355,7 @@ let run path =
     Plugin_host.unload_command_plugin runner) [false; true];
   List.iter (fun (name, source, expected) ->
     let id = success (plugin_id ("failed-" ^ name)) in
-    check name (task (Plugin_host.load_command_plugin ~id ~grants ~source) = Error expected);
+    check name (task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants ~source) = Error expected);
     check "failed activation publishes nothing" (Plugin_host.portable_commands () = [])) [
     "activation", {|export async function run(host) {
       await host.registerEditorCommand({key:"test",label:"Test"},()=>[]);
@@ -372,12 +378,21 @@ let run path =
      && buffer () = "/missing");
   Plugin_host.unload_command_plugin runner;
   check "command loader needs command authority"
-    (task (Plugin_host.load_command_plugin ~id ~grants:[Editor_read] ~source) = Error Permission_denied);
+    (task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants:[Editor_read] ~source) = Error Permission_denied);
   let runner = load ~grants:[Editor_command] () in
   let ac = editing "/greet" in
   check "command authority does not imply reads"
     (task (Popups_state.run_portable_command popup ac (handle "greet")) = Error Permission_denied
      && buffer () = "/greet");
+  check "typed permission failure does not retire the command"
+    (Plugin_host.command_current (handle "greet"));
+  Plugin_host.unload_command_plugin runner;
+  let runner = load ~grants:[Editor_command; Editor_read] () in
+  let ac = editing ~tpos:(String.length "https://example.com") "https://example.com/repl" in
+  check "editor command and read grants convert a reserved URL"
+    (task (Popups_state.run_portable_command popup ac (handle "replace")) = Ok ()
+     && buffer () = "{{renderer :linkpreview,https://example.com}}");
+  spin (fun () -> Editor_state.editing () = None);
   Plugin_host.unload_command_plugin runner;
   Signal.dispose_scope scope;
   print_endline "SDK/QuickJS/command/configured/worker graph contract passed"

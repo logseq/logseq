@@ -26,6 +26,9 @@ let image_url source =
     !asset_url_hook (String.sub source 6 (String.length source - 6))
   else source
 
+let image_policy_attrs allow_private =
+  [ "data-plugin-image-private", if allow_private then "true" else "false" ]
+
 type wheel_handler =
   x:float -> y:float -> delta_x:float -> delta_y:float ->
   ctrl:bool -> shift:bool -> alt:bool -> meta:bool -> unit
@@ -145,8 +148,8 @@ let rec fingerprint node buffer =
       chr 'L';
       num (String.length label); chr ':'; str label;
       num (String.length url_target); chr ':'; str url_target
-  | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
-      chr 'R';
+  | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
+      chr 'R'; chr (if image_allow_private then 'p' else 'u');
       num (String.length image_source); chr ':'; str image_source; chr ',';
       num (String.length alt); chr ':'; str alt; chr ',';
       opt num width; chr ','; opt num height; chr ',';
@@ -170,16 +173,18 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
+      opt num width; chr ','; opt num height; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
+      opt num width; chr ','; opt num height; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
@@ -840,8 +845,9 @@ let rec render_signaled dispatch tree_s path node =
             (json_bool "checked" checked))
         []
   | Link { label; url_target } -> link ~url:url_target ~text:label []
-  | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
-      image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
+  | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
+      image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
+        ~data_attrs:(image_policy_attrs image_allow_private) []
   | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
   | Circle { diameter; fill; stroke; stroke_width } ->
       circle_element diameter fill stroke stroke_width
@@ -879,20 +885,20 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
         (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?grow ?min_width ?min_height
+           ?width ?height ?grow ?min_width ?min_height
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
         (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
            ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?grow ?min_width ?min_height
+           ?width ?height ?grow ?min_width ?min_height
            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
               (Array.to_list children)))
   | Grid { columns; gap; padding; children } ->
@@ -1157,8 +1163,9 @@ let render dispatch node =
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
     | Link { label; url_target } -> link ~url:url_target ~text:label []
-    | Image { image_source; alt; width; height; min_width; min_height; max_width; max_height } ->
-        image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height []
+    | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
+        image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
+          ~data_attrs:(image_policy_attrs image_allow_private) []
     | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
     | Circle { diameter; fill; stroke; stroke_width } ->
         circle_element diameter fill stroke stroke_width
@@ -1183,15 +1190,17 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
         with_panel_shadow shadow
           (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?width ?height
              (List.map static (Array.to_list children)))
-    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children } ->
+    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; height; children } ->
         with_panel_shadow shadow
           (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+             ?width ?height
              (List.map static (Array.to_list children)))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
@@ -1223,3 +1232,5 @@ let render dispatch node =
     | Block { uuid; editable } -> block_embed [] uuid editable
   in
   static node
+
+let () = Plugin_renderer_hooks.render_tree_hook := (fun dispatch tree -> render dispatch tree)
