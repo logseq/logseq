@@ -325,7 +325,7 @@ let load_package pkg =
           match load_mode manifest with
           | `commands ->
               Ui_task.bind
-                (Plugin_host.load_command_plugin ~id:pid ~grants:(grants pkg) ~source)
+                (Plugin_host.load_command_plugin ~renderers:(Plugin_manifest.renderers manifest) ~id:pid ~grants:(grants pkg) ~source)
                 (fun result ->
                   finish
                     (match result with

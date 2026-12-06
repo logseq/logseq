@@ -280,11 +280,12 @@ let display_properties db (block : entity) ~(gallery_view : bool)
     | None -> false
     | Some property ->
         if show_empty_and_hidden_properties then false
+        else if Ldb.truthy (Ldb.value property "logseq.property/hide?") then true
         else if state_hide_empty_properties then
           empty_property_value (get_prop property_id)
         else if Ldb.truthy (Ldb.value property "logseq.property/hide-empty-value")
         then empty_property_value (get_prop property_id)
-        else Ldb.truthy (Ldb.value property "logseq.property/hide?")
+        else false
   in
   let property_hide_f ((property_id, property_value) : string * Wire.t) =
     if publishing then

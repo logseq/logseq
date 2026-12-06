@@ -1783,7 +1783,26 @@ let () =
   let host_req_repaint = ref false in
   let image_visible = ref (fun _ -> false) in
   let images_cell = ref None in
-  let images=Host_images.create ~visible:(fun id -> !image_visible id) ~on_change:(fun id ->
+  let plugin_image_source store id url =
+    let plugin_private =
+      match Lui_store.string_prop store id "data-attrs" with
+      | Some raw -> List.assoc_opt "data-plugin-image-private" (Lui_protocol.data_attrs_decode raw)
+      | None -> None
+    in
+    match plugin_private with
+    | Some value ->
+        (* Plugin image policy is host metadata attached by the validated
+           tree renderer. Redirects stay disabled: following them would
+           re-enter hosts the broker never validated against the manifest. *)
+        Lui_resource_loaders.Fetch
+          { (Lui_plugin_fetch.request url) with
+            allow_private = value = "true"
+          ; follow_redirects = false
+          ; max_redirects = 0
+          }
+    | None -> Host_images.source_of_url url
+  in
+  let images=Host_images.create ~source:plugin_image_source ~visible:(fun id -> !image_visible id) ~on_change:(fun id ->
     (match !images_cell with
      | Some images -> (
        match Host_images.image_of images id with
@@ -3365,6 +3384,16 @@ let () =
             PointerUp (node, local_canvas_detail node detail)
         | PointerCancel (node, detail) ->
             PointerCancel (node, local_canvas_detail node detail)
+        | FrameChanged (node, _, _, width, height)
+          when Lui_store.string_prop store node "style-class" = Some "external-link" ->
+            (* LUI frame notifications are parent-relative for canvas child
+               measurement. External links are host semantic anchors, not
+               canvas children: their popup placement contract is viewport
+               geometry. Translate at the native dispatch boundary rather
+               than making every consumer reimplement host layout walking. *)
+            let rect = Rects.get rects node in
+            let scale = !scale_cell in
+            FrameChanged (node, rect.Lui_scene.x /. scale, rect.Lui_scene.y /. scale, width, height)
         | _ -> ev
       in
       (* Capture bookkeeping must keep the host's original window-space
