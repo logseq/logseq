@@ -225,9 +225,12 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                   wrapper's pointer-up fallback owns activation *)
                (row ~key:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
-                  ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:6
-                  ~max_width:150
+                  ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:7
+                  ~max_width:150 ~border_width:1
                   ~transition:"background-color 150ms ease-out, transform 150ms ease-out"
+                  ~border_color:
+                    (if active then "var(--ls-border-color, hsl(var(--border)))"
+                     else "transparent")
                   ~background:
                     (reactive
                        (fun l ->
