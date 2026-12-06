@@ -202,23 +202,38 @@ let close_overlays () =
 
 let overlay_open () = !overlays <> [] || view_overlay_open ()
 
-(* ---------- show hidden properties toggle (`p a`) ---------- *)
+(* ---------- hidden-property visibility ---------- *)
 
+(* `p a` is master's global show-empty-and-hidden-properties command. It
+   controls worker visibility only; the panel's chevron is a separate,
+   per-block disclosure state. *)
 let show_hidden = ref false
-let show_hidden_state : bool Signal.state option ref = ref None
 
-let show_hidden_signal (context : Lui_ui.ui_context) =
-  match !show_hidden_state with
+let toggle_hidden () = show_hidden := not !show_hidden
+
+let hidden_rows_visible : (string, bool) Hashtbl.t = Hashtbl.create 16
+let hidden_rows_version_state : int Signal.state option ref = ref None
+
+let hidden_rows_signal (context : Lui_ui.ui_context) =
+  match !hidden_rows_version_state with
   | Some s -> Signal.value s
   | None ->
-      let s = Signal.state context.Lui_ui.ui_scheduler !show_hidden in
-      show_hidden_state := Some s;
-      (Signal.value s)
-let toggle_hidden () =
-  show_hidden := not !show_hidden;
-  (match !show_hidden_state with
-   | Some s -> Signal.set s !show_hidden
-   | None -> ())
+      let s = Signal.state context.Lui_ui.ui_scheduler 0 in
+      hidden_rows_version_state := Some s;
+      Signal.value s
+
+let hidden_row_visible uuid =
+  Option.value ~default:false (Hashtbl.find_opt hidden_rows_visible uuid)
+
+let toggle_hidden_row uuid =
+  if uuid <> "" then begin
+    let next = not (hidden_row_visible uuid) in
+    if next then Hashtbl.replace hidden_rows_visible uuid true
+    else Hashtbl.remove hidden_rows_visible uuid;
+    match !hidden_rows_version_state with
+    | Some s -> Signal.update s succ
+    | None -> ()
+  end
 
 (* ---------- mounted area registry (declarative) ---------- *)
 
@@ -301,7 +316,7 @@ let prime_block_areas uuids : unit Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve ()
   | _ ->
-      let* pairs = D.render_data_batch uuids in
+      let* pairs = D.render_data_batch ~show_hidden:!show_hidden uuids in
       List.iter
         (fun (uuid, block_w) ->
           match block_w with
