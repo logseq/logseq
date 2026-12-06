@@ -394,6 +394,14 @@ let run path =
      && buffer () = "{{renderer :linkpreview,https://example.com}}");
   spin (fun () -> Editor_state.editing () = None);
   Plugin_host.unload_command_plugin runner;
+  ignore (invoke "thread-api/apply-outliner-ops" [Wire.String repo;
+    Wire.Array [Wire.Array [Wire.kw "set-block-property";
+      Wire.Array [Wire.Uuid uuid; Wire.kw "logseq.property/order-list-type";
+        Wire.String "number"]]];
+    Wire.Map []]);
+  let runner = load () in
+  run_preserving_editor "ordered-list-opt-out";
+  Plugin_host.unload_command_plugin runner;
   Signal.dispose_scope scope;
   print_endline "SDK/QuickJS/command/configured/worker graph contract passed"
 

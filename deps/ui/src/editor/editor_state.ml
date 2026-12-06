@@ -646,6 +646,9 @@ let rendered_block ~scope (b : Model.block) =
   match b.block_link, b.block_embed_children with
   | Some _, [target] ->
       {target with Model.block_original = Some (Option.get b.block_uuid, scope);
+        block_order_list = b.block_order_list;
+        block_order_index = b.block_order_index;
+        block_order_marker = b.block_order_marker;
         block_default_collapsed = false}
   | Some _, [] -> {b with Model.block_original = Some (Option.get b.block_uuid, scope)}
   | Some _, _ -> invalid_arg "Expected one linked embed root"

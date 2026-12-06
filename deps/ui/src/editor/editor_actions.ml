@@ -1042,11 +1042,18 @@ let ordered_block (block : Model.block) = block.block_order_list = Some "number"
 
 let has_own_order_list (block : Model.block) = Option.is_some block.block_order_list
 
-(* Enter on a standalone empty ordered item removes its list marker. *)
-let drop_own_order_list block buffer parent =
+let can_outdent_empty uuid parent index =
+  index = List.length parent.Model.block_children - 1
+  && match Runtime.route () with
+     | Model.Block_zoom root -> uuid <> root && not (Model.block_has_uuid root parent)
+     | _ -> true
+
+(* A trailing empty item under an ordered parent can continue at the parent level. *)
+let drop_own_order_list uuid block buffer parent =
   has_own_order_list block && String.trim buffer = ""
   && match Lazy.force parent with
-  | Some (Some parent, _) -> not (has_own_order_list parent)
+  | Some (Some parent, index) ->
+      not (has_own_order_list parent && can_outdent_empty uuid parent index)
   | _ -> true
 
 (* cljs insert-as-sibling?: every insert on the Library page lands as a
@@ -1121,16 +1128,10 @@ let outdent_empty_last_child uuid e parent =
   if String.trim (live_buffer uuid) <> "" then false
   else
     match Lazy.force parent with
-    | Some (Some parent, idx) ->
-        let within_root = match Runtime.route () with
-          | Model.Block_zoom root ->
-              uuid <> root && not (Model.block_has_uuid root parent)
-          | _ -> true in
-        if not within_root || idx < List.length parent.Model.block_children - 1 then false
-        else (
-          with_focus_after ~restore:(Some e) uuid e.S.model.Edit_model.caret
-            (apply_indent_outdent [ uuid ] false);
-          true)
+    | Some (Some parent, idx) when can_outdent_empty uuid parent idx ->
+        with_focus_after ~restore:(Some e) uuid e.S.model.Edit_model.caret
+          (apply_indent_outdent [ uuid ] false);
+        true
     | _ -> false
 (* cljs compute-fst-snd-block-text: the new block's half is triml'd *)
 let ltrim s =
@@ -1264,7 +1265,7 @@ let can_split_optimistically uuid =
   | Some e, Some b when e.S.uuid = uuid ->
       String.trim e.S.buffer <> "" ||
       (let parent = lazy (S.find_parent uuid) in
-       not (drop_own_order_list b e.S.buffer parent)
+       not (drop_own_order_list uuid b e.S.buffer parent)
        && match Lazy.force parent with
        | Some (Some parent, idx) -> idx <> List.length parent.Model.block_children - 1
        | _ -> true)
@@ -1286,12 +1287,12 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if drop_own_order_list b buf parent then (
-        ignore
-          (Ops.apply_and_refresh
-             [ Ops.remove_block_property uuid
-                 "logseq.property/order-list-type" ]);
-        request_focus uuid 0)
+      if drop_own_order_list uuid b buf parent then (
+        let remove = Ops.remove_block_property uuid "logseq.property/order-list-type" in
+        let apply =
+          if buffer_needs_save uuid buf then Ops.apply_parsed_and_refresh ~rest:[remove] [uuid, buf]
+          else Ops.apply_and_refresh [remove] in
+        with_focus_after ~restore:(Some e) uuid 0 apply)
       else if outdent_empty_last_child uuid e parent then ()
       else
         let pos = max 0 (min pos (String.length buf)) in
@@ -1546,14 +1547,7 @@ let merge_prev uuid =
   with
   | Some e, Some b, None
     when e.uuid = uuid && ordered_block b && not (preserve_empty_title b) ->
-      (* At the page boundary, master clears the marker only on an empty item
-         outside journals. There is no previous block to merge with. *)
-      let buf = live_buffer uuid in
-      (match Runtime.route (), !Runtime.current_page with
-       | Model.Page _, Some {Model.page_journal_day = None; page_blocks = first :: _; _}
-         when S.is_page_scope e.scope && Model.block_has_uuid uuid first
-              && String.trim buf = "" -> remove_number e buf
-       | _ -> ())
+      if Runtime.route () <> Model.Block_zoom uuid then remove_number e (live_buffer uuid)
   | Some e, Some b, Some prev when e.uuid = uuid -> (
       match prev.Model.block_uuid with
       | None -> ()
@@ -2586,7 +2580,9 @@ let encode_block_clipboard ~repo ~cut blocks =
     ; Wire.kw "op", Wire.Keyword (if cut then "cut" else "copy")
     ; Wire.kw "blocks", Wire.Array (List.map (fun block ->
           Wire.Map (List.filter_map (fun (k, v) ->
-              if clipboard_attr k && v <> Wire.Nil then Some (k, clipboard_value v)
+              if k = Wire.kw "logseq.property/order-list-type" then
+                Option.map (fun list_type -> k, Wire.String list_type) (Decode.order_list_type_of_wire block)
+              else if clipboard_attr k && v <> Wire.Nil then Some (k, clipboard_value v)
               else None) (clipboard_attrs block))) blocks) ])
 
 let decode_block_clipboard ~repo data =

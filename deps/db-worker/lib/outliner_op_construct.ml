@@ -1441,7 +1441,8 @@ let to_insert_op db_before (plan : Wire.t) : Wire.t =
     Wire.Map
       ([ (Wire.keyword "sibling?", Wire.Bool sibling)
        ; (Wire.keyword "keep-uuid?", Wire.Bool true)
-       ; (Wire.keyword "keep-block-order?", Wire.Bool true) ]
+       ; (Wire.keyword "keep-block-order?", Wire.Bool true)
+       ; (Wire.keyword "ordered-list?", Wire.Bool false) ]
        @ (match created with
           | Some c -> [ (Wire.keyword "created-from-property", c) ]
           | None -> []))

@@ -27,6 +27,7 @@ export interface InsertBlockOptions {
   sibling?: boolean
   start?: boolean
   end?: boolean
+  autoOrderedList?: boolean
   customUUID?: string
 }
 export type PropertyValue = string | number | boolean
@@ -517,7 +518,7 @@ function insertionOptions(value: unknown): InsertBlockOptions {
   if (!copy || typeof copy !== 'object' || Array.isArray(copy))
     failure('Invalid_request')
   for (const [key, entry] of Object.entries(copy)) {
-    if (['properties', 'schema', 'autoOrderedList'].includes(key))
+    if (['properties', 'schema'].includes(key))
       failure('Unsupported')
     if (key === 'customUUID') {
       if (
@@ -528,7 +529,7 @@ function insertionOptions(value: unknown): InsertBlockOptions {
       )
         failure('Invalid_request')
     } else if (
-      !['before', 'sibling', 'start', 'end'].includes(key) ||
+      !['before', 'sibling', 'start', 'end', 'autoOrderedList'].includes(key) ||
       typeof entry !== 'boolean'
     ) {
       failure('Invalid_request')

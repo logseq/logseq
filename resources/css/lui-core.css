@@ -1694,10 +1694,8 @@ a.page-title {
   vertical-align: middle;
 
   &.as-order-list {
-    width: 1.4em;
-    min-width: 1.4em;
     white-space: nowrap;
-    padding-left: 3px;
+    font-variant-numeric: tabular-nums;
   }
 
   .bullet {
@@ -1968,11 +1966,6 @@ a.page-title {
   &.is-order-list {
     margin-right: 0;
     padding-right: 0;
-
-    .bullet-link-wrap {
-      position: relative;
-      left: -3px;
-    }
   }
 
   &.is-with-icon {

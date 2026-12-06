@@ -2495,7 +2495,7 @@ let configured_effect_ops ~current ~repo uuid action =
       let children = match wire with
         | Wire.Array children | Wire.List children -> children
         | _ -> invalid_arg "Invalid configured child list response" in
-      let ordered = List.exists (fun child ->
+      let ordered = List.for_all (fun child ->
         Decode.order_list_type_of_wire child = Some "number") children in
       let ops = List.map (fun child ->
         let target = match Wire.map_get_uuid child "block/uuid" with

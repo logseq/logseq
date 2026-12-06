@@ -176,6 +176,36 @@ void logseq.ready(async () => {
     return treeFixture
   }
   await register(
+    { key: 'ordered-list-opt-out', label: 'Ordered list opt-out' },
+    async () => {
+      const seed = '00000000-0000-0000-0000-000000000099'
+      const inherited = await logseq.Editor.insertBlock(seed, 'numbered', {
+        sibling: true,
+      })
+      const bullet = await logseq.Editor.insertBlock(seed, 'bullet', {
+        sibling: true,
+        autoOrderedList: false,
+      })
+      const created = await logseq.Editor.createBlock(seed, 'bullet receipt', {
+        sibling: true,
+        autoOrderedList: false,
+      })
+      const hasNumbering = (uuid: string) =>
+        logseq.DB.datascriptQuery(
+          `[:find ?block . :where [?block :block/uuid #uuid "${uuid}"] [?block :logseq.property/order-list-type]]`
+        )
+      if (
+        !inherited ||
+        !bullet ||
+        !(await hasNumbering(inherited.uuid)) ||
+        (await hasNumbering(bullet.uuid)) ||
+        (await hasNumbering(created.uuid))
+      )
+        throw new Error('Ordered-list inheritance must respect the opt-out')
+      return []
+    }
+  )
+  await register(
     { key: 'editor-api-v2', label: 'Portable trees and pages' },
     async () => {
       const page = await logseq.Editor.createPage(

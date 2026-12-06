@@ -188,8 +188,10 @@ properties. Use `getPage` with `graph_read` for the full page entity.
   `end: true` is an explicit last child. `sibling: true` inserts after the target;
   `before: true` inserts before it. Start/end cannot combine with sibling/before,
   and start/end cannot both be true. `customUUID` must be a valid unused UUID.
-- Insert `properties`, `schema` and `autoOrderedList` are `Unsupported`. Unknown
-  fields, wrong value types and contradictory positioning are `Invalid_request`.
+- `insertBlock` and `createBlock` inherit the target's ordered-list style by
+  default. Pass `autoOrderedList: false` to insert a regular bullet instead.
+  The `insertBlock` options `properties` and `schema` are `Unsupported`.
+  Unknown fields, wrong value types and contradictory positioning are `Invalid_request`.
 - Update accepts `properties`, a patch of at most 32 plugin-owned scalar keys.
   Omitted keys are preserved, `null` removes an own value, and strings/numbers/booleans
   set values using the same namespace/type restrictions as property upsert.
