@@ -1889,6 +1889,19 @@ let foldable inst ~key ~title ~(body : t) : t =
          (fun (s : V.vstate) -> V.Sset.mem key s.V.collapsed_groups)
          (Signal.value (inst.V.st)))
   in
+  let render_content =
+    Signal.state ctx.Lui_ui.ui_scheduler
+      (not (V.Sset.mem key (V.get inst).V.collapsed_groups))
+  in
+  let collapse_timer = ref None in
+  let clear_collapse_timer () =
+    match !collapse_timer with
+    | Some id ->
+        Ui_services.timers_clear_timeout id;
+        collapse_timer := None
+    | None -> ()
+  in
+  Signal.on_dispose ctx.Lui_ui.ui_scope clear_collapse_timer;
   (column ~grow:1.
     [ row ~style_class:"ls-foldable-title content"
         ~on_pointer_enter:(fun _ -> Signal.set hovered true; Runtime.flush ())
@@ -1900,13 +1913,33 @@ let foldable inst ~key ~title ~(body : t) : t =
                 ~style_class:"ls-foldable-header"
                 [ Ui_parts.pressable
                     ~on_press:(fun _ ->
+                      clear_collapse_timer ();
+                      let next =
+                        not (V.Sset.mem key (V.get inst).V.collapsed_groups)
+                      in
+                      if not next then Signal.set render_content true;
                       V.update inst (fun s ->
                           { s with
                             V.collapsed_groups =
-                              (if V.Sset.mem key s.V.collapsed_groups
-                               then V.Sset.remove key s.V.collapsed_groups
-                               else V.Sset.add key s.V.collapsed_groups)
-                          }))
+                              (if next
+                               then V.Sset.add key s.V.collapsed_groups
+                               else V.Sset.remove key s.V.collapsed_groups)
+                          });
+                      if next then begin
+                        if Ui_services.env_css_animations () then
+                          collapse_timer :=
+                            Some
+                              (Ui_services.timers_timeout
+                                 (fun () ->
+                                   collapse_timer := None;
+                                   Signal.set render_content false;
+                                   Runtime.flush ())
+                                 200)
+                        else begin
+                          Signal.set render_content false;
+                          Runtime.flush ()
+                        end
+                      end)
                     (* cljs foldable-title: .control-hide until title
                        hover / collapsed (.control-show). Opacity-0 hid
                        the caret so linked-refs looked fold-less. *)
@@ -1943,7 +1976,7 @@ let foldable inst ~key ~title ~(body : t) : t =
            [ box ~style_class:"ls-foldable-content-inner" ~grow:1.
                ~transition:
                  "opacity 0.2s ease-in-out, transform 0.2s ease-in-out"
-               [ body ] ]) ]))
+               [ if_ ~test:(Signal.value render_content) body ] ]) ]))
 
 (* the worker encodes a nil group value as {:kind :empty} *)
 let empty_group_value gv =
