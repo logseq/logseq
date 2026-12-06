@@ -66,9 +66,14 @@ type agent_run = {
       which execution failed. *)
 }
 
-type progress = { input_revision : revision; summary : string }
-(** A short, single-line status for the input revision currently being
-    processed. Keep private reasoning, raw commands and tool output out. *)
+type plan_status = Pending | In_progress | Completed
+type plan_step = { step_title : string; status : plan_status }
+type progress_content = Summary of string | Plan of plan_step list
+(** A user-facing activity title or the agent's current ordered checklist.
+    An empty plan clears the previous checklist. Keep private reasoning,
+    raw commands and tool output out. *)
+
+type progress = { input_revision : revision; content : progress_content }
 
 type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
 (** Load the named file as bytes, honoring the byte limit. *)

@@ -242,7 +242,23 @@ let outline ?(include_references = false) nodes =
   |> Melange_edn_melange.to_edn_string
 
 let description = "logseq.property/description"
-let progress_prefix = "Bot progress: "
+let progress_title = "Bot progress"
+let progress_prefix = progress_title ^ ": "
+let creator_key = "logseq.property/created-by-ref"
+let title block = Edn_util.get_string block.raw "block/title"
+let is_plan_block block = block.bot_authored && title block = Some progress_title
+
+let op method_ args = Edn_util.vector [ kw method_; Edn_util.vector args ]
+let target uuid = Edn_util.vector [ Edn_util.uuid uuid ]
+
+let save_title uuid title =
+  let value = Edn_util.map
+    [ kw "block/uuid", Edn_util.uuid uuid; kw "block/title", Edn_util.string title ]
+  in
+  op "logseq.outliner/save-block-input" [ value; Edn_util.map [] ]
+
+let remove_description uuid =
+  op "batch-remove-property" [ target uuid; kw description ]
 
 let split_progress text =
   match String.rindex_opt text '\n' with
@@ -260,35 +276,53 @@ let description_block node =
       List.find_opt (fun child -> id child.raw = Some target) node.children))
 
 let without_progress node =
-  (* Description text is stored as a property value child. Keep the original
-     outline (including the value's identity) while a status line is present. *)
+  let replace block =
+    { node with children = List.map (fun child ->
+      if child.uuid = block.uuid then block else child) node.children }
+  in
+  let remove block =
+    { node with raw = Edn_util.remove description node.raw;
+      children = List.filter (fun child -> child.uuid <> block.uuid) node.children }
+  in
+  let rec has_human_content block =
+    not block.bot_authored || List.exists has_human_content block.children
+  in
   match description_block node with
+  | Some block when is_plan_block block ->
+      if List.exists has_human_content block.children then
+        replace { block with bot_authored = false;
+          raw = Edn_util.assoc "block/title" (Edn_util.string "") block.raw }
+      else remove block
   | Some block ->
-      (match Option.map split_progress (Edn_util.get_string block.raw "block/title") with
-      | Some (None, true) ->
-          { node with raw = Edn_util.remove description node.raw;
-            children = List.filter (fun child -> child.uuid <> block.uuid) node.children }
+      (match Option.map split_progress (title block) with
+      | Some (None, true) -> remove block
       | Some (Some original, true) ->
-          let children = List.map (fun child ->
-            if child.uuid <> block.uuid then child
-            else { child with raw = Edn_util.assoc "block/title" (Edn_util.string original) child.raw })
-            node.children
-          in
-          { node with children }
+          replace { block with raw = Edn_util.assoc "block/title" (Edn_util.string original) block.raw }
       | _ -> node)
   | None -> node
 
-let progress_op config repo node summary =
-  let target = Edn_util.vector [ Edn_util.uuid node.uuid ] in
+(* A Description can point to a shared block. Change only a value created
+   for and still owned by this root. *)
+let owns_description config repo node block =
+  query config repo
+    "[:find ?block . :in $ ?uuid ?property ?root :where
+      [?block :block/uuid ?uuid] [?p :db/ident ?property]
+      [?block :logseq.property/created-from-property ?p]
+      [?owner :block/uuid ?root] [?owner ?property ?block]
+      (not-join [?block ?owner ?property]
+        [?other ?property ?block] [(not= ?owner ?other)])]"
+    [ Edn_util.uuid block.uuid; kw description; Edn_util.uuid node.uuid ]
+  |> Cli_effect.map (fun result -> Option.is_some (Edn_util.as_int64 result))
+
+let text_progress_ops config repo node summary =
   let progress_line = Option.map (( ^ ) progress_prefix) summary in
-  let op method_ args = Edn_util.vector [ kw method_; Edn_util.vector args ] in
   match Edn_util.get node.raw description, description_block node, progress_line with
   | None, _, Some text ->
-      Cli_effect.pure (Some (op "batch-set-property"
-        [ target; kw description; Edn_util.string text; Edn_util.map [] ]))
+      Cli_effect.pure (Vec.singleton (op "batch-set-property"
+        [ target node.uuid; kw description; Edn_util.string text; Edn_util.map [] ]))
   | Some _, Some block, _ ->
-      (match Edn_util.get_string block.raw "block/title" with
-      | None -> Cli_effect.pure None
+      (match title block with
+      | None -> Cli_effect.pure Vec.empty
       | Some text ->
           let original, has_progress = split_progress text in
           let next =
@@ -297,30 +331,97 @@ let progress_op config repo node summary =
             | Some line, None -> Some line
             | None, _ -> original
           in
-          if next = Some text || (progress_line = None && not has_progress) then Cli_effect.pure None
+          if next = Some text || (progress_line = None && not has_progress) then Cli_effect.pure Vec.empty
           else
-            (* A Description can also point to a shared block. Edit only a
-               property value created for and still owned by this root. *)
-            query config repo
-              "[:find ?block . :in $ ?uuid ?property ?root :where
-                [?block :block/uuid ?uuid] [?p :db/ident ?property]
-                [?block :logseq.property/created-from-property ?p]
-                [?owner :block/uuid ?root] [?owner ?property ?block]
-                (not-join [?block ?owner ?property]
-                  [?other ?property ?block] [(not= ?owner ?other)])]"
-              [ Edn_util.uuid block.uuid; kw description; Edn_util.uuid node.uuid ]
-            |> Cli_effect.map (fun result ->
-                Option.map (fun _ ->
-                  match next with
-                  | None -> op "batch-remove-property" [ target; kw description ]
-                  | Some title ->
-                      let value = Edn_util.map
-                        [ kw "block/uuid", Edn_util.uuid block.uuid;
-                          kw "block/title", Edn_util.string title ]
-                      in
-                      op "logseq.outliner/save-block-input" [ value; Edn_util.map [] ])
-                  (Edn_util.as_int64 result)))
-  | _ -> Cli_effect.pure None
+            owns_description config repo node block
+            |> Cli_effect.map (fun owned ->
+                if not owned then Vec.empty
+                else Vec.singleton (match next with
+                  | None -> remove_description node.uuid
+                  | Some title -> save_title block.uuid title)))
+  | _ -> Cli_effect.pure Vec.empty
+
+let insert_authored_blocks_op ~(bot_page : page) ~target blocks =
+  let creator = Property.{
+    key = Key_ident (Edn_util.keyword_t creator_key);
+    value = Edn_util.int64 bot_page.id;
+  } in
+  let blocks =
+    Add.flatten_blocks blocks
+    |> Vec.map (fun (block : Block.t) ->
+        let block = { block with Block.properties = Vec.push_back block.properties creator } in
+        Edn_util.any (Block.to_value block))
+  in
+  op "logseq.outliner/insert-blocks-input"
+    [ Edn_util.vector_vec blocks; Edn_util.uuid target; Add.insert_opts Block.Last_child ]
+
+let delete_blocks = function
+  | [] -> Vec.empty
+  | blocks ->
+      let uuids = List.map (fun block -> Edn_util.uuid block.uuid) blocks in
+      Vec.singleton (op "delete-blocks" [ Edn_util.vector uuids; Edn_util.map [] ])
+
+let plan_step_title (step : Bot_session.plan_step) =
+  let mark = match step.status with Pending -> "[ ] " | In_progress -> "[>] " | Completed -> "[x] " in
+  mark ^ step.step_title
+
+let plan_progress_ops config repo ~(bot_page : page) node steps =
+  let own block =
+    Option.bind (Edn_util.get block.raw creator_key)
+      (fun value -> Edn_util.get_int64 value "db/id") = Some bot_page.id
+  in
+  let rec owned_tree block = own block && List.for_all owned_tree block.children in
+  let step_titles = List.map plan_step_title steps in
+  let step_blocks () =
+    List.map (fun title -> Block.make ~uuid:(Add.generate_uuid ()) ~title ()) step_titles
+    |> Vec.of_list
+  in
+  let insert_steps target =
+    insert_authored_blocks_op ~bot_page ~target (step_blocks ())
+  in
+  let update_steps block =
+    let current = List.filter own block.children in
+    if steps = [] then delete_blocks (List.filter owned_tree current)
+    else if List.compare_lengths current step_titles = 0 then
+      List.map2 (fun block next ->
+        if title block = Some next then None else Some (save_title block.uuid next)) current step_titles
+      |> List.filter_map Fun.id |> Vec.of_list
+    else if List.for_all owned_tree current then
+      Vec.push_back (delete_blocks current) (insert_steps block.uuid)
+    else Vec.empty
+  in
+  match Edn_util.get node.raw description, description_block node with
+  | None, _ when steps <> [] ->
+      let uuid = Add.generate_uuid () in
+      let create = op "create-property-text-block"
+        [ Edn_util.uuid node.uuid; kw description; Edn_util.string progress_title;
+          Edn_util.map [ kw "new-block-id", Edn_util.uuid uuid ] ]
+      in
+      let author = op "batch-set-property"
+        [ target uuid; kw creator_key; Edn_util.int64 bot_page.id; Edn_util.map [] ]
+      in
+      Cli_effect.pure (Vec.of_list [ create; author; insert_steps uuid ])
+  | Some _, Some block ->
+      owns_description config repo node block |> Cli_effect.map (fun owned ->
+        if not owned then Vec.empty
+        else if own block && is_plan_block block then
+          if steps = [] && owned_tree block then Vec.singleton (remove_description node.uuid)
+          else if steps = [] then Vec.push_back (update_steps block) (save_title block.uuid "")
+          else update_steps block
+        else
+          match List.find_opt (fun child -> own child && is_plan_block child) block.children with
+          | Some plan when steps = [] && owned_tree plan -> delete_blocks [ plan ]
+          | Some plan -> update_steps plan
+          | None when steps = [] -> Vec.empty
+          | None ->
+              let plan = Block.make ~uuid:(Add.generate_uuid ()) ~title:progress_title
+                ~children:(step_blocks ()) () in
+              Vec.singleton (insert_authored_blocks_op ~bot_page ~target:block.uuid (Vec.singleton plan)))
+  | _ -> Cli_effect.pure Vec.empty
+
+let progress_ops config repo ~bot_page node ~clear = function
+  | Bot_session.Summary summary -> text_progress_ops config repo node (if clear then None else Some summary)
+  | Bot_session.Plan steps -> plan_progress_ops config repo ~bot_page node (if clear then [] else steps)
 
 let input_uuids nodes =
   let rec collect ids node = List.fold_left collect (node.uuid :: ids) node.children in
@@ -385,23 +486,7 @@ let append_ops ~bot_page ~target ~uuid ~title ~children ~tasks ~attachments =
       let task_blocks = Vec.of_list (List.map block tasks) in
       let children = Vec.append (Vec.append (Vec.of_list (List.map block children)) task_blocks) attachments in
       let root = Block.make ~uuid ~title ~children () in
-      let blocks =
-        Add.flatten_blocks (Vec.singleton root)
-        |> Vec.map (fun (block : Block.t) ->
-               let creator = Property.{
-                 key = Key_ident (Edn_util.keyword_t "logseq.property/created-by-ref");
-                 value = Edn_util.int64 bot_page.id;
-               } in
-               let block = { block with Block.properties = Vec.push_back block.properties creator } in
-               Edn_util.any (Block.to_value block))
-      in
-      let insert =
-        Edn_util.vector
-          [ kw "logseq.outliner/insert-blocks-input";
-            Edn_util.vector
-              [ Edn_util.vector_vec blocks; Edn_util.uuid target;
-                Add.insert_opts Block.Last_child ] ]
-      in
+      let insert = insert_authored_blocks_op ~bot_page ~target (Vec.singleton root) in
       let status = Add.normalize_status "todo" in
       let task_uuids = Vec.map (fun t -> Option.get t.Block.uuid) task_blocks in
       let task_ops = Add.metadata_ops task_uuids status Vec.empty Vec.empty in

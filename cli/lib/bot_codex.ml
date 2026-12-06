@@ -71,7 +71,7 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
   let steering = ref false in
   let outcome = ref None in
   let report summary =
-    on_progress Bot_session.{ input_revision = !processing; summary }
+    on_progress Bot_session.{ input_revision = !processing; content = Summary summary }
   in
   let current_turn params =
     !turn_id = None || Json_util.string_field params "turnId" = !turn_id
@@ -110,6 +110,10 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
       [ "threadId", str thread;
         "input", versioned_input input
           (prompt ~workspace:"operating in the configured workspace" ~request:request_text
+             ~progress_instructions:
+               [ "For work that takes time, share short activity titles in the user's language, such as Inspecting creator assignment paths.";
+                 "Use a plan with short step titles and mark the current step in progress, if your plan is sent to the user.";
+                 "Otherwise send each title as a separate interim message: <progress>Inspecting creator assignment paths</progress>." ]
              ~outline:input.outline_edn ~memory);
         "outputSchema", output_schema ]
       (require_result "turn/start" (fun result ->

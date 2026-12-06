@@ -136,7 +136,7 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
   in
   check None
 
-let rec publish_progress config repo ~bot_page ~root ~valid ~expected ~summary =
+let rec publish_progress config repo ~bot_page ~root ~valid ~expected ~clear content =
   if not (valid ()) then Cli_effect.pure false
   else
     Bot_graph.revision config repo >>= fun revision ->
@@ -144,15 +144,15 @@ let rec publish_progress config repo ~bot_page ~root ~valid ~expected ~summary =
     match List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots with
     | Some node when valid ()
                      && Option.for_all (Session.same_content (input revision node)) expected ->
-        Bot_graph.progress_op config repo node summary >>= (function
-        | None -> Cli_effect.pure false
-        | Some op ->
-            Bot_graph.revision config repo >>= fun observed ->
-            if not (valid ()) then Cli_effect.pure false
-            else if observed <> revision then
-              publish_progress config repo ~bot_page ~root ~valid ~expected ~summary
-            else
-              Cli_effect.map (fun () -> true) (Bot_graph.write config repo (Vec.singleton op)))
+        Bot_graph.progress_ops config repo ~bot_page node ~clear content >>= fun ops ->
+        if Vec.is_empty ops then Cli_effect.pure false
+        else
+          Bot_graph.revision config repo >>= fun observed ->
+          if not (valid ()) then Cli_effect.pure false
+          else if observed <> revision then
+            publish_progress config repo ~bot_page ~root ~valid ~expected ~clear content
+          else
+            Cli_effect.map (fun () -> true) (Bot_graph.write config repo ops)
     | _ -> Cli_effect.pure false
 
 type active_run = {
@@ -199,10 +199,11 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
         flush ()
   in
   let clear_progress root slot =
-    if Option.is_some slot.last_progress then
+    Option.iter (fun (update : Session.progress) ->
       let valid () = !watching && not (Hashtbl.mem active root) in
       enqueue_progress root (fun () ->
-        publish_progress config bot.repo ~bot_page ~root ~valid ~expected:None ~summary:None)
+        publish_progress config bot.repo ~bot_page ~root ~valid ~expected:None ~clear:true update.content))
+      slot.last_progress
   in
   let dirty = ref true in
   let next_scan = ref 0. in
@@ -304,7 +305,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
                 let expected = Some slot.input in
                 enqueue_progress root (fun () ->
                   publish_progress config bot.repo ~bot_page ~root ~valid ~expected
-                    ~summary:(Some update.summary)))
+                    ~clear:false update.content))
             in
             let completed =
               match resume_thread ~prefix:Agent.thread_prefix thread with

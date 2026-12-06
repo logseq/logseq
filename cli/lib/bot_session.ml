@@ -27,7 +27,10 @@ type agent_run = {
   completed : (revision * reply option * string list, revision * string) result Cli_effect.t;
 }
 
-type progress = { input_revision : revision; summary : string }
+type plan_status = Pending | In_progress | Completed
+type plan_step = { step_title : string; status : plan_status }
+type progress_content = Summary of string | Plan of plan_step list
+type progress = { input_revision : revision; content : progress_content }
 type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
 
 module type AGENT = sig

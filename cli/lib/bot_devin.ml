@@ -25,20 +25,43 @@ type turn = {
   attachment_prefix : string;
   mutable accepted : bool;
   mutable cancelling : bool;
+  mutable plan_id : string option;
   messages : (string, Buffer.t) Hashtbl.t;
   mutable latest_message : Buffer.t option;
   mutable reply_bytes : int;
 }
 
-let message_progress buffer =
-  (* A completed title can arrive across multiple chunks, before any final
-     reply text. Only the first line of the message can be a title. *)
-  let size = min (Buffer.length buffer) (progress_message_limit + 2) in
-  let text = Buffer.sub buffer 0 size in
-  match String.index_opt text '\n' with
-  | Some stop -> progress_message (String.sub text 0 stop)
-  | None when size = Buffer.length buffer -> progress_message text
-  | _ -> None
+let plan_title text =
+  let text = String.trim text in
+  let rec number_end i =
+    if i < String.length text && text.[i] >= '0' && text.[i] <= '9' then
+      number_end (i + 1)
+    else i
+  in
+  if String.starts_with ~prefix:"#" text then
+    let i = number_end 1 in
+    if i > 1 && i < String.length text && text.[i] = ' ' then
+      progress_title (String.sub text (i + 1) (String.length text - i - 1))
+    else progress_title text
+  else progress_title text
+
+let plan_steps entries =
+  let step value =
+    Option.bind (Js.Json.decodeObject value) (fun entry ->
+      let open Bot_session in
+      let status =
+        match string_field entry "status" with
+        | Some "pending" -> Some Pending
+        | Some "in_progress" -> Some In_progress
+        | Some "completed" -> Some Completed
+        | _ -> None
+      in
+      match status, Option.bind (string_field entry "content") plan_title with
+      | Some status, Some step_title -> Some { step_title; status }
+      | _ -> None)
+  in
+  Option.map (fun entries -> List.filter_map step (Array.to_list entries))
+    (Js.Json.decodeArray entries)
 
 let collect_message turn ~replace update =
   let text_of_content content =
@@ -62,7 +85,6 @@ let collect_message turn ~replace update =
             turn.latest_message <- Some buffer;
             buffer
       in
-      let previous_title = message_progress buffer in
       if replace then (
         turn.reply_bytes <- turn.reply_bytes - Buffer.length buffer;
         Buffer.clear buffer);
@@ -72,10 +94,8 @@ let collect_message turn ~replace update =
           if length > 4_000_000 - turn.reply_bytes then
             failwith "Devin reply exceeded its size limit";
           Buffer.add_string buffer text;
-          turn.reply_bytes <- turn.reply_bytes + length) (text_of_content content)) parts;
-      let title = message_progress buffer in
-      if title <> previous_title then title else None
-  | _ -> None
+          turn.reply_bytes <- turn.reply_bytes + length) (text_of_content content)) parts
+  | _ -> ()
 
 let decode_reply ~cloud text =
   let text = String.trim text in
@@ -132,9 +152,14 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
   let preparing_resume = ref false in
   let stopped = ref false in
   let outcome = ref None in
-  let report current summary =
+  let report current steps =
     if not current.cancelling && current.revision = !latest.revision then
-      on_progress Bot_session.{ input_revision = current.revision; summary }
+      on_progress Bot_session.{ input_revision = current.revision; content = Plan steps }
+  in
+  let report_plan current plan_id plan =
+    Option.iter (fun steps ->
+      current.plan_id <- Some plan_id;
+      report current steps) (Option.bind (field plan "entries") plan_steps)
   in
   let session_fields id = [ "sessionId", str id ] in
   let cancel id = notify "session/cancel" (session_fields id) in
@@ -144,7 +169,7 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
     activity := Waiting;
     let current =
       { revision = input.revision; attachment_prefix = Add.generate_uuid () ^ "-";
-        accepted = false; cancelling = false; messages = Hashtbl.create 4;
+        accepted = false; cancelling = false; plan_id = None; messages = Hashtbl.create 4;
         latest_message = None; reply_bytes = 0 }
     in
     turn := Some current;
@@ -156,6 +181,8 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
     let text =
       prompt ~workspace:"operating in the cloud session's workspace"
         ~request:request_text ~outline:input.outline_edn ~memory
+        ~progress_instructions:
+          [ "For work that takes time, use your structured task tracker to send a plan with short step titles in the user's language. Update each step as you work." ]
       ^ Printf.sprintf
           "\nIf the user needs files, upload them as downloadable attachments in this session \
            before sending the final JSON. Use filenames beginning with %s. Include an optional \
@@ -211,14 +238,19 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
                     activity := Idle (string_field update "stopReason")
                 | _ -> ());
                 advance id
-            | Some "plan", Some current when !activity = Active ->
-                Option.bind (field update "entries")
-                  (plan_progress ~active:"in_progress" ~title_field:"content")
-                |> Option.iter (report current)
+            | Some "plan_update", Some current when !activity = Active ->
+                Option.iter (fun plan ->
+                  match string_field plan "type", string_field plan "planId" with
+                  | Some "items", Some id -> report_plan current id plan
+                  | _ -> ()) (object_field update "plan")
+            | Some "plan_removed", Some current when !activity = Active ->
+                Option.iter (fun id ->
+                  if current.plan_id = Some id then (
+                    current.plan_id <- None;
+                    report current [])) (string_field update "planId")
             | Some ("agent_message_chunk" | "agent_message" as kind), Some current
               when not current.cancelling && !activity = Active ->
                 collect_message current ~replace:(kind = "agent_message") update
-                |> Option.iter (report current)
             | _ -> ())
     | _ -> ()
   in
@@ -239,7 +271,7 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
           | _ -> ())
       | _ -> ());
   request "initialize"
-    [ "protocolVersion", Js.Json.number 2.; "capabilities", json [];
+    [ "protocolVersion", Js.Json.number 2.; "capabilities", json [ "plan", json [] ];
       "info", json [ "name", str "logseq-journal"; "version", str "1" ] ]
     (fun result ->
       if Json_util.number_field result "protocolVersion" <> Some 2. then

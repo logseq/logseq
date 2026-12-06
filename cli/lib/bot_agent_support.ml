@@ -8,7 +8,6 @@ let progress_title title =
 
 let progress_open = "<progress>"
 let progress_close = "</progress>"
-let progress_message_limit = 120 + String.length progress_open + String.length progress_close
 
 let progress_message text =
   let text = String.trim text in
@@ -27,16 +26,14 @@ let plan_progress ~active ~title_field plan =
           Option.bind (Json_util.string_field step title_field) progress_title
       | _ -> None) steps)
 
-let prompt ~workspace ~request ~outline ~memory =
+let prompt ~workspace ~request ~progress_instructions ~outline ~memory =
   String.concat "\n"
-    [ "You are a Logseq Journal bot " ^ workspace ^ ".";
+    ([ "You are a Logseq Journal bot " ^ workspace ^ ".";
       "The first block in the journal outline is the request. Its children are the user's follow-ups.";
       request;
-      "Use the memory as context. Carry out work in the workspace when the request calls for it.";
-      "For work that takes time, share short activity titles in the user's language, such as Inspecting creator assignment paths.";
-      "Use a plan with short step titles and mark the current step in progress, if your plan is sent to the user.";
-      "Otherwise send each title as a separate interim message: <progress>Inspecting creator assignment paths</progress>.";
-      "Keep titles to one line of plain text. Describe the current goal without including commands, tool output, private reasoning, or sensitive data.";
+      "Use the memory as context. Carry out work in the workspace when the request calls for it." ]
+    @ progress_instructions
+    @ [ "Keep titles to one line of plain text. Describe the current goal without including commands, tool output, private reasoning, or sensitive data.";
       "Your final message must be one JSON object with keys revision, conclusion, details, tasks, memory.";
       "Use a short string for conclusion and arrays of strings for details, tasks and memory.";
       "Keep only material outcomes. Include follow-up tasks only when the user needs to track them.";
@@ -47,7 +44,7 @@ let prompt ~workspace ~request ~outline ~memory =
       "CURRENT JOURNAL OUTLINE (EDN)";
       outline;
       "BOT MEMORY (EDN)";
-      memory ]
+      memory ])
 
 let parse_event line =
   if String.trim line = "" then None

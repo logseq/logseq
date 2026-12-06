@@ -220,7 +220,9 @@ Reference the bot page with `[[review]]` or `[[cloud-review]]` in a top-level bl
 
 At startup, the listener creates `[[review/memory]]`, a child page of `[[review]]`, if it is missing. You can edit the page directly. The listener reads it each turn, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
 
-When either agent reports an activity title, the listener adds a line such as `Bot progress: Inspecting creator assignment paths` to the top-level block's Description property (`:logseq.property/description`). Titles come from the active plan step or a user-facing progress message. The listener preserves existing Description text and leaves shared block references in place. Each listener writes at most once every five seconds per block. When the agent finishes, the listener removes the progress line after the same cooldown. Progress updates do not change the agent's input.
+Devin Cloud streams its ACP v2 plan into the top-level block's Description property (`:logseq.property/description`). The property value is a native block tree with a `Bot progress` heading and one child per plan step, in plan order. Steps are marked `[ ]` (pending), `[>]` (in progress), or `[x]` (completed). If the block already has its own Description, the plan appears beneath the existing value.
+
+Codex adds a line such as `Bot progress: Inspecting creator assignment paths` to the same property when it reports an activity title. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash
