@@ -48,6 +48,7 @@ type asset_services = {
 type network_services = {
   network_fetch : allow_private:bool -> network_request -> (network_response, error) result Ui_task.t;
   network_fetch_stream : plugin_id -> allow_private:bool -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
+  network_cancel_stream : plugin_id -> int -> bool;
 }
 type t = { identity : unit ref }
 type session = {
@@ -61,6 +62,8 @@ type session = {
   mutable chrome : (chrome_descriptor * callback_id) list;
   mutable events : (event_kind * callback_id) list;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
+  mutable macro_trees : (string * Plugin_ui.node) list;
+  renderers : string list;
   mutable settings_schema : settings_entry list;
   mutable settings_values : (string * Json.t) list;
 }
@@ -77,6 +80,11 @@ and invocation = {
 
 let create () = { identity = ref () }
 
+(* open sessions are the host-side registry for manifest-declared inline
+   renderer ownership. The registry is small (one entry per loaded plugin)
+   and close_session removes entries physically. *)
+let live_sessions : session list ref = ref []
+
 (* host-installed notification fired after a surface tree is replaced;
    the shared layer cannot depend on the host signal system, so the host
    registers a bump here *)
@@ -86,6 +94,9 @@ let bullet_threading_hook : (Plugin_protocol.bullet_threading_config -> unit) re
 
 let surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref =
   ref (fun _ _ _ -> ())
+let surface_anchor_hook : (Plugin_protocol.plugin_id -> string -> Plugin_protocol.popup_anchor option -> unit) ref =
+  ref (fun _ _ _ -> ())
+let macro_change_hook = ref (fun () -> ())
 
 (* Native-only raster export of the live canvas inside a declarative
    surface. The shell validates the request and returns the deferred host
@@ -145,10 +156,15 @@ let chrome_wired = ref false
 let require_owner t session =
   if t.identity != session.broker.identity then invalid_arg "Foreign plugin session"
 
-let open_session broker plugin capabilities =
-  { broker; plugin; capabilities; closed = false; invocations = [];
-    registering = true; commands = []; chrome = []; surfaces = [];
-    settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
+let open_session ?(renderers = []) broker plugin capabilities =
+  let session =
+    { broker; plugin; capabilities; closed = false; invocations = [];
+      registering = true; commands = []; chrome = []; surfaces = [];
+      macro_trees = []; renderers;
+      settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
+  in
+  live_sessions := session :: !live_sessions;
+  session
 
 let session_current t session =
   require_owner t session;
@@ -158,7 +174,11 @@ let activate_commands t session =
   require_owner t session;
   if session.closed then Error Cancelled
   else if not session.registering then Error Invalid_request
-  else begin session.registering <- false; Ok () end
+  else begin
+    session.registering <- false;
+    if session.renderers <> [] then !macro_change_hook ();
+    Ok ()
+  end
 
 let commands t session =
   require_owner t session;
@@ -173,6 +193,53 @@ let surface_tree t session ~key =
   match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
   | Some (_, tree) -> tree
   | None -> None
+
+let session_renderers _t session = session.renderers
+
+let macro_tree _t session ~key =
+  match List.find_opt (fun (stored, _) -> stored = key) session.macro_trees with
+  | Some (_, node) -> Some node
+  | None -> None
+
+let renderer_token_valid token =
+  let body = if String.length token > 0 && token.[0] = ':' then String.sub token 1 (String.length token - 1) else token in
+  String.length body >= 1 && String.length body <= 64
+  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' || c = '_') body
+
+let renderer_matches token name arguments =
+  if String.length token > 0 && token.[0] = ':' then
+    name = "renderer" &&
+    (match arguments with
+     | first :: _ -> String.starts_with ~prefix:token first
+     | [] -> false)
+  else token = name
+
+let renderer_owner_session name arguments =
+  let rec scan = function
+    | [] -> None
+    | session :: rest ->
+        if (not session.closed) && (not session.registering)
+           && List.exists (fun token -> renderer_matches token name arguments) session.renderers
+        then Some (session.plugin, session)
+        else scan rest
+  in
+  scan !live_sessions
+
+let renderer_owner name arguments =
+  Option.map fst (renderer_owner_session name arguments)
+
+let macro_tree_for plugin key =
+  let wanted = Plugin_protocol.plugin_id_value plugin in
+  let rec scan = function
+    | [] -> None
+    | session :: rest ->
+        if (not session.closed) && Plugin_protocol.plugin_id_value session.plugin = wanted then
+          (match List.find_opt (fun (stored, _) -> stored = key) session.macro_trees with
+           | Some (_, node) -> Some node
+           | None -> None)
+        else scan rest
+  in
+  scan !live_sessions
 
 let chrome t session =
   require_owner t session;
@@ -246,10 +313,11 @@ let required_capabilities = function
   | Datascript_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
+  | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
-  | Set_ui_tree _ | Set_surface_visible _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> [Editor_command]
+  | Set_ui_tree _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> [Editor_command]
   | Register_settings_schema _ -> []
   | Get_settings | Update_setting _ -> []
   (* Navigation that can materialize a page is a write: main-pane journal
@@ -260,7 +328,7 @@ let required_capabilities = function
   | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward -> []
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
-  | Network_fetch _ | Network_fetch_stream _ -> [Network { network_domains = []; network_private = false }]
+  | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _ -> [Network { network_domains = []; network_private = false }]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -312,6 +380,98 @@ let network_grant session request =
           else None)
 
 let network_allowed session request = network_grant session request <> None
+
+let remote_image_grant session source =
+  if String.starts_with ~prefix:"asset:" source then Some false
+  else
+    match Plugin_protocol.network_url_host source with
+    | None -> None
+    | Some host ->
+        let matching =
+          List.filter_map
+            (function
+              | Plugin_protocol.Network grant
+                when List.exists
+                       (fun domain -> Plugin_protocol.network_domain_matches domain host)
+                       grant.Plugin_protocol.network_domains
+                     && (grant.Plugin_protocol.network_private
+                         || not (Plugin_protocol.network_private_host host)) ->
+                  Some grant.Plugin_protocol.network_private
+              | _ -> None)
+            session.capabilities
+        in
+        if matching = [] then None else Some (List.exists Fun.id matching)
+
+exception Invalid_image
+
+(* Images are validated where the tree enters the host because the wire
+   tree itself cannot express the plugin's network grant. The accepted
+   tree carries only the resulting private-connection bit; the renderer
+   forwards that bit to the platform image loader, which therefore never
+   has to trust a plugin-supplied policy field. *)
+let rec authorize_images session node =
+  let open Plugin_ui in
+  let children values = Array.map (authorize_images session) values in
+  match node with
+  | Image image ->
+      (match remote_image_grant session image.image_source with
+       | None -> raise Invalid_image
+       | Some allow_private ->
+           Image { image with image_allow_private = allow_private })
+  | Button record -> Button { record with children = children record.children }
+  | Overlay record -> Overlay { record with children = children record.children }
+  | Grid record -> Grid { record with children = children record.children }
+  | Column record -> Column { record with children = children record.children }
+  | Row record -> Row { record with children = children record.children }
+  | Aligned record -> Aligned { record with child = authorize_images session record.child }
+  | Hoverable record -> Hoverable { record with child = authorize_images session record.child }
+  | Scroll record -> Scroll { child = authorize_images session record.child }
+  | Canvas record ->
+      Canvas
+        { record with
+          children =
+            Array.map
+              (function
+                | Canvas_node child ->
+                    Canvas_node { child with child = authorize_images session child.child }
+                | Canvas_path _ as path -> path)
+              record.children }
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
+  | Divider | Spacer _ | Progress _ | Block _ -> node
+
+(* Mounted inline macro occurrences lease their generated slot key. A
+   tree that arrives after the last occurrence unmounted is dropped rather
+   than spending the bounded per-session tree quota on unreachable UI. *)
+let macro_leases : (string * string, int) Hashtbl.t = Hashtbl.create 32
+
+let macro_lease_key plugin key = Plugin_protocol.plugin_id_value plugin, key
+
+let retain_macro_slot plugin key =
+  let lease = macro_lease_key plugin key in
+  let count = Option.value (Hashtbl.find_opt macro_leases lease) ~default:0 in
+  Hashtbl.replace macro_leases lease (count + 1)
+
+let macro_slot_leased plugin key =
+  match Hashtbl.find_opt macro_leases (macro_lease_key plugin key) with
+  | Some count -> count > 0
+  | None -> false
+
+let release_macro_slot plugin key =
+  let lease = macro_lease_key plugin key in
+  match Hashtbl.find_opt macro_leases lease with
+  | None -> ()
+  | Some count when count > 1 -> Hashtbl.replace macro_leases lease (count - 1)
+  | Some _ ->
+      Hashtbl.remove macro_leases lease;
+      let plugin_id = fst lease in
+      List.iter
+        (fun session ->
+          if Plugin_protocol.plugin_id_value session.plugin = plugin_id then
+            session.macro_trees <-
+              List.filter (fun (stored, _) -> stored <> key) session.macro_trees)
+        !live_sessions;
+      !macro_change_hook ()
+
 
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
@@ -375,27 +535,58 @@ let service t invocation request =
       Ui_task.resolve result
   | Set_ui_tree (key, tree) ->
       let session = invocation.session in
+      let decode_node () =
+        match Plugin_ui.decode tree with
+        | Error error -> Error error
+        | Ok node -> (
+            try Ok (authorize_images session node)
+            with Invalid_image -> Error Plugin_ui.Invalid_url)
+      in
+      let store_surface () =
+        match decode_node () with
+        | Error _ -> Error Invalid_request
+        | Ok node ->
+            session.surfaces <-
+              List.map (fun (d, current) ->
+                if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
+            !surface_change_hook ();
+            Ok Ui_tree_updated
+      in
+      let store_macro () =
+        if session.renderers = [] then Error Invalid_request
+        else if not (String.starts_with ~prefix:"macro-" key) then Error Invalid_request
+        else if not (macro_slot_leased session.plugin key) then Error Invalid_request
+        else if List.length session.macro_trees >= 256
+                && not (List.exists (fun (stored, _) -> stored = key) session.macro_trees)
+        then Error Resource_limit
+        else
+          match decode_node () with
+          | Error _ -> Error Invalid_request
+          | Ok node ->
+              session.macro_trees <-
+                (key, node) :: List.filter (fun (stored, _) -> stored <> key) session.macro_trees;
+              !macro_change_hook ();
+              Ok Ui_tree_updated
+      in
       Ui_task.resolve
-        (match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
-         | None -> Error Invalid_request
-         | Some (_, _) -> (
-             match Plugin_ui.decode tree with
-             | Error _ -> Error Invalid_request
-             | Ok node ->
-                 session.surfaces <-
-                   List.map (fun (d, current) ->
-                     if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
-                 Printf.eprintf "[plugin:%s] tree pushed surface=%s hash=%d\n%!"
-                   (Plugin_protocol.plugin_id_value session.plugin) key
-                   (Hashtbl.hash (Json.stringify tree));
-                 !surface_change_hook ();
-                 Ok Ui_tree_updated))
+        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+         then store_surface ()
+         else store_macro ())
   | Set_surface_visible (key, visible) ->
       let session = invocation.session in
       Ui_task.resolve
         (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
          then begin
            !surface_visibility_hook session.plugin key visible;
+           Ok Ui_tree_updated
+         end
+         else Error Invalid_request)
+  | Set_surface_anchor (key, anchor) ->
+      let session = invocation.session in
+      Ui_task.resolve
+        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+         then begin
+           !surface_anchor_hook session.plugin key anchor;
            Ok Ui_tree_updated
          end
          else Error Invalid_request)
@@ -512,6 +703,13 @@ let service t invocation request =
             (fun (stream_id, start_stream) ->
               invocation.cancel_hooks <- start_stream :: invocation.cancel_hooks;
               Network_stream_started stream_id))
+  | Network_cancel_stream stream_id -> (
+      match !network_services_hook () with
+      | None -> Ui_task.resolve (Error Unsupported)
+      | Some network ->
+          if stream_id < 0 || not (network.network_cancel_stream invocation.session.plugin stream_id) then
+            Ui_task.resolve (Error Invalid_request)
+          else Ui_task.resolve (Ok Ui_tree_updated))
   | request ->
       match invocation.reads with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -550,8 +748,8 @@ let service t invocation request =
           | Navigate _ | Open_sidebar _ | Navigate_backward | Navigate_forward
           | Get_host_info | Register_chrome _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
-          | Network_fetch _ | Network_fetch_stream _
-           | Subscribe_event _ | Set_surface_visible _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
+          | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
+           | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
 let capability_covers granted required =
   match granted, required with
@@ -651,6 +849,9 @@ let close_session t session =
   require_owner t session;
   if not session.closed then begin
     session.closed <- true;
+    live_sessions := List.filter (fun live -> live != session) !live_sessions;
+    session.macro_trees <- [];
     session.commands <- [];
+    if session.renderers <> [] then !macro_change_hook ();
     List.iter (cancel t) session.invocations
   end

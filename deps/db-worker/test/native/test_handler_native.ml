@@ -2384,7 +2384,9 @@ let test_display_properties_hides_hide_by_default () =
         [ ( "keywords"
           , Db_test_util.
               { default_property with
-                p_extra = [ "logseq.property/hide?", Db_test_util.Bool true ] } )
+                p_extra =
+                  [ "logseq.property/hide?", Db_test_util.Bool true
+                  ; "logseq.property/hide-empty-value", Db_test_util.Bool true ] } )
         ; "author", Db_test_util.default_property ]
       ~pages_and_blocks:
         [ { Db_test_util.page =
@@ -2416,7 +2418,7 @@ let test_display_properties_hides_hide_by_default () =
   in
   let full_ids = ids_of "full-properties" in
   let hidden_ids = ids_of "hidden-properties" in
-  check "hide-by-default hides on node"
+  check "hide-by-default wins over non-empty hide-empty"
     (List.mem "user.property/keywords" hidden_ids
      && not (List.mem "user.property/keywords" full_ids));
   check "visible properties appear"

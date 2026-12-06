@@ -15059,7 +15059,8 @@ let () = with_test_entry (fun () ->
   and old_width=Host.inner_width () and old_height=Host.inner_height () in
   let keys=["ls-left-sidebar-width-px";"ls-left-sidebar-width";"ls-right-sidebar-width"] in
   let storage=List.map (fun key -> key,Ui_services.storage_get key) keys in
-  let listeners=Hashtbl.copy Platform.window_listeners and captures=Hashtbl.copy Platform.capture_listeners in
+  let listeners=Hashtbl.copy Platform.window_listeners and captures=Hashtbl.copy Platform.capture_listeners
+  and old_performance=(Option.get (Ui_services.native_performance ())).current () in
   let failures=ref [] in
   let expect message condition=if not condition then failures:=message::!failures in
   Fun.protect ~finally:(fun () ->
@@ -15068,8 +15069,14 @@ let () = with_test_entry (fun () ->
     Host.set_window_size old_width old_height;
     Hashtbl.clear Platform.window_listeners;Hashtbl.iter (Hashtbl.replace Platform.window_listeners) listeners;
     Hashtbl.clear Platform.capture_listeners;Hashtbl.iter (Hashtbl.replace Platform.capture_listeners) captures;
+    Platform.update_native_performance old_performance;
     List.iter (fun (key,value) -> match value with Some value -> Ui_services.storage_set key value
       | None -> Ui_services.storage_remove key) storage) (fun () ->
+    (* The harness drives no render loop, so the presentation sample would
+       stay Unavailable and the diagnostics strip would hide itself. Publish
+       the idle sample a Metal host rests in: this suite profiles macOS, and
+       the shell geometry contract under test is the visible status row. *)
+    Platform.update_native_performance {Ui_services.fps=Ui_services.Idle;panel_open=false};
     List.iter (fun scale -> List.iter (fun route ->
       List.iter Ui_services.storage_remove keys;
       reset_view_state ();

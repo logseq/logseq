@@ -51,7 +51,15 @@ let rec finish t call result =
     Plugin_broker.cancel t.broker call.invocation;
     List.iter Ui_task.cancel call.jobs;
     call.jobs <- [];
-    if Result.is_error result then close t;
+    (* Typed invocation failures are not runtime-fatal: a denied host call,
+       stale editing snapshot, malformed program or ordinary JavaScript
+       exception is confined to that invocation and the runtime can serve the
+       next one. Cancellation and resource exhaustion are different — the
+       bridge cannot prove that pending microtasks, retained host objects or
+       an interrupted execution are quiescent, so those remain terminal. *)
+    (match result with
+     | Error (Cancelled | Resource_limit) -> close t
+     | Ok _ | Error (Invalid_request | Unsupported | Permission_denied | Stale_context | Runtime_failure) -> ());
     call.resolve result
   end
 
@@ -98,8 +106,7 @@ let invoke ?event_args ~read_only t invocation callback =
               match started with
               | 0 -> ()
               | code ->
-                  finish t call (Error (error_of_code (code - 1)));
-                  close t)
+                  finish t call (Error (error_of_code (code - 1))))
 
 let invoke_command t invocation callback = invoke ~read_only:false t invocation callback
 
@@ -185,4 +192,4 @@ let pump t =
                   if call.read_only && actions program <> [] then Error Permission_denied
                   else Plugin_broker.accept_program t.broker t.session call.invocation program) in
                 finish t call result
-            | Failed code -> finish t call (Error (error_of_code code)); close t
+            | Failed code -> finish t call (Error (error_of_code code))

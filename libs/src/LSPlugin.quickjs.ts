@@ -96,6 +96,7 @@ export interface NetworkStreamHandlers {
 }
 export interface NetworkStreamHandle {
   readonly streamId: number
+  cancel(): Promise<void>
 }
 
 const capabilityNames = [
@@ -111,6 +112,7 @@ export type QuickjsCapability = (typeof capabilityNames)[number]
 
 export type EditorCommandAction =
   | { readonly kind: 'insertText'; readonly text: string }
+  | { readonly kind: 'replaceBlock'; readonly text: string }
   | { readonly kind: 'showDatePicker' }
   | { readonly kind: 'exitEditing' }
 export type EditorCommandProgram = readonly EditorCommandAction[]
@@ -216,6 +218,7 @@ export interface QuickjsHost {
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
+  setSurfaceAnchor(key: string, anchor: Data): Promise<void>
   exportSurfacePng(key: string, filename: string): Promise<void>
   exportSurfaceSvg(key: string, filename: string): Promise<void>
   setBulletThreading(config: Data): Promise<void>
@@ -231,6 +234,7 @@ export interface QuickjsHost {
   subscribeEvent(name: string, fn: unknown): Promise<void>
   networkFetch(request: Data): Promise<Data>
   networkFetchStream(request: Data): Promise<Data>
+  networkCancelStream(streamId: number): Promise<Data>
 }
 
 export interface SettingSchemaEntry {
@@ -806,10 +810,10 @@ async function serializeUiTree(
     typeof node === 'object' &&
     stateRefs.has(node as object)
   )
-    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
+    return await serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
   if (typeof node === 'function')
     return { slot: await slotFor(path.join('/'), node as UiEventHandler, pending) }
-  if (node === null || typeof node === 'boolean') return node
+  if (node === null || typeof node === 'boolean') return node as Data
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
     return node
@@ -973,12 +977,12 @@ export const ui = surface({
   },
   column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'height', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -1217,13 +1221,15 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'settings' | 'theme' | 'graph' | 'key' | 'network'
+type EventKind = 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   settings: [],
   theme: [],
   graph: [],
   key: [],
   network: [],
+  'link-hover': [],
+  'macro-render': [],
 }
 const eventSubscribed: Record<EventKind, boolean> = {
   settings: false,
@@ -1231,6 +1237,8 @@ const eventSubscribed: Record<EventKind, boolean> = {
   graph: false,
   key: false,
   network: false,
+  'link-hover': false,
+  'macro-render': false,
 }
 
 function onHostEvent(
@@ -1488,6 +1496,12 @@ export const logseq = surface({
     return info
   },
   Editor: surface({
+    /* Inline macro renderer occurrence input. Payload: slot, name,
+       arguments, blockUuid. The plugin responds by pushing a declarative
+       tree to the supplied slot key. */
+    onMacroRenderer(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('macro-render', handler)
+    },
     /* semantic editor decoration: bullet threading visuals are rendered
        by the host outliner; the plugin only supplies configuration.
        Width in px, color any CSS color — both optional, host theme
@@ -1831,7 +1845,13 @@ export const logseq = surface({
         failure('Invalid_request')
       const streamId = (reply as Record<string, unknown>).streamId as number
       networkStreams.set(streamId, callbacks)
-      return surface({ streamId })
+      return surface({
+        streamId,
+        async cancel() {
+          networkStreams.delete(streamId)
+          await call((host) => host.networkCancelStream(streamId))
+        },
+      })
     },
   }),
   UI: surface({
@@ -1882,6 +1902,23 @@ export const logseq = surface({
     async setPopupVisible(key: string, visible: boolean): Promise<void> {
       if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
       await call((host) => host.setSurfaceVisible(key, visible))
+    },
+    /* Anchor a popup surface to a viewport rect. Passing null clears the
+       explicit anchor and restores the surface's normal toolbar/cover
+       placement. The rect is input geometry, not a layout channel. */
+    async setPopupAnchor(
+      key: string,
+      anchor: { x: number; y: number; width: number; height: number } | null
+    ): Promise<void> {
+      if (typeof key !== 'string') failure('Invalid_request')
+      if (anchor !== null) {
+        if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) failure('Invalid_request')
+        for (const field of ['x', 'y', 'width', 'height'] as const) {
+          if (typeof anchor[field] !== 'number' || !Number.isFinite(anchor[field])) failure('Invalid_request')
+        }
+        if (anchor.width < 0 || anchor.height < 0) failure('Invalid_request')
+      }
+      await call((host) => host.setSurfaceAnchor(key, anchor as unknown as Data))
     },
     /* Ask the host to rasterize the live canvas inside one of this
        plugin's declarative surfaces and offer the PNG through the host's
@@ -1977,6 +2014,11 @@ export const logseq = surface({
     onGraphChanged(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
       return onHostEvent('graph', handler)
     },
+    /* Debounced external-link hover input. Payload: phase, url, text,
+       and viewport rect. Host timing is part of the input primitive. */
+    onLinkHover(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('link-hover', handler)
+    },
     /* Host projection: graph identity and user preferences the host
        chooses to expose. `preferences.themeMode` is 'light' or 'dark'
        when the host exposes app-theme state; use onThemeModeChanged to
@@ -2039,6 +2081,35 @@ Object.defineProperty(globalThis, 'console', {
   }),
 })
 
+async function drainHostContinuations(): Promise<void> {
+  for (;;) {
+    /* Pending tracks the lifetime of host round-trips, never their
+       fulfillment value: a plugin may deliberately catch a typed host
+       rejection (for example a network stream concurrency limit) and
+       continue. Awaiting the raw promises here would rethrow that already
+       handled rejection in the invocation itself and needlessly close the
+       runtime as Resource_limit. */
+    while (pending.size) await Promise.allSettled([...pending])
+    /* A fire-and-forget async handler can cross already-resolved or plain
+       JavaScript promises before its next host call (fetchStream does this
+       once its network subscription already exists). Those intermediate
+       microtasks are invisible to `pending`. Yield a bounded number of
+       microtask turns after the host set drains so such a continuation can
+       reopen the invocation; the cap keeps a host-free endless chain from
+       pinning the activation. */
+    let reopened = false
+    for (let turn = 0; turn < 8; turn++) {
+      await Promise.resolve()
+      if (pending.size) {
+        reopened = true
+        break
+      }
+    }
+    if (!reopened) return
+  }
+}
+
+
 async function withHost<T>(
   host: QuickjsHost,
   action: () => Promise<T>
@@ -2047,7 +2118,7 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
-    while (pending.size) await Promise.all([...pending])
+    await drainHostContinuations()
     return result
   } finally {
     try {
@@ -2089,7 +2160,7 @@ export async function activate(host: QuickjsHost): Promise<[]> {
         )
       }
       await Promise.all(initializers)
-      while (pending.size) await Promise.all([...pending])
+      await drainHostContinuations()
       return []
     })
   } catch (error) {
