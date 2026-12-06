@@ -280,12 +280,13 @@
 
 (defn- <set-user-rsa-key-pair-to-idb!
   [base user-id pair]
-  (when (and (string? base)
-             (string? user-id)
-             (user-rsa-key-pair-valid? pair))
-    (<set-item! (user-rsa-key-pair-idb-key base user-id)
-                (ldb/write-transit-str pair)))
-  pair)
+  (p/let [_ (when (and (string? base)
+                       (string? user-id)
+                       (user-rsa-key-pair-valid? pair))
+              (-> (p/do (<set-item! (user-rsa-key-pair-idb-key base user-id)
+                                    (ldb/write-transit-str pair)))
+                  (p/catch (fn [_] (log/warn :db-sync/cache-user-rsa-key-pair-failed true)))))]
+    pair))
 
 (defn- <get-user-rsa-key-pair-from-idb
   [base user-id]
@@ -314,10 +315,8 @@
                          (if cached
                            cached
                            (p/let [pair (<fetch-user-rsa-key-pair-raw base)]
-                             (if (user-rsa-key-pair-valid? pair)
-                               (p/let [_ (<set-user-rsa-key-pair-to-idb! base user-id pair)]
-                                 pair)
-                               nil))))
+                             (when (user-rsa-key-pair-valid? pair)
+                               (<set-user-rsa-key-pair-to-idb! base user-id pair)))))
                        (p/finally (fn []
                                     (swap! *user-rsa-key-pair-inflight dissoc k))))]
           (swap! *user-rsa-key-pair-inflight assoc k task)
@@ -836,17 +835,23 @@
           new-encrypted-private-key (crypt/<encrypt-private-key new-password private-key)]
     (ldb/write-transit-str new-encrypted-private-key)))
 
+(defn- <cache-e2ee-password-after-upload!
+  [password]
+  ;; The server already committed the key. A cache failure cannot undo it.
+  (-> (p/do (<save-e2ee-password password))
+      (p/catch (fn [_] (log/warn :db-sync/cache-e2ee-password-after-upload-failed true)))))
+
 (defn <change-e2ee-password!
   [_refresh-token user-uuid old-password new-password]
   (let [base (e2ee-base)]
     (when-not (string? base)
       (fail-fast :db-sync/missing-field {:base base :user-uuid user-uuid}))
-    (p/let [{:keys [public-key encrypted-private-key]} (<get-user-rsa-key-pair-raw base)]
+    (p/let [{:keys [public-key encrypted-private-key]} (<fetch-user-rsa-key-pair-raw base)]
       (when-not (and (string? public-key) (string? encrypted-private-key))
         (fail-fast :db-sync/missing-field {:base base :user-uuid user-uuid :field :user-rsa-key-pair}))
       (p/let [encrypted-private-key' (<re-encrypt-private-key encrypted-private-key old-password new-password)
               _ (<upload-user-rsa-key-pair! base public-key encrypted-private-key')
-              _ (<save-e2ee-password new-password)]
+              _ (<cache-e2ee-password-after-upload! new-password)]
         nil))))
 
 (defn cancel-ui-requests!
@@ -878,7 +883,7 @@
                 public-key-str (ldb/write-transit-str exported-public-key)
                 encrypted-private-key-str (ldb/write-transit-str encrypted-private-key)
                 _ (<upload-user-rsa-key-pair! base public-key-str encrypted-private-key-str)
-                _ (<save-e2ee-password password)]
+                _ (<cache-e2ee-password-after-upload! password)]
           nil)))))
 
 (def-thread-api :thread-api/reset-user-rsa-key-pair
@@ -892,7 +897,7 @@
     (when-not (string? base)
       (fail-fast :db-sync/missing-field {:base base}))
     (p/let [_ (<upload-user-rsa-key-pair! base public-key-str encrypted-private-key-str)
-            _ (<save-e2ee-password new-password)]
+            _ (<cache-e2ee-password-after-upload! new-password)]
       nil)))
 
 (def-thread-api :thread-api/change-e2ee-password

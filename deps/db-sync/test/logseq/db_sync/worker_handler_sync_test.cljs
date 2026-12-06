@@ -117,6 +117,37 @@
               (is (= "retryable user content"
                      (:block/title (d/entity @(storage/open-conn sql) [:block/uuid failed-uuid])))))))))))
 
+(deftest rejected-write-does-not-reappear-after-an-unrelated-write-and-reopen
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            rejected-uuid (random-uuid)
+            accepted-uuid (random-uuid)
+            apply-entry! (fn [uuid title current-t]
+                           (with-redefs [ws/broadcast! (fn [& _] nil)]
+                             (sync-handler/handle-tx-batch!
+                              self nil [{:tx-id (random-uuid)
+                                         :outliner-op :save-block
+                                         :tx (protocol/tx->transit [{:block/uuid uuid :block/title title}])}]
+                              current-t)))
+            seeded (apply-entry! accepted-uuid "before" 0)
+            append-tx! storage/append-tx!
+            rejected (with-redefs [storage/append-tx!
+                                   (fn [& args]
+                                     (apply append-tx! args)
+                                     (throw (js/Error. "Injected failure after graph and journal writes")))]
+                       (apply-entry! rejected-uuid "rejected" 1))]
+        (is (= "tx/batch/ok" (:type seeded)))
+        (is (= "tx/reject" (:type rejected)))
+        (is (= 1 (storage/get-t sql)))
+        (is (= "tx/batch/ok" (:type (apply-entry! accepted-uuid "accepted" 1))))
+        (is (= 2 (count (storage/fetch-tx-since sql 0))))
+        (let [reopened @(storage/open-conn sql)]
+          (is (= "accepted" (:block/title (d/entity reopened [:block/uuid accepted-uuid]))))
+          (is (nil? (d/entity reopened [:block/uuid rejected-uuid])))
+          (is (= (storage/get-checksum sql) (sync-checksum/recompute-checksum reopened))))))))
+
 (deftest missing-entity-and-invalid-data-rejections-are-not-retryable-test
   (with-memory-sql
     (fn [sql]
