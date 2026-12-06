@@ -136,7 +136,26 @@ let viewport_cold_scan_allocation () =
   check (Printf.sprintf "An unrelated viewport edit allocated %.0f bytes" allocated)
     (allocated < 4096.)
 
+let detached_scrollable_callback () =
+  let store = Lui_store.create () in
+  let nodes = Host_interaction.geometry_nodes () in
+  let dropped = ref [] in
+  let apply ops =
+    let batch = { generation=1; ops } in
+    Lui_store.apply_batch store batch;
+    Host_interaction.update_geometry_nodes
+      ~dropped_scrollable:(fun id -> dropped := id :: !dropped)
+      nodes store batch
+  in
+  apply [CreateNode (1, Scroll); CreateNode (2, Column); InsertChild (1, 2, 0)];
+  apply [DetachSubtree 1];
+  check "Detached scrollable did not report its lifetime drop" (!dropped = [1]);
+  apply [CreateNode (1, Scroll)];
+  apply [DropNode 1];
+  check "Dropped scrollable missed its lifetime drop" (!dropped = [1; 1])
+
 let () =
+  detached_scrollable_callback ();
   let store = Lui_store.create () in
   let nodes = Host_interaction.geometry_nodes () in
   let scan predicate = List.filter (predicate store) (Lui_store.preorder store)

@@ -319,6 +319,23 @@ const connected = logseq.ready(async (info) => {
     'quickjs sdk probe'
   )
   check(JSON.stringify(rows) === JSON.stringify([[uuid]]), 'graph query')
+  const simpleRows = (await logseq.DB.querySimple({
+    text: '(and [[quickjs sdk probe]])',
+  })) as Array<{ uuid?: unknown; content?: unknown; title?: unknown }> | null
+  check(
+    Array.isArray(simpleRows) &&
+      simpleRows.length === 3 &&
+      !JSON.stringify(simpleRows).includes(
+        '00000000-0000-0000-0000-000000000130'
+      ) &&
+      simpleRows.every(
+        (row) =>
+          typeof row.uuid === 'string' &&
+          (row.content === '[[quickjs sdk probe]]' ||
+            row.title === '[[quickjs sdk probe]]')
+      ),
+    `simple query page-ref rows: ${JSON.stringify(simpleRows)}`
+  )
   const tree = await logseq.Editor.getBlock(
     '00000000-0000-0000-0000-000000000100',
     { includeChildren: true }

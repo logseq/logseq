@@ -328,6 +328,13 @@ let () =
   check "query-dsl-query page-ref"
     (string_contains res "b3 links" && not (string_contains res "b1 content"));
 
+  let res =
+    invoke "thread-api/query-dsl-query"
+      [ Wire.String repo; Wire.String "(and [[Page Two]])"; Wire.nil ]
+  in
+  check "query-dsl-query and-page-ref"
+    (string_contains res "b3 links" && not (string_contains res "b1 content"));
+
   List.iter
     (fun query ->
       let res =

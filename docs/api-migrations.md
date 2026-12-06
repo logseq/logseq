@@ -11,12 +11,11 @@ surface. Existing graph data remains unchanged.
 
 ## Plugin hover and rendered-image capabilities
 
-`linkHover` subscriptions now require the plugin's `graph_read` capability in
-addition to subscribing to the event. Hover payloads contain link URLs and
-labels from graph content, so hosts reject subscriptions from plugins without
-that read capability. Plugins that already declare `graph_read` do not need
-migration; plugins that only displayed hover UI must add the capability to
-their manifest.
+`linkHover` subscriptions no longer require any capability beyond the event
+subscription itself. Hover payloads carry only the gesture phase, the anchor
+URL and rendered label text, and viewport geometry — no graph data beyond what
+the reader already sees on screen, the same exposure class as macro-render
+occurrences. Plugins do not need to declare `graph_read` for hover UI.
 
 Remote images emitted by plugin render trees are fetched with the same domain
 and private-network policy validated by the host. A private-address image is

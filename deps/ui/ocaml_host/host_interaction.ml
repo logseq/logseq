@@ -157,7 +157,7 @@ let geometry_nodes () =
 (* The store already reflects the entire batch. Reclassify only nodes whose
    kind or relevant props were touched. A detach or replacement can remove
    descendants without listing each of them in the patch. *)
-let update_geometry_nodes nodes store (batch : Lui_protocol.patch_batch) =
+let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_protocol.patch_batch) =
   let classify_scroll id =
     nodes.scrollables <-
       if Lui_window.Ui.scrollable store id then Node_ids.add id nodes.scrollables
@@ -205,6 +205,8 @@ let update_geometry_nodes nodes store (batch : Lui_protocol.patch_batch) =
     | InsertChild _ | MoveChild _ | RemoveChild _ -> order_changed := true
     | _ -> ()) batch.ops;
   if !structural then begin
+    Node_ids.iter (fun id ->
+      if not (Lui_store.mem store id) then dropped_scrollable id) nodes.scrollables;
     nodes.scrollables <- Node_ids.filter (Lui_store.mem store) nodes.scrollables;
     nodes.drag_candidates <- Node_ids.filter (Lui_store.mem store) nodes.drag_candidates;
     nodes.autofocus_fields <- Node_ids.filter (Lui_store.mem store) nodes.autofocus_fields;
