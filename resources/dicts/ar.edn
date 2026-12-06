@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "الانتقال للسابق"
  :command.go/flashcards "البطاقات التعليمية"
  :command.go/forward "تقدم"
- :command.go/graph-view "عرض الرسم البياني"
  :command.go/home "الرئيسية"
  :command.go/journals "الذهاب إلى اليوميات"
  :command.go/keyboard-shortcuts "اختصارات لوحة المفاتيح"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "هل أنت متأكد من رغبتك في مغادرة هذا الرسم البياني؟"
  :graph/leave-error "فشل مغادرة الرسم البياني"
  :graph/left "تمت المغادرة"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "رابط" "روابط")))
  :graph/local-graphs "الرسوم المحلية"
  :graph/name-placeholder "اسم الرسم البياني"
  :graph/preparing "جارٍ التحضير"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "تم تصدير Client ops SQLite: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "لم يتم العثور على رسم بياني."
 
- :graph.page/title "رسم الصفحة"
 
  :graph.switch/add-graph-action "إضافة رسم بياني"
  :graph.switch/empty-desc "لا توجد عناصر متاحة"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "لا يمكن الانتقال إلى صفحة داخلية"
  :nav/flashcards "البطاقات التعليمية"
  :nav/graph "الرسم البياني"
- :nav/graph-view "عرض الرسم البياني"
  :nav/help "مساعدة"
  :nav/home "الرئيسية"
  :nav/invalid-jump-error "انتقال غير صالح"

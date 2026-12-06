@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Skocz do poprzedniego rezultatu wyszukiwania"
  :command.go/flashcards "Pokaż / Ukryj widok fiszek"
  :command.go/forward "Naprzód"
- :command.go/graph-view "Idź do widoku grafu"
  :command.go/home "Idź do strony głównej"
  :command.go/journals "Idź do dzienników"
  :command.go/keyboard-shortcuts "Idź do widoku skrótów klawiszowych"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Czy na pewno chcesz opuścić ten graf?"
  :graph/leave-error "Nie udało się opuścić grafu"
  :graph/left "Opuszczono graf"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "link" "linków")))
  :graph/local-graphs "Lokalne grafy"
  :graph/name-placeholder "nazwa twojego grafu"
  :graph/preparing "przygotowywanie"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Wyeksportowano Client ops SQLite: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "Nie znaleziono grafu."
 
- :graph.page/title "Graf strony"
 
  :graph.switch/add-graph-action "Tak, dodaj nowy graf"
  :graph.switch/empty-desc "Brak pasujących grafów. Chcesz dodać nowy?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "Nie można przejść do strony wewnętrznej"
  :nav/flashcards "Fiszki"
  :nav/graph "Graf"
- :nav/graph-view "Widok grafu"
  :nav/help "Pomoc"
  :nav/home "Strona główna"
  :nav/invalid-jump-error "Nieprawidłowy skok"

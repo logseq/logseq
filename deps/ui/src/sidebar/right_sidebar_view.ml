@@ -44,7 +44,7 @@ let topbar_btn key label on_click =
     ~on_press:(fun _ -> on_click ()) [])
 
 let topbar st =
-  (* cljs right_sidebar.cljs topbar: Contents / Page graph / Help, then
+  (* cljs right_sidebar.cljs topbar: Contents / Help, then
      dev-sidebar-items (rtc, undo-redo, profiler) in developer-mode *)
   let dev_items =
     if Settings_state.developer_mode () then

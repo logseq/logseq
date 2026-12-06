@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Preskočiť na predchádzajúcu zhodu v Paneli hľadania"
  :command.go/flashcards "Zobraziť/Skryť kartičky"
  :command.go/forward "Vpred"
- :command.go/graph-view "Prejsť na zobrazenie grafu"
  :command.go/home "Prejsť na hlavnú stránku"
  :command.go/journals "Prejsť do denníkov"
  :command.go/keyboard-shortcuts "Prejsť na klávesové skratky"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Ste si istý, že chcete opustiť tento graf?"
  :graph/leave-error "Nepodarilo sa opustit graf"
  :graph/left "Graf opuštěn"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "odkaz" "odkazov")))
  :graph/local-graphs "Lokálne grafy"
  :graph/name-placeholder "názov vášho grafu"
  :graph/preparing "príprava"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite exportovaný: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "Nenašiel sa žiadny graf."
 
- :graph.page/title "Graf stránok"
 
  :graph.switch/add-graph-action "Áno, pridať ďalší graf"
  :graph.switch/empty-desc "Žiadne zodpovedajúce grafy. Chcete pridať ďalší?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "Nemožno prejsť na internú stránku"
  :nav/flashcards "Kartičky"
  :nav/graph "Graf"
- :nav/graph-view "Zobrazenie grafu"
  :nav/help "Pomoc"
  :nav/home "Domov"
  :nav/invalid-jump-error "Neplatný skok"

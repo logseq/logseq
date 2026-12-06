@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Saltar a la coincidència anterior de la cerca"
  :command.go/flashcards "Alternar targetes de memorització"
  :command.go/forward "Endavant"
- :command.go/graph-view "Anar a la vista de grafs"
  :command.go/home "Anar a la pàgina d'inici"
  :command.go/journals "Anar al diari"
  :command.go/keyboard-shortcuts "Anar a dreceres de teclat"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Esteu segur que voleu abandonar aquest gràfic?"
  :graph/leave-error "Error en sortir del graf"
  :graph/left "Graf abandonat"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "enllaç" "enllaços")))
  :graph/local-graphs "Grafs locals"
  :graph/name-placeholder "el nom del vostre graf"
  :graph/preparing "preparant"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "S'ha exportat Client ops SQLite: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "No s'ha trobat cap graf."
 
- :graph.page/title "Graf de pàgina"
 
  :graph.switch/add-graph-action "Si, afegir un altre graf"
  :graph.switch/empty-desc "No trobem un graf. Vol afegir-ne un?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "No es pot navegar a la pàgina interna"
  :nav/flashcards "Flashcards"
  :nav/graph "Graf"
- :nav/graph-view "Vista de Graf"
  :nav/help "Ajuda"
  :nav/home "Inici"
  :nav/invalid-jump-error "Salt no vàlid"

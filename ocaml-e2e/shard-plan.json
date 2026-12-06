@@ -397,11 +397,10 @@
       "shard": "2/2",
       "shardNames": [
         "graph-empty-state-and-name-validation-test",
-        "graph-view-mode-settings-test",
         "local-graph-delete-and-list-metadata-test",
         "graph-refresh-and-browser-history-test"
       ],
-      "namePattern": "^(graph-empty-state-and-name-validation-test|graph-view-mode-settings-test|local-graph-delete-and-list-metadata-test|graph-refresh-and-browser-history-test)$",
+      "namePattern": "^(graph-empty-state-and-name-validation-test|local-graph-delete-and-list-metadata-test|graph-refresh-and-browser-history-test)$",
       "slow": false,
       "estSecs": 36.691712239000005
     },
@@ -416,10 +415,9 @@
       "shardNames": [
         "direct-page-and-block-route-test",
         "default-home-route-test",
-        "graph-time-travel-playback-test",
         "restoring-graph-gates-and-recovers-interaction-test"
       ],
-      "namePattern": "^(direct-page-and-block-route-test|default-home-route-test|graph-time-travel-playback-test|restoring-graph-gates-and-recovers-interaction-test)$",
+      "namePattern": "^(direct-page-and-block-route-test|default-home-route-test|restoring-graph-gates-and-recovers-interaction-test)$",
       "slow": false,
       "estSecs": 35.55074410200001
     },

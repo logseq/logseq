@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "이전 일치 항목으로 이동"
  :command.go/flashcards "플래시카드"
  :command.go/forward "앞으로"
- :command.go/graph-view "그래프 보기"
  :command.go/home "홈"
  :command.go/journals "저널로 이동"
  :command.go/keyboard-shortcuts "키보드 단축키"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "정말로 이 그래프를 떠나시겠습니까?"
  :graph/leave-error "그래프 나가기에 실패했습니다"
  :graph/left "그래프를 나갔습니다"
- :graph/link-count "{1}링크"
  :graph/local-graphs "로컬 그래프"
  :graph/name-placeholder "그래프 이름"
  :graph/preparing "준비 중"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite를 내보냈습니다: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "그래프를 찾을 수 없습니다."
 
- :graph.page/title "페이지 그래프"
 
  :graph.switch/add-graph-action "네, 새 그래프를 추가합니다"
  :graph.switch/empty-desc "일치하는 그래프가 없습니다. 새로 추가하시겠습니까?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "내부 페이지로 이동할 수 없습니다"
  :nav/flashcards "플래시 카드"
  :nav/graph "그래프"
- :nav/graph-view "그래프 보기"
  :nav/help "도움말"
  :nav/home "홈"
  :nav/invalid-jump-error "잘못된 이동"

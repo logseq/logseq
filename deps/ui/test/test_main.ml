@@ -2130,10 +2130,11 @@ let test_cmdk_groups () =
     (match fresh with
      | c :: _ -> c.Cmdk_services.id = "ui/toggle-wide-mode"
      | [] -> false);
-  check "palette lists go/graph-view"
-    (List.exists
-       (fun (c : Cmdk_services.cmd) -> c.id = "go/graph-view")
-       fresh);
+  check "palette omits removed go/graph-view"
+    (not
+       (List.exists
+          (fun (c : Cmdk_services.cmd) -> c.id = "go/graph-view")
+          fresh));
   Cmdk_state.dispatch_id "go/search-themes";
   Cmdk_state.dispatch_id "go/search-in-page";
   let after_shortcuts = Cmdk_state.command_table () in

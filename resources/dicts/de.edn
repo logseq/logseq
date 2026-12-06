@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Zum vorherigen Treffer in der Suchleiste springen"
  :command.go/flashcards "Karteikarten umdrehen"
  :command.go/forward "Vorwärts"
- :command.go/graph-view "Zur Graph-Ansicht springen"
  :command.go/home "Zur Startseite springen"
  :command.go/journals "Zu Journalen springen"
  :command.go/keyboard-shortcuts "Zu Tastaturkürzeln springen"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Sind Sie sicher, dass Sie diesen Graphen verlassen möchten?"
  :graph/leave-error "Graph verlassen fehlgeschlagen"
  :graph/left "Graph verlassen"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "Link" "Links")))
  :graph/local-graphs "Lokale Graphen:"
  :graph/name-placeholder "Ihr Graphname"
  :graph/preparing "wird vorbereitet"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite exportiert: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "Kein Graph gefunden."
 
- :graph.page/title "Seiten-Graph"
 
  :graph.switch/add-graph-action "Ja, weiteren Graphen hinzufügen"
  :graph.switch/empty-desc "Keine übereinstimmenden Graphen. Möchten Sie einen weiteren hinzufügen?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "Kann nicht zu interner Seite navigieren"
  :nav/flashcards "Karteikarten"
  :nav/graph "Graph"
- :nav/graph-view "Graph-Ansicht"
  :nav/help "Hilfe"
  :nav/home "Startseite"
  :nav/invalid-jump-error "Ungültiger Sprung"
