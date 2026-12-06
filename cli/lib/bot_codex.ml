@@ -30,14 +30,6 @@ let output_schema =
 let thread_prefix = ""
 let attachment_loader _ = Cli_effect.pure (Error "this agent does not send attachments")
 
-let item_progress item =
-  match Json_util.string_field item "type" with
-  | Some "commandExecution" -> Some "Running a command"
-  | Some "fileChange" -> Some "Editing files"
-  | Some "webSearch" -> Some "Searching the web"
-  | Some ("mcpToolCall" | "dynamicToolCall" | "collabAgentToolCall") -> Some "Using a tool"
-  | _ -> None
-
 let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_session.input) : Bot_session.agent_run =
   let resumed = Option.is_some thread in
   let on_event = ref ignore in
@@ -114,7 +106,6 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
       if resumed then "Continue the conversation using the current outline. Act on changes only."
       else "Handle the request and its follow-ups together."
     in
-    report "Working on the request";
     request "turn/start"
       [ "threadId", str thread;
         "input", versioned_input input
@@ -131,15 +122,16 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
     | Some method_, Some params when !outcome = None && !thread_id <> None
                                     && Json_util.string_field params "threadId" = !thread_id ->
         (match method_ with
-        | "item/started" when current_turn params ->
-            Option.bind (Json_util.object_field params "item") item_progress |> Option.iter report
         | "turn/plan/updated" when current_turn params ->
             Option.bind (Json_util.field params "plan")
-              (plan_progress ~field:"status" ~active:"inProgress") |> Option.iter report
+              (plan_progress ~active:"inProgress" ~title_field:"step") |> Option.iter report
         | "item/completed" when current_turn params ->
             (match Json_util.object_field params "item" with
             | Some item when Json_util.string_field item "type" = Some "agentMessage" ->
-                final_message := Json_util.string_field item "text"
+                let text = Json_util.string_field item "text" in
+                (match Option.bind text progress_message with
+                | Some title -> report title
+                | None -> final_message := text)
             | _ -> ())
         | "turn/completed" when !turn_id = None
                               || Json_util.nested_string_field params "turn" "id" = !turn_id ->

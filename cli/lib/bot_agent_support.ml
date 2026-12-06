@@ -1,13 +1,31 @@
-let plan_progress ~field ~active plan =
+let progress_title title =
+  let title = String.trim title in
+  let plain c =
+    c >= ' ' && c <> '\x7f' && not (String.contains "[]()#<>`" c)
+  in
+  if title <> "" && String.length title <= 120 && String.for_all plain title then Some title
+  else None
+
+let progress_open = "<progress>"
+let progress_close = "</progress>"
+let progress_message_limit = 120 + String.length progress_open + String.length progress_close
+
+let progress_message text =
+  let text = String.trim text in
+  let start = String.length progress_open in
+  let length = String.length text - start - String.length progress_close in
+  if length > 0 && String.starts_with ~prefix:progress_open text
+     && String.ends_with ~suffix:progress_close text
+  then progress_title (String.sub text start length)
+  else None
+
+let plan_progress ~active ~title_field plan =
   Option.bind (Js.Json.decodeArray plan) (fun steps ->
-    let step_is_active step =
+    Array.find_map (fun step ->
       match Js.Json.decodeObject step with
-      | Some step -> Json_util.string_field step field = Some active
-      | None -> false
-    in
-    Array.find_index step_is_active steps
-    |> Option.map (fun index ->
-      Printf.sprintf "Working on plan step %d of %d" (index + 1) (Array.length steps)))
+      | Some step when Json_util.string_field step "status" = Some active ->
+          Option.bind (Json_util.string_field step title_field) progress_title
+      | _ -> None) steps)
 
 let prompt ~workspace ~request ~outline ~memory =
   String.concat "\n"
@@ -15,6 +33,10 @@ let prompt ~workspace ~request ~outline ~memory =
       "The first block in the journal outline is the request. Its children are the user's follow-ups.";
       request;
       "Use the memory as context. Carry out work in the workspace when the request calls for it.";
+      "For work that takes time, share short activity titles in the user's language, such as Inspecting creator assignment paths.";
+      "Use a plan with short step titles and mark the current step in progress, if your plan is sent to the user.";
+      "Otherwise send each title as a separate interim message: <progress>Inspecting creator assignment paths</progress>.";
+      "Keep titles to one line of plain text. Describe the current goal without including commands, tool output, private reasoning, or sensitive data.";
       "Your final message must be one JSON object with keys revision, conclusion, details, tasks, memory.";
       "Use a short string for conclusion and arrays of strings for details, tasks and memory.";
       "Keep only material outcomes. Include follow-up tasks only when the user needs to track them.";

@@ -220,7 +220,7 @@ Reference the bot page with `[[review]]` or `[[cloud-review]]` in a top-level bl
 
 At startup, the listener creates `[[review/memory]]`, a child page of `[[review]]`, if it is missing. You can edit the page directly. The listener reads it each turn, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
 
-While either agent is working, the listener adds a short `Bot progress:` line to the top-level block's Description property (`:logseq.property/description`). It preserves existing Description text and leaves shared block references in place. Each listener writes at most once every five seconds per block. When the agent finishes, the listener removes the progress line after the same cooldown. Progress updates do not change the agent's input.
+When either agent reports an activity title, the listener adds a line such as `Bot progress: Inspecting creator assignment paths` to the top-level block's Description property (`:logseq.property/description`). Titles come from the active plan step or a user-facing progress message. The listener preserves existing Description text and leaves shared block references in place. Each listener writes at most once every five seconds per block. When the agent finishes, the listener removes the progress line after the same cooldown. Progress updates do not change the agent's input.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash
