@@ -166,14 +166,25 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
     | _ -> None
   in
   let hit_property x y =
+    (* Master uses dnd-kit's closestCenter collision detection: dropping
+       near a row still selects the nearest sortable row instead of
+       failing a strict rectangle containment test by a fractional pixel. *)
     Ui_services.dom_query_all "[data-property-panel-row]"
-    |> List.find_map (fun el ->
-      let rx, ry, rw, rh = el.Ui_services.rect () in
+    |> List.fold_left (fun best el ->
       if el.Ui_services.attr "data-property-panel-owner" = Some ctx.owner_key
-         && el.Ui_services.attr "data-property-panel-list" = Some drag_list
-         && x >= rx && x <= rx +. rw && y >= ry && y <= ry +. rh then
-        el.Ui_services.attr "data-property-panel-row"
-      else None)
+         && el.Ui_services.attr "data-property-panel-list" = Some drag_list then
+        match el.Ui_services.attr "data-property-panel-row" with
+        | Some ident ->
+            let rx, ry, rw, rh = el.Ui_services.rect () in
+            let dx = x -. (rx +. (rw /. 2.)) in
+            let dy = y -. (ry +. (rh /. 2.)) in
+            let distance = (dx *. dx) +. (dy *. dy) in
+            (match best with
+             | Some (_, best_distance) when best_distance <= distance -> best
+             | _ -> Some (ident, distance))
+        | None -> best
+      else best) None
+    |> Option.map fst
   in
   let update_drag x y =
     match drag_state, hit_property x y with
