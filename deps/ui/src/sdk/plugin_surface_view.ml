@@ -868,10 +868,6 @@ let int_layout layout key default = int_of_float (layout_number layout key (floa
    State lives outside the view closure because plugins legitimately push a
    mirroring tree in response to drag-over edges; that reconciliation must
    not lose the active gesture. *)
-type drag_frame_map = (string, Lui_elements.frame) Hashtbl.t
-type drag_parent_map = (string, string) Hashtbl.t
-type drag_kind_map = (string, [ `target | `source ]) Hashtbl.t
-
 type drag_gesture = {
   gesture_key : string;
   gesture_group : string;
@@ -886,9 +882,6 @@ type drag_gesture = {
 }
 
 type drag_runtime = {
-  drag_frames : drag_frame_map;
-  drag_parents : drag_parent_map;
-  drag_kinds : drag_kind_map;
   mutable drag_gesture_state : drag_gesture option;
 }
 
@@ -898,122 +891,19 @@ let drag_runtime group =
   match Hashtbl.find_opt drag_runtimes group with
   | Some runtime -> runtime
   | None ->
-      let runtime =
-        { drag_frames = Hashtbl.create 32
-        ; drag_parents = Hashtbl.create 32
-        ; drag_kinds = Hashtbl.create 32
-        ; drag_gesture_state = None }
-      in
+      let runtime = { drag_gesture_state = None } in
       if Hashtbl.length drag_runtimes >= 64 then Hashtbl.reset drag_runtimes;
       Hashtbl.replace drag_runtimes group runtime;
       runtime
 
-let each_drag_node tree f =
-  let open Plugin_ui in
-  let rec visit node =
-    (match node with
-     | Drop_target target -> f target.target_group target.target_key `target
-     | Drag_source source -> f source.source_group source.source_key `source
-     | _ -> ());
-    match node with
-    | Button node -> Array.iter visit node.children
-    | Column node -> Array.iter visit node.children
-    | Row node -> Array.iter visit node.children
-    | Grid node -> Array.iter visit node.children
-    | Overlay node -> Array.iter visit node.children
-    | Aligned node -> visit node.child
-    | Hoverable node -> visit node.child
-    | Scroll node -> visit node.child
-    | Drop_target node -> visit node.target_child
-    | Drag_source node -> visit node.source_child
-    | Canvas canvas ->
-        Array.iter
-          (function Canvas_node positioned -> visit positioned.child | Canvas_path _ -> ())
-          canvas.children
-    | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
-    | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> ()
-  in
-  visit tree
-
-(* Parent links are derived from the declarative tree rather than exposed as
-   plugin data. Frame events are parent-relative on LUI backends; composing
-   the chain of drag participants keeps nested targets in one coordinate
-   space without teaching the host anything about the plugin's domain. *)
-let refresh_drag_hierarchy tree =
-  let groups = Hashtbl.create 8 in
-  each_drag_node tree (fun group _ _ -> Hashtbl.replace groups group ());
-  Hashtbl.iter
-    (fun group () ->
-      let runtime = drag_runtime group in
-      Hashtbl.reset runtime.drag_parents;
-      Hashtbl.reset runtime.drag_kinds)
-    groups;
-  let rec visit node parent =
-    let open Plugin_ui in
-    let register group key kind =
-      let runtime = drag_runtime group in
-      Hashtbl.replace runtime.drag_kinds key kind;
-      (match parent with
-       | Some (parent_group, parent_key) when parent_group = group ->
-           Hashtbl.replace runtime.drag_parents key parent_key
-       | Some _ | None -> ());
-      Some (group, key)
-    in
-    let next_parent =
-      match node with
-      | Drop_target target -> register target.target_group target.target_key `target
-      | Drag_source source -> register source.source_group source.source_key `source
-      | _ -> parent
-    in
-    match node with
-    | Button node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
-    | Column node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
-    | Row node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
-    | Grid node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
-    | Overlay node -> Array.iter (fun child -> ignore (visit child next_parent)) node.children
-    | Aligned node -> ignore (visit node.child next_parent)
-    | Hoverable node -> ignore (visit node.child next_parent)
-    | Scroll node -> ignore (visit node.child next_parent)
-    | Drop_target node -> ignore (visit node.target_child next_parent)
-    | Drag_source node -> ignore (visit node.source_child next_parent)
-    | Canvas canvas ->
-        Array.iter
-          (function Canvas_node positioned -> ignore (visit positioned.child next_parent) | Canvas_path _ -> ())
-          canvas.children
-    | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
-    | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> ()
-  in
-  ignore (visit tree None)
-
-let remember_drag_frame group key frame =
-  let runtime = drag_runtime group in
-  Hashtbl.replace runtime.drag_frames key frame
-
-let rec composed_drag_frame runtime key depth =
-  if depth > 64 then None
-  else
-    match Hashtbl.find_opt runtime.drag_frames key with
-    | None -> None
-    | Some frame -> (
-        match Hashtbl.find_opt runtime.drag_parents key with
-        | None -> Some frame
-        | Some parent -> (
-            match composed_drag_frame runtime parent (depth + 1) with
-            | None -> Some frame
-            | Some parent_frame ->
-                Some Lui_elements.
-                  { x = parent_frame.x +. frame.x
-                  ; y = parent_frame.y +. frame.y
-                  ; width = frame.width
-                  ; height = frame.height }))
-
-let drag_hit runtime expected_group x y =
-  (* Hit-test the host's live layout rather than composing frame events.
-     FrameChanged coordinates are parent-relative, while plugin trees may
-     contain arbitrary ordinary containers between drag participants (and
-     inline macro surfaces themselves sit deep inside outliner geometry).
-     The host point query already resolves the exact rendered ancestry in
-     window coordinates, including while another element owns capture. *)
+(* Hit testing is purely live-DOM based — no tree-derived target registry.
+     A registry snapshot rebuilt at surface render time cannot stay correct:
+     keyed canvas children mount without re-rendering the surface root, and
+     surfaces sharing one drag group would clobber each other's entries.
+     The rendered DOM is the ground truth — an element carrying the drop
+     attributes exists and is therefore a valid target, across surfaces and
+     regardless of how or when it was mounted. *)
+let drag_hit expected_group x y =
   match Ui_services.dom_element_at x y with
   | None -> None
   | Some element -> (
@@ -1024,7 +914,7 @@ let drag_hit runtime expected_group x y =
           and group = target.Ui_services.attr "data-plugin-drop-group" in
           let x', y', width, height = target.Ui_services.rect () in
           (match key, group with
-           | Some key, Some group when Hashtbl.mem runtime.drag_kinds key && group = expected_group ->
+           | Some key, Some group when group = expected_group ->
                Some (key, Lui_elements.{ x = x'; y = y'; width; height })
            | _ -> None))
 
@@ -1067,7 +957,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
     match slot with
     | None -> ()
     | Some slot ->
-        let hit = drag_hit runtime source.source_group x y in
+        let hit = drag_hit source.source_group x y in
         dispatch ~slot ~args:(drag_event_args source.source_group source.source_key x y hit)
   in
   let activate gesture =
@@ -1112,7 +1002,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
         gesture.gesture_x <- detail.x;
         gesture.gesture_y <- detail.y;
         if gesture.gesture_active then begin
-          let hit = drag_hit runtime source.source_group detail.x detail.y in
+          let hit = drag_hit source.source_group detail.x detail.y in
           let target = Option.map fst hit in
           (* Drag-over is a coordinate-bearing input event, not a semantic
              plugin decision: emit it for movement as well as target-edge
@@ -1139,7 +1029,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
         if gesture.gesture_active then begin
           if cancelled then fire source.on_drag_cancel detail.x detail.y
           else
-            match drag_hit runtime source.source_group detail.x detail.y with
+            match drag_hit source.source_group detail.x detail.y with
             | Some _ -> fire source.on_drop detail.x detail.y
             | None -> fire source.on_drag_cancel detail.x detail.y
         end;
@@ -1149,7 +1039,6 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
   box ~key:("plugin-drag-" ^ source.source_group ^ "-" ^ source.source_key)
     ~pointer_capture:true
     ~data_attrs:[ "data-keep-selection", "" ]
-    ~on_frame:(remember_drag_frame source.source_group source.source_key)
     ~on_pointer_down:start ~on_pointer_move:move
     ~on_pointer_up:(fun detail -> finish detail false)
     ~on_pointer_cancel:(fun detail -> finish detail true)
@@ -1161,7 +1050,6 @@ let render_drop_target render_child (target : Plugin_ui.drag_target) =
     ~data_attrs:
       [ "data-plugin-drop-key", target.target_key
       ; "data-plugin-drop-group", target.target_group ]
-    ~on_frame:(remember_drag_frame target.target_group target.target_key)
     [ render_child target.target_child ]
 
 let rec render_signaled dispatch tree_s path node =
@@ -1170,7 +1058,6 @@ let rec render_signaled dispatch tree_s path node =
     match slot_at (Signal.get tree_s) path extract with
     | Some slot -> dispatch ~slot ~args
     | None -> () in
-  if path = [] then refresh_drag_hierarchy (Signal.get tree_s);
   match node with
   | Text { content; style } ->
       let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
@@ -1541,7 +1428,6 @@ let rec render_signaled dispatch tree_s path node =
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =
-  refresh_drag_hierarchy node;
   let rec static node =
     let open Plugin_ui in
     match node with
