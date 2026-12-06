@@ -627,8 +627,13 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
             load_view_data ~reset_table_window:true ~after ?on_ready inst
         | Some data ->
         let decoded = Wr.row_count data in
-        let items_count = max decoded
-            (Option.value (W.map_get_int v "count") ~default:0) in
+        let result_count = Wr.row_count_distinct data in
+        let wire_count = Option.value (W.map_get_int v "count") ~default:0 in
+        let items_count =
+          match data with
+          | Wr.VGrouped _ | Wr.VGroupedList _ -> result_count
+          | Wr.VFlat _ | Wr.VEmpty -> max result_count wire_count
+        in
         let query_idents =
           match Wr.query_property_idents v with
           | Some idents -> idents
