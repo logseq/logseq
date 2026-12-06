@@ -39,14 +39,41 @@ let decode_children (v : Json.t) : children =
                  | _ -> None)
              | _ -> None)
 
+(* Horizontal-mirror vocabulary: the chrome contribution contract can
+   ask for a flipped icon (original plugins mirrored assets with CSS
+   transforms). "<name>-flip-h" resolves to the same icon with every
+   top-level shape horizontally mirrored across the 24-unit view box.
+   SVG applies transform lists outermost-first, so the mirror wraps any
+   transform a shape already carries. *)
+let flip_h_suffix = "-flip-h"
+
+let flip_children_h (children : children) : children =
+  let mirror = "matrix(-1 0 0 1 24 0)" in
+  List.map
+    (fun (tag, attrs) ->
+      match List.assoc_opt "transform" attrs with
+      | None -> (tag, attrs @ [ ("transform", mirror) ])
+      | Some existing ->
+          ( tag
+          , List.remove_assoc "transform" attrs
+            @ [ ("transform", mirror ^ " " ^ existing) ] ))
+    children
+
 (* A missing source or icon has no children. *)
 let tabler_children name : children =
+  let base, flip =
+    if String.ends_with ~suffix:flip_h_suffix name then
+      ( String.sub name 0 (String.length name - String.length flip_h_suffix)
+      , true )
+    else (name, false)
+  in
   match !installed with
   | None -> []
   | Some s -> (
-      match s.get name with
+      match s.get base with
       | None -> []
-      | Some children -> children)
+      | Some children ->
+          if flip then flip_children_h children else children)
 
 let tabler_names () : string list =
   match !installed with

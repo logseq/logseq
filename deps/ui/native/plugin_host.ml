@@ -768,8 +768,31 @@ let toggle_popup ?chrome_key id =
                   (Plugin_runner.surfaces plugin.runner)
             | None -> [])
         | None -> [] in
+      (* multi-item plugins (journals-calendar's Today button beside
+         the calendar entry) must not open the popup from every item:
+         only the plugin's first toolbar contribution — the primary
+         surface entry — auto-toggles *)
+      let first_toolbar_key =
+        match Hashtbl.find_opt command_plugins id with
+        | Some slot -> (
+            match !slot with
+            | Some plugin ->
+                Plugin_runner.chrome plugin.runner
+                |> List.filter_map (fun descriptor ->
+                       if Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_toolbar
+                       then Some (Plugin_protocol.chrome_key descriptor) else None)
+                |> (fun keys -> (match keys with k :: _ -> Some k | [] -> None))
+            | None -> None)
+        | None -> None
+      in
+      let is_primary_entry =
+        match chrome_key, first_toolbar_key with
+        | Some pressed, Some first -> pressed = first
+        | None, _ -> true
+        | Some _, None -> true
+      in
       (match popups with
-       | [key] ->
+       | [key] when is_primary_entry ->
            (* only an unambiguous single popup auto-toggles; a plugin
               with several popups drives visibility explicitly through
               setPopupVisible *)

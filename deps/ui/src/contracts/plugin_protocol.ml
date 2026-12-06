@@ -8,6 +8,8 @@ type chrome_descriptor = {
   chrome_label : string;
   chrome_binding : string option;
   chrome_icon : string option;
+  chrome_text : string option;
+  chrome_flip : bool;
 }
 type command_handle = { plugin : plugin_id; generation : int; descriptor : command_descriptor }
 type editing_context = { block_uuid : string; text : string }
@@ -936,7 +938,7 @@ let chrome_descriptor value =
   match value with
   | Json.Object fields ->
       let keys = List.sort_uniq String.compare (List.map fst fields) in
-      let allowed = ["binding"; "icon"; "key"; "kind"; "label"] in
+      let allowed = ["binding"; "flip"; "icon"; "key"; "kind"; "label"; "text"] in
       if not (List.for_all (fun k -> List.mem k allowed) keys) then Error Invalid_request
       else (
         match Json.get "kind" value, Json.get "key" value, Json.get "label" value with
@@ -956,14 +958,22 @@ let chrome_descriptor value =
             | Some chrome_kind ->
                 let binding = (match Json.get "binding" value with Some (Json.String b) -> Some b | _ -> None) in
                 let icon = (match Json.get "icon" value with Some (Json.String i) -> Some i | _ -> None) in
+                let text = (match Json.get "text" value with Some (Json.String t) when t <> "" && String.length t <= 8 -> Some t | _ -> None) in
+                let text_valid = (match Json.get "text" value with None -> true | Some (Json.String t) -> t <> "" && String.length t <= 8 | _ -> false) in
+                let flip = (match Json.get "flip" value with Some (Json.Bool b) -> b | _ -> false) in
+                let flip_valid = (match Json.get "flip" value with None | Some (Json.Bool _) -> true | _ -> false) in
                 if chrome_kind = Chrome_shortcut && (match binding with Some b -> not (valid_binding b) | None -> true) then
                   Error Invalid_request
                 else if (match icon with Some i -> not (valid_icon i) | None -> false) then
                   Error Invalid_request
+                else if not text_valid || not flip_valid then
+                  Error Invalid_request
+                else if text <> None && icon <> None then
+                  Error Invalid_request
                 else if (chrome_kind = Chrome_toolbar || chrome_kind = Chrome_command_palette || chrome_kind = Chrome_block_context_menu) && binding <> None then
                   Error Invalid_request
                 else
-                  Ok { chrome_kind; chrome_key = key; chrome_label = label; chrome_binding = binding; chrome_icon = icon })
+                  Ok { chrome_kind; chrome_key = key; chrome_label = label; chrome_binding = binding; chrome_icon = icon; chrome_text = text; chrome_flip = flip })
         | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
@@ -972,6 +982,8 @@ let chrome_kind_of descriptor = descriptor.chrome_kind
 let chrome_label_of descriptor = descriptor.chrome_label
 let chrome_binding_of descriptor = descriptor.chrome_binding
 let chrome_icon_of descriptor = descriptor.chrome_icon
+let chrome_text_of descriptor = descriptor.chrome_text
+let chrome_flip_of descriptor = descriptor.chrome_flip
 let chrome_kind_name = function
   | Chrome_toolbar -> "toolbar"
   | Chrome_shortcut -> "shortcut"

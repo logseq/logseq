@@ -24,6 +24,11 @@ let kebab name =
 
 let name_ref name : Lui_elements.icon = `app (kebab name)
 
+(* mirrored variant resolved by Icon_tabler_data's flip-h vocabulary —
+   chrome contributions whose original asset was CSS-flipped *)
+let name_ref_flip_h name : Lui_elements.icon =
+  `app (kebab name ^ Icon_tabler_data.flip_h_suffix)
+
 (* stored icon ids are the display name with spaces stripped (cljs
    icon-cp), and display order does not always kebab back to the
    registry name ("24 Hours" -> "hours-24"), so map the id back through
