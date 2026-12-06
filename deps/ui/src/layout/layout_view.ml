@@ -203,10 +203,10 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
   if List.length leaf.tabs <= 1 && leaf_count <= 1 then box ~key:"ts-empty" ~height:0 ~display:`none []
   else
     row ~key:("tabs-" ^ string_of_int leaf.leaf_id)
-      ~height:32 ~min_height:32 ~cross:`center ~gap:2 ~shrink:0.
+      ~height:32 ~min_height:32 ~cross:`center ~gap:2 ~shrink:0. ~grow:1.
       ~padding_horizontal:4
       ~style_class:"ls-tab-strip"
-      ~background:"var(--ls-tertiary-background-color, hsl(var(--secondary)))"
+      ~background:"var(--lx-gray-04, var(--ls-tertiary-background-color, hsl(var(--secondary))))"
       (List.concat_map
          (fun (tab : L.tab) ->
            let active = tab.tab_id = leaf.active in
@@ -218,14 +218,17 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
            [
              tab_drag st leaf tab
              (Ui_components.with_props
-               [ Ui_components.Prop.hover_background
-                   "var(--lx-gray-04, var(--ls-tertiary-background-color))" ]
+               ([ Ui_components.Prop.hover_background
+                    "var(--lx-gray-05, var(--ls-tertiary-background-color))" ]
+                @ (if active then
+                     [ Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.12), 0 1px 2px rgb(0 0 0 / 0.06)" ]
+                   else []))
                (* a styled label, not a button: any press-enabled node inside
                   the capture box cancels the drag sequence on native — the
                   wrapper's pointer-up fallback owns activation *)
                (row ~key:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
-                  ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:7
+                  ~cross:`center ~height:24 ~padding_horizontal:9 ~corner_radius:7
                   ~max_width:150 ~border_width:1
                   ~transition:"background-color 150ms ease-out, transform 150ms ease-out"
                   ~border_color:
@@ -241,7 +244,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                          else "transparent")
                        (Signal.value st.Layout_state.layout))
                   [ text ~key:"t" ~value:(truncate_title title)
-                      ~font_size:"0.8125rem" ~line_height:"1.25rem" ~white_space:`nowrap
+                      ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
                       ~transition:"color 150ms ease-out"
                       ~foreground:
                         (reactive
