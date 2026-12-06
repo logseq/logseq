@@ -10,36 +10,60 @@
 open Plugin_protocol
 
 let emit_event = ref (fun (_ : string) (_ : Json.t) -> ())
+let stream_cancelled_hook = ref (fun (_ : string) (_ : int) -> ())
+
+let response_header_wire_bytes (name, value) =
+  String.length name + utf8_byte_length value + 4
+
+let valid_response_header (name, value) =
+  name <> "" && valid_utf8 name && valid_utf8 value
+  && String.length name <= max_network_header_name_bytes
+  && utf8_byte_length value <= max_network_header_value_bytes
 
 let valid_response_headers headers =
   let wire_bytes =
-    List.fold_left
-      (fun total (name, value) -> total + String.length name + utf8_byte_length value + 4)
-      0 headers
+    List.fold_left (fun total header -> total + response_header_wire_bytes header) 0 headers
   in
   List.length headers <= max_network_header_count
   && wire_bytes <= max_network_response_headers_bytes
-  && List.for_all
-       (fun (name, value) ->
-         name <> "" && valid_utf8 name && valid_utf8 value
-         && String.length name <= max_network_header_name_bytes
-         && utf8_byte_length value <= max_network_header_value_bytes)
-       headers
+  && List.for_all valid_response_header headers
+
+(* Response metadata must fit the plugin wire budget, but real-world sites
+   routinely carry multi-kilobyte policy headers (github.com's CSP is over
+   4 KiB). Those headers are optional metadata, not evidence that the response
+   itself is malformed: omit entries that cannot cross the wire and truncate
+   the tail deterministically instead of failing the whole fetch. The status
+   line remains strict; content-type ordinarily survives because it is one of
+   the first response headers. *)
+let response_headers_for_wire headers =
+  let rec loop count wire_bytes kept = function
+    | [] -> List.rev kept
+    | header :: rest ->
+        let item_bytes = response_header_wire_bytes header in
+        if count < max_network_header_count
+           && wire_bytes + item_bytes <= max_network_response_headers_bytes
+           && valid_response_header header
+        then loop (count + 1) (wire_bytes + item_bytes) (header :: kept) rest
+        else loop count wire_bytes kept rest
+  in
+  loop 0 0 [] headers
 
 let valid_response_status status = status >= 100 && status <= 599
 
 let response_of_lui response body_cap =
   if not (valid_utf8 response.Lui_plugin_fetch.body) then Error Runtime_failure
   else if utf8_byte_length response.Lui_plugin_fetch.body > body_cap then Error Resource_limit
-  else if not (valid_response_status response.Lui_plugin_fetch.status)
-          || not (valid_response_headers response.Lui_plugin_fetch.headers)
-  then Error Runtime_failure
   else
-    Ok
-      { network_status = response.Lui_plugin_fetch.status
-      ; network_response_headers = response.Lui_plugin_fetch.headers
-      ; network_response_body = response.Lui_plugin_fetch.body
-      }
+    let headers = response_headers_for_wire response.Lui_plugin_fetch.headers in
+    if not (valid_response_status response.Lui_plugin_fetch.status)
+       || not (valid_response_headers headers)
+    then Error Runtime_failure
+    else
+      Ok
+        { network_status = response.Lui_plugin_fetch.status
+        ; network_response_headers = headers
+        ; network_response_body = response.Lui_plugin_fetch.body
+        }
 
 let private_target_denied ~allow_private request =
   (not allow_private) && network_private_host request.network_host
@@ -99,6 +123,8 @@ let fetch ~allow_private request =
            Host.enqueue (fun () -> finish result))
          ());
     task
+
+exception Stream_cancelled
 
 type stream = {
   stream_id : int;
@@ -265,35 +291,101 @@ let status_of_header_block raw =
        | _ -> None)
   | [] -> None
 
+let stream_debug_enabled () =
+  match Sys.getenv_opt "LOGSEQ_PLUGIN_STREAM_DEBUG" with
+  | Some ("1" | "true" | "yes") -> true
+  | _ -> false
+
 let run_stream_progressive stream request =
   let failed = ref false in
   let response_emitted = ref false in
   let truncated = ref false in
   let body_bytes = ref 0 in
-  let utf8_tail = ref "" in
-  let fail text =
+  let chunk_events = ref 0 in
+  let wire_chunks = ref 0 in
+  let wire_bytes = ref 0 in
+  let pending = Buffer.create 4096 in
+  let first_body_flush = ref false in
+  let debug = stream_debug_enabled () in
+  let state_lock = Mutex.create () in
+  let flush_timer = ref None in
+  let fail_locked text =
     if not !failed then begin
       failed := true;
       emit stream "error" [ "error", Json.String text ]
     end
   in
-  let emit_body_text text =
+  let fail text = Mutex.protect state_lock (fun () -> fail_locked text) in
+  let emit_body_text_locked text =
     if text <> "" && not !failed && not !truncated then begin
       let remaining = max_network_stream_bytes - !body_bytes in
       let allowed = utf8_prefix text remaining in
       body_bytes := !body_bytes + String.length allowed;
       List.iter
-        (fun chunk -> emit stream "chunk" [ "chunk", Json.String chunk ])
+        (fun chunk ->
+          incr chunk_events;
+          emit stream "chunk" [ "chunk", Json.String chunk ])
         (utf8_chunks allowed max_network_stream_chunk_bytes);
       if String.length text > String.length allowed then truncated := true
     end
   in
+  (* Socket reads are a transport segmentation, not the plugin wire
+     segmentation. Deliver the first bytes immediately (progressive
+     consumers can start parsing), then coalesce pending wire bytes up to
+     the documented event-chunk size. Small long-lived streams still get a
+     time-based flush: SSE events are often far below 8 KiB and must not
+     starve while the response remains open. *)
+  let rec flush_pending_locked ~final =
+    if not !failed && not !truncated then begin
+      let data = Buffer.contents pending in
+      Buffer.clear pending;
+      if data <> "" then begin
+        match scan_utf8 data with
+        | Utf8_invalid -> fail_locked "response body is not valid UTF-8"
+        | Utf8_complete -> emit_body_text_locked data
+        | Utf8_incomplete cut ->
+            if final then fail_locked "response body is not valid UTF-8"
+            else begin
+              if cut > 0 then emit_body_text_locked (String.sub data 0 cut);
+              Buffer.add_string pending (String.sub data cut (String.length data - cut))
+            end
+      end
+    end
+  in
+  let flush_timer_fire () =
+    Mutex.protect state_lock (fun () ->
+      flush_timer := None;
+      flush_pending_locked ~final:false)
+  in
+  let cancel_flush_timer () =
+    let timer = Mutex.protect state_lock (fun () ->
+      let timer = !flush_timer in
+      flush_timer := None;
+      timer)
+    in
+    Option.iter Host.clear_timeout timer
+  in
+  let flush_terminal ~clean_eof =
+    Mutex.protect state_lock (fun () ->
+      if clean_eof then flush_pending_locked ~final:true
+      else begin
+        (* A timeout/aborted transfer can end inside a multibyte scalar.
+           Preserve every complete scalar already received rather than
+           discarding the batch with the transport failure. *)
+        flush_pending_locked ~final:false;
+        Buffer.clear pending
+      end)
+  in
+  let ensure_not_cancelled () =
+    if not (stream_not_cancelled stream) then raise Stream_cancelled
+  in
   let on_headers raw =
+    ensure_not_cancelled ();
     if not !failed then
       match status_of_header_block raw with
       | Some status when status >= 100 && status < 200 -> ()
       | Some status ->
-          let headers = Lui_plugin_fetch.Private.parse_headers raw in
+          let headers = response_headers_for_wire (Lui_plugin_fetch.Private.parse_headers raw) in
           if not (valid_response_status status) || not (valid_response_headers headers) then
             fail "invalid response metadata"
           else begin
@@ -306,19 +398,18 @@ let run_stream_progressive stream request =
       | None -> fail "invalid response metadata"
   in
   let on_chunk wire_chunk =
-    if not !failed && not !truncated then begin
-      let data = !utf8_tail ^ wire_chunk in
-      match scan_utf8 data with
-      | Utf8_invalid ->
-          utf8_tail := "";
-          fail "response body is not valid UTF-8"
-      | Utf8_complete ->
-          utf8_tail := "";
-          emit_body_text data
-      | Utf8_incomplete cut ->
-          utf8_tail := String.sub data cut (String.length data - cut);
-          if cut > 0 then emit_body_text (String.sub data 0 cut)
-    end
+    ensure_not_cancelled ();
+    Mutex.protect state_lock (fun () ->
+      if not !failed && not !truncated then begin
+        incr wire_chunks;
+        wire_bytes := !wire_bytes + String.length wire_chunk;
+        Buffer.add_string pending wire_chunk;
+        if (not !first_body_flush) || Buffer.length pending >= max_network_stream_chunk_bytes then begin
+          first_body_flush := true;
+          flush_pending_locked ~final:false
+        end else if !flush_timer = None then
+          flush_timer := Some (Host.set_timeout flush_timer_fire 50)
+      end)
   in
   let result =
     Plugin_stream_transport.perform
@@ -329,20 +420,27 @@ let run_stream_progressive stream request =
       ~timeout_ms:(Int64.of_int network_stream_timeout_ms)
       ~on_headers ~on_chunk
   in
+  cancel_flush_timer ();
+  if stream_not_cancelled stream then
+    flush_terminal ~clean_eof:(match result with Ok _ -> true | Error _ -> false);
   (match result with
    | Error error ->
-       if not !failed then emit stream "error" [ "error", Json.String (transport_error_text error) ]
+       if not !failed && stream_not_cancelled stream then emit stream "error" [ "error", Json.String (transport_error_text error) ]
    | Ok _ ->
        if not !failed then begin
-         if !utf8_tail <> "" then
-           emit stream "error" [ "error", Json.String "response body is not valid UTF-8" ]
-         else begin
-           if not !response_emitted then
-             emit stream "error" [ "error", Json.String "missing response headers" ]
-           else
-             emit stream "done" [ "truncated", Json.Bool !truncated ]
-         end
+         if not !response_emitted then
+           emit stream "error" [ "error", Json.String "missing response headers" ]
+         else
+           emit stream "done" [ "truncated", Json.Bool !truncated ]
        end);
+  if debug then
+    Printf.eprintf
+      "[plugin:%s] stream %d finished: wire_chunks=%d wire_bytes=%d chunk_events=%d body_bytes=%d truncated=%b result=%s\n%!"
+      stream.stream_plugin stream.stream_id !wire_chunks !wire_bytes !chunk_events !body_bytes !truncated
+      (match result with
+       | _ when not (stream_not_cancelled stream) -> "cancelled"
+       | Ok _ -> "ok"
+       | Error error -> "error:" ^ transport_error_text error);
   remove_stream stream
 
 let run_stream_buffered ~allow_private stream request =
@@ -366,22 +464,24 @@ let run_stream_buffered ~allow_private stream request =
         emit stream "error" [ "error", Json.String "response body is not valid UTF-8" ];
         remove_stream stream
       end
-      else if not (valid_response_status response.Lui_plugin_fetch.status)
-              || not (valid_response_headers response.Lui_plugin_fetch.headers)
-      then begin
-        emit stream "error" [ "error", Json.String "invalid response metadata" ];
-        remove_stream stream
-      end
-      else begin
-        let truncated = utf8_byte_length response.Lui_plugin_fetch.body > max_network_stream_bytes in
-        let body =
-          if truncated then utf8_prefix response.Lui_plugin_fetch.body max_network_stream_bytes
-          else response.Lui_plugin_fetch.body
-        in
-        emit stream "response"
-          [ "status", Json.Number (float_of_int response.Lui_plugin_fetch.status)
-          ; "headers", network_headers_value response.Lui_plugin_fetch.headers
-          ];
+      else
+        let headers = response_headers_for_wire response.Lui_plugin_fetch.headers in
+        if not (valid_response_status response.Lui_plugin_fetch.status)
+           || not (valid_response_headers headers)
+        then begin
+          emit stream "error" [ "error", Json.String "invalid response metadata" ];
+          remove_stream stream
+        end
+        else begin
+          let truncated = utf8_byte_length response.Lui_plugin_fetch.body > max_network_stream_bytes in
+          let body =
+            if truncated then utf8_prefix response.Lui_plugin_fetch.body max_network_stream_bytes
+            else response.Lui_plugin_fetch.body
+          in
+          emit stream "response"
+            [ "status", Json.Number (float_of_int response.Lui_plugin_fetch.status)
+            ; "headers", network_headers_value headers
+            ];
         List.iter
           (fun chunk -> emit stream "chunk" [ "chunk", Json.String chunk ])
           (utf8_chunks body max_network_stream_chunk_bytes);
@@ -427,10 +527,25 @@ let fetch_stream plugin ~allow_private request =
           Ui_task.resolve (Ok (id, start))
       end
 
+let cancel_stream plugin stream_id =
+  Mutex.lock streams_lock;
+  let owner = plugin_id_value plugin in
+  let accepted =
+    match Hashtbl.find_opt streams stream_id with
+    | Some stream when stream.stream_plugin = owner ->
+        stream.stream_cancelled <- true;
+        Hashtbl.remove streams stream_id;
+        true
+    | _ -> false
+  in
+  Mutex.unlock streams_lock;
+  if accepted then !stream_cancelled_hook owner stream_id;
+  accepted
+
 let install ~emit =
   emit_event := emit;
   Plugin_broker.network_services_hook :=
     (fun () ->
       if Lui_plugin_fetch.available () then
-        Some { Plugin_broker.network_fetch = fetch; network_fetch_stream = fetch_stream }
+        Some { Plugin_broker.network_fetch = fetch; network_fetch_stream = fetch_stream; network_cancel_stream = cancel_stream }
       else None)

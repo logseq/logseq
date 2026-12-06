@@ -1412,10 +1412,10 @@ a.page-title {
   justify-content: flex-start;
 }
 
-/* cljs common.css .external-link — border-bottom underline, no
-   text-decoration */
+/* cljs common.css .external-link — the underline affordance now arrives
+   through the typed text-decoration channel in render_inline (the same
+   channel native paints), so only the breaking behavior lives here */
 .external-link {
-  border-bottom: 1px solid;
   word-break: break-all;
 }
 
