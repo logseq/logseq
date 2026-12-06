@@ -954,20 +954,25 @@ let main_items coordinator context m ~set_pane ~close =
       item
   in
   let toggle_view label ident_key =
-    let current = D.getb (prop_entity m) ident_key in
+    let checked = Signal.state context.Lui_ui.ui_scheduler
+      (D.getb (prop_entity m) ident_key) in
     plain_row
       (Ui_components.with_props [ Ui_components.Prop.accessibility_label label ]
        @@ Ui_components.menu_item
          ~on_press:(fun _ ->
            match prop_uuid m with
            | Some pu ->
+               let next = not (Runtime.signal_get checked) in
+               Runtime.signal_set checked next;
                ignore
                  (D.set_block_property ~block_uuid:pu ~ident:ident_key
-                    ~value:(W.Bool (not current)));
-               S.refresh_all ();
-               close ()
+                    ~value:(W.Bool next));
+               S.refresh_all ()
            | None -> ())
-         [ config_content ~icon_name:"eye-off" ~toggle:current label ])
+         [ reactive
+             (fun current ->
+               config_content ~icon_name:"eye-off" ~toggle:current label)
+             (Signal.value checked) ])
   in
   let sep k = Menu_item.separator ~key:("cfg-sep-" ^ k) ~mv:8 ~mh:0 () in
   let name_description = Ui_components.with_props
