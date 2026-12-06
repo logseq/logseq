@@ -631,6 +631,8 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
         let wire_count = Option.value (W.map_get_int v "count") ~default:0 in
         let items_count =
           match data with
+          | Wr.VGrouped _ | Wr.VGroupedList _ when ref_kind inst ->
+              max result_count wire_count
           | Wr.VGrouped _ | Wr.VGroupedList _ -> result_count
           | Wr.VFlat _ | Wr.VEmpty -> max result_count wire_count
         in
