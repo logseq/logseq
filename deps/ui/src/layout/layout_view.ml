@@ -102,21 +102,44 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
          the crossing decision free of feedback oscillation. *)
       let live_reorder x _y =
         let commit trects =
-          let before = ref (-1) in
-          Array.iteri (fun i (tleft, _, twidth, _) ->
-            if x < tleft +. twidth /. 2. && !before = -1 then
-              before := (List.nth leaf.L.tabs i).L.tab_id) trects;
-          if !before <> the_drag.d_last_before then begin
-            the_drag.d_last_before <- !before;
-            Layout_state.reorder st leaf.leaf_id tab.tab_id !before
+          (* positional insertion index from the frozen drag-start slots:
+             how many slot midpoints sit left of the cursor. Comparing an
+             index instead of a tab identity keeps multi-position drags
+             consistent as the arrangement reshuffles underneath. *)
+          let insert_at = ref 0 in
+          Array.iter (fun (tleft, _, twidth, _) ->
+            if x >= tleft +. twidth /. 2. then incr insert_at) trects;
+          (* translate the positional index into the CURRENT arrangement:
+             the tab now occupying that slot (skipping the dragged one)
+             becomes the before-id; past the end means append *)
+          let layout = Runtime.signal_get st.Layout_state.layout in
+          let cur_tabs =
+            match List.find_opt (fun (lf : L.leaf) -> lf.L.leaf_id = leaf.leaf_id)
+                    (L.all_leaves layout) with
+            | Some lf -> lf.L.tabs
+            | None -> leaf.L.tabs
+          in
+          let others = List.filter (fun (tb : L.tab) -> tb.tab_id <> tab.tab_id) cur_tabs in
+          let before_id =
+            if !insert_at >= List.length others then -1
+            else (List.nth others !insert_at).L.tab_id
+          in
+          if before_id <> the_drag.d_last_before then begin
+            the_drag.d_last_before <- before_id;
+            Layout_state.reorder st leaf.leaf_id tab.tab_id before_id
           end
         in
         match the_drag.d_slots with
         | Some trects -> commit trects
         | None ->
+          (* slots are the OTHER tabs' drag-start positions: the insertion
+             index counted over their midpoints maps directly onto the
+             arrangement with the dragged tab removed — no off-by-one
+             from the dragged tab's own slot shifting underneath it *)
+          let others0 = List.filter (fun (tb : L.tab) -> tb.tab_id <> tab.tab_id) leaf.L.tabs in
           let ttasks =
             List.map (fun (tb : L.tab) ->
-              measure (Printf.sprintf "tab-%d-%d" leaf.leaf_id tb.tab_id)) leaf.L.tabs
+              measure (Printf.sprintf "tab-%d-%d" leaf.leaf_id tb.tab_id)) others0
           in
           Ui_effect.task ~scope:context.Lui_ui.ui_scope
             (Ui_task.all (Array.of_list ttasks))
