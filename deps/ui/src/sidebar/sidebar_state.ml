@@ -86,9 +86,24 @@ let saved_right_sidebar () =
         Ui_services.log_error ("Invalid saved right sidebar", message);
         Wire.Nil)
 
+let core_sidebar_kind = function
+  | "page" | "block" | "block-ref" | "contents" | "search" -> true
+  | _ -> false
+
+let restorable_sidebar_item wire =
+  match Wire.map_get_string wire "kind", Wire.map_get_string wire "key",
+        Wire.map_get_string wire "title" with
+  | Some kind, Some _, Some _ -> core_sidebar_kind kind
+  | _ -> false
+
 let saved_sidebar_items saved =
   match Wire.get saved "items" with
-  | Some (Wire.Array items | Wire.List items) -> items
+  | Some (Wire.Array items | Wire.List items) ->
+      (* Overlay/sidebar entries owned by plugins are runtime surfaces, not
+         restorable document chrome. Dropping them here prevents a crashed
+         session's persisted snapshot from resurrecting an orphaned plugin
+         surface before (or without) its plugin activation. *)
+      List.filter restorable_sidebar_item items
   | _ -> []
 
 let right_sidebar_snapshot ?(save_item_order = false) ~previous ~repo ~open_ (items : item list) =
@@ -110,7 +125,7 @@ let right_sidebar_snapshot ?(save_item_order = false) ~previous ~repo ~open_ (it
             item.kind = "search" && Some item.key = Wire.map_get_string entry "key") items with
           | Some item -> serialize item
           | None -> entry) saved
-    else List.map serialize items
+    else List.map serialize (List.filter (fun (item : item) -> core_sidebar_kind item.kind) items)
   in
   Wire.Map [ Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "open?", Wire.Bool open_

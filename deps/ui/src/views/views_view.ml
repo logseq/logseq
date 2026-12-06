@@ -917,8 +917,14 @@ let configured_query ~(page : Model.page) query : t =
   V.update inst (fun s -> {s with V.qsrc=Edn.to_string query;is_advanced=true;
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
+  (* configured journal queries execute eagerly, collapsed or not, like
+     Master: the header carries the live result count and empty queries
+     hide entirely, both of which require the query to have run. The
+     folded-must-not-query rule applies to outliner query blocks inside
+     the windowed native list — these config queries live in the journal
+     footer outside that window. *)
   let refresh () =
-    if Ui_effect.alive ctx.Lui_ui.ui_scope && not (Runtime.signal_get collapsed) then
+    if Ui_effect.alive ctx.Lui_ui.ui_scope then
       Views_query.run ~page_title:page.page_title ~built_in:true inst
         (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst) in
   refresh_ref := refresh;
@@ -1009,12 +1015,13 @@ let configured_query ~(page : Model.page) query : t =
                           | _ -> query_content inst s)
                         (sig_of inst) ]) ] ])
   in
-  (* the shell renders unconditionally: a collapsed query never executes
-     (folded queries must not query), so gating the shell on results
-     would remove the caret the user needs to expand it — and primed
-     queries carry their rows in the first frame regardless *)
-  (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
-     [ header; results ]))
+  (* the shell waits for a first answer like Master: an empty query
+     disappears instead of offering a caret to nothing, and primed or
+     eagerly-fetched queries carry their rows in the first frame *)
+  (if_ ~test:(reactive (fun s -> s.V.query_error<>None || s.V.query_rows<>[]
+          || s.V.query_scalar_rows<>[]) (sig_of inst))
+     (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
+        [ header; results ])))
 
 let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending = !(inst.V.pending_query_source) in
