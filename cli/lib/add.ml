@@ -488,8 +488,7 @@ let apply_outliner_ops ?(created_uuids = Vec.empty) ?stress_uuids config repo op
     ~ops:(Edn_util.vector_t_vec ops)
     ~options:(Edn_util.map_t_vec options)
 
-let create_page config repo name uuid =
-  let op =
+let create_page_op name uuid =
     Edn_util.vector_vec
       (Vec.of_array
          [|
@@ -506,8 +505,9 @@ let create_page config repo name uuid =
                        |]);
                 |]);
          |])
-  in
-  apply_outliner_ops config repo (Vec.singleton op)
+
+let create_page config repo name uuid =
+  apply_outliner_ops config repo (Vec.singleton (create_page_op name uuid))
 
 let pull_pages_by_name config repo name selector =
   Transport.thread_api_q config ~repo

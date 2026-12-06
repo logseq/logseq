@@ -341,6 +341,7 @@ let allowed_options_for_path path =
   else if path3 path "sync" "config" "set" then Vec.empty
   else if path2 path "debug" "pull" then
     option_names [| "id"; "uuid"; "ident" |]
+  else if path2 path "bot" "listen" then option_names [| "bot"; "workspace"; "agent" |]
   else if path1 path "doctor" then option_names [| "dev-script" |]
   else if path1 path "login" then option_names [| "username"; "password" |]
   else if
@@ -1131,8 +1132,19 @@ let parse ?stdin argv =
                           | Ok ident -> Some ident
                           | Error _ -> None);
                     })))
-    | [| "agent"; "bridge" |] ->
-        make [| "agent"; "bridge" |] (Agent Agent.Parsed_bridge)
+    | [| "bot"; "listen" |] ->
+        let name = option_value "bot" options in
+        let workspace =
+          if option_present "workspace" options then
+            Some (Option.value ~default:"" (option_value "workspace" options))
+          else None
+        in
+        let agent =
+          if option_present "agent" options then
+            Some (Option.value ~default:"" (option_value "agent" options))
+          else None
+        in
+        make [| "bot"; "listen" |] (Bot (Bot.Parsed_listen { name; workspace; agent }))
     | [| "doctor" |] ->
         make [| "doctor" |]
           (Doctor

@@ -171,6 +171,7 @@ Debug commands:
   - if `--graph` is omitted, CLI falls back to current graph config
 
 Utility commands:
+- `bot listen --graph <name> --bot <name> [--workspace <directory>]` - register a page named `<name>` with `#bot` and process top-level blocks that reference it in today's Journal
 - `completion <zsh|bash>` - generate shell completion script to stdout
 - `example <command-or-prefix...>` - show runnable command examples for a command path or command prefix (phase 1 covers Graph Inspect and Edit commands)
   - exact selector example: `logseq example upsert page`
@@ -179,6 +180,49 @@ Utility commands:
   - always prints raw markdown text, even when `--output json` or `--output edn` is set
 - `skill install` - install built-in skill to `./.agents/skills/logseq-cli/SKILL.md`
 - `skill install --global` - install built-in skill to `~/.agents/skills/logseq-cli/SKILL.md`
+
+### Journal bots
+
+Start one listener for each bot you want to run. The default agent requires a signed-in Codex CLI with App Server and `turn/steer` support.
+
+```bash
+logseq bot listen --graph work --bot review --workspace ~/projects/release
+```
+
+For Devin Cloud, install a Devin CLI version that supports `acp --cloud` and sign in with `devin auth login`.
+
+```bash
+logseq bot listen --graph work --bot cloud-review --agent devin
+```
+
+The cloud listener sends the Journal outline and Bot memory to the signed-in Devin account. Each turn runs on the cloud session's VM. An edit or a new child block during execution cancels the active cloud prompt and continues with the latest outline in the same cloud session.
+
+To import attachments into a local graph, set `DEVIN_ORG_ID` and `DEVIN_API_KEY` in the listener's environment. Use a Devin personal access token or service user API key with permission to view the cloud session and download attachments (`ViewOrgSessions`). The organization ID must match the cloud session's organization. Devin CLI sign-in still handles the conversation. The attachment credential is used for the [Devin attachment API](https://docs.devin.ai/api-reference/common-flows#downloading-session-attachments).
+
+A cloud reply can include an optional `attachments` array in its final JSON:
+
+```json
+{
+  "revision": "1234",
+  "conclusion": "Created the report.",
+  "details": [],
+  "tasks": [],
+  "memory": [],
+  "attachments": [
+    {"name": "3ca9d261-45a2-report.pdf", "caption": "Download the report"}
+  ]
+}
+```
+
+The agent first uploads the file to the current session with the per-turn filename prefix provided in the prompt. The listener matches that exact filename to a file sent by Devin in the same session. It saves each download as a native asset under the reply. If a file cannot be imported, the reply includes a status block for that file and still includes the text and any successful attachments. The limits are six files per reply, 32 MiB per file, and 64 MiB total. Text replies can omit `attachments`.
+
+Reference the bot page with `[[review]]` or `[[cloud-review]]` in a top-level block in today's Journal. The listener reuses saved agent sessions when a block receives new input. Use the same `--agent` to continue an existing session. For blocks already present at startup without a saved session, the listener records their current content and waits for an edit or a new child block. Newly added requests run as soon as the listener sees them. Each top-level block runs in its own session, and sessions run concurrently. Edits and new child blocks steer the current turn through the final input check before the listener writes the reply. Changes after that check start a new turn in the same session. The listener appends important results as child blocks. If you omit `--workspace`, the listener creates a local working directory in that bot's graph-local state directory.
+
+At startup, the listener creates `[[review/memory]]`, a child page of `[[review]]`, if it is missing. You can edit the page directly. The listener reads it each turn, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
+
+Devin Cloud streams its ACP v2 plan into the top-level block's Description property (`:logseq.property/description`). The property value is a native block tree with a `Bot progress` heading and one child per plan step, in plan order. Steps are marked `[ ]` (pending), `[>]` (in progress), or `[x]` (completed). If the block already has its own Description, the plan appears beneath the existing value.
+
+Codex uses App Server's `turn/plan/updated` notification. When a step is in progress, its title appears in the same property as a line such as `Bot progress: Inspecting creator assignment paths`. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash

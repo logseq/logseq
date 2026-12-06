@@ -28,7 +28,7 @@ let command_metadata () =
          Example.metadata ();
          Doctor.metadata ();
          Debug.metadata ();
-         Agent.metadata ();
+         Bot.metadata ();
          Auth_command.metadata ();
        |])
 
