@@ -5,6 +5,7 @@
             [datascript.core :as d]
             [frontend.worker-common.util :as worker-util]
             [frontend.worker.commands :as commands]
+            [frontend.worker.plain-value :as worker-plain]
             [frontend.worker.render-affected-keys :as render-affected-keys]
             [frontend.worker.state :as worker-state]
             [logseq.common.util :as common-util]
@@ -695,12 +696,89 @@
                                     [db-before db-after])))))
               target-ids)))))
 
+(def ^:private list-position-attrs
+  #{:block/parent :block/order :block/closed-value-property
+    :logseq.property/created-from-property :logseq.property/order-list-type})
+
+(defn- outline-sibling?
+  [block]
+  (and (:block/order block)
+       (not (:block/closed-value-property block))
+       (not (:logseq.property/created-from-property block))))
+
+(defn- dependent-list-sibling-ids
+  [blocks changed-ids]
+  (loop [[block & more] blocks
+         previous-type nil
+         affected? false
+         result #{}]
+    (if block
+      (let [id (:db/id block)
+            list-type (worker-plain/order-list-type block)
+            affected-item? (and list-type affected?
+                                (or (nil? previous-type) (= previous-type list-type)))]
+        (recur more
+               list-type
+               (or (changed-ids id) affected-item?)
+               (cond-> result affected-item? (conj id))))
+      result)))
+
+(defn- dependent-list-descendant-ids
+  [db changed-ids]
+  (loop [pending (vec (keep #(d/entity db %) changed-ids))
+         seen #{}
+         result #{}]
+    (if-let [block (peek pending)]
+      (let [id (:db/id block)
+            pending (pop pending)]
+        (if (seen id)
+          (recur pending seen result)
+          (let [children (when-let [list-type (worker-plain/order-list-type block)]
+                           (filter #(= list-type (worker-plain/order-list-type %))
+                                   (:block/_parent block)))]
+            (recur (into pending children)
+                   (conj seen id)
+                   (into result (map :db/id) children)))))
+      result)))
+
+(defn- dependent-list-ids
+  [{:keys [db-before db-after tx-data]} reference-owner-ids]
+  (let [list-type-changed-ids
+        (into #{}
+              (filter #(not= (worker-plain/order-list-type (d/entity db-before %))
+                             (worker-plain/order-list-type (d/entity db-after %))))
+              reference-owner-ids)
+        position-ids (into list-type-changed-ids
+                           (comp (filter #(list-position-attrs (:a %))) (map :e))
+                           tx-data)
+        depth-ids (into list-type-changed-ids
+                        (comp (filter #(#{:block/parent :logseq.property/order-list-type} (:a %)))
+                              (map :e))
+                        tx-data)]
+    ;; A move can change the numbering in both the source and destination.
+    (reduce
+     (fn [result db]
+       (let [parents (into #{}
+                           (comp (keep #(d/entity db %))
+                                 (filter outline-sibling?)
+                                 (keep :block/parent))
+                           position-ids)]
+         (into (into result (dependent-list-descendant-ids db depth-ids))
+               (mapcat (fn [parent]
+                         (let [siblings (filter outline-sibling? (:block/_parent parent))]
+                           (when (some :logseq.property/order-list-type siblings)
+                             (dependent-list-sibling-ids (ldb/sort-by-order siblings) position-ids)))))
+               parents)))
+     #{}
+     [db-before db-after])))
+
 (defn- revision-owner-ids
   [{:keys [tx-data tx-meta] :as tx-report}]
   (let [revision-datom? (if (:fix-db? tx-meta)
                           #(not= :block/tx-id (:a %))
-                          projected-reference-content-datom?)]
-    (into (projected-reference-owner-ids tx-report)
+                          projected-reference-content-datom?)
+        reference-owner-ids (projected-reference-owner-ids tx-report)]
+    (into (into reference-owner-ids (dependent-list-ids tx-report reference-owner-ids))
           (comp
            (filter revision-datom?)
            (map :e))

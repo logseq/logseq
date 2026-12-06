@@ -2531,15 +2531,14 @@
                          :on-drag-end (fn [_e]
                                         (reset! *bullet-dragging? false))))
 
-                      (if with-icon?
-                        icon
+                      (when (or order-list? (not with-icon?))
                         [:span.bullet (cond->
                                        {:blockid (str uuid)}
                                         selected?
                                         (assoc :class "selected"))
-                         (when
-                          order-list?
-                           [:label (str order-list-idx ".")])])]]
+                         (when order-list?
+                           [:label (str order-list-idx ".")])])
+                      (when with-icon? icon)]]
              bullet' (cond
                        (and (or (mobile-util/native-platform?)
                                 (:ui/show-empty-bullets? (state/get-config))
@@ -4004,7 +4003,7 @@
     (assoc :query-result (atom nil))
 
     true
-    (block-handler/attach-order-list-state block)
+    (block-handler/attach-order-list-state (or (:original-block config) block))
 
     (nil? (:level config))
     (assoc :level 0)))
@@ -5061,6 +5060,7 @@
      (let [[previous-config previous-block previous-child-uuids] (.-args previous-props)
            [next-config next-block next-child-uuids] (.-args next-props)]
        (and (same-block-revision? previous-block next-block)
+            (same-block-revision? (:original-block previous-config) (:original-block next-config))
             (= (:current-page-title previous-config) (:current-page-title next-config))
             (= previous-child-uuids next-child-uuids))))))
 
