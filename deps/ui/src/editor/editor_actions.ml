@@ -2871,7 +2871,12 @@ let outline_serialization_text text =
             else i
           in
           let stop = indent_stop 0 in
-          String.sub line 0 stop ^ "- " ^ String.sub line stop (len - stop)
+          let rest = String.sub line stop (len - stop) in
+          (* an already-bulleted serialization (copy/export emits "- item"
+             lines) keeps its marker — prefixing another one would paste
+             "- - item" and the extra bullet lands in the block title *)
+          if String.length rest >= 2 && rest.[0] = '-' && (rest.[1] = ' ' || rest.[1] = '\t') then line
+          else String.sub line 0 stop ^ "- " ^ rest
       in
       Some (String.concat "\n" (List.map bulletize lines))
   | _ -> None
