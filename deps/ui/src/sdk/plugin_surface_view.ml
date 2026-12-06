@@ -329,6 +329,8 @@ let rec at_path root path =
       | Child_index 0, Scroll scroll -> at_path scroll.child rest
       | Child_index 0, Aligned aligned -> at_path aligned.child rest
       | Child_index 0, Hoverable hoverable -> at_path hoverable.child rest
+      | Child_index 0, Drop_target target -> at_path target.target_child rest
+      | Child_index 0, Drag_source source -> at_path source.source_child rest
       | Canvas_key key, Canvas canvas -> (
           match
             Array.find_opt
@@ -1529,9 +1531,9 @@ let rec render_signaled dispatch tree_s path node =
   | Rich_text { runs } ->
       render_inline_runs (render_signaled dispatch tree_s path) runs
   | Drop_target target ->
-      render_drop_target (fun child -> render_signaled dispatch tree_s path child) target
+      render_drop_target (fun child -> render_signaled dispatch tree_s (path @ [Child_index 0]) child) target
   | Drag_source source ->
-      render_drag_source dispatch (fun child -> render_signaled dispatch tree_s path child) source
+      render_drag_source dispatch (fun child -> render_signaled dispatch tree_s (path @ [Child_index 0]) child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
