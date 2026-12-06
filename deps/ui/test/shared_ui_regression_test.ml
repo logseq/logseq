@@ -5276,9 +5276,9 @@ let run_views ~registry ~profile ~finish =
     (not (List.mem "ui/toggle-document-mode" catalog_ids));
   check "Keymap catalog omits goto-plugins (master has no category row)"
     (not (List.mem "ui/goto-plugins" catalog_ids));
-  check "Keymap catalog lists go/graph-view with master"
-    (List.mem "go/graph-view" catalog_ids);
-  eqi "Keymap All filter matches master's web catalog count" 116
+  check "Keymap catalog omits removed go/graph-view"
+    (not (List.mem "go/graph-view" catalog_ids));
+  eqi "Keymap All filter matches the catalog count" 115
     (Keymap_data.count Keymap_data.All);
   let chord_binding id =
     match Keymap_data.default_shortcut id with

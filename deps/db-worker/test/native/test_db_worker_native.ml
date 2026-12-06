@@ -789,7 +789,7 @@ let expected_db_core_thread_apis =
   ; "thread-api/get-first-url-property-value"
   ; "thread-api/get-display-properties"; "thread-api/reorder-display-property"
   ; "thread-api/get-property-values"; "thread-api/get-bidirectional-properties"
-  ; "thread-api/build-graph"; "thread-api/get-all-page-titles"
+  ; "thread-api/get-all-page-titles"
   ; "thread-api/gc-graph"; "thread-api/mobile-logs"
   ; "thread-api/get-graph-uuid"; "thread-api/get-rtc-graph-uuid"
   ; "thread-api/ensure-local-graph-uuid"; "thread-api/cli-list-properties"
