@@ -621,6 +621,44 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
       | _ -> None
     else None
   in
+  (* threading elbow: the original plugin's curved connector
+     (border-left + border-bottom + bottom-left-radius on the control
+     row's ::before) linking the parent's vertical thread into this
+     block's bullet. Nested rows only — root rows have no parent thread.
+     The vertical segment starts at the row top, where the children
+     container's continuous guide already passes ~1px left of the row
+     edge, and the curve turns right at bullet mid-height. *)
+  let threading_elbow =
+    match threading, active_chain with
+    | Some threading, Some active_chain
+      when (not b.Model.block_is_page) && b.Model.block_level > 0 ->
+        reactive
+          (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+            if not config.Plugin_protocol.threading_enabled then Logseq_el.nothing
+            else
+              let width =
+                Float.max 1. (Option.value config.Plugin_protocol.threading_width ~default:1.) in
+              let color =
+                if List.mem uuid chain then
+                  Option.value config.Plugin_protocol.threading_color
+                    ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                else "var(--lx-gray-04-alpha, var(--ls-guideline-color))" in
+              Ui_components.with_props
+                [ Ui_components.Prop.position `absolute
+                ; Ui_components.Prop.inset_left (-1.)
+                ; Ui_components.Prop.inset_top 0.
+                ; Ui_components.Prop.pointer_enabled false ]
+                (Lui_elements.paint ~key:("elbow-" ^ uuid) ~width:28 ~height:14
+                   ~ops:[ Lui_elements.stroke_path
+                            ~commands:[ Move_to (1., 0.); Line_to (1., 6.)
+                                      ; Cubic_to (1., 9.3, 3.7, 12., 7., 12.)
+                                      ; Line_to (26., 12.) ]
+                            ~color ~width ~cap:`round ~join:`round ]
+                   []))
+          threading active_chain
+    | _ -> Logseq_el.nothing
+  in
+  Ui_components.with_props [ Ui_components.Prop.position `relative ]
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
@@ -634,7 +672,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
             | Some 2 -> ";top:0.625rem"
             | _ -> "" )
         ])
-    [ (if b.Model.block_is_page then Logseq_el.nothing
+    [ threading_elbow
+    ; (if b.Model.block_is_page then Logseq_el.nothing
        else
          reactive
            (function
