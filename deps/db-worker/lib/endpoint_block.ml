@@ -153,11 +153,12 @@ let empty_render_display_properties =
     ; (Wire.keyword "description-property", Wire.Nil)
     ; (Wire.keyword "class-properties-property", Wire.Nil) ]
 
-let display_properties_empty_ctx db (block : entity) : Wire.t =
+let display_properties_render_ctx db (block : entity)
+    ~show_empty_and_hidden_properties : Wire.t =
   Display_properties.display_properties db block ~gallery_view:false
     ~page_title:false ~sidebar_properties:false ~tag_dialog:false
     ~publishing:false ~state_hide_empty_properties:false
-    ~show_empty_and_hidden_properties:false
+    ~show_empty_and_hidden_properties
 
 let assoc_base_render_data db (block : entity) (block_map : Wire.t) : Wire.t =
   let m =
@@ -175,8 +176,8 @@ let assoc_base_render_data db (block : entity) (block_map : Wire.t) : Wire.t =
   in
   Wire.Map m
 
-let assoc_render_property_data db (block : entity) (block_map : Wire.t) :
-    Wire.t =
+let assoc_render_property_data db (block : entity)
+    ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
   let plain = plain_render_block db block in
   Wire.Map
     (Wire.as_map block_map
@@ -185,7 +186,9 @@ let assoc_render_property_data db (block : entity) (block_map : Wire.t) :
            else block_positioned_properties_map db block)
      |> Plain_value.assoc "block.temp/display-properties"
           (if plain then empty_render_display_properties
-           else display_properties_empty_ctx db block)
+           else
+            display_properties_render_ctx db block
+              ~show_empty_and_hidden_properties)
      |> Plain_value.assoc "block.temp/reactions"
           (block_reactions db block.id))
 
@@ -206,15 +209,18 @@ let bidirectional_properties_wire (groups : Ldb.bidirectional_group list) :
                     g.entities) ) ])
        groups)
 
-let assoc_root_render_data db (block : entity) (block_map : Wire.t) : Wire.t =
+let assoc_root_render_data db (block : entity)
+    ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
   Wire.Map
-    (Wire.as_map (assoc_render_property_data db block block_map)
+    (Wire.as_map
+       (assoc_render_property_data db block ~show_empty_and_hidden_properties
+          block_map)
      |> Plain_value.assoc "block.temp/page-display-properties"
           (Display_properties.display_properties db block
              ~gallery_view:false ~page_title:true
              ~sidebar_properties:false ~tag_dialog:false ~publishing:false
              ~state_hide_empty_properties:false
-             ~show_empty_and_hidden_properties:false)
+             ~show_empty_and_hidden_properties)
      |> Plain_value.assoc "block.temp/bidirectional-properties"
           (bidirectional_properties_wire
              (Ldb.get_bidirectional_properties db block.id)))
@@ -250,6 +256,7 @@ type gb_opts =
   ; gb_root_render_data : bool
   ; gb_include_collapsed_children : bool
   ; gb_include_property_block : bool
+  ; gb_show_empty_and_hidden_properties : bool
   }
 
 let bool_opt w = match w with Some (Wire.Bool b) -> Some b | _ -> None
@@ -297,7 +304,10 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
                let child_map =
                  match opts.gb_render_data with
                  | Some true ->
-                     assoc_render_property_data db child child_map_base
+                     assoc_render_property_data db child
+                       ~show_empty_and_hidden_properties:
+                         opts.gb_show_empty_and_hidden_properties
+                       child_map_base
                  | Some false -> assoc_base_render_data db child child_map_base
                  | None -> child_map_base
                in
@@ -353,10 +363,17 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
       in
       let block_map =
         if opts.gb_root_render_data then
-          assoc_root_render_data db block block_map_base
+          assoc_root_render_data db block
+            ~show_empty_and_hidden_properties:
+              opts.gb_show_empty_and_hidden_properties
+            block_map_base
         else
           match opts.gb_render_data with
-          | Some true -> assoc_render_property_data db block block_map_base
+          | Some true ->
+              assoc_render_property_data db block
+                ~show_empty_and_hidden_properties:
+                  opts.gb_show_empty_and_hidden_properties
+                block_map_base
           | Some false -> assoc_base_render_data db block block_map_base
           | None -> block_map_base
       in
@@ -595,6 +612,8 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
   ; gb_include_collapsed_children =
       wire_bool "include-collapsed-children?" opts
   ; gb_include_property_block = wire_bool "include-property-block?" opts
+  ; gb_show_empty_and_hidden_properties =
+      wire_bool "show-empty-and-hidden-properties?" opts
   }
 
 let get_blocks_response repo (requests : Wire.t) : Wire.t option =
