@@ -787,7 +787,9 @@ let test_outline_serialization_text () =
     (Editor_actions.outline_serialization_text "Parent\n\tChild\n\t\tGrand"
      = Some "- Parent\n\t- Child\n\t\t- Grand");
   check "Plain multiline text without tab structure remains a text splice"
-    (Editor_actions.outline_serialization_text "first\nsecond" = None)
+    (Editor_actions.outline_serialization_text "first\nsecond" = None);
+  check "Already-bulleted tab-indented serialization keeps its single bullets"
+    (Editor_actions.outline_serialization_text "- a\n\t- b" = Some "- a\n\t- b")
 
 let test_editor_paste_link () =
   List.iter (fun (source, anchor, caret, pasted, expected) ->
