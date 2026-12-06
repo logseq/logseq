@@ -1343,3 +1343,53 @@
         "Default children omit property-value blocks")
     (is (= #{"child" "value"} (titles included))
         "include-property-block? true returns property-value children used by cut/copy")))
+
+(deftest positioned-choice-checkbox-state-lives-on-closed-values-not-value-ref-test
+  "Show as checkbox on node (db-test#1576): positioned chips load the current
+  value as a shallow ref. The checked/unchecked mapping is on the property's
+  closed values, not on that ref."
+  (when-let [canonical-block (canonical-block-api)]
+    (let [yes-uuid (random-uuid)
+          no-uuid (random-uuid)
+          conn (db-test/create-conn-with-blocks
+                {:properties {:mood {:logseq.property/type :default
+                                     :logseq.property/ui-position :block-left
+                                     :build/closed-values
+                                     [{:uuid yes-uuid :value "Yes"
+                                       :properties {:logseq.property/choice-checkbox-state true}}
+                                      {:uuid no-uuid :value "No"
+                                       :properties {:logseq.property/choice-checkbox-state false}}]}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page"}
+                   :blocks [{:block/title "node"
+                             :build/properties {:mood "Yes"}}]}]})
+          node (db-test/find-block-by-content @conn "node")
+          property (d/entity @conn :user.property/mood)]
+      (d/transact! conn [{:db/id (:db/id node)
+                          :logseq.property/checkbox-display-properties (:db/id property)
+                          :block/tx-id 1}
+                         {:db/id (:db/id property) :block/tx-id 1}])
+      (let [block (canonical-block @conn (d/entity @conn (:db/id node)))
+            value (get block :user.property/mood)
+            positioned (some #(when (= :user.property/mood (:db/ident %)) %)
+                             (get-in block [:block.temp/positioned-properties :block-left]))
+            closed-by-id (into {} (map (juxt :db/id identity)
+                                       (:property/closed-values positioned)))]
+        (is (some? positioned)
+            "A text property with an explicit left UI position is a positioned chip.")
+        (is (= yes-uuid (:block/uuid value)))
+        (is (nil? (:logseq.property/choice-checkbox-state value))
+            "The value ref is shallow: it does not carry the checkbox mapping.")
+        (is (contains? (set (map :db/id (:logseq.property/checkbox-display-properties block)))
+                       (:db/id property))
+            "Show as checkbox on node is still present on the block snapshot.")
+        (is (= {true "Yes" false "No"}
+               (into {}
+                     (keep (fn [choice]
+                             (when (boolean? (:logseq.property/choice-checkbox-state choice))
+                               [(:logseq.property/choice-checkbox-state choice)
+                                (:block/title choice)])))
+                     (:property/closed-values positioned)))
+            "Positioned closed values keep the checked/unchecked mapping used to toggle.")
+        (is (true? (get-in closed-by-id [(:db/id value) :logseq.property/choice-checkbox-state]))
+            "The current choice's mapping is recoverable from closed values by db/id.")))))
