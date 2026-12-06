@@ -105,6 +105,7 @@ let schema_of tag =
     [ Lui_extension.property "attrs" Lui_extension.StringScalar false None
     ; Lui_extension.property "src" Lui_extension.StringScalar false None
     ; Lui_extension.property "http-webm-audio" Lui_extension.BoolScalar false None
+    ; Lui_extension.property "plugin-media" Lui_extension.BoolScalar false None
     ; Lui_extension.property "mute-control" Lui_extension.BoolScalar false None
     ; Lui_extension.property "fullscreen-control" Lui_extension.BoolScalar false None
     ; Lui_extension.property "speed-control" Lui_extension.BoolScalar false None

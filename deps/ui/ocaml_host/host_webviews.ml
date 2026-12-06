@@ -309,9 +309,37 @@ let wrapper_html ?sandbox source =
      else "")
   ^ "</body></html>"
 
-let media_html ~tag ~attributes source =
+(* Plugin media sources are broker-validated final redirect targets. Pinning
+   the document's media-src to that exact host makes WebKit enforce the
+   policy on every play-time request as well: a re-directing endpoint can
+   only stay on the already validated host, never reach a host outside the
+   plugin's network grant. Hosts are URL-authority characters only, so the
+   interpolated value cannot escape the CSP directive. *)
+let media_url_authority source =
+  match String.index_opt source ':' with
+  | Some colon when colon + 2 < String.length source
+                    && source.[colon + 1] = '/' && source.[colon + 2] = '/' ->
+      let start = colon + 3 in
+      let stop = ref start in
+      let length = String.length source in
+      while !stop < length && not (String.contains "/?#" source.[!stop]) do
+        incr stop
+      done;
+      let authority = String.sub source start (!stop - start) in
+      if authority = "" then None else Some authority
+  | Some _ | None -> None
+
+let media_src_csp pin_host =
+  match pin_host with
+  | Some authority ->
+      "media-src http://" ^ authority ^ " https://" ^ authority ^ ";"
+  | None -> "media-src http: https:;"
+
+let media_html ~tag ~attributes ~pin_host source =
   "<!doctype html><html><head><meta charset=\"utf-8\">\
-   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; media-src http: https:; style-src 'unsafe-inline'\">\
+   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
+  ^ media_src_csp pin_host
+  ^ " style-src 'unsafe-inline'\">\
    <style>html,body{margin:0;height:100%;background:#000}\
    audio,video{display:block;width:100%;height:100%}</style></head><body><"
   ^ tag ^ " controls" ^ attributes ^ " preload=\"metadata\" src=\""
@@ -350,12 +378,13 @@ window.logseqRetryVideo = () => {
   media.load();
 };|}
 
-let windows_video_html source =
+let windows_video_html ~pin_host source =
   (* SHA-256 of [windows_video_error_script], the only script allowed here. *)
   let script_hash = "M5d1QHbninKVonUxQPBqPLhxoe4ZpyyxRZYxWa6KBmU=" in
   "<!doctype html><html><head><meta charset=\"utf-8\">\
-   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
-   media-src http: https:; style-src 'unsafe-inline'; script-src 'sha256-"
+   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
+  ^ media_src_csp pin_host
+  ^ " style-src 'unsafe-inline'; script-src 'sha256-"
   ^ script_hash
   ^ "'\"><style>html,body{margin:0;height:100%;background:#000;color:#fff}\
    video{display:block;width:100%;height:100%}\
@@ -437,14 +466,14 @@ let close_view state =
     (try Lui_webview.destroy view with _ -> ())
   | None -> ()
 
-let webview_source ~local_path source content =
+let webview_source ~local_path ~pin_host source content =
   match local_path, content with
   (* WebKit needs an explicit local read grant in a packaged macOS app.
      The file URL loads as WebKit's built-in media document. *)
   | Some path, (Audio | Video) -> Lui_webview.File path
-  | _, Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" source, "")
-  | _, Video when Sys.win32 -> Lui_webview.Html (windows_video_html source, "")
-  | _, Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" source, "")
+  | _, Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" ~pin_host source, "")
+  | _, Video when Sys.win32 -> Lui_webview.Html (windows_video_html ~pin_host source, "")
+  | _, Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" ~pin_host source, "")
   | _, Embed sandbox ->
     match hosted_youtube source sandbox with
     | Some (url, _) -> Lui_webview.Url url
@@ -531,7 +560,7 @@ let mute_media_control t id source action on_muted =
           | _ -> ())
   | _ -> ()
 
-let ensure t state source content ~local_path ~frame ~clipped =
+let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
   let element_fullscreen content = Platform.is_mac () && content = Video in
   (* Fullscreen permission is set when the WKWebView is created. *)
@@ -553,7 +582,7 @@ let ensure t state source content ~local_path ~frame ~clipped =
     Asset_dom.notify_local_media_failure state.id source
   | None, Some view ->
     if source_changed then begin
-      (match webview_source ~local_path source content with
+      (match webview_source ~local_path ~pin_host source content with
        | Lui_webview.Url url -> Lui_webview.load_url view url
        | Lui_webview.Html (html, base_url) -> Lui_webview.load_html view ~base_url html
        | Lui_webview.File path -> Lui_webview.load_file view path
@@ -583,7 +612,7 @@ let ensure t state source content ~local_path ~frame ~clipped =
          let view =
            Lui_webview.create ~composited:true ~element_fullscreen:(element_fullscreen content)
              host clipped
-             (Lui_webview.opts (webview_source ~local_path source content))
+             (Lui_webview.opts (webview_source ~local_path ~pin_host source content))
          in
          state.view <- Some view;
          if Sys.win32
@@ -778,7 +807,13 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
       end;
       state.http_video_fallback <-
         content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
-      ensure t state source content ~local_path
+      let pin_host =
+        match content with
+        | Audio | Video when Lui_store.bool_prop store id "plugin-media" ->
+            media_url_authority source
+        | Audio | Video | Embed _ -> None
+      in
+      ensure t state source content ~local_path ~pin_host
         ~frame:(window_rect scale frame) ~clipped:visible;
       if Option.is_none state.view then hide t state
       else if state.composited then begin
