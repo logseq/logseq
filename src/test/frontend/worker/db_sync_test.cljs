@@ -54,6 +54,7 @@
    [logseq.db.test.helper :as db-test]
    [logseq.graph-parser.block :as gp-block]
    [logseq.outliner.core :as outliner-core]
+   [logseq.outliner.input :as outliner-input]
    [logseq.outliner.op :as outliner-op]
    [logseq.outliner.page :as outliner-page]
    [logseq.outliner.property :as outliner-property]
@@ -5631,6 +5632,28 @@
             (let [block-after (d/entity @conn [:block/uuid block-uuid])]
               (is (some? block-after))
               (is (= block-uuid (:block/uuid block-after))))))))))
+
+(deftest rebase-insert-preserves-explicit-creator-test
+  (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
+        [_ bot-uuid] (outliner-page/create! conn "review-bot" {})
+        reply-uuid (random-uuid)
+        creator-uuid #(some-> (d/entity @conn [:block/uuid reply-uuid])
+                              :logseq.property/created-by-ref :block/uuid)]
+    (with-datascript-conns conn client-ops-conn
+      (fn []
+        (outliner-input/apply-ops!
+         conn
+         [[:logseq.outliner/insert-blocks-input
+           [[{:block/uuid reply-uuid
+              :block/title "Bot reply"
+              :logseq.property/created-by-ref (d/entid @conn [:block/uuid bot-uuid])}]
+            (:block/uuid parent)
+            {:keep-uuid? true}]]]
+         local-tx-meta)
+        (is (= bot-uuid (creator-uuid)) "The initial write uses the bot page.")
+        (#'sync-apply/apply-remote-tx!
+         test-repo nil [[:db/add (:db/id parent) :block/title "Updated request"]])
+        (is (= bot-uuid (creator-uuid)) "A pending reply keeps its author after sync rebase.")))))
 
 (deftest rebase-local-insert-then-save-keeps-cardinality-one-values-test
   (testing "rebasing local insert followed by save should not leave duplicate cardinality-one attrs"
