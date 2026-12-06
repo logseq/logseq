@@ -253,7 +253,15 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                                "var(--ls-primary-text-color)"
                              else "hsl(var(--muted-foreground))")
                            (Signal.value st.Layout_state.layout))
-                      [] ]));
+                      []
+                  ; box ~key:"tspc" ~grow:1. ~width:2 ~height:0 []
+                  ; Ui_components.icon_button ~key:"tc" ~variant:`ghost ~size:`icon
+                      ~width:14 ~height:14 ~padding:1 ~corner_radius:3
+                      ~label:"Close tab" ~icon:(`app "x")
+                      ~foreground:"hsl(var(--muted-foreground))"
+                      ~on_press:(fun _ ->
+                        Layout_state.close_tab st leaf.leaf_id tab.tab_id) []
+                  ]));
            ])
          leaf.tabs
        @ (if not actions then []
@@ -289,24 +297,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                        (Signal.value st.Layout_state.zoomed))
                   ~foreground:"hsl(var(--muted-foreground))"
                   ~on_press:(fun _ -> Layout_state.toggle_zoom st leaf.leaf_id) []
-              ; (let is_first_column =
-                   let ly = Runtime.signal_get st.Layout_state.layout in
-                   match L.columns ly with
-                   | (l :: _) :: _ -> l.L.leaf_id = leaf.leaf_id
-                   | _ -> false
-                 in
-                 (* the first-column leaf hosts the route content — closing
-                    it would destroy the main view, so it never gets a close
-                    button (its tabs close individually instead) *)
-                 if is_first_column then
-                   box ~key:"act-close-x" ~width:0 ~height:0 []
-                 else
-                   Ui_components.icon_button ~key:"act-close" ~variant:`ghost ~size:`icon
-                     ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-                     ~label:"Close tab" ~icon:(`app "x")
-                     ~foreground:"hsl(var(--muted-foreground))"
-                     ~on_press:(fun _ ->
-                       Layout_state.close_tab st leaf.leaf_id leaf.L.active) []) ])
+              ])
                 (Signal.value st.Layout_state.layout) ]))
 
 (* ---------- pane body ---------- *)
