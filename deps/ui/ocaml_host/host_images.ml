@@ -24,7 +24,7 @@ type t={cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
   pending:(int,string) Hashtbl.t;visible:int -> bool;
   playing:(int,playback) Hashtbl.t;executor:Resource.executor;
   defer_webp:bool;previews:(int,string) Hashtbl.t;
-  source:string -> Lui_resource_loaders.source;on_change:int -> unit;mutable disposed:bool}
+  source:Lui_store.t -> int -> string -> Lui_resource_loaders.source;on_change:int -> unit;mutable disposed:bool}
 
 let source_of_url url =
   if Native_katex.is_resource_url url then
@@ -70,7 +70,7 @@ let stop playback =
   playback.deadline <- None;
   Host_image.finish_animation playback.decoder
 
-let create ?executor ?(source=source_of_url) ?(visible=fun _ -> true)
+let create ?executor ?(source=fun _store _id url -> source_of_url url) ?(visible=fun _ -> true)
     ?(defer_webp=false) ~on_change () =
   let publish=ref (fun () -> invalid_arg "Image cache is not initialized") in
   let load_executor = Option.value executor ~default:Resource.executor_domain in
@@ -185,7 +185,7 @@ let sync_node t retired store id =
           else begin
             Hashtbl.remove t.pending id;
             let scope = Signal.scope "native-image" in
-            let source = t.source url in
+            let source = t.source store id url in
             let load task =
               match Loaders.bytes_of_source task source with
               | Error _ as error -> error
