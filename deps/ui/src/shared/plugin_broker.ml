@@ -323,7 +323,10 @@ let required_capabilities = function
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
-  | Subscribe_event (Event_link_hover, _) -> [Graph_read]
+  (* link-hover payloads carry only the gesture's phase, the anchor's URL
+     and rendered label text, and viewport geometry — no graph data beyond
+     what the reader already sees on screen, same exposure class as
+     macro-render occurrences, so no graph-read authority is required. *)
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
