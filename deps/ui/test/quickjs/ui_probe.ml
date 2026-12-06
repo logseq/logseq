@@ -768,7 +768,7 @@ let run path =
         | Scroll node -> contains_canvas node.child
         | Drop_target node -> contains_canvas node.target_child
         | Drag_source node -> contains_canvas node.source_child
-        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
         | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
