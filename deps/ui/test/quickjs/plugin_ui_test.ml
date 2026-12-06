@@ -242,6 +242,25 @@ let () =
        obj ["kind", str "link"; "text", str "Page"; "target", obj ["kind", str "page"; "name", str "Page"]];
        obj ["kind", str "image"; "url", str "asset:one.png"; "alt", str "one"];
      |]]) true;
+  check_decode "rich text highlighted run"
+    (obj ["type", str "rich-text"; "runs", Json.Array [|
+       obj ["kind", str "text"; "text", str "tag"; "background", str "#fff8c5"];
+     |]]) true;
+  check_decode "rich text invalid highlight rejected"
+    (obj ["type", str "rich-text"; "runs", Json.Array [|
+       obj ["kind", str "text"; "text", str "tag"; "background", str "yellow;evil"];
+     |]]) false;
+  check_decode "video media valid"
+    (obj ["type", str "media"; "kind", str "video"; "url", str "https://example.com/a.mp4";
+       "width", num 376.; "height", num 196.]) true;
+  check_decode "audio media valid"
+    (obj ["type", str "media"; "kind", str "audio"; "url", str "https://example.com/a.mp3"]) true;
+  check_decode "media kind rejected"
+    (obj ["type", str "media"; "kind", str "iframe"; "url", str "https://example.com/a.mp4"]) false;
+  check_decode "media javascript url rejected"
+    (obj ["type", str "media"; "kind", str "video"; "url", str "javascript:alert(1)"]) false;
+  check_decode "media fractional dimension rejected"
+    (obj ["type", str "media"; "kind", str "video"; "url", str "https://example.com/a.mp4"; "width", num 1.5]) false;
   check_decode "kanban-specific rich text name rejected"
     (obj ["type", str "kanban-rich-text"; "runs", Json.Array [||]]) false;
   check_decode "row shrink valid"

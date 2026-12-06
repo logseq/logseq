@@ -429,6 +429,11 @@ let rec authorize_images session node =
        | None -> raise Invalid_image
        | Some allow_private ->
            Image { image with image_allow_private = allow_private })
+  | Media media ->
+      (match remote_image_grant session media.media_source with
+       | None -> raise Invalid_image
+       | Some allow_private ->
+           Media { media with media_allow_private = allow_private })
   | Button record -> Button { record with children = children record.children }
   | Overlay record -> Overlay { record with children = children record.children }
   | Grid record -> Grid { record with children = children record.children }

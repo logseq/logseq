@@ -127,9 +127,10 @@ let rec fingerprint node buffer =
   let color c = num (String.length c); chr ':'; str c in
   let inline_fp run =
     match run with
-    | Inline_text { text; bold; italic } ->
+    | Inline_text { text; bold; italic; background } ->
         chr 't'; num (String.length text); chr ':'; str text;
-        str (if bold then "b" else "-"); str (if italic then "i" else "-")
+        str (if bold then "b" else "-"); str (if italic then "i" else "-");
+        opt color background
     | Inline_link { text; badge; target } ->
         chr 'l'; num (String.length text); chr ':'; str text; str (if badge then "b" else "-");
         (match target with
@@ -171,6 +172,11 @@ let rec fingerprint node buffer =
       opt num width; chr ','; opt num height; chr ',';
       opt num min_width; chr ','; opt num min_height; chr ',';
       opt num max_width; chr ','; opt num max_height
+  | Media { media_kind; media_source; media_allow_private; width; height } ->
+      chr 'E'; chr (match media_kind with Plugin_ui.Audio_media -> 'a' | Plugin_ui.Video_media -> 'v');
+      chr (if media_allow_private then 'p' else 'u');
+      num (String.length media_source); chr ':'; str media_source; chr ',';
+      opt num width; chr ','; opt num height
   | Math { tex; display; color = math_color; font_size } ->
       chr 'X';
       num (String.length tex); chr ':'; str tex;
@@ -731,6 +737,9 @@ let rec scale_node zoom node =
           ; min_height = scaled image.min_height
           ; max_width = scaled image.max_width
           ; max_height = scaled image.max_height }
+    | Media media ->
+        let scaled = Option.map (scaled_px zoom) in
+        Media { media with width = scaled media.width; height = scaled media.height }
     | Column column ->
         Column
           { column with
@@ -782,7 +791,7 @@ let rec subtree_has_canvas node =
   | Scroll scroll -> subtree_has_canvas scroll.child
   | Drop_target target -> subtree_has_canvas target.target_child
   | Drag_source source -> subtree_has_canvas source.source_child
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Divider | Spacer _
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
 
 let flex_fill filled =
@@ -815,10 +824,12 @@ let render_inline_runs render_child runs =
   let render_run index run =
     let key = "ir" ^ string_of_int index in
     match run with
-    | Inline_text { text = value; bold; italic } ->
+    | Inline_text { text = value; bold; italic; background } ->
         text ~key ~value
           ?font_weight:(if bold then Some 700 else None)
           ?font_style:(if italic then Some `italic else None)
+          ?background
+          ?corner_radius:(if background <> None then Some 2 else None)
           []
     | Inline_link { text = label; badge; target } ->
         let label = if badge then "#" ^ label else label in
@@ -842,6 +853,23 @@ let render_inline_runs render_child runs =
   in
   ignore render_child;
   row ~flex_wrap:`wrap ~gap:0 ~cross:`center (List.mapi render_run (Array.to_list runs))
+
+(* Embedded media uses the same host-owned element family as asset media:
+   native hosts paint their player/transport implementation while web hosts
+   receive ordinary controls-bearing media elements. The declarative node
+   carries only source, kind and dimensions; playback remains host-owned. *)
+let media_element (media : Plugin_ui.media_kind) source width height =
+  let tag = match media with Plugin_ui.Audio_media -> "audio" | Plugin_ui.Video_media -> "video" in
+  let width = Option.value width ~default:(match media with Plugin_ui.Audio_media -> 320 | Plugin_ui.Video_media -> 400) in
+  let height = Option.value height ~default:(match media with Plugin_ui.Audio_media -> 40 | Plugin_ui.Video_media -> 225) in
+  let px value = Lui_protocol.StringValue (Printf.sprintf "%dpx" value) in
+  Logseq_el.el ~tag ~attrs:[ "controls", ""; "src", source; "preload", "metadata" ]
+    ~ext_props:
+      [ "src", Lui_protocol.StringValue source
+      ; "width", px width
+      ; "height", px height
+      ; "mute-control", Lui_protocol.BoolValue true ]
+    []
 
 let layout_number (layout : Json.t) key default =
   match layout with
@@ -1139,6 +1167,8 @@ let rec render_signaled dispatch tree_s path node =
   | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
       image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
         ~data_attrs:(image_policy_attrs image_allow_private) []
+  | Media { media_kind; media_source; width; height; _ } ->
+      media_element media_kind media_source width height
   | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
   | Circle { diameter; fill; stroke; stroke_width } ->
       circle_element diameter fill stroke stroke_width
@@ -1463,6 +1493,8 @@ let render dispatch node =
     | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
         image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
           ~data_attrs:(image_policy_attrs image_allow_private) []
+    | Media { media_kind; media_source; width; height; _ } ->
+        media_element media_kind media_source width height
     | Math { tex; display; color; font_size } -> Logseq_katex.el ~block:false ~display ~tex ?color ?font_size ()
     | Circle { diameter; fill; stroke; stroke_width } ->
         circle_element diameter fill stroke stroke_width
