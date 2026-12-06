@@ -147,11 +147,16 @@ let run path =
     Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Page"];
     Wire.kw "block/created-at", Wire.Int 1; Wire.kw "block/updated-at", Wire.Int 1] in
   let other_page = "00000000-0000-0000-0000-000000000106" in
+  let unmatched_outline suffix order =
+    block ~page_uuid:source_page ("00000000-0000-0000-0000-000000000" ^ suffix)
+      "00000000-0000-0000-0000-000000000104" order (String.make 24000 'x') in
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
     source_page_map source_page "quickjs source page";
     source_page_map other_page "quickjs other source page";
     reference source_page "104" "a0"; reference other_page "107" "a0";
-    reference source_page "105" "a1"]; Wire.Nil; Wire.Nil]);
+    reference source_page "105" "a1";
+    unmatched_outline "130" "a0"; unmatched_outline "131" "a1";
+    unmatched_outline "132" "a2"]; Wire.Nil; Wire.Nil]);
   let property = Wire.kw "plugin.property.sdk-probe/tree-score" in
   ignore (invoke "thread-api/apply-outliner-ops" [Wire.String repo; Wire.Array [
     Wire.Array [Wire.kw "upsert-property"; Wire.Array [property;

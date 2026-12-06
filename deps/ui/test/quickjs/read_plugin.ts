@@ -325,6 +325,9 @@ const connected = logseq.ready(async (info) => {
   check(
     Array.isArray(simpleRows) &&
       simpleRows.length === 3 &&
+      !JSON.stringify(simpleRows).includes(
+        '00000000-0000-0000-0000-000000000130'
+      ) &&
       simpleRows.every(
         (row) =>
           typeof row.uuid === 'string' &&
