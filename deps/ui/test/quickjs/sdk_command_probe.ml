@@ -194,6 +194,15 @@ let run path =
     check "refused writes leave the graph unchanged"
       (Wire.map_get_string block "block/title" = Some "portable updated")
   ) ["denied"; "registering"; "stale"; "cancelled"; "unloaded"];
+  let services, reads, _writes = Plugin_read_services.capture_editor ~id in
+  let broker = Plugin_broker.create () in
+  let session = Plugin_broker.open_session broker id [Editor_command] in
+  ignore (Plugin_broker.activate_commands broker session |> success);
+  let invocation = Plugin_broker.begin_invocation ~reads broker session services in
+  check "link-hover subscriptions require graph-read"
+    (task (Plugin_broker.dispatch broker session invocation
+      (Subscribe_event (Event_link_hover, callback_id ~owner:1))) = Error Permission_denied);
+  Plugin_broker.close_session broker session;
   let identity = Json.String changed_uuid in
   List.iter (fun (operation, arguments, error) ->
     check "editor wire arguments fail closed"
