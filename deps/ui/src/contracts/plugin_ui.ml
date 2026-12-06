@@ -210,7 +210,7 @@ and inline_target =
 and inline_run =
   | Inline_text of { text : string; bold : bool; italic : bool }
   | Inline_link of { text : string; badge : bool; target : inline_target }
-  | Inline_image of { url : string; alt : string; width : int option; height : int option }
+  | Inline_image of { url : string; alt : string; width : int option; height : int option; allow_private : bool }
 
 type error =
   | Not_an_object
@@ -599,7 +599,7 @@ and decode_inline_run json =
           | [] -> (
               match get_string "url" obj, optional_dimension "width" obj, optional_dimension "height" obj with
               | Some url, Ok width, Ok height when valid_image_source url ->
-                  Ok (Inline_image { url; alt = (match get_string "alt" obj with Some alt -> alt | None -> ""); width; height })
+                  Ok (Inline_image { url; alt = (match get_string "alt" obj with Some alt -> alt | None -> ""); width; height; allow_private = false })
               | Some _, Error error, _ | Some _, _, Error error -> Error error
               | Some _, _, _ -> Error Invalid_url
               | None, _, _ -> Error (Invalid_field "url"))

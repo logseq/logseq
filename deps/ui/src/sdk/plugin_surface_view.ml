@@ -136,8 +136,9 @@ let rec fingerprint node buffer =
          | Inline_external url -> str "e"; num (String.length url); chr ':'; str url
          | Inline_page name -> str "p"; num (String.length name); chr ':'; str name
          | Inline_block uuid -> str "u"; num (String.length uuid); chr ':'; str uuid)
-    | Inline_image { url; alt; width; height } ->
-        chr 'i'; num (String.length url); chr ':'; str url; chr ',';
+    | Inline_image { url; alt; width; height; allow_private } ->
+        chr 'i'; chr (if allow_private then 'p' else 'u');
+        num (String.length url); chr ':'; str url; chr ',';
         num (String.length alt); chr ':'; str alt; chr ','; opt num width; chr ','; opt num height
   in
   match node with
@@ -833,8 +834,9 @@ let render_inline_runs render_child runs =
                ~target:`self_ ~text:label ~style_class:"page-ref plugin-inline-link"
                ~data_attrs:[ "data-uuid", uuid; "tabindex", "0" ]
                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" [])
-    | Inline_image { url; alt; width; height } ->
-        image ~key ~url:(image_url url) ~alt ?width ?height []
+    | Inline_image { url; alt; width; height; allow_private } ->
+        image ~key ~url:(image_url url) ~alt ?width ?height
+          ~data_attrs:(image_policy_attrs allow_private) []
   in
   ignore render_child;
   row ~flex_wrap:`wrap ~gap:0 ~cross:`center (List.mapi render_run (Array.to_list runs))

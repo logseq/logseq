@@ -448,15 +448,17 @@ let rec authorize_images session node =
                 | Canvas_path _ as path -> path)
               record.children }
   | Rich_text { runs } ->
-      Array.iter
-        (function
-          | Inline_image { url; _ } ->
-              (match remote_image_grant session url with
-               | None -> raise Invalid_image
-               | Some _ -> ())
-          | Inline_text _ | Inline_link _ -> ())
-        runs;
-      node
+      Rich_text
+        { runs =
+            Array.map
+              (function
+                | Inline_image image ->
+                    (match remote_image_grant session image.url with
+                     | None -> raise Invalid_image
+                     | Some allow_private ->
+                         Inline_image { image with allow_private })
+                | (Inline_text _ | Inline_link _) as run -> run)
+              runs }
   | Drop_target target ->
       Drop_target { target with target_child = authorize_images session target.target_child }
   | Drag_source source ->
