@@ -873,6 +873,34 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
                 (Wire.Array (Wire.String (query_text request) :: inputs)))
                 (fun value -> Ok (checked_json (Sdk_convert.json_of_wire ~camel:false) value)))
   in
+  let simple_query request =
+    match snapshot.Model.repo with
+    | None -> immediate (fun () -> Error Invalid_request)
+    | Some repo ->
+        (* The legacy simple-query language is a graph database service, not
+           something a sandboxed plugin can reproduce from entity reads without
+           copying the whole graph. Reuse the existing worker DSL endpoint and
+           project the same legacy block attributes; the host adds only this
+           capability boundary, not a kanban-specific evaluator. *)
+        let rec flatten rows acc =
+          match rows with
+          | [] -> List.rev acc
+          | row :: rest ->
+              let rec one value acc =
+                match value with
+                | Wire.Array values | Wire.List values -> List.fold_left (fun acc value -> one value acc) acc values
+                | value -> value :: acc
+              in
+              flatten rest (List.rev (one row [] ) @ acc)
+        in
+        let opts = Wire.Map [ Wire.kw "block-attrs", Wire.Array [ Wire.kw "db/id"; Wire.kw "block/uuid"; Wire.kw "block/title"; Wire.kw "block/raw-title" ] ] in
+        await
+          (fun () -> Runtime.invoke3 "thread-api/query-dsl-query" (Wire.String repo) (Wire.String (query_text request)) opts)
+          (fun value ->
+            check_wire value;
+            let rows = match value with Wire.Array rows | Wire.List rows -> rows | _ -> [] in
+            Ok (Sdk_convert.json_of_wire (Wire.List (flatten rows []))))
+  in
   let services : Plugin_broker.services = {
     current;
     get_editing_context = (fun () -> immediate (fun () ->
@@ -900,6 +928,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
     page_blocks_tree;
     block_children;
     query;
+    simple_query;
     log = (fun level text -> immediate (fun () ->
       let message = "[plugin:" ^ plugin_id_value id ^ "] " ^ text in
       (match level with
@@ -920,3 +949,19 @@ let capture_editor_with_selection ~id selected_override =
 let capture ~id =
   let services, reads, _ = capture_editor ~id in
   services, reads
+
+
+(* Generic clipboard and notification actions are platform shell services.
+   They are exposed through the broker hook once this host service module is
+   linked; neither service carries any kanban/plugin-domain knowledge. *)
+let () =
+  Plugin_broker.ui_action_services_hook := (fun () ->
+    Some {
+      Plugin_broker.clipboard_write_text = (fun text ->
+        Ui_task.bind (Ui_services.clipboard_write_text text) (fun () -> Ui_task.resolve (Ok ())));
+      show_toast = (fun message severity ->
+        let key = Ui_services.env_random_uuid () in
+        Ui_services.dom_dispatch_json "ls:toast"
+          (Json.Object ["msg", Json.String message; "cls", Json.String severity; "key", Json.String key]);
+        Ui_task.resolve (Ok key));
+    })

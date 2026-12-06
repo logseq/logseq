@@ -6,11 +6,12 @@ type selector = Id of int | Kind of string | Identifier of string
 type command =
   | Tree of selector list * bool
   | State
-  | Click of selector list
+  | Click of selector list * int
   | Type of string
   | Keypress of string * string list
   | Navigate of string
   | Scroll of float * float * float * int
+  | Drag of float * float * float * float * int * int
   | Rtc of bool
   | Wait of int option * float
 
@@ -59,7 +60,11 @@ let parse line =
   | "click" | "activate" ->
       let target = selectors (required "target") in
       if target = [] then invalid "A click requires a selector";
-      Click target
+      let button = match field "button" with
+        | None -> 1
+        | Some (`Int i) when i >= 1 && i <= 3 -> i
+        | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
+      Click (target, button)
   | "type" -> Type (string (required "text"))
   | "key" ->
       let modifiers = match field "modifiers" with
@@ -76,6 +81,14 @@ let parse line =
         | None -> 1 | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid "Expected a positive integer count" in
       Scroll (num "x", num "y", num "dy", count)
+  | "drag" ->
+      let num name = match required name with
+        | `Int i -> float_of_int i | `Float f -> f
+        | _ -> invalid ("Expected a numeric " ^ name) in
+      let count name default = match field name with
+        | None -> default | Some (`Int i) when i >= 1 -> i
+        | Some _ -> invalid ("Expected a positive integer " ^ name) in
+      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
   | "rtc" -> Rtc (match required "running" with `Bool b -> b | _ -> invalid "Expected a boolean running")
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
@@ -172,7 +185,13 @@ let tick server ~now ~run =
               if line_end < count then begin
                 if line_end <> count - 1 then invalid "Send one request per connection";
                 let cmd = parse (Buffer.contents buffer) in
-                let timeout = match cmd with Wait (_, timeout) -> timeout | _ -> 0. in
+                let timeout = match cmd with
+                  | Wait (_, timeout) -> timeout
+                  | Drag (_, _, _, _, steps, hold_ms) ->
+                      (* press hold + one move per frame at the fastest paint
+                         cadence, plus slack for a busy host *)
+                      float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
+                  | _ -> 0. in
                 client.stage <- Running (cmd, now +. timeout);
                 advance ()
               end

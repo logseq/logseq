@@ -782,6 +782,15 @@ let test_code_editor_enter () =
      | None -> false);
   clear_editing ()
 
+let test_outline_serialization_text () =
+  check "Tab-indented outline text restores markdown bullets before extraction"
+    (Editor_actions.outline_serialization_text "Parent\n\tChild\n\t\tGrand"
+     = Some "- Parent\n\t- Child\n\t\t- Grand");
+  check "Plain multiline text without tab structure remains a text splice"
+    (Editor_actions.outline_serialization_text "first\nsecond" = None);
+  check "Already-bulleted tab-indented serialization keeps its single bullets"
+    (Editor_actions.outline_serialization_text "- a\n\t- b" = Some "- a\n\t- b")
+
 let test_editor_paste_link () =
   List.iter (fun (source, anchor, caret, pasted, expected) ->
     stage_main_session [ block "b1" source ];
@@ -2258,6 +2267,7 @@ let run ~finish =
   test_editor_ac_tab st s;
   test_editor_unbound_enter ();
   test_code_editor_enter ();
+  test_outline_serialization_text ();
   test_editor_paste_link ();
   test_editor_paste_url_over_visual_selection ();
   test_selected_clipboard_paste ();

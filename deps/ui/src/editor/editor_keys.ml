@@ -3089,7 +3089,9 @@ let on_mousedown (ev : Ui_services.ev) =
             else if not (A.draft_contains_target ev.Ui_services.target) then begin
               (* A native press can open an editor before its queued
                  mousedown reaches this handler. Keep the editor opened by
-                 that same control, including the matching field occurrence. *)
+                 that same control, including the add-block row whose whole
+                 purpose is to stage the new editing surface and the matching
+                 field occurrence. *)
               let activating_editor =
                 match S.editing () with
                 | None -> false
@@ -3099,8 +3101,9 @@ let on_mousedown (ev : Ui_services.ev) =
                       | Some el -> el.Ui_services.attr attr = Some value
                       | None -> false
                     in
-                    (matches ".block-content" "data-blockid" e.S.uuid
-                       && matches ".block-content" "data-edit-scope" e.S.scope)
+                    closest ".block-add-button" ev.Ui_services.target <> None
+                    || (matches ".block-content" "data-blockid" e.S.uuid
+                        && matches ".block-content" "data-edit-scope" e.S.scope)
                     || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
                     || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
               in

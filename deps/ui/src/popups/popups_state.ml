@@ -179,6 +179,11 @@ type cm =
                     available height *)
   ; flip : bool (* menu opens above the anchor *)
   ; block_id : string (* owner block/page entity of the menu target *)
+  ; occurrence_id : string option
+  ; occurrence_type : string option
+    (* portable macro occurrence containing the invocation point, when the
+       right-click landed inside one — block_id alone cannot distinguish
+       multiple renderer macros in that same block *)
   ; scope : string
   ; multi : bool
   ; entries : cm_item list
@@ -3015,6 +3020,28 @@ let block_entries () =
                   , None
                   , "plugin-ctx:" ^ pid ^ "/" ^ key ))
               cmds)
+  (* Portable block-context chrome contributions are plugin-owned labels,
+     so they intentionally bypass host i18n. The action carries only the
+     owning plugin/key; invocation injects the context block UUID. *)
+  @ (match
+       List.filter
+         (fun item ->
+           Plugin_protocol.chrome_kind_of item.Plugin_host.chrome_descriptor
+           = Plugin_protocol.Chrome_block_context_menu)
+         (Plugin_host.portable_chrome_items ())
+     with
+     | [] -> []
+     | items ->
+         Ci_sep
+         :: List.map
+              (fun item ->
+                let descriptor = item.Plugin_host.chrome_descriptor in
+                Ci_item
+                  ( Plugin_protocol.chrome_label_of descriptor
+                  , None
+                  , "plugin-portable-ctx:" ^ item.Plugin_host.chrome_plugin_id ^ "/"
+                    ^ Plugin_protocol.chrome_key descriptor ))
+              items)
 ;;
 
 (* mirrors content.cljs custom-context-menu-content (multi-select) *)
@@ -3133,7 +3160,7 @@ let selection_can_comment ~scope =
       any_target ~parent:None (Editor_state.blocks_in_scope scope))
 ;;
 
-let open_cm ?allow_cut ?allow_delete t ~scope ~ax ~atop ~abot ~block_id ~multi =
+let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
   capture_cm_focus ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
@@ -3164,7 +3191,7 @@ let open_cm ?allow_cut ?allow_delete t ~scope ~ax ~atop ~abot ~block_id ~multi =
   let cm =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
+    ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
     ; sub_focus_first = false; highlighted = None; tag = None; math_tex = None }
   in
   set_cm t (Some cm)
@@ -3177,7 +3204,7 @@ let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~hig
   set_cm t (Some
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi = false; entries
+    ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
     ; highlighted; math_tex })
 ;;
@@ -3222,7 +3249,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
   set_cm t (Some
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi = false
+    ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
     ; tag = Some (tag_uuid, tag_id, priv); math_tex = None
@@ -3301,7 +3328,13 @@ let run_cm_item t label =
              | _ -> label
            in
            emit_cmd command
-             [ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]
+             ([ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]
+              @ (match cm.occurrence_id with
+                 | Some occurrence -> [ "occurrenceId", Json.String occurrence ]
+                 | None -> [])
+              @ (match cm.occurrence_type with
+                 | Some kind -> [ "occurrenceType", Json.String kind ]
+                 | None -> []))
        | None, Some _, _ -> ());
       (match cm.tag, label with
        | None, ("copy-ref" | "toggle-numbered-list" | "expand-children" | "collapse-children") ->
