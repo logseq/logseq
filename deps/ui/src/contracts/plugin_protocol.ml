@@ -15,7 +15,7 @@ type entity = Json.t
 type page_result = Json.t
 type query = { text : string; inputs : Json.t array }
 type property_ident = string
-type action = Insert_text of string | Show_date_picker | Exit_editing
+type action = Insert_text of string | Replace_block of string | Show_date_picker | Exit_editing
 type program = action list
 type identity = Entity_id of int | Uuid of string | Page_name of string
 type sibling_direction = Previous_sibling | Next_sibling
@@ -90,7 +90,13 @@ type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
   | Navigate_journal of string
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network
+type popup_anchor = {
+  anchor_x : float;
+  anchor_y : float;
+  anchor_width : float;
+  anchor_height : float;
+}
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -145,6 +151,8 @@ type request =
   | Delete_asset of string
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
+  | Network_cancel_stream of int
+  | Set_surface_anchor of string * popup_anchor option
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -211,9 +219,12 @@ let max_asset_bytes = 8 * 1024 * 1024
 
 (* Network requests stay inside the generic bridge budgets: a text body
    is one string below the 32KiB per-string cap and leaves headroom for
-   the URL, method and headers inside the 64KiB message cap. The stream
-   chunk cap has the same relation to event payloads; the stream total is
-   a host-side cumulative cap because no single bridge message sees it. *)
+   the URL, method and headers inside the 64KiB message cap. Stream chunks
+   are deliberately smaller: every chunk is a separate serialized plugin
+   invocation, and large incremental HTML parse units can exceed the
+   runtime's per-invocation CPU budget even though they fit the wire.
+   The stream total is a host-side cumulative cap because no single bridge
+   message sees it. *)
 let max_network_url_bytes = 2048
 let max_network_header_count = 32
 let max_network_header_name_bytes = 64
@@ -1215,6 +1226,8 @@ let event_kind_of_string = function
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
   | "network" -> Ok Event_network
+  | "link-hover" -> Ok Event_link_hover
+  | "macro-render" -> Ok Event_macro_render
   | _ -> Error Invalid_request
 
 (* asset writes carry payloads far beyond the generic message budget, so
@@ -1249,6 +1262,19 @@ let valid_export_filename name =
   && String.for_all (fun c ->
        let code = Char.code c in
        code >= 32 && c <> '/' && c <> '\\') name
+
+let decode_popup_anchor = function
+  | Json.Null -> Ok None
+  | Json.Object fields ->
+      let number key = match List.assoc_opt key fields with
+        | Some (Json.Number value) when Float.is_finite value -> Some value
+        | _ -> None in
+      (match number "x", number "y", number "width", number "height" with
+       | Some anchor_x, Some anchor_y, Some anchor_width, Some anchor_height
+         when anchor_width >= 0. && anchor_height >= 0. ->
+           Ok (Some { anchor_x; anchor_y; anchor_width; anchor_height })
+       | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
 
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
@@ -1366,6 +1392,11 @@ let decode_request ~operation value =
       Result.map (fun request -> Network_fetch request) (decode_network_request request)
   | 57, Json.Array [|request|] ->
       Result.map (fun request -> Network_fetch_stream request) (decode_network_request request)
+  | 59, Json.Array [|Json.Number stream_id|]
+    when Float.is_integer stream_id && stream_id >= 0. && stream_id <= 2147483647. ->
+      Ok (Network_cancel_stream (int_of_float stream_id))
+  | 58, Json.Array [|Json.String key; anchor|] when valid_surface_key key ->
+      Result.map (fun anchor -> Set_surface_anchor (key, anchor)) (decode_popup_anchor anchor)
   | 47, Json.Array [|config|] ->
       (match config with
        | Json.Object fields ->
@@ -1399,7 +1430,7 @@ let decode_request ~operation value =
       Ok (if operation = 41 then Navigate target else Open_sidebar target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -1445,7 +1476,7 @@ let program actions =
   let rec loop count bytes = function
     | [] -> Ok actions
     | _ when count >= max_calls -> Error Resource_limit
-    | Insert_text text :: rest ->
+    | (Insert_text text | Replace_block text) :: rest ->
         let bytes = bytes + String.length text in
         if bytes > max_message_bytes then Error Resource_limit
         else let* () = validate_value (Json.String text) in loop (count + 1) bytes rest
@@ -1462,6 +1493,10 @@ let decode_program value =
         | Some (Json.String "insertText") ->
             (match fields, Json.get "text" (Json.Object fields) with
             | [_; _], Some (Json.String text) -> Ok (Insert_text text)
+            | _ -> Error Invalid_request)
+        | Some (Json.String "replaceBlock") ->
+            (match fields, Json.get "text" (Json.Object fields) with
+            | [_; _], Some (Json.String text) -> Ok (Replace_block text)
             | _ -> Error Invalid_request)
         | Some (Json.String "showDatePicker") when List.length fields = 1 -> Ok Show_date_picker
         | Some (Json.String "exitEditing") when List.length fields = 1 -> Ok Exit_editing

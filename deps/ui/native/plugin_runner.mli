@@ -3,7 +3,7 @@ type t
 val start_read : id:Plugin_protocol.plugin_id ->
   grants:Plugin_protocol.capability list -> source:string ->
   (t, Plugin_protocol.error) result Ui_task.t
-val start_commands : id:Plugin_protocol.plugin_id ->
+val start_commands : renderers:string list -> id:Plugin_protocol.plugin_id ->
   grants:Plugin_protocol.capability list -> source:string ->
   (t, Plugin_protocol.error) result Ui_task.t
 val current : t -> bool
@@ -16,6 +16,7 @@ val invoke_chrome : ?writes:Plugin_broker.write_services -> t -> key:string -> P
 val settings_snapshot : t -> (Plugin_protocol.settings_entry * Json.t) list
 val write_setting : t -> string -> Json.t -> (Plugin_protocol.reply, Plugin_protocol.error) result
 val iter_instances : (string -> t -> unit) -> unit
+val drop_network_stream : t -> int -> unit
 val forget_instance : t -> unit
 val close_hook_ref : (t -> unit) ref
 val has_subscription : t -> Plugin_protocol.event_kind -> bool
