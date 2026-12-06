@@ -492,59 +492,208 @@ let response_location headers =
       if String.lowercase_ascii name = "location" then Some value else None)
     headers
 
-(* Resolve a redirect Location against the current URL. Authority confusion
-   is impossible to smuggle through the percent/relative forms because the
-   result is re-validated through network_url_host and the grant check
-   before any use; path merging only needs to be good enough for players. *)
+(* Resolve a redirect Location as an RFC 3986 URI-reference. Authority
+   confusion is impossible to smuggle through the percent/relative forms
+   because the result is re-validated through network_url_host and the grant
+   check before any use. *)
+type redirect_uri_parts = {
+  redirect_scheme : string option;
+  redirect_authority : string option;
+  redirect_path : string;
+  redirect_query : string option;
+  redirect_fragment : string option;
+}
+
+let split_uri_component input delimiter =
+  match String.index_opt input delimiter with
+  | None -> input, None
+  | Some index ->
+      ( String.sub input 0 index
+      , Some (String.sub input (index + 1) (String.length input - index - 1)) )
+
+let uri_scheme_end input =
+  let length = String.length input in
+  let alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
+  let scheme_char c =
+    alpha c || (c >= '0' && c <= '9') || c = '+' || c = '-' || c = '.'
+  in
+  if length = 0 || not (alpha input.[0]) then None
+  else
+    let rec scan index =
+      if index >= length then None
+      else if input.[index] = ':' then Some index
+      else if scheme_char input.[index] then scan (index + 1)
+      else None
+    in
+    scan 1
+
+let parse_redirect_reference input =
+  let without_fragment, fragment = split_uri_component input '#' in
+  let path_query, query = split_uri_component without_fragment '?' in
+  let scheme, rest =
+    match uri_scheme_end path_query with
+    | Some colon ->
+        ( Some (String.sub path_query 0 colon)
+        , String.sub path_query (colon + 1) (String.length path_query - colon - 1) )
+    | None -> None, path_query
+  in
+  let authority, path =
+    if String.length rest >= 2 && String.sub rest 0 2 = "//" then
+      let after_slashes = String.sub rest 2 (String.length rest - 2) in
+      let path_start =
+        match String.index_opt after_slashes '/' with
+        | Some index -> index
+        | None -> String.length after_slashes
+      in
+      ( Some (String.sub after_slashes 0 path_start)
+      , String.sub after_slashes path_start (String.length after_slashes - path_start) )
+    else None, rest
+  in
+  { redirect_scheme = scheme
+  ; redirect_authority = authority
+  ; redirect_path = path
+  ; redirect_query = query
+  ; redirect_fragment = fragment
+  }
+
+let serialize_redirect_uri parts =
+  let buffer = Buffer.create 128 in
+  Option.iter
+    (fun scheme ->
+      Buffer.add_string buffer scheme;
+      Buffer.add_char buffer ':')
+    parts.redirect_scheme;
+  Option.iter
+    (fun authority ->
+      Buffer.add_string buffer "//";
+      Buffer.add_string buffer authority)
+    parts.redirect_authority;
+  Buffer.add_string buffer parts.redirect_path;
+  Option.iter
+    (fun query ->
+      Buffer.add_char buffer '?';
+      Buffer.add_string buffer query)
+    parts.redirect_query;
+  Option.iter
+    (fun fragment ->
+      Buffer.add_char buffer '#';
+      Buffer.add_string buffer fragment)
+    parts.redirect_fragment;
+  Buffer.contents buffer
+
+let remove_last_uri_segment output output_length =
+  let rec scan index =
+    if index < 0 then 0
+    else if Bytes.get output index = '/' then index
+    else scan (index - 1)
+  in
+  scan (output_length - 1)
+
+(* RFC 3986 section 5.2.4. The output never exceeds the input path because
+   dot-segment rewrites only consume input or remove emitted segments. *)
+let remove_dot_segments path =
+  let output = Bytes.create (String.length path) in
+  let output_length = ref 0 in
+  let input = ref path in
+  let starts_with prefix =
+    String.length !input >= String.length prefix
+    && String.sub !input 0 (String.length prefix) = prefix
+  in
+  let drop count =
+    input := String.sub !input count (String.length !input - count)
+  in
+  let replace_prefix count replacement =
+    input := replacement ^ String.sub !input count (String.length !input - count)
+  in
+  let append_input count =
+    Bytes.blit_string !input 0 output !output_length count;
+    output_length := !output_length + count;
+    drop count
+  in
+  while String.length !input > 0 do
+    if starts_with "../" then drop 3
+    else if starts_with "./" then drop 2
+    else if starts_with "/./" then replace_prefix 3 "/"
+    else if !input = "/." then input := "/"
+    else if starts_with "/../" then begin
+      replace_prefix 4 "/";
+      output_length := remove_last_uri_segment output !output_length
+    end
+    else if !input = "/.." then begin
+      input := "/";
+      output_length := remove_last_uri_segment output !output_length
+    end
+    else if !input = "." || !input = ".." then input := ""
+    else
+      let length = String.length !input in
+      let segment_length =
+        if !input.[0] = '/' then
+          if length = 1 then 1
+          else
+            match String.index_from_opt !input 1 '/' with
+            | Some index -> index
+            | None -> length
+        else
+          match String.index_opt !input '/' with
+          | Some index -> index
+          | None -> length
+      in
+      append_input segment_length
+  done;
+  Bytes.sub_string output 0 !output_length
+
+let merge_redirect_path base path =
+  if base.redirect_authority <> None && base.redirect_path = "" then "/" ^ path
+  else
+    match String.rindex_opt base.redirect_path '/' with
+    | Some slash ->
+        String.sub base.redirect_path 0 (slash + 1) ^ path
+    | None -> path
+
 let resolve_redirect_location base location =
   let location = String.trim location in
-  let length = String.length location in
-  if length = 0 then None
+  if location = "" then None
   else
-    let lower = String.lowercase_ascii location in
-    let has_prefix prefix =
-      length >= String.length prefix
-      && String.sub lower 0 (String.length prefix) = prefix
-    in
-    if has_prefix "http://" || has_prefix "https://" then Some location
-    else if length >= 2 && String.sub location 0 2 = "//" then
-      match String.index_opt base ':' with
-      | Some colon -> Some (String.sub base 0 colon ^ ":" ^ location)
-      | None -> None
-    else
-      match Plugin_protocol.network_url_host base with
-      | None -> None
-      | Some _ -> (
-          let base_length = String.length base in
-          let authority_end =
-            match String.index_opt base ':' with
-            | None -> 0
-            | Some colon ->
-                let start = colon + 3 in
-                let stop = ref start in
-                while !stop < base_length && not (String.contains "/?#" base.[!stop]) do
-                  incr stop
-                done;
-                !stop
-          in
-          let origin = String.sub base 0 authority_end in
-          if location.[0] = '/' then Some (origin ^ location)
-          else
-            let path_end =
-              let limit = ref base_length in
-              (match String.index_opt base '?' with
-               | Some q when q < !limit -> limit := q
-               | Some _ | None -> ());
-              (match String.index_opt base '#' with
-               | Some f when f < !limit -> limit := f
-               | Some _ | None -> ());
-              !limit
-            in
-            let base_path = String.sub base authority_end (path_end - authority_end) in
-            match String.rindex_opt base_path '/' with
-            | Some slash ->
-                Some (origin ^ String.sub base_path 0 (slash + 1) ^ location)
-            | None -> Some (origin ^ "/" ^ location))
+    let base = parse_redirect_reference base in
+    let reference = parse_redirect_reference location in
+    match base.redirect_scheme, base.redirect_authority with
+    | Some _, Some _ ->
+        let target =
+          match reference.redirect_scheme with
+          | Some _ ->
+              { reference with redirect_path = remove_dot_segments reference.redirect_path }
+          | None -> (
+              match reference.redirect_authority with
+              | Some _ ->
+                  { reference with
+                    redirect_scheme = base.redirect_scheme
+                  ; redirect_path = remove_dot_segments reference.redirect_path
+                  }
+              | None ->
+                  let path, query =
+                    if reference.redirect_path = "" then
+                      ( base.redirect_path
+                      , match reference.redirect_query with
+                        | Some _ -> reference.redirect_query
+                        | None -> base.redirect_query )
+                    else
+                      let merged =
+                        if String.length reference.redirect_path > 0
+                           && reference.redirect_path.[0] = '/'
+                        then reference.redirect_path
+                        else merge_redirect_path base reference.redirect_path
+                      in
+                      remove_dot_segments merged, reference.redirect_query
+                  in
+                  { redirect_scheme = base.redirect_scheme
+                  ; redirect_authority = base.redirect_authority
+                  ; redirect_path = path
+                  ; redirect_query = query
+                  ; redirect_fragment = reference.redirect_fragment
+                  })
+        in
+        Some (serialize_redirect_uri target)
+    | _, _ -> None
 
 let media_probe_request url meth =
   match Plugin_protocol.network_url_host url with
@@ -594,26 +743,61 @@ let rec media_probe network ~allow_private request =
 
 (* Plugins re-render trees holding media on every state echo, and
    re-resolving a redirect chain per render would multiply control traffic
-   into the media path. Resolution depends on the plugin's grant, so the key
-   carries the plugin identity. Expiry is counted in resolutions rather
-   than wall time: the cache exists to collapse the burst of identical
-   probes a chatty plugin re-render produces, and staleness only ever costs
-   availability of a signed final URL — never policy, since validation is
-   deterministic for a given chain.
-   A shared clock dependency would couple the broker to platform services it
-   does not otherwise need. *)
+   into the media path. Resolution depends on the plugin's exact network
+   grant, so the key carries the plugin identity and a canonical rendering of
+   that grant. Expiry is counted in resolutions rather than wall time: the
+   cache exists to collapse the burst of identical probes a chatty plugin
+   re-render produces, and staleness only ever costs availability of a signed
+   final URL — never policy, since validation is deterministic for a given
+   chain. A shared clock dependency would couple the broker to platform
+   services it does not otherwise need. *)
 let media_resolution_cache : (string, string * int) Hashtbl.t = Hashtbl.create 16
 let media_resolution_clock = ref 0
 let media_resolution_cache_window = 64
 
+let length_prefixed value =
+  string_of_int (String.length value) ^ ":" ^ value
+
+let add_length_prefixed buffer value =
+  Buffer.add_string buffer (length_prefixed value)
+
+let network_grant_scope session =
+  let render_grant grant =
+    let buffer = Buffer.create 64 in
+    Buffer.add_char buffer (if grant.Plugin_protocol.network_private then 'p' else 'u');
+    List.iter
+      (add_length_prefixed buffer)
+      (List.sort_uniq String.compare grant.Plugin_protocol.network_domains);
+    Buffer.contents buffer
+  in
+  let grants =
+    List.filter_map
+      (function Plugin_protocol.Network grant -> Some grant | _ -> None)
+      session.capabilities
+  in
+  match List.sort_uniq String.compare (List.map render_grant grants) with
+  | [] -> "-"
+  | rendered -> String.concat "" (List.map length_prefixed rendered)
+
 let media_resolution_cache_key session url =
-  Plugin_protocol.plugin_id_value session.plugin ^ "\x00" ^ url
+  length_prefixed (Plugin_protocol.plugin_id_value session.plugin)
+  ^ "|" ^ length_prefixed (network_grant_scope session)
+  ^ "|" ^ url
 
 let cached_media_resolution session url =
-  match Hashtbl.find_opt media_resolution_cache (media_resolution_cache_key session url) with
-  | Some (final, stamp) when stamp + media_resolution_cache_window > !media_resolution_clock -> Some final
+  let key = media_resolution_cache_key session url in
+  match Hashtbl.find_opt media_resolution_cache key with
+  | Some (final, stamp) when stamp + media_resolution_cache_window > !media_resolution_clock ->
+      (* Grants are part of the key, but the playback URL is still authorized
+         on every hit: a cache entry must never become a capability token
+         detached from the session's current policy. *)
+      (match remote_image_grant session final with
+       | Some _ -> Some (Ok final)
+       | None ->
+           Hashtbl.remove media_resolution_cache key;
+           Some (Error Plugin_protocol.Permission_denied))
   | Some _ ->
-      Hashtbl.remove media_resolution_cache (media_resolution_cache_key session url);
+      Hashtbl.remove media_resolution_cache key;
       None
   | None -> None
 
@@ -644,7 +828,7 @@ let rec resolve_media_source network session url hops =
 
 let resolve_media_source_cached network session url =
   match cached_media_resolution session url with
-  | Some final -> Ui_task.resolve (Ok final)
+  | Some result -> Ui_task.resolve result
   | None ->
       Ui_task.bind (resolve_media_source network session url max_media_redirect_hops)
         (fun result ->
@@ -731,10 +915,17 @@ let rec rewrite_media_sources mapping node =
    A per-surface generation keeps ordering exactly as if application were
    synchronous: only the latest issued update may store its resolved tree. *)
 let ui_tree_generations : (string * string, int) Hashtbl.t = Hashtbl.create 32
+(* Generations must never be reused for a key after the entry is dropped:
+   macro slots can be released and retained again while an older redirect
+   resolution is still in flight. A process-wide clock keeps every issued
+   generation unique, so removing a released slot's entry cannot resurrect
+   that older resolution under the same generation number. *)
+let ui_tree_generation_clock = ref 0
 
 let bump_ui_tree_generation session key =
   let lease = Plugin_protocol.plugin_id_value session.plugin, key in
-  let generation = Option.value (Hashtbl.find_opt ui_tree_generations lease) ~default:0 + 1 in
+  incr ui_tree_generation_clock;
+  let generation = !ui_tree_generation_clock in
   Hashtbl.replace ui_tree_generations lease generation;
   generation
 
@@ -767,6 +958,7 @@ let release_macro_slot plugin key =
   | Some count when count > 1 -> Hashtbl.replace macro_leases lease (count - 1)
   | Some _ ->
       Hashtbl.remove macro_leases lease;
+      Hashtbl.remove ui_tree_generations lease;
       let plugin_id = fst lease in
       List.iter
         (fun session ->
