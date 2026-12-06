@@ -73,15 +73,59 @@ let close_btn ~key ~on_press =
 
 (* ---------- tab drag ---------- *)
 
+(* Drag state lives at module level, not in per-render closures: every
+   live reorder commits a model write that re-renders the strip, and a
+   closure-born ref would reset mid-drag and kill the gesture. One drag
+   at a time is the reality of a single pointer. *)
+type tab_drag_state = {
+  mutable d_origin : (float * float) option;
+  mutable d_dragged : bool;
+  mutable d_slots : (float * float * float * float) array option;
+  mutable d_last_before : int;
+}
+
+let the_drag = {
+  d_origin = None; d_dragged = false; d_slots = None; d_last_before = min_int;
+}
+
 (* drag a tab: reorder inside its own strip, merge onto another leaf's
    middle, split the target leaf on its horizontal/vertical edges. The
    initial pointerdown lands on the inner button, so the button seeds the
    drag state through [seed_down]; capture then retargets move/up here *)
 let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
   Lui_elements.scoped (fun context ->
-      let origin = ref None and dragged = ref false in
       let request = Ui_effect.request () in
       let measure key = Ui_services.dom_measure_rect key in
+      (* live reorder (Rex-style): positions are measured ONCE at drag
+         start into a fixed slot table — committing against frozen slots
+         instead of re-measuring the shifting arrangement is what keeps
+         the crossing decision free of feedback oscillation. *)
+      let live_reorder x _y =
+        let commit trects =
+          let before = ref (-1) in
+          Array.iteri (fun i (tleft, _, twidth, _) ->
+            if x < tleft +. twidth /. 2. && !before = -1 then
+              before := (List.nth leaf.L.tabs i).L.tab_id) trects;
+          if !before <> the_drag.d_last_before then begin
+            the_drag.d_last_before <- !before;
+            Layout_state.reorder st leaf.leaf_id tab.tab_id !before
+          end
+        in
+        match the_drag.d_slots with
+        | Some trects -> commit trects
+        | None ->
+          let ttasks =
+            List.map (fun (tb : L.tab) ->
+              measure (Printf.sprintf "tab-%d-%d" leaf.leaf_id tb.tab_id)) leaf.L.tabs
+          in
+          Ui_effect.task ~scope:context.Lui_ui.ui_scope
+            (Ui_task.all (Array.of_list ttasks))
+            ~ok:(fun trects ->
+              the_drag.d_slots <- Some trects;
+              the_drag.d_last_before <- tab.tab_id;
+              commit trects)
+            ~error:(fun _ -> ())
+      in
       let rec try_reorder x y layout =
         let tabs = leaf.L.tabs in
         let ttasks =
@@ -139,21 +183,24 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
         ~on_pointer_down:(fun (d : pointer_detail) ->
           if d.button = 0 then begin
             ignore (Ui_effect.issue request);
-            dragged := false;
-            origin := Some (d.x, d.y)
+            the_drag.d_dragged <- false;
+            the_drag.d_slots <- None;
+            the_drag.d_last_before <- min_int;
+            the_drag.d_origin <- Some (d.x, d.y)
           end)
         ~on_pointer_move:(fun (d : pointer_detail) ->
-          match !origin with
-          | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
-              dragged := true
-          | _ -> ())
+          (match the_drag.d_origin with
+           | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
+               the_drag.d_dragged <- true
+           | _ -> ());
+          if the_drag.d_dragged then live_reorder d.x d.y)
         ~on_pointer_up:(fun (d : pointer_detail) ->
           if d.button = 1 then Layout_state.close_tab st leaf.leaf_id tab.tab_id;
           if d.button = 0 then begin
-            let started = !origin in
-            origin := None;
+            let started = the_drag.d_origin in
+            the_drag.d_origin <- None;
             match started with
-            | Some _ when !dragged -> try_reorder d.x d.y (Runtime.signal_get st.Layout_state.layout)
+            | Some _ when the_drag.d_dragged -> try_reorder d.x d.y (Runtime.signal_get st.Layout_state.layout)
             | Some _ ->
                 (* pointer capture retargets the click away from the inner
                    button, so activation is handled here instead of on_press *)
@@ -161,7 +208,8 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
             | _ -> ()
           end)
         ~on_pointer_cancel:(fun _ ->
-          origin := None;
+          the_drag.d_origin <- None;
+          the_drag.d_dragged <- false;
           ignore (Ui_effect.issue request))
         [ inner ])
 
