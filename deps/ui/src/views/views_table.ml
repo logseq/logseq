@@ -1954,7 +1954,13 @@ let empty_group_value gv =
 
 let group_title inst s gv =
   let missing_group () =
-    I.no_group_value (Option.value s.V.group_by ~default:"")
+    let ident = Option.value s.V.group_by ~default:"" in
+    let title =
+      match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
+      | Some c when c.V.c_name <> "" -> c.V.c_name
+      | _ -> ident
+    in
+    I.no_group_value title
   in
   let gv = if empty_group_value gv then W.Nil else gv in
   match Wr.group_value_uuid gv with
