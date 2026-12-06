@@ -2039,6 +2039,11 @@ let () =
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
+  (* Scroll offsets are host input state rather than layout/store edits.
+     Entries must follow scrollable node lifetime: a detached node can be
+     replaced by a fresh scrollable with the same id, and a stale offset
+     snapshot would suppress or misdirect the first repaint after remount. *)
+  let painted_scroll_offsets = Hashtbl.create 32 in
   let windowed_nodes store =
     match Lui_store.find_identifier store "all-pages-window",
           Lui_store.find_identifier store "main-content-container" with
@@ -2608,7 +2613,9 @@ let () =
       | Some event -> Host_interaction.apply_event_batch host event b
       | None -> Lui_host.apply_batch host b in
     if applied then begin
-      Host_interaction.update_geometry_nodes geometry_nodes store b;
+      Host_interaction.update_geometry_nodes
+        ~dropped_scrollable:(Hashtbl.remove painted_scroll_offsets)
+        geometry_nodes store b;
       Host_interaction.rearm_viewport_rows lazy_fired b;
       Host_images.sync_batch images store b;
       Host_requests.claim_autofocus geometry_nodes.autofocus_fields b
@@ -6692,14 +6699,12 @@ let () =
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
   let trace_frames = Sys.getenv_opt "LOGSEQ_NATIVE_FRAME_TRACE" = Some "1" in
-  (* Scroll offsets are host input state rather than layout/store edits.
-     Without an explicit geometry mark the retained painter keeps the
+  (* Without an explicit geometry mark the retained painter keeps the
      fragment pieces it culled at the previous offset, so horizontally
      scrolling a non-virtualized plugin surface can reveal blank holes.
      The scrollport itself repaints for its scrollbar; descendants use
      geometry-only marks, preserving the retained painter's translation
      fast path. *)
-  let painted_scroll_offsets = Hashtbl.create 32 in
   let note_scroll_geometry_moves () =
     Host_interaction.Node_ids.iter
       (fun id ->
