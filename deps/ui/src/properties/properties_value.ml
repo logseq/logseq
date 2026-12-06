@@ -647,6 +647,23 @@ let value_button ?data_attrs ~text ~on_press () : t =
        ~foreground:"var(--ls-primary-text-color)" ?data_attrs
        ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
 
+(* cljs property-empty-text-value shows only the property icon or
+   line-dashed glyph; "Empty" is an accessibility label, not text. *)
+let empty_value_button ?data_attrs row ~on_press () : t =
+  let icon_el =
+    match Node_icon.own (D.row_prop row) with
+    | Some node_icon -> Icon_picker.icon_el ~size:14. node_icon
+    | None ->
+        icon ~name:(`app "line-dashed") ~point_size:14
+          ~foreground:"var(--lx-gray-09)" []
+  in
+  Ui_components.with_props [Ui_components.Prop.height_auto]
+    (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
+       ~label:(I18n.t "ui/empty")
+       ~style_class:"pv-scalar empty-text-btn" ~main:`start ~min_height:0 ~padding:0
+       ~foreground:"var(--ls-primary-text-color)" ?data_attrs
+       ~on_press [icon_el])
+
 (* text/number cell: ghost button <-> autofocused text_field *)
 let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
  Lui_elements.scoped (fun context ->
@@ -686,7 +703,10 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
   if Runtime.signal_get editing then (
     add_active_edit ctx row;
     close_editor := commit);
-  let display = value_button ~text:initial ~on_press:(fun _ -> open_editor ~steal:true ()) () in
+  let display =
+    if initial = "" then empty_value_button row ~on_press:(fun _ -> open_editor ~steal:true ()) ()
+    else value_button ~text:initial ~on_press:(fun _ -> open_editor ~steal:true ()) ()
+  in
   let display = if bottom_pill then
       Ui_components.with_props [Ui_components.Prop.height 20;
         Ui_components.Prop.padding_horizontal 0; Ui_components.Prop.padding_vertical 0;
@@ -812,8 +832,12 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
              Jump_state.target ~enabled:jump_target
                ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
                ~owner:ctx.jump_owner ~activate
-               (value_button ~data_attrs:["data-field-editor-scope", scope]
-                  ~text:label ~on_press:(fun _ -> activate ()) ()))
+               (if initial = "" && ident <> D.description_ident then
+                  empty_value_button ~data_attrs:["data-field-editor-scope", scope]
+                    row ~on_press:(fun _ -> activate ()) ()
+                else
+                  value_button ~data_attrs:["data-field-editor-scope", scope]
+                    ~text:label ~on_press:(fun _ -> activate ()) ()))
          (Editor_state.editing_target_sig ()) ]))
 
 let checkbox_view ?(jump_target = true) ctx row : t =
@@ -1296,7 +1320,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
               ~height:20 ~padding:0 ~style_class:"empty-btn"
               ~label:(I18n.t "property/set-value")
               ~on_press:(fun _ -> open_picker ()) []
-          else value_button ~text:"" ~on_press:(fun _ -> open_picker ()) ()
+          else empty_value_button row ~on_press:(fun _ -> open_picker ()) ()
         else
           Ui_parts.string_prop Lui_protocol.StyleClass
             ~value:(reactive (fun time repeated ->
@@ -1718,22 +1742,57 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
                if alive () then
                  Runtime.signal_set selected (if remove then List.filter ((<>) key) keys
                    else if many then key :: keys else [key]);
-               S.refresh_all ();
+               (* Dismiss before the refresh: rebuilding the property owner can
+                  retire the popup scope first, making a later close a no-op. *)
                if not many
                   || (table_view && remove
                       && List.length (D.value_elems (Option.value
                            (D.getf (D.untag opened_block) ident) ~default:W.Nil)) <= 1)
                then close ();
+               S.refresh_all ();
                Js.Promise.resolve ())
            in
-           let initial, on_search =
+           let initial_choices, search_nodes =
             node_items_source ~block ~block_uuid:ctx.block_uuid ~prop ~on_pick
+           in
+           let clear_item current =
+             let same_default key =
+               match D.getf prop key with
+               | Some default -> default = current
+               | None -> false
+             in
+             if many || D.value_empty_p current
+                || ident = "logseq.property.class/extends"
+                || ident = "logseq.property.view/type"
+                || same_default "logseq.property/default-value"
+                || same_default "logseq.property/scalar-default-value"
+             then None
+             else
+               Some
+                 (Sel.item ~key:"clear-value" ~icon:"x"
+                    (I18n.t "property/clear-value")
+                    (fun () ->
+                      ignore
+                        (let* _ =
+                           D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
+                         in
+                         close ();
+                         S.refresh_all ();
+                         Js.Promise.resolve ())))
            in
            let initial =
              let* current = opening_block in
-             let* keys = reference_keys (Option.value (D.getf (D.untag current) ident) ~default:W.Nil) in
+             let value = Option.value (D.getf (D.untag current) ident) ~default:W.Nil in
+             let* keys = reference_keys value in
              if alive () then Runtime.signal_set selected keys;
-             initial
+             let* items = initial_choices in
+             Js.Promise.resolve
+               (match clear_item value with
+                | Some item -> List.take 99 items @ [ item ]
+                | None -> items)
+           in
+           let on_search q =
+             if String.trim q = "" then initial else search_nodes q
            in
            (picker_content ~selected_keys:(Signal.value selected)
               ~multiple_choices:many

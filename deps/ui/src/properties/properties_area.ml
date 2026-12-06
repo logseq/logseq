@@ -166,14 +166,25 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
     | _ -> None
   in
   let hit_property x y =
+    (* Master uses dnd-kit's closestCenter collision detection: dropping
+       near a row still selects the nearest sortable row instead of
+       failing a strict rectangle containment test by a fractional pixel. *)
     Ui_services.dom_query_all "[data-property-panel-row]"
-    |> List.find_map (fun el ->
-      let rx, ry, rw, rh = el.Ui_services.rect () in
+    |> List.fold_left (fun best el ->
       if el.Ui_services.attr "data-property-panel-owner" = Some ctx.owner_key
-         && el.Ui_services.attr "data-property-panel-list" = Some drag_list
-         && x >= rx && x <= rx +. rw && y >= ry && y <= ry +. rh then
-        el.Ui_services.attr "data-property-panel-row"
-      else None)
+         && el.Ui_services.attr "data-property-panel-list" = Some drag_list then
+        match el.Ui_services.attr "data-property-panel-row" with
+        | Some ident ->
+            let rx, ry, rw, rh = el.Ui_services.rect () in
+            let dx = x -. (rx +. (rw /. 2.)) in
+            let dy = y -. (ry +. (rh /. 2.)) in
+            let distance = (dx *. dx) +. (dy *. dy) in
+            (match best with
+             | Some (_, best_distance) when best_distance <= distance -> best
+             | _ -> Some (ident, distance))
+        | None -> best
+      else best) None
+    |> Option.map fst
   in
   let update_drag x y =
     match drag_state, hit_property x y with
@@ -413,12 +424,14 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list ro
         let row = Signal.get row_sig in
         panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:rows ~drag_state ~drag_list row))
 
-(* hidden-properties toggle row — `p a` parity. Fresh element each
-   render so the label + chevron follow the current [S.show_hidden]. *)
-let toggle_row () : t =
+(* Hidden-row disclosure is per block, matching master's
+   *show-hidden-properties-block-ids*. It is independent from the global
+   `p a` worker visibility command. *)
+let toggle_row (ctx : V.ctx) : t =
+  let visible = S.hidden_row_visible ctx.block_uuid in
   let label =
     I18n.t
-      (if !S.show_hidden then "property/collapse-hidden-properties"
+      (if visible then "property/collapse-hidden-properties"
        else "property/show-hidden-properties")
   in
   Ui_components.with_props [Ui_components.Prop.padding_right 12]
@@ -427,15 +440,13 @@ let toggle_row () : t =
     [ column ~min_width:80 ~max_width:200 ~style_class:"property-key-panel"
         ~main:`center ~min_height:28
         [ Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start
-            ~icon:(`app (if !S.show_hidden then "chevron-up"
+            ~icon:(`app (if visible then "chevron-up"
                          else "chevron-down"))
             ~style_class:"property-key-inner hidden-properties-toggle-key"
             ~min_height:28 ~foreground:"var(--ls-primary-text-color)"
             ~grow:1. ~min_width:0 ~padding:0
             ~label ~text:label
-            ~on_press:(fun _ ->
-              S.toggle_hidden ();
-              S.refresh_all ())
+            ~on_press:(fun _ -> S.toggle_hidden_row ctx.block_uuid)
             []
         ]
     ])
@@ -485,9 +496,7 @@ let active_hidden_row ctx editing (d : S.area_data) =
         d.hidden
 
 let visible_panel_rows ~show_hidden active (d : S.area_data) =
-  if show_hidden then
-    let visible, merged_hidden = List.partition (fun row -> not (D.row_hidden row)) d.rows in
-    visible, merged_hidden @ d.hidden
+  if show_hidden then d.rows, d.hidden
   else match active with
     | None -> d.rows, []
     | Some row ->
@@ -504,30 +513,20 @@ let visible_panel_rows ~show_hidden active (d : S.area_data) =
 let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
     ~show_hidden active
     (d : S.area_data) : t list =
-  let has_hidden =
-    d.hidden <> []
-    || List.exists
-         (fun r -> D.row_hidden r || D.row_hide_empty r)
-         d.rows
-  in
+  let has_hidden = d.hidden <> [] in
   let _, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
-  [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~drag_list:"hidden" revealed ]
-  @ (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row () ] else [])
+  (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ctx ] else [])
+  @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~drag_list:"hidden" revealed ]
 
-(* Re-render when `p a` flips show_hidden even if area_data is unchanged.
-   Block areas read hidden rows from render-data (show_empty always
-   false), so toggling the ref alone must invalidate the panel — a
-   refresh that republishes identical rows would otherwise no-op. *)
-let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
+let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
  Lui_elements.scoped (fun context ->
   let () = Editor_state.ensure context in
-  (* show_hidden_signal already returns a Signal.signal *)
-  let hidden_sig = S.show_hidden_signal context in
+  let hidden_rows_sig = S.hidden_rows_signal context in
   let drag_state = Signal.state context.Lui_ui.ui_scheduler None in
   let editing_sig = Editor_state.editing_target_sig () in
   let rows_for_drag drag =
-    let show_hidden = Signal.get hidden_sig in
+    let show_hidden = S.hidden_row_visible ctx.block_uuid in
     let editing = Signal.get editing_sig in
     let active = active_hidden_row ctx editing d in
     let rows, _ =
@@ -545,7 +544,7 @@ let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
       (Signal.subscribe ~emit_initial:false signal (fun _ ->
          Signal.update foreign_version succ)))
   in
-  bridge hidden_sig;
+  bridge hidden_rows_sig;
   bridge editing_sig;
   let rows_sig =
     Signal.map2
@@ -558,20 +557,16 @@ let panel_view ctx ~owner_is_tag ~owner_title ~can_toggle d : t =
         ~mount:(fun row_sig ->
           let row = Signal.get row_sig in
           panel_row ctx ~owner_is_tag ~owner_title
-          ~reorder_rows:(List.filter (fun row -> not (D.row_hidden row)) d.rows)
+          ~reorder_rows:d.rows
           ~drag_state row)
     ; reactive
-        (fun show_hidden ->
-          reactive
-            ~equal:(fun a b ->
-              (show_hidden && not owner_is_tag)
-              || active_hidden_row ctx a d = active_hidden_row ctx b d)
-            (fun editing ->
-              Logseq_el.fragment
-                (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle ~show_hidden
-                   (active_hidden_row ctx editing d) d))
-            editing_sig)
-        hidden_sig
+        (fun _ ->
+          let editing = Signal.get editing_sig in
+          Logseq_el.fragment
+            (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle
+               ~show_hidden:(S.hidden_row_visible ctx.block_uuid)
+               (active_hidden_row ctx editing d) d))
+        (Signal.value foreign_version)
     ])
 
 (* ---------- pills (block-below) ---------- *)
@@ -742,7 +737,7 @@ let block_key uuid = "block:" ^ uuid
    Drop icon/query/class-properties from the panel — master shows the
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
-  let* block_w = D.block_render_data uuid in
+  let* block_w = D.block_render_data ~show_hidden:!S.show_hidden uuid in
   publish (S.area_data_of_block_wire block_w);
   Js.Promise.resolve ()
 
