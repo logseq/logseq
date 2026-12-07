@@ -1871,6 +1871,36 @@
           (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))
 
+(deftest search-blocks-hybrid-keeps-exact-title-before-spaced-page-titles
+  (async done
+    (let [;; fuzzy scoring ignores spaces, so these score like "timesheet" prefixes
+          page-titles (mapv #(str "Time Sheet " %) (range 12))
+          conn (db-test/create-conn-with-blocks
+                (conj (mapv (fn [title] {:page {:block/title title}}) page-titles)
+                      {:page {:block/title "Notes"}
+                       :blocks [{:block/title "timesheet"}
+                                {:block/title "Unrelated semantic hit"}]}))
+          exact-block (db-test/find-block-by-content @conn "timesheet")
+          semantic-block (db-test/find-block-by-content @conn "Unrelated semantic hit")
+          blocks (concat (map #(ldb/get-page @conn %) page-titles)
+                         [exact-block semantic-block])
+          vector-index {:query (fn [& _]
+                                 [{:id (str (:block/uuid semantic-block))
+                                   :vector-score 0.8}])}]
+      (-> (p/let [db (<open-search-db)]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv search/block->index blocks)))
+            (is (= "timesheet"
+                   (:block/title (first (search/search-blocks conn db vector-index "timesheet"
+                                                             {:limit 10
+                                                              :search-limit 100
+                                                              :enable-snippet? false
+                                                              :feature/enable-semantic-search? true
+                                                              :query-embedding [0.1]})))))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
 (deftest journal-format-change-reindexes-journal-and-referrers-test
   (async done
     (let [conn (db-test/create-conn-with-blocks

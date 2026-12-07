@@ -812,22 +812,6 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
       (min max-vector-term-match-boost score))
     0))
 
-(defn- keyword-score-with-page-boost
-  [result block]
-  (cond-> (or (:keyword-score result) 0.0)
-    (ldb/page? block)
-    (+ 2)))
-
-(defn- rank-keyword-results
-  "Orders keyword results by score. RRF only looks at list positions, and the
-  keyword list is a concatenation of several searches in which loose fuzzy
-  matches can precede literal ones."
-  [keyword-results block-by-id]
-  (->> (unique-search-results keyword-results)
-       (sort-by (fn [{:keys [id] :as result}]
-                  (- (keyword-score-with-page-boost result (get block-by-id id)))))
-       vec))
-
 ;; Combine and re-rank keyword and vector results
 (defn combine-results
   ([db keyword-results]
@@ -838,18 +822,19 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
    (let [keyword-results (vec (or keyword-results []))
          vector-results (vec (or vector-results []))
          use-rrf? (seq vector-results)
+         fused-score-by-id (when use-rrf?
+                             (rrf-score-by-id [keyword-results vector-results]
+                                              [keyword-rrf-weight vector-rrf-weight]))
          unique-results (unique-search-results (concat keyword-results vector-results))
          block-by-id (pull-search-result-blocks db unique-results)
-         fused-score-by-id (when use-rrf?
-                             (rrf-score-by-id [(rank-keyword-results keyword-results block-by-id)
-                                               vector-results]
-                                              [keyword-rrf-weight vector-rrf-weight]))
          merged (reduce (fn [acc {:keys [id] :as result}]
                           (let [block (get block-by-id id)]
                             (if (hidden-entity? block)
                               acc
                               (let [page? (ldb/page? block)
-                                    keyword-score (keyword-score-with-page-boost result block)
+                                    keyword-score (if page?
+                                                    (+ (or (:keyword-score result) 0.0) 2)
+                                                    (or (:keyword-score result) 0.0))
                                     vector-score (or (:vector-score result) 0.0)
                                     base-score (if use-rrf?
                                                  (or (get fused-score-by-id id) 0.0)
@@ -1033,6 +1018,15 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
              (sort-by :keyword-score >)
              (take limit))))))
 
+(defn- sort-by-keyword-score
+  "Orders results of different keyword searches by score, with the page boost of
+  `combine-results`. Hybrid ranking only looks at list positions, so loose fuzzy
+  matches must not precede literal ones."
+  [results]
+  (sort-by (fn [{:keys [id page keyword-score]}]
+             (- (+ (or keyword-score 0) (if (= id page) 2 0))))
+           results))
+
 (defn search-blocks
   "Options:
    * :page - the page to specifically search on
@@ -1095,8 +1089,9 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
              ;;  _ (doseq [item (concat fuzzy-result matched-result)]
              ;;      (prn :debug :keyword-search-result item))
              combined-result (combine-results db
-                                              (concat page-prefix-result exact-title-result fuzzy-result
-                                                      matched-result non-match-result)
+                                              (concat page-prefix-result exact-title-result
+                                                      (sort-by-keyword-score
+                                                       (concat fuzzy-result matched-result non-match-result)))
                                               vector-result
                                               q)
              code-class (when code-only?
