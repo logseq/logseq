@@ -369,34 +369,67 @@
       (is (string/includes? (util/get-text ".ui__calendar") target)
           "Calendar caption should switch to the selected month."))))
 
+(defn- chosen-slash-label
+  []
+  (string/trim (or (util/get-text "a.menu-link.chosen") "")))
+
+(defn- type-slash-query
+  [query]
+  (util/press-seq (str "/" query) {:delay 20})
+  (w/wait-for "a.menu-link.chosen")
+  (chosen-slash-label))
+
 ;; TODO: java "MMMM d, yyyy" vs js "MMM do, yyyy"
 (deftest date-time-test
   (testing "date time commands"
     (util/input-command "today")
     (let [text (util/get-edit-content)]
-      (and (string/starts-with? text "[[")
-           (string/ends-with? text "]]")))
+      (is (and (string/starts-with? text "[[")
+               (string/ends-with? text "]]"))))
     (b/new-block "")
     (util/input-command "yesterday")
     (let [text (util/get-edit-content)]
-      (and (string/starts-with? text "[[")
-           (string/ends-with? text "]]")))
+      (is (and (string/starts-with? text "[[")
+               (string/ends-with? text "]]"))))
     (b/new-block "")
     (util/input-command "tomorrow")
     (let [text (util/get-edit-content)]
-      (and (string/starts-with? text "[[")
-           (string/ends-with? text "]]")))
-    ;; FIXME:
-    ;; (b/new-block "")
-    ;; (util/input-command "time")
-    ;; (let [text (util/get-edit-content)
-    ;;       t (tl/local-now)]
-    ;;   (is (= text (str (t/hour t) ":" (t/minute t)))))
+      (is (and (string/starts-with? text "[[")
+               (string/ends-with? text "]]"))))
     (b/new-block "")
     (util/input-command "date picker")
-    (let [text (util/get-edit-content)]
-      (and (string/starts-with? text "[[")
-           (string/ends-with? text "]]")))))
+    (w/wait-for date-picker-day-selector)))
+
+(deftest time-slash-command-inserts-current-time-test
+  (testing "/time + Enter inserts the current time, not a journal page ref"
+    (b/new-block "")
+    (type-slash-query "time")
+    (w/wait-for "a.menu-link.chosen:has-text('Current time')")
+    (is (string/includes? (string/lower-case (chosen-slash-label)) "current time")
+        (str "/time should highlight Current time, got: " (pr-str (chosen-slash-label))))
+    (k/enter)
+    (w/wait-for-not-visible ".ui__popover-content")
+    (let [text (string/trim (or (util/get-edit-content) ""))]
+      (is (re-matches #"\d{1,2}[:.]\d{2}" text)
+          (str "inserted text should be a clock time, got: " (pr-str text)))
+      (is (not (string/includes? text "[["))
+          "inserted text should not be a journal page ref")))
+  (testing "/date still prefers Date picker"
+    (b/new-block "")
+    (type-slash-query "date")
+    (w/wait-for "a.menu-link.chosen:has-text('Date picker')")
+    (is (string/includes? (string/lower-case (chosen-slash-label)) "date picker")
+        (str "/date should highlight Date picker, got: " (pr-str (chosen-slash-label))))
+    (k/esc))
+  (testing "/day still prefers Today or Yesterday"
+    (b/new-block "")
+    (type-slash-query "day")
+    (w/wait-for "a.menu-link.chosen:has-text('Today'), a.menu-link.chosen:has-text('Yesterday')")
+    (let [chosen (string/lower-case (chosen-slash-label))]
+      (is (or (string/includes? chosen "today")
+              (string/includes? chosen "yesterday"))
+          (str "/day should highlight Today or Yesterday, got: " (pr-str chosen))))
+    (k/esc)))
 
 (deftest number-list-test
   (testing "number list commands"

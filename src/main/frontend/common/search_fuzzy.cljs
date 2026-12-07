@@ -98,25 +98,42 @@
                                    :score (score query s)})))))
        (map :data)))
 
+(defn- best-extract-score
+  "Best fuzzy score of `item` across `extract-fns`. Blank extracts are skipped."
+  [query extract-fns item]
+  (let [strings (->> extract-fns
+                     (map (fn [f] (str (f item))))
+                     (remove string/blank?))]
+    (if (seq strings)
+      (apply max (map #(score query %) strings))
+      0)))
+
 (defn fuzzy-search-multi
   "Like fuzzy-search but scores each item against multiple extract-fns,
   taking the best score. Extract-fns that return nil or blank strings are
-  skipped — no score is computed for those fields."
-  [data query & {:keys [limit extract-fns]
+  skipped — no score is computed for those fields.
+
+  Optional :secondary-extract-fns are also searched so items can match a
+  weaker field (for example a slash-command group name). A positive primary
+  score always ranks above a secondary-only match; secondary scores include
+  those items and break primary-score ties."
+  [data query & {:keys [limit extract-fns secondary-extract-fns]
                  :or {limit 20}}]
-  (->> (take limit
-             (sort-by :score (comp - compare)
-                      (filter #(< 0 (:score %))
-                              (for [item data]
-                                (let [strings (->> extract-fns
-                                                   (map (fn [f] (str (f item))))
-                                                   (remove string/blank?))
-                                      best-score (if (seq strings)
-                                                   (apply max (map #(score query %) strings))
-                                                   0)]
-                                  {:data item
-                                   :score best-score})))))
-       (map :data)))
+  (let [use-secondary? (seq secondary-extract-fns)
+        scored (for [item data
+                     :let [primary (best-extract-score query extract-fns item)
+                           secondary (if use-secondary?
+                                       (best-extract-score query secondary-extract-fns item)
+                                       0)]
+                     :when (or (pos? primary) (pos? secondary))]
+                 {:data item
+                  :score (if use-secondary?
+                           [primary secondary]
+                           primary)})]
+    (->> scored
+         (sort-by :score (comp - compare))
+         (take limit)
+         (map :data))))
 
 
 (defn- zh-simplified-char?
