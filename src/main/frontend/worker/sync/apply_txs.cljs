@@ -23,6 +23,7 @@
    [logseq.db :as ldb]
    [logseq.db-sync.order :as sync-order]
    [logseq.db-sync.tx-sanitize :as tx-sanitize]
+   [logseq.db.common.delete-blocks :as delete-blocks]
    [logseq.db.common.entity-plus :as entity-plus]
    [logseq.db.common.normalize :as db-normalize]
    [logseq.db.sqlite.util :as sqlite-util]
@@ -295,10 +296,10 @@
        (not= :batch-import-edn (:outliner-op tx-meta))))
 
 (defn- tx-meta-outliner-op
-  [tx-meta]
-  (or (:outliner-op tx-meta)
-      (when (:db-migrate? tx-meta)
-        :db-migrate)))
+  [{:keys [original-outliner-op outliner-op db-migrate?]}]
+  (if (contains? #{:fix :db-migrate} original-outliner-op)
+    original-outliner-op
+    (or outliner-op (when db-migrate? :db-migrate))))
 
 (defn- apply-tx-meta
   [remote-tx]
@@ -803,6 +804,32 @@
       (seq (:forward-outliner-ops local-tx))
       (seq (:inverse-outliner-ops local-tx))))
 
+(defn- finish-rebased-txs!
+  [repo results]
+  (let [{failed :failed no-op :no-op} (group-by :status results)]
+    (mark-failed-txs! repo (mapv :tx-id failed))
+    (mark-pending-txs-false! repo (mapv :tx-id no-op))))
+
+(defn- exclude-rejected-order-restorations
+  [{:keys [db-after] :as tx-report} rejected-txs]
+  (when tx-report
+    (let [restored-orders (into #{}
+                                (comp (filter #(= :fix (:outliner-op %)))
+                                      (mapcat :reversed-tx)
+                                      (keep (fn [[op block attr order]]
+                                              (when (and (= :db/add op) (= :block/order attr))
+                                                (when-let [eid (d/entid db-after block)]
+                                                  [eid order])))))
+                                rejected-txs)]
+      ;; The rollback restores the server's orders. Do not use those restored
+      ;; facts as triggers to immediately regenerate the rejected repair.
+      (cond-> tx-report
+        (seq restored-orders)
+        (update :tx-data #(remove (fn [[e a v _ added?]]
+                                    (and added? (= :block/order a)
+                                         (contains? restored-orders [e v])))
+                                  %))))))
+
 (defn rollback-and-mark-failed-txs!
   [repo tx-ids]
   (let [rejected-tx-ids (->> tx-ids (filter uuid?) set)]
@@ -814,9 +841,8 @@
                                       vec)]
           (when (seq rejected-and-after)
             (let [rebase-db-before @conn
-                  rebase-txs (->> rejected-and-after
-                                  (remove #(contains? rejected-tx-ids (:tx-id %)))
-                                  vec)
+                  {rejected-txs true rebase-txs false}
+                  (group-by #(contains? rejected-tx-ids (:tx-id %)) rejected-and-after)
                   *rebase-tx-reports (atom [])
                   *rebase-results (atom [])]
               (try
@@ -836,19 +862,12 @@
                                       (swap! *rebase-tx-reports conj tx-report)))})]
                   (doseq [tx-report @*rebase-tx-reports]
                     (handle-local-tx! repo tx-report))
-                  (repair-applied-txs! conn tx-report)
-                  (let [replay-tx-ids (->> rebase-txs
-                                           (filter local-tx-has-replay-data?)
-                                           (map :tx-id)
-                                           set)
-                        stale-tx-ids (->> @*rebase-results
-                                          (filter (fn [{:keys [status]}]
-                                                    (contains? #{:failed :no-op} status)))
-                                          (keep :tx-id)
-                                          (filter replay-tx-ids)
-                                          distinct
-                                          vec)]
-                    (mark-pending-txs-false! repo stale-tx-ids)))
+                  (repair-applied-txs! conn (exclude-rejected-order-restorations tx-report rejected-txs))
+                  (let [replay-tx-ids (into #{} (comp (filter local-tx-has-replay-data?)
+                                                     (map :tx-id))
+                                            rebase-txs)]
+                    (finish-rebased-txs! repo (filter (comp replay-tx-ids :tx-id)
+                                                      @*rebase-results))))
                 (finally
                   (reset! *rebase-tx-reports nil)
                   (reset! *rebase-results nil)
@@ -1105,23 +1124,26 @@
 
 (defn- expand-block-retracts-to-descendants
   [db tx-data]
-  (let [explicit-retracts (->> tx-data
-                               (keep (fn [item]
-                                       (when (and (retract-entity-op? item)
-                                                  (block-ref? (second item)))
-                                         (some-> (block-entity db (second item)) :db/id))))
-                               set)]
+  (let [roots (into {}
+                    (keep (fn [item]
+                            (when (retract-entity-op? item)
+                              (let [ref (second item)]
+                                (when-let [entity (block-entity db ref)]
+                                  [ref entity])))))
+                    tx-data)
+        explicit-retracts (into #{} (map :db/id) (vals roots))
+        descendants-by-ref (update-vals roots
+                                        #(into [] (remove (comp explicit-retracts :db/id))
+                                               (block-descendants %)))
+        candidates (into #{} (comp cat (map :db/id)) (vals descendants-by-ref))
+        detached (set (delete-blocks/detached-ids db tx-data candidates))]
     (mapcat
      (fn [item]
-       (if (and (retract-entity-op? item)
-                (block-ref? (second item))
-                (block-entity db (second item)))
-         (let [root (block-entity db (second item))]
-           (concat (->> (block-descendants root)
-                        (remove #(contains? explicit-retracts (:db/id %)))
-                        (map (fn [entity]
-                               [:db/retractEntity (block-entity-ref entity)])))
-                   [item]))
+       (if (retract-entity-op? item)
+         (concat (->> (get descendants-by-ref (second item))
+                      (filter (comp detached :db/id))
+                      (map (fn [entity] [:db/retractEntity (block-entity-ref entity)])))
+                 [item])
          [item]))
      tx-data)))
 
@@ -1644,12 +1666,26 @@
       (when-let [tx-data (seq tx-data)]
         (ldb/transact! conn tx-data tx-meta)))))
 
+(defn- reapply-order-repair!
+  [conn tx-data]
+  (let [db @conn
+        order-datoms (keep (fn [[op entity attr]]
+                             (when (and (= :db/add op) (= :block/order attr))
+                               (when-let [eid (d/entid db entity)]
+                                 (first (d/datoms db :eavt eid :block/order)))))
+                           tx-data)]
+    (sync-order/fix-duplicate-orders! conn order-datoms {:gen-undo-ops? false})))
+
 (defn- rebase-local-op!
   [_repo conn local-tx rebase-db-before]
-  (if (= :fix (:outliner-op local-tx))
+  ;; Built-in schema repairs are queued for upload without changing the DB.
+  (if (and (= :fix (:outliner-op local-tx))
+           (empty? (:reversed-tx local-tx)))
     {:tx-id (:tx-id local-tx)
      :status :kept}
-    (let [{:keys [forward-ops inverse-ops]} (rebase-history-ops local-tx rebase-db-before)
+    (let [order-repair? (= :fix (:outliner-op local-tx))
+          {:keys [forward-ops inverse-ops]} (when-not order-repair?
+                                            (rebase-history-ops local-tx rebase-db-before))
           tx-meta (cond-> {:outliner-op :rebase
                            :original-outliner-op (:outliner-op local-tx)
                            :db-sync/rebased-local? true
@@ -1662,20 +1698,25 @@
                     ;; pipeline's effects for the original tx.
                     (not (seq forward-ops))
                     (assoc :db-sync/replayed-tx-data? true))
-          forward-ops' (if (seq forward-ops)
-                         forward-ops
-                         (let [tx-data (-> (:tx local-tx) normalize-tx-data-for-rebase)]
-                           [[:transact [tx-data (assoc tx-meta
-                                                       :db-sync/suppress-stale-rebase-transact-failed-log?
-                                                       true)]]]))]
+          forward-ops' (when-not order-repair?
+                         (or forward-ops
+                             (let [tx-data (normalize-tx-data-for-rebase (:tx local-tx))]
+                               [[:transact [tx-data (assoc tx-meta :db-sync/suppress-stale-rebase-transact-failed-log? true)]]])))]
       (try
         (let [rebase-tx-report
               (ldb/batch-transact-with-temp-conn!
                conn
                tx-meta
-               (fn [conn]
-                 (doseq [op forward-ops']
-                   (replay-canonical-outliner-op! conn op rebase-db-before))))
+               (fn [conn *datoms]
+                 ;; Remote edits can move a repaired block or resolve the
+                 ;; collision. Recheck its current siblings before repairing.
+                 (if order-repair?
+                   (reapply-order-repair! conn (:tx local-tx))
+                   (do
+                     (doseq [op forward-ops']
+                       (replay-canonical-outliner-op! conn op rebase-db-before))
+                     (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
+                       (ldb/transact! conn fixups {:db-sync/replayed-tx-data? true}))))))
               status (if rebase-tx-report :rebased :no-op)]
           {:tx-id (:tx-id local-tx)
            :status status})
@@ -1772,16 +1813,7 @@
           (handle-local-tx! repo tx-report))
 
         (repair-applied-txs! conn tx-report)
-        ;; Mark only explicitly stale rebases as non-pending.
-        ;; Do not infer stale via tx-id set-diff, which can hide still-valid
-        ;; pending txs that should wait for server ack/reject.
-        (let [stale-tx-ids (->> @*rebase-results
-                                (filter (fn [{:keys [status]}]
-                                          (contains? #{:failed :no-op} status)))
-                                (keep :tx-id)
-                                distinct
-                                vec)]
-          (mark-pending-txs-false! repo stale-tx-ids))
+        (finish-rebased-txs! repo @*rebase-results)
         {:remote-asset-tx-data (mapcat (comp :tx-data :report) @*remote-tx-results)})
 
       (catch :default e

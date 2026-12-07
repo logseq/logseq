@@ -93,13 +93,15 @@
   [block]
   (some-> block (set-block-own-order-list-type! "number")))
 
+(def ^:private number-list-prefix "1. ")
+
 (defn toggle-blocks-as-own-order-list!
   [blocks]
   (when (seq blocks)
-    (let [has-ordered?    (some own-order-number-list? blocks)
+    (let [all-ordered?    (every? own-order-number-list? blocks)
           blocks-uuids    (some->> blocks (map :block/uuid) (remove nil?))
           order-list-prop :logseq.property/order-list-type]
-      (if has-ordered?
+      (if all-ordered?
         (property-handler/batch-remove-block-property! blocks-uuids order-list-prop)
         (property-handler/batch-set-block-property! blocks-uuids order-list-prop "number")))))
 
@@ -317,7 +319,10 @@
 
 (defn- start-pending-new-block!
   []
-  (state/set-state! :editor/pending-new-block {:typed-text ""}))
+  (state/set-state! :editor/pending-new-block
+                    {:id (random-uuid)
+                     :typed-text ""
+                     :source-uuid (:block/uuid (state/get-edit-block))}))
 
 (defn- pending-new-block
   []
@@ -339,15 +344,39 @@
     (state/update-state! :editor/pending-new-block
                          #(assoc % :tab-indent? indent?))))
 
+(defn- pending-new-block-delete-on-backspace?
+  "Backspace deletes the pending block only once the editor has moved off
+  the source block and the caret is at 0. Until then .-target is still the
+  source textarea (an empty source always reports caret 0), including
+  while a queued Tab indent is still in flight."
+  [pending current-edit-uuid e]
+  (boolean
+   (and (:source-uuid pending)
+        current-edit-uuid
+        (not= current-edit-uuid (:source-uuid pending))
+        (zero? (util/get-selection-start (.-target e))))))
+
+(defn- apply-pending-new-block-backspace
+  "Before landing, Backspace trims the last buffered character and is a no-op
+  when there is nothing to trim (it does not delete the in-flight block).
+  After landing, caret 0 still deletes the new block."
+  [pending delete-block?]
+  (cond
+    delete-block?
+    (assoc pending :delete? true)
+
+    (seq (:typed-text pending))
+    (assoc pending :typed-text (subs (:typed-text pending) 0 (dec (count (:typed-text pending)))))
+
+    :else
+    pending))
+
 (defn- backspace-pending-new-block!
   [delete-block?]
   (when (pending-new-block?)
     (state/update-state!
      :editor/pending-new-block
-     (fn [{:keys [typed-text] :as pending}]
-       (if (and (seq typed-text) (not delete-block?))
-         (assoc pending :typed-text (subs typed-text 0 (dec (count typed-text))))
-         (assoc pending :delete? true))))))
+     #(apply-pending-new-block-backspace % delete-block?))))
 
 (defn- clear-pending-new-block!
   []
@@ -357,6 +386,18 @@
 (declare delete-block-aux!)
 (declare expand-collapsed-indent-target!)
 
+(defn- <start-pending-number-list!
+  [block]
+  (when-let [text (:typed-text (pending-new-block))]
+    (when (and (string/starts-with? text number-list-prefix)
+               (string/blank? (:block/title block))
+               (not (own-order-number-list? block)))
+      ;; Buffered text bypasses the textarea's input handler. Consume the
+      ;; prefix here and keep accepting text while the property is saved.
+      (state/update-state! :editor/pending-new-block
+                           #(update % :typed-text subs (count number-list-prefix)))
+      (make-block-as-own-order-list! block))))
+
 (defn- inserted-block-edit-fn
   [source-block block container-id]
   (fn [rows]
@@ -364,7 +405,7 @@
                      block)
           source-block' (or (some #(when (= (:block/uuid source-block) (:block/uuid %)) %) rows)
                             source-block)
-          {:keys [typed-text tab-indent? delete?]} (pending-new-block)]
+          {:keys [id typed-text tab-indent? delete?]} (pending-new-block)]
       (if delete?
         (let [source-title (:block/title source-block')
               block-title (:block/title block')]
@@ -386,19 +427,25 @@
                            :save-current-block? false
                            :skip-load? true}))
            (clear-pending-new-block!)))
-        (p/do!
-         (when (true? tab-indent?)
-           (expand-collapsed-indent-target! block'))
-         (when (some? tab-indent?)
-           (block-handler/indent-outdent-blocks! [block'] tab-indent? nil))
-         (edit-block! block' (count typed-text)
-                      (cond-> {:container-id container-id
-                               :save-code-editor? false
-                               :save-current-block? false
-                               :skip-load? true}
-                        (seq typed-text)
-                        (assoc :custom-content (str typed-text (:block/title block')))))
-         (clear-pending-new-block!))))))
+        (-> (p/do!
+             (when (true? tab-indent?)
+               (expand-collapsed-indent-target! block'))
+             (when (some? tab-indent?)
+               (block-handler/indent-outdent-blocks! [block'] tab-indent? nil))
+             (when (= id (:id (pending-new-block)))
+               (<start-pending-number-list! block'))
+             (let [{pending-id :id :keys [typed-text]} (pending-new-block)]
+               (when (= id pending-id)
+                 (edit-block! (latest-renderer-block block') (count typed-text)
+                              (cond-> {:container-id container-id
+                                       :save-code-editor? false
+                                       :save-current-block? false
+                                       :skip-load? true}
+                                (seq typed-text)
+                                (assoc :custom-content (str typed-text (:block/title block'))))))))
+            (p/finally (fn []
+                         (when (= id (:id (pending-new-block)))
+                           (clear-pending-new-block!)))))))))
 
 (defn insert-new-block-before-block-aux!
   [config block value]
@@ -408,9 +455,12 @@
             input-text-selected? (util/input-text-selected? input)
             new-m {:block/uuid (ldb/new-block-id)
                    :block/title ""}
-            prev-block (-> (merge (select-keys block [:block/parent :block/format :block/page])
-                                  new-m)
-                           (wrap-parse-block))
+            list-type-id (get-in (latest-renderer-block block)
+                                 [:logseq.property/order-list-type :db/id])
+            prev-block (cond-> (wrap-parse-block
+                                (merge (select-keys block [:block/parent :block/format :block/page])
+                                       new-m))
+                         list-type-id (assoc :logseq.property/order-list-type list-type-id))
             repo (state/get-current-repo)]
         (when input-text-selected?
           (let [selection-start (util/get-selection-start input)
@@ -424,6 +474,7 @@
                 config (assoc config :editor/edit-block-fn
                               (inserted-block-edit-fn block prev-block container-id))
                 result (outliner-insert-block! config left-or-parent prev-block {:sibling? sibling?
+                                                                                 :ordered-list? false
                                                                                  :keep-uuid? true})]
             [result sibling? prev-block])))))
 
@@ -1050,7 +1101,7 @@
   (delete-block-inner! repo (get-state)))
 
 (defn delete-blocks!
-  [_repo block-uuids blocks dom-blocks mobile-action-bar?]
+  [_repo block-uuids blocks dom-blocks mobile-action-bar? & [opts]]
   (when (seq block-uuids)
     (let [uuid->dom-block (zipmap block-uuids dom-blocks)
           block (first blocks)
@@ -1071,7 +1122,7 @@
            edit-block-fn
            (assoc :editor/edit-block-fn edit-block-fn))
          (when (seq blocks)
-           (outliner-op/delete-blocks! blocks nil))
+           (outliner-op/delete-blocks! blocks opts))
          (when (seq journals)
            (doseq [journal journals]
              (outliner-op/delete-page! (:block/uuid journal)))))))))
@@ -1188,6 +1239,9 @@
             (-> (into {}
                       (map (fn [[k v]]
                              [k (cond
+                                  (= :logseq.property/order-list-type k)
+                                  (get-block-own-order-list-type b)
+
                                   (and (map? v) (:db/id v))
                                   [:block/uuid (:block/uuid v)]
 
@@ -1298,11 +1352,10 @@
                      top-level-blocks (block-handler/get-top-level-blocks blocks)]
                  (when-not (every? ldb/recycled? top-level-blocks)
                    (when (seq top-level-blocks)
-                     ;; Delete the selected nodes only. Page nodes unlink their
-                     ;; namespace parent in INode/-del; expanding a page to its
-                     ;; content would wipe the child page (db-test#1242).
-                     ;; Regular blocks still retract their subtree there.
-                     (delete-blocks! repo (map :block/uuid top-level-blocks) top-level-blocks dom-blocks mobile-action-bar?))))))))))))
+                     ;; Page nodes unlink without deleting their content.
+                     ;; Asset-containing cuts preserve the subtree and its incoming references.
+                     (delete-blocks! repo (map :block/uuid top-level-blocks) top-level-blocks dom-blocks mobile-action-bar?
+                                     {:cut? copy?}))))))))))))
 
 (def url-regex
   "Didn't use link/plain-link as it is incorrectly detects words as urls."
@@ -1706,26 +1759,65 @@
 (def insert-command! editor-common-handler/insert-command!)
 
 
+(defn- titled-class-alias
+  [alias]
+  (when (and (map? alias)
+             (:db/id alias)
+             (not (string/blank? (:block/title alias))))
+    (cond-> {:db/id (:db/id alias)
+             :block/title (:block/title alias)}
+      (:block/uuid alias) (assoc :block/uuid (:block/uuid alias)))))
+
+(defn- class-search-choice
+  [class]
+  (select-keys class [:db/id :db/ident :block/uuid :block/title :block/tags]))
+
+(defn- class-alias-search-choice
+  [class alias]
+  (when-let [alias-summary (titled-class-alias alias)]
+    (assoc (class-search-choice class) :alias alias-summary)))
+
+(defn- class-search-text
+  [class]
+  (string/trim
+   (str (:block/title class)
+        " "
+        (get-in class [:alias :block/title]))))
+
+(defn classes-for-tag-completion
+  [repo classes]
+  (if (state/enable-flashcards? repo)
+    classes
+    (when classes
+      (into [] (remove (comp #{:logseq.class/Card :logseq.class/Cards} :db/ident)) classes))))
+
 (defn get-matched-classes
-  "Return matched classes except the root tag"
+  "Return matched classes except the root tag.
+
+  Alias titles are searchable, but the chosen item is always the source class
+  so `#<alias>` tags the tag, not the alias page."
   [q]
-  (let [editing-block (state/get-edit-block)
+  (let [repo (state/get-current-repo)
+        editing-block (state/get-edit-block)
         non-page-block? (and editing-block (not (entity/page? editing-block)))]
-    (p/let [all-classes (db-async/<get-all-classes (state/get-current-repo) {:except-root-class? true})
+    (p/let [all-classes (db-async/<get-all-classes repo {:except-root-class? true})
             private-classes (when non-page-block?
-                              (db-async/<get-all-classes (state/get-current-repo)
+                              (db-async/<get-all-classes repo
                                                          {:except-root-class? true
                                                           :except-private-tags? false}))]
       (let [page-class (some #(when (= :logseq.class/Page (:db/ident %)) %) private-classes)
             all-classes (cond-> all-classes
                           (and non-page-block? page-class)
                           (conj page-class))
-            classes (->> all-classes
-                         (mapcat (fn [class]
-                                   (conj (:block/alias class) class)))
-                         (common-util/distinct-by :db/id)
-                         (map (fn [e] (select-keys e [:db/id :db/ident :block/uuid :block/title]))))]
-        (search/fuzzy-search classes q {:extract-fn :block/title})))))
+            choices (mapcat (fn [class]
+                              (concat [(class-search-choice class)]
+                                      (keep #(class-alias-search-choice class %)
+                                            (:block/alias class))))
+                            (classes-for-tag-completion repo all-classes))]
+        (->> (search/fuzzy-search choices q {:extract-fn class-search-text
+                                           :limit (count choices)})
+             (common-util/distinct-by :db/id)
+             (take 20))))))
 
 (defn <get-matched-blocks
   "Return matched blocks, optionally including public built-ins"
@@ -2074,10 +2166,13 @@
     ;; TODO: is it cross-browser compatible?
     ;; (not= (gobj/get native-e "inputType") "insertFromPaste")
     (cond
-      (and (= content "1. ") (= last-input-char " ") input-id edit-block
-           (not (own-order-number-list? edit-block)))
-      (p/let [_ (state/pub-event! [:editor/toggle-own-number-list edit-block])]
-        (state/set-edit-content! input-id ""))
+      (and (= content number-list-prefix) (= last-input-char " ") input-id edit-block
+           (not (own-order-number-list? (latest-renderer-block edit-block))))
+      (do
+        ;; Consume the marker before the worker round trip so subsequent input
+        ;; is never cleared by the completed property transaction.
+        (state/set-edit-content! input-id "" true 0)
+        (make-block-as-own-order-list! edit-block))
 
       (and (not (:comment-editor? config))
            (= last-input-char commands/command-trigger)
@@ -2142,15 +2237,14 @@
     (cursor/move-cursor-forward input 2)))
 
 (defn- paste-block-cleanup
-  [_repo block page _exclude-properties _format content-update-fn keep-uuid?]
+  [_repo block page _exclude-properties _format content-update-fn]
   (let [new-content
         (if content-update-fn
           (content-update-fn (:block/title block))
           (:block/title block))]
-    (merge (cond-> block
-             (not keep-uuid?) (dissoc :block/uuid))
-           {:block/page {:db/id [:block/uuid (:block/uuid page)]}
-            :block/title new-content})))
+    (assoc block
+           :block/page {:db/id [:block/uuid (:block/uuid page)]}
+           :block/title new-content)))
 
 (defn- edit-last-block-after-inserted!
   [result]
@@ -2167,15 +2261,6 @@
   (let [ids (set (map :db/id blocks))]
     (some? (some #(ids (block-parent-id %)) blocks))))
 
-(defn- unrecycle-tx-data
-  [root]
-  (let [root-id [:block/uuid (:block/uuid root)]]
-    [[:db/retract root-id :logseq.property/deleted-at]
-     [:db/retract root-id :logseq.property/deleted-by-ref]
-     [:db/retract root-id :logseq.property.recycle/original-parent]
-     [:db/retract root-id :logseq.property.recycle/original-page]
-     [:db/retract root-id :logseq.property.recycle/original-order]]))
-
 (defn paste-blocks
   "Given a vec of blocks, insert them into the target page.
    keep-uuid?: if true, keep the uuid provided in the block structure."
@@ -2184,9 +2269,11 @@
                   target-block
                   sibling?
                   keep-uuid?
+                  cut?
                   revert-cut-txs
                   skip-empty-target?
                   ops-only?
+                  ordered-list?
                   outliner-real-op]
            :or {exclude-properties []}
            :as opts}]
@@ -2208,12 +2295,16 @@
                                        (and target-block-has-children? (= (count blocks) 1))))]
     (p/let [target-block' (if (and empty-target? target-block-has-children? paste-nested-blocks?)
                             (<left-sibling-or-parent (state/get-current-repo) target-block)
-                            target-block)]
-      (let [existing-blocks (filter :block/uuid blocks)
+                            target-block)
+            current-blocks (when cut?
+                             (db-async/<get-blocks (state/get-current-repo)
+                                                  (keep :block/uuid blocks) {:children? false}))]
+      (let [existing-blocks (filter :block/uuid
+                                   (if cut? (unwrap-block-results current-blocks) blocks))
             move-from-recycle? (and keep-uuid?
                                     (seq existing-blocks)
                                     (or (seq revert-cut-txs)
-                                        (every? ldb/recycled? existing-blocks)))
+                                        (every? ldb/recycled? (block-handler/get-top-level-blocks existing-blocks))))
             sibling? (cond
                        (and paste-nested-blocks? empty-target?)
                        (= (block-parent-id target-block') (block-parent-id target-block))
@@ -2232,10 +2323,10 @@
                                   :additional-tx revert-cut-txs
                                   :ui/page-id (:ui/page-id opts)}
                                  (when target-block'
-                                   (let [top-level-blocks (block-handler/get-top-level-blocks existing-blocks)
-                                         unrecycle-tx (mapcat unrecycle-tx-data top-level-blocks)]
-                                     (when (seq unrecycle-tx)
-                                       (outliner-op/transact! unrecycle-tx nil))
+                                   (let [top-level-blocks (block-handler/get-top-level-blocks existing-blocks)]
+                                     (doseq [block top-level-blocks
+                                             :when (ldb/recycled? block)]
+                                       (outliner-op/restore-recycled! (:block/uuid block)))
                                      (outliner-op/move-blocks! top-level-blocks target-block'
                                                                {:sibling? sibling?
                                                                 :outliner-op :paste}))))
@@ -2247,11 +2338,12 @@
                                    (let [format (get target-block' :block/format :markdown)
                                          repo (state/get-current-repo)
                                          blocks' (map (fn [block]
-                                                        (paste-block-cleanup repo block page exclude-properties format content-update-fn keep-uuid?))
+                                                        (paste-block-cleanup repo block page exclude-properties format content-update-fn))
                                                       blocks)]
                                      (outliner-op/insert-blocks! blocks' target-block' {:sibling? sibling?
                                                                                         :outliner-op :paste
                                                                                         :outliner-real-op outliner-real-op
+                                                                                        :ordered-list? ordered-list?
                                                                                         :replace-empty-target? replace-empty-target?
                                                                                         :keep-uuid? keep-uuid?})))))]
         (if ops-only?
@@ -2401,26 +2493,24 @@
   (when-not (auto-complete?)
     (let [{:keys [block config value]} state]
       (when block
-        (let [config (assoc config :keydown-new-block true)
-              content value]
-          (cond
-            (and (string/blank? content)
-                 (own-order-number-list? block)
-                 (not (some-> (:block/parent block)
-                              (own-order-number-list?))))
-            (remove-block-own-order-list-type! block)
-
-            (not (string/blank? content))
-            (insert-new-block! state content nil)
-
-            :else
-            (if (last-top-level-child? config block)
-              (insert-new-block! state content nil)
-              (p/let [right-sibling (when-let [block-id (:db/id block)]
-                                      (db-async/<get-block-sibling (state/get-current-repo) block-id :right))]
-                (if right-sibling
-                  (insert-new-block! state content right-sibling)
-                  (indent-outdent false))))))))))
+        (if-not (string/blank? value)
+          (insert-new-block! state value nil)
+          (let [repo (state/get-current-repo)
+                top-level? (last-top-level-child? config block)
+                ordered? (own-order-number-list? (latest-renderer-block block))]
+            (if top-level?
+              (if ordered?
+                (remove-block-own-order-list-type! block)
+                (insert-new-block! state value nil))
+              (p/let [parent (when ordered?
+                               (db-async/<get-block repo (block-parent-id block) {:children? false}))]
+                (if (and ordered? (not (own-order-number-list? parent)))
+                  (remove-block-own-order-list-type! block)
+                  (p/let [right-sibling (when-let [block-id (:db/id block)]
+                                          (db-async/<get-block-sibling repo block-id :right))]
+                    (if right-sibling
+                      (insert-new-block! state value right-sibling)
+                      (indent-outdent false))))))))))))
 
 (defn- inside-of-single-block
   "When we are in a single block wrapper, we should always insert a new line instead of new block"
@@ -2991,17 +3081,19 @@
           (let [top-block? (= (:db/id left-or-parent) (block-page-id block))
                 single-block? (if e (inside-of-single-block (.-target e)) false)
                 root-block? (= (:block.temp/container block) (str (:block/uuid block)))]
-            (when (and (not (and top-block?
-                                 (or (entity/journal? left-or-parent)
-                                     (not (string/blank? value)))))
-                       (not (editor-block-preserved-on-empty-title-merge? block))
+            (when (and (not (editor-block-preserved-on-empty-title-merge? block))
                        (not root-block?)
                        (not single-block?)
                        (not custom-query?))
-              (if (own-order-number-list? block)
+              (cond
+                (own-order-number-list? (latest-renderer-block block))
                 (p/do!
                  (save-current-block!)
                  (remove-block-own-order-list-type! block))
+
+                (not (and top-block?
+                          (or (entity/journal? left-or-parent)
+                              (not (string/blank? value)))))
                 (delete-block-inner! repo editor-state)))))))))
 
 (defn keydown-backspace-handler
@@ -3012,7 +3104,11 @@
       (pending-new-block?)
       (do
         (util/stop e)
-        (backspace-pending-new-block! (zero? (util/get-selection-start (.-target e)))))
+        (backspace-pending-new-block!
+         (pending-new-block-delete-on-backspace?
+          (pending-new-block)
+          (:block/uuid (state/get-edit-block))
+          e)))
 
       (= input element)
       (let [id (state/get-edit-input-id)
@@ -3142,6 +3238,44 @@
          (not= (nth value pos) sym)
          true)))
 
+(defn- last-backtick-runs
+  [value]
+  (let [pattern (js/RegExp. "`+" "g")]
+    (loop [positions {}]
+      (if-let [match (.exec pattern value)]
+        (recur (assoc positions (count (aget match 0)) (.-index match)))
+        positions))))
+
+(defn- closing-display-math-dollar?
+  "Check whether `pos` is on the second dollar of a display math closer."
+  [value pos]
+  (let [delimiters (js/RegExp. #"\\[\s\S]|`+|\$+" "g")
+        ticks (js/RegExp. "`+" "g")
+        last-backticks (delay (last-backtick-runs value))]
+    (loop [from 0 code-width nil display-math? false]
+      ;; Inside code, only a backtick run of the opening width can close it.
+      (let [pattern (if code-width ticks delimiters)]
+        (set! (.-lastIndex pattern) from)
+        (when-let [match (.exec pattern value)]
+          (let [token (aget match 0)
+                start (.-index match)
+                end (.-lastIndex pattern)
+                width (count token)]
+            (cond
+              (> start pos) false
+              code-width (recur end (when-not (= width code-width) code-width) false)
+              (= "`" (.charAt token 0))
+              (let [opens-code? (and (not display-math?) (< start (get @last-backticks width start)))]
+                (recur end (when opens-code? width) display-math?))
+              (= "$" (.charAt token 0))
+              (if (< pos end)
+                (and display-math? (= pos (inc start)))
+                (recur end nil (case width
+                                 1 display-math?
+                                 2 (not display-math?)
+                                 false)))
+              :else (recur end nil display-math?))))))))
+
 (defn ^:large-vars/cleanup-todo keydown-not-matched-handler
   "NOTE: Keydown cannot be used on Android platform"
   [format]
@@ -3191,7 +3325,12 @@
         (and (= "$" key) (string/blank? (util/get-selected-text)))
         (do
           (util/stop e)
-          (commands/simple-insert! input-id "$$" {:backward-pos 1}))
+          ;; Between two dollars, distinguish an empty pair from a display closer.
+          (if (and (= "$" (get-current-input-char input))
+                   (or (not= "$" (util/nth-safe value (dec pos)))
+                       (closing-display-math-dollar? value pos)))
+            (cursor/move-cursor-to input (inc pos))
+            (commands/simple-insert! input-id "$$" {:backward-pos 1})))
 
         (and (contains? (set/difference (set (keys editor-autopair/reversed-autopair-map))
                                         #{"`"})
@@ -4107,6 +4246,45 @@
             state/exit-editing-and-set-selected-blocks!)))
    (state/set-state! :selection/selected-all? true)))
 
+(defn- select-parent-page?
+  "True when `parent` is a page. DB worker ref summaries omit the parent's own
+  :block/parent, so page-ness cannot be inferred from a nested parent link."
+  [parent]
+  (boolean
+   (or (:block/name parent)
+       (entity/page? parent))))
+
+(defn- select-parent-target
+  "Next Mod+A expansion from a selected block's worker/file entity.
+   Returns nil to stop, {:select-block uuid}, or {:select-all-page page}."
+  [block current-page]
+  (let [parent (:block/parent block)
+        parent-uuid (or (:block/uuid parent) (:block/parent-uuid block))]
+    (cond
+      (= current-page (str (:block/uuid block)))
+      nil
+
+      (and parent-uuid (not (select-parent-page? parent)))
+      {:select-block parent-uuid}
+
+      (select-parent-page? parent)
+      {:select-all-page (or (:block/name parent)
+                            (some-> (:block/uuid parent) str))})))
+
+(defn- select-parent-block-node
+  "Parent row in the selected child's view. An embed or sidebar copy of the
+   same uuid is ignored; if this view has no parent row, keep the selection."
+  [selected-node parent-uuid]
+  (when (and selected-node parent-uuid)
+    (let [parent-id (str parent-uuid)
+          visual (get-node-parent selected-node)
+          container-id (row-container-id selected-node)
+          rows (util/get-blocks-by-id parent-uuid)]
+      (or (when (= parent-id (dom/attr visual "blockid"))
+            visual)
+          (when container-id
+            (some #(when (= container-id (row-container-id %)) %) rows))))))
+
 (defn select-parent [e]
   (let [edit-input (some-> (state/get-edit-input-id) gdom/getElement)
         edit-block (state/get-edit-block)
@@ -4131,23 +4309,19 @@
       (do
         (util/stop e)
         (when-not (state/get-state :selection/selected-all?)
-          (if-let [block-id (some-> (first (state/get-selection-blocks))
-                                    (dom/attr "blockid")
-                                    uuid)]
-            (p/let [block (db-async/<get-block (state/get-current-repo) block-id)]
-              (when block
-                (let [parent (:block/parent block)]
-                  (cond
-                    (= (state/get-current-page) (str (:block/uuid block)))
-                    nil
+          (if-let [selected (first (state/get-selection-blocks))]
+            (if-let [block-id (some-> selected (dom/attr "blockid") uuid)]
+              (p/let [block (db-async/<get-block (state/get-current-repo) block-id)]
+                (when block
+                  (let [target (select-parent-target block (state/get-current-page))]
+                    (cond
+                      (:select-block target)
+                      (when-let [parent-node (select-parent-block-node selected (:select-block target))]
+                        (state/exit-editing-and-set-selected-blocks! [parent-node]))
 
-                    (and parent (:block/parent parent))
-                    (state/exit-editing-and-set-selected-blocks!
-                     [(util/get-first-block-by-id (:block/uuid parent))])
-
-                    (:block/name parent)
-                    ;; page block
-                    (select-all-blocks! {:page (:block/name parent)})))))
+                      (:select-all-page target)
+                      (select-all-blocks! {:page (:select-all-page target)})))))
+              (select-all-blocks! {}))
             (select-all-blocks! {})))))))
 
 (defn escape-editing
@@ -4280,4 +4454,3 @@
          (when query-block
            (save-block-inner! query-block current-query {}))
          (save-block-inner! block "" {})))))))
-

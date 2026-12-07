@@ -25,6 +25,7 @@
 (def ^:private reconnect-jitter-ms 250)
 (def ^:private ws-stale-kill-interval-ms 60000)
 (def ^:private ws-stale-timeout-ms 600000)
+(def ^:private ws-connect-timeout-ms 60000)
 (def fail-fast sync-util/fail-fast)
 
 (defonce *repo->latest-remote-tx sync-apply/*repo->latest-remote-tx)
@@ -185,6 +186,11 @@
   (when-let [*ts (:last-ws-message-ts client)]
     (reset! *ts (common-util/time-ms))))
 
+(defn- ms-since-last-ws-message
+  [client]
+  (let [now (common-util/time-ms)]
+    (- now (or (some-> (:last-ws-message-ts client) deref) now))))
+
 (defn- ready-state
   [ws]
   (sync-transport/ready-state ws))
@@ -285,7 +291,9 @@
   [ws]
   (set! (.-onopen ws) nil)
   (set! (.-onmessage ws) nil)
-  (set! (.-onerror ws) nil)
+  ;; Node's ws emits an error when close aborts an unfinished handshake.
+  ;; Keep a handler during intentional shutdown so the process stays alive.
+  (set! (.-onerror ws) (fn [_] nil))
   (set! (.-onclose ws) nil))
 
 (defn- close-stale-ws-loop
@@ -302,11 +310,17 @@
                                   (identical? ws (:ws current)))
                          (cond
                            (ws-open? ws)
-                           (let [now (common-util/time-ms)
-                                 last-ts (or (some-> (:last-ws-message-ts current) deref) now)
-                                 stale-ms (- now last-ts)]
+                           (let [stale-ms (ms-since-last-ws-message current)]
                              (when (>= stale-ms ws-stale-timeout-ms)
                                (log/warn :db-sync/ws-stale-timeout {:repo repo :stale-ms stale-ms})
+                               (try (.close ws) (catch :default _ nil))))
+
+                           ;; A handshake that never completes fires no error or
+                           ;; close event, so close it here and let onclose reconnect.
+                           (= 0 (ready-state ws))
+                           (let [connecting-ms (ms-since-last-ws-message current)]
+                             (when (>= connecting-ms ws-connect-timeout-ms)
+                               (log/warn :db-sync/ws-connect-timeout {:repo repo :connecting-ms connecting-ms})
                                (try (.close ws) (catch :default _ nil))))
 
                            (contains? #{2 3} (ready-state ws))
@@ -349,6 +363,8 @@
   (when-let [token' (or token (auth-token))]
     (let [ws (platform/websocket-connect (platform/current) (sync-transport/append-token url token'))
           updated (assoc client :ws ws)]
+      ;; Start the connect timeout from this attempt, not the previous socket's last message.
+      (touch-last-ws-message! updated)
       (attach-ws-handlers! repo updated ws url)
       (set! (.-onopen ws)
             (fn [_]
@@ -401,7 +417,8 @@
       (do
         (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base})
         (p/resolved nil))
-      (p/let [graph-id (<resolve-start-graph-id repo)]
+      (p/let [graph-id (<resolve-start-graph-id repo)
+              _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)]
         (cond
           (not (seq graph-id))
           (do
@@ -455,7 +472,7 @@
 
 (defn download-missing-assets!
   [repo graph-id]
-  (sync-assets/download-missing-remote-assets! repo graph-id))
+  (sync-assets/resume-pending-snapshot-assets! repo graph-id))
 
 (defn retry-asset-upload!
   [repo]

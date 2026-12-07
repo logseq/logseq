@@ -1023,6 +1023,103 @@
                        (set! remote/stop! original-stop!)
                        (done)))))))
 
+(deftest electron-start-runtime-clears-current-repo-when-graph-is-absent
+  (async done
+    (let [current-repo-updates (atom [])
+          events (atom [])
+          notifications (atom [])
+          originals (install-electron-failover-test-env!
+                     {:current-repo "logseq_db_deleted"
+                      :repos (graph-repos "logseq_db_other")
+                      :runtime-results (atom [(fn [repo]
+                                                (p/rejected
+                                                 (ex-info "Graph is absent or stopped by deletion"
+                                                          {:code :graph-not-exists :repo repo})))])
+                      :events events
+                      :current-repo-updates current-repo-updates
+                      :notifications notifications})]
+      (-> (p/let [result (persist-db/<start-runtime!)]
+            (is (nil? result))
+            (is (nil? (state/get-current-repo)))
+            (is (= [nil] @current-repo-updates)))
+          (p/catch (fn [e]
+                     (is false (str "unexpected error: " e))))
+          (p/finally (fn []
+                       (restore-electron-failover-test-env! originals)
+                       (done)))))))
+
+(deftest electron-start-runtime-clears-current-repo-from-ipc-message-only-error
+  (async done
+    (let [current-repo-updates (atom [])
+          events (atom [])
+          notifications (atom [])
+          originals (install-electron-failover-test-env!
+                     {:current-repo "logseq_db_deleted"
+                      :repos (graph-repos "logseq_db_other")
+                      :runtime-results (atom [(fn [_]
+                                                (p/rejected
+                                                 (js/Error. "Graph is absent or stopped by deletion")))])
+                      :events events
+                      :current-repo-updates current-repo-updates
+                      :notifications notifications})]
+      (-> (p/let [result (persist-db/<start-runtime!)]
+            (is (nil? result))
+            (is (nil? (state/get-current-repo)))
+            (is (= [nil] @current-repo-updates)))
+          (p/catch (fn [e]
+                     (is false (str "unexpected error: " e))))
+          (p/finally (fn []
+                       (restore-electron-failover-test-env! originals)
+                       (done)))))))
+
+(deftest electron-start-runtime-still-rejects-other-errors
+  (async done
+    (let [current-repo-updates (atom [])
+          events (atom [])
+          notifications (atom [])
+          originals (install-electron-failover-test-env!
+                     {:current-repo "logseq_db_graph_a"
+                      :repos (graph-repos "logseq_db_graph_a")
+                      :runtime-results (atom [:runtime-error])
+                      :events events
+                      :current-repo-updates current-repo-updates
+                      :notifications notifications})]
+      (-> (p/let [result (<capture-result (persist-db/<start-runtime!))]
+            (is (= :rejected (:status result)))
+            (is (= :server-start-failed (:code (ex-data (:error result)))))
+            (is (= "logseq_db_graph_a" (state/get-current-repo)))
+            (is (= [] @current-repo-updates)))
+          (p/catch (fn [e]
+                     (is false (str "unexpected error: " e))))
+          (p/finally (fn []
+                       (restore-electron-failover-test-env! originals)
+                       (done)))))))
+
+(deftest electron-list-db-returns-empty-when-graph-is-absent
+  (async done
+    (let [current-repo-updates (atom [])
+          events (atom [])
+          notifications (atom [])
+          originals (install-electron-failover-test-env!
+                     {:current-repo "logseq_db_deleted"
+                      :repos (graph-repos "logseq_db_other")
+                      :runtime-results (atom [(fn [repo]
+                                                (p/rejected
+                                                 (ex-info "Graph is absent or stopped by deletion"
+                                                          {:code :graph-not-exists :repo repo})))])
+                      :events events
+                      :current-repo-updates current-repo-updates
+                      :notifications notifications})]
+      (-> (p/let [repos (persist-db/<list-db)]
+            (is (= [] repos))
+            (is (= "logseq_db_deleted" (state/get-current-repo)))
+            (is (= [] @current-repo-updates)))
+          (p/catch (fn [e]
+                     (is false (str "unexpected error: " e))))
+          (p/finally (fn []
+                       (restore-electron-failover-test-env! originals)
+                       (done)))))))
+
 (deftest electron-list-db-server-unavailable-failures-do-not-switch-graph
   (async done
          (let [results (atom [:transport-error :transport-error :transport-error])
@@ -1875,17 +1972,19 @@
   (async done
     (let [calls (atom [])]
       (-> (p/with-redefs [util/electron? (constantly true)
-                           ipc/ipc (fn [channel repo]
-                                     (swap! calls conj [channel repo])
+                           ipc/ipc (fn [& args]
+                                     (swap! calls conj (vec args))
                                      (p/resolved "created-generation"))
                            persist-db/<ensure-remote! (fn [repo opts]
                                                         (swap! calls conj [:open repo opts])
                                                         (p/resolved (->FakeRemote repo (fn [& _]))))]
             (p/let [_ (persist-db/<import-db "imported" (js/Uint8Array. 0))
-                    _ (persist-db/<open-and-fetch-schema "downloaded" {:sync-download-graph? true})
+                    _ (persist-db/<open-and-fetch-schema "downloaded" {:sync-download-graph? true
+                                                                      :on-created #(swap! calls conj [:created %])})
                     _ (persist-db/<open-and-fetch-schema "existing")]
               (is (= [["createGraph" "imported"] [:open "imported" {:generation "created-generation"}]
-                      ["createGraph" "downloaded"] [:open "downloaded" {:generation "created-generation"}]
+                      ["createGraph" "downloaded" true] [:created {:generation "created-generation"}]
+                      [:open "downloaded" {:generation "created-generation"}]
                       [:open "existing" nil]] @calls))))
           (p/catch (fn [error] (is false (str error))))
           (p/finally done)))))
@@ -1915,7 +2014,7 @@
                       :base-url (str "http://127.0.0.1:" (.-port result))}))
           ipc! (fn [channel repo & [opts]]
                  (case channel
-                   "createGraph" (lifecycle/createGraph (lifecycle/resolveStorage root (node-path/join root "graphs")) repo)
+                   "createGraph" (lifecycle/createGraph (lifecycle/resolveStorage root (node-path/join root "graphs")) repo (true? opts))
                    "db-worker-runtime" (start! repo (:generation opts))
                    "db-worker-release" (p/resolved true)))]
       (reset-runtime-state!)

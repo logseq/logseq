@@ -1,5 +1,10 @@
 (ns logseq.db-sync.node-server-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require ["fs" :as fs]
+            ["os" :as os]
+            ["path" :as node-path]
+            [cljs.test :refer [async deftest is]]
+            [logseq.common.authorization :as authorization]
+            [logseq.db-sync.index :as index]
             [logseq.db-sync.node.server :as node-server]
             [logseq.db-sync.platform.node :as platform-node]
             [logseq.db-sync.worker.auth :as auth]
@@ -27,6 +32,23 @@
                                    (resolve timeout-sentinel)
                                    (reject error))))))))}))
 
+(deftest request-from-node-origin-test
+  (doseq [[headers opts expected]
+          [[#js {"host" "sync.example.test"
+                 "x-forwarded-proto" "HTTPS, http"}
+            {}
+            "https://sync.example.test/sync/graph-1/snapshot/download"]
+           [#js {"host" "127.0.0.1:8787"
+                 "x-forwarded-proto" "http"}
+            {:scheme "https" :host "sync.example.test:9443"}
+            "https://sync.example.test:9443/sync/graph-1/snapshot/download"]]]
+    (let [request (platform-node/request-from-node
+                  #js {:method "GET"
+                       :url "/sync/graph-1/snapshot/download"
+                       :headers headers}
+                  opts)]
+      (is (= expected (.-url request))))))
+
 (deftest node-server-env-passes-the-admin-token-test
   (let [penv (.-env js/process)
         before (aget penv "DB_SYNC_ADMIN_TOKEN")]
@@ -38,6 +60,94 @@
         (if (some? before)
           (aset penv "DB_SYNC_ADMIN_TOKEN" before)
           (js-delete penv "DB_SYNC_ADMIN_TOKEN"))))))
+
+(deftest node-server-personal-access-tokens-allow-graph-owners-without-rtc-groups-test
+  (async done
+         (let [dir (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-pat-"))
+               stop-server! (atom nil)
+               graph-id (str (random-uuid))
+               shared-graph-id (str (random-uuid))
+               <request (fn [url method token body]
+                          (js/fetch url
+                                    (clj->js (cond-> {:method method
+                                                     :signal (js/AbortSignal.timeout 5000)
+                                                     :headers {"authorization" (str "Bearer " token)
+                                                               "content-type" "application/json"}}
+                                               body (assoc :body (js/JSON.stringify (clj->js body)))))))]
+           (-> (p/with-redefs [authorization/verify-jwt
+                               (fn [token _env]
+                                 (p/resolved
+                                  (case token
+                                    "owner-jwt" #js {"sub" "owner"
+                                                     "aud" "desktop-client"
+                                                     "token_use" "id"
+                                                     "cognito:groups" #js ["unrelated"]}
+                                    "manager-jwt" #js {"sub" "manager"
+                                                       "aud" "desktop-client"
+                                                       "token_use" "id"
+                                                       "cognito:groups" #js ["unrelated"]}
+                                    "rtc-manager-jwt" #js {"sub" "manager"
+                                                           "aud" "desktop-client"
+                                                           "token_use" "id"
+                                                           "cognito:groups" #js ["team"]}
+                                    "owner-access-token" #js {"sub" "owner"
+                                                              "client_id" "desktop-client"
+                                                              "token_use" "access"
+                                                              "scope" "logseq/read"}
+                                    nil)))]
+                 (p/let [{:keys [base-url env stop!]} (node-server/start! {:port 0 :data-dir dir
+                                                                        :cognito-client-id "desktop-client"})
+                         _ (reset! stop-server! stop!)
+                         db (aget env "DB")
+                         _ (index/<index-upsert! db graph-id "Test graph" "owner" nil false)
+                         _ (index/<graph-member-upsert! db graph-id "manager" "manager" "owner")
+                         _ (index/<index-upsert! db shared-graph-id "Shared graph" "another-owner" nil false)
+                         _ (index/<graph-member-upsert! db shared-graph-id "owner" "manager" "another-owner")
+                         path (str base-url "/api/v1/personal-access-tokens")
+                         body {:graph-id graph-id :permission "read"}
+                         created (<request path "POST" "owner-jwt" body)
+                         created-body (.json created)
+                         token-id (aget created-body "id")
+                         manager-create (<request path "POST" "manager-jwt" body)
+                         rtc-manager-create (<request path "POST" "rtc-manager-jwt" body)
+                         unauthorized (<request path "POST" "invalid-jwt" body)
+                         oauth-create (<request path "POST" "owner-access-token" (assoc body :permission "write"))
+                         oauth-list (<request path "GET" "owner-access-token" nil)
+                         revoke-url (str path "/" token-id)
+                         oauth-revoke (<request revoke-url "DELETE" "owner-access-token" nil)
+                         listed (<request path "GET" "owner-jwt" nil)
+                         listed-body (.json listed)
+                         manager-list (<request path "GET" "manager-jwt" nil)
+                         manager-body (.json manager-list)
+                         rtc-manager-list (<request path "GET" "rtc-manager-jwt" nil)
+                         rtc-manager-body (.json rtc-manager-list)
+                         revoked (<request revoke-url "DELETE" "owner-jwt" nil)
+                         after-revoke (<request path "GET" "owner-jwt" nil)
+                         after-revoke-body (.json after-revoke)
+                         _ (index/<graph-ready-for-use-set! db graph-id false)
+                         pending-graph-create (<request path "POST" "owner-jwt" body)]
+                   (is (= 201 (.-status created)))
+                   (is (= 403 (.-status manager-create)))
+                   (is (= 201 (.-status rtc-manager-create)))
+                   (is (= 401 (.-status unauthorized)))
+                   (is (= 401 (.-status oauth-create)))
+                   (is (= 401 (.-status oauth-list)))
+                   (is (= 401 (.-status oauth-revoke)))
+                   (is (= 200 (.-status listed)))
+                   (is (string? token-id))
+                   (is (= [token-id] (mapv #(aget % "id") (aget listed-body "tokens"))))
+                   (is (= [graph-id] (mapv #(aget % "graph-id") (aget listed-body "creatable-graphs"))))
+                   (is (= [] (js->clj (aget manager-body "creatable-graphs"))))
+                   (is (nil? (aget rtc-manager-body "creatable-graphs")))
+                   (is (= 204 (.-status revoked)))
+                   (is (empty? (aget after-revoke-body "tokens")))
+                   (is (= 403 (.-status pending-graph-create)))))
+               (p/catch #(is false (str %)))
+               (p/then (fn [_]
+                         (p/let [_ (when-let [stop! @stop-server!] (stop!))]
+                           (.rmSync fs dir #js {:recursive true :force true}))))
+               (p/catch #(is false (str %)))
+               (p/finally done)))))
 
 (deftest node-server-returns-500-when-auth-claims-rejects-test
   (async done

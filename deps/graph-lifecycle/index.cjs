@@ -18,6 +18,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const HEALTH_PROBE_BUDGET = 6000;
 // One readiness poll includes the bounded health request and a 50ms sleep.
 const READY_POLL_MAX_ELAPSED = HEALTH_PROBE_BUDGET + 1000;
+const READY_BUDGET = 30000;
 const id = () => crypto.randomUUID();
 function fail(message, code = 'server-stop-failed') {
   throw Object.assign(new Error(message), { code });
@@ -163,11 +164,14 @@ function ownershipAvailable(ctx) {
   handle.release();
   return true;
 }
-async function createGraph(storage, repo) {
+async function createGraph(storage, repo, exclusive = false) {
   const ctx = context(storage, repo);
   return withLease(ctx, 'create', async () => {
     const current = state(ctx);
-    if (current.phase === 'available' && fs.existsSync(ctx.graphDir)) return current.generation;
+    if (current.phase === 'available' && fs.existsSync(ctx.graphDir)) {
+      if (exclusive) fail('Graph already exists', 'graph-already-exists');
+      return current.generation;
+    }
     if (current.deletion && !current.deletion.moved && fs.existsSync(ctx.graphDir))
       fail('Graph deletion must finish before recreation');
     await stopUnderLease(ctx, current, true);
@@ -708,12 +712,13 @@ function directoryIdentity(directory) {
 function sameDirectory(a, b) {
   return a && b && a.dev === b.dev && a.ino === b.ino;
 }
-async function deleteGraph(storage, repo, commit) {
+async function deleteGraph(storage, repo, commit, generation) {
   const ctx = context(storage, repo);
   const observed = snapshot(storage, repo);
   return withLease(ctx, 'delete', async () => {
     const current = state(ctx);
-    if (observed && observed.generation !== current.generation)
+    if ((generation && generation !== current.generation) ||
+        (observed && observed.generation !== current.generation))
       fail('Graph generation changed', 'graph-not-exists');
     if (observed?.deletion && observed.deletion.id !== current.deletion?.id)
       fail('Graph deletion operation changed', 'graph-not-exists');
@@ -787,23 +792,26 @@ async function cancelStartup(ctx, record) {
     writeJSON(ctx.stateFile, current);
   });
 }
-async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = false, generation, extraArgs = [] }) {
+async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = false, generation, extraArgs = [], revision }) {
   const ctx = context(storage, repo);
   // Capture the instance before queuing for exclusion, not after a delete/recreate.
   const observed = snapshot(storage, repo)?.generation;
   let created;
-  try {
-    const record = await withLease(ctx, 'start', async () => {
+  const startOrJoin = (previous, outdated) =>
+    withLease(ctx, 'start', async () => {
       const current = state(ctx);
-      requireAvailable(ctx, current, generation || observed);
+      requireAvailable(ctx, current, previous?.generation || generation || observed);
       await legacy.retireGraph(ctx, current);
       const { targets } = await discover(ctx, current);
       const available = ownershipAvailable(ctx);
       const live = targets.filter(target => pidExists(target.pid) && (!available || pending(target)));
       if (!available && !live.length) fail('Graph ownership is locked without a registered worker', 'repo-locked');
       if (live.length > 1) fail('Multiple live graph workers', 'server-start-failed');
-      if (live.length) return live[0];
-      for (const target of targets) await terminate(ctx, target, false);
+      const existing = live[0];
+      if (existing && (!outdated || !sameTarget(outdated, existing))) return existing;
+      if (previous && !existing) fail('Worker stopped before becoming ready', 'server-start-failed');
+      // Retire only the verified worker and register its successor under the same lease.
+      for (const target of targets) await terminate(ctx, target, false, target === existing);
       await cleanup(ctx, current, targets);
       const ticket = id();
       const args = [script, '--repo', `logseq_db_${ctx.repo}`, '--root-dir', ctx.root, '--graphs-dir', ctx.graphsDir, '--lifecycle-dir', ctx.lifecycleDir, '--owner-source', owner,
@@ -832,22 +840,43 @@ async function startGraph({ storage, repo, script, owner = 'cli', createEmpty = 
       created = spawned;
       return spawned;
     });
+  try {
+    let record = await startOrJoin();
     // The wall clock jumps across system sleep, so budget only the time each poll observed.
-    let budget = 30000;
+    let budget = READY_BUDGET;
     let last = Date.now();
     for (;;) {
-      checkAdmission({ ...ctx, ...record });
-      if (!pidExists(record.pid)) fail('Worker exited before becoming ready', 'server-start-failed');
-      const runtime = readRuntime(ctx, record);
-      const port = runtime?.port || record.port;
-      if (port) {
-        try {
-          const value = await health(ctx, record, port, Math.max(1, Math.min(budget, HEALTH_PROBE_BUDGET)));
-          if (value.status === 'ready') return { ...value, generation: record.generation };
-        } catch (error) {
-          if (!ignorableDiscoveryError(error)) throw error;
-          if (budget <= 0) throw contextualError(error, { phase: 'startup-health', repo: ctx.repo, pid: record.pid, port });
+      const ticket = record.ticket;
+      const current = readJSON(ctx.stateFile);
+      requireAvailable(ctx, current, record.generation);
+      const stillRegistered = registered(current, record);
+      if (!stillRegistered || !pidExists(record.pid)) {
+        if (created || !revision)
+          fail(stillRegistered ? 'Worker exited before becoming ready' : 'Worker admission registration changed', 'server-start-failed');
+        // An upgrade may have replaced the worker while this caller was polling it.
+        // Rejoin under the lease so an explicit stop cannot cause a new spawn.
+        record = await startOrJoin(record);
+      } else {
+        const runtime = readRuntime(ctx, record);
+        const port = runtime?.port || record.port;
+        if (port) {
+          let value;
+          try {
+            value = await health(ctx, record, port, Math.max(1, Math.min(budget, HEALTH_PROBE_BUDGET)));
+          } catch (error) {
+            if (!ignorableDiscoveryError(error)) throw error;
+            if (budget <= 0) throw contextualError(error, { phase: 'startup-health', repo: ctx.repo, pid: record.pid, port });
+          }
+          if (value?.status === 'ready') {
+            if (created || !revision || value.revision === revision) return { ...value, generation: record.generation };
+            record = await startOrJoin(record, { ...record, port });
+          }
         }
+      }
+      if (record.ticket !== ticket) {
+        budget = READY_BUDGET;
+        last = Date.now();
+        continue;
       }
       if (budget <= 0) fail('Worker failed to become ready', 'server-start-failed');
       await sleep(50);

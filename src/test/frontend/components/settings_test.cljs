@@ -28,3 +28,13 @@
       (is (css-declares-no-drag? settings-css "\\.ls-app-no-drag"))
       (is (css-declares-no-drag? shui-css "\\.ui__select-content"))
       (is (css-declares-no-drag? shui-css "\\.ui__select-item")))))
+
+(deftest pat-graph-items-use-server-creation-eligibility
+  (let [graphs [{:GraphUUID "shared" :GraphName "Shared" :graph-ready-for-use? true}
+                {:GraphUUID "owned" :GraphName "Owned" :graph-ready-for-use? true}
+                {:GraphUUID "pending" :GraphName "Pending" :graph-ready-for-use? false}]
+        creatable-graphs [{:graph-id "owned" :graph-name "Owned"}]]
+    (is (= [{:value "owned" :label "Owned"}] (#'settings/pat-graph-items graphs creatable-graphs)))
+    (is (= [{:value "owned" :label "Owned"}] (#'settings/pat-graph-items [] creatable-graphs)))
+    (is (empty? (#'settings/pat-graph-items graphs [])))
+    (is (= ["shared" "owned"] (mapv :value (#'settings/pat-graph-items graphs nil))))))

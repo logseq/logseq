@@ -13,6 +13,95 @@
             [logseq.db.frontend.schema :as db-schema]
             [promesa.core :as p]))
 
+(defn- mock-headers
+  [header-map]
+  (let [headers (js/Headers.)]
+    (doseq [[k v] header-map]
+      (when (some? v)
+        (.set headers k (str v))))
+    headers))
+
+(defn- mock-ok-download-response
+  [{:keys [content-length content-encoding decoded-size]}]
+  (let [body (js/ArrayBuffer. decoded-size)]
+    #js {:ok true
+         :status 200
+         :headers (mock-headers (cond-> {}
+                                  (some? content-length) (assoc "content-length" content-length)
+                                  (some? content-encoding) (assoc "content-encoding" content-encoding)))
+         :arrayBuffer (fn [] (p/resolved body))}))
+
+(defn- asset-progress-events
+  [broadcasts asset-id]
+  (keep (fn [[event payload]]
+          (when (and (= :rtc-asset-upload-download-progress event)
+                     (= asset-id (:asset-id payload)))
+            (:progress payload)))
+        broadcasts))
+
+(defn- latest-asset-progress
+  [broadcasts asset-id]
+  (last (asset-progress-events broadcasts asset-id)))
+
+(defn- transfer-active?
+  "Same active-transfer rule as frontend.components.rtc.indicator/asset-transfer-counts."
+  [{:keys [direction loaded total]}]
+  (and (contains? #{:upload :download} direction)
+       (number? loaded)
+       (number? total)
+       (not= loaded total)))
+
+(defn- download-remote-asset-progress!
+  [{:keys [content-length content-encoding decoded-size write-error]}]
+  (let [repo "asset-download-progress-repo"
+        graph-id "graph-1"
+        asset-uuid (random-uuid)
+        asset-id (str asset-uuid)
+        broadcasts (atom [])
+        writes (atom [])
+        original-fetch js/fetch
+        db-sync-config @worker-state/*db-sync-config
+        result (fn [ok error]
+                 {:ok ok
+                  :error error
+                  :asset-id asset-id
+                  :progress (latest-asset-progress @broadcasts asset-id)
+                  :progress-events (vec (asset-progress-events @broadcasts asset-id))
+                  :writes @writes})]
+    (reset! worker-state/*db-sync-config
+            {:http-base "https://sync.example.test"})
+    (set! js/fetch
+          (fn [_url _opts]
+            (p/resolved (mock-ok-download-response
+                         {:content-length content-length
+                          :content-encoding content-encoding
+                          :decoded-size decoded-size}))))
+    (-> (p/with-redefs [sync-assets/graph-aes-key
+                        (fn [_repo _graph-id _fail-fast-f]
+                          (p/resolved nil))
+                        platform/current
+                        (fn [] {})
+                        platform/asset-write-bytes!
+                        (fn [_platform repo' file-name payload]
+                          (if write-error
+                            (p/rejected write-error)
+                            (do
+                              (swap! writes conj {:repo repo'
+                                                  :file-name file-name
+                                                  :byte-length (.-byteLength payload)})
+                              (p/resolved nil))))
+                        shared-service/broadcast-to-clients!
+                        (fn [event payload]
+                          (swap! broadcasts conj [event payload]))]
+          (sync-assets/download-remote-asset!
+           repo graph-id asset-uuid "png"))
+        (p/then (fn [_] (result true nil)))
+        (p/catch (fn [error] (result false error)))
+        (p/finally
+          (fn []
+            (set! js/fetch original-fetch)
+            (reset! worker-state/*db-sync-config db-sync-config))))))
+
 (defn- asset-conn
   [asset-uuid]
   (let [conn (d/create-conn db-schema/schema)]
@@ -195,11 +284,11 @@
                    {:http-base "https://sync.example.test"})
            (set! js/fetch
                  (fn [url opts]
-                   (reset! fetch-call*
-                           {:url url
-                            :body (.-body opts)})
-                   (p/resolved #js {:ok true
-                                     :status 200})))
+                   (if (= "POST" (.-method opts))
+                     (p/resolved (js/Response. "{\"mode\":\"proxy\"}"))
+                     (do
+                       (reset! fetch-call* {:url url :body (.-body opts)})
+                       (p/resolved (js/Response. nil))))))
            (-> (p/with-redefs [sync-assets/graph-aes-key
                                (fn [_repo _graph-id _fail-fast-f]
                                  (p/resolved "aes-key"))
@@ -346,6 +435,43 @@
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))
 
+(deftest pending-snapshot-assets-are-retried-without-waiting-for-the-transfer-test
+  (async done
+    (let [repo "snapshot-asset-repo"
+          graph-id "snapshot-asset-graph"
+          pending (atom graph-id)
+          calls (atom [])
+          first-started (p/deferred)
+          first-result (p/deferred)
+          cleared (p/deferred)]
+      (-> (p/with-redefs [platform/current (constantly {:env {:owner-source :electron}})
+                          client-op/get-pending-snapshot-assets (fn [_repo] @pending)
+                          client-op/clear-pending-snapshot-assets!
+                          (fn [repo' graph-id']
+                            (is (= [repo graph-id] [repo' graph-id']))
+                            (reset! pending nil)
+                            (p/resolve! cleared nil))
+                          sync-assets/download-missing-remote-assets!
+                          (fn [repo' graph-id']
+                            (if (= 1 (count (swap! calls conj [repo' graph-id'])))
+                              (do
+                                (p/resolve! first-started nil)
+                                first-result)
+                              (p/resolved {:failed 0})))]
+            (p/let [_ (is (nil? (sync-assets/resume-pending-snapshot-assets! repo graph-id)))
+                    _ (p/timeout first-started 1000)
+                    _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)
+                    _ (is (= [[repo graph-id]] @calls))
+                    _ (p/resolve! first-result {:failed 1})
+                    _ (p/delay 0)
+                    _ (is (= graph-id @pending))
+                    _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)
+                    _ (p/timeout cleared 1000)]
+              (is (= [[repo graph-id] [repo graph-id]] @calls))
+              (is (nil? @pending))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))
+
 (deftest download-remote-assets-if-missing-continues-past-failures-test
   (async done
          (let [repo "asset-prefetch-repo"
@@ -390,7 +516,116 @@
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))
 
-(deftest download-remote-assets-if-missing-bounds-download-concurrency-test
+(deftest download-remote-asset-clears-progress-when-content-length-is-compressed-size-test
+  (async done
+         (-> (p/let [gzip (download-remote-asset-progress!
+                           {:content-length 38
+                            :content-encoding "gzip"
+                            :decoded-size 3240})
+                     deflate (download-remote-asset-progress!
+                              {:content-length 38
+                               :content-encoding "deflate"
+                               :decoded-size 3240})]
+               (doseq [{:keys [ok progress progress-events writes]} [gzip deflate]]
+                 (is (true? ok))
+                 (is (= [{:direction :download :loaded 0 :total 38}
+                         {:direction :download :loaded 3240 :total 3240}]
+                        progress-events))
+                 (is (true? (transfer-active? (first progress-events))))
+                 (is (= {:direction :download :loaded 3240 :total 3240} progress))
+                 (is (false? (transfer-active? progress)))
+                 (is (= 1 (count writes)))
+                 (is (= 3240 (:byte-length (first writes))))))
+             (p/catch (fn [error]
+                        (is false (str "unexpected error: " error))))
+             (p/finally done))))
+
+(deftest download-remote-asset-keeps-compressed-download-active-until-body-arrives-test
+  (async done
+         (let [body-p (p/deferred)
+               started (p/deferred)
+               started? (atom false)
+               original-fetch js/fetch
+               db-sync-config @worker-state/*db-sync-config
+               repo "asset-download-progress-repo"
+               graph-id "graph-1"
+               asset-uuid (random-uuid)
+               asset-id (str asset-uuid)
+               broadcasts (atom [])]
+           (reset! worker-state/*db-sync-config
+                   {:http-base "https://sync.example.test"})
+           (set! js/fetch
+                 (fn [_url _opts]
+                   (p/resolved (doto (mock-ok-download-response
+                                      {:content-length 38
+                                       :content-encoding "gzip"
+                                       :decoded-size 3240})
+                                 (aset "arrayBuffer" (fn [] body-p))))))
+           (-> (p/with-redefs [sync-assets/graph-aes-key
+                               (fn [_repo _graph-id _fail-fast-f]
+                                 (p/resolved nil))
+                               platform/current
+                               (fn [] {})
+                               platform/asset-write-bytes!
+                               (fn [_platform _repo _file-name _payload]
+                                 (p/resolved nil))
+                               shared-service/broadcast-to-clients!
+                               (fn [event payload]
+                                 (swap! broadcasts conj [event payload])
+                                 (when (and (= :rtc-asset-upload-download-progress event)
+                                            (compare-and-set! started? false true))
+                                   (p/resolve! started true)))]
+                 (let [download-p (sync-assets/download-remote-asset!
+                                   repo graph-id asset-uuid "png")]
+                   (p/let [_ started
+                           in-flight (latest-asset-progress @broadcasts asset-id)
+                           _ (p/resolve! body-p (js/ArrayBuffer. 3240))
+                           _ download-p]
+                     {:in-flight in-flight
+                      :progress (latest-asset-progress @broadcasts asset-id)})))
+               (p/then (fn [{:keys [in-flight progress]}]
+                         (is (= {:direction :download :loaded 0 :total 38} in-flight))
+                         (is (true? (transfer-active? in-flight)))
+                         (is (= {:direction :download :loaded 3240 :total 3240} progress))
+                         (is (false? (transfer-active? progress)))))
+               (p/catch (fn [error]
+                          (is false (str "unexpected error: " error))))
+               (p/finally
+                 (fn []
+                   (set! js/fetch original-fetch)
+                   (reset! worker-state/*db-sync-config db-sync-config)
+                   (done)))))))
+
+(deftest download-remote-asset-clears-progress-for-uncompressed-and-missing-content-length-test
+  (async done
+         (-> (p/let [identity-encoding (download-remote-asset-progress!
+                                        {:content-length 3240
+                                         :decoded-size 3240})
+                     no-length (download-remote-asset-progress!
+                                {:decoded-size 3240})]
+               (doseq [{:keys [ok progress]} [identity-encoding no-length]]
+                 (is (true? ok))
+                 (is (= {:direction :download :loaded 3240 :total 3240} progress))
+                 (is (false? (transfer-active? progress)))))
+             (p/catch (fn [error]
+                        (is false (str "unexpected error: " error))))
+             (p/finally done))))
+
+(deftest download-remote-asset-clears-progress-when-write-fails-test
+  (async done
+         (-> (download-remote-asset-progress!
+              {:content-length 3240
+               :decoded-size 3240
+               :write-error (js/Error. "EACCES")})
+             (p/then (fn [{:keys [ok progress]}]
+                       (is (false? ok))
+                       (is (= {:direction :download :loaded 0 :total 0} progress))
+                       (is (false? (transfer-active? progress)))))
+             (p/catch (fn [error]
+                        (is false (str "unexpected error: " error))))
+             (p/finally done))))
+
+(deftest remote-asset-downloads-bound-concurrency-test
   (async done
          (let [repo "asset-prefetch-repo"
                graph-id "graph-1"
@@ -398,31 +633,36 @@
                                    {:asset-uuid (random-uuid)
                                     :asset-type "png"})
                                  (range 12))
+               conn (d/create-conn db-schema/schema)
                active-downloads (atom 0)
                max-active-downloads (atom 0)
-               download-calls (atom [])]
+               expected {:total 12 :downloaded 12 :skipped-existing 0 :failed 0}]
+           (ldb/transact! conn
+                          (into [{:db/ident :logseq.class/Asset}]
+                                (map (fn [{:keys [asset-uuid asset-type]}]
+                                       {:block/uuid asset-uuid
+                                        :block/tags #{:logseq.class/Asset}
+                                        :logseq.property.asset/type asset-type
+                                        :logseq.property.asset/remote-metadata {:type asset-type}}))
+                                candidates))
            (-> (p/with-redefs [platform/current (fn [] {})
+                               worker-state/get-datascript-conn (constantly conn)
                                platform/asset-stat
                                (fn [_platform _repo _file-name]
                                  (p/resolved nil))
                                sync-assets/download-remote-asset!
-                               (fn [repo' graph-id' asset-uuid asset-type]
-                                 (swap! download-calls conj [repo' graph-id' asset-uuid asset-type])
+                               (fn [_repo _graph-id _asset-uuid _asset-type]
                                  (let [active (swap! active-downloads inc)]
                                    (swap! max-active-downloads max active))
                                  (p/let [_ (p/delay 20)]
-                                   (swap! active-downloads dec)
-                                   nil))]
-                 (sync-assets/download-remote-assets-if-missing!
-                  repo graph-id candidates))
-               (p/then (fn [result]
-                         (is (= {:total 12
-                                 :downloaded 12
-                                 :skipped-existing 0
-                                 :failed 0}
-                                result))
-                         (is (= 12 (count @download-calls)))
-                         (is (= 10 @max-active-downloads))))
+                                   (swap! active-downloads dec)))]
+                 (p/let [snapshot (sync-assets/download-missing-remote-assets! repo graph-id)
+                         _ (is (= 4 @max-active-downloads))
+                         _ (reset! max-active-downloads 0)
+                         incremental (sync-assets/download-remote-assets-if-missing! repo graph-id candidates)]
+                   (is (= expected snapshot))
+                   (is (= expected incremental))
+                   (is (= 10 @max-active-downloads))))
                (p/catch (fn [error]
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))

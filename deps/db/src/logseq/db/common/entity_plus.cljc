@@ -84,9 +84,12 @@
     (identical? "db" (:kv/value (entity-memoized db :logseq.kv/db-type)))))
 
 (defn- get-journal-title
+  "Journal headings follow the current title-format, not the stored datom."
   [db e]
-  (date-time-util/int->journal-title (:block/journal-day e)
-                                     (:logseq.property.journal/title-format (entity-memoized db :logseq.class/Journal))))
+  (date-time-util/int->journal-title
+   (:block/journal-day e)
+   (or (:logseq.property.journal/title-format (entity-memoized db :logseq.class/Journal))
+       date-time-util/default-journal-title-formatter)))
 
 (defn- get-block-title
   [^Entity e k default-value]

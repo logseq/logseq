@@ -4,7 +4,6 @@
             [frontend.context.i18n :refer [t]]
             [frontend.state :as state]
             [frontend.ui :as ui]
-            [frontend.util :as util]
             [logseq.shui.hooks :as hooks]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]
@@ -57,70 +56,68 @@
                        (false? matched?))}
         (t :ui/submit))]]]))
 
+(defn- keep-enter-in-password-form
+  [^js event]
+  ;; The global shortcuts can cancel Enter's default form submission.
+  (when (= "Enter" (.-key event))
+    (.stopPropagation event)))
+
 (hsx/defc e2ee-request-password
   [password-promise]
-  (let [*password-input (hooks/use-ref nil)
-        [password set-password!] (hooks/use-state "")
-        on-submit (fn []
-                    (p/resolve! password-promise
-                                (-> (hooks/deref *password-input)
-                                    .-value))
-                    (shui/dialog-close!))]
+  (let [[password set-password!] (hooks/use-state "")
+        blank-password? (string/blank? password)]
     [:div.e2ee-password-modal-overlay
      [:div.e2ee-password-modal-content.flex.flex-col.gap-8.p-4
       [:div.text-2xl.font-medium (t :encryption/enter-password-title)]
-      [:div.flex.flex-col.gap-4
+      [:form.flex.flex-col.gap-4
+       {:on-key-down keep-enter-in-password-form
+        :on-submit (fn [^js event]
+                     (.preventDefault event)
+                     (when-not blank-password?
+                       (p/resolve! password-promise password)
+                       (shui/dialog-close!)))}
        (shui/toggle-password
-        {:ref *password-input
-         :value password
-         :on-key-press (fn [e]
-                         (when (= "Enter" (util/ekey e))
-                           (on-submit)))
+        {:value password
          :on-change (fn [e]
                       (set-password! (-> e .-target .-value)))})
        (shui/button
-        {:on-click on-submit
-         :disabled (string/blank? password)
-         :on-key-press (fn [e]
-                         (when (= "Enter" (util/ekey e))
-                           (on-submit)))}
+        {:type "submit"
+         :disabled blank-password?}
         (t :ui/submit))]]]))
 
 (hsx/defc e2ee-password-to-decrypt-private-key
   [encrypted-private-key private-key-promise]
-  (let [*password-input (hooks/use-ref nil)
-        [password set-password!] (hooks/use-state "")
+  (let [[password set-password!] (hooks/use-state "")
         [decrypt-fail? set-decrypt-fail!] (hooks/use-state false)
-        on-submit (fn []
-                    (->
-                     (p/let [entered-password (-> (hooks/deref *password-input)
-                                                  .-value)
-                             private-key (crypt/<decrypt-private-key entered-password encrypted-private-key)]
-                       (state/<invoke-db-worker :thread-api/save-e2ee-password entered-password)
-                       (p/resolve! private-key-promise private-key)
-                       (shui/dialog-close!))
-                     (p/catch (fn [e]
-                                (when (= "decrypt-private-key" (ex-message e))
-                                  (set-decrypt-fail! true))))))]
+        [submitting? set-submitting!] (hooks/use-state false)
+        submit-disabled? (or submitting? (string/blank? password))
+        on-submit (fn [^js event]
+                    (.preventDefault event)
+                    (when-not submit-disabled?
+                      (set-submitting! true)
+                      (->
+                       (p/let [private-key (crypt/<decrypt-private-key password encrypted-private-key)]
+                         (state/<invoke-db-worker :thread-api/save-e2ee-password password)
+                         (p/resolve! private-key-promise private-key)
+                         (shui/dialog-close!))
+                       (p/catch (fn [e]
+                                  (when (= "decrypt-private-key" (ex-message e))
+                                    (set-decrypt-fail! true))))
+                       (p/finally #(set-submitting! false)))))]
     [:div.e2ee-password-modal-overlay
      [:div.e2ee-password-modal-content.flex.flex-col.gap-8.p-4
       [:div.text-2xl.font-medium (t :encryption/enter-password-title)]
-      [:div.flex.flex-col.gap-4
+      [:form.flex.flex-col.gap-4
+       {:on-key-down keep-enter-in-password-form
+        :on-submit on-submit}
        [:div.flex.flex-col.gap-1
         (shui/toggle-password
-         {:ref *password-input
-          :value password
-          :on-key-press (fn [e]
-                          (when (= "Enter" (util/ekey e))
-                            (on-submit)))
+         {:value password
           :on-change (fn [e]
                        (set-decrypt-fail! false)
                        (set-password! (-> e .-target .-value)))})
         (when decrypt-fail? [:p.text-warning.text-sm (t :encryption/wrong-password)])]
        (shui/button
-        {:on-click on-submit
-         :disabled (string/blank? password)
-         :on-key-press (fn [e]
-                         (when (= "Enter" (util/ekey e))
-                           (on-submit)))}
+        {:type "submit"
+         :disabled submit-disabled?}
         (t :ui/submit))]]]))

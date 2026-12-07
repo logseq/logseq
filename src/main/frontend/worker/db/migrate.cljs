@@ -10,6 +10,7 @@
             [logseq.common.util :as common-util]
             [logseq.db :as ldb]
             [logseq.db.common.delete-blocks :as delete-blocks]
+            [logseq.db.common.journal :as db-journal]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.property :as db-property]
@@ -37,6 +38,17 @@
            {:db/id (:db/id page)
             :block/name (common-util/page-name-sanity-lc (:block/title page))})))
      pages)))
+
+(defn- backfill-journal-created-at
+  [db]
+  (keep (fn [{:keys [e]}]
+          (let [journal (d/entity db e)
+                updated-at (:block/updated-at journal)]
+            (when (and (nil? (:block/created-at journal))
+                       (int? updated-at)
+                       (ldb/journal? journal))
+              [:db/add e :block/created-at updated-at])))
+        (d/datoms db :avet :block/journal-day)))
 
 (defn delete-property
   [db property-key]
@@ -168,7 +180,11 @@
    ["65.34" {:fix db-order/missing-internal-page-parent-order-tx}]
    ["65.35" {:delete-properties [:block/scheduled :block/deadline :block/marker
                                  :block/priority :block/properties-text-values
-                                 :block/invalid-properties]}]])
+                                 :block/invalid-properties]}]
+   ["65.36" {:fix db-journal/title-format-tx}]
+   ["65.37" {:fix db-journal/title-format-tx}]
+   ["65.38" {:fix db-journal/title-format-tx}]
+   ["65.39" {:fix backfill-journal-created-at}]])
 
 (let [[major minor] (last (sort (map (comp (juxt :major :minor) db-schema/parse-schema-version first)
                                      schema-version->updates)))]
@@ -322,7 +338,7 @@
                                            (not (pos? (db-schema/compare-schema-version v* target-version))))
                                   [v updates])))
                             schema-version->updates)
-              result-ks [:tx-data :db-before :db-after :migrate-updates]
+              result-ks [:tx-data :tx-meta :db-before :db-after :migrate-updates]
               *upgrade-result-coll (atom [])]
           (println "DB schema migrated from" version-in-db)
           (doseq [[v m] updates]

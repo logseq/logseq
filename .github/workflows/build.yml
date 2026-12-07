@@ -65,6 +65,8 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - uses: ./.github/actions/reuse-clojure-tools
+
       - name: Clojure cache
         uses: actions/cache@v4
         id: clojure-deps
@@ -129,6 +131,8 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - uses: ./.github/actions/reuse-clojure-tools
+
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
         with:
@@ -179,6 +183,14 @@ jobs:
         with:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
+
+      - uses: ./.github/actions/reuse-clojure-tools
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-build-maven-v1-${{ github.job }}-java-${{ env.JAVA_VERSION }}-clojure-${{ env.CLOJURE_VERSION }}-babashka-${{ env.BABASHKA_VERSION }}-${{ hashFiles('**/deps.edn', '**/nbb.edn', '**/bb.edn') }}
 
       - name: Run clj-kondo lint
         run: clojure -M:clj-kondo --parallel --lint src
@@ -239,6 +251,14 @@ jobs:
         with:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
+
+      - uses: ./.github/actions/reuse-clojure-tools
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-build-maven-v1-${{ github.job }}-java-${{ env.JAVA_VERSION }}-clojure-${{ env.CLOJURE_VERSION }}-babashka-${{ env.BABASHKA_VERSION }}-${{ hashFiles('**/deps.edn', '**/nbb.edn', '**/bb.edn') }}
 
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3

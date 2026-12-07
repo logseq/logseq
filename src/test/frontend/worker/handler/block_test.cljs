@@ -4,6 +4,7 @@
             [frontend.util.entity :as entity]
             [frontend.worker.handler.block :as block-handler]
             [frontend.worker.handler.property :as property-handler]
+            [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
             [logseq.db.test.helper :as db-test]))
 
@@ -436,12 +437,16 @@
         (is (map? (:block.temp/positioned-properties block)))
         (is (not (contains? block :block.temp/property-keys)))))))
 
-(deftest canonical-block-uses-stored-journal-title-test
+(deftest canonical-block-uses-formatted-journal-title-test
   (when-let [canonical-block (canonical-block-api)]
     (let [conn (db-test/create-conn)
           page-uuid (random-uuid)
           journal-uuid (random-uuid)
-          journal-title "20260915"]
+          journal-day 20260915
+          stored-title "20260915"
+          formatted-title (date-time-util/int->journal-title
+                           journal-day
+                           date-time-util/default-journal-title-formatter)]
       (d/transact! conn
                    [{:db/id -1
                      :block/uuid page-uuid
@@ -451,17 +456,24 @@
                      :block/tags :logseq.class/Page}
                     {:block/uuid journal-uuid
                      :block/tx-id 1
-                     :block/title journal-title
-                     :block/name journal-title
-                     :block/journal-day 20260915
+                     :block/title stored-title
+                     :block/name stored-title
+                     :block/journal-day journal-day
                      :block/tags :logseq.class/Journal
                      :block/refs [-1]}])
       (let [block (canonical-block @conn
                                    (d/entity @conn [:block/uuid journal-uuid]))]
-        (is (= journal-title (:block/title block)))
-        (is (= journal-title (:block/raw-title block)))
+        (is (= formatted-title (:block/title block)))
+        (is (= formatted-title (:block/raw-title block)))
         (is (nil? (:block/refs block))
-            "Journal table rows keep the stored date title and skip Entity ref walks.")))))
+            "Journal table rows use the formatted heading and skip Entity ref walks."))
+      (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd"]])
+      (let [block (canonical-block @conn
+                                   (d/entity @conn [:block/uuid journal-uuid]))]
+        (is (= stored-title (:v (first (d/datoms @conn :eavt (:db/id (d/entity @conn [:block/uuid journal-uuid])) :block/title)))))
+        (is (= "2026-09-15" (:block/title block))
+            "snapshots follow the new preferred date format even when the stored datom is stale")
+        (is (= "2026-09-15" (:block/raw-title block)))))))
 
 (deftest canonical-block-full-replacement-drops-retracted-attributes-test
   (when-let [canonical-block (canonical-block-api)]

@@ -6,6 +6,7 @@
             [frontend.worker.sync :as sync]
             [frontend.worker.sync.client-op :as client-op]
             [frontend.worker.sync.util :as sync-util]
+            [logseq.common.util :as common-util]
             [promesa.core :as p]))
 
 (deftest start-reconnects-closed-ws-with-stale-open-state-test
@@ -151,6 +152,54 @@
           (reset! worker-state/*db-sync-client prev-client)
           (set! js/setInterval original-set-interval)
           (set! js/clearInterval original-clear-interval))))))
+
+(deftest stale-loop-closes-ws-stuck-connecting-test
+  ;; A handshake that never completes (e.g. the machine slept mid-connect)
+  ;; leaves the socket CONNECTING with no error or close event.
+  (let [interval-f* (atom nil)
+        now* (atom 1000000)
+        close-calls (atom 0)
+        original-set-interval js/setInterval
+        prev-client @worker-state/*db-sync-client
+        prev-platform (try
+                        (platform/current)
+                        (catch :default _ nil))
+        client (assoc (#'sync/ensure-client-state! "stale-repo")
+                      :graph-id "graph-1"
+                      ;; the previous socket's last message was long ago
+                      :last-ws-message-ts (atom 0))]
+    (set! js/setInterval
+          (fn [f _ms]
+            (reset! interval-f* f)
+            :interval-id))
+    (platform/set-platform!
+     {:env {:runtime :node}
+      :storage {}
+      :kv {}
+      :broadcast {}
+      :websocket {:connect (fn [_url]
+                             #js {:readyState 0
+                                  :close (fn [] (swap! close-calls inc))})}
+      :crypto {}
+      :timers {}
+      :sqlite {}})
+    (with-redefs [common-util/time-ms (fn [] @now*)]
+      (try
+        (reset! worker-state/*db-sync-client
+                (#'sync/connect! "stale-repo" client "wss://sync.example.test/sync/graph-1" "token"))
+        (swap! now* + 30000)
+        (@interval-f*)
+        (is (zero? @close-calls)
+            "a socket that started connecting 30s ago is left alone")
+        (swap! now* + 31000)
+        (@interval-f*)
+        (is (= 1 @close-calls)
+            "a socket still connecting after the timeout is closed, so onclose reconnects")
+        (finally
+          (reset! worker-state/*db-sync-client prev-client)
+          (set! js/setInterval original-set-interval)
+          (when prev-platform
+            (platform/set-platform! prev-platform)))))))
 
 (deftest ws-close-clears-inflight-before-reconnect-test
   (let [broadcasts (atom [])

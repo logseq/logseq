@@ -303,7 +303,7 @@
                        body (json-body response)]
                  (is (= 500 (.-status response)))
                  (is (= "server error" (:error body)))
-                 (is (string? (:debug-message body))))
+                 (is (= #{:error} (set (keys body)))))
                (p/then (fn [] (done)))
                (p/catch (fn [error]
                           (is false (str "handle-http rejected: " error))
@@ -1319,7 +1319,7 @@
                                                self (upload-request "broken.pdf" "Broken" 4
                                                                     (apply str (repeat 64 "b")))))
                             oversized-response (sync-handler/handle-http
-                                                self (upload-request "huge.zip" "Huge" 104857601
+                                                self (upload-request "huge.zip" "Huge" 209715201
                                                                      (apply str (repeat 64 "c"))))]
                      (is (= 201 (.-status create-response)))
                      (is (= "Photo" (:title create-body)))
@@ -1756,27 +1756,44 @@
               self #js {:sql sql :conn conn :schema-ready true
                         :env #js {"DB_SYNC_SNAPSHOT_STREAM_GZIP" "false"}}
               block-id (random-uuid)
-              entry {:tx-id (random-uuid) :outliner-op :save-block
-                     :tx (protocol/tx->transit [{:block/uuid block-id :block/title "Snapshot content"}])}
-              accepted (with-redefs [ws/broadcast! (fn [& _] nil)]
-                         (sync-handler/handle-tx-batch! self nil [entry] 0))
+              apply! (fn [t title]
+                       (apply-batch-with-t!
+                        self t [{:tx-id (random-uuid) :outliner-op :save-block
+                                 :tx (protocol/tx->transit [{:block/uuid block-id :block/title title}])}]))
+              row-count (fn []
+                          (.-n (first (common/get-sql-rows
+                                       (common/sql-exec sql "select count(*) as n from kvs")))))
+              accepted (apply! 0 "Before download")
               {:keys [request]} (request-url)]
-          (-> (p/let [legacy-pull (sync-handler/handle-http self (js/Request. "http://localhost/sync/graph-1/pull?since=0"))
+          (-> (p/with-redefs [sync-handler/snapshot-download-batch-size 1
+                              sync-handler/kvs-collection-interval 1]
+                (p/let [legacy-pull (sync-handler/handle-http self (js/Request. "http://localhost/sync/graph-1/pull?since=0"))
                       legacy-body (json-body legacy-pull)
                       response (sync-handler/handle-http self request)
                       body (json-body response)
+                      at-stream-start (apply! 1 "Snapshot content")
                       snapshot-response (sync-handler/handle-http self (js/Request. (:url body)))
+                      snapshot-t (js/Number (.get (.-headers snapshot-response) "x-snapshot-t"))
+                      newer (apply! 2 "After stream started")
                       payload (.arrayBuffer snapshot-response)
-                      rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))]
-                (is (= 200 (.-status response)))
-                (is (= 1 (:t accepted) (:t body)))
-                (is (= 1 (:t legacy-body)))
-                (is (= "stream/graph-1.snapshot" (:key body)))
-                (is (= 200 (.-status snapshot-response)))
-                (is (empty? (:txs (sync-handler/pull-response self (:t body))))
-                    "A new download starts after the snapshot's journal position")
-                (is (= (#'sync-handler/fetch-snapshot-kvs-rows sql -1 10000) rows))
-                (is (= "Snapshot content" (:block/title (d/entity @conn [:block/uuid block-id])))))
+                      rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))
+                      followup (sync-handler/handle-http self (js/Request. (:url body)))
+                      _ (.arrayBuffer followup)]
+                  (is (= 200 (.-status response) (.-status snapshot-response)))
+                  (is (= 1 (:t accepted) (:t body) (:t legacy-body)))
+                  (is (= 2 (:t at-stream-start) snapshot-t))
+                  (is (= 3 (:t newer)))
+                  (is (= "stream/graph-1.snapshot" (:key body)))
+                  (is (= 1 (count (:txs (sync-handler/pull-response self snapshot-t)))))
+                  (is (= "After stream started" (:block/title (d/entity @conn [:block/uuid block-id]))))
+                  (is (= (row-count) (js/Number (.get (.-headers followup) "x-snapshot-row-count"))))
+                  (with-memory-sql
+                    (fn [downloaded-sql]
+                      (storage/init-schema! downloaded-sql)
+                      (#'sync-handler/import-snapshot-rows! downloaded-sql "kvs" rows)
+                      (is (= "Snapshot content"
+                             (:block/title
+                              (d/entity @(storage/open-conn downloaded-sql) [:block/uuid block-id]))))))))
               (p/catch (fn [error] (is false (str error))))
               (p/finally done)))))))
 
@@ -1857,9 +1874,9 @@
            (aset js/globalThis
                  "CompressionStream"
                  (passthrough-compression-stream-constructor))
-           (-> (p/with-redefs [sync-handler/fetch-snapshot-kvs-rows (fn [_sql last-addr _limit]
-                                                                      (if (neg? last-addr) rows []))
-                               sync-handler/snapshot-row-count (fn [_sql] (count rows))]
+           (-> (p/with-redefs [storage/snapshot-index (fn [_sql]
+                                                       {:metadata-rows [(first rows)] :node-addresses [2]})
+                               storage/snapshot-node-rows (fn [_sql _addresses] [(second rows)])]
                  (p/let [resp (sync-handler/handle-http self request)
                          encoding (.get (.-headers resp) "content-encoding")
                          content-type (.get (.-headers resp) "content-type")
@@ -1898,9 +1915,9 @@
                          :schema-ready true
                          :sql sql}
                {:keys [request]} (request-url "/sync/graph-1/snapshot/stream?graph-id=graph-1")]
-           (-> (p/with-redefs [sync-handler/fetch-snapshot-kvs-rows (fn [_sql last-addr _limit]
-                                                                      (if (neg? last-addr) rows []))
-                               sync-handler/snapshot-row-count (fn [_sql] (count rows))]
+           (-> (p/with-redefs [storage/snapshot-index (fn [_sql]
+                                                       {:metadata-rows [(first rows)] :node-addresses [2]})
+                               storage/snapshot-node-rows (fn [_sql _addresses] [(second rows)])]
                  (p/let [resp (sync-handler/handle-http self request)
                          encoding (.get (.-headers resp) "content-encoding")
                          content-type (.get (.-headers resp) "content-type")
@@ -2138,6 +2155,73 @@
       (is (nil? (d/entity @conn [:block/uuid parent-uuid])))
       (is (nil? (d/entity @conn [:block/uuid child-uuid])))
       (is (nil? (d/entity @conn [:block/uuid property-value-uuid]))))))
+
+(deftest tx-batch-delete-blocks-keeps-children-moved-out-of-deleted-block-test
+  (doseq [move-form [:lookup :map-tempid :vector-tempid :large-delete-first]]
+    (testing (name move-form)
+      (with-memory-sql
+        (fn [sql]
+          (let [conn (storage/open-conn sql)
+                self #js {:sql sql :conn conn :schema-ready true}
+                page-uuid (random-uuid)
+                prev-uuid (random-uuid)
+                merged-uuid (random-uuid)
+                moved-uuid (random-uuid)
+                grandchild-uuid (random-uuid)
+                concurrent-child-uuid (random-uuid)
+                now 1783043128375
+                block (fn [uuid parent-uuid order]
+                        {:block/uuid uuid
+                         :block/title (str uuid)
+                         :block/parent [:block/uuid parent-uuid]
+                         :block/page [:block/uuid page-uuid]
+                         :block/order order
+                         :block/created-at now
+                         :block/updated-at now})
+                page-ref [:block/uuid page-uuid]
+                prev-ref [:block/uuid prev-uuid]
+                moved-ref [:block/uuid moved-uuid]
+                delete-op [:db/retractEntity [:block/uuid merged-uuid]]
+                move-op [:db/add moved-ref :block/parent prev-ref 537866038]
+                tx-data (case move-form
+                          :lookup [[:db/retract page-ref :block/updated-at now 537866038]
+                                   [:db/add page-ref :block/updated-at (inc now) 537866038]
+                                   move-op
+                                   delete-op]
+                          :map-tempid [{:db/id "moved" :block/uuid moved-uuid :block/parent prev-ref}
+                                       delete-op]
+                          :vector-tempid [[:db/add "moved" :block/uuid moved-uuid]
+                                          [:db/add "moved" :block/parent prev-ref]
+                                          delete-op]
+                          :large-delete-first (conj (into [delete-op]
+                                                          (map (fn [offset]
+                                                                 [:db/add page-ref :block/updated-at (+ now offset)]))
+                                                          (range 1 525))
+                                                    move-op))
+                upload! (fn [outliner-op tx]
+                          (with-redefs [ws/broadcast! (fn [& _] nil)]
+                            (sync-handler/handle-tx-batch!
+                             self nil [{:tx (protocol/tx->transit tx) :outliner-op outliner-op}]
+                             (storage/get-t sql))))]
+            (d/transact! conn [{:block/uuid page-uuid
+                               :block/name "merge-into-prev-page"
+                               :block/title "merge-into-prev-page"
+                               :block/created-at now
+                               :block/updated-at now}
+                              (block prev-uuid page-uuid "a0")
+                              (block merged-uuid page-uuid "a1")
+                              (block moved-uuid merged-uuid "a0")
+                              (block grandchild-uuid moved-uuid "a0")
+                              ;; Attached on the server only, unknown to the deleting client.
+                              (block concurrent-child-uuid merged-uuid "a1")])
+            (is (= "tx/batch/ok" (:type (upload! :delete-blocks tx-data))))
+            (is (nil? (d/entity @conn [:block/uuid merged-uuid])))
+            (is (nil? (d/entity @conn [:block/uuid concurrent-child-uuid])))
+            (is (= prev-uuid (-> (d/entity @conn moved-ref) :block/parent :block/uuid)))
+            (is (= page-uuid (-> (d/entity @conn moved-ref) :block/page :block/uuid)))
+            (is (= moved-uuid (-> (d/entity @conn [:block/uuid grandchild-uuid]) :block/parent :block/uuid)))
+            (is (= "tx/batch/ok" (:type (upload! :save-block [[:db/add moved-ref :block/title "edited"]]))))
+            (is (= "edited" (:block/title (d/entity @conn moved-ref))))))))))
 
 (deftest tx-batch-keeps-created-by-ref-lookup-payload-test
   (testing "created-by lookup payload is preserved for save-block tx"

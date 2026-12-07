@@ -2,6 +2,7 @@
   (:require [cljs.test :refer [deftest is async]]
             [clojure.string :as string]
             [frontend.config :as config]
+            [frontend.db.persist :as db-persist]
             [frontend.handler.db-based.sync :as db-sync]
             [frontend.persist-db :as persist-db]
             [frontend.handler.repo :as repo-handler]
@@ -18,6 +19,38 @@
   (is (= {:email "user@example.com"}
          (#'db-sync/coerce-http-request :graph-members/create
                                         {:email "user@example.com"}))))
+
+(deftest remote-graph-list-is-isolated-across-account-switch-test
+  (async done
+    (let [previous-state (state/get-state)
+          response (p/deferred)
+          requested (p/deferred)
+          graph {:graph-id "graph-id" :graph-name "Sample" :role "manager"}
+          local-repo {:url "logseq_db_Local" :root "Local"}]
+      (state/set-auth-id-token "account-a")
+      (-> (p/with-redefs [db-sync/http-base (constantly "https://sync.example.com")
+                          user-handler/<ensure-id&access-token! #(p/resolved nil)
+                          repo-handler/get-repos #(p/resolved [local-repo])
+                          db-sync/fetch-json
+                          (fn [& _]
+                            (p/resolve! requested nil)
+                            response)]
+            (let [request (db-sync/<get-remote-graphs)]
+              (p/let [_ requested]
+                (state/set-state! :rtc/graphs [{:url "logseq_db_Sample"}])
+                (state/set-repos! [local-repo {:url "logseq_db_Sample" :remote? true}])
+                (state/set-auth-id-token nil)
+                (state/set-auth-id-token "account-b")
+                (is (empty? (state/get-rtc-graphs)))
+                (is (= [local-repo] (state/get-repos)))
+                (p/resolve! response {:graphs [graph]})
+                (p/let [_ request]
+                  (is (empty? (state/get-rtc-graphs)))
+                  (is (= [local-repo] (state/get-repos)))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (state/replace-state! previous-state)
+                       (finish-async-test! done)))))))
 
 (deftest remove-member-request-test
   (async done
@@ -492,7 +525,9 @@
   (async done
          (let [graphs-state (atom nil)
                worker-prev @state/*db-worker
+               state-prev (state/get-state)
                ensure-calls (atom [])]
+           (state/set-auth-id-token "id-token-1")
            (reset! state/*db-worker :worker)
            (-> (p/with-redefs [db-sync/http-base (fn [] "http://base")
                                user-handler/<ensure-id&access-token! (fn [] (p/resolved true))
@@ -525,12 +560,15 @@
                           (is false (str error))
                           (finish-async-test! done)))
                (p/finally (fn []
-                            (reset! state/*db-worker worker-prev)))))))
+                            (reset! state/*db-worker worker-prev)
+                            (state/replace-state! state-prev)))))))
 
 (deftest get-remote-graphs-ensures-user-rsa-keys-when-server-missing-test
   (async done
          (let [worker-prev @state/*db-worker
+               state-prev (state/get-state)
                ensure-calls (atom [])]
+           (state/set-auth-id-token "id-token-1")
            (reset! state/*db-worker :worker)
            (-> (p/with-redefs [db-sync/http-base (fn [] "http://base")
                                user-handler/<ensure-id&access-token! (fn [] (p/resolved true))
@@ -555,16 +593,17 @@
                           (is false (str error))
                           (finish-async-test! done)))
                (p/finally (fn []
-                            (reset! state/*db-worker worker-prev)))))))
+                            (reset! state/*db-worker worker-prev)
+                            (state/replace-state! state-prev)))))))
 
 (deftest get-remote-graphs-syncs-auth-before-ensuring-user-rsa-keys-test
   (async done
          (let [worker-prev @state/*db-worker
                state-prev (state/get-state)
                worker-calls (atom [])]
+           (state/set-auth-id-token "id-token-1")
            (reset! state/*db-worker :worker)
            (state/swap-state! assoc
-                  :auth/id-token "id-token-1"
                   :auth/access-token "access-token-1"
                   :auth/refresh-token "refresh-token-1"
                   :auth/oauth-token-url "http://oauth/token"
@@ -687,9 +726,10 @@
                           (is false (str error))
                           (finish-async-test! done)))))))
 
-(deftest rtc-download-graph-downloads-missing-assets-on-electron-test
+(deftest rtc-download-graph-downloads-missing-assets-in-background-on-electron-test
   (async done
-         (let [worker-calls (atom [])]
+         (let [worker-calls (atom [])
+               asset-download (p/deferred)]
            (-> (p/with-redefs [db-sync/http-base (fn [] "http://base")
                                user-handler/<ensure-id&access-token! (fn []
                                                                        (p/resolved true))
@@ -698,21 +738,54 @@
                                                              (p/resolved {:schema {}}))
                                state/<invoke-db-worker (fn [& args]
                                                          (swap! worker-calls conj args)
-                                                         (p/resolved :ok))
+                                                         (if (= :thread-api/db-sync-download-missing-assets (first args))
+                                                           asset-download
+                                                           (p/resolved :ok)))
                                state/pub-event! (fn [& _] nil)
                                state/set-state! (fn [& _] nil)]
-                 (db-sync/<rtc-download-graph! "db1" "graph-1" false))
-               (p/then (fn [_]
+                 (p/timeout (db-sync/<rtc-download-graph! "db1" "graph-1" false) 1000))
+               (p/then (fn [downloaded?]
+                         (is (true? downloaded?))
                          (is (= [:thread-api/sync-app-state
                                  :thread-api/db-sync-download-graph-by-id
                                  :thread-api/db-sync-download-missing-assets]
                                 (mapv first @worker-calls)))
                          (is (= ["logseq_db_db1" "graph-1"]
-                                (rest (nth @worker-calls 2))))
-                         (finish-async-test! done)))
+                                (rest (nth @worker-calls 2))))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (finish-async-test! done)))))))
+                          (is false (str error))))
+               (p/finally (fn []
+                            (p/resolve! asset-download nil)
+                            (finish-async-test! done)))))))
+
+(deftest failed-desktop-download-removes-only-the-created-graph-and-reopens-current-graph
+  (async done
+    (let [calls (atom [])
+          download-error (ex-info "invalid-e2ee-password" {})]
+      (-> (p/with-redefs [db-sync/http-base (constantly "http://base")
+                          user-handler/<ensure-id&access-token! #(p/resolved true)
+                          util/electron? (constantly true)
+                          persist-db/<open-and-fetch-schema (fn [_repo {:keys [on-created]}]
+                                                             (on-created {:generation "download-generation"})
+                                                             (p/resolved {:schema {}}))
+                          db-persist/delete-graph! (fn [repo ownership]
+                                                     (swap! calls conj [:delete repo ownership])
+                                                     (p/resolved nil))
+                          state/<invoke-db-worker (fn [op & _]
+                                                    (if (= op :thread-api/db-sync-download-graph-by-id)
+                                                      (p/rejected download-error)
+                                                      (p/resolved nil)))
+                          state/get-current-repo (constantly "logseq_db_existing")
+                          state/pub-event! (fn [event] (swap! calls conj event))
+                          state/set-state! (fn [& _] nil)]
+            (-> (db-sync/<rtc-download-graph! "download" "graph-1" true)
+                (p/then (fn [_] (is false "Expected download failure")))
+                (p/catch (fn [error]
+                           (is (identical? download-error error))
+                           (is (= [[:delete "logseq_db_download" {:generation "download-generation"}]
+                                   [:graph/switch "logseq_db_existing"]]
+                                  (rest @calls)))))))
+          (p/finally (fn [] (finish-async-test! done)))))))
 
 (deftest rtc-download-graph-skips-runtime-rebind-outside-electron-test
   (async done

@@ -81,6 +81,29 @@
       (is (nil? (d/entity db 4)))
       (is (nil? (d/entity db 5))))))
 
+(deftest sanitize-delete-blocks-keeps-descendants-moved-out-test
+  (let [conn (hierarchy-conn)
+        delete-opts {:drop-missing-retract-ops? true
+                     :drop-ops-targeting-retracted-entities? true
+                     :retract-touched-descendants? true}]
+    (testing "a child moved out of the deleted block in the same tx keeps its subtree"
+      (let [sanitized (tx-sanitize/sanitize-tx @conn
+                                               [[:db/add 4 :block/parent 2] [:db/retractEntity 3]]
+                                               delete-opts)
+            db (:db-after (d/with @conn sanitized))]
+        (is (nil? (d/entity db 3)))
+        (is (= 2 (-> (d/entity db 4) :block/parent :db/id)))
+        (is (= 2 (-> (d/entity db 4) :block/page :db/id)))
+        (is (= 4 (-> (d/entity db 5) :block/parent :db/id)))))
+    (testing "a child only stamped by the delete tx is still retracted"
+      (let [sanitized (tx-sanitize/sanitize-tx @conn
+                                               [[:db/add 4 :block/updated-at 1] [:db/retractEntity 3]]
+                                               delete-opts)
+            db (:db-after (d/with @conn sanitized))]
+        (is (nil? (d/entity db 3)))
+        (is (nil? (d/entity db 4)))
+        (is (nil? (d/entity db 5)))))))
+
 (deftest sanitize-tx-drops-migration-deleted-attrs-test
   (testing "remote txs from older clients should not reintroduce attrs deleted by client migrations"
     (let [conn (db-test/create-conn)

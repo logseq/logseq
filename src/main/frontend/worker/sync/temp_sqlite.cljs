@@ -1,5 +1,5 @@
 (ns frontend.worker.sync.temp-sqlite
-  "Temporary sqlite helpers for db sync uploads."
+  "Temporary SQLite helpers for sync snapshots."
   (:require [cljs-bean.core :as bean]
             [datascript.core :as d]
             [datascript.storage :refer [IStorage]]
@@ -55,38 +55,44 @@
     (-restore [_ addr]
       (restore-data-from-addr db addr))))
 
-(defn <create-temp-sqlite-db!
-  []
-  (if-let [sqlite @worker-state/*sqlite]
-    (let [current-platform (platform/current)]
-      (p/let [pool (platform/install-storage-pool current-platform sqlite upload-temp-pool-name)
-              path (platform/resolve-db-path current-platform upload-temp-pool-name pool "/upload.sqlite")
-              db (platform/sqlite-open current-platform
-                                       {:sqlite sqlite
-                                        :pool pool
-                                        :path path
-                                        :mode "c"})]
-        (common-sqlite/create-kvs-table! db)
-        {:db db
-         :pool pool
-         :path path}))
-    (fail-fast :db-sync/missing-field {:field :sqlite})))
-
-(defn <create-temp-sqlite-conn
-  [schema datoms]
-  (p/let [{:keys [db path pool]} (<create-temp-sqlite-db!)
-          storage (new-temp-sqlite-storage db)
-          conn (d/conn-from-datoms datoms schema {:storage storage})]
-    {:db db
-     :conn conn
-     :pool pool
-     :path path}))
-
-(defn cleanup-temp-sqlite!
+(defn <cleanup-temp-sqlite!
   [{:keys [db conn pool]}]
   (when conn
     (reset! conn nil))
-  (when db
-    (.close db))
-  (when pool
-    (platform/remove-storage-pool! (platform/current) pool)))
+  (-> (p/do!
+       (when db
+         (.close db)))
+      (p/finally (fn []
+                   (when pool
+                     (platform/remove-storage-pool! (platform/current) pool))))))
+
+(defn <create-temp-sqlite-db!
+  ([] (<create-temp-sqlite-db! upload-temp-pool-name "/upload.sqlite"))
+  ([pool-name filename]
+   (if-let [sqlite @worker-state/*sqlite]
+     (let [current-platform (platform/current)
+           db* (volatile! nil)]
+       (p/let [pool (platform/install-temp-storage-pool current-platform sqlite pool-name)]
+         (-> (p/let [path (platform/resolve-db-path current-platform pool-name pool filename)
+                     db (platform/sqlite-open current-platform
+                                              {:sqlite sqlite
+                                               :pool pool
+                                               :path path
+                                               :mode "c"})]
+               (vreset! db* db)
+               (common-sqlite/create-kvs-table! db)
+               {:db db :pool pool :path path})
+             (p/catch (fn [error]
+                        (p/let [_ (<cleanup-temp-sqlite! {:db @db* :pool pool})]
+                          (throw error)))))))
+     (fail-fast :db-sync/missing-field {:field :sqlite}))))
+
+(defn <create-temp-sqlite-conn
+  [schema datoms]
+  (p/let [{:keys [db] :as temp} (<create-temp-sqlite-db!)]
+    (-> (p/let [storage (new-temp-sqlite-storage db)
+                conn (d/conn-from-datoms datoms schema {:storage storage})]
+          (assoc temp :conn conn))
+        (p/catch (fn [error]
+                   (p/let [_ (<cleanup-temp-sqlite! temp)]
+                     (throw error)))))))

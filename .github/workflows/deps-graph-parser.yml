@@ -66,6 +66,8 @@ jobs:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
 
+      - uses: ./.github/actions/reuse-clojure-tools
+
       - name: Clojure cache
         uses: actions/cache@v4
         id: clojure-deps
@@ -108,6 +110,8 @@ jobs:
         with:
           cli: ${{ env.CLOJURE_VERSION }}
           bb: ${{ env.BABASHKA_VERSION }}
+
+      - uses: ./.github/actions/reuse-clojure-tools
 
       - name: Run clj-kondo lint
         run: clojure -M:clj-kondo --parallel --lint src test

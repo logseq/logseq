@@ -47,6 +47,31 @@
       (is (= (:db/id parent) (:db/id (:block/parent property-value))))
       (is (some #(= [:db/retractEntity (:db/id property-value)] %) expanded)))))
 
+(deftest delete-blocks-keeps-children-moved-out-in-same-tx
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks
+               [{:page {:block/title "Page"}
+                 :blocks [{:block/title "Prev"}
+                          {:block/title "Merged"
+                           :build/children [{:block/title "Moved"
+                                             :build/children [{:block/title "Grandchild"}]}]}]}]})
+        id-of #(:db/id (db-test/find-block-by-content @conn %))
+        [prev merged moved grandchild] (map id-of ["Prev" "Merged" "Moved" "Grandchild"])
+        retracted-ids (fn [txs]
+                        (->> (delete-blocks/expand-delete-blocks-tx @conn txs {:outliner-op :delete-blocks})
+                             (keep (fn [tx]
+                                     (when (and (vector? tx) (= :db/retractEntity (first tx)))
+                                       (second tx))))
+                             set))]
+    (testing "merging a block into its previous sibling keeps the children it moves there"
+      (is (= #{merged}
+             (retracted-ids [[:db/add moved :block/parent prev]
+                             [:db/retractEntity merged]]))))
+    (testing "a child only stamped by the delete tx is still deleted with its subtree"
+      (is (= #{merged moved grandchild}
+             (retracted-ids [[:db/add moved :block/updated-at 1]
+                             [:db/retractEntity merged]]))))))
+
 (deftest delete-blocks-removes-history-with-ref-value
   (testing "property history entries referencing a deleted block are retracted"
     (let [conn (db-test/create-conn-with-blocks

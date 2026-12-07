@@ -5,6 +5,7 @@
             [datascript.core :as d]
             [frontend.worker-common.util :as worker-util]
             [frontend.worker.commands :as commands]
+            [frontend.worker.plain-value :as worker-plain]
             [frontend.worker.render-affected-keys :as render-affected-keys]
             [frontend.worker.state :as worker-state]
             [logseq.common.util :as common-util]
@@ -13,6 +14,7 @@
             [logseq.common.uuid :as common-uuid]
             [logseq.db :as ldb]
             [logseq.db.common.entity-plus :as entity-plus]
+            [logseq.db.common.journal :as db-journal]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.property.build :as db-property-build]
@@ -278,14 +280,15 @@
            (when (or page-tag-update? move-to-library? move-under-page?)
              (let [block-before (d/entity db-before id)
                    block-after (d/entity db-after id)
-                   ;; When a block becomes a page its descendant blocks still point
-                   ;; :block/page at the old page; re-point them at the new page.
-                   children-page-tx (fn []
+                   ;; Re-point descendant :block/page at the surviving page.
+                   ;; block->page / move-to-library: descendants still point at the
+                   ;; old page. page->block: they still point at the demoted page.
+                   children-page-tx (fn [page-id]
                                       (keep (fn [child-id]
                                               (let [child (d/entity db-after child-id)]
                                                 (when (and child (not (ldb/page? child)))
                                                   {:db/id child-id
-                                                   :block/page id})))
+                                                   :block/page page-id})))
                                             (ldb/get-block-full-children-ids db-after id)))]
                (when block-after
                  (cond
@@ -296,7 +299,7 @@
                       :block/name (common-util/page-name-sanity-lc (:block/title block-after))
                       :block/tags :logseq.class/Page}
                      [:db/retract id :block/page]]
-                    (children-page-tx))
+                    (children-page-tx id))
 
                    ;; page moved under another page
                    (and move-under-page? (ldb/internal-page? block-after))
@@ -318,7 +321,7 @@
                                     (when (or (ldb/class? block-parent) (ldb/property? block-parent))
                                       [[:db/retract id :block/parent]
                                        [:db/retract id :block/order]]))]
-                     (concat ->page-tx (move-parent-to-library-tx block-parent) (children-page-tx)))
+                     (concat ->page-tx (move-parent-to-library-tx block-parent) (children-page-tx id)))
 
                    ;; page->block
                    (and block-before (not (:added datom)) (ldb/internal-page? block-before))
@@ -329,8 +332,10 @@
                                            parent
                                            (recur (:block/parent parent)))))]
                      (when parent-page
-                       [[:db/retract id :block/name]
-                        [:db/add id :block/page (:db/id parent-page)]]))))))))
+                       (concat
+                        [[:db/retract id :block/name]
+                         [:db/add id :block/page (:db/id parent-page)]]
+                        (children-page-tx (:db/id parent-page)))))))))))
        tx-data))))
 
 (defn- add-missing-properties-to-typed-display-blocks
@@ -471,7 +476,8 @@
                      [:db/add e :logseq.property/created-by-ref created-by-id]))))
              tx-data)]
         (cond->> add-created-by-tx-data
-          (nil? created-by-ent) (cons created-by-block))))))
+          (and (nil? created-by-ent) (seq add-created-by-tx-data))
+          (cons created-by-block))))))
 
 (defn- revert-disallowed-changes
   [{:keys [tx-meta tx-data db-before db-after]}]
@@ -542,7 +548,12 @@
         display-blocks-tx-data (add-missing-properties-to-typed-display-blocks db-after tx-data tx-meta)
         ensure-query-tx-data (ensure-query-property-on-tag-additions tx-report)
         ensure-comments-tx-data (ensure-comments-blocks-property-on-tag-additions tx-report)
+        ;; Verbatim replay of recorded tx-data already includes repeating-task
+        ;; side effects (reschedule + status reset); re-running commands would
+        ;; double-apply them. Semantic-ops replay contains no derived data, so
+        ;; commands must still run there.
         commands-tx (when-not (or (:undo? tx-meta)
+                                  (:db-sync/replayed-tx-data? tx-meta)
                                   (= :rebase (:outliner-op tx-meta))
                                   (rtc-tx-or-download-graph? tx-meta))
                       (commands/run-commands tx-report))
@@ -574,24 +585,42 @@
 (def ^:private journal-protected-update-attrs
   #{:block/title :block/name})
 
+(defn- stored-attr-value
+  [db eid attr]
+  (:v (first (d/datoms db :eavt eid attr))))
+
+(defn- journal-title-format-changed?
+  [{:keys [db-before db-after]}]
+  (not= (:logseq.property.journal/title-format (d/entity db-before :logseq.class/Journal))
+        (:logseq.property.journal/title-format (d/entity db-after :logseq.class/Journal))))
+
+(defn- journal-title-format-tx
+  [{:keys [db-after] :as tx-report}]
+  (when (journal-title-format-changed? tx-report)
+    (db-journal/title-format-tx db-after)))
+
 (defn- ensure-journal-page-protected-attrs-not-updated!
-  [{:keys [db-before tx-data]}]
-  (when-let [violation
+  [{:keys [db-before db-after tx-data] :as tx-report}]
+  (let [formatted-values (when (journal-title-format-changed? tx-report)
+                           (db-journal/title-format-values db-after))]
+    (when-let [violation
              (some (fn [{:keys [e a v added]}]
                      (when (and added
                                 (contains? journal-protected-update-attrs a))
-                       (let [before-ent (d/entity db-before e)]
+                       (let [before-ent (d/entity db-before e)
+                             before-v (stored-attr-value db-before e a)]
                          (when (and before-ent
                                     (ldb/journal? before-ent)
-                                    (not= (get before-ent a) v))
+                                    (not= before-v v)
+                                    (not= v (get-in formatted-values [e a])))
                            {:type :journal-page-protected-attr-updated
                             :entity-id e
                             :attr a
-                            :before (get before-ent a)
+                            :before before-v
                             :after v
                             :journal-day (:block/journal-day before-ent)}))))
                    tx-data)]
-    (throw (ex-info "journal page protected attr updated" violation))))
+      (throw (ex-info "journal page protected attr updated" violation)))))
 
 (defn- projected-reference-content-datom?
   [datom]
@@ -667,12 +696,89 @@
                                     [db-before db-after])))))
               target-ids)))))
 
+(def ^:private list-position-attrs
+  #{:block/parent :block/order :block/closed-value-property
+    :logseq.property/created-from-property :logseq.property/order-list-type})
+
+(defn- outline-sibling?
+  [block]
+  (and (:block/order block)
+       (not (:block/closed-value-property block))
+       (not (:logseq.property/created-from-property block))))
+
+(defn- dependent-list-sibling-ids
+  [blocks changed-ids]
+  (loop [[block & more] blocks
+         previous-type nil
+         affected? false
+         result #{}]
+    (if block
+      (let [id (:db/id block)
+            list-type (worker-plain/order-list-type block)
+            affected-item? (and list-type affected?
+                                (or (nil? previous-type) (= previous-type list-type)))]
+        (recur more
+               list-type
+               (or (changed-ids id) affected-item?)
+               (cond-> result affected-item? (conj id))))
+      result)))
+
+(defn- dependent-list-descendant-ids
+  [db changed-ids]
+  (loop [pending (vec (keep #(d/entity db %) changed-ids))
+         seen #{}
+         result #{}]
+    (if-let [block (peek pending)]
+      (let [id (:db/id block)
+            pending (pop pending)]
+        (if (seen id)
+          (recur pending seen result)
+          (let [children (when-let [list-type (worker-plain/order-list-type block)]
+                           (filter #(= list-type (worker-plain/order-list-type %))
+                                   (:block/_parent block)))]
+            (recur (into pending children)
+                   (conj seen id)
+                   (into result (map :db/id) children)))))
+      result)))
+
+(defn- dependent-list-ids
+  [{:keys [db-before db-after tx-data]} reference-owner-ids]
+  (let [list-type-changed-ids
+        (into #{}
+              (filter #(not= (worker-plain/order-list-type (d/entity db-before %))
+                             (worker-plain/order-list-type (d/entity db-after %))))
+              reference-owner-ids)
+        position-ids (into list-type-changed-ids
+                           (comp (filter #(list-position-attrs (:a %))) (map :e))
+                           tx-data)
+        depth-ids (into list-type-changed-ids
+                        (comp (filter #(#{:block/parent :logseq.property/order-list-type} (:a %)))
+                              (map :e))
+                        tx-data)]
+    ;; A move can change the numbering in both the source and destination.
+    (reduce
+     (fn [result db]
+       (let [parents (into #{}
+                           (comp (keep #(d/entity db %))
+                                 (filter outline-sibling?)
+                                 (keep :block/parent))
+                           position-ids)]
+         (into (into result (dependent-list-descendant-ids db depth-ids))
+               (mapcat (fn [parent]
+                         (let [siblings (filter outline-sibling? (:block/_parent parent))]
+                           (when (some :logseq.property/order-list-type siblings)
+                             (dependent-list-sibling-ids (ldb/sort-by-order siblings) position-ids)))))
+               parents)))
+     #{}
+     [db-before db-after])))
+
 (defn- revision-owner-ids
   [{:keys [tx-data tx-meta] :as tx-report}]
   (let [revision-datom? (if (:fix-db? tx-meta)
                           #(not= :block/tx-id (:a %))
-                          projected-reference-content-datom?)]
-    (into (projected-reference-owner-ids tx-report)
+                          projected-reference-content-datom?)
+        reference-owner-ids (projected-reference-owner-ids tx-report)]
+    (into (into reference-owner-ids (dependent-list-ids tx-report reference-owner-ids))
           (comp
            (filter revision-datom?)
            (map :e))
@@ -691,7 +797,10 @@
                      (not (rtc-tx-or-download-graph? tx-meta)))
             (ensure-journal-page-protected-attrs-not-updated! tx-report))
         extra-tx-data (when derive-extra-data?
-                        (compute-extra-tx-data tx-report))
+                        (concat
+                         (compute-extra-tx-data tx-report)
+                         (when-not (rtc-tx-or-download-graph? tx-meta)
+                           (journal-title-format-tx tx-report))))
         tx-report* (if (seq extra-tx-data)
                      (let [result (d/with db-after extra-tx-data)]
                        (assoc tx-report
@@ -729,7 +838,9 @@
                              (:tx-data replace-tx-report))]
     (assoc tx-report'
            :tx-data full-tx-data
-           :tx-meta tx-meta
+           :tx-meta (cond-> tx-meta
+                      (journal-title-format-changed? tx-report)
+                      (assoc :gen-undo-ops? false))
            :db-before (:db-before tx-report)
            :db-after (or (:db-after tx-report')
                          (:db-after tx-report)))))

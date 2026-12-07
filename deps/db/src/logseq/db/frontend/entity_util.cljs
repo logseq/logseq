@@ -49,6 +49,11 @@
       (class? entity)
       (property? entity)))
 
+(defn page-anchor?
+  "Whether entity can end a block's parent chain."
+  [entity]
+  (or (page? entity) (:block/name entity) (:db/ident entity)))
+
 (defn asset?
   "Given an entity or map, check if it is an asset block"
   [entity]

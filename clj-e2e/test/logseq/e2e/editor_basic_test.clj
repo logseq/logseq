@@ -1054,6 +1054,261 @@
     (is (nil? (ls-api-call! :editor.getBlock block-uuid)))
     (assert/assert-have-count (str "#ls-block-" block-uuid) 0)))
 
+(defn- wait-for-order-list!
+  [block-uuid present?]
+  (let [selector (str "#ls-block-" block-uuid " > .block-main-container .as-order-list")]
+    (if present?
+      (w/wait-for selector)
+      (w/wait-for-not-visible selector))))
+
+(defn- editing-block-uuid
+  []
+  (.evaluate (util/get-editor) "input => input.closest('.ls-block').getAttribute('blockid')"))
+
+(defn- assert-list-number!
+  [block-uuid number]
+  (-> (w/-query (str "#ls-block-" block-uuid " > .block-main-container .as-order-list label"))
+      assert/assert-that
+      (.hasText (str number "."))))
+
+(deftest numbered-list-updates-as-blocks-move-test
+  (b/save-block "plain")
+  (b/new-block "")
+  (util/press-seq "1. ")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/press-seq "first item")
+    (ls-api-call! :editor.setBlockIcon first-id "tabler-icon" "star")
+    (assert/assert-is-visible (str "#ls-block-" first-id " .as-order-list .icon-cp-container"))
+    (assert-list-number! first-id 1)
+    (b/new-block "second item")
+    (let [second-id (editing-block-uuid)]
+      (b/new-block "third item")
+      (let [third-id (editing-block-uuid)]
+        (assert-list-number! third-id 3)
+        (util/exit-edit)
+        (is (w/eval-js
+             "ids => {
+                const rows = ids.map(id => document.querySelector('#ls-block-' + id + ' > .block-main-container'));
+                const positions = rows.map(row => {
+                  const marker = row.querySelector('.as-order-list label');
+                  const range = document.createRange();
+                  range.selectNodeContents(marker);
+                  return [range.getBoundingClientRect().right,
+                          row.querySelector('.block-content').getBoundingClientRect().left];
+                });
+                return positions.every(([marker, content]) =>
+                  Math.abs(marker - positions[0][0]) < 1 && Math.abs(content - positions[0][1]) < 1);
+              }"
+             [first-id second-id third-id])
+            "Numbered rows with and without icons align their markers and text")
+        (b/jump-to-block "first item")
+        (util/move-cursor-to-start)
+        (k/enter)
+        (assert-list-number! first-id 2)
+        (assert-list-number! (editing-block-uuid) 1)
+        (k/enter)
+        (assert-list-number! first-id 1)
+        (util/exit-edit)
+        (b/jump-to-block "second item")
+        (k/tab)
+        (assert-list-number! second-id "a")
+        (assert-list-number! third-id 2)
+        (k/shift+tab)
+        (assert-list-number! second-id 2)
+        (assert-list-number! third-id 3)
+        (util/exit-edit)
+        (b/jump-to-block "third item")
+        (k/meta+shift+arrow-up)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (util/exit-edit)
+        (b/undo)
+        (assert-list-number! second-id 2)
+        (assert-list-number! third-id 3)
+        (b/redo)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (w/refresh)
+        (assert-list-number! third-id 2)
+        (assert-list-number! second-id 3)
+        (b/jump-to-block "third item")
+        (util/move-cursor-to-start)
+        (k/backspace)
+        (assert-list-number! second-id 1)
+        (util/exit-edit)
+        (ls-api-call! :editor.removeBlock third-id)
+        (assert-list-number! second-id 2)
+        (b/undo)
+        (b/assert-blocks-visible ["third item"])
+        (wait-for-order-list! third-id false)
+        (assert-list-number! second-id 1)))))
+
+(deftest numbered-list-preserves-input-and-supports-unformatting-test
+  ;; Both input events arrive before the list property transaction returns.
+  (w/eval-js
+   "() => {
+      const input = document.activeElement;
+      for (const chars of ['1. ', 'first item']) {
+        input.setRangeText(chars, input.selectionStart, input.selectionEnd, 'end');
+        input.dispatchEvent(new InputEvent('input', {
+          data: chars, inputType: 'insertText', bubbles: true
+        }));
+      }
+    }")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/wait-edit-content "first item")
+    (let [plain (ls-api-call! :editor.insertBlock first-id "plain item"
+                              {:sibling true :autoOrderedList false})]
+      (b/assert-blocks-visible ["plain item"])
+      (wait-for-order-list! (get plain "uuid") false))
+    (util/move-cursor-to-start)
+    (k/backspace)
+    (wait-for-order-list! first-id false)
+    (util/wait-edit-content "first item")))
+
+(deftest enter-in-an-empty-numbered-child-outdents-test
+  (util/press-seq "1. ")
+  (let [parent-id (editing-block-uuid)]
+    (assert-list-number! parent-id 1)
+    (util/press-seq "parent")
+    (b/new-block "child")
+    (let [child-id (editing-block-uuid)]
+      (k/tab)
+      (assert-list-number! child-id "a")
+      (b/new-block "")
+      (let [empty-id (editing-block-uuid)]
+        (assert-list-number! empty-id "b")
+        (k/enter)
+        (assert-list-number! empty-id 2)
+        (assert-list-number! child-id "a")
+        (is (= empty-id (editing-block-uuid)))))))
+
+(deftest backspace-deletes-empty-block-after-removing-ordered-list-test
+  (testing "after Backspace removes an ordered-list marker, the next Backspace deletes the empty block"
+    (let [journal (ls-api-call! :editor.createJournalPage
+                                (str (java.time.Instant/now)))]
+      (ls-api-call! :app.pushState "page" {:name (get journal "uuid")} nil)
+      (-> (w/-query "div[data-testid='page title'] .block-title-wrap")
+          assert/assert-that
+          (.hasText (get journal "title"))))
+    (b/open-last-block)
+    (when-not (string/blank? (or (util/get-edit-content) ""))
+      (b/new-block ""))
+    (util/press-seq "1. ")
+    (util/wait-edit-content "")
+    (let [first-uuid (.getAttribute (util/get-edit-block-container) "blockid")]
+      (wait-for-order-list! first-uuid true)
+      (util/press-seq "first")
+      (b/new-block "second")
+      (let [second-uuid (.getAttribute (util/get-edit-block-container) "blockid")]
+        (wait-for-order-list! second-uuid true)
+        (dotimes [_ (count "second")]
+          (k/backspace))
+        (util/wait-edit-content "")
+        (k/backspace)
+        (wait-for-order-list! second-uuid false)
+        (k/backspace)
+        (is (nil? (ls-api-call! :editor.getBlock second-uuid)))
+        (assert/assert-have-count (str "#ls-block-" second-uuid) 0)
+        (util/wait-edit-content "first")
+        (is (= first-uuid (.getAttribute (util/get-edit-block-container) "blockid")))))))
+
+(defn- press-keys-in-one-turn!
+  "Dispatch the keys in a single JS turn so they arrive while Enter's insert
+  is still pending in the db worker. Playwright's default slow-mo would
+  otherwise wait long enough for the insert to land between keys."
+  [keys]
+  (w/eval-js
+   "s => {
+      const keys = JSON.parse(s);
+      const keyCodeOf = (key) => {
+        if (key === 'Enter') return 13;
+        if (key === 'Backspace') return 8;
+        if (key === 'Tab') return 9;
+        if (key === 'Escape') return 27;
+        if (key === ' ') return 32;
+        if (key === '.') return 190;
+        return key.toUpperCase().charCodeAt(0);
+      };
+      const codeOf = (key) => {
+        if (key === ' ') return 'Space';
+        if (key === '.') return 'Period';
+        if (/^[0-9]$/.test(key)) return 'Digit' + key;
+        return key.length === 1 ? ('Key' + key.toUpperCase()) : key;
+      };
+      const target = document.activeElement;
+      for (const key of keys) {
+        const keyCode = keyCodeOf(key);
+        const fire = (type) => {
+          const event = document.createEvent('Events');
+          event.initEvent(type, true, true);
+          event.key = key;
+          event.code = codeOf(key);
+          event.keyCode = keyCode;
+          event.which = keyCode;
+          target.dispatchEvent(event);
+        };
+        fire('keydown');
+        fire('keyup');
+      }
+    }"
+   (json/write-value-as-string keys)))
+
+(defn- page-block-titles
+  [page-name]
+  (mapv (fn [block]
+          (or (get block "content") (get block "title") ""))
+        (ls-api-call! :editor.getPageBlocksTree page-name)))
+
+(deftest fast-numbered-list-prefix-continues-next-item-test
+  (b/save-block "lead in")
+  (press-keys-in-one-turn! ["Enter" "1" "." " " "f" "i" "r" "s" "t"])
+  (-> (w/-query util/editor-q) assert/assert-that (.hasValue "first"))
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (b/new-block "second")
+    (let [second-id (editing-block-uuid)]
+      (assert-list-number! second-id 2)
+      (util/exit-edit)
+      (w/refresh)
+      (assert-list-number! first-id 1)
+      (assert-list-number! second-id 2))))
+
+(defn- fast-pending-insert-keys-leave-titles
+  [keys]
+  (assert/assert-editor-mode)
+  (let [page-name (p/get-page-name)]
+    (press-keys-in-one-turn! keys)
+    (util/wait-timeout 2500)
+    (util/exit-edit)
+    (page-block-titles page-name)))
+
+(deftest fast-enter-enter-backspace-keeps-the-new-empty-block-test
+  (testing "Enter, Enter, Backspace on an empty block while the insert is pending keeps two empty blocks"
+    (is (= ["" ""]
+           (fast-pending-insert-keys-leave-titles ["Enter" "Enter" "Backspace"])))))
+
+(deftest fast-enter-xy-backspace-keeps-typed-text-on-the-new-block-test
+  (testing "Enter, x, y, Backspace on an empty block while the insert is pending keeps the trimmed text on the new block"
+    (is (= ["" "x"]
+           (fast-pending-insert-keys-leave-titles ["Enter" "x" "y" "Backspace"])))))
+
+(deftest fast-enter-tab-backspace-keeps-the-indented-block-test
+  (testing "Enter, Tab, Backspace while insert and indent are pending keeps the new block nested"
+    (assert/assert-editor-mode)
+    (let [page-name (p/get-page-name)]
+      (press-keys-in-one-turn! ["Enter" "Tab" "Backspace"])
+      (util/wait-timeout 2500)
+      (util/exit-edit)
+      (let [tree (ls-api-call! :editor.getPageBlocksTree page-name)
+            child-titles (mapv (fn [block]
+                                 (or (get block "content") (get block "title") ""))
+                               (get (first tree) "children"))]
+        (is (= [""] (page-block-titles page-name)))
+        (is (= [""] child-titles))))))
+
 (deftest today-queries-render-without-resource-errors
   (let [page (ls-api-call! :editor.createJournalPage
                            (str (java.time.Instant/now)))]
@@ -1612,6 +1867,73 @@
     (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 4)
     (assert/assert-have-count ".cp__right-sidebar .ls-block.selected" 0)))
 
+(defn- wait-selected-blockid!
+  [blockid]
+  (w/wait-for (format ".ls-page-blocks .ls-block.selected[blockid='%s']" blockid)))
+
+(deftest select-parent-expands-nested-block-to-page-test
+  (testing "Mod+A expands grandchild -> child -> parent -> whole page"
+    (let [page-name (p/get-page-name)
+          parent (ls-api-call! :editor.appendBlockInPage page-name "parent")
+          parent-uuid (get parent "uuid")
+          child (ls-api-call! :editor.insertBlock parent-uuid "child" {:sibling false})
+          child-uuid (get child "uuid")
+          grandchild (ls-api-call! :editor.insertBlock child-uuid "grandchild text" {:sibling false})
+          grandchild-uuid (get grandchild "uuid")]
+      (is (string? parent-uuid))
+      (ls-api-call! :editor.appendBlockInPage page-name "sibling top")
+      (w/click (loc/filter ".ls-page-blocks .block-title-wrap" :has-text "grandchild text"))
+      (assert/assert-editor-mode)
+      (k/press "ControlOrMeta+a")
+      (assert/assert-editor-mode)
+      (is (= "grandchild text" (util/get-edit-content)))
+      (k/press "ControlOrMeta+a")
+      (wait-selected-blockid! grandchild-uuid)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 1)
+      (k/press "ControlOrMeta+a")
+      (wait-selected-blockid! child-uuid)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 1)
+      (k/press "ControlOrMeta+a")
+      (wait-selected-blockid! parent-uuid)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 1)
+      (k/press "ControlOrMeta+a")
+      (w/wait-for ".ls-page-blocks .ls-block.selected :text('sibling top')")
+      (assert/assert-is-visible
+       (loc/filter ".ls-page-blocks .ls-block.selected" :has-text "sibling top"))
+      (is (>= (.count (w/-query ".ls-page-blocks .ls-block.selected")) 4)
+          "Select-all should include the nested tree and the top-level sibling"))))
+
+(deftest select-parent-stops-at-zoomed-in-block-test
+  (testing "Mod+A inside a zoomed-in block expands to that block and then stops"
+    (let [page-name (p/get-page-name)
+          parent (ls-api-call! :editor.appendBlockInPage page-name "zoom parent")
+          parent-uuid (get parent "uuid")
+          child (ls-api-call! :editor.insertBlock parent-uuid "zoom child" {:sibling false})
+          child-uuid (get child "uuid")
+          grandchild (ls-api-call! :editor.insertBlock child-uuid "zoom grandchild" {:sibling false})
+          grandchild-uuid (get grandchild "uuid")]
+      (is (string? parent-uuid))
+      (ls-api-call! :editor.appendBlockInPage page-name "zoom sibling")
+      (w/click (format ".ls-page-blocks #dot-%s" parent-uuid))
+      (is (string/includes? (or (w/eval-js "window.location.hash") "") parent-uuid))
+      (w/click (loc/filter "#main-content-container .block-title-wrap" :has-text "zoom grandchild"))
+      (assert/assert-editor-mode)
+      (k/press "ControlOrMeta+a")
+      (k/press "ControlOrMeta+a")
+      (wait-selected-blockid! grandchild-uuid)
+      (k/press "ControlOrMeta+a")
+      (wait-selected-blockid! child-uuid)
+      (k/press "ControlOrMeta+a")
+      (wait-selected-blockid! parent-uuid)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 1)
+      (k/press "ControlOrMeta+a")
+      (util/wait-timeout 300)
+      (wait-selected-blockid! parent-uuid)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 1)
+      (assert/assert-have-count
+       (loc/filter ".ls-page-blocks .ls-block.selected" :has-text "zoom sibling")
+       0))))
+
 (deftest structured-and-plain-text-copy-test
   (testing "structured copy preserves trees while plain copy exposes readable indentation"
     (let [target-page "copy target"]
@@ -1635,6 +1957,42 @@
       (let [{:keys [missing-blocks] :as copy-result}
             (wait-for-copied-blocks! ["copy parent" "copy child"])]
         (is (empty? missing-blocks) (pr-str copy-result))))))
+
+(deftest clipboard-preserves-numbered-list-after-source-changes-test
+  (util/press-seq "1. ")
+  (let [first-id (editing-block-uuid)]
+    (assert-list-number! first-id 1)
+    (util/press-seq "copied first")
+    (util/exit-edit)
+    (let [second-block (ls-api-call! :editor.insertBlock first-id "copied second"
+                                     {:sibling true :autoOrderedList false})
+          second-id (get second-block "uuid")
+          pasted-markers ".ls-page-blocks .as-order-list label"]
+      (b/jump-to-block "copied second")
+      (b/select-blocks 2)
+      (assert/assert-have-count ".ls-page-blocks .ls-block.selected" 2)
+      (k/press "t")
+      (k/press "n")
+      (assert-list-number! second-id 2)
+      (clipboard-text! "")
+      (b/copy)
+      (.waitForFunction (w/get-page)
+                        "async () => (await navigator.clipboard.read()).some(
+                           item => item.types.includes('web application/logseq'))")
+      (k/press "t")
+      (k/press "n")
+      (wait-for-order-list! first-id false)
+      (wait-for-order-list! second-id false)
+      (p/new-page "numbered clipboard target")
+      (b/paste)
+      (b/assert-blocks-visible ["copied first"])
+      (util/wait-edit-content "copied second")
+      (-> (w/-query pasted-markers) assert/assert-that (.hasText (into-array String ["1." "2."])))
+      (util/exit-edit)
+      (b/undo)
+      (assert/assert-have-count pasted-markers 0)
+      (b/redo)
+      (-> (w/-query pasted-markers) assert/assert-that (.hasText (into-array String ["1." "2."]))))))
 
 (deftest plain-multiline-and-html-paste-test
   (testing "paste mode preserves cursor text, multiline structure and safe rich content"
@@ -1916,6 +2274,9 @@
       (is (= marker (util/get-edit-content)))
       (w/click
        (.first (loc/filter ".page-reference .page-ref" :has-text target-page)))
+      (-> (w/-query "div[data-testid='page title'] .block-title-wrap")
+          assert/assert-that
+          (.hasText target-page))
       (is (= target-page (p/get-page-name)))
       (p/goto-page host-page)
       (assert/assert-is-visible
@@ -1962,8 +2323,43 @@
       (assert/assert-is-visible ".ui__popover-content a.menu-link")
       (w/click
        (.first (loc/filter ".page-reference .page-ref" :has-text target-page)))
+      (-> (w/-query "div[data-testid='page title'] .block-title-wrap")
+          assert/assert-that
+          (.hasText target-page))
       (is (= target-page (p/get-page-name)))
       (p/goto-page host-page)
       (assert/assert-is-visible
        (loc/filter ".ls-page-blocks .block-title-wrap" :has-text marker))
       (is (some #(string/starts-with? % marker) (util/get-page-blocks-contents))))))
+
+(deftest page-title-slash-validation-keeps-title-editable-test
+  (testing "after a slash page-name error, letters can still be typed without reload"
+    (let [page-name (str "sample-title-" (random-uuid))
+          other-page (str "another-title-" (random-uuid))
+          toast (loc/filter ".ui__toast.warning" :has-text "Page name can't include")]
+      (p/new-page page-name)
+      (w/click "div[data-testid='page title'] .block-title-wrap")
+      (assert/assert-editor-mode)
+      (util/move-cursor-to-end)
+      (util/press-seq "/bad")
+      (k/enter)
+      (assert/assert-is-visible toast)
+      (assert/assert-editor-mode)
+      ;; Dismissing the toast moves focus to its close button, so type first.
+      (util/press-seq "z")
+      (is (= (str page-name "/badz") (util/get-edit-content))
+          "letters must still be accepted in this page title after the slash error")
+      (util/get-editor)
+      (util/move-cursor-to-end)
+      (util/press-seq "y")
+      (is (= (str page-name "/badzy") (util/get-edit-content))
+          "letters still work after the toast remains visible")
+      (w/fill util/editor-q (str page-name "-fixed"))
+      (util/exit-edit)
+      (p/new-page other-page)
+      (w/click "div[data-testid='page title'] .block-title-wrap")
+      (assert/assert-editor-mode)
+      (util/move-cursor-to-end)
+      (util/press-seq "abc")
+      (is (= (str other-page "abc") (util/get-edit-content))
+          "other page titles must stay editable after the slash error"))))

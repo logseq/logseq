@@ -28,6 +28,7 @@
         admin-token (some-> js/process .-env (aget "DB_SYNC_ADMIN_TOKEN"))
         env (doto (js-obj)
               (aset "DB" index-db)
+              (aset "DB_SYNC_PAT_ALLOW_GRAPH_OWNERS" true)
               (aset "LOGSEQ_SYNC_ASSETS" assets-bucket)
               (aset "ASSET_LINK_SECRET" (:asset-link-secret cfg))
               ;; Node adapter serves snapshot transit stream without gzip to avoid
@@ -43,6 +44,12 @@
     env))
 
 (defn- request-origin-opts
+  "Origin embedded in URLs returned to clients.
+
+  `DB_SYNC_BASE_URL` wins when it is set. Otherwise leave scheme and host unset
+  so the request keeps the Host header and `X-Forwarded-Proto`. Forcing `http`
+  here makes snapshot download return an http URL, which the secure desktop
+  context cannot fetch."
   [cfg]
   (if-let [base-url (:base-url cfg)]
     (let [url (js/URL. base-url)
@@ -52,7 +59,7 @@
                    protocol)]
       {:scheme scheme
        :host (.-host url)})
-    {:scheme "http"}))
+    {}))
 
 (defn- access-allowed?
   [env graph-id request]

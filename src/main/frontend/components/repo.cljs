@@ -83,32 +83,34 @@
 
 (defn upload-local-graph-with-confirm!
   [{:keys [url] :as graph}]
-  (let [graph-name (config/db-graph-name url)
-        dialog-config {:cancel-label (t :ui/cancel)
-                       :ok-label (t :ui/confirm)}]
-    (-> (shui/dialog-confirm!
-         [:p.font-medium.mb-6 (t :graph/upload-local-confirm-desc graph-name)]
-         dialog-config)
-        (p/then
-         (fn []
-           (p/let [_ (<ensure-current-graph-for-upload! url)
-                   graph-e2ee? (graph-e2ee-enabled? graph)]
-             (let [mobile? (util/mobile?)
-                   hide-upload-log! (fn []
-                                      (when mobile?
-                                        (shui/popup-hide! :rtc-graph-upload-log)))]
-              (when mobile?
-                (shui/popup-show! nil
-                                  (fn []
-                                    (rtc-indicator/uploading-logs))
-                                  {:id :rtc-graph-upload-log}))
-              (rtc-indicator/on-upload-finished-task
-               hide-upload-log!)
-              (-> (rtc-handler/<rtc-upload-graph! url graph-e2ee?)
-                  (p/catch (fn [error]
-                             (handle-cloud-graph-error! error)
-                             (p/rejected error)))
-                  (p/finally hide-upload-log!)))))))))
+  (when-not (state/get-state :rtc/downloading-graph-uuid)
+    (let [graph-name (config/db-graph-name url)
+          dialog-config {:cancel-label (t :ui/cancel)
+                         :ok-label (t :ui/confirm)}]
+      (-> (shui/dialog-confirm!
+           [:p.font-medium.mb-6 (t :graph/upload-local-confirm-desc graph-name)]
+           dialog-config)
+          (p/then
+           (fn []
+             (when-not (state/get-state :rtc/downloading-graph-uuid)
+               (p/let [_ (<ensure-current-graph-for-upload! url)
+                       graph-e2ee? (graph-e2ee-enabled? graph)]
+                 (let [mobile? (util/mobile?)
+                       hide-upload-log! (fn []
+                                           (when mobile?
+                                             (shui/popup-hide! :rtc-graph-upload-log)))]
+                   (when mobile?
+                     (shui/popup-show! nil
+                                       (fn []
+                                         (rtc-indicator/uploading-logs))
+                                       {:id :rtc-graph-upload-log}))
+                   (rtc-indicator/on-upload-finished-task
+                    hide-upload-log!)
+                   (-> (rtc-handler/<rtc-upload-graph! url graph-e2ee?)
+                       (p/catch (fn [error]
+                                  (handle-cloud-graph-error! error)
+                                  (p/rejected error)))
+                       (p/finally hide-upload-log!)))))))))))
 
 (hsx/defc normalized-graph-label
   [{:keys [url remote?] :as graph} on-click]
@@ -312,7 +314,9 @@
 
 (hsx/defc repos-cp
   []
-  (let [login? (boolean (rfx/use-sub [:auth/id-token]))
+  (let [session (rfx/use-sub [:auth/graph-session])
+        login? (boolean (rfx/use-sub [:auth/id-token]))
+        list-remotes? (and login? (user-handler/can-list-remote-graphs?))
         repos (rfx/use-sub [:me :repos])
         repos (util/distinct-by :url repos)
         remotes (rfx/use-sub [:rtc/graphs])
@@ -332,9 +336,9 @@
         (group-by (fn [graph] (= "manager" (:graph<->user-user-type graph))) remote-graphs)]
     (hooks/use-effect!
      (fn []
-       (when (and login? (user-handler/rtc-group?))
+       (when list-remotes?
          (rtc-handler/<get-remote-graphs)))
-     [login?])
+     [session])
     [:div#graphs
      (when-not (util/capacitor?)
        [:h1.title (t :graph/all-graphs)])
@@ -360,9 +364,7 @@
        (when (seq local-graphs)
          (repos-inner local-graphs))]
 
-      (when (and (user-handler/rtc-group?)
-                 (seq remote-graphs)
-                 login?)
+      (when (and list-remotes? (seq remote-graphs))
         [:<>
          (when (seq own-graphs)
            [:div
@@ -407,7 +409,9 @@
                            :hover-detail repo-url ;; show full path on hover
                            :options {:on-click
                                      (fn [e]
-                                       (when (and ready-for-use? (not downloading?))
+                                       (when (and ready-for-use?
+                                                  (not downloading-graph-id)
+                                                  (not (state/get-state :rtc/downloading-graph-uuid)))
                                          (when-let [on-click (:on-click opts)]
                                            (on-click e))
                                          (if (and (gobj/get e "shiftKey") (:root graph))
