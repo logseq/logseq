@@ -1835,6 +1835,42 @@
           (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))
 
+(deftest search-blocks-hybrid-ranks-literal-matches-before-fuzzy-pages
+  (async done
+    (let [;; "river" is a subsequence of these page titles, not a substring
+          fuzzy-titles (mapv #(str "Review of internal vendor records " %) (range 45))
+          literal-titles ["River notes"
+                          "A long walk beside the river"
+                          "The house on the hill overlooks the river and the old mill"]
+          conn (db-test/create-conn-with-blocks
+                (conj (mapv (fn [title] {:page {:block/title title}}) fuzzy-titles)
+                      {:page {:block/title "Notes"}
+                       :blocks (mapv (fn [title] {:block/title title}) literal-titles)}))
+          blocks (concat (map #(ldb/get-page @conn %) fuzzy-titles)
+                         (map #(db-test/find-block-by-content @conn %) literal-titles))
+          vector-index {:query (fn [& _]
+                                 [{:id (str (:block/uuid (db-test/find-block-by-content
+                                                          @conn (first literal-titles))))
+                                   :vector-score 0.8}])}
+          top-titles (fn [db limit]
+                       (->> (search/search-blocks conn db vector-index "river"
+                                                  {:limit limit
+                                                   :search-limit 100
+                                                   :enable-snippet? false
+                                                   :feature/enable-semantic-search? true
+                                                   :query-embedding [0.1]})
+                            (take (count literal-titles))
+                            (map :block/title)
+                            set))]
+      (-> (p/let [db (<open-search-db)]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv search/block->index blocks)))
+            (is (= (set literal-titles) (top-titles db 10)))
+            (is (= (set literal-titles) (top-titles db 100)) "expanded results")
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
 (deftest journal-format-change-reindexes-journal-and-referrers-test
   (async done
     (let [conn (db-test/create-conn-with-blocks
