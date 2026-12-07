@@ -97,4 +97,34 @@
                          :pinyin-group-name "sjyrq"})]
             titles (matched-titles "时间" commands)]
         (is (= "当前时间" (first titles)))
-        (is (= #{"当前时间" "明天"} (set titles)))))))
+        (is (= #{"当前时间" "明天"} (set titles))))))
+
+  (testing "Italian /time prefers Current time over YouTube timestamp"
+    (with-redefs [state/get-state (constantly {:preferred-language :it})]
+      (let [commands [(with-meta ["Domani" [] "" :icon/tomorrow "ORA E DATA"]
+                        {:en-text "Tomorrow"
+                         :en-group-name "TIME & DATE"})
+                      (with-meta ["Ora attuale" [] "" :icon/clock "ORA E DATA"]
+                        {:en-text "Current time"
+                         :en-group-name "TIME & DATE"})
+                      (with-meta ["Incorpora timestamp YouTube" [] "" :icon/videoEmbed "AVANZATE"]
+                        {:en-text "Embed YouTube timestamp"
+                         :en-group-name "ADVANCED"})]
+            titles (matched-titles "time" commands)]
+        (is (= "Ora attuale" (first titles))))))
+
+  (testing "Portuguese /time prefers Current time over YouTube timestamp"
+    (doseq [lang [:pt-BR :pt-PT]]
+      (with-redefs [state/get-state (constantly {:preferred-language lang})]
+        (let [commands [(with-meta ["Amanhã" [] "" :icon/tomorrow "HORA E DATA"]
+                          {:en-text "Tomorrow"
+                           :en-group-name "TIME & DATE"})
+                        (with-meta ["Hora atual" [] "" :icon/clock "HORA E DATA"]
+                          {:en-text "Current time"
+                           :en-group-name "TIME & DATE"})
+                        (with-meta ["Incorporar timestamp do YouTube" [] "" :icon/videoEmbed "AVANÇADO"]
+                          {:en-text "Embed YouTube timestamp"
+                           :en-group-name "ADVANCED"})]
+              titles (matched-titles "time" commands)]
+          (is (= "Hora atual" (first titles))
+              (str lang)))))))

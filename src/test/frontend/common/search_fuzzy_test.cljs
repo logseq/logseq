@@ -83,6 +83,13 @@
                                              :limit 10})]
       (is (= [{:title "Todo" :group "Task status"}] results)))))
 
+(deftest score-prefers-whole-word-over-substring
+  (testing "a standalone title word outranks the same letters inside a longer word"
+    (is (> (fuzzy/score "time" "Current time")
+           (fuzzy/score "time" "Incorpora timestamp YouTube")))
+    (is (> (fuzzy/score "time" "Current time")
+           (fuzzy/score "time" "Incorporar timestamp do YouTube")))))
+
 (deftest hanzi->initials-all-chinese
   (testing "pure Chinese command names produce correct pinyin initials"
     (is (= "sck"  (fuzzy/hanzi->initials "删除块")))

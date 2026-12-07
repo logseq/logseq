@@ -6,6 +6,8 @@
             [clojure.string :as string]))
 
 (def MAX-STRING-LENGTH 1000.0)
+(def TOKEN-MATCH-BONUS 20.0)
+(def token-split-regex #"[\s&/_\-.,;:!?()\[\]{}]+")
 
 (defn clean-str
   [s]
@@ -46,6 +48,20 @@
         (remove-accents normalize-str)
         normalize-str))))
 
+(defn- token-match-bonus
+  "Bonus when `oquery` is a standalone word in `ostr`. Spaces are stripped
+  before sequential matching, so without this 'time' in 'Current time' loses
+  to the consecutive letters inside 'timestamp'."
+  [oquery ostr]
+  (let [query (-> (search-normalize oquery true) string/trim)]
+    (if (< (count query) 3)
+      0
+      (let [tokens (->> (string/split (search-normalize ostr true) token-split-regex)
+                        (remove string/blank?))]
+        (if (some #(= query %) tokens)
+          TOKEN-MATCH-BONUS
+          0)))))
+
 (defn score
   [oquery ostr]
   (let [query (-> (clean-str oquery) (search-normalize true))
@@ -72,7 +88,8 @@
 
                         :else
                         0)
-                      (if (empty? s) 1 0))
+                      (if (empty? s) 1 0)
+                      (token-match-bonus oquery ostr))
         (empty? s) 0
         :else (if (= (first q) (first s))
                 (recur (rest q)
