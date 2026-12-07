@@ -575,11 +575,30 @@
                                                (sort-by #(or (indexed-attr-value db % :block/order) "")
                                                         closed-eids)))))]
     {:ident property-ident
+     :property-eid prop-eid
      :type prop-type
      :ref? ref?
      :many? (or (= property-ident :block/tags)
                 (= cardinality :db.cardinality/many))
-     :closed-order closed-order}))
+     :closed-order closed-order
+     ;; Stored form of the default, read the way entity-plus reads it: the
+     ;; default value's eid, or the scalar for a checkbox.
+     :default-value (when prop-eid
+                      (indexed-attr-value db prop-eid
+                                          (if (= :checkbox prop-type)
+                                            :logseq.property/scalar-default-value
+                                            :logseq.property/default-value)))}))
+
+(defn- row-attr-values
+  "Stored values of the schema's attr on eid. With none stored, the property's
+  default when it applies to eid, as an entity lookup and the table cell give."
+  [db eid {:keys [ident property-eid default-value]}]
+  (let [vs (indexed-attr-values db eid ident)]
+    (if (and (empty? vs)
+             (some? default-value)
+             (entity-plus/property-default-applies? db eid property-eid))
+      [default-value]
+      vs)))
 
 (defn- placeholder-raw-value?
   "empty-placeholder is a keyword on scalar attrs and a ref to the
@@ -599,7 +618,7 @@
 
     :else
     (let [vs (into [] (remove #(placeholder-raw-value? % empty-id ref?))
-                   (indexed-attr-values db eid ident))]
+                   (row-attr-values db eid schema))]
       (cond
         (empty? vs)
         nil
@@ -839,9 +858,9 @@
                   (common-util/get-timestamp match))}))
 
 (defn- clause-row
-  [db eid {:keys [ident ref?] :as schema} empty-id]
+  [db eid {:keys [ref?] :as schema} empty-id]
   (let [prop-type (:type schema)
-        raw (indexed-attr-values db eid ident)
+        raw (row-attr-values db eid schema)
         first-raw (first raw)]
     {:raw raw
      :ref? ref?
