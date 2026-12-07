@@ -41,10 +41,10 @@ on:
         required: true
         default: true
       build-android:
-        description: 'Build Android App'
+        description: 'Build Android App (currently disabled)'
         type: boolean
         required: true
-        default: true
+        default: false
       publish-linux-stores:
         description: 'Publish Flathub and Snap'
         type: boolean
@@ -228,6 +228,7 @@ jobs:
   build-linux-x64:
     runs-on: ubuntu-22.04
     needs: [ compile-cljs ]
+    if: ${{ false }}
     steps:
       - name: Download The Static Asset
         uses: actions/download-artifact@v4
@@ -288,6 +289,7 @@ jobs:
   build-linux-arm64:
     runs-on: ubuntu-22.04
     needs: [ compile-cljs ]
+    if: ${{ false }}
     steps:
       - name: Download The Static Asset
         uses: actions/download-artifact@v4
@@ -433,6 +435,7 @@ jobs:
   build-windows-arm64:
     runs-on: windows-latest
     needs: [ compile-cljs ]
+    if: ${{ false }}
     steps:
       - name: Download The Static Asset
         uses: actions/download-artifact@v4
@@ -516,6 +519,7 @@ jobs:
 
   build-macos-x64:
     needs: [ compile-cljs ]
+    if: ${{ false }}
     runs-on: macos-15-intel
     steps:
       - name: Download The Static Asset
@@ -702,7 +706,7 @@ jobs:
   # reuse workflow via workflow_call
   build-android:
     uses: ./.github/workflows/build-android.yml
-    if: ${{ github.event_name == 'schedule' || github.event.inputs.build-android == 'true' }}
+    if: ${{ false }}
     with:
       build-target: "${{ github.event.inputs.build-target }}"
       # if scheduled, use production mode
