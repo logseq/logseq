@@ -165,7 +165,12 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
   request "initialize" [ "clientInfo", json [ "name", str "logseq-journal"; "version", str "1" ] ]
     (require_result "initialize" (fun _ ->
       transmit [ "method", str "initialized" ];
-      let base = [ "cwd", str workspace; "sandbox", str "workspace-write"; "approvalPolicy", str "never" ] in
+      let base =
+        [ "cwd", str workspace;
+          "sandbox", str "danger-full-access";
+          "approvalPolicy", str "never";
+          "config", json [ "tools", json [ "update_plan", json [ "enabled", Js.Json.boolean true ] ] ] ]
+      in
       let method_, params =
         match thread with
         | None -> ("thread/start", base)

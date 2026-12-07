@@ -185,6 +185,8 @@ Utility commands:
 
 Start one listener for each bot you want to run. The default agent requires a signed-in Codex CLI with App Server and `turn/steer` support.
 
+The default agent runs locally with Full Access (`danger-full-access`) and no approval prompts. It can read and write files and access the network with the permissions of the user running the listener. The `--workspace` option sets its working directory.
+
 ```bash
 logseq bot listen --graph work --bot review --workspace ~/projects/release
 ```
@@ -222,7 +224,7 @@ At startup, the listener creates `[[review/memory]]`, a child page of `[[review]
 
 Devin Cloud streams its ACP v2 plan into the top-level block's Description property (`:logseq.property/description`). The property value is a native block tree with a `Bot progress` heading and one child per plan step, in plan order. Steps are marked `[ ]` (pending), `[>]` (in progress), or `[x]` (completed). If the block already has its own Description, the plan appears beneath the existing value.
 
-Codex uses App Server's `turn/plan/updated` notification. When a step is in progress, its title appears in the same property as a line such as `Bot progress: Inspecting creator assignment paths`. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
+The listener enables Codex's native `update_plan` tool when opening or resuming an App Server thread and listens for `turn/plan/updated`. When a step is in progress, its title appears in the same property as a line such as `Bot progress: Inspecting creator assignment paths`. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash
