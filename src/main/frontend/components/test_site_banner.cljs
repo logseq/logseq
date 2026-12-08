@@ -13,8 +13,6 @@
 
 (def test-web-hostname "test.logseq.com")
 
-(def stable-web-app-url "https://app.logseq.com")
-
 (def dismiss-storage-key ::storage-spec/test-site-banner-dismissed)
 
 (defn test-web-host?
@@ -74,7 +72,7 @@
          (t :web.test-site/warning))
         [:div.test-site-banner__actions
          [:a.test-site-banner__open
-          {:href stable-web-app-url}
+          {:href config/production-web-app-url}
           (t :web.test-site/open-app)]
          (shui/button
           {:variant :ghost

@@ -1,5 +1,6 @@
 (ns frontend.handler.page-test
   (:require [cljs.test :refer [async deftest is]]
+            [clojure.string :as string]
             [frontend.config :as config]
             [frontend.context.i18n :refer [t]]
             [frontend.date :as date]
@@ -640,6 +641,8 @@
                                                "remote-graph-uuid"
                                                (str page-uuid))
              @copied))
+      (is (string/includes? @copied "/#/page/"))
+      (is (not (string/starts-with? @copied "https://logseq.com/")))
       (is (empty? @shown)))))
 
 (deftest copy-page-url-uses-desktop-url-when-graph-id-is-missing-test

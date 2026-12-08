@@ -68,17 +68,23 @@
   v)
 
 (defn get-logseq-web-page-url
-  "Canonical web URL for a page. Page routes must always carry `graph-id`."
+  "Canonical web URL for a page. Page routes must always carry `graph-id`.
+
+   Uses a hash route so the URL loads the SPA (fragment routing). Path routes
+   such as `/page/...` 404 on app.logseq.com."
   [app-base-url graph-id page-id]
   (str (strip-trailing-slash (required-url-part! :app-base-url app-base-url))
-       "/page/" (encode-param (required-url-part! :page-id page-id))
+       "/#/page/" (encode-param (required-url-part! :page-id page-id))
        "?graph-id=" (encode-param (required-url-part! :graph-id graph-id))))
 
 (defn get-logseq-web-block-url
-  "Canonical web URL for a block. Block routes must always carry `graph-id`."
+  "Canonical web URL for a block. Block routes must always carry `graph-id`.
+
+   Uses a hash route so the URL loads the SPA (fragment routing). Path routes
+   such as `/block/...` 404 on app.logseq.com."
   [app-base-url graph-id block-id]
   (str (strip-trailing-slash (required-url-part! :app-base-url app-base-url))
-       "/block/" (encode-param (required-url-part! :block-id block-id))
+       "/#/block/" (encode-param (required-url-part! :block-id block-id))
        "?graph-id=" (encode-param (required-url-part! :graph-id graph-id))))
 
 (defn entity-url-for-copy

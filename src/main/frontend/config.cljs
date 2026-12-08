@@ -162,11 +162,15 @@
 
 (def app-name common-config/app-name)
 
-;; FIXME:
+(def production-web-app-url
+  "Stable web app origin. Shareable page/block URLs must use this host, not the
+   marketing site at https://logseq.com."
+  "https://app.logseq.com")
+
 (def app-website
   (if dev?
     "http://localhost:3001"
-    (util/format "https://%s.com" app-name)))
+    production-web-app-url))
 
 (def markup-formats
   #{:org :md :markdown :asciidoc :adoc :rst})
