@@ -35,6 +35,13 @@
                            (= "fooHashTag-bar" (:block/title ref)))))
                 (:block/refs parsed)))))
 
+  (testing "HashTag-blue remains a page ref"
+    (let [parsed (parse-title "[[HashTag-blue]]")]
+      (is (some (fn [ref]
+                  (and (map? ref)
+                       (= "HashTag-blue" (:block/title ref))))
+                (:block/refs parsed)))))
+
   (testing "explicit page create still rejects #"
     (let [conn (db-test/create-conn)]
       (is (thrown-with-msg?

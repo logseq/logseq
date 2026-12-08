@@ -97,6 +97,14 @@
                   (and (map? ref)
                        (or (= "foo#bar" (:block/title ref))
                            (= "fooHashTag-bar" (:block/title ref)))))
+                (:block/refs result)))))
+
+  (testing "HashTag-blue remains a page ref"
+    (let [result (db-editor-handler/wrap-parse-block
+                  {:block/title "[[HashTag-blue]]"})]
+      (is (some (fn [ref]
+                  (and (map? ref)
+                       (= "HashTag-blue" (:block/title ref))))
                 (:block/refs result))))))
 
 (deftest wrap-parse-block-markdown-hashtag-link-test

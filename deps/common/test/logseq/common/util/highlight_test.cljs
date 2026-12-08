@@ -6,13 +6,13 @@
   (testing "built-in highlight tokens"
     (is (= "blue" (highlight/color-name "#blue")))
     (is (= "blue" (highlight/color-name "[[#blue]]")))
-    (is (= "blue" (highlight/color-name "HashTag-blue")))
     (is (= "yellow" (highlight/color-name "#Yellow"))))
 
-  (testing "user page names with # are not highlight tokens"
+  (testing "user page names with # or HashTag- are not highlight tokens"
     (is (nil? (highlight/color-name "foo#bar")))
     (is (nil? (highlight/color-name "#notacolor")))
-    (is (nil? (highlight/color-name "blue")))))
+    (is (nil? (highlight/color-name "blue")))
+    (is (nil? (highlight/color-name "HashTag-blue")))))
 
 (deftest split-colored-highlight-test
   (let [blue-link ["Link" {:url ["Page_ref" "#blue"]}]

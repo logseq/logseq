@@ -615,6 +615,8 @@
            (string? (:class attrs))
            (string/includes? (:class attrs) "macro-embed")))))
 
+(declare inline-coll->nodes)
+
 (defn inline->nodes [ctx item]
   (let [[type data] item
         {:keys [uuid->title name->uuid graph-uuid]} ctx]
@@ -624,7 +626,7 @@
             simple-plain? (and (= 1 (count sub-ast))
                                (= "Plain" (ffirst sub-ast)))]
         (if (and (seq sub-ast) (not simple-plain?))
-          (mapcat #(inline->nodes ctx %) sub-ast)
+          (inline-coll->nodes ctx sub-ast)
           (content->nodes data uuid->title graph-uuid)))
 
       (= "Break_Line" type)
@@ -638,16 +640,8 @@
                   "Underline" :ins
                   "Strike_through" :del
                   "Highlight" :mark
-                  :span)
-            color (:highlight-color ctx)
-            children (mapcat #(inline->nodes ctx %) items)
-            node (cond-> [tag]
-                   (and (= tag :mark) color)
-                   (conj {:class (str "hl-color hl-" color)
-                          :data-hl-color color
-                          :style (str "background-color: var(--ls-highlight-color-" color ")")})
-                   true (into children))]
-        [node])
+                  :span)]
+        [(into [tag] (inline-coll->nodes ctx items))])
 
       (or (= "Verbatim" type) (= "Code" type))
       [[:code data]]
@@ -659,8 +653,7 @@
         (if (and (= "Page_ref" link-type) (highlight/color-name link-value))
           []
           (let [label-nodes (cond
-                          (vector? label) (mapcat #(inline->nodes ctx %) label)
-                          (seq? label) (mapcat #(inline->nodes ctx %) label)
+                          (sequential? label) (inline-coll->nodes ctx label)
                           (string? label) (content->nodes label uuid->title graph-uuid)
                           :else [])
             page-uuid (when (= "Page_ref" link-type)
@@ -725,8 +718,10 @@
     (if-let [{:keys [color content remaining]} (highlight/split-colored-highlight items)]
       (recur remaining
              (into acc (if content
-                         (inline->nodes (assoc ctx :highlight-color color)
-                                        ["Emphasis" [["Highlight"] content]])
+                         [(into [:mark {:class (str "hl-color hl-" color)
+                                        :data-hl-color color
+                                        :style (str "background-color: var(--ls-highlight-color-" color ")")}]
+                                (inline-coll->nodes ctx content))]
                          [])))
       (if items
         (recur (next items) (into acc (inline->nodes ctx (first items))))
@@ -866,7 +861,7 @@
                   (mapcat #(block-ast->nodes ctx %) block-asts)
                   (let [ast (inline-ast raw)]
                     (if (seq ast)
-                      (mapcat #(inline->nodes ctx %) ast)
+                      (inline-coll->nodes ctx ast)
                       (content->nodes raw (:uuid->title ctx) (:graph-uuid ctx)))))
         container (cond
                     heading (keyword (str "h" heading ".block-text.block-heading"))
@@ -980,7 +975,7 @@
                   (mapcat #(block-ast->nodes ctx %) block-asts)
                   (let [ast (inline-ast raw)]
                     (if (seq ast)
-                      (mapcat #(inline->nodes ctx %) ast)
+                      (inline-coll->nodes ctx ast)
                       (content->nodes raw (:uuid->title ctx) (:graph-uuid ctx)))))]
     (into [(if block-level? :div.block-text :span.block-text) {:dir "auto"}] content)))
 

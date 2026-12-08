@@ -19,16 +19,13 @@
       (string/starts-with? s "#")
       (subs s 1)
 
-      (string/starts-with? s "HashTag-")
-      (subs s 8)
-
       :else
       nil)))
 
 (defn color-name
-  "Return the built-in highlight color for a page-ref token such as \"#blue\",
-  \"[[#blue]]\", or the stored \"HashTag-blue\" title. Nil for anything else,
-  including user page names that merely contain a hash."
+  "Return the built-in highlight color for a page-ref token such as \"#blue\"
+  or \"[[#blue]]\". Nil for anything else, including user page names that
+  contain a hash or a HashTag- prefix."
   [s]
   (let [n (some-> (token-name s) string/lower-case)]
     (when (contains? color-set n)

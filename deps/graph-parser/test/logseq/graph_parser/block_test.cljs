@@ -213,6 +213,12 @@
     (is (= "foo#bar"
            (gp-block/get-page-reference
             (first-heading-link "- [[foo#bar]]")
+            :markdown))))
+
+  (testing "HashTag-blue is a real page name, not a highlight token"
+    (is (= "HashTag-blue"
+           (gp-block/get-page-reference
+            (first-heading-link "- [[HashTag-blue]]")
             :markdown)))))
 
 (deftest extract-blocks-skips-colored-highlight-tokens
@@ -237,4 +243,16 @@
                   (and (map? ref)
                        (or (= "foo#bar" (:block/title ref))
                            (= "fooHashTag-bar" (:block/title ref)))))
+                (:block/refs block)))))
+
+  (testing "[[HashTag-blue]] is still extracted as a page ref"
+    (let [content "- [[HashTag-blue]]"
+          ast (gp-mldoc/->edn content (gp-mldoc/default-config :markdown))
+          block (first (gp-block/extract-blocks ast content :markdown
+                                                {:user-config {}
+                                                 :date-formatter "MMM do, yyyy"
+                                                 :block-pattern "-"}))]
+      (is (some (fn [ref]
+                  (and (map? ref)
+                       (= "HashTag-blue" (:block/title ref))))
                 (:block/refs block))))))

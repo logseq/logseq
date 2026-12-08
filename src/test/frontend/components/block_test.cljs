@@ -44,4 +44,12 @@
           hiccup (block/map-inline {} ast)
           mark (first hiccup)]
       (is (= :mark (first mark)))
-      (is (nil? (:data-hl-color (second mark)))))))
+      (is (nil? (:data-hl-color (second mark))))))
+
+  (testing "plain text stays a seq of strings so HSX does not treat it as a tag"
+    (let [ast (gp-mldoc/inline->edn "pending"
+                                    (mldoc/get-default-config :markdown))
+          hiccup (block/map-inline {} ast)]
+      (is (seq? hiccup))
+      (is (not (vector? hiccup)))
+      (is (= "pending" (first hiccup))))))

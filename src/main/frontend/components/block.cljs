@@ -4801,7 +4801,7 @@
                content (conj (emphasis-cp config "Highlight" content color))))
       (if items
         (recur (next items) (conj acc (inline config (first items))))
-        acc))))
+        (sequence acc)))))
 
 (hsx/defc inline-title
   [config title]

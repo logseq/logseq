@@ -87,6 +87,19 @@
       (is (re-find #"<mark class=\"hl-color hl-blue\"" html))
       (is (not (re-find #"page-ref" html))))))
 
+(deftest block-content-from-ref-renders-colored-highlight
+  (let [html (render/render-hiccup
+              (render/block-content-from-ref
+               {"source_block_content" "[[#blue]]==hi=="}
+               {:uuid->title {} :graph-uuid "g"}))]
+    (is (re-find #"data-hl-color=\"blue\"" html))
+    (is (re-find #"<mark class=\"hl-color hl-blue\"" html))))
+
+(deftest block-content-nodes-renders-colored-highlight-inside-bold
+  (let [html (block-content->html "**[[#blue]]==hi==**")]
+    (is (re-find #"<strong>" html))
+    (is (re-find #"data-hl-color=\"blue\"" html))))
+
 (deftest block-content-nodes-renders-inline-latex
   (is (= "<span class=\"block-text\" dir=\"auto\">before <span class=\"math-inline\">x^2</span> after</span>"
          (block-content->html "before $x^2$ after"))))
