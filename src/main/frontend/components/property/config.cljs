@@ -708,9 +708,28 @@
      (when-not disabled?
        (add-choice-menuitem property-with-choices owner-block))]))
 
+(defn checkbox-mapping-choice-protected?
+  "Built-in closed values (Status Todo/Done, Priority Low, ...) reject mapping writes."
+  [choice]
+  (or (ldb/built-in? choice)
+      (when-let [ident-ns (some-> (:db/ident choice) namespace)]
+        (or (= "logseq.property" ident-ns)
+            (string/starts-with? ident-ns "logseq.")
+            (= "block" ident-ns)))))
+
+(defn checkbox-state-mapping-locked?
+  "True when a mapping change would write to a built-in private choice, or there
+  is no user-writable choice to map."
+  [values]
+  (let [mapped (filter #(boolean? (:logseq.property/choice-checkbox-state %)) values)
+        writable (remove checkbox-mapping-choice-protected? values)]
+    (or (some checkbox-mapping-choice-protected? mapped)
+        (empty? writable))))
+
 (hsx/defc checkbox-state-mapping
   [choices]
-  (let [select-cp (fn [opts]
+  (let [choices (remove checkbox-mapping-choice-protected? choices)
+        select-cp (fn [opts]
                     (shui/select
                      opts
                      (shui/select-trigger
@@ -750,11 +769,13 @@
 
 (defn checkbox-state-mapping-menuitem-props
   "Menu item for mapping closed values onto checkbox checked/unchecked.
-  Built-in choice nodes reject those writes, so built-in properties stay locked."
-  [property values]
+  Locked when a change would write to a built-in private choice, or when there
+  is no user-writable choice. Publishing is always locked."
+  [_property values]
   {:icon :checkbox
    :title (t :property/checkbox-state-mapping)
-   :disabled? (or (ldb/built-in? property) config/publishing?)
+   :disabled? (or config/publishing?
+                  (checkbox-state-mapping-locked? values))
    :item-props {:class "ls-checkbox-state-mapping"}
    :submenu-content (fn []
                       (checkbox-state-mapping values))})
