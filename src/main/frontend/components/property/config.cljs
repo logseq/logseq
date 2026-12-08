@@ -722,7 +722,7 @@
                                                 :value (:db/id choice)} (:block/title choice))) choices))))
         checked-choice (some (fn [choice] (when (true? (:logseq.property/choice-checkbox-state choice)) choice)) choices)
         unchecked-choice (some (fn [choice] (when (false? (:logseq.property/choice-checkbox-state choice)) choice)) choices)]
-    [:div.flex.flex-col.gap-4.text-sm.p-2
+    [:div.ls-property-checkbox-state-mapping.flex.flex-col.gap-4.text-sm.p-2
      [:div.flex.flex-col.gap-2
       [:div (t :property/map-unchecked-to)]
       (select-cp
@@ -747,6 +747,17 @@
               (db-property-handler/remove-block-property! (:db/id checked-choice) :logseq.property/choice-checkbox-state))))}
          checked-choice
          (assoc :default-value (:db/id checked-choice))))]]))
+
+(defn checkbox-state-mapping-menuitem-props
+  "Menu item for mapping closed values onto checkbox checked/unchecked.
+  Built-in choice nodes reject those writes, so built-in properties stay locked."
+  [property values]
+  {:icon :checkbox
+   :title (t :property/checkbox-state-mapping)
+   :disabled? (or (ldb/built-in? property) config/publishing?)
+   :item-props {:class "ls-checkbox-state-mapping"}
+   :submenu-content (fn []
+                      (checkbox-state-mapping values))})
 
 (defn position-labels
   []
@@ -927,11 +938,7 @@
         (let [values (:property/closed-values property)]
           (when (>= (count values) 2)
             (dropdown-editor-menuitem
-             {:icon :checkbox
-              :title (t :property/checkbox-state-mapping)
-              :disabled? config/publishing?
-              :submenu-content (fn []
-                                 (checkbox-state-mapping values))}))))
+             (checkbox-state-mapping-menuitem-props property values)))))
 
       (when (and (contains? db-property-type/cardinality-property-types property-type) (not disabled?))
         (let [many? (db-property/many? property)]

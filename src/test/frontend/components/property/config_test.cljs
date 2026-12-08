@@ -151,6 +151,24 @@
              :block/title "status"}
             {})))))
 
+(deftest checkbox-state-mapping-locked-for-built-in-properties-test
+  (let [closed-values [{:db/id 1 :block/title "Todo"}
+                       {:db/id 2 :block/title "Done"}]]
+    (testing "Built-in status mapping is locked"
+      (let [opts (property-config/checkbox-state-mapping-menuitem-props
+                  {:db/ident :logseq.property/status
+                   :logseq.property/built-in? true}
+                  closed-values)]
+        (is (true? (:disabled? opts)))
+        (is (= "ls-checkbox-state-mapping" (get-in opts [:item-props :class])))))
+
+    (testing "User closed-value properties keep mapping editable"
+      (let [opts (property-config/checkbox-state-mapping-menuitem-props
+                  {:db/ident :user.property/priority}
+                  closed-values)]
+        (is (false? (:disabled? opts)))
+        (is (fn? (:submenu-content opts)))))))
+
 (deftest property-dropdown-renders-sort-actions-for-built-in-table-columns-test
   (testing "Name/Created/Updated table columns are stubs without :block/uuid"
     (doseq [column-id [:block/title :block/created-at :block/updated-at]]
