@@ -83,6 +83,22 @@
            (select-keys (db-editor-handler/wrap-parse-block {:block/title "####### seven"})
                         [:block/title :logseq.property/heading])))))
 
+(deftest wrap-parse-block-colored-highlight-is-not-a-page-ref-test
+  (testing "built-in [[#blue]]==text== is kept as highlight syntax, not a hashed page"
+    (let [result (db-editor-handler/wrap-parse-block
+                  {:block/title "[[#blue]]==highlighted text=="})]
+      (is (= "[[#blue]]==highlighted text==" (:block/title result)))
+      (is (empty? (:block/refs result)))))
+
+  (testing "user page names that include # are still extracted so save can reject them"
+    (let [result (db-editor-handler/wrap-parse-block
+                  {:block/title "[[foo#bar]]"})]
+      (is (some (fn [ref]
+                  (and (map? ref)
+                       (or (= "foo#bar" (:block/title ref))
+                           (= "fooHashTag-bar" (:block/title ref)))))
+                (:block/refs result))))))
+
 (deftest wrap-parse-block-markdown-hashtag-link-test
   (testing "markdown link targets cached from hashtag autocomplete are saved as refs"
     (let [tag-uuid #uuid "5c6cd067-c602-4955-96b8-74b62e08113c"

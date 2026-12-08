@@ -5,6 +5,7 @@
             [hiccups.runtime]
             [logseq.common.defkeywords :refer [defkeyword]]
             [logseq.common.util :as common-util]
+            [logseq.common.util.highlight :as highlight]
             [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.graph-parser.mldoc :as gp-mldoc]
@@ -638,8 +639,15 @@
                   "Strike_through" :del
                   "Highlight" :mark
                   :span)
-            children (mapcat #(inline->nodes ctx %) items)]
-        [(into [tag] children)])
+            color (:highlight-color ctx)
+            children (mapcat #(inline->nodes ctx %) items)
+            node (cond-> [tag]
+                   (and (= tag :mark) color)
+                   (conj {:class (str "hl-color hl-" color)
+                          :data-hl-color color
+                          :style (str "background-color: var(--ls-highlight-color-" color ")")})
+                   true (into children))]
+        [node])
 
       (or (= "Verbatim" type) (= "Code" type))
       [[:code data]]
@@ -647,8 +655,10 @@
       (= "Link" type)
       (let [url (:url data)
             label (:label data)
-            [link-type link-value] url
-            label-nodes (cond
+            [link-type link-value] url]
+        (if (and (= "Page_ref" link-type) (highlight/color-name link-value))
+          []
+          (let [label-nodes (cond
                           (vector? label) (mapcat #(inline->nodes ctx %) label)
                           (seq? label) (mapcat #(inline->nodes ctx %) label)
                           (string? label) (content->nodes label uuid->title graph-uuid)
@@ -671,10 +681,10 @@
                                              (str (:protocol link-value) "://" (:link link-value)))
                    (string? link-value) link-value
                    :else nil)]
-        (if href
-          [(into [:a {:class (when page-uuid "page-ref")
-                      :href href}] label-nodes)]
-          label-nodes))
+            (if href
+              [(into [:a {:class (when page-uuid "page-ref")
+                          :href href}] label-nodes)]
+              label-nodes))))
 
       (= "Tag" type)
       (let [s (or (second data) "")
@@ -710,7 +720,17 @@
 
 (defn- inline-coll->nodes
   [ctx inline-coll]
-  (mapcat #(inline->nodes ctx %) (or inline-coll [])))
+  (loop [items (seq inline-coll)
+         acc []]
+    (if-let [{:keys [color content remaining]} (highlight/split-colored-highlight items)]
+      (recur remaining
+             (into acc (if content
+                         (inline->nodes (assoc ctx :highlight-color color)
+                                        ["Emphasis" [["Highlight"] content]])
+                         [])))
+      (if items
+        (recur (next items) (into acc (inline->nodes ctx (first items))))
+        acc))))
 
 (declare block-ast->nodes)
 (defn- block-ast-coll->nodes

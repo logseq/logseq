@@ -30,6 +30,7 @@
             [goog.object :as gobj]
             [io.factorhouse.hsx.core :as hsx]
             [lambdaisland.glogi :as log]
+            [logseq.common.util.highlight :as highlight]
             [logseq.shui.hooks :as hooks]
             [logseq.shui.icon.v2 :as shui.icon.v2]
             [logseq.shui.popup.core :as shui-popup]
@@ -141,14 +142,7 @@
                 (not (last-shui-preview-popup?)))
       (shui/popup-hide!))))
 
-(def built-in-colors
-  ["yellow"
-   "red"
-   "pink"
-   "green"
-   "blue"
-   "purple"
-   "gray"])
+(def built-in-colors highlight/colors)
 
 (defn ->block-background-color
   [color]

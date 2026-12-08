@@ -1,6 +1,9 @@
 (ns frontend.components.block-test
   (:require [cljs.test :refer [deftest is testing]]
-            [frontend.components.block :as block]))
+            [clojure.string :as string]
+            [frontend.components.block :as block]
+            [frontend.format.mldoc :as mldoc]
+            [logseq.graph-parser.mldoc :as gp-mldoc]))
 
 (deftest hashtag-search-tag-page-name-test
   (testing "tag-search links resolve to their page name"
@@ -23,3 +26,22 @@
   (testing "unlabeled anchors fall back to the raw fragment"
     (is (= "foo" (#'block/anchor-link-label {} [] "#foo")))
     (is (= "foo" (#'block/anchor-link-label {} nil "#foo")))))
+
+(deftest colored-highlight-map-inline-test
+  (testing "[[#blue]]==text== renders as a colored mark, not a page-ref"
+    (let [ast (gp-mldoc/inline->edn "[[#blue]]==hi=="
+                                    (mldoc/get-default-config :markdown))
+          hiccup (block/map-inline {} ast)
+          mark (first hiccup)]
+      (is (= 1 (count hiccup)))
+      (is (= :mark (first mark)))
+      (is (= "blue" (:data-hl-color (second mark))))
+      (is (string/includes? (str (get-in mark [1 :style :background-color])) "blue"))))
+
+  (testing "plain ==text== stays an uncolored highlight"
+    (let [ast (gp-mldoc/inline->edn "==hi=="
+                                    (mldoc/get-default-config :markdown))
+          hiccup (block/map-inline {} ast)
+          mark (first hiccup)]
+      (is (= :mark (first mark)))
+      (is (nil? (:data-hl-color (second mark)))))))

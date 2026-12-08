@@ -80,6 +80,13 @@
         html (render/render-hiccup node)]
     (is (re-find #"https://www\.youtube\.com/embed/xu9p5ynlhZk" html))))
 
+(deftest block-content-nodes-renders-colored-highlight
+  (testing "[[#blue]]==text== renders as a colored mark, not a page ref"
+    (let [html (block-content->html "[[#blue]]==hi==")]
+      (is (re-find #"data-hl-color=\"blue\"" html))
+      (is (re-find #"<mark class=\"hl-color hl-blue\"" html))
+      (is (not (re-find #"page-ref" html))))))
+
 (deftest block-content-nodes-renders-inline-latex
   (is (= "<span class=\"block-text\" dir=\"auto\">before <span class=\"math-inline\">x^2</span> after</span>"
          (block-content->html "before $x^2$ after"))))

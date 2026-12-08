@@ -10,6 +10,7 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.block-ref :as block-ref]
             [logseq.common.util.date-time :as date-time-util]
+            [logseq.common.util.highlight :as highlight]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.common.uuid :as common-uuid]
             [logseq.db :as ldb]
@@ -106,9 +107,10 @@
 
                :else
                nil)]
-    (when page (or (when (string? page)
-                     (block-ref/get-block-ref-id page))
-                   page))))
+    (when (and page (not (and (string? page) (highlight/color-name page))))
+      (or (when (string? page)
+            (block-ref/get-block-ref-id page))
+          page))))
 
 (defn get-block-reference
   [block]

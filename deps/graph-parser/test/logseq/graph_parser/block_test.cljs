@@ -202,3 +202,39 @@
       "- [~~k~~](a.md)" "k"
       "- [**k**](a.md)" "k"
       "- [*k*](a.md)" "k")))
+
+(deftest get-page-reference-skips-colored-highlight-tokens
+  (testing "[[#blue]] is a highlight color token, not a page ref"
+    (let [link (first-heading-link "- [[#blue]]==highlighted text==")]
+      (is (= ["Page_ref" "#blue"] (:url (second link))))
+      (is (nil? (gp-block/get-page-reference link :markdown)))))
+
+  (testing "ordinary page refs that contain # are still extracted so validation can reject them"
+    (is (= "foo#bar"
+           (gp-block/get-page-reference
+            (first-heading-link "- [[foo#bar]]")
+            :markdown)))))
+
+(deftest extract-blocks-skips-colored-highlight-tokens
+  (testing "[[#blue]]==text== keeps its title and does not emit a page ref"
+    (let [content "- [[#blue]]==highlighted text=="
+          ast (gp-mldoc/->edn content (gp-mldoc/default-config :markdown))
+          block (first (gp-block/extract-blocks ast content :markdown
+                                                {:user-config {}
+                                                 :date-formatter "MMM do, yyyy"
+                                                 :block-pattern "-"}))]
+      (is (= "[[#blue]]==highlighted text==" (:block/title block)))
+      (is (empty? (:block/refs block)))))
+
+  (testing "[[foo#bar]] is still extracted as a page ref"
+    (let [content "- [[foo#bar]]"
+          ast (gp-mldoc/->edn content (gp-mldoc/default-config :markdown))
+          block (first (gp-block/extract-blocks ast content :markdown
+                                                {:user-config {}
+                                                 :date-formatter "MMM do, yyyy"
+                                                 :block-pattern "-"}))]
+      (is (some (fn [ref]
+                  (and (map? ref)
+                       (or (= "foo#bar" (:block/title ref))
+                           (= "fooHashTag-bar" (:block/title ref)))))
+                (:block/refs block))))))

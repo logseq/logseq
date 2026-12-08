@@ -1,5 +1,5 @@
 (ns frontend.worker.input-test
-  (:require [cljs.test :refer [deftest is]]
+  (:require [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [frontend.common.thread-api :as thread-api]
             [frontend.handler.db-based.editor :as db-editor-handler]
@@ -188,3 +188,26 @@
             (is (not (contains? tx-meta :logseq.outliner.input/parse-options)))
             (is (not-any? forbidden (map first (:outliner-ops tx-meta)))))))
       (finally (d/unlisten! conn ::canonical-history)))))
+
+(deftest raw-input-saves-colored-highlight-without-creating-a-page
+  (testing "[[#blue]]==text== saves as highlight syntax, not a hashed page"
+    (let [{:keys [conn id]} (fixture)]
+      (with-pipeline
+        (fn []
+          (call! conn [[:logseq.outliner/save-block-input
+                        [{:block/uuid id :block/title "[[#blue]]==highlighted text=="} {}]]])
+          (is (= "[[#blue]]==highlighted text==" (raw-title conn id)))
+          (is (nil? (ldb/get-page @conn "#blue")))
+          (is (nil? (ldb/get-page @conn "HashTag-blue")))
+          (is (empty? (:block/refs (d/entity @conn [:block/uuid id])))))))))
+
+(deftest raw-input-still-rejects-page-names-with-hash
+  (let [{:keys [conn id]} (fixture)]
+    (with-pipeline
+      (fn []
+        (is (thrown-with-msg?
+             js/Error
+             #"Page name can't include \"#\"."
+             (call! conn [[:logseq.outliner/save-block-input
+                           [{:block/uuid id :block/title "[[foo#bar]]"} {}]]])))
+        (is (= "source" (raw-title conn id)))))))

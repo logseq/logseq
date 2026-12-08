@@ -83,6 +83,7 @@
             [logseq.common.path :as path]
             [logseq.common.util :as common-util]
             [logseq.common.util.block-ref :as block-ref]
+            [logseq.common.util.highlight :as hl-util]
             [logseq.common.util.macro :as macro-util]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
@@ -1642,8 +1643,14 @@
 
       ["Page_ref" page]
       (let [label* (if (seq (mldoc/plain->text label)) label nil)]
-        (if (and (string? page) (string/blank? page))
+        (cond
+          (hl-util/color-name page)
+          nil
+
+          (and (string? page) (string/blank? page))
           [:span (ref/->page-ref page)]
+
+          :else
           (page-reference config page label*)))
 
       ["Embed_data" src]
@@ -2018,14 +2025,20 @@
       (macro-else-cp name config arguments))))
 
 (defn- emphasis-cp
-  [config kind data]
-  (let [elem (case kind
-               "Bold" :b
-               "Italic" :i
-               "Underline" :ins
-               "Strike_through" :del
-               "Highlight" :mark)]
-    (->elem elem (map-inline config data))))
+  ([config kind data]
+   (emphasis-cp config kind data nil))
+  ([config kind data color]
+   (let [elem (case kind
+                "Bold" :b
+                "Italic" :i
+                "Underline" :ins
+                "Strike_through" :del
+                "Highlight" :mark)
+         attrs (when (and (= kind "Highlight") color)
+                 {:class (str "hl-color hl-" color)
+                  :data-hl-color color
+                  :style {:background-color (str "var(--ls-highlight-color-" color ")")}})]
+     (->elem elem attrs (map-inline config data)))))
 
 (defn hiccup->html
   [s]
@@ -4780,7 +4793,15 @@
 
 (defn map-inline
   [config col]
-  (map #(inline config %) col))
+  (loop [items (seq col)
+         acc []]
+    (if-let [{:keys [color content remaining]} (hl-util/split-colored-highlight items)]
+      (recur remaining
+             (cond-> acc
+               content (conj (emphasis-cp config "Highlight" content color))))
+      (if items
+        (recur (next items) (conj acc (inline config (first items))))
+        acc))))
 
 (hsx/defc inline-title
   [config title]

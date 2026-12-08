@@ -578,6 +578,14 @@ mark {
   border-radius: 4px;
 }
 
+mark.hl-yellow { background-color: var(--ls-highlight-color-yellow); }
+mark.hl-red { background-color: var(--ls-highlight-color-red); }
+mark.hl-pink { background-color: var(--ls-highlight-color-pink); }
+mark.hl-green { background-color: var(--ls-highlight-color-green); }
+mark.hl-blue { background-color: var(--ls-highlight-color-blue); }
+mark.hl-purple { background-color: var(--ls-highlight-color-purple); }
+mark.hl-gray { background-color: var(--ls-highlight-color-gray); }
+
 /* inline code */
 :not(pre) > code {
   border-radius: 3px;
