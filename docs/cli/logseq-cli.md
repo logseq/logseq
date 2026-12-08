@@ -191,6 +191,8 @@ The default agent runs locally with Full Access (`danger-full-access`) and no ap
 logseq bot listen --graph work --bot review --workspace ~/projects/release
 ```
 
+When a Codex reply would exceed 2,000 UTF-16 units in the conclusion or any array entry, or 24 nonempty entries across `details`, `tasks`, and `memory`, the agent writes the full result to a Markdown report. The final JSON supplies a short conclusion and the report filename in `markdown_asset`. The listener imports the report into a local graph as a native attachment under the reply and adds a block reference to it in the conclusion. If the agent sends oversized JSON, the listener asks it once to reformat the result in the same thread. Reports use the 32 MiB attachment limit.
+
 For Devin Cloud, install a Devin CLI version that supports `acp --cloud` and sign in with `devin auth login`.
 
 ```bash

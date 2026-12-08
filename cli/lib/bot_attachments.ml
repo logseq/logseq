@@ -5,12 +5,14 @@ let max_reply_bytes = 64 * 1024 * 1024
 
 type destination = { uuid : string; extension : string; path : string }
 
+let uuid ~response_id ~name =
+  Bot_graph.stable_uuid ("journal-bot:attachment:" ^ response_id ^ ":" ^ name)
+
 let destination directory response_id (file : Bot_session.attachment) =
   match Asset_file.extension file.name with
   | Some extension when String.length extension <= 16
       && String.for_all (function 'a' .. 'z' | '0' .. '9' -> true | _ -> false) extension ->
-      let seed = "journal-bot:attachment:" ^ response_id ^ ":" ^ file.name in
-      let uuid = Bot_graph.stable_uuid seed in
+      let uuid = uuid ~response_id ~name:file.name in
       Some { uuid; extension; path = Filename.concat directory (uuid ^ "." ^ extension) }
   | _ -> None
 

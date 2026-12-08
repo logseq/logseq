@@ -22,7 +22,7 @@ let prompt ~workspace ~request ~progress_instructions ~outline ~memory =
       "Use the memory as context. Carry out work in the workspace when the request calls for it." ]
     @ progress_instructions
     @ [ "Keep titles to one line of plain text. Describe the current goal without including commands, tool output, private reasoning, or sensitive data.";
-      "Your final message must be one JSON object with keys revision, conclusion, details, tasks, memory.";
+      "Your final message must be one JSON object. Include revision, conclusion, details, tasks and memory.";
       "Use a short string for conclusion and arrays of strings for details, tasks and memory.";
       "Keep only material outcomes. Include follow-up tasks only when the user needs to track them.";
       "Link relevant Logseq pages or blocks using [[UUID]] from the outline or its :block/refs.";
@@ -71,6 +71,10 @@ let string_array object_ key =
   |> Array.to_list |> List.map decode |> List.filter (( <> ) "")
 
 let max_attachments = 6
+let max_reply_items = 24
+let max_block_text_length = 2_000
+
+exception Reply_too_large of Bot_session.revision
 
 let decode_attachments cloud object_ =
   match Json_util.field object_ "attachments" with
@@ -104,25 +108,27 @@ let decode_attachments cloud object_ =
           Some Bot_session.{ session_id; files }
       | _ -> failwith "Attachments are unavailable or exceed the reply limit"
 
-let decode_response ?cloud text =
-  let object_ = Json_util.object_of_json_string text |> Option.get in
+let decode_response_object ?cloud object_ =
+  let revision = Json_util.string_field object_ "revision" |> Option.get |> Int64.of_string in
   let conclusion = Json_util.string_field object_ "conclusion" |> Option.get |> String.trim in
   let details = string_array object_ "details" in
   let tasks = string_array object_ "tasks" in
   let memory = string_array object_ "memory" in
   let attachments = decode_attachments cloud object_ in
-  if List.length details + List.length tasks + List.length memory > 24
-     || List.exists (fun value -> String.length value > 2_000)
+  if List.length details + List.length tasks + List.length memory > max_reply_items
+     || List.exists (fun value -> String.length value > max_block_text_length)
           (conclusion :: details @ tasks @ memory)
-  then failwith "The result is too large for a journal reply";
+  then raise (Reply_too_large revision);
   let reply =
     if conclusion <> "" then Some Bot_session.{ conclusion; details; tasks; attachments }
     else if details <> [] || tasks <> [] || Option.is_some attachments then
       failwith "The reply needs a conclusion"
     else None
   in
-  let revision = Json_util.string_field object_ "revision" |> Option.get |> Int64.of_string in
   (revision, reply, memory)
+
+let decode_response ?cloud text =
+  decode_response_object ?cloud (Json_util.object_of_json_string text |> Option.get)
 
 let versioned_prompt (input : Bot_session.input) text =
   Printf.sprintf "Set \"revision\" in your final JSON to \"%Ld\". Use the revision of the newest outline you have incorporated in the result.\n%s"

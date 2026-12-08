@@ -5,8 +5,14 @@ module Manager = Bot_session_manager
 
 type agent = Codex | Devin
 
-let backend = function
-  | Codex -> (module Bot_codex : Session.AGENT)
+let backend ~report_directory = function
+  | Codex ->
+      let module Agent = struct
+        include Bot_codex
+        let start = Bot_codex.start ~report_directory
+        let attachment_loader = Bot_codex.attachment_loader ~report_directory
+      end in
+      (module Agent : Session.AGENT)
   | Devin -> (module Bot_devin : Session.AGENT)
 
 let resume_thread ~prefix thread =
@@ -28,6 +34,7 @@ type t = {
 
 let digest text = Digest.string text |> Digest.to_hex
 let warn bot message = prerr_endline ("[bot " ^ bot.name ^ "] " ^ message)
+let report_directory bot = Filename.concat bot.store.directory "reports"
 
 let input revision (root : Bot_graph.node) =
   let root = Bot_graph.without_progress root in
@@ -55,8 +62,20 @@ let publication_ops bot config bot_page ~root ~attachments (result : Session.tur
     match result.reply with
     | None -> Vec.empty
     | Some reply ->
-        Bot_graph.append_ops ~bot_page ~target:root ~uuid:result.response_id
-          ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks ~attachments
+        let response_id = result.response_id in
+        let ops =
+          Bot_graph.append_ops ~bot_page ~target:root ~uuid:response_id
+            ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks ~attachments
+        in
+        (match bot.agent, reply.attachments with
+        | Codex, Some { files = [ file ]; _ } ->
+            let uuid = Bot_attachments.uuid ~response_id ~name:file.name in
+            if Vec.exists (fun (block : Block.t) -> block.uuid = Some uuid) attachments then
+              let title = Printf.sprintf "%s [[%s]]" reply.conclusion uuid in
+              (* Resolve the reference after the batch has inserted its asset block. *)
+              Vec.push_back ops (Bot_graph.save_title response_id title)
+            else ops
+        | _ -> ops)
   in
   match result.memory with
   | [] -> Cli_effect.pure (reply_ops, false)
@@ -82,6 +101,13 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
     (result : Session.turn_result) =
   let repo = bot.repo in
   let batch = Option.bind result.reply (fun reply -> reply.attachments) in
+  let cleanup_report () =
+    match bot.agent, batch with
+    | Codex, Some { files = [ file ]; _ } ->
+        (try Bot_codex.remove_report (report_directory bot) file.name
+         with _ -> warn bot (root ^ " could not remove the staged Markdown report"))
+    | _ -> ()
+  in
   let cleanup () =
     match directory, batch with
     | Some directory, Some batch ->
@@ -100,6 +126,7 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
       already_committed >>= function
       | true ->
           (* A follow-up can predate the stored reply and still need processing. *)
+          cleanup_report ();
           Cli_effect.pure (Session.Committed expected.revision)
       | false ->
           Bot_graph.revision config repo >>= fun revision ->
@@ -122,6 +149,7 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
                   else if observed <> revision then check prepared
                   else (
                     Bot_graph.write config repo ops >>= fun () ->
+                    cleanup_report ();
                     if memory_changed then
                       warn bot "Memory page changed during the turn. Skipped saving new memory.";
                     Cli_effect.pure (Session.Committed revision)))
@@ -131,7 +159,9 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
               else (
                 if active () then cleanup ();
                 match current with
-                | Some current -> Cli_effect.pure (Session.Input_changed current)
+                | Some current ->
+                    if active () then cleanup_report ();
+                    Cli_effect.pure (Session.Input_changed current)
                 | None -> Cli_effect.pure Session.Root_unavailable))
   in
   check None
@@ -166,7 +196,7 @@ type active_run = {
 type queued_progress = { mutable pending : (unit -> bool Cli_effect.t) option }
 
 let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
-  let module Agent = (val backend bot.agent) in
+  let module Agent = (val backend ~report_directory:(report_directory bot) bot.agent) in
   let scope =
     Manager.{ graph = Cli_primitive.string_of_repo bot.repo; bot_page = bot_page.uuid; startup }
   in
