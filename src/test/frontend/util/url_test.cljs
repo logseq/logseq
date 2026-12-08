@@ -21,8 +21,14 @@
   (let [block-url-f (some-> (resolve 'frontend.util.url/get-logseq-web-block-url) deref)]
     (is (fn? block-url-f) "Canonical block URL helper should exist")
     (when block-url-f
-      (is (= (str app-origin "/#/block/block-uuid?graph-id=remote-graph-uuid")
-             (block-url-f app-origin "remote-graph-uuid" "block-uuid"))))))
+      (testing "block copy URLs use the page hash route so same-tab navigation matches the router"
+        (is (= (str app-origin "/#/page/block-uuid?graph-id=remote-graph-uuid")
+               (block-url-f app-origin "remote-graph-uuid" "block-uuid")))
+        (is (not (string/includes? (block-url-f app-origin "remote-graph-uuid" "block-uuid")
+                                   "/#/block/"))))
+      (testing "missing graph-id fails instead of generating ambiguous block URL"
+        (is (thrown? js/Error
+                     (block-url-f app-origin nil "block-uuid")))))))
 
 (deftest entity-url-for-copy-prefers-web-url-then-desktop-url-test
   (testing "synced graphs copy the canonical web app hash URL"
@@ -32,7 +38,7 @@
                                          "logseq_db_work"
                                          "page-uuid"
                                          :page)))
-    (is (= (str app-origin "/#/block/block-uuid?graph-id=remote-graph-uuid")
+    (is (= (str app-origin "/#/page/block-uuid?graph-id=remote-graph-uuid")
            (url-util/entity-url-for-copy app-origin
                                          "remote-graph-uuid"
                                          "logseq_db_work"
@@ -49,8 +55,9 @@
                                                   "logseq_db_work"
                                                   "block-uuid"
                                                   :block)]
-      (is (string/starts-with? page-url (str app-origin "/#/")))
-      (is (string/starts-with? block-url (str app-origin "/#/")))
+      (is (string/starts-with? page-url (str app-origin "/#/page/")))
+      (is (string/starts-with? block-url (str app-origin "/#/page/")))
+      (is (not (string/includes? block-url "/#/block/")))
       (is (not (string/starts-with? page-url "https://logseq.com/")))
       (is (not (string/starts-with? block-url "https://logseq.com/")))))
   (testing "local-only graphs copy a desktop protocol URL instead of throwing"
@@ -81,10 +88,10 @@
                                           "logseq_db_work"
                                           "page-uuid"
                                           :page)))))
-  (testing "copied block URLs parse back to the same block and graph"
+  (testing "copied block URLs use the page route with the block UUID"
     (is (= {:graph-id "remote-graph-uuid"
-            :route {:to :block
-                    :block-id "block-uuid"}}
+            :route {:to :page
+                    :page-id "block-uuid"}}
            (url-util/parse-web-url-target
             (url-util/entity-url-for-copy app-origin
                                           "remote-graph-uuid"
