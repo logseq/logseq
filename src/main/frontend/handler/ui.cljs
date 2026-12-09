@@ -83,15 +83,23 @@
   ([_opts]
    nil))
 
+(defn- main-pane-element?
+  [^js el]
+  (some? (or (.closest el "#main-content-container")
+             (.closest el "#app-main-home"))))
+
 (defn highlight-element!
   [fragment]
   (let [id (and
             (> (count fragment) 36)
             (subs fragment (- (count fragment) 36)))]
     (if (and id (util/uuid-string? id))
-      (let [elements (util/get-blocks-by-id id)]
-        (when (first elements)
-          (util/scroll-to-element (gobj/get (first elements) "id")))
+      (let [elements (util/get-blocks-by-id id)
+            ;; Scroll to the copy in the main pane, not one in the sidebar.
+            target (or (first (filter main-pane-element? elements))
+                       (first elements))]
+        (when target
+          (util/scroll-to-element (gobj/get target "id")))
         (state/exit-editing-and-set-selected-blocks! elements))
       (when-let [element (gdom/getElement fragment)]
         (util/scroll-to-element fragment)
@@ -130,11 +138,14 @@
    asynchronously), then scrolls to it and highlights it."
   [anchor attempt]
   (let [id (subs anchor 9)]
-    (if (or (not (exists? js/document))
-            (seq (util/get-blocks-by-id id)))
+    (cond
+      (or (not (exists? js/document))
+          ;; A copy in the right sidebar doesn't count: wait for the main pane.
+          (some main-pane-element? (util/get-blocks-by-id id)))
       (highlight-element! anchor)
-      (when (< attempt 120)
-        (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50)))))
+
+      (< attempt 120)
+      (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50))))
 
 (defn block-anchor-uuid
   "Returns the block uuid of an `ls-block-<uuid>` anchor, else nil."
