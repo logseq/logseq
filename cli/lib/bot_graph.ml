@@ -156,7 +156,9 @@ let journal config repo ~(bot_page : page) =
       let bot_pages = Bot_ids.add bot_page.id bot_pages in
       Cli_effect.map
         (List.filter (fun node ->
-             not node.bot_authored && Option.exists
+             not node.bot_authored
+             && Option.is_none (Edn_util.get node.raw "logseq.property.node/display-type")
+             && Option.exists
                (fun refs ->
                  List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some bot_page.uuid)
                    (values refs))
