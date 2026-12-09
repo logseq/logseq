@@ -575,7 +575,9 @@ let right_sidebar (ms : Model.t Signal.signal) =
        ; Ui_components.Prop.user_select `none
        ; Ui_components.Prop.overflow `hidden ]
        (Ui_parts.int_prop Lui_protocol.MinWidth
-          ~value:(reactive (fun (m : Model.t) -> if m.right_sidebar_open then 320 else 0) ms)
+          ~value:(reactive (fun (m : Model.t) (layout : Layout_model.t) ->
+            if m.right_sidebar_open && layout.strip <> [] then 320 else 0)
+            ms (Signal.value (Layout_state.ensure ms).Layout_state.layout))
         (Ui_parts.int_prop Lui_protocol.MaxWidth
           ~value:(reactive (fun viewport -> int_of_float (viewport *. Sidebar_state.right_fraction_max))
             (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
@@ -675,9 +677,12 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:2.5
        ~sizing:
          (reactive
-            (fun (m : Model.t) fraction ->
-              Fraction (if m.Model.right_sidebar_open then 1. -. fraction else 1.))
-            ms (Signal.value st.Sidebar_state.right_fraction))
+            (fun (m : Model.t) fraction (layout : Layout_model.t) ->
+              Fraction
+                (if m.Model.right_sidebar_open && layout.strip <> [] then 1. -. fraction
+                 else 1.))
+            ms (Signal.value st.Sidebar_state.right_fraction)
+            (Signal.value (Layout_state.ensure ms).Layout_state.layout))
        ~motion:{duration_ms=150; easing=`standard; origin=None}
        ~on_resize:(Sidebar_state.on_right_split_resize st)
        first second)

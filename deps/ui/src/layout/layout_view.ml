@@ -53,7 +53,7 @@ let payload_title item payload =
   match payload with
   | L.Contents -> t "page/contents"
   | L.Help -> t "nav/help"
-  | L.Home -> t "nav/home"
+  | L.Home -> Dates.today ()
   | L.Terminal _ -> "terminal"
   | L.Browser url -> url
   | L.Search q -> if q = "" then t "nav/search" else q
