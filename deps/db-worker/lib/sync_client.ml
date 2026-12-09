@@ -254,6 +254,9 @@ let update_presence (editing_block_uuid : Wire.t) : unit =
 
 let ensure_client_state repo : Sync_state.client = Sync_state.new_client repo
 
+let client_is_active client =
+  Option.exists (fun current -> current == client) !Sync_state.db_sync_client
+
 (* with-redefs seam for cljs platform/websocket-connect — the default is
    the runtime's own Web_socket implementation; tests substitute a stub. *)
 let websocket_connect_fn :
@@ -277,25 +280,22 @@ let rec schedule_reconnect repo (client : Sync_state.client) (url : string)
                ; "db-sync-client-exists?"
                , string_of_bool (!Sync_state.db_sync_client <> None) ];
              client.reconnect := { (!(client.reconnect)) with timer = None };
-             match !Sync_state.db_sync_client with
-             | Some current
-               when current.repo = repo && current.graph_id = client.graph_id ->
-                 Db_worker_effect.async (fun () ->
-                      Db_worker_effect.catch
-                        (resolve_ws_token ()
-                         >>= fun token ->
-                         connect repo current url token
-                         >>= fun updated ->
-                         Db_worker_effect.pure
-                           (Sync_state.db_sync_client := Some updated))
-                        (fun error ->
+             if client_is_active client then
+               Db_worker_effect.async (fun () ->
+                    let generation = !(client.conn_gen) in
+                    Db_worker_effect.catch
+                      (resolve_ws_token () >>= fun token ->
+                       Sync_state.with_graph_access (fun () ->
+                           if client_is_active client && !(client.conn_gen) = generation then
+                             connect repo client url token >>= fun _ -> Db_worker_effect.pure ()
+                           else Db_worker_effect.pure ()))
+                      (fun error ->
+                         if client_is_active client then begin
                            Worker_log.error "db-sync/ws-reconnect-failed"
-                             [ "repo", repo
-                             ; "error", Printexc.to_string error ];
-                           schedule_reconnect repo current url
-                             "connect-failed";
-                           Db_worker_effect.pure ()))
-             | _ -> ())
+                             [ "repo", repo; "error", Printexc.to_string error ];
+                           schedule_reconnect repo client url "connect-failed"
+                         end;
+                         Db_worker_effect.pure ())))
       in
       client.reconnect :=
         { Sync_state.attempt = reconnect.attempt + 1
@@ -362,6 +362,7 @@ and stop_client (client : Sync_state.client) : unit =
   incr client.conn_gen;
   match client.ws with
   | Some ws ->
+      client.ws <- None;
       update_online_users client [];
       set_ws_state client "closed";
       Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
@@ -391,78 +392,99 @@ and connect repo (client : Sync_state.client) (url : string)
   match (match token with Some _ -> token | None -> auth_token ()) with
   | None -> Db_worker_effect.pure client
   | Some token' ->
-      Db_worker_effect.pure () >>= fun () ->
-      (* Resolve the two durable positions before any socket event can
-         request a pull or upload against the recovered graph. *)
-      Sync_state.with_graph_access (fun () -> Sync_replay.recover_journal_cursor repo client);
-      let updated = { client with Sync_state.ws = None } in
       incr client.conn_gen;
       let gen = !(client.conn_gen) in
-      !websocket_connect_fn
-        ~url:(Sync_transport.append_token url (Some token'))
-        ~on_event:(fun event ->
-           if !(updated.conn_gen) = gen then
-             match event with
-           | Web_socket.Open ->
-               touch_last_ws_message updated;
-               set_ws_state updated "open";
-               Sync_util.clear_last_sync_error updated;
-               Db_worker_effect.async (fun () ->
-                    (match updated.ws with
-                     | Some ws ->
-                         send ws
-                           (Wire.Map
-                              [ Wire.keyword "type", Wire.String "hello"
-                              ; Wire.keyword "client", Wire.String repo ])
-                     | None -> Db_worker_effect.pure ())
-                    >>= fun () ->
-                    Db_worker_effect.pure
-                      (Sync_assets.enqueue_asset_sync repo updated
-                         ~enqueue_asset_task:Sync_assets.enqueue_asset_task
-                         ~current_client
-                         ~broadcast_rtc_state:broadcast_rtc_state_client))
-           | Web_socket.Message data ->
-               touch_last_ws_message updated;
-               enqueue_receive_message updated (fun () ->
-                    Sync_handle_message.handle_message_effect repo updated
-                      data
-                    >>= fun () ->
-                    (* A successful socket open does not mean writes work.
-                       Reset backoff only after the graph and outbox catch up. *)
-                    if Sync_client_op.get_pending_local_tx_count repo = 0
-                       && Sync_client_op.get_local_tx repo = Sync_apply.latest_remote_tx repo
-                    then reset_reconnect updated;
-                    Db_worker_effect.pure ())
-           | Web_socket.Binary _ -> ()
-           | Web_socket.Error e ->
-               Worker_log.error "db-sync/ws-error" [ "error", e ]
-           | Web_socket.Close (code, reason) ->
-               Worker_log.info "db-sync/ws-closed"
-                 [ "repo", repo
-                 ; "code", string_of_int code
-                 ; "reason", reason ];
-               clear_stale_ws_loop_timer updated;
-               clear_inflight updated;
-               (* a pull issued on the dead socket can never be answered —
-                  keeping pending_pull_since set permanently suppresses
-                  every later request_pull (since <= pending is deduped),
-                  freezing local_tx advancement after the reconnect *)
-               updated.pending_pull_since := None;
-               update_online_users updated [];
-               set_ws_state updated "closed";
-               schedule_reconnect repo updated url "close")
-      >>= fun ws ->
-      let endpoint = Sync_state.Real_ws ws in
-      updated.ws <- Some endpoint;
-      close_stale_ws_loop updated endpoint url;
-      Db_worker_effect.pure updated
+      let is_current () = !(client.conn_gen) = gen in
+      let on_event event =
+        Sync_state.with_graph_access (fun () ->
+             if is_current () then match event with
+             | Web_socket.Open ->
+                 touch_last_ws_message client;
+                 set_ws_state client "open";
+                 Sync_util.clear_last_sync_error client;
+                 Db_worker_effect.async (fun () ->
+                      (match client.ws with
+                       | Some ws ->
+                           send ws
+                             (Wire.Map
+                                [ Wire.keyword "type", Wire.String "hello"
+                                ; Wire.keyword "client", Wire.String repo ])
+                       | None -> Db_worker_effect.pure ())
+                      >>= fun () ->
+                      if is_current () then
+                        Sync_assets.enqueue_asset_sync repo client
+                          ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                          ~current_client ~broadcast_rtc_state:broadcast_rtc_state_client;
+                      Db_worker_effect.pure ())
+             | Web_socket.Message data ->
+                 touch_last_ws_message client;
+                 enqueue_receive_message client (fun () ->
+                      Sync_state.with_graph_access (fun () ->
+                          if is_current () then Sync_handle_message.handle_message_effect repo client data
+                          else Db_worker_effect.pure ())
+                      >>= fun () ->
+                      Sync_state.with_graph_access (fun () ->
+                          (* A successful socket open does not mean writes work.
+                             Reset backoff only after the graph and outbox catch up. *)
+                          if is_current () && Sync_client_op.get_pending_local_tx_count repo = 0
+                             && Sync_client_op.get_local_tx repo = Sync_apply.latest_remote_tx repo
+                          then reset_reconnect client);
+                      Db_worker_effect.pure ())
+             | Web_socket.Binary _ -> ()
+             | Web_socket.Error e ->
+                 Worker_log.error "db-sync/ws-error" [ "error", e ]
+             | Web_socket.Close (code, reason) ->
+                 Worker_log.info "db-sync/ws-closed"
+                   [ "repo", repo
+                   ; "code", string_of_int code
+                   ; "reason", reason ];
+                 clear_stale_ws_loop_timer client;
+                 clear_inflight client;
+                 (* a pull issued on the dead socket can never be answered —
+                    keeping pending_pull_since set permanently suppresses
+                    every later request_pull (since <= pending is deduped),
+                    freezing local_tx advancement after the reconnect *)
+                 client.pending_pull_since := None;
+                 update_online_users client [];
+                 set_ws_state client "closed";
+                 schedule_reconnect repo client url "close")
+      in
+      Db_worker_effect.pure () >>= fun () ->
+      Sync_state.with_graph_access (fun () ->
+          if not (is_current ()) then Db_worker_effect.pure client
+          else begin
+            (* Resolve durable coverage before the socket can request a pull. *)
+            Sync_replay.recover_journal_cursor repo client;
+            !websocket_connect_fn ~url:(Sync_transport.append_token url (Some token')) ~on_event
+            >>= fun ws ->
+            let endpoint = Sync_state.Real_ws ws in
+            Sync_state.with_graph_access (fun () ->
+                if is_current () then begin
+                  client.ws <- Some endpoint;
+                  close_stale_ws_loop client endpoint url;
+                  Db_worker_effect.pure client
+                end
+                else Sync_state.ws_endpoint_close endpoint >>= fun () -> Db_worker_effect.pure client)
+          end)
+
+let stop_current () =
+  match !Sync_state.db_sync_client with
+  | Some client ->
+      Sync_state.db_sync_client := None;
+      stop_client client
+  | None -> ()
+
+let stop_for_repo repo =
+  (match !start_inflight_target with
+   | Some (target, _) when Graph_dir.same_repo target repo -> start_inflight_target := None
+   | _ -> ());
+  match !Sync_state.db_sync_client with
+  | Some client when Graph_dir.same_repo client.repo repo -> stop_current ()
+  | _ -> ()
 
 let stop () : unit Db_worker_effect.t =
-  (match !Sync_state.db_sync_client with
-   | Some client ->
-       stop_client client;
-       Sync_state.db_sync_client := None
-   | None -> ());
+  start_inflight_target := None;
+  stop_current ();
   Db_worker_effect.pure ()
 
 (* list-remote-graphs! — needed by resolve-start-graph-id *)
@@ -489,9 +511,7 @@ let rec resolve_start_graph_id repo : string option Db_worker_effect.t =
             remote_graphs
         in
         match remote_graph_id with
-        | Some id when id <> "" ->
-            ensure_client_graph_uuid repo id;
-            Db_worker_effect.pure (Some id)
+        | Some id when id <> "" -> Db_worker_effect.pure (Some id)
         | _ -> Db_worker_effect.pure None)
 
 and strip_db_version_prefix (s : string) : string =
@@ -507,13 +527,15 @@ let start repo : unit Db_worker_effect.t =
   let base = ws_base_url () in
   let graph_id = Sync_util.get_graph_id repo in
   let start_target = (repo, graph_id) in
-  let inflight_target = !start_inflight_target in
-  let current = !Sync_state.db_sync_client in
+  let initial_conn = Sync_state.confirmed_conn repo in
   match base with
   | Some base when base <> "" ->
       resolve_start_graph_id repo
-      >>= fun graph_id' -> (
-      if graph_id' = None || graph_id' = Some "" then begin
+      >>= fun graph_id' -> Sync_state.with_graph_access (fun () ->
+      let current = !Sync_state.db_sync_client in
+      if not (Option.equal ( == ) initial_conn (Sync_state.confirmed_conn repo)) then
+        Db_worker_effect.pure ()
+      else if graph_id' = None || graph_id' = Some "" then begin
         Worker_log.info "db-sync/start-skipped"
           [ "repo", repo; "graph-id", Option.value graph_id' ~default:""
           ; "base", base ];
@@ -525,10 +547,7 @@ let start repo : unit Db_worker_effect.t =
           ; "base", base; "reason", "client-op-not-ready" ];
         Db_worker_effect.pure ()
       end
-      else if Some start_target =
-                (match inflight_target with
-                 | Some (r, g) -> Some (r, g)
-                 | None -> None) then
+      else if Some start_target = !start_inflight_target then
         Db_worker_effect.pure ()
       else if active_client_for current repo graph_id' then (
         broadcast_rtc_state current;
@@ -537,30 +556,31 @@ let start repo : unit Db_worker_effect.t =
          | None -> ());
         Db_worker_effect.pure ())
       else begin
-        start_inflight_target := Some start_target;
+        let attempt = Some start_target in
+        stop_current ();
+        start_inflight_target := attempt;
+        let client = ensure_client_state repo in
+        client.graph_id <- graph_id';
+        Sync_state.db_sync_client := Some client;
         Db_worker_effect.finally
-          (stop ()
-           >>= fun () ->
-           let client = ensure_client_state repo in
-           let url =
-             Sync_transport.format_ws_url base
-               (Option.value graph_id' ~default:"")
-           in
-           ensure_client_graph_uuid repo
-             (Option.value graph_id' ~default:"");
-           let connected =
-             { client with Sync_state.graph_id = graph_id' }
-           in
-           resolve_ws_token ()
-           >>= fun token ->
-           connect repo connected url token
-           >>= fun connected' ->
-           Db_worker_effect.pure
-             (Sync_state.db_sync_client := Some connected'))
+          (Db_worker_effect.catch
+             (Db_worker_effect.pure () >>= fun () ->
+              let graph_id = Option.get graph_id' in
+              ensure_client_graph_uuid repo graph_id;
+              let url = Sync_transport.format_ws_url base graph_id in
+              resolve_ws_token () >>= fun token ->
+              Sync_state.with_graph_access (fun () ->
+                  if client_is_active client then
+                    connect repo client url token >>= fun _ -> Db_worker_effect.pure ()
+                  else Db_worker_effect.pure ()))
+             (fun error ->
+                Sync_state.with_graph_access (fun () ->
+                    if client_is_active client then stop_current ());
+                Db_worker_effect.error error))
           (fun () ->
-             if !start_inflight_target = Some start_target then
-               Db_worker_effect.pure (start_inflight_target := None)
-             else Db_worker_effect.pure ())
+             Sync_state.with_graph_access (fun () ->
+                 if !start_inflight_target == attempt then start_inflight_target := None);
+             Db_worker_effect.pure ())
       end)
   | _ ->
       Worker_log.info "db-sync/start-skipped"

@@ -830,12 +830,14 @@ let test_redownload_ignores_inflight_journal ~before_commit () =
       Sync_deps.decrypt_snapshot_datoms_batch := Some (fun _ datoms -> Db_worker_effect.pure datoms);
       let previous_key = !Sync_deps.ensure_graph_aes_key in
       let previous_decrypt = !Sync_deps.decrypt_tx_data in
+      let previous_client = !Sync_state.db_sync_client in
       let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
       Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
       Fun.protect
         ~finally:(fun () ->
           Sync_deps.ensure_graph_aes_key := previous_key;
           Sync_deps.decrypt_tx_data := previous_decrypt;
+          Sync_state.db_sync_client := previous_client;
           Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
         (fun () ->
            ignore (await (Sync_download.download_graph_by_id ~fresh:true repo graph_id true));
@@ -845,6 +847,10 @@ let test_redownload_ignores_inflight_journal ~before_commit () =
            in
            let snapshot_checksum = checksum () in
            let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+           let old_socket_closed = ref false in
+           client.ws <- Some (Sync_state.fake_ws ~ready_state:1 ~on_send:ignore
+               ~on_close:(fun () -> old_socket_closed := true) ());
+           Sync_state.db_sync_client := Some client;
            let decrypt, finish_decrypt = Db_worker_effect.wait () in
            let hydrate_key, finish_hydration = Db_worker_effect.wait () in
            let key_requests = ref 0 in
@@ -875,6 +881,8 @@ let test_redownload_ignores_inflight_journal ~before_commit () =
            check "only the already-applied journal covers v9"
              (Sync_client_op.get_local_tx repo = Some (if before_commit then 8 else 9));
            ignore (await (Sync_download.download_graph_by_id repo graph_id true));
+           check "install closes the socket associated with the previous graph"
+             (!old_socket_closed && !Sync_state.db_sync_client = None);
            check "replacement starts with its snapshot checksum and cursor"
              (checksum () = snapshot_checksum && Sync_client_op.get_local_tx repo = Some 8);
            (if before_commit then Db_worker_effect.wakeup finish_decrypt edits

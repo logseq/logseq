@@ -567,6 +567,7 @@ let close_db_aux repo =
   Hashtbl.replace open_states repo Failed;
   let errors = ref [] in
   let attempt f = try f () with e -> errors := e :: !errors in
+  attempt (fun () -> Sync_client.stop_for_repo repo);
   let conns =
     List.filter_map
       (fun kind ->
