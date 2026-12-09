@@ -185,6 +185,30 @@ theorem partial_upload_can_still_resume :
     allowsUpload .absent 0 false = false ∧
     allowsUpload .uploading 0 false = true := by decide
 
+inductive PublicationPhase where
+  | receiving
+  | prepared
+  | published
+  deriving DecidableEq
+
+/-- An interrupted request leaves the SQLite phase intact. The next
+    successful D1 write can publish exactly the snapshot already prepared. -/
+def resumePublication (phase : PublicationPhase) (indexUpdateSucceeded : Bool) :
+    PublicationPhase :=
+  if phase = .prepared && indexUpdateSucceeded then .published else phase
+
+theorem unprepared_storage_cannot_publish_on_reconnect
+    (updates : List Bool) :
+    updates.foldl resumePublication .receiving = .receiving := by
+  induction updates with
+  | nil => rfl
+  | cons update rest ih => simpa [resumePublication] using ih
+
+theorem recovery_retries_only_the_external_write (d1PreviouslyCommitted : Bool) :
+    let indexReadyAfterRetry := d1PreviouslyCommitted || true
+    resumePublication .prepared indexReadyAfterRetry = .published := by
+  cases d1PreviouslyCommitted <;> decide
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

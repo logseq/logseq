@@ -2499,6 +2499,37 @@
         (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 
+(deftest snapshot-publication-resumes-on-pull-after-losing-the-d1-reply-test
+  (async done
+    (-> (with-memory-sql-async
+         (fn [sql]
+           (let [[rows checksum] (test-snapshot)
+                 upload (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?finished=true&checksum=" checksum)
+                                     #js {:method "POST"
+                                          :body (#'sync-handler/frame-bytes (snapshot/encode-rows rows))})
+                 pull (js/Request. "http://localhost/sync/graph-1/pull?graph-id=graph-1&since=0")
+                 publication-attempts (volatile! 0)]
+             (p/with-redefs [sync-handler/<set-graph-ready-for-use!
+                             (fn [_self _graph-id ready?]
+                               (if (and ready? (= 1 (vswap! publication-attempts inc)))
+                                 (p/rejected (js/Error. "Lost D1 result"))
+                                 (p/resolved true)))]
+               (p/let [failed (sync-handler/handle-http #js {:sql sql} upload)
+                       reopened #js {:sql sql}
+                       _ (is (= 500 (.-status failed)))
+                       _ (is (= "publishing" (storage/get-meta sql :snapshot-uploading?)))
+                       _ (is (false? (sync-handler/snapshot-upload-finished? reopened)))
+                       recovered (sync-handler/handle-http reopened pull)
+                       result (json-body recovered)]
+                 (is (= 200 (.-status recovered)))
+                 (is (= 2 @publication-attempts))
+                 (is (sync-handler/snapshot-upload-finished? reopened))
+                 (is (= 0 (:t result)))
+                 (is (= checksum (:checksum result)
+                        (sync-checksum/recompute-checksum @(storage/open-conn sql)))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
 (deftest tx-batch-applies-db-migration-entry-test
   (testing "db migration entries apply with migration transact semantics"
     (let [sql (test-sql/make-sql)

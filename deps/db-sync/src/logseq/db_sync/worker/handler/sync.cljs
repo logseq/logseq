@@ -69,9 +69,12 @@
   (ensure-conn! self)
   (storage/get-checksum (.-sql self)))
 
-(defn snapshot-upload-finished? [^js self]
+(defn- snapshot-upload-phase [^js self]
   (ensure-schema! self)
-  (not= "true" (storage/get-meta (.-sql self) snapshot-uploading-meta-key)))
+  (storage/get-meta (.-sql self) snapshot-uploading-meta-key))
+
+(defn snapshot-upload-finished? [^js self]
+  (not (contains? #{"true" "publishing"} (snapshot-upload-phase self))))
 
 (defn- maybe-collect-index-rows! [^js self t]
   (let [previous-t (or (.-last-kvs-collection-t self) 0)
@@ -100,15 +103,6 @@
       (catch :default error
         (release!)
         (throw error)))))
-
-(defn <ready-for-sync?
-  [^js self graph-id]
-  (if-not (snapshot-upload-finished? self)
-    (p/resolved false)
-    (if-let [db (some-> self .-env (aget "DB"))]
-      (p/let [graph-ready-for-use? (index/<graph-ready-for-use? db graph-id)]
-        (not= false graph-ready-for-use?))
-      (p/resolved true))))
 
 (defn- <set-graph-ready-for-use!
   [^js self graph-id graph-ready-for-use?]
@@ -139,6 +133,41 @@
                          {:type :db-sync/missing-db-binding
                           :graph-id graph-id
                           :graph-ready-for-use? graph-ready-for-use?}))))
+
+(defn- with-snapshot-upload-request [^js self busy-result f]
+  ;; Serialize snapshot writes and publication retries without retaining request bodies.
+  (if (.-snapshot-upload-request-active self)
+    (p/resolved busy-result)
+    (do
+      (set! (.-snapshot-upload-request-active self) true)
+      (-> (p/then (p/resolved nil) (fn [_] (f)))
+          (p/finally #(set! (.-snapshot-upload-request-active self) false))))))
+
+(defn- <complete-snapshot-publication!
+  [^js self graph-id]
+  (p/let [_ (<set-graph-ready-for-use! self graph-id true)]
+    (if (= "publishing" (snapshot-upload-phase self))
+      (do (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false)
+          true)
+      false)))
+
+(defn <ready-for-sync?
+  [^js self graph-id]
+  (case (snapshot-upload-phase self)
+    "true" (p/resolved false)
+    "publishing"
+    (with-snapshot-upload-request
+      self false
+      (fn []
+        (p/catch (<complete-snapshot-publication! self graph-id)
+                 (fn [error]
+                   (log/warn :db-sync/snapshot-publication-retry-failed
+                             {:graph-id graph-id :error error})
+                   false))))
+    (if-let [db (some-> self .-env (aget "DB"))]
+      (p/let [graph-ready-for-use? (index/<graph-ready-for-use? db graph-id)]
+        (not= false graph-ready-for-use?))
+      (p/resolved true))))
 
 (defn- import-snapshot-rows!
   [sql table rows]
@@ -966,24 +995,16 @@
         (string/includes? message "string or blob too big")
         (string/includes? message "statement too long"))))
 
-(defn- with-snapshot-upload-request [^js self f]
-  ;; The persisted upload flag blocks sync across requests. This guard
-  ;; also keeps another upload from changing the graph during D1 publication.
-  (if (.-snapshot-upload-request-active self)
-    (http/error-response "snapshot upload request in progress" 409)
-    (do
-      (set! (.-snapshot-upload-request-active self) true)
-      (-> (p/then (p/resolved nil) (fn [_] (f)))
-          (p/finally #(set! (.-snapshot-upload-request-active self) false))))))
-
 (defn- receive-snapshot-upload!
   [^js self graph-id stream {:keys [reset? finished? checksum encoding]}]
-  (ensure-schema! self)
-  (let [sql (.-sql self)
-        phase (storage/get-meta sql snapshot-uploading-meta-key)]
+  (let [phase (snapshot-upload-phase self)
+        sql (.-sql self)]
     (cond
       (or (= "false" phase) (pos? (storage/get-t sql)))
       (http/error-response "snapshot already published" 409)
+
+      (= "publishing" phase)
+      (http/error-response "snapshot publication in progress" 409)
 
       (and (not reset?) (not= "true" phase))
       (http/error-response "snapshot upload has not started" 409)
@@ -995,13 +1016,19 @@
               count (import-snapshot-stream! self (maybe-decompress-stream stream encoding) reset?)]
         (if (and finished? (not (storage/snapshot-index-complete? sql)))
           (http/bad-request "incomplete snapshot index")
-          (p/do!
-           (when (and finished? (seq checksum))
-             (storage/set-initial-checksum! sql checksum))
-           (when finished?
-             (p/let [_ (<set-graph-ready-for-use! self graph-id true)]
-               (storage/set-meta! sql snapshot-uploading-meta-key false)))
-           (http/json-response :sync/snapshot-upload {:ok true :count count})))))))
+          (p/let [published? (if finished?
+                               (do
+                                 (storage/with-sql-transaction!
+                                   sql
+                                   (fn []
+                                     (when (seq checksum)
+                                       (storage/set-initial-checksum! sql checksum))
+                                     (storage/set-meta! sql snapshot-uploading-meta-key "publishing")))
+                                 (<complete-snapshot-publication! self graph-id))
+                               true)]
+            (if published?
+              (http/json-response :sync/snapshot-upload {:ok true :count count})
+              (http/error-response "snapshot publication interrupted" 409))))))))
 
 (defn- handle-sync-snapshot-upload
   [^js self request url]
@@ -1028,6 +1055,7 @@
           (p/catch
            (with-snapshot-upload-request
              self
+             (http/error-response "snapshot upload request in progress" 409)
              #(receive-snapshot-upload! self graph-id stream
                                         {:reset? reset? :finished? finished?
                                          :checksum checksum-param :encoding encoding}))
