@@ -1,8 +1,9 @@
 /- Run with Lean 4.19.0: lean JournalCommit.lean
 
    The graph SQLite transaction and the outbox SQLite transaction can
-   commit independently. A crash discards work in flight but preserves
-   committed writes. Positions denote prefixes of one validated journal.
+   commit independently. A process crash preserves committed writes.
+   After a power loss each WAL can retain a different committed prefix.
+   Positions denote prefixes of one validated journal generation.
 -/
 set_option autoImplicit false
 
@@ -93,6 +94,84 @@ theorem restart_after_graph_commit_can_finish_outbox :
     pendingGraphRows reopened journal = [] ∧
     replay false (pendingGraphRows reopened journal) = some false ∧
     (step reopened (.finishOutbox 2)).processedPrefix = 2 := by decide
+
+namespace PowerLoss
+
+structure State where
+  anchor : Nat
+  live : Durable
+  deriving DecidableEq
+
+def powerLoss (s : State) (graph outbox : Nat) : Durable :=
+  if s.anchor ≤ graph ∧ graph ≤ s.live.appliedPrefix ∧ outbox ≤ s.live.processedPrefix then
+    ⟨graph, graph, outbox⟩
+  else s.live
+
+def resume (recovered : Durable) : Durable :=
+  { recovered with processedPrefix := min recovered.processedPrefix recovered.appliedPrefix }
+
+theorem old_cursor_can_outlive_graph :
+    let recovered := powerLoss ⟨0, ⟨2, 2, 2⟩⟩ 1 2
+    recovered.graphPrefix = 1 ∧ recovered.processedPrefix = 2 ∧
+    replay true (journal.drop recovered.processedPrefix) = some true := by decide
+
+theorem resume_recovers_missing_delete :
+    let recovered := resume (powerLoss ⟨0, ⟨2, 2, 2⟩⟩ 1 2)
+    recovered.processedPrefix = 1 ∧
+    replay true (journal.drop recovered.processedPrefix) = some false := by decide
+
+def SafeState (s : State) : Prop :=
+  Safe s.live ∧ s.anchor ≤ s.live.appliedPrefix
+
+def establish (t : Nat) : State := ⟨t, ⟨t, t, t⟩⟩
+
+theorem initial_safe (t : Nat) : SafeState (establish t) :=
+  ⟨⟨rfl, Nat.le_refl _⟩, Nat.le_refl _⟩
+
+inductive Event where
+  | running (event : JournalCommit.Event)
+  | restartAfterLoss (graph outbox : Nat)
+
+def step (s : State) : Event → State
+  | .running event => { s with live := JournalCommit.step s.live event }
+  | .restartAfterLoss graph outbox => { s with live := resume (powerLoss s graph outbox) }
+
+theorem step_safe (s : State) (e : Event) (h : SafeState s) : SafeState (step s e) := by
+  cases e with
+  | running event =>
+    refine ⟨step_preserves_safe s.live event h.1, ?_⟩
+    cases event with
+    | commitGraph remote =>
+      simp only [step, JournalCommit.step]
+      split
+      · exact Nat.le_trans h.2 (by assumption)
+      · exact h.2
+    | finishOutbox remote => simp [step, JournalCommit.step]; split <;> exact h.2
+    | crash => exact h.2
+  | restartAfterLoss graph outbox =>
+    simp only [step, SafeState, Safe, powerLoss]
+    split
+    · rename_i retained
+      exact ⟨⟨rfl, Nat.min_le_right _ _⟩, retained.1⟩
+    · exact ⟨⟨h.1.1, Nat.min_le_right _ _⟩, h.2⟩
+
+theorem trace_safe (s : State) (events : List Event) (h : SafeState s) :
+    SafeState (events.foldl step s) := by
+  induction events generalizing s with
+  | nil => exact h
+  | cons event rest ih => exact ih (step s event) (step_safe s event h)
+
+theorem cold_reopen_never_requests_ahead (t : Nat) (events : List Event) :
+    let after := events.foldl step (establish t)
+    after.live.processedPrefix ≤ after.live.graphPrefix := by
+  have safety := (trace_safe (establish t) events (initial_safe t)).1
+  dsimp
+  rw [safety.1]
+  exact safety.2
+
+#print axioms cold_reopen_never_requests_ahead
+
+end PowerLoss
 
 #print axioms trace_safe
 #print axioms recovery_never_replays_an_applied_row

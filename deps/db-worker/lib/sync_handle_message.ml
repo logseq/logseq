@@ -492,12 +492,14 @@ let handle_journal_ok
                 ]))
        in
        let journal =
-         Sync_replay.journal_window repo client ~first:local_tx_n ~last:remote_tx_n
+         Sync_state.with_graph_access (fun () ->
+             Sync_replay.journal_window repo client ~first:local_tx_n ~last:remote_tx_n)
        in
        (* A response older than the saved graph cannot validate its checksum.
           Pull again from the processed cursor to finish the saved window. *)
        (match journal with
-        | Some window when window.applied > remote_tx_n -> invalid_window ()
+        | Some window when window.applied < local_tx_n || window.applied > remote_tx_n ->
+            invalid_window ()
         | _ -> ());
        (match remote_txs with
         | [] -> Db_worker_effect.pure ()

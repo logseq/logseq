@@ -391,7 +391,10 @@ and connect repo (client : Sync_state.client) (url : string)
   match (match token with Some _ -> token | None -> auth_token ()) with
   | None -> Db_worker_effect.pure client
   | Some token' ->
-
+      Db_worker_effect.pure () >>= fun () ->
+      (* Resolve the two durable positions before any socket event can
+         request a pull or upload against the recovered graph. *)
+      Sync_state.with_graph_access (fun () -> Sync_replay.recover_journal_cursor repo client);
       let updated = { client with Sync_state.ws = None } in
       incr client.conn_gen;
       let gen = !(client.conn_gen) in

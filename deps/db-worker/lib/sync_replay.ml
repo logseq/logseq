@@ -2659,20 +2659,37 @@ type journal_window =
   ; last : int
   }
 
-let journal_window repo (client : Sync_state.client) ~first ~last =
-  let conn =
-    match Sync_state.server_conn repo with
-    | Some _ as confirmed -> confirmed
-    | None -> Worker_state.datascript_conn repo
-  in
-  match Worker_state.sqlite_conn repo, client.graph_id, conn with
+let graph_journal repo (client : Sync_state.client) =
+  match Worker_state.sqlite_conn repo, client.graph_id, Sync_state.confirmed_conn repo with
   | Some store, Some graph_id, Some conn when Option.is_some (Conn.db conn).storage_ref ->
-      let generation = Sync_client_op.journal_generation repo in
+      Some (store, graph_id, Sync_client_op.journal_generation repo)
+  | _ -> None
+
+let recover_journal_cursor repo client =
+  match graph_journal repo client with
+  | None -> ()
+  | Some (store, graph_id, generation) ->
+      (match Sync_client_op.get_local_tx repo with
+       | None -> ()
+       | Some processed ->
+           let applied =
+             Sync_journal_store.ensure_durable_checkpoint
+               store ~graph_id ~generation ~baseline:processed
+           in
+           if applied < processed then begin
+             Sync_client_op.rewind_local_tx repo ~applied;
+             Worker_log.warn "db-sync/journal-graph-rollback"
+               [ "repo", repo; "processed", string_of_int processed; "applied", string_of_int applied ]
+           end)
+
+let journal_window repo (client : Sync_state.client) ~first ~last =
+  match graph_journal repo client with
+  | Some (store, graph_id, generation) ->
       let applied =
-        Option.value (Sync_journal_store.checkpoint store ~graph_id ~generation) ~default:first
+        Sync_journal_store.ensure_durable_checkpoint store ~graph_id ~generation ~baseline:first
       in
       Some { store; graph_id; generation; applied; last }
-  | _ -> None
+  | None -> None
 
 let split_applied_journal journal remote_txs =
   match journal with

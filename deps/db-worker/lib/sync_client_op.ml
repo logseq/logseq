@@ -186,6 +186,14 @@ let update_local_tx repo (t : int) =
    | _ -> ());
   set_meta st "local-tx" (string_of_int t)
 
+(* The graph WAL can retain a shorter prefix than the client-ops WAL
+   after a power loss. Replay from the graph's position in that case. *)
+let rewind_local_tx repo ~applied =
+  match get_local_tx repo with
+  | Some processed when applied >= 0 && applied < processed ->
+      set_meta (store repo) "local-tx" (string_of_int applied)
+  | _ -> ()
+
 let journal_generation repo =
   Option.value (get_meta (store repo) "journal-generation") ~default:""
 

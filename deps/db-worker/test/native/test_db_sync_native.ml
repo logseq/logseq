@@ -16222,7 +16222,7 @@ let test_reopen_journal_at_commit_boundary fault () =
                     [ seed_tx ~created_at:1 ~tx_data_v:(Wire.Array [ title_update ]) tx_id ];
                   let target, trigger =
                     match fault with
-                    | Graph_checkpoint -> sql, "insert on sync_journal_checkpoint"
+                    | Graph_checkpoint -> sql, "insert on sync_journal_checkpoint when new.t > 0"
                     | Outbox -> ops, "update on client_ops when old.pending = 1 and new.pending = 0"
                     | Processed_cursor -> ops, "update on sync_meta when new.key = 'local-tx'"
                   in
@@ -16233,7 +16233,7 @@ let test_reopen_journal_at_commit_boundary fault () =
                   check "processed cursor is behind the response"
                     (Sync_client_op.get_local_tx test_repo = Some 0);
                   check "graph and graph checkpoint committed together"
-                    (get_checkpoint sql = (if graph_committed then Some 2 else None))));
+                    (get_checkpoint sql = Some (if graph_committed then 2 else 0))));
           with_dbs (fun sql ops ->
               let target = if fault = Graph_checkpoint then sql else ops in
               Sqlite.exec target ~sql:"drop trigger interrupt_commit" ~bind:[||];
@@ -16340,6 +16340,95 @@ let test_restart_keeps_insert_ancestor_after_remote_delete ~legacy () =
                   check "insert keeps the offline text"
                     (Ldb.string_value entity "block/title" = Some "Offline insert")))))
 
+let test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix ~legacy_checkpoint () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, _, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      let e = block_uuid_lookup (Wire.Uuid uuid) in
+      let row t items =
+        wire_map [ "t", Wire.Int t
+                 ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]
+      in
+      let before_delete = row 1 [ db_add e "block/title" (Wire.String "Before delete") ] in
+      let delete = row 2 [ tx_retract_entity e ] in
+      let connect_without_transport () =
+        let original_connect = !Sync_client.websocket_connect_fn in
+        let opened = ref false in
+        Fun.protect (fun () ->
+            Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:_ ->
+                opened := true;
+                fst (Db_worker_effect.wait ()));
+            let client = mk_client () in
+            ignore (Sync_client.connect test_repo client "wss://sync.test/graph" (Some "test-token"));
+            check "recovery completed before opening the transport" !opened)
+          ~finally:(fun () -> Sync_client.websocket_connect_fn := original_connect)
+      in
+      let deliver t rows =
+        let client = mk_client () in
+        pull_journal client t rows;
+        await_task !(client.send_queue)
+      in
+      let exec sql code = Sqlite.exec sql ~sql:code ~bind:[||] in
+      let confirmed_checksum = ref None in
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              exec sql "pragma journal_mode=WAL";
+              exec sql "pragma main.synchronous=NORMAL";
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  connect_without_transport ();
+                  if durable_prefix = 1 then deliver 1 [ before_delete ];
+                  check "the graph checkpoint includes the established prefix"
+                    (Sync_journal_store.checkpoint sql ~graph_id:"graph-1" ~generation:""
+                     = Some durable_prefix);
+                  check "anchoring restores the regular WAL setting"
+                    (Sqlite.query sql ~sql:"pragma main.synchronous" ~bind:[||]
+                     = [ [| Sqlite.Integer 1L |] ]);
+                  exec sql "create table saved_kvs as select * from kvs";
+                  exec sql "create table saved_journal as select * from sync_journal_checkpoint";
+                  deliver 2 (if durable_prefix = 0 then [ before_delete; delete ] else [ delete ]);
+                  confirmed_checksum := Some (Db_sync_checksum.recompute_checksum (Conn.db conn));
+                  check "the later delete and processed cursor committed"
+                    (Sync_client_op.get_local_tx test_repo = Some 2
+                     && ent_by_block_uuid (Conn.db conn) uuid = None)));
+          reopen (fun sql ops ->
+              (* Emulate retaining different committed WAL prefixes for the two files. *)
+              Sqlite.transaction sql (fun () ->
+                  exec sql "delete from kvs";
+                  exec sql "insert into kvs select * from saved_kvs";
+                  exec sql "delete from sync_journal_checkpoint";
+                  exec sql "insert into sync_journal_checkpoint select * from saved_journal";
+                  if legacy_checkpoint then
+                    exec sql "update sync_journal_checkpoint set generation = ''");
+              exec sql "pragma main.synchronous=NORMAL";
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "the graph lost its latest commit and the outbox retained it"
+                    (Sync_client_op.get_local_tx test_repo = Some 2
+                     && ent_by_block_uuid (Conn.db conn) uuid <> None);
+                  connect_without_transport ();
+                  check "the processed cursor rewinds to the retained graph"
+                    (Sync_client_op.get_local_tx test_repo = Some durable_prefix);
+                  let client, sent = sent_client () in
+                  await_unit (Sync_handle_message.handle_message_effect test_repo client
+                        (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 2 ]));
+                  await_task !(client.send_queue);
+                  check "reconnect pulls from the retained graph prefix"
+                    (List.exists (fun message ->
+                         Wire.get "type" message = Some (Wire.String "pull")
+                         && Wire.get "since" message = Some (Wire.Int durable_prefix))
+                       !sent);
+                  pull_journal client 2
+                    (if durable_prefix = 0 then [ before_delete; delete ] else [ delete ]);
+                  await_task !(client.send_queue);
+                  check "recovery restores the missing deletion"
+                    (ent_by_block_uuid (Conn.db conn) uuid = None
+                     && Sync_client_op.get_local_tx test_repo = Some 2);
+                  Alcotest.(check (option string)) "recovered checksum matches the full journal"
+                    !confirmed_checksum (Some (Db_sync_checksum.recompute_checksum (Conn.db conn)))))))
+
 let test_failed_pull_does_not_confirm_journal_echo () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -16435,6 +16524,13 @@ let () =
             (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:false)
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick
             (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:true)
+        ; Alcotest.test_case "restart-with-independent-wal-prefixes" `Quick
+            (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:1 ~legacy_checkpoint:false)
+        ; Alcotest.test_case "restart-after-losing-first-journal-commit" `Quick
+            (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:0 ~legacy_checkpoint:false)
+        ; Alcotest.test_case "restart-upgrades-legacy-journal-checkpoint" `Quick
+            (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox
+               ~durable_prefix:1 ~legacy_checkpoint:true)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo ] )
     ; ( "journal-truth-regressions"

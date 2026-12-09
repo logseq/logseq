@@ -10,13 +10,25 @@ let create_table db =
              t integer not null check (t >= 0)
            )|}
 
-let checkpoint db ~graph_id ~generation =
+(* The previous format used the generation verbatim and did not
+   force its first commit to disk. Keep recognizing those checkpoints. *)
+let anchored_generation generation = "anchored/" ^ generation
+
+let read_checkpoint db ~graph_id ~generation =
   match Sqlite.query db
-          ~sql:"select t from sync_journal_checkpoint where id = 1 and graph_id = ? and generation = ?"
-          ~bind:[| Sqlite.Text graph_id; Sqlite.Text generation |]
+          ~sql:"select t, generation from sync_journal_checkpoint where id = 1 and graph_id = ?"
+          ~bind:[| Sqlite.Text graph_id |]
   with
-  | [ [| Sqlite.Integer t |] ] -> Datascript.Util.int64_to_int t
-  | _ -> None
+  | [ [| Sqlite.Integer t; Sqlite.Text stored_generation |] ] ->
+      let anchored = stored_generation = anchored_generation generation in
+      if anchored || stored_generation = generation then
+        Some (Datascript.Util.int64_to_int_exn "journal checkpoint" t, anchored)
+      else None
+  | [] -> None
+  | _ -> failwith "Invalid journal checkpoint row"
+
+let checkpoint db ~graph_id ~generation =
+  Option.map fst (read_checkpoint db ~graph_id ~generation)
 
 let write_journal_checkpoint db ~graph_id ~generation ~t =
   Sqlite.exec db
@@ -24,6 +36,35 @@ let write_journal_checkpoint db ~graph_id ~generation ~t =
            on conflict (id) do update set graph_id = excluded.graph_id,
                generation = excluded.generation, t = excluded.t|}
     ~bind:[| Sqlite.Text graph_id; Sqlite.Text generation; Sqlite.Integer (Int64.of_int t) |]
+
+let write_durable_checkpoint db ~graph_id ~generation ~t =
+  let synchronous =
+    match Sqlite.query db ~sql:"pragma main.synchronous" ~bind:[||] with
+    | [ [| Sqlite.Integer level |] ] -> level
+    | _ -> failwith "Cannot read SQLite synchronous setting"
+  in
+  let set_synchronous level =
+    Sqlite.exec db ~sql:("pragma main.synchronous = " ^ Int64.to_string level) ~bind:[||]
+  in
+  (* Make at least one graph position survive a power loss, even if the
+     whole suffix of ordinary WAL commits disappears. EXTRA also covers
+     the rollback journal mode. Restore the normal per-window setting. *)
+  let write () =
+    write_journal_checkpoint db ~graph_id ~generation:(anchored_generation generation) ~t
+  in
+  if synchronous = 3L then write ()
+  else begin
+    set_synchronous 3L;
+    Fun.protect write ~finally:(fun () -> set_synchronous synchronous)
+  end
+
+let ensure_durable_checkpoint db ~graph_id ~generation ~baseline =
+  match read_checkpoint db ~graph_id ~generation with
+  | Some (t, true) -> t
+  | previous ->
+      let t = Option.value (Option.map fst previous) ~default:baseline in
+      write_durable_checkpoint db ~graph_id ~generation ~t;
+      t
 
 type journal_commit =
   { db : Sqlite.db
@@ -39,6 +80,7 @@ let journal_commit : journal_commit option ref = ref None
 
 let commit_window db ~graph_id ~generation ~t (apply : unit -> tx_report option) =
   if Option.is_some !journal_commit then invalid_arg "Nested journal commit";
+  let generation = anchored_generation generation in
   let commit = { db; graph_id; generation; t; stored = false } in
   journal_commit := Some commit;
   let report = Fun.protect apply ~finally:(fun () -> journal_commit := None) in
