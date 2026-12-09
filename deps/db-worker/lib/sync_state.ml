@@ -17,12 +17,12 @@ type reconnect_state =
 
 module SSet = Set.Make (String)
 
-(* in-flight upload batch tracked for response timeout reporting *)
+(* The response names fragments by wire ID while the outbox uses parent IDs. *)
 type upload_request =
   { tx_ids : string list
   ; outliner_ops : string list
   ; t_before : int option
-  ; tx_datas : (string * Wire.t) list
+  ; fragment_parents : (string * string) list
   ; mutable sent_at : Time.monotonic_ms
   ; mutable timer : Timers.timer option
   }

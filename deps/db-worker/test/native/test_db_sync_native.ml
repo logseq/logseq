@@ -1746,7 +1746,7 @@ let test_flush_pending_reports_upload_response_timeout () =
                 { Sync_state.tx_ids = [ tx_id ]
                 ; outliner_ops = [ "save-block" ]
                 ; t_before = Some 0
-                ; tx_datas = []
+                ; fragment_parents = []
                 ; sent_at = Time.monotonic_now ()
                 ; timer = None };
               (Option.get !timeout_cb) ();
@@ -8451,6 +8451,57 @@ let test_large_grouped_title_edit_keeps_rows_after_author_ack () =
           Alcotest.(check (option string)) ("server title for " ^ uuid)
             (Some title) (title_of (Conn.db server) uuid))
         blocks)
+
+let test_fragment_reject_preserves_committed_prefix ~retryable () =
+  with_remote_upload (fun display confirmed server client sent _p child _c2 _c3 ->
+      let child_uuid = ent_block_uuid child in
+      let child_ref = block_uuid_lookup (Wire.Uuid child_uuid) in
+      let set_title title = db_add child_ref "block/title" (Wire.String title) in
+      let tx_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            ~tx_data_v:(Wire.Array (List.map set_title [ "accepted"; "rejected"; "tail" ]))
+            tx_id ];
+      let cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap)
+        (fun () ->
+          Sync_apply.max_upload_request_datoms := 1;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let first = payload_tx_entry (List.hd !sent) in
+          ack_journal client 0 1 [ journal_uploaded_entry server 1 first ];
+          await_task !(client.send_queue);
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let second = payload_tx_entry (List.nth !sent 1) in
+          let rejected_fragment = str_field "tx-id" second in
+          check "the rejected upload has a distinct wire ID"
+            (rejected_fragment <> tx_id && rejected_fragment <> str_field "tx-id" first);
+          check "the server received only the next fragment"
+            (List.for_all2 wire_equal (uploaded_tx_of second) [ set_title "rejected" ]);
+          let error =
+            expect_reject_error (fun () ->
+                await_unit (Sync_handle_message.handle_message_effect test_repo client
+                  (msg_json [ "type", Wire.String "tx/reject"
+                            ; "reason", Wire.String "db transact failed"
+                            ; "retryable", Wire.Bool retryable
+                            ; "t", Wire.Int 1
+                            ; "failed-tx-id", Wire.String rejected_fragment ])))
+          in
+          check "the server's fragment UUID is reported"
+            (Wire.get "failed-tx-id" (rejected_data error) = Some (Wire.Uuid rejected_fragment));
+          check "only a temporary rejection leaves the edit pending"
+            (List.map (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id)
+               (Sync_apply.pending_tx_rows test_repo ())
+             = if retryable then [ tx_id ] else []);
+          List.iter
+            (fun conn ->
+               check "the confirmed prefix survives rejection"
+                 (Option.bind (ent_by_block_uuid (Conn.db conn) child_uuid)
+                    (fun e -> Ldb.string_value e "block/title") = Some "accepted"))
+            [ confirmed; server ];
+          if not retryable then
+            Alcotest.(check string) "the display contains only the accepted prefix"
+              (Db_sync_checksum.recompute_checksum (Conn.db server))
+              (Db_sync_checksum.recompute_checksum (Conn.db display))))
 
 type lost_fragment_outcome = Committed_then_edited | Committed_then_deleted | Not_committed
 
@@ -16846,6 +16897,10 @@ let () =
                ~durable_prefix:1 ~legacy_checkpoint:true)
         ; Alcotest.test_case "large-title-edit-after-author-ack" `Quick
             test_large_grouped_title_edit_keeps_rows_after_author_ack
+        ; Alcotest.test_case "permanently-rejected-fragment-preserves-prefix" `Quick
+            (test_fragment_reject_preserves_committed_prefix ~retryable:false)
+        ; Alcotest.test_case "temporarily-rejected-fragment-keeps-pending-edit" `Quick
+            (test_fragment_reject_preserves_committed_prefix ~retryable:true)
         ; Alcotest.test_case "lost-large-chunk-ack-keeps-later-edit" `Quick
             (test_reopen_after_lost_fragment_ack Committed_then_edited)
         ; Alcotest.test_case "uncommitted-fragment-is-retried-after-reopen" `Quick

@@ -2147,7 +2147,7 @@ let send_tx_batch (client : Sync_state.client)
     (ws : Sync_state.ws_endpoint) (local_tx : int option)
     (tx_entries : Wire.t list) (tx_entries' : Wire.t list)
     : unit Db_worker_effect.t =
-  let payload =
+  let payload, fragment_parents =
     List.map2
       (fun plain encoded ->
          let message = tx_entry_to_upload_message encoded in
@@ -2159,9 +2159,11 @@ let send_tx_batch (client : Sync_state.client)
                Sync_state.with_graph_access (fun () ->
                    Sync_client_op.register_upload_fragment client.repo ~parent_id ~sent_after items)
              in
-             Wire.Map ((Wire.keyword "tx-id", Wire.String id) :: Wire.as_map message)
-         | _ -> message)
+             Wire.Map ((Wire.keyword "tx-id", Wire.String id) :: Wire.as_map message),
+             Some (id, parent_id)
+         | _ -> message, None)
       tx_entries tx_entries'
+    |> List.split
   in
   let tx_ids =
     List.filter_map
@@ -2181,17 +2183,6 @@ let send_tx_batch (client : Sync_state.client)
       tx_entries
     |> List.sort_uniq compare
   in
-  (* the exact sanitized tx-data sent on the wire — confirm applies this
-     verbatim so the server conn mirrors the journaled form rather than a
-     re-derived sanitize against the (possibly diverged) local conn *)
-  let tx_datas =
-    List.filter_map
-      (fun e ->
-         match Wire.get "tx-id" e, Wire.get "tx-data" e with
-         | Some (Wire.String id), Some d -> Some (id, d)
-         | _ -> None)
-      tx_entries
-  in
   send ws
     (Wire.Map
        [ Wire.keyword "type", Wire.String "tx/batch"
@@ -2204,7 +2195,7 @@ let send_tx_batch (client : Sync_state.client)
     { Sync_state.tx_ids
     ; outliner_ops
     ; t_before = local_tx
-    ; tx_datas
+    ; fragment_parents = List.filter_map Fun.id fragment_parents
     ; sent_at = Time.monotonic_now ()
     ; timer = None };
   Db_worker_effect.pure ()

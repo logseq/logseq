@@ -167,7 +167,7 @@ let verify_sync_checksum repo (client : Sync_state.client) local_tx remote_tx
 
 let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
     (local_tx : int option) =
-  ignore (Sync_apply.clear_upload_response_timeout client);
+  let request = Sync_apply.clear_upload_response_timeout client in
   let reason = Wire.get "reason" message in
   let remote_t = Wire.get "t" message in
   let success_tx_ids = Wire.get "success-tx-ids" message in
@@ -216,10 +216,15 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
          |> List.filter in_flight
          |> List.map wire_str
        in
-       let failed_tx_id' =
-         match failed_tx_id with
-         | Some id when in_flight id -> Some (wire_str id)
-         | _ -> None
+       let fragment_parents =
+         match request with Some r -> r.fragment_parents | None -> []
+       in
+       let failed_entry =
+         Option.bind failed_tx_id (fun id ->
+             let wire_id = wire_str id in
+             if in_flight id then Some (wire_id, wire_id)
+             else Option.map (fun parent -> wire_id, parent)
+                    (List.assoc_opt wire_id fragment_parents))
        in
        let data =
          match Wire.get "data" message with
@@ -243,8 +248,8 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
                      Some
                        ( Wire.keyword "success-tx-ids"
                        , Wire.Array (List.map (fun s -> Wire.Uuid s) ids) ))
-              ; (match failed_tx_id' with
-                 | Some id -> Some (Wire.keyword "failed-tx-id", Wire.Uuid id)
+              ; (match failed_entry with
+                 | Some (id, _) -> Some (Wire.keyword "failed-tx-id", Wire.Uuid id)
                  | None -> None)
               ; (match missing_block_uuids with
                  | Some us -> Some (Wire.keyword "missing-block-uuids", us)
@@ -263,8 +268,8 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
          ignore
            (Sync_apply.mark_pending_txs_false ~rebuild:false repo
               successful_tx_ids);
-         (match failed_tx_id' with
-          | Some id when not retryable ->
+         (match failed_entry with
+          | Some (_, id) when not retryable ->
               (* Keep accepted edits visible until their journal echo
                  arrives; that pull also removes the rejected overlay. *)
               if successful_tx_ids <> [] then
@@ -275,7 +280,7 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
           | _ -> ())
        end
        else if not retryable then
-         Sync_apply.fail_pending_txs repo inflight;
+         Sync_apply.fail_pending_txs repo (List.rev_append inflight (List.map snd fragment_parents));
        client.inflight := [];
        if retryable then begin
          (* Keep the rejected entry and its dependents in the outbox.
