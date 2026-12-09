@@ -30,7 +30,7 @@ let latest_remote_checksum repo : string option =
   Hashtbl.find_opt repo_latest_remote_checksum repo
 
 let repo_upload_stopped : (string, bool) Hashtbl.t = Hashtbl.create 7
-let repo_large_upload_progress : ((string * string), int) Hashtbl.t =
+let repo_large_upload_progress : ((string * string), Wire.t list list) Hashtbl.t =
   Hashtbl.create 17
 
 let upload_response_timeout_ms = 120_000
@@ -243,21 +243,13 @@ let start_upload_response_timeout (client : Sync_state.client)
 let commit_large_upload_progress repo tx_entries : unit =
   List.iter
     (fun entry ->
-       match
-         ( Wire.get "large-upload-original-tx-id" entry
-         , Wire.get "large-upload-next-index" entry
-         , Wire.get "large-upload-final?" entry )
-       with
-       | Some (Wire.String orig), Some next_idx, final_w -> (
-           let key = (repo, orig) in
-           match final_w with
-           | Some (Wire.Bool true) ->
-               Hashtbl.remove repo_large_upload_progress key
-           | _ ->
-               (match next_idx with
-                | Wire.Int n ->
-                    Hashtbl.replace repo_large_upload_progress key n
-                | _ -> ()))
+       match Wire.get "large-upload-original-tx-id" entry, Wire.get "tx-data" entry with
+       | Some (Wire.String tx_id), Some (Wire.Array sent) ->
+           let key = repo, tx_id in
+           let acknowledged =
+             Option.value (Hashtbl.find_opt repo_large_upload_progress key) ~default:[]
+           in
+           Hashtbl.replace repo_large_upload_progress key (sent :: acknowledged)
        | _ -> ())
     tx_entries
 
@@ -962,8 +954,7 @@ let next_upload_tx_group (tx_data : Wire.t list)
       (e + 1, group)
   | None -> (idx + 1, [ List.nth tx_data idx ])
 
-let next_large_upload_request_chunk (db : db) (tx_data : Wire.t list)
-    (start : int) : Wire.t list * int =
+let next_large_upload_request_chunk (db : db) (tx_data : Wire.t list) : Wire.t list * int =
   let range_by_start = upload_group_range_by_start db tx_data in
   let total = List.length tx_data in
   let arr = Array.of_list tx_data in
@@ -985,9 +976,9 @@ let next_large_upload_request_chunk (db : db) (tx_data : Wire.t list)
     end
     else (List.rev chunk_rev, total)
   in
-  loop start 0 []
+  loop 0 0 []
 
-(* tx-entry wire maps: {tx-id tx-data outliner-op large-upload-*} *)
+(* tx-entry wire maps: {tx-id tx-data outliner-op large-upload-original-tx-id} *)
 let cap_upload_request_tx_entries repo (db : db)
     (tx_entries : Wire.t list) : Wire.t list =
   let rec loop remaining result datom_count =
@@ -1010,53 +1001,23 @@ let cap_upload_request_tx_entries repo (db : db)
       Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
       |> tx_items_of
     in
+    let chunk, count = next_large_upload_request_chunk db tx_data in
     let tx_id = Wire.get "tx-id" entry in
-    let total = List.length tx_data in
-    let progress_key =
-      match tx_id with
-      | Some (Wire.String id) -> Some (repo, id)
-      | _ -> None
-    in
-    let progress_start =
-      match progress_key with
-      | Some key ->
-          Option.value
-            (Hashtbl.find_opt repo_large_upload_progress key)
-            ~default:0
-      | None -> 0
-    in
-    let start = if progress_start < total then progress_start else 0 in
-    let chunk, next_index =
-      next_large_upload_request_chunk db tx_data start
-    in
-    let final_ = next_index >= total in
     Worker_log.info "db-sync/large-upload-request-chunk"
       [ "repo", repo
-      ; "tx-id"
-      , (match tx_id with Some (Wire.String s) -> s | _ -> "")
-      ; "start", string_of_int start
-      ; "end", string_of_int next_index
-      ; "total", string_of_int total
-      ; "final?", string_of_bool final_ ];
-    let base =
-      Wire.as_map entry
-      |> List.map (fun (k, v) ->
-             if k = Wire.keyword "tx-data" then (k, Wire.Array chunk)
-             else (k, v))
-    in
-    let augmented =
-      base
-      @ [ Wire.keyword "large-upload-original-tx-id"
-        , (match tx_id with Some w -> w | None -> Wire.Nil)
-        ; Wire.keyword "large-upload-next-index", Wire.Int next_index
-        ; Wire.keyword "large-upload-final?", Wire.Bool final_ ]
-    in
-    let augmented =
-      if not final_ then
-        List.filter (fun (k, _) -> k <> Wire.keyword "tx-id") augmented
-      else augmented
-    in
-    Wire.Map augmented
+      ; "tx-id", (match tx_id with Some (Wire.String s) -> s | _ -> "")
+      ; "items", string_of_int count
+      ; "remaining", string_of_int (List.length tx_data - count) ];
+    if count = List.length tx_data then entry
+    else
+      Wire.Map
+        (List.map
+           (fun (k, v) ->
+              if k = Wire.keyword "tx-id" then
+                (Wire.keyword "large-upload-original-tx-id", v)
+              else if k = Wire.keyword "tx-data" then (k, Wire.Array chunk)
+              else (k, v))
+           (Wire.as_map entry))
   in
   loop tx_entries [] 0
 
@@ -1657,10 +1618,10 @@ let rebase_pending_entry_fn
    written by non-queued local writes, so the pending queue carries a
    bare [:block/uuid u] ref with no matching creation item and the
    server rejects entity-id/missing. Materialize the entity as `db/add`
-   items at the head of the tx so the ref resolves in-tx. Scalar values
+   items for the head of the tx so the ref resolves in-tx. Scalar values
    upload verbatim; entity values (block/tags → the Page class) upload
    as [:block/uuid _] lookup refs — builtins the server has *)
-let materialize_server_managed_entities (db : db)
+let server_managed_entity_items (db : db)
     (uuid_available : string -> bool) (items : Wire.t list) : Wire.t list =
   let uuid_of_managed_ref (item : Wire.t) : string option =
     match item with
@@ -1691,7 +1652,7 @@ let materialize_server_managed_entities (db : db)
       SSet.empty
       (List.filter_map uuid_of_managed_ref items)
   in
-  if SSet.is_empty wanted then items
+  if SSet.is_empty wanted then []
   else
     let tx_el =
       match items with
@@ -1708,42 +1669,64 @@ let materialize_server_managed_entities (db : db)
       ; "block/created-at"; "block/updated-at"
       ; "logseq.property.user/name"; "logseq.property.user/email" ]
     in
-    let create_items =
-      SSet.fold
-        (fun u acc ->
-           match Outliner_op.entity_of_uuid db u with
-           | None -> acc
-           | Some ent ->
-               let tempid = Wire.String ("created-by-" ^ u) in
-               let add_item a v =
-                 Wire.Array
-                   [ Wire.keyword "db/add"; tempid; Wire.keyword a; v
-                   ; tx_el ]
-               in
-               let ent_attrs = Datascript.entity_attrs ent in
-               let attr_of a =
-                 match List.assoc_opt a ent_attrs with
-                 | Some (One_value v) -> Some (Ds_wire.transit_of_value v)
-                 | _ -> None
-               in
-               List.fold_left
-                 (fun acc a ->
-                    if a = "block/uuid" then add_item a (Wire.Uuid u) :: acc
-                    else if a = "block/tags" then
-                      add_item a
-                        (Wire.Array
-                           [ Wire.keyword "block/uuid"
-                           ; Wire.Uuid "00000002-1979-7410-8100-000000000000" ])
-                        :: acc
-                    else
-                      match attr_of a with
-                      | Some v -> add_item a v :: acc
-                      | None -> acc)
-                 acc user_entity_attrs
-               |> List.rev)
-        wanted []
-    in
-    create_items @ items
+    SSet.fold
+      (fun u acc ->
+         match Outliner_op.entity_of_uuid db u with
+         | None -> acc
+         | Some ent ->
+             let tempid = Wire.String ("created-by-" ^ u) in
+             let add_item a v =
+               Wire.Array
+                 [ Wire.keyword "db/add"; tempid; Wire.keyword a; v
+                 ; tx_el ]
+             in
+             let ent_attrs = Datascript.entity_attrs ent in
+             let attr_of a =
+               match List.assoc_opt a ent_attrs with
+               | Some (One_value v) -> Some (Ds_wire.transit_of_value v)
+               | _ -> None
+             in
+             List.fold_left
+               (fun acc a ->
+                  if a = "block/uuid" then add_item a (Wire.Uuid u) :: acc
+                  else if a = "block/tags" then
+                    add_item a
+                      (Wire.Array
+                         [ Wire.keyword "block/uuid"
+                         ; Wire.Uuid "00000002-1979-7410-8100-000000000000" ])
+                      :: acc
+                  else
+                    match attr_of a with
+                    | Some v -> add_item a v :: acc
+                    | None -> acc)
+               acc user_entity_attrs
+             |> List.rev)
+      wanted []
+
+(* Preparation can add author data or rewrite references differently
+   after an echo. Count the exact acknowledged items, never positions in
+   the latest prepared list. Keep multiplicity for repeated items. *)
+let unacknowledged_items repo tx_id =
+  match Option.bind repo (fun r -> Hashtbl.find_opt repo_large_upload_progress (r, tx_id)) with
+  | None -> fun ~required:_ items -> items
+  | Some chunks ->
+      let counts = Hashtbl.create 64 in
+      List.iter
+        (List.iter (fun item ->
+             let count = Option.value (Hashtbl.find_opt counts item) ~default:0 in
+             Hashtbl.replace counts item (count + 1)))
+        chunks;
+      fun ~required ->
+        List.filter (fun item ->
+            match Hashtbl.find_opt counts item with
+            | None -> true
+            | Some _ when List.mem item required -> true
+            | Some 1 ->
+                Hashtbl.remove counts item;
+                false
+            | Some count ->
+                Hashtbl.replace counts item (count - 1);
+                false)
 
 let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     (pending : Sync_client_op.pending_tx_row list) :
@@ -1805,6 +1788,15 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     missing_entity_tx_ids := [];
     let prepare_entry =
       fun (e : Sync_client_op.pending_tx_row) ->
+         let unacknowledged = unacknowledged_items repo e.tx_id in
+         let original = tx_items_of e.tx in
+         let original =
+           (* Without a confirmed database, keep the full row for
+              resolving dependencies before removing acknowledged items. *)
+           match srv_db with
+           | Some _ -> unacknowledged ~required:[] original
+           | None -> original
+         in
          let tx_data =
            match conn with
            | Some c -> (
@@ -1816,15 +1808,15 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                         Outliner_op.entity_of_uuid (Conn.db c) u <> None)
                in
                try
-                 Some
-                   (sanitize_pending_tx_refs ~uuid_exists ~attr_live
+                 let db = Conn.db c in
+                 let generated = server_managed_entity_items db uuid_available original in
+                 let items =
+                   sanitize_pending_tx_refs ~uuid_exists ~attr_live
                       ~ref_live
                       ~strict_refs:
                         (strict && Lazy.force e.forward_outliner_ops <> [])
                       ~drop_e_lookup:(srv_db <> None)
-                      (Conn.db c)
-                      (materialize_server_managed_entities (Conn.db c)
-                         uuid_available (tx_items_of e.tx))
+                      db (generated @ original)
                     |>
                     match srv_db with
                     | Some d ->
@@ -1834,11 +1826,13 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                         fun items ->
                           drop_cycle_parent_edges ~kept:cycle_kept d
                             items
-                    | None -> Fun.id)
+                    | None -> Fun.id
+                 in
+                 Some (generated, items)
                with ex ->
                  let items_str =
                    String.concat ","
-                     (List.map Transit_codec.to_string (tx_items_of e.tx))
+                     (List.map Transit_codec.to_string original)
                  in
                  Worker_log.warn "db-sync/upload-sanitize-failed"
                    [ ( "repo", Option.value repo ~default:"-" )
@@ -1846,14 +1840,14 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                    ; "error", Printexc.to_string ex
                    ; "tx-items", String.sub items_str 0 (min 4096 (String.length items_str)) ];
                  None)
-           | None -> Some (tx_items_of e.tx)
+           | None -> Some ([], original)
          in
          match tx_data with
-         | Some items ->
+         | Some (generated, items) ->
              (* per-item drops are intentional (missing refs, parent
                 cycles) but were invisible — surface them so a vanished
                 op is diagnosable against its tx-id *)
-             (let before = tx_items_of e.tx in
+             (let before = original in
               (* multiset difference keyed by transit encoding: a kept
                  occurrence removes one matching item — the rest was
                  dropped or rewritten. Structural list compare (`<>`)
@@ -1892,7 +1886,9 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                                String.sub s 0 160 ^ "…"
                              else s)
                         |> String.concat " | " ) ]);
-             Some items
+             (* Prerequisites missing from the current server base are
+                required even if they were uploaded before. *)
+             Some (unacknowledged ~required:generated items)
          | None ->
              missing_entity_tx_ids := e.tx_id :: !missing_entity_tx_ids;
              None
@@ -2029,23 +2025,7 @@ let clear_large_upload_progress repo (tx_ids : string list) : unit =
     tx_ids
 
 let large_upload_progress (tx_entries : Wire.t list) : Wire.t list =
-  List.filter_map
-    (fun entry ->
-       match Wire.get "large-upload-original-tx-id" entry with
-       | Some (Wire.String _ as orig) ->
-           Some
-             (Wire.Map
-                [ Wire.keyword "large-upload-original-tx-id", orig
-                ; ( Wire.keyword "large-upload-next-index"
-                  , Option.value
-                      (Wire.get "large-upload-next-index" entry)
-                      ~default:Wire.Nil )
-                ; ( Wire.keyword "large-upload-final?"
-                  , Option.value
-                      (Wire.get "large-upload-final?" entry)
-                      ~default:Wire.Nil ) ])
-       | _ -> None)
-    tx_entries
+  List.filter (fun entry -> Wire.get "large-upload-original-tx-id" entry <> None) tx_entries
 
 (* test hook — cljs tests rebind prepare-upload-tx-entries (the
    upload-side counterpart of download_remote_asset_fn). *)
@@ -2244,7 +2224,7 @@ let send_tx_batch (client : Sync_state.client)
   start_upload_response_timeout client
     { Sync_state.tx_ids
     ; outliner_ops
-    ; large_upload_progress = large_upload_progress tx_entries'
+    ; large_upload_progress = large_upload_progress tx_entries
     ; t_before = local_tx
     ; tx_datas
     ; sent_at = Time.monotonic_now ()

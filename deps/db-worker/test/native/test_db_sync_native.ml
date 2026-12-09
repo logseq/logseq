@@ -8307,6 +8307,74 @@ let test_batch_ack_confirms_chunk_without_pull () =
         (Ldb.value (Option.get (ent_by_block_uuid (Datascript.db confirmed) (ent_block_uuid child1))) "block/title"
          = Some (String "chunk edit")))
 
+let test_large_grouped_title_edit_keeps_rows_after_author_ack () =
+  with_remote_upload (fun display confirmed server client sent parent c1 c2 c3 ->
+      List.iter (fun conn ->
+          let page = Option.get (Datascript.entity (Conn.db conn) (Ident "logseq.class/Page")) in
+          let page_uuid = "00000002-1979-7410-8100-000000000000" in
+          ignore (Datascript.transact_conn ~tx_meta:[ "persist-op?", Bool false ] conn
+                    (Add (Entity_id page.id, "block/uuid", Uuid page_uuid)
+                    :: List.map (fun e -> Add (Entity_id e.id, "block/title", String "")) [ parent; c1; c2; c3 ])))
+        [ display; confirmed; server ];
+      let user_uuid = fresh_uuid () in
+      let token = "e30." ^ b64url_encode
+          (Printf.sprintf {|{"sub":"%s","cognito:username":"collaborator"}|} user_uuid) ^ ".sig" in
+      let claims = Option.get (Worker_util.parse_jwt token) in
+      let user =
+        Worker_pipeline.gen_created_by_block claims
+        |> List.filter (fun (a, _) -> a <> "logseq.property.user/name" && a <> "logseq.property.user/email")
+      in
+      ignore (Db_tx.transact_sync display [ Block_map.to_tx_op (Conn.db display) user ]
+                [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+      check "local author has no pending entry"
+        (ent_by_block_uuid (Conn.db display) user_uuid <> None
+         && ent_by_block_uuid (Conn.db server) user_uuid = None
+         && Sync_apply.pending_tx_rows test_repo () = []);
+      set_id_token token;
+      let blocks = List.mapi (fun i e -> ent_block_uuid e, "Edited " ^ string_of_int i) [ parent; c1; c2; c3 ] in
+      ignore (Db_transact.transact display
+                (List.map (fun (uuid, title) ->
+                     db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title)) blocks)
+                [ "outliner-op", Keyword "save-block" ]);
+      check "the grouped title edit has one pending entry"
+        (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+      let prev_cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect
+        ~finally:(fun () -> Sync_apply.max_upload_request_datoms := prev_cap)
+        (fun () ->
+          Sync_apply.max_upload_request_datoms := 6;
+          let rec upload count =
+            if Sync_apply.pending_tx_rows test_repo () <> [] then begin
+              check "upload drained within fifteen requests" (count < 15);
+              await_unit (Sync_apply.flush_pending test_repo client);
+              let entry = payload_tx_entry (List.nth !sent count) in
+              if count = 0 then begin
+                check "the first chunk creates the local author"
+                  (List.exists (fun item ->
+                       Sync_apply.tx_item_attr item = kw "block/uuid"
+                       && List.nth (Wire.as_seq item) 3 = Wire.Uuid user_uuid)
+                     (uploaded_tx_of entry));
+              end;
+              let row = journal_uploaded_entry server (count + 1) entry in
+              ack_journal client count (count + 1) [ row ];
+              await_task !(client.send_queue);
+              upload (count + 1)
+            end
+          in
+          upload 0);
+      check "the client retired the logical operation"
+        (Sync_apply.pending_tx_rows test_repo () = []);
+      Alcotest.(check string) "client and server checksums agree after the ACK"
+        (Db_sync_checksum.recompute_checksum (Conn.db server))
+        (Db_sync_checksum.recompute_checksum (Conn.db display));
+      let title_of db uuid =
+        Option.bind (ent_by_block_uuid db uuid) (fun e -> Ldb.string_value e "block/title")
+      in
+      List.iter (fun (uuid, title) ->
+          Alcotest.(check (option string)) ("server title for " ^ uuid)
+            (Some title) (title_of (Conn.db server) uuid))
+        blocks)
+
 let test_batch_ack_preserves_upload_cycle_drop () =
   with_remote_upload (fun _display confirmed server client sent _parent child1 child2 _c3 ->
       raw_transact_string confirmed [ db_add (Wire.Int child2.id) "block/parent" (Wire.Int child1.id) ];
@@ -16531,6 +16599,8 @@ let () =
         ; Alcotest.test_case "restart-upgrades-legacy-journal-checkpoint" `Quick
             (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox
                ~durable_prefix:1 ~legacy_checkpoint:true)
+        ; Alcotest.test_case "large-title-edit-after-author-ack" `Quick
+            test_large_grouped_title_edit_keeps_rows_after_author_ack
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo ] )
     ; ( "journal-truth-regressions"
