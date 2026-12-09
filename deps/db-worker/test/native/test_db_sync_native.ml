@@ -16137,6 +16137,30 @@ let test_pull_requires_complete_journal_prefix () =
       check "overlapping pull with complete suffix advances cursor"
         (Sync_client_op.get_local_tx test_repo = Some 11))
 
+let test_pull_rejects_narrowed_journal_position () =
+  with_remote_upload (fun _display _confirmed _server client _sent _p _c1 _c2 _c3 ->
+      Sync_client_op.update_local_tx test_repo 9;
+      check "the JSON decoder preserves the smallest signed 64-bit integer"
+        (Json_codec.parse (Int64.to_string Int64.min_int) = Wire.Int64 Int64.min_int);
+      let malformed =
+        wire_map [ "t", Wire.Int64 (Int64.add Int64.min_int 10L); "tx", Wire.String "[]" ]
+      in
+      let rejected =
+        try
+          await_unit (Sync_handle_message.handle_message_effect test_repo client
+              (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int 11
+                        ; "txs", Wire.Array [ malformed; empty_journal_row 11 ] ]));
+          false
+        with Dispatcher.Exn_info _ -> true
+      in
+      check "out-of-range position leaves the cursor unchanged"
+        (Sync_client_op.get_local_tx test_repo = Some 9);
+      check "out-of-range position is rejected by protocol coercion" rejected;
+      pull_journal client 11 [ empty_journal_row 10; empty_journal_row 11 ];
+      await_task !(client.send_queue);
+      check "valid empty journal rows advance the cursor"
+        (Sync_client_op.get_local_tx test_repo = Some 11))
+
 type journal_commit_fault = Graph_checkpoint | Outbox | Processed_cursor
 
 let test_reopen_journal_at_commit_boundary fault () =
@@ -16318,6 +16342,8 @@ let () =
             test_remote_hard_delete_wins_over_offline_status_update
         ; Alcotest.test_case "pull-requires-complete-journal-prefix" `Quick
             test_pull_requires_complete_journal_prefix
+        ; Alcotest.test_case "pull-rejects-narrowed-journal-position" `Quick
+            test_pull_rejects_narrowed_journal_position
         ; Alcotest.test_case "same-watermark-reject-resumes-tail" `Quick
             test_reject_at_same_watermark_uploads_tail
         ; Alcotest.test_case "cleanup-retains-failed-user-content" `Quick

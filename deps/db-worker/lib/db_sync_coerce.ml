@@ -28,6 +28,27 @@ let as_int v =
       int_of_float f
   | _ -> err "int" v
 
+(* Journal positions cross the CLJS wire as safe integers and must
+   also fit the receiving runtime without narrowing to another position. *)
+let journal_position_opt v =
+  let limit = 9_007_199_254_740_991L in
+  let value =
+    match v with
+    | Wire.Int n -> Some (Int64.of_int n)
+    | Wire.Int64 n -> Some n
+    | Wire.Float f when Float.is_integer f && f >= 0. && f <= Int64.to_float limit ->
+        Some (Int64.of_float f)
+    | _ -> None
+  in
+  match value with
+  | Some n when n >= 0L && n <= limit -> Datascript.Util.int64_to_int n
+  | _ -> None
+
+let as_journal_position v =
+  match journal_position_opt v with
+  | Some n -> n
+  | None -> err "journal position" v
+
 let as_bool v = match v with Wire.Bool b -> b | _ -> err "boolean" v
 let as_seq v =
   (* malli :sequential / cljs sequential? — sets are not sequential *)
@@ -98,11 +119,12 @@ let tx_entry v =
 let tx_log_entry v =
   let kvs = map_kv v in
   ignore (opt (Wire.Map kvs) "tx-id" as_uuid);
-  ignore (req (Wire.Map kvs) "t" as_int);
+  let position = req (Wire.Map kvs) "t" as_journal_position in
   ignore (req (Wire.Map kvs) "tx" as_str);
   ignore (optm (Wire.Map kvs) "outliner-op" as_kw);
-  Wire.Map (norm_field (norm_field kvs "outliner-op" maybe_kw)
-              "tx-id" (fun v -> Wire.Uuid (as_uuid v)))
+  let kvs = norm_field kvs "t" (fun _ -> Wire.Int position) in
+  let kvs = norm_field kvs "outliner-op" maybe_kw in
+  Wire.Map (norm_field kvs "tx-id" (fun v -> Wire.Uuid (as_uuid v)))
 
 let coerce_seq elem xs = List.map elem xs
 
@@ -124,14 +146,14 @@ let online_users v =
 let pull_ok v =
   let kvs = map_kv v in
   let m = Wire.Map kvs in
-  ignore (req m "t" as_int);
+  ignore (req m "t" as_journal_position);
   ignore (opt m "checksum" as_str);
   let txs = req m "txs" (fun x -> coerce_seq tx_log_entry (as_seq x)) in
   Wire.Map (norm_field kvs "txs" (fun _ -> Wire.Array txs))
 
 let tx_batch_ok v =
   let m = pull_ok v in
-  ignore (req m "t-before" as_int);
+  ignore (req m "t-before" as_journal_position);
   m
 
 let tx_reject_reasons =
@@ -146,7 +168,7 @@ let tx_reject v =
   let reason = req m "reason" as_str in
   if not (List.mem reason tx_reject_reasons) then
     err (Printf.sprintf "tx-reject reason %s" reason) v;
-  ignore (opt m "t" as_int);
+  ignore (opt m "t" as_journal_position);
   ignore (opt m "error-detail" as_str);
   ignore (opt m "retryable" as_bool);
   ignore (opt m "data" as_str);
@@ -164,7 +186,7 @@ let ws_server_message v =
   match ws_type v with
   | "hello" ->
       let m = Wire.Map (map_kv v) in
-      ignore (req m "t" as_int); ignore (opt m "checksum" as_str); m
+      ignore (req m "t" as_journal_position); ignore (opt m "checksum" as_str); m
   | "online-users" -> online_users v
   | "presence" ->
       let m = Wire.Map (map_kv v) in
@@ -173,7 +195,7 @@ let ws_server_message v =
       m
   | "pull/ok" -> pull_ok v
   | "tx/batch/ok" -> tx_batch_ok v
-  | "changed" -> let m = Wire.Map (map_kv v) in ignore (req m "t" as_int); m
+  | "changed" -> let m = Wire.Map (map_kv v) in ignore (req m "t" as_journal_position); m
   | "tx/reject" -> tx_reject v
   | "pong" -> Wire.Map (map_kv v)
   | "error" -> let m = Wire.Map (map_kv v) in ignore (req m "message" as_str); m
@@ -182,7 +204,7 @@ let ws_server_message v =
 let tx_batch_request v =
   let kvs = map_kv v in
   let m = Wire.Map kvs in
-  ignore (req m "t-before" as_int);
+  ignore (req m "t-before" as_journal_position);
   ignore (req m "txs" (fun x -> coerce_seq tx_entry (as_seq x)));
   ignore (opt m "client-revision" as_str);
   m
@@ -193,7 +215,7 @@ let ws_client_message v =
   | "presence" ->
       let m = Wire.Map (map_kv v) in
       ignore (optm m "editing-block-uuid" as_str); m
-  | "pull" -> let m = Wire.Map (map_kv v) in ignore (opt m "since" as_int); m
+  | "pull" -> let m = Wire.Map (map_kv v) in ignore (opt m "since" as_journal_position); m
   | "tx/batch" -> tx_batch_request v
   | "ping" -> Wire.Map (map_kv v)
   | other -> err (Printf.sprintf "unknown ws client message type %s" other) v

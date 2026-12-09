@@ -61,28 +61,10 @@ let context ~repo ~typ ?field () : Wire.t =
           | Some f -> Some (Wire.keyword "field", Wire.keyword f)
           | None -> None) ])
 
-let require_number (value : Wire.t) (context : Wire.t) =
-  match value with
-  | Wire.Int _ | Wire.Float _ | Wire.Int64 _ -> ()
-  | _ -> fail_fast "db-sync/invalid-field" context
-
-let require_non_negative (value : Wire.t) (context : Wire.t) =
-  require_number value context;
-  let neg =
-    match value with
-    | Wire.Int n -> n < 0
-    | Wire.Int64 n -> n < 0L
-    | Wire.Float f -> f < 0.
-    | _ -> false
-  in
-  if neg then fail_fast "db-sync/invalid-field" context
-
-let wire_to_int (value : Wire.t) : int option =
-  match value with
-  | Wire.Int n -> Some n
-  | Wire.Int64 n -> Some (Int64.to_int n)
-  | Wire.Float f -> Some (int_of_float f)
-  | _ -> None
+let require_position value context =
+  match Db_sync_coerce.journal_position_opt value with
+  | Some position -> position
+  | None -> fail_fast "db-sync/invalid-field" context
 
 let require_seq (value : Wire.t) (context : Wire.t) =
   (* cljs sequential? — sets are not sequential *)
@@ -198,7 +180,7 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
    | _ -> ());
   (match remote_t with
    | Some t ->
-       require_non_negative t (context ~repo ~typ:"tx/reject" ())
+       ignore (require_position t (context ~repo ~typ:"tx/reject" ()))
    | None -> ());
   (match success_tx_ids with
    | Some ids ->
@@ -313,15 +295,10 @@ let handle_hello repo (client : Sync_state.client) local_tx remote_tx
      socket can no longer be answered, so release the request_pull dedup *)
   clear_pending_pull client;
   let remote_tx_n =
-    match wire_to_int remote_tx with
-    | Some n -> n
-    | None ->
-        require_non_negative remote_tx (context ~repo ~typ:"hello" ());
-        0
+    match remote_tx with
+    | Wire.Nil -> 0
+    | t -> require_position t (context ~repo ~typ:"hello" ())
   in
-  (match remote_tx with
-   | Wire.Nil -> ()
-   | t -> require_non_negative t (context ~repo ~typ:"hello" ()));
   verify_sync_checksum repo client (Option.value local_tx ~default:0)
     remote_tx_n remote_checksum (context ~repo ~typ:"hello" ());
   broadcast_rtc_state client;
@@ -393,7 +370,7 @@ let update_latest_remote_state repo (message : Wire.t)
   let authoritative =
     message_type = "hello" || message_type = "changed"
   in
-  let remote_tx_n = wire_to_int (Option.value remote_tx ~default:Wire.Nil) in
+  let remote_tx_n = Option.bind remote_tx Db_sync_coerce.journal_position_opt in
   let stale_remote_tx =
     match (remote_tx_n, latest_remote_tx) with
     | Some r, Some l -> r < l && not authoritative
@@ -448,8 +425,7 @@ let handle_journal_ok
   =
   (* cljs (> remote-tx local-tx) throws on a missing/nil :t before the
      branch is entered *)
-  require_non_negative remote_tx (context ~repo ~typ ());
-  let remote_tx_n = Option.value (wire_to_int remote_tx) ~default:0 in
+  let remote_tx_n = require_position remote_tx (context ~repo ~typ ()) in
   let local_tx_n = Option.value local_tx ~default:0 in
   if remote_tx_n <= local_tx_n
   then (
@@ -486,9 +462,9 @@ let handle_journal_ok
        let rows =
          seq_items (Option.get txs)
          |> List.filter (fun row ->
-           match Option.bind (Wire.get "t" row) wire_to_int with
-           | Some t when t >= 0 && t <= local_tx_n -> false
-           | Some t when t <= remote_tx_n && t = !covered_t + 1 ->
+           match Wire.get "t" row with
+           | Some (Wire.Int t) when t >= 0 && t <= local_tx_n -> false
+           | Some (Wire.Int t) when t <= remote_tx_n && t = !covered_t + 1 ->
                covered_t := t;
                true
            | _ -> invalid_window ())
@@ -505,9 +481,7 @@ let handle_journal_ok
            Wire.Map
              (List.filter_map
                 Fun.id
-                [ (match Option.bind (Wire.get "t" data) wire_to_int with
-                   | Some t -> Some (Wire.keyword "t", Wire.Int t)
-                   | None -> None)
+                [ Option.map (fun t -> Wire.keyword "t", t) (Wire.get "t" data)
                 ; (match Wire.get "outliner-op" data with
                    | Some o -> Some (Wire.keyword "outliner-op", o)
                    | None -> None)
@@ -611,11 +585,11 @@ let handle_pull_ok repo client local_tx remote_tx remote_checksum message =
 
 let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checksum message
   =
-  require_non_negative remote_tx (context ~repo ~typ:"tx/batch/ok" ());
-  let before = Option.get (Wire.get "t-before" message) in
-  require_non_negative before (context ~repo ~typ:"tx/batch/ok" ~field:"t-before" ());
-  let before_n = Option.get (wire_to_int before) in
-  let remote_n = Option.get (wire_to_int remote_tx) in
+  let remote_n = require_position remote_tx (context ~repo ~typ:"tx/batch/ok" ()) in
+  let before = Option.value (Wire.get "t-before" message) ~default:Wire.Nil in
+  let before_n =
+    require_position before (context ~repo ~typ:"tx/batch/ok" ~field:"t-before" ())
+  in
   if before_n > remote_n
   then
     fail_fast
@@ -663,9 +637,8 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
 
 let handle_changed repo (client : Sync_state.client) (local_tx : int option)
     (remote_tx : Wire.t) =
-  require_non_negative remote_tx (context ~repo ~typ:"changed" ());
+  let remote_tx_n = require_position remote_tx (context ~repo ~typ:"changed" ()) in
   broadcast_rtc_state client;
-  let remote_tx_n = Option.value (wire_to_int remote_tx) ~default:0 in
   match local_tx with
   | Some l when l < remote_tx_n -> request_pull client l
   | _ -> ()
