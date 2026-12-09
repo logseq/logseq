@@ -103,6 +103,23 @@
     (storage/set-t! sql 2)
     (is (= 2 (storage/get-t sql)))))
 
+(deftest snapshot-node-page-uses-utf8-and-makes-progress-test
+  (with-memory-sql
+    (fn [sql]
+      (storage/init-schema! sql)
+      (let [first-node [2 "界界" "[]"]
+            oversized [3 "🙂🙂🙂" nil]
+            last-node [7 "x" nil]]
+        (doseq [[addr content addresses] [first-node oversized last-node]]
+          (common/sql-exec sql "insert into kvs(addr, content, addresses) values (?, ?, ?)"
+                           addr content addresses))
+        (is (= [first-node] (storage/snapshot-node-page sql [2 3 7] 8)))
+        (is (= [oversized] (storage/snapshot-node-page sql [3 7] 8)))
+        (is (= [last-node] (storage/snapshot-node-page sql [7] 8)))
+        (is (= [first-node] (storage/snapshot-node-page sql [2 4 7] 1024)))
+        (is (thrown-with-msg? ExceptionInfo #"Missing DataScript snapshot node"
+                              (storage/snapshot-node-page sql [4 7] 1024)))))))
+
 (deftest tx-id-column-migrates-existing-journal-test
   (with-memory-sql
     (fn [sql]

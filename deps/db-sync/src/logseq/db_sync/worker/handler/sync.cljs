@@ -21,7 +21,8 @@
             [logseq.db.common.delete-blocks :as delete-blocks]
             [promesa.core :as p]))
 
-(def ^:private snapshot-download-batch-size 10000)
+(def ^:private snapshot-download-batch-size 512)
+(def ^:private snapshot-download-batch-bytes (* 1024 1024))
 (def ^:private kvs-collection-interval 256)
 ;; (def ^:private snapshot-cache-control "private, max-age=300")
 (def ^:private snapshot-content-type "application/transit+json")
@@ -244,16 +245,18 @@
       {:cancel (fn [_reason] (release!))
        :pull (fn [controller]
                (try
-                 (let [addresses @remaining
-                       end (min (count addresses) snapshot-download-batch-size)
-                       batch (if (pos? end)
-                               (into @metadata (storage/snapshot-node-rows sql (subvec addresses 0 end)))
-                               @metadata)]
-                   (vreset! metadata [])
-                   (vreset! remaining (subvec addresses end))
+                 (let [batch (if-let [row (first @metadata)]
+                               (do (vswap! metadata next) [row])
+                               (let [addresses @remaining
+                                     end (min (count addresses) snapshot-download-batch-size)
+                                     rows (when (pos? end)
+                                            (storage/snapshot-node-page
+                                             sql (subvec addresses 0 end) snapshot-download-batch-bytes))]
+                                 (vreset! remaining (subvec addresses (count rows)))
+                                 rows))]
                    (when (seq batch)
                      (.enqueue controller (frame-bytes (snapshot/encode-rows batch))))
-                   (when (empty? @remaining)
+                   (when (and (empty? @metadata) (empty? @remaining))
                      (.close controller)
                      (release!)))
                  (catch :default error

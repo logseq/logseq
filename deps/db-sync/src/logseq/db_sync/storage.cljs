@@ -79,14 +79,27 @@
                                                roots)))
                        [])}))
 
-(defn snapshot-node-rows [sql addresses]
-  (let [rows (kvs-rows sql
-                       (str "select addr, content, addresses from kvs"
-                            " where addr in (select value from json_each(?)) order by addr")
-                       (js/JSON.stringify (to-array addresses)))]
-    (when-not (= (count addresses) (count rows))
-      (throw (ex-info "Missing DataScript snapshot nodes"
-                      {:expected (count addresses) :found (count rows)})))
+(def ^:private snapshot-node-page-sql
+  ;; Walk the pinned addresses in order. The first row can exceed the budget
+  ;; so snapshots with a large existing node still make progress.
+  (str "select addr, content, addresses from kvs where addr in ("
+       " with recursive config(addresses, max_bytes) as (values (?, ?)),"
+       " page(idx, addr, byte_count) as ("
+       "   values (-1, null, 0)"
+       "   union all"
+       "   select page.idx + 1, node.addr, page.byte_count"
+       "          + length(cast(node.content as blob))"
+       "          + coalesce(length(cast(node.addresses as blob)), 0) as next_byte_count"
+       "   from page cross join config"
+       "   join kvs as node on node.addr = json_extract(config.addresses, '$[' || (page.idx + 1) || ']')"
+       "   where page.idx = -1 or next_byte_count <= config.max_bytes"
+       " ) select addr from page where idx >= 0"
+       ") order by addr"))
+
+(defn snapshot-node-page [sql addresses max-bytes]
+  (let [rows (kvs-rows sql snapshot-node-page-sql (js/JSON.stringify (to-array addresses)) max-bytes)]
+    (when (and (seq addresses) (empty? rows))
+      (throw (ex-info "Missing DataScript snapshot node" {:addr (first addresses)})))
     rows))
 
 (defn collect-unused-index-rows!

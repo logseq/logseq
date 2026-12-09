@@ -1,0 +1,55 @@
+import Std
+
+/- A snapshot pins the ordered addresses of its immutable graph nodes. Each
+   read selects a prefix using the UTF-8 payload sizes of its SQLite rows.
+   The first node may be larger than the budget and must travel alone.
+   This model covers source bytes and row coverage before Transit encoding. -/
+set_option autoImplicit false
+
+namespace Logseq.SnapshotStream
+
+def fitting (budget : Nat) : List Nat → Nat
+  | [] => 0
+  | size :: rest => if size ≤ budget then Nat.succ (fitting (budget - size) rest) else 0
+
+def pageLength (budget : Nat) : List Nat → Nat
+  | [] => 0
+  | size :: rest => Nat.succ (if size ≤ budget then fitting (budget - size) rest else 0)
+
+def page (budget : Nat) (sizes : List Nat) : List Nat := sizes.take (pageLength budget sizes)
+def remaining (budget : Nat) (sizes : List Nat) : List Nat := sizes.drop (pageLength budget sizes)
+
+theorem page_and_remainder_preserve_order (budget : Nat) (sizes : List Nat) :
+    page budget sizes ++ remaining budget sizes = sizes := by
+  exact List.take_append_drop _ _
+
+theorem source_bytes_fit (budget : Nat) (sizes : List Nat) :
+    (sizes.take (fitting budget sizes)).sum ≤ budget := by
+  induction sizes generalizing budget with
+  | nil => simp [fitting]
+  | cons size rest ih =>
+    by_cases fits : size ≤ budget
+    · have bound := ih (budget - size)
+      simp [fitting, fits]
+      omega
+    · simp [fitting, fits]
+
+theorem page_fits_or_carries_one_oversized_row (budget : Nat) (sizes : List Nat) :
+    (page budget sizes).sum ≤ budget ∨ (page budget sizes).length = 1 := by
+  cases sizes with
+  | nil => simp [page, pageLength]
+  | cons size rest =>
+    by_cases fits : size ≤ budget
+    · have bound := source_bytes_fit (budget - size) rest
+      left
+      simp [page, pageLength, fits]
+      omega
+    · right
+      simp [page, pageLength, fits]
+
+theorem each_nonempty_read_reduces_remaining_rows (budget size : Nat) (rest : List Nat) :
+    (remaining budget (size :: rest)).length < (size :: rest).length := by
+  simp [remaining, pageLength]
+  omega
+
+end Logseq.SnapshotStream
