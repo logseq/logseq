@@ -7,6 +7,7 @@ type fmt =
   | Opml
   | Html
   | Png
+  | Pdf
   | Edn
 
 type t =
@@ -28,6 +29,7 @@ type t =
   ; png_transparent : bool
   ; png_ready : bool
   ; png_bytes : string option
+  ; pdf_bytes : string option
   }
 
 let get = (fun k -> Ui_services.storage_get k)
@@ -82,6 +84,7 @@ let defaults () =
   ; png_transparent = false
   ; png_ready = false
   ; png_bytes = None
+  ; pdf_bytes = None
   }
 
 let persist st =
@@ -160,5 +163,6 @@ let open_ ctx =
           ; png_url = None
           ; png_transparent = false
           ; png_ready = false
-          ; png_bytes = None });
+          ; png_bytes = None
+          ; pdf_bytes = None });
       Runtime.flush ()

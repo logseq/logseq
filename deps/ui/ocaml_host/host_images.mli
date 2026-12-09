@@ -11,6 +11,7 @@ val image_of : t -> int -> Lui_scene.image option
    animated WebP. Pass this resolver to the rasterizer to decode previews on
    demand. [None] means every loaded image already has pixels. *)
 val export_image_resolver : t -> (Lui_scene.image -> Lui_scene.image option) option
+val resolve_export_image : t -> Lui_scene.image -> Lui_scene.image option
 (* Advance visible owners' shared images and return the next wake time in
    monotonic seconds, or infinity when waiting for visibility or a decode. *)
 val tick : t -> now:float -> visible:(int -> bool) -> on_frame:(int -> unit) -> float

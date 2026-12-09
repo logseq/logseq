@@ -13,6 +13,8 @@ type command =
   | Scroll of float * float * float * float * int
   | Drag of float * float * float * float * int * int
   | Rtc of bool
+  | Export_pdf of string list * string option
+  | Invoke of string * Wire.t list
   | Wait of int option * float
 
 exception Request_error of string * string
@@ -29,6 +31,70 @@ let string = function
 let nonnegative = function
   | `Int i when i >= 0 -> i
   | _ -> invalid "Expected a nonnegative integer"
+
+(* Structured wire values for test-only worker invokes. Plain JSON values
+   map to their obvious wire scalar/array; single-key objects select the
+   lossless wire variant needed by outliner ops. *)
+let rec wire_of_json = function
+  | `Null -> Wire.Nil
+  | `Bool b -> Wire.Bool b
+  | `Int i -> Wire.Int i
+  | `Float f -> Wire.Float f
+  | `String s -> Wire.String s
+  | `List xs -> Wire.Array (List.map wire_of_json xs)
+  | `Assoc [ ("kw", `String s) ] -> Wire.Keyword s
+  | `Assoc [ ("uuid", `String s) ] -> Wire.Uuid s
+  | `Assoc [ ("symbol", `String s) ] -> Wire.Symbol s
+  | `Assoc [ ("uri", `String s) ] -> Wire.Uri s
+  | `Assoc [ ("int64", `String s) ] -> Wire.Int64 (Int64.of_string s)
+  | `Assoc [ ("date-ms", value) ] ->
+      Wire.Date_ms (match wire_of_json value with
+        | Wire.Int i -> Int64.of_int i
+        | Wire.Int64 i -> i
+        | _ -> invalid "Expected an integer date-ms value")
+  | `Assoc [ ("list", `List xs) ] -> Wire.List (List.map wire_of_json xs)
+  | `Assoc [ ("set", `List xs) ] -> Wire.Set (List.map wire_of_json xs)
+  | `Assoc [ ("map", `List pairs) ] ->
+      Wire.Map
+        (List.map
+           (function
+             | `List [ key; value ] -> (wire_of_json key, wire_of_json value)
+             | _ -> invalid "Expected wire map entries as [key,value]")
+           pairs)
+  | `Assoc fields ->
+      Wire.Map
+        (List.map (fun (key, value) -> (Wire.String key, wire_of_json value)) fields)
+  | `Intlit s | `Intlit64 s -> Wire.Int64 (Int64.of_string s)
+  | `Tuple _ | `Variant _ -> invalid "Unsupported JSON wire value"
+
+let rec json_of_wire = function
+  | Wire.Nil -> `Null
+  | Wire.Bool b -> `Bool b
+  | Wire.String s -> `String s
+  | Wire.Int i -> `Int i
+  | Wire.Int64 i -> `Assoc [ "int64", `String (Int64.to_string i) ]
+  | Wire.Float f -> `Float f
+  | Wire.Binary payload -> `Assoc [ "binary-b64", `String (Platform_native.base64_encode payload) ]
+  | Wire.Keyword s -> `Assoc [ "kw", `String s ]
+  | Wire.Symbol s -> `Assoc [ "symbol", `String s ]
+  | Wire.Big_decimal s -> `Assoc [ "big-decimal", `String s ]
+  | Wire.Big_int s -> `Assoc [ "big-int", `String s ]
+  | Wire.Date_ms i -> `Assoc [ "date-ms", `Assoc [ "int64", `String (Int64.to_string i) ] ]
+  | Wire.Uuid s -> `Assoc [ "uuid", `String s ]
+  | Wire.Uri s -> `Assoc [ "uri", `String s ]
+  | Wire.Array xs -> `List (List.map json_of_wire xs)
+  | Wire.List xs -> `Assoc [ "list", `List (List.map json_of_wire xs) ]
+  | Wire.Set xs -> `Assoc [ "set", `List (List.map json_of_wire xs) ]
+  | Wire.Map kvs ->
+      `Assoc
+        [ ( "map"
+          , `List
+              (List.map
+                 (fun (key, value) -> `List [ json_of_wire key; json_of_wire value ])
+                 kvs) )
+        ]
+  | Wire.Tagged (tag, value) ->
+      `Assoc [ "tagged", `List [ `String tag; json_of_wire value ] ]
 
 let selectors json =
   List.map (fun (name, value) -> match name with
@@ -95,6 +161,21 @@ let parse line =
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
       Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
   | "rtc" -> Rtc (match required "running" with `Bool b -> b | _ -> invalid "Expected a boolean running")
+  | "export-pdf" ->
+      let block_uuids = match field "blockUuids" with
+        | None -> []
+        | Some (`List values) -> List.map string values
+        | Some _ -> invalid "Expected an array of blockUuids" in
+      let page_uuid = match field "pageUuid" with
+        | None -> None
+        | Some value -> Some (string value) in
+      Export_pdf (block_uuids, page_uuid)
+  | "invoke" ->
+      let args = match field "args" with
+        | None -> []
+        | Some (`List values) -> List.map wire_of_json values
+        | Some _ -> invalid "Expected an array of invoke args" in
+      Invoke (string (required "name"), args)
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";
@@ -192,6 +273,7 @@ let tick server ~now ~run =
                 let cmd = parse (Buffer.contents buffer) in
                 let timeout = match cmd with
                   | Wait (_, timeout) -> timeout
+                  | Invoke _ -> 10.
                   | Drag (_, _, _, _, steps, hold_ms) ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
@@ -212,6 +294,10 @@ let tick server ~now ~run =
           if now >= client.deadline then close server client
           else begin
             let sent = Unix.single_write_substring client.fd data offset (String.length data - offset) in
+            (* PDF replies can carry several hundred KiB of base64. The
+               fixed command deadline must not expire mid-reply while the
+               nonblocking socket is still making progress. *)
+            client.deadline <- now +. 2.;
             if offset + sent = String.length data then close server client
             else client.stage <- Writing (data, offset + sent)
           end in
@@ -254,6 +340,8 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "label", prop "accessibility-label";
       "text", prop "text";
       "parentBlockUuid", json_option json_string (parent_block_uuid store id);
+      "key", prop "key";
+      "dataAttrs", prop "data-attrs";
       "focused", `Bool (focused = id);
       "rect", json_option (fun (r : Lui_scene.rect) ->
         `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])

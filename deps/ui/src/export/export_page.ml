@@ -221,6 +221,9 @@ let set_png_transparent (st : S.t Signal.state) =
   Runtime.flush ();
   export_png st
 
+let pdf_export_supported = false
+let export_pdf (_st : S.t Signal.state) = ()
+
 let generation = ref 0
 
 (* cljs reset-export-content! — refetch when tab/options change *)
@@ -232,13 +235,14 @@ let regen (st : S.t Signal.state) =
   S.mutate st (fun s -> { s with copied = false; content = None });
   match cur.fmt with
   | S.Png -> export_png st
+  | S.Pdf -> (match cur.fmt with S.Pdf -> export_pdf st | _ -> ())
   | _ ->
       let p =
         match cur.fmt with
         | S.Text -> export_text cur
         | S.Opml | S.Html -> export_structured cur
         | S.Edn -> export_edn cur
-        | S.Png -> Js.Promise.resolve ""
+        | S.Png | S.Pdf -> Js.Promise.resolve ""
       in
       (let* content = p in
       if current () then (
@@ -253,7 +257,7 @@ let regen (st : S.t Signal.state) =
       |> ignore
 
 let set_fmt (st : S.t Signal.state) fmt =
-  S.mutate st (fun s -> { s with fmt; copied = false });
+  S.mutate st (fun s -> { s with fmt; copied = false; pdf_bytes = None });
   Runtime.flush ();
   regen st
 
@@ -316,6 +320,7 @@ let save_to_file (st : S.t Signal.state) =
         | S.Opml -> "opml"
         | S.Html -> "html"
         | S.Edn -> "edn"
+        | S.Pdf -> "pdf"
         | S.Png -> "png"
       in
       let mime =
@@ -324,6 +329,7 @@ let save_to_file (st : S.t Signal.state) =
         | S.Opml -> "text/xml"
         | S.Html -> "text/html"
         | S.Edn -> "text/plain"
+        | S.Pdf -> "application/pdf"
         | S.Png -> "image/png"
       in
       Web_dom.download_text

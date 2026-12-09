@@ -163,7 +163,7 @@ let commit_or_cancel ctx row value =
         match D.number_of_text value with
         | Some n -> set_scalar ctx ~ident ~value:(W.Float n)
         | None -> ())
-  | "string" ->
+  | "string" | "json" ->
       ignore (let* _ =
         if String.trim value = "" then
           D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
@@ -640,10 +640,12 @@ let value_button ?data_attrs ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
      batch, so keep a label plus the cljs "Empty" placeholder *)
-  let text = if text = "" then I18n.t "ui/empty" else text in
+  let empty = text = "" in
+  let text = if empty then I18n.t "ui/empty" else text in
   Ui_components.with_props [Ui_components.Prop.height_auto]
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
-       ~style_class:"pv-scalar" ~main:`start ~min_height:0 ~padding:0
+       ~style_class:(if empty then "pv-scalar pdf-export-exclude" else "pv-scalar")
+       ~main:`start ~min_height:0 ~padding:0
        ~foreground:"var(--ls-primary-text-color)" ?data_attrs
        ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
 
@@ -660,7 +662,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
   Ui_components.with_props [Ui_components.Prop.height_auto]
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
        ~label:(I18n.t "ui/empty")
-       ~style_class:"pv-scalar empty-text-btn" ~main:`start ~min_height:0 ~padding:0
+       ~style_class:"pv-scalar empty-text-btn pdf-export-exclude" ~main:`start ~min_height:0 ~padding:0
        ~foreground:"var(--ls-primary-text-color)" ?data_attrs
        ~on_press [icon_el])
 
@@ -671,9 +673,10 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
   let ident = D.row_ident row |> Option.value ~default:"" in
   let row' = D.row_with_effective_value row in
   let value = D.row_value row' in
-  let scalar = List.mem (D.row_type row') ["number"; "string"] in
+  let scalar = List.mem (D.row_type row') ["number"; "string"; "json"] in
   let initial =
     if scalar then (if D.value_empty_p value then "" else D.value_display value)
+    else if List.mem (D.row_type row') ["map"] then D.value_display value
     else D.ref_title value
   in
   let editing =
@@ -1314,10 +1317,11 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
           if D.row_many row then
             Ui_components.icon_button ~variant:`ghost ~size:`icon
              ~icon:(`app "calendar-plus") ~label:(I18n.t "property/set-value")
+              ~style_class:"pdf-export-exclude"
               ~on_press:(fun _ -> open_picker ()) []
           else if bottom_pill && D.empty_placeholder_p raw_value then
             Ui_components.icon_button ~variant:`ghost ~icon:(`app "line-dashed")
-              ~height:20 ~padding:0 ~style_class:"empty-btn"
+              ~height:20 ~padding:0 ~style_class:"empty-btn pdf-export-exclude"
               ~label:(I18n.t "property/set-value")
               ~on_press:(fun _ -> open_picker ()) []
           else empty_value_button row ~on_press:(fun _ -> open_picker ()) ()
@@ -1366,6 +1370,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
             [Ui_components.Prop.hover_background "transparent"]
             (Ui_components.button ~text:"" ~variant:`ghost ~height:24 ~padding:0 ~grow:1.
                ~background:"transparent" ~label:(I18n.t "ui/edit")
+               ~style_class:"pdf-export-exclude"
                ~on_press:(fun _ -> open_picker ()) [])
         else
           Ui_parts.float_prop Lui_protocol.Opacity
@@ -1373,7 +1378,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
                       (fun h -> if h then 1. else if bottom_pill then 0.5 else 0.)
                       (Signal.value hover))
             (Ui_components.icon_button ~variant:`ghost ~size:`icon ~icon:(`app "edit")
-                ~style_class:"prop-edit-ico"
+                ~style_class:"prop-edit-ico pdf-export-exclude"
                 ~width:18 ~height:18
                 ~min_width:0 ~padding:0
                 ~label:(I18n.t "ui/edit")
@@ -1816,6 +1821,7 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
            ~label:(I18n.t "property/select-property-placeholder")
            ~height:(if bottom_pill then 20 else 24) ~min_height:(if bottom_pill then 20 else 24)
            ~min_width:0 ~padding_horizontal:0 ~padding_vertical:0 ~main:`start
+           ~style_class:"pdf-export-exclude"
            ~on_press:(fun _ -> activate ())
            (* cljs property-empty-btn-value uses line-dashed, not "Empty" *)
            (if chips=[] then
@@ -1831,7 +1837,7 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
            ~label:(I18n.t "property/select-property-placeholder")
            ~height:table_value_height ~min_height:table_value_height ~min_width:0
            ~padding_horizontal:0 ~padding_vertical:0 ~main:`start
-           ~style_class:"empty-text-btn"
+           ~style_class:"empty-text-btn pdf-export-exclude"
            ~on_press:(fun _ -> activate ()) [])
     else
       Ui_components.button ~text:"" ~variant:`ghost
@@ -1839,6 +1845,7 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
         ?icon:(if many then Some (`app "plus")
                else if chips = [] then Some (`app "line-dashed")
                else None)
+        ?style_class:(if many || chips = [] then Some "pdf-export-exclude" else None)
         ~label:(I18n.t "property/select-property-placeholder")
         ~main:`start ~min_height:24 ~min_width:24
         ~on_press:(fun _ -> activate ())
@@ -1997,7 +2004,7 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
        block_value_wrap ~panel_indent
          (text_edit_cell ~jump_target ctx (D.row_with_value row value)))
        (D.value_elems (D.row_value row))
-     @ [block_value_wrap ~panel_indent
+     @ [block_value_wrap ~panel_indent ~pdf_exclude:true
           (scalar_edit_cell ~jump_target ctx (D.row_with_value row W.Nil))])
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
@@ -2060,12 +2067,14 @@ and icon_view ?(jump_target = true) ctx row : t =
    control-wrap (hidden fold arrow + bullet) + a non-flex content wrap
    so inline values (links) keep inline layout and line-box height.
    In panels, the nested block hangs 20px left under the bullet column. *)
-and block_value_wrap ?(panel_indent = false) (inner : t) : t =
+and block_value_wrap ?(panel_indent = false) ?(pdf_exclude = false) (inner : t) : t =
   Ui_components.with_props
     [ Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.line_height "20px" ]
   (Lui_elements.column ~min_width:0 ~grow:1. ~padding_vertical:2
     ?margin_left:(if panel_indent then Some (-20) else None)
-    ~style_class:"property-block-container content"
+    ~style_class:(if pdf_exclude then
+        "property-block-container content pdf-export-exclude"
+      else "property-block-container content")
     [ Lui_elements.column ~min_width:0 ~grow:1. ~style_class:"ls-block"
         ~transition:Ui_components.block_transition
         [ Lui_elements.row ~gap:4 ~cross:`start ~grow:1.0 ~min_width:0
