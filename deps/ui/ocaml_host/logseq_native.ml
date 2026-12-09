@@ -6657,6 +6657,7 @@ let () =
      tick so activation timers and hit-testing see the same event cadence
      as hardware input. Wall-clock only paces the injection itself. *)
   let test_drag = ref None in
+  let test_invoke : Wire.t Js.Promise.t option ref = ref None in
   let run_test_command ~idle =
     let open Host_test_control in
     let enqueue kind =
@@ -6766,6 +6767,25 @@ let () =
                "bytes", `Int (String.length bytes);
                "data-b64", `String (Platform_native.base64_encode bytes) ])
          | None -> fail "export_failed" "PDF export produced no document")
+    | Invoke (name, args) ->
+        (match !test_invoke with
+         | None ->
+             let promise =
+               Native_embed.with_entry_lock (fun () -> Runtime.invoke name args)
+             in
+             test_invoke := Some promise;
+             None
+         | Some promise ->
+             (match promise.Js.Promise.state with
+              | Js.Promise.Pending -> None
+              | Js.Promise.Resolved wire ->
+                  test_invoke := None;
+                  Some (`Assoc [
+                    "wire", json_of_wire wire;
+                    "transit", `String (Transit.to_string wire) ])
+              | Js.Promise.Rejected error ->
+                  test_invoke := None;
+                  fail "invoke_failed" (Printexc.to_string error)))
     | Wait (after_frame, _) ->
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
         then Some input_reply
