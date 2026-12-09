@@ -136,6 +136,31 @@
       (when (< attempt 120)
         (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50)))))
 
+(defn block-anchor-uuid
+  "Returns the block uuid of an `ls-block-<uuid>` anchor, else nil."
+  [anchor]
+  (when (and (string? anchor) (string/starts-with? anchor "ls-block-"))
+    (let [id (subs anchor 9)]
+      (when (util/uuid-string? id)
+        (uuid id)))))
+
+(defn mount-and-highlight-anchor!
+  "Jumps to a block anchor on a page whose block list is not virtualized.
+   Offscreen subtrees mount lazily, so a deep target row may not exist yet:
+   force-mount its ancestor chain (expanding collapsed ancestors), then wait
+   for the row to render before scrolling to and highlighting it."
+  [anchor]
+  (when-let [anchor-id (block-anchor-uuid anchor)]
+    (when-let [repo (state/get-current-repo)]
+      (p/let [block (<pull-anchor-block repo anchor-id)
+              parents (when-let [db-id (:db/id block)]
+                        (<get-block-parents repo db-id))]
+        (doseq [parent parents]
+          (when (:block/uuid parent)
+            (state/set-state! [:ui/anchor-mount (:block/uuid parent)] true)
+            (expand-collapsed-ancestor! parent)))
+        (wait-for-anchor-element! anchor 0)))))
+
 (defn add-style-if-exists!
   []
   (p/let [style (or (state/get-custom-css-link)
