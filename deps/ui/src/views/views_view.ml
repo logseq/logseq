@@ -205,43 +205,30 @@ let view_el inst : t =
   Lui_elements.custom (fun ctx parent ->
     if inst.V.kind <> V.KLinkedRefs then Lui_elements.mount ctx ?parent inner
     else
-      let raw_show =
-        Signal.map
-          (fun (s : V.vstate) ->
-            let settled_empty =
-              (not s.V.loading)
-              && s.V.data <> Wr.VEmpty
-              && s.V.items_count = 0
-              && Wr.row_count s.V.data = 0
-              && s.V.view_error = None
-              && s.V.filters = [] && s.V.input = ""
-              && s.V.ref_includes = [] && s.V.ref_excludes = []
-            in
-            not settled_empty)
-          (Signal.value inst.V.st)
-      in
-      (* refetches (edits, focus-driven layout writes, tab close) pass
-         through a transient settled-empty window of ~50-200ms — hiding
-         the section for that window reads as a violent flicker, so the
-         hide edge is debounced: show applies immediately, hide only
-         after the empty state persists *)
+      (* the hide decision is made exactly once, at the first settled
+         load: a page with no mentions never shows the section, a page
+         with mentions keeps it mounted for the rest of the mount's
+         life. Continuous evaluation would unmount the section on every
+         refetch's transient empty window — the violent flicker this
+         replaces — and live-hiding on genuine zero is not worth the
+         reload churn *)
       let show_st = Signal.state ctx.Lui_ui.ui_scheduler true in
-      let hide_pending = ref false in
+      let decided = ref false in
       ignore
         (Signal.own ctx.Lui_ui.ui_scope
-           (Signal.subscribe ~emit_initial:true raw_show (fun v ->
-              if v then begin
-                hide_pending := false;
-                Signal.set show_st true
-              end
-              else if not !hide_pending then begin
-                hide_pending := true;
-                ignore
-                  (Ui_services.timers_timeout
-                     (fun () ->
-                       if !hide_pending then Signal.set show_st false)
-                     400)
-              end)));
+           (Signal.subscribe ~emit_initial:true (Signal.value inst.V.st)
+              (fun (s : V.vstate) ->
+                if (not !decided) && (not s.V.loading) && s.V.data <> Wr.VEmpty then begin
+                  decided := true;
+                  let settled_empty =
+                    s.V.items_count = 0
+                    && Wr.row_count s.V.data = 0
+                    && s.V.view_error = None
+                    && s.V.filters = [] && s.V.input = ""
+                    && s.V.ref_includes = [] && s.V.ref_excludes = []
+                  in
+                  if settled_empty then Signal.set show_st false
+                end)));
       let show = D.own ctx (Signal.value show_st) in
       Lui_elements.mount ctx ?parent (if_ ~test:show inner))
 
