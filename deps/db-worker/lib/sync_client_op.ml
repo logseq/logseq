@@ -266,7 +266,7 @@ let register_upload_fragment repo ~parent_id ~sent_after items =
             [ text id; text parent_id; text payload; int sent_after ]);
       id
 
-let confirm_upload_fragments repo ~through receipts =
+let confirm_upload_fragments ?(prune = true) repo ~through receipts =
   let db = store repo in
   match row db "select 1 from sync_upload_fragments where confirmed_at is null limit 1" [] with
   | None -> ()
@@ -279,10 +279,11 @@ let confirm_upload_fragments repo ~through receipts =
                    where id = ? and sent_after < ? and confirmed_at is null|}
                  [ int t; text id; int t ])
             receipts;
-          (* Every accepted fragment has a journal row, including no-ops.
-             A complete prefix beyond its send position settles the attempt. *)
-          run db "delete from sync_upload_fragments where confirmed_at is null and sent_after < ?"
-            [ int through ])
+          (* A partial page can end before the receipt for an accepted fragment.
+             A complete pull settles all attempts sent before its journal head. *)
+          if prune then
+            run db "delete from sync_upload_fragments where confirmed_at is null and sent_after < ?"
+              [ int through ])
 
 let fragment_checkpoint repo =
   let processed = Option.value (get_local_tx repo) ~default:0 in

@@ -327,12 +327,15 @@
          (throw error))))))
 
 (defn pull-response [^js self since]
-  (let [sql (.-sql self)
-        txs (storage/fetch-tx-since sql since)
-        checksum (current-checksum self)]
+  (let [head-t (t-now self)
+        txs (storage/fetch-tx-page (.-sql self) since head-t)
+        page-t (or (:t (peek txs)) head-t)
+        partial? (< page-t head-t)
+        checksum (when-not partial? (current-checksum self))]
     (cond-> {:type "pull/ok"
-             :t (t-now self)
+             :t page-t
              :txs txs}
+      partial? (assoc :head-t head-t)
       (string? checksum) (assoc :checksum checksum))))
 
 (defn- block-uuid-lookup-ref

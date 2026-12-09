@@ -191,12 +191,45 @@
     (assert! (string? (:tx tx-entry))
              "expected transit tx payload")))
 
+(defn- run-pull-backlog-memory-test! []
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            subjects (repeatedly 8 random-uuid)
+            body (apply str (repeat 2800 "x"))
+            count* 3600]
+        (storage/with-sql-transaction!
+         sql (fn []
+               (doseq [t (range 1 (inc count*))]
+                 (let [title (str body t)
+                       items (mapv (fn [id] [:db/add [:block/uuid id] :block/title title]) subjects)]
+                   (storage/append-tx! sql t (protocol/tx->transit items) t :save-block nil)))
+               (storage/set-t! sql count*)))
+        (loop [since 0 pages 0 largest 0]
+          (let [{:keys [t head-t txs] :as response} (sync-handler/pull-response self since)
+                encoded-size (count (protocol/encode-message response))
+                largest (max largest encoded-size)]
+            (assert! (<= encoded-size (* 2 1024 1024))
+                     (str "oversized journal response: " encoded-size " bytes"))
+            (assert! (and (< since t) (= (range (inc since) (inc t)) (map :t txs)))
+                     "expected the next contiguous suffix")
+            (if (< t count*)
+              (do
+                (assert! (= head-t count*) "expected the server head on partial pages")
+                (recur t (inc pages) largest))
+              (do
+                (assert! (= t count*) "expected to reach the server head")
+                (js/console.log (str "pull rows=" t ", pages=" (inc pages)
+                                     ", max encoded page=" largest))))))))))
+
 (defn- run-mode!
   [mode]
   (case mode
     "baseline" nil
     "open-sql" (run-open-sql-memory-test!)
     "prepare" (run-prepare-memory-test!)
+    "pull-backlog" (run-pull-backlog-memory-test!)
     "apply" (run-large-op-memory-test! nil)
     "apply-client-split" (run-client-split-large-op-memory-test! nil)
     "apply-client-split-serial" (run-client-split-large-op-memory-test! {:serial? true})

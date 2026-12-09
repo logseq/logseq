@@ -180,17 +180,50 @@
                    (outliner-op->sql outliner-op)
                    (when tx-id (str tx-id))))
 
+(defn- tx-log-entry [row]
+  (cond-> {:t (aget row "t")
+           :tx (aget row "tx")
+           :outliner-op (sql->outliner-op (aget row "outliner_op"))}
+    (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))))
+
 (defn fetch-tx-since [sql since-t]
-  (let [rows (common/get-sql-rows
-              (common/sql-exec sql
-                               "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
-                               since-t))]
-    (mapv (fn [row]
-            (cond-> {:t (aget row "t")
-                     :tx (aget row "tx")
-                     :outliner-op (sql->outliner-op (aget row "outliner_op"))}
-              (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))))
-          rows)))
+  (mapv tx-log-entry
+        (common/get-sql-rows
+         (common/sql-exec sql
+                          "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
+                          since-t))))
+
+(def ^:private tx-page-sql
+  ;; Bound the prefix in SQLite before copying its payloads into JavaScript.
+  ;; Always return the first row so a single large entry can make progress.
+  (str "select t, tx, outliner_op, tx_id from tx_log where t in ("
+       " with recursive page(t, byte_count, row_count) as ("
+       "   values (?, 0, 0)"
+       "   union all"
+       "   select next.t, page.byte_count + length(cast(next.tx as blob)), page.row_count + 1"
+       "   from page join tx_log as next on next.t = ("
+       "     select t from tx_log where t > page.t order by t limit 1)"
+       "   where next.t <= ? and page.row_count < ?"
+       "     and (page.row_count = 0 or page.byte_count + length(cast(next.tx as blob)) <= ?)"
+       " ) select t from page where row_count > 0"
+       ") order by t"))
+
+(defn fetch-tx-page [sql since-t head-t]
+  (let [rows (common/get-sql-rows (common/sql-exec sql tx-page-sql since-t head-t 128 (* 1024 1024)))
+        entries (mapv tx-log-entry rows)
+        {last-t :t last-id :tx-id} (peek entries)
+        split-id? (and last-id (< last-t head-t)
+                       (= (str last-id)
+                          (some-> (select-one sql
+                                              "select tx_id from tx_log where t > ? and t <= ? order by t limit 1"
+                                              last-t head-t)
+                                  (aget "tx_id"))))]
+    (if split-id?
+      ;; One accepted upload can span several journal rows. Its trailing
+      ;; run acts as a receipt only on the page that finishes that run.
+      (let [split-start (- (count entries) (count (take-while #(= last-id (:tx-id %)) (rseq entries))))]
+        (into (subvec entries 0 split-start) (map #(dissoc % :tx-id)) (subvec entries split-start)))
+      entries)))
 
 (defn- upsert-addr-content! [sql data]
   (doseq [item data]

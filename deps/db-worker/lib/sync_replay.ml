@@ -2710,7 +2710,7 @@ let split_applied_journal journal remote_txs =
 (* Remote txs land on the server conn only; the display projection is
    then rebuilt from confirmed state with the pending queue replayed
    forward. No reverse step — nothing local ever enters the base. *)
-let apply_remote_txs_once ?journal repo (client : Sync_state.client)
+let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.client)
     (remote_txs : Wire.t list) =
   match Worker_state.datascript_conn repo with
   | None ->
@@ -2827,7 +2827,7 @@ let apply_remote_txs_once ?journal repo (client : Sync_state.client)
             (0, []) remote_txs
         in
         if local_txs <> [] && through > 0 then
-          Sync_client_op.confirm_upload_fragments repo ~through receipts;
+          Sync_client_op.confirm_upload_fragments ~prune:prune_receipts repo ~through receipts;
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
         ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo confirmed_ids);
@@ -2887,7 +2887,7 @@ let apply_remote_txs_once ?journal repo (client : Sync_state.client)
         raise e)
 
 
-let apply_remote_txs ?journal repo (client : Sync_state.client)
+let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state.client)
     (remote_txs : Wire.t list) : unit Db_worker_effect.t =
   let remote_tx_data =
     List.concat_map
@@ -2904,7 +2904,7 @@ let apply_remote_txs ?journal repo (client : Sync_state.client)
     (Db_worker_effect.bind (Db_worker_effect.pure ()) (fun () ->
          Db_worker_effect.pure
            (Sync_state.with_graph_access (fun () ->
-                apply_remote_txs_once ?journal repo client remote_txs))))
+                apply_remote_txs_once ?journal ~prune_receipts repo client remote_txs))))
     (fun error ->
        let local_txs = pending_tx_rows repo () in
        Worker_log.error "db-sync/apply-remote-txs-failed"

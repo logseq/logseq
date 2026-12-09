@@ -8259,10 +8259,11 @@ let journal_uploaded_entry server t entry =
        ; Option.map (fun id -> "tx-id", id) (Wire.get "tx-id" entry)
        ; Option.map (fun op -> "outliner-op", op) (Wire.get "outliner-op" entry) ])
 
-let pull_journal client t rows =
+let pull_journal ?head client t rows =
   Sync_handle_message.handle_message test_repo client
-    (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int t
-              ; "txs", Wire.Array rows ])
+    (msg_json ([ "type", Wire.String "pull/ok"; "t", Wire.Int t
+               ; "txs", Wire.Array rows ]
+               @ Option.to_list (Option.map (fun t -> "head-t", Wire.Int t) head)))
 
 let with_remote_upload f =
   preserve_state (fun () ->
@@ -16332,6 +16333,45 @@ let test_pull_rejects_narrowed_journal_position () =
       check "valid empty journal rows advance the cursor"
         (Sync_client_op.get_local_tx test_repo = Some 11))
 
+let test_paged_pull_preserves_upload_receipt () =
+  with_remote_upload (fun _display confirmed _server client sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      let child_ref = block_uuid_lookup (Wire.Uuid uuid) in
+      let edit title = db_add child_ref "block/title" (Wire.String title) in
+      let first, last = edit "First journal row", edit "Final journal row" in
+      let parent_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~tx_data_v:(Wire.Array [ first; last ]) parent_id ];
+      let receipt_id = Sync_client_op.register_upload_fragment test_repo ~parent_id ~sent_after:0
+          [ first; last ] in
+      let row t fields item =
+        wire_map ([ "t", Wire.Int t
+                  ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ item ])) ] @ fields)
+      in
+      let cached_head = Hashtbl.find_opt Sync_apply.repo_latest_remote_tx test_repo in
+      check "initial server head" (cached_head = Some 0);
+      pull_journal ~head:3 client 1 [ row 1 [] first ];
+      await_task !(client.send_queue);
+      check "only the first journal row is durable" (Sync_client_op.get_local_tx test_repo = Some 1);
+      check "unconfirmed fragment remains pending"
+        (not (Hashtbl.mem (Sync_client_op.acknowledged_upload_fragments test_repo) parent_id));
+      check "the client continues from its applied cursor on learning the server head"
+        (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "pull")
+                              && Wire.get "since" m = Some (Wire.Int 1)) !sent);
+      (* A replacement socket resumes from the durable cursor. The no-op at
+         position 3 is a real row and must be covered before the head is saved. *)
+      let reconnect = mk_client () in
+      pull_journal reconnect 3
+        [ row 2 [ "tx-id", Wire.String receipt_id ] last; empty_journal_row 3 ];
+      await_task !(reconnect.send_queue);
+      check "terminal page advances over the empty row" (Sync_client_op.get_local_tx test_repo = Some 3);
+      check "the original fragment is recognized after reconnect"
+        (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments test_repo) parent_id
+         = Some [ [ first; last ] ]);
+      check "confirmed graph carries the final mutation"
+        (Option.bind (ent_by_block_uuid (Conn.db confirmed) uuid)
+           (fun e -> Ldb.string_value e "block/title") = Some "Final journal row"))
+
 let with_journal_files f =
   let graph_path = Filename.temp_file "sync-replay-graph-" ".sqlite" in
   let ops_path = Filename.temp_file "sync-replay-ops-" ".sqlite" in
@@ -16417,6 +16457,15 @@ let test_reopen_journal_at_commit_boundary fault () =
                   deliver 2 [ List.nth rows 1 ];
                   check "checkpoint still requires the whole journal for confirmation"
                     (Sync_client_op.get_local_tx test_repo = Some 0);
+                  if graph_committed then begin
+                    let client = mk_client () in
+                    pull_journal ~head:4 client 1 [ List.hd rows ];
+                    await_task !(client.send_queue);
+                    check "recovery can process a page before its graph checkpoint"
+                      (Sync_client_op.get_local_tx test_repo = Some 1 && get_checkpoint sql = Some 2);
+                    check "recovery does not replay the already covered page"
+                      (ent_by_block_uuid (Conn.db conn) uuid = None)
+                  end;
                   let tail =
                     if fault = Processed_cursor then
                       [ journal 3 [ db_add parent_ref "block/title" (Wire.String "Unapplied suffix") ] ]
@@ -16677,6 +16726,8 @@ let () =
             test_pull_requires_complete_journal_prefix
         ; Alcotest.test_case "pull-rejects-narrowed-journal-position" `Quick
             test_pull_rejects_narrowed_journal_position
+        ; Alcotest.test_case "paged-pull-preserves-upload-receipt" `Quick
+            test_paged_pull_preserves_upload_receipt
         ; Alcotest.test_case "same-watermark-reject-resumes-tail" `Quick
             test_reject_at_same_watermark_uploads_tail
         ; Alcotest.test_case "cleanup-retains-failed-user-content" `Quick

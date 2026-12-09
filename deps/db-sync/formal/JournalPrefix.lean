@@ -79,6 +79,73 @@ theorem checked_position_preserves_value (limit : Nat) (wire : Int) (position : 
     exact (Int.toNat_of_nonneg bounds.1).symm
   · contradiction
 
+/- The server head is a bound for catch-up. The page boundary is the row
+   applied by the graph transaction. Processing its receipts and saving the
+   cursor can be interrupted after the graph transaction commits. -/
+structure Catchup where
+  processed : Nat
+  applied : Nat
+deriving DecidableEq
+
+def applyPage (state : Catchup) (boundary head : Nat) (rows : List Nat)
+    (processedReceipts : Bool) : Catchup :=
+  if state.processed < boundary ∧ boundary ≤ head ∧ state.applied ≤ head ∧
+      complete state.processed boundary rows = true then
+    ⟨if processedReceipts then boundary else state.processed, max state.applied boundary⟩
+  else state
+
+theorem apply_page_preserves_cursor_coverage (s : Catchup) (boundary head : Nat)
+    (rows : List Nat) (processedReceipts : Bool) (covered : s.processed ≤ s.applied) :
+    (applyPage s boundary head rows processedReceipts).processed ≤
+      (applyPage s boundary head rows processedReceipts).applied := by
+  unfold applyPage
+  split
+  · cases processedReceipts <;> simp <;> omega
+  · exact covered
+
+theorem partial_page_only_advances_to_its_boundary (s : Catchup) (boundary head : Nat)
+    (rows : List Nat) (advance : s.processed < boundary) (beforeHead : boundary < head)
+    (covered : s.applied ≤ head) (exactRows : complete s.processed boundary rows = true) :
+    (applyPage s boundary head rows true).processed = boundary := by
+  simp [applyPage, advance, Nat.le_of_lt beforeHead, covered, exactRows]
+
+theorem recover_durable_page_without_reapplying (s : Catchup) (boundary head : Nat)
+    (rows : List Nat) (advance : s.processed < boundary)
+    (durable : boundary ≤ s.applied) (beforeHead : s.applied ≤ head)
+    (exactRows : complete s.processed boundary rows = true) :
+    applyPage s boundary head rows true = ⟨boundary, s.applied⟩ := by
+  simp [applyPage, advance, Nat.le_trans durable beforeHead, beforeHead, exactRows,
+    Nat.max_eq_left durable]
+
+theorem successful_page_reduces_distance_to_fixed_head (start boundary head : Nat)
+    (advance : start < boundary) (bounded : boundary ≤ head) :
+    head - boundary < head - start := by omega
+
+/- One accepted upload can have several consecutive positions. Its ID is
+   visible on a page only once all positions of that run are covered. -/
+def pageHasReceipt (start boundary lastPart : Nat) : Bool :=
+  decide (start < lastPart ∧ lastPart ≤ boundary)
+
+def discardAttempt (sentAt boundary head : Nat) (receiptPresent : Bool) : Bool :=
+  decide (sentAt < boundary ∧ boundary = head) && !receiptPresent
+
+theorem split_upload_neither_confirmed_nor_discarded (start boundary lastPart head : Nat)
+    (sentAt : Nat) (unfinished : boundary < lastPart) (bounded : lastPart ≤ head) :
+    pageHasReceipt start boundary lastPart = false ∧
+      discardAttempt sentAt boundary head false = false := by
+  have noReceipt : ¬ (start < lastPart ∧ lastPart ≤ boundary) := by omega
+  have beforeHead : boundary ≠ head := by omega
+  simp [pageHasReceipt, discardAttempt, noReceipt, beforeHead]
+
+theorem terminal_run_can_confirm_after_reconnect (start boundary lastPart : Nat)
+    (remaining : start < lastPart) (finished : lastPart ≤ boundary) :
+    pageHasReceipt start boundary lastPart = true := by
+  simp [pageHasReceipt, remaining, finished]
+
+theorem old_receipt_pruning_discards_an_accepted_split_upload :
+    (decide (0 < 1) && !pageHasReceipt 0 1 2) = true ∧
+      discardAttempt 0 1 2 (pageHasReceipt 0 1 2) = false := by decide
+
 #print axioms complete_window_is_exact
 #print axioms cursor_advance_requires_exact_replayed_suffix
 #print axioms checked_position_preserves_value

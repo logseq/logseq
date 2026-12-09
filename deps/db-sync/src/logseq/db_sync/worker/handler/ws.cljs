@@ -44,7 +44,11 @@
               since (if (some? raw-since) (sync-handler/parse-int raw-since) 0)]
           (if (or (and (some? raw-since) (not (number? since))) (neg? since))
             (ws/send! ws {:type "error" :message "invalid since"})
-            (ws/send! ws (sync-handler/pull-response self since))))
+            (let [response (sync-handler/pull-response self since)]
+              (ws/send! ws response)
+              ;; Clients that follow changed notifications also continue the pull.
+              (when-let [head-t (:head-t response)]
+                (ws/send! ws {:type "changed" :t head-t})))))
 
         ;; "snapshot"
         ;; (send! ws (snapshot-response self))

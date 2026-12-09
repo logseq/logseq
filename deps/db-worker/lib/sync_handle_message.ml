@@ -356,6 +356,12 @@ let handle_presence (client : Sync_state.client) (message : Wire.t) =
            | _ -> None)
   | None -> ()
 
+let pull_head message =
+  match Wire.get "type" message with
+  | Some (Wire.String "pull/ok") ->
+      Option.bind (Wire.get "head-t" message) Db_sync_coerce.journal_position_opt
+  | _ -> None
+
 (* update-latest-remote-state! *)
 let update_latest_remote_state repo (message : Wire.t)
     : bool * int option =
@@ -370,7 +376,11 @@ let update_latest_remote_state repo (message : Wire.t)
   let authoritative =
     message_type = "hello" || message_type = "changed"
   in
-  let remote_tx_n = Option.bind remote_tx Db_sync_coerce.journal_position_opt in
+  let remote_tx_n =
+    match pull_head message with
+    | Some _ as head -> head
+    | None -> Option.bind remote_tx Db_sync_coerce.journal_position_opt
+  in
   let stale_remote_tx =
     match (remote_tx_n, latest_remote_tx) with
     | Some r, Some l -> r < l && not authoritative
@@ -427,8 +437,15 @@ let handle_journal_ok
      branch is entered *)
   let remote_tx_n = require_position remote_tx (context ~repo ~typ ()) in
   let local_tx_n = Option.value local_tx ~default:0 in
+  let head = pull_head message in
+  let request_next covered =
+    match Sync_apply.latest_remote_tx repo with
+    | Some latest when latest > covered -> request_pull client covered
+    | _ -> ()
+  in
   if remote_tx_n <= local_tx_n
   then (
+    if Option.is_some head then request_next local_tx_n;
     if remote_tx_n = local_tx_n
     then (
       if typ = "tx/batch/ok"
@@ -495,10 +512,11 @@ let handle_journal_ok
          Sync_state.with_graph_access (fun () ->
              Sync_replay.journal_window repo client ~first:local_tx_n ~last:remote_tx_n)
        in
-       (* A response older than the saved graph cannot validate its checksum.
-          Pull again from the processed cursor to finish the saved window. *)
+       (* After a crash the saved graph may already cover the whole page.
+          Its checkpoint must still fit within the advertised server head. *)
        (match journal with
-        | Some window when window.applied < local_tx_n || window.applied > remote_tx_n ->
+        | Some window when window.applied < local_tx_n
+                           || window.applied > Option.value head ~default:remote_tx_n ->
             invalid_window ()
         | _ -> ());
        (match remote_txs with
@@ -550,7 +568,8 @@ let handle_journal_ok
                   remote_txs))
           >>= fun remote_txs' ->
           Db_worker_effect.catch
-            (Sync_replay.apply_remote_txs ?journal repo client remote_txs')
+            (Sync_replay.apply_remote_txs ?journal ~prune_receipts:(Option.is_none head)
+               repo client remote_txs')
             (fun e ->
                Worker_log.error
                  "apply-remote-tx"
@@ -563,9 +582,7 @@ let handle_journal_ok
           outrun this response — own batch rows journaled after the
           server generated it, or txs broadcast mid-flight — pull
           again until the journal prefix actually covers it *)
-       (match Sync_apply.latest_remote_tx repo with
-        | Some latest when latest > remote_tx_n -> request_pull client remote_tx_n
-        | _ -> ());
+       request_next remote_tx_n;
        broadcast_rtc_state client;
        verify_sync_checksum
          repo

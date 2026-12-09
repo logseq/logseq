@@ -146,8 +146,11 @@ let online_users v =
 let pull_ok v =
   let kvs = map_kv v in
   let m = Wire.Map kvs in
-  ignore (req m "t" as_journal_position);
-  ignore (opt m "checksum" as_str);
+  let t = req m "t" as_journal_position in
+  let checksum = opt m "checksum" as_str in
+  (match opt m "head-t" as_journal_position with
+   | Some head when head <= t || Option.is_some checksum -> err "partial journal page" v
+   | _ -> ());
   let txs = req m "txs" (fun x -> coerce_seq tx_log_entry (as_seq x)) in
   Wire.Map (norm_field kvs "txs" (fun _ -> Wire.Array txs))
 

@@ -78,6 +78,7 @@
   [:map
    [:type [:= "pull/ok"]]
    [:t :int]
+   [:head-t {:optional true} :int]
    [:checksum {:optional true} :string]
    [:txs [:sequential tx-log-entry-schema]]])
 

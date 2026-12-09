@@ -194,6 +194,43 @@
         (is (= [{:t 1 :tx (protocol/tx->transit []) :outliner-op :delete-blocks :tx-id tx-id}]
                (:txs (sync-handler/pull-response self 0))))))))
 
+(deftest journal-pages-bound-utf8-and-confirm-only-complete-upload-runs-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            complete-id (random-uuid)
+            split-id (random-uuid)
+            payload (protocol/tx->transit [(apply str (repeat 140000 "同"))])
+            empty-tx (protocol/tx->transit [])]
+        (storage/append-tx! sql 1 empty-tx 0 :save-block complete-id)
+        (doseq [t (range 2 5)]
+          (storage/append-tx! sql t payload 0 :save-block split-id))
+        (storage/append-tx! sql 5 empty-tx 0 :save-block nil)
+        (storage/set-t! sql 5)
+        (storage/set-checksum! sql "head-checksum")
+        (let [{:keys [t head-t txs] :as first-page} (sync-handler/pull-response self 0)
+              last-page (sync-handler/pull-response self t)]
+          (is (= 3 t))
+          (is (= 5 head-t))
+          (is (= [1 2 3] (mapv :t txs)))
+          (is (= [complete-id nil nil] (mapv :tx-id txs)))
+          (is (not (contains? first-page :checksum)))
+          (is (= 5 (:t last-page)))
+          (is (= "head-checksum" (:checksum last-page)))
+          (is (not (contains? last-page :head-t)))
+          (is (= [4 5] (mapv :t (:txs last-page))))
+          (is (= [split-id nil] (mapv :tx-id (:txs last-page))))
+          (is (= empty-tx (get-in last-page [:txs 1 :tx]))))
+        (let [oversize (protocol/tx->transit [(apply str (repeat 400000 "同"))])]
+          (storage/append-tx! sql 6 oversize 0 :save-block nil)
+          (storage/append-tx! sql 7 empty-tx 0 :save-block nil)
+          (storage/set-t! sql 7)
+          (let [response (sync-handler/pull-response self 5)]
+            (is (= 6 (:t response)))
+            (is (= [oversize] (mapv :tx (:txs response))))
+            (is (= 7 (:head-t response)))))))))
+
 (deftest pull-http-json-serializes-tx-id-as-string-and-round-trips-test
   (async done
          (with-memory-sql-async
