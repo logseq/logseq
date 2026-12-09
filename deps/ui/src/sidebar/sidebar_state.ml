@@ -1678,8 +1678,9 @@ let page_ref_destination el =
    alt       — new workspace (header tab)
    alt+shift — split right of the main leaf
    shift     — right strip
-   ctrl+alt  — floating pane *)
-let activate_page_ref_gesture st ~ctrl ~shift ~meta:_ ~alt ref_ =
+   ctrl+alt or cmd+alt — floating pane (cmd+alt is the macOS spelling:
+   ctrl+click is the platform right-click gesture there) *)
+let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt ref_ =
   let open_layout fn =
     match !Layout_state.st_ref with
     | Some lst ->
@@ -1688,7 +1689,7 @@ let activate_page_ref_gesture st ~ctrl ~shift ~meta:_ ~alt ref_ =
         fn lst mid
     | None -> ()
   in
-  if ctrl && alt && not shift then begin
+  if (ctrl || meta) && alt && not shift then begin
     Page_ops.cancel_title_navigation ();
     (match !Layout_state.st_ref with
      | Some lst ->
