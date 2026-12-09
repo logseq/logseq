@@ -1882,6 +1882,32 @@
                   opts
                   (assoc opts :outliner-op :move-blocks))))
 
+(defn resolve-position
+  "Resolves `position` relative to `target-block` into the `[target-block opts]`
+  that `move-blocks!` and `insert-blocks!` take. `position` is one of
+  \"before\", \"after\", \"first-child\" or \"last-child\". Returns nil when it
+  doesn't apply, i.e. \"before\" or \"after\" a page.
+
+  `moving-ids` are the :db/ids of blocks being moved. \"before\" skips them when
+  looking for the left sibling, since they leave their place."
+  ([db target-block position]
+   (resolve-position db target-block position #{}))
+  ([db target-block position moving-ids]
+   (let [target (d/entity db (:db/id target-block))
+         page? (ldb/page? target)]
+     (case position
+       "before" (when-not page?
+                  (if-let [left (->> (iterate ldb/get-left-sibling (ldb/get-left-sibling target))
+                                     (take-while some?)
+                                     (remove #(contains? moving-ids (:db/id %)))
+                                     first)]
+                    [left {:sibling? true}]
+                    [(:block/parent target) {:sibling? false :top? true}]))
+       "after" (when-not page?
+                 [target {:sibling? true}])
+       "first-child" [target {:sibling? false :top? true}]
+       "last-child" [target {:sibling? false :bottom? true}]))))
+
 (defn move-blocks-up-down!
   [conn blocks up?]
   (op-transact! :move-blocks-up-down move-blocks-up-down conn blocks up?))

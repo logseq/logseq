@@ -605,6 +605,55 @@
                               (is false (str error))
                               (done)))))))))
 
+(deftest semantic-move-blocks-resolves-sibling-positions-test
+  (async done
+         (with-memory-sql-async
+           (fn [sql]
+             (storage/init-schema! sql)
+             (let [conn (storage/open-conn sql)
+                   page-id (random-uuid)
+                   [id-0 id-1 id-2 :as block-ids] [(random-uuid) (random-uuid) (random-uuid)]
+                   _ (d/transact! conn
+                                  (into [{:db/ident :logseq.class/Page}
+                                         {:block/uuid page-id :block/name "page" :block/title "Page"
+                                          :block/tags :logseq.class/Page}]
+                                        (map-indexed
+                                         (fn [index block-id]
+                                           {:block/uuid block-id
+                                            :block/title (str "Block " index)
+                                            :block/page [:block/uuid page-id]
+                                            :block/parent [:block/uuid page-id]
+                                            :block/order (str "a" index)})
+                                         block-ids)))
+                   self #js {:sql sql :conn conn :schema-ready true}
+                   calls (atom [])
+                   move-request (fn [block-id target-id position]
+                                  (semantic-json-request "/semantic/block-moves?graph-id=graph-1" "POST"
+                                                         {:block-ids [(str block-id)]
+                                                          :target-id (str target-id)
+                                                          :position position}))]
+               (-> (p/with-redefs [outliner-core/move-blocks! (fn [_ blocks target opts]
+                                                                (swap! calls conj [(mapv :block/uuid blocks)
+                                                                                   (:block/uuid target)
+                                                                                   opts]))
+                                   ws/broadcast! (fn [& _] nil)]
+                     (p/let [before-middle (sync-handler/handle-http self (move-request id-2 id-1 "before"))
+                             before-first (sync-handler/handle-http self (move-request id-2 id-0 "before"))
+                             after (sync-handler/handle-http self (move-request id-0 id-1 "after"))
+                             before-page (sync-handler/handle-http self (move-request id-0 page-id "before"))
+                             after-page (sync-handler/handle-http self (move-request id-0 page-id "after"))]
+                       (is (= [200 200 200 400 400]
+                              (mapv #(.-status %) [before-middle before-first after before-page after-page])))
+                       (is (= [[[id-2] id-0 {:sibling? true}]
+                               [[id-2] page-id {:sibling? false :top? true}]
+                               [[id-0] id-1 {:sibling? true}]]
+                              @calls)
+                           "before moves after the target's left sibling, or to the top of its parent")))
+                   (p/then (fn [] (done)))
+                   (p/catch (fn [error]
+                              (is false (str error))
+                              (done)))))))))
+
 (deftest semantic-collection-routes-use-cursor-pagination-test
   (async done
          (with-memory-sql-async
