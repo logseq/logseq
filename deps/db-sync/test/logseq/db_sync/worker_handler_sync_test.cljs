@@ -2510,6 +2510,50 @@
         (is (= 72 (block-title-prefix-count @conn "large-op-block-")))
         (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql)))))))
 
+(deftest tx-batch-keeps-tempids-in-entity-map-dependencies-test
+  (doseq [form [:forward :reverse :nested]]
+    (testing (name form)
+      (with-memory-sql
+        (fn [sql]
+          (let [conn (storage/open-conn sql)
+                page (random-uuid)
+                child (random-uuid)
+                parent (random-uuid)
+                page-ref [:block/uuid page]
+                block (fn [uuid title]
+                        {:block/uuid uuid :block/title title :block/page page-ref
+                         :block/order "z0" :block/created-at 1 :block/updated-at 1})
+                child-map (block child "Child")
+                parent-map (block parent "Parent")
+                [first-item last-item]
+                (case form
+                  :forward
+                  [(assoc child-map :block/parent (str parent))
+                   (assoc parent-map :db/id (str parent) :block/parent page-ref)]
+
+                  :reverse
+                  [(assoc parent-map :block/parent page-ref :block/_parent [(str child)])
+                   (assoc child-map :db/id (str child))]
+
+                  :nested
+                  [(assoc child-map :block/parent (str parent))
+                   (assoc (block (random-uuid) "Root")
+                          :block/parent page-ref :block/_parent
+                          [(assoc parent-map :db/id (str parent))])])
+                _ (d/transact! conn [{:block/uuid page :block/name "map paste" :block/title "Map paste"}])
+                before (storage/get-t sql)
+                items (vec (concat [first-item] (large-block-insert-tx page 72) [last-item]))
+                expected (:db-after (d/with @conn items))
+                entry {:tx-id (random-uuid) :outliner-op :insert-blocks
+                       :tx (protocol/tx->transit items)}
+                self #js {:sql sql :conn conn :schema-ready true}
+                response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                           (sync-handler/handle-tx-batch! self nil [entry] before))]
+            (is (= parent (-> (d/entity expected [:block/uuid child]) :block/parent :block/uuid)))
+            (is (= "tx/batch/ok" (:type response)) (pr-str (dissoc response :txs)))
+            (is (= parent (-> (d/entity @conn [:block/uuid child]) :block/parent :block/uuid)))
+            (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql)))))))))
+
 (deftest tx-batch-keeps-dependency-for-a-property-created-in-the-same-entry-test
   (doseq [schema-ops
           [(fn [id schema] [(assoc schema :db/id id)])

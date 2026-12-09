@@ -1,6 +1,7 @@
 (ns logseq.db-sync.worker.handler.sync
   (:require [clojure.string :as string]
             [datascript.core :as d]
+            [datascript.db :as ds-db]
             [lambdaisland.glogi :as log]
             [logseq.db :as ldb]
             [logseq.db-sync.batch :as batch]
@@ -437,14 +438,35 @@
                       [entity attr])))))
         tx-data))
 
+(defn- map-tempids
+  [db ref? item]
+  (letfn [(from-value [ids value]
+            (cond
+              (tempid? value) (conj ids value)
+              (map? value) (from-entity ids value)
+              (and (coll? value)
+                   (not (and (= 2 (count value))
+                             (ds-db/is-attr? db (first value) :db.unique/identity))))
+              (reduce from-value ids value)
+              :else ids))
+          (from-entity [ids entity]
+            (reduce-kv
+             (fn [ids attr value]
+               (if (= :db/id attr)
+                 (cond-> ids (tempid? value) (conj value))
+                 (let [attr* (if (ds-db/reverse-ref? attr) (ds-db/reverse-ref attr) attr)]
+                   (if (ref? attr*) (from-value ids value) ids))))
+             ids entity))]
+    (from-entity #{} item)))
+
 (defn- tx-item-group-keys
   "Keys of the groups a tx item belongs to. Items sharing a key stay in one
   chunk: those of a tempid, which resolves within a transaction, and the
   retract and adds of a value in `replaced`."
-  [ref? replaced item]
+  [db ref? replaced item]
   (cond
-    (and (map? item) (tempid? (:db/id item)))
-    #{(:db/id item)}
+    (map? item)
+    (map-tempids db ref? item)
 
     (and (vector? item)
          (contains? #{:db/add :db/retract :db/cas :db.fn/cas} (first item))
@@ -503,7 +525,7 @@
                                [(if (some? start) (min start idx) idx)
                                 (if (some? end) (max end idx) idx)])))
                    acc
-                   (tx-item-group-keys ref? replaced item)))
+                   (tx-item-group-keys db ref? replaced item)))
          {}
          tx-data)
         delete-range (when (contains? delete-outliner-ops outliner-op)

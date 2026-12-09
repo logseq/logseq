@@ -58,4 +58,34 @@ theorem newly_declared_reference_has_no_internal_cut {c : Nat}
     (valid : clears c ⟨1, 512⟩) : (1 < c ↔ 506 < c) :=
   same_side valid (by decide) (by decide)
 
+-- A map can refer to another temporary entity, create one inside a ref
+-- field, or do both through a many-valued ref. Literal and lookup values
+-- have no tempid dependency. The scanner collects both uses and creators.
+inductive MapDeps where
+  | none
+  | temp (id : Nat)
+  | both (left right : MapDeps)
+
+def collectTempids (deps : MapDeps) : List Nat :=
+  match deps with
+  | .none => []
+  | .temp id => [id]
+  | .both left right => collectTempids left ++ collectTempids right
+
+inductive Needs (id : Nat) : MapDeps → Prop where
+  | here : Needs id (.temp id)
+  | left {l r : MapDeps} : Needs id l → Needs id (.both l r)
+  | right {l r : MapDeps} : Needs id r → Needs id (.both l r)
+
+theorem collect_includes_dependency {id : Nat} {deps : MapDeps}
+    (use : Needs id deps) : id ∈ collectTempids deps := by
+  induction use with
+  | here => simp [collectTempids]
+  | left _ ih => exact List.mem_append_left _ ih
+  | right _ ih => exact List.mem_append_right _ ih
+
+theorem map_use_and_creator_have_same_side {cut : Nat}
+    (valid : clears cut ⟨0, 505⟩) : (0 < cut ↔ 505 < cut) :=
+  same_side valid (by decide) (by decide)
+
 end ServerChunking
