@@ -84,8 +84,8 @@ let preview_link inner =
    the dependency graph, so the gesture dispatch arrives through this
    hook rather than a direct reference *)
 let page_ref_gesture_press :
-    (ctrl:bool -> shift:bool -> meta:bool -> string -> unit) ref =
-  ref (fun ~ctrl:_ ~shift:_ ~meta:_ _ -> ())
+    (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref =
+  ref (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ _ -> ())
 
 let page_link ~(tag : bool) ?label ?uuid_sig name : t =
  Lui_elements.scoped (fun context ->
@@ -146,7 +146,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
             let m = detail.Lui_protocol.modifiers in
             !page_ref_gesture_press
               ~ctrl:(m land 1 <> 0) ~shift:(m land 2 <> 0)
-              ~meta:(m land 4 <> 0) name)
+              ~meta:(m land 4 <> 0) ~alt:(m land 16 <> 0) name)
     | _ -> None
   in
   (match uuid_sig with

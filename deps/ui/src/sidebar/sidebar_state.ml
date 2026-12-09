@@ -1673,13 +1673,13 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-(* tiling gesture dispatcher (ADR 2026-12-05), backend-neutral: the DOM
-   click delegation and the native element press handlers both end here.
-   plain click  — navigate the current tab (unchanged)
-   shift        — open in the right strip
-   cmd/ctrl     — new tab in the main column
-   cmd+shift    — split right of the main leaf *)
-let activate_page_ref_gesture st ~ctrl ~shift ~meta ref_ =
+(* reference-click modifier vocabulary (Obsidian-aligned):
+   plain     — navigate the current pane in place
+   alt       — new workspace (header tab)
+   alt+shift — split right of the main leaf
+   shift     — right strip
+   ctrl+alt  — floating pane *)
+let activate_page_ref_gesture st ~ctrl ~shift ~meta:_ ~alt ref_ =
   let open_layout fn =
     match !Layout_state.st_ref with
     | Some lst ->
@@ -1688,11 +1688,19 @@ let activate_page_ref_gesture st ~ctrl ~shift ~meta ref_ =
         fn lst mid
     | None -> ()
   in
-  if shift && (meta || ctrl) then begin
+  if ctrl && alt && not shift then begin
+    Page_ops.cancel_title_navigation ();
+    (match !Layout_state.st_ref with
+     | Some lst ->
+         Layout_state.open_floating lst (Layout_model.Page ref_)
+           ~x:160. ~y:120. ~w:640. ~h:440.
+     | None -> ())
+  end
+  else if alt && shift then begin
     Page_ops.cancel_title_navigation ();
     open_layout (fun lst mid -> Layout_state.open_split lst mid Layout_model.H (Layout_model.Page ref_))
   end
-  else if meta || ctrl then begin
+  else if alt then begin
     Page_ops.cancel_title_navigation ();
     (match !Layout_state.st_ref with
       | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
@@ -1711,14 +1719,15 @@ let activate_page_ref_gesture st ~ctrl ~shift ~meta ref_ =
    hook; the latest sidebar state is resolved at press time *)
 let () =
   Render_inline.page_ref_gesture_press :=
-    fun ~ctrl ~shift ~meta target ->
+    fun ~ctrl ~shift ~meta ~alt target ->
       (match !st_ref with
-       | Some st -> activate_page_ref_gesture st ~ctrl ~shift ~meta target
+       | Some st -> activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt target
        | None -> ())
 
 let activate_page_ref st ev ref_ =
   activate_page_ref_gesture st ~ctrl:ev.Ui_services.ctrl
-    ~shift:ev.Ui_services.shift ~meta:ev.Ui_services.meta ref_
+    ~shift:ev.Ui_services.shift ~meta:ev.Ui_services.meta
+    ~alt:ev.Ui_services.alt ref_
 
 let on_doc_click st ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,

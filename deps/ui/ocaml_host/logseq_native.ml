@@ -6592,7 +6592,7 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
           Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame))
-    | Click (target, mouse_button) ->
+    | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
             Option.map (fun rect -> id, rect) (visible_rect_in_viewport id)
@@ -6607,9 +6607,38 @@ let () =
           fail "target_obscured" "Target center is outside its current hit path";
         let x = x /. !backing_scale and y = y /. !backing_scale in
         let button : Sdl.Event.button = { x; y; button = mouse_button; clicks = 1 } in
+        (* Modifier state reaches pointer dispatch through input_state, which
+           follows each key event's own keymod snapshot — bracket the click
+           with synthetic modifier key events so alt-click gestures test the
+           real input path. *)
+        let keymod = List.fold_left (fun mask modifier ->
+          mask lor (match modifier with
+          | "Ctrl" -> Sdl.Kmod.lctrl
+          | "Shift" -> Sdl.Kmod.lshift
+          | "Alt" -> Sdl.Kmod.lalt
+          | "Meta" -> Sdl.Kmod.lgui
+          | _ -> invalid ("Unknown modifier: " ^ modifier))) 0 modifiers in
+        if keymod <> 0 then begin
+          let module Scancode = Sdl3.Categories.Keyboard.Scancode in
+          let scancode = Scancode.get_from_name "Left Alt" in
+          let key : Sdl.Event.key = {
+            scancode; keymod; repeat = false;
+            keycode = Scancode.get_key_from scancode keymod true;
+            modified_keycode = Scancode.get_key_from scancode keymod false } in
+          enqueue (Key_down key)
+        end;
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         enqueue (Mouse_button_down button);
         enqueue (Mouse_button_up button);
+        if keymod <> 0 then begin
+          let module Scancode = Sdl3.Categories.Keyboard.Scancode in
+          let scancode = Scancode.get_from_name "Left Alt" in
+          let key : Sdl.Event.key = {
+            scancode; keymod = 0; repeat = false;
+            keycode = Scancode.get_key_from scancode 0 true;
+            modified_keycode = Scancode.get_key_from scancode 0 false } in
+          enqueue (Key_up key)
+        end;
         Some input_reply
     | Type text ->
         enqueue (Text_input text);
@@ -6636,12 +6665,28 @@ let () =
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
         Some input_reply
-    | Drag (x1, y1, x2, y2, steps, hold_ms) ->
+    | Drag (x1, y1, x2, y2, steps, hold_ms, modifiers) ->
         let backing = !backing_scale in
         let sx x = x /. backing and sy y = y /. backing in
         (match !test_drag with
          | None ->
              let x = sx x1 and y = sy y1 in
+             let keymod = List.fold_left (fun mask modifier ->
+               mask lor (match modifier with
+               | "Ctrl" -> Sdl.Kmod.lctrl
+               | "Shift" -> Sdl.Kmod.lshift
+               | "Alt" -> Sdl.Kmod.lalt
+               | "Meta" -> Sdl.Kmod.lgui
+               | _ -> invalid ("Unknown modifier: " ^ modifier))) 0 modifiers in
+             if keymod <> 0 then begin
+               let module Scancode = Sdl3.Categories.Keyboard.Scancode in
+               let scancode = Scancode.get_from_name "Left Alt" in
+               let key : Sdl.Event.key = {
+                 scancode; keymod; repeat = false;
+                 keycode = Scancode.get_key_from scancode keymod true;
+                 modified_keycode = Scancode.get_key_from scancode keymod false } in
+               enqueue (Key_down key)
+             end;
              enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
              enqueue (Mouse_button_down { x; y; button = 1; clicks = 1 });
              test_drag := Some (perf_s (), 1);
@@ -6661,6 +6706,22 @@ let () =
                let x = sx x2 and y = sy y2 in
                enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
                enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
+               let keymod = List.fold_left (fun mask modifier ->
+                 mask lor (match modifier with
+                 | "Ctrl" -> Sdl.Kmod.lctrl
+                 | "Shift" -> Sdl.Kmod.lshift
+                 | "Alt" -> Sdl.Kmod.lalt
+                 | "Meta" -> Sdl.Kmod.lgui
+                 | _ -> 0)) 0 modifiers in
+               if keymod <> 0 then begin
+                 let module Scancode = Sdl3.Categories.Keyboard.Scancode in
+                 let scancode = Scancode.get_from_name "Left Alt" in
+                 let key : Sdl.Event.key = {
+                   scancode; keymod = 0; repeat = false;
+                   keycode = Scancode.get_key_from scancode 0 true;
+                   modified_keycode = Scancode.get_key_from scancode 0 false } in
+                 enqueue (Key_up key)
+               end;
                test_drag := None;
                Some input_reply
              end)
