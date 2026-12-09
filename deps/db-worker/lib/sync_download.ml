@@ -53,11 +53,9 @@ type import_state =
   ; graph_e2ee : bool
   ; graph_id : string
   ; import_id : string
-  ; mutable imported_datoms : int
   ; mutable rows_db : Sqlite.db option
-  ; mutable rows_imported : bool
   ; repo : string
-  ; mutable total_datoms : int option
+  ; total_datoms : int option
   }
 
 let import_state : import_state option ref = ref None
@@ -123,12 +121,13 @@ let clear_import_state import_id : unit Db_worker_effect.t =
 
 (* ---------- rows sqlite (temp kvs for streamed snapshot rows) ---------- *)
 
-let create_import_rows_db repo : Sqlite.db Db_worker_effect.t =
+let create_import_rows_db ?(filename = "/download-import.sqlite") repo
+    : Sqlite.db Db_worker_effect.t =
   let open_rows =
     if Sqlite.pooled_runtime () then
       let name = Graph_dir.pool_name ("download-import-" ^ repo) in
       Sqlite.prepare_pool ~name >>= fun () ->
-      Db_worker_effect.pure (Sqlite.open_db_pool ~name ~path:"/download-import.sqlite")
+      Db_worker_effect.pure (Sqlite.open_db_pool ~name ~path:filename)
     else
       (* An empty filename opens a SQLite temporary database that can spill
          to disk and is automatically deleted when the connection closes. *)
@@ -261,61 +260,51 @@ let snapshot_datoms_in_import_order (conn : conn) : datom list =
   in
   schema_datoms @ rest
 
-let log_import_progress (state : import_state) datoms_count =
-  if datoms_count > 0 then begin
-    state.imported_datoms <- state.imported_datoms + datoms_count;
-    let message =
-      match state.total_datoms with
-      | Some total ->
-          Printf.sprintf "Importing data %d/%d" state.imported_datoms total
-      | None -> Printf.sprintf "Importing data %d" state.imported_datoms
-    in
-    Sync_log_and_state.add_rtc_log "rtc.log/download"
-      (Wire.Map
-         [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
-         ; Wire.Keyword "graph-uuid", Wire.String state.graph_id
-         ; Wire.Keyword "message", Wire.String message ])
-  end
+let log_import_progress graph_id total_datoms imported_datoms =
+  let message =
+    match total_datoms with
+    | Some total -> Printf.sprintf "Importing data %d/%d" imported_datoms total
+    | None -> Printf.sprintf "Importing data %d" imported_datoms
+  in
+  Sync_log_and_state.add_rtc_log "rtc.log/download"
+    (Wire.Map
+       [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
+       ; Wire.Keyword "graph-uuid", Wire.String graph_id
+       ; Wire.Keyword "message", Wire.String message ])
 
 let snapshot_import_batch_size = 10000
 
-let replay_imported_rows (state : import_state) rows : unit Db_worker_effect.t =
-  match rows with
-  | None -> Db_worker_effect.pure ()
-  | Some rows_db ->
-      let storage = Graph_store.storage rows_db in
-      (* cljs (common-sqlite/get-storage-conn source-storage schema) —
-         creates the conn when restore returns none *)
-      let source_conn =
-        Common_sqlite.get_storage_conn storage (Db_schema.schema ())
-      in
-      let remaining = ref (snapshot_datoms_in_import_order source_conn) in
-      let done_task, done_resolver = Db_worker_effect.wait () in
-      let rec step () : unit =
-        match !remaining with
-        | [] -> Db_worker_effect.wakeup done_resolver ()
-        | _ ->
-            let rec take acc rem n =
-              if n >= snapshot_import_batch_size then (List.rev acc, rem)
-              else
-                match rem with
-                | [] -> (List.rev acc, [])
-                | x :: xs -> take (x :: acc) xs (n + 1)
-            in
-            let batch, rest = take [] !remaining 0 in
-            remaining := rest;
-            let wire_datoms = List.map Ds_wire.transit_of_datom batch in
-            Db_worker_effect.on_any
-              (import_datoms_batch state.conn state.aes_key state.graph_e2ee
-                 wire_datoms
-               >>= fun () ->
-               log_import_progress state (List.length batch);
-               Db_worker_effect.sleep 0.)
-              (fun () -> step ())
-              (fun e -> Db_worker_effect.reject done_resolver e)
-      in
-      step ();
-      done_task
+let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms rows_db
+    : unit Db_worker_effect.t =
+  let storage = Graph_store.storage rows_db in
+  let source_conn = Common_sqlite.get_storage_conn storage (Db_schema.schema ()) in
+  let remaining = ref (snapshot_datoms_in_import_order source_conn) in
+  let done_task, done_resolver = Db_worker_effect.wait () in
+  let rec step imported_datoms =
+    match !remaining with
+    | [] -> Db_worker_effect.wakeup done_resolver ()
+    | _ ->
+        let rec take acc rem n =
+          if n >= snapshot_import_batch_size then (List.rev acc, rem)
+          else
+            match rem with
+            | [] -> (List.rev acc, [])
+            | x :: xs -> take (x :: acc) xs (n + 1)
+        in
+        let batch, rest = take [] !remaining 0 in
+        remaining := rest;
+        let imported_datoms = imported_datoms + List.length batch in
+        Db_worker_effect.on_any
+          (Db_worker_effect.pure () >>= fun () ->
+           import_datoms_batch conn aes_key graph_e2ee (List.map Ds_wire.transit_of_datom batch)
+           >>= fun () ->
+           log_import_progress graph_id total_datoms imported_datoms;
+           Db_worker_effect.sleep 0.)
+          (fun () -> step imported_datoms)
+          (fun e -> Db_worker_effect.reject done_resolver e)
+  in
+  step 0;
+  done_task
 
 (* ---------- lifecycle ---------- *)
 
@@ -382,33 +371,36 @@ let fetch_import_key repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
              ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
     | key -> Db_worker_effect.pure key
 
+let reset_import_repo repo =
+  let close_db = require_thread_fn Sync_deps.close_db "thread-api/db-sync-close-db" in
+  let unlink_db = require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db" in
+  let invalidate_search =
+    require_thread_fn Sync_deps.invalidate_search_db "thread-api/db-sync-invalidate-search-db"
+  in
+  close_db repo >>= fun () ->
+  unlink_db repo >>= fun () -> invalidate_search repo
+
+let open_import_repo repo =
+  let create_or_open =
+    require_thread_fn Sync_deps.create_or_open_db "thread-api/create-or-open-db"
+  in
+  create_or_open repo
+    (Wire.Map
+       [ Wire.Keyword "close-other-db?", Wire.Bool true
+       ; Wire.Keyword "sync-download-graph?", Wire.Bool true ])
+
 (* prepare-import! — total-datoms optionally recorded on the state *)
-let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
-    ?aes_key ?(before_open = fun () -> Db_worker_effect.pure ()) ()
+let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms ()
     : Wire.t Db_worker_effect.t =
   let graph_e2ee =
     match graph_e2ee_opt with
     | Some b -> b
     | None -> true
   in
-  (match aes_key with
-   | Some key -> Db_worker_effect.pure key
-   | None -> fetch_import_key repo graph_id graph_e2ee)
-  >>= fun aes_key ->
+  fetch_import_key repo graph_id graph_e2ee >>= fun aes_key ->
   Db_worker_effect.catch
     (let close_db_f =
        require_thread_fn Sync_deps.close_db "thread-api/db-sync-close-db"
-     in
-     let unlink_db_f =
-       require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
-     in
-     let invalidate_search_db_f =
-       require_thread_fn Sync_deps.invalidate_search_db
-         "thread-api/db-sync-invalidate-search-db"
-     in
-     let create_or_open_db_f =
-       require_thread_fn Sync_deps.create_or_open_db
-         "thread-api/create-or-open-db"
      in
      (match !import_state with
       | Some state ->
@@ -416,19 +408,9 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
       | None -> Db_worker_effect.pure ())
      >>= fun () ->
      import_state := None;
-     (if reset then
-        close_db_f repo
-        >>= fun () ->
-        unlink_db_f repo >>= fun () -> invalidate_search_db_f repo
-      else Db_worker_effect.pure ())
-     >>= fun () ->
+     (if reset then reset_import_repo repo else Db_worker_effect.pure ()) >>= fun () ->
      let import_id = Uuid_gen.uuid () in
-     before_open () >>= fun () ->
-     create_or_open_db_f repo
-       (Wire.Map
-          [ Wire.Keyword "close-other-db?", Wire.Bool true
-          ; Wire.Keyword "sync-download-graph?", Wire.Bool true ])
-     >>= fun _ ->
+     open_import_repo repo >>= fun _ ->
      match Worker_state.datascript_conn repo with
      | None ->
          Sync_util.fail_fast "db-sync/missing-field"
@@ -443,9 +425,7 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
              ; graph_e2ee
              ; graph_id
              ; import_id
-             ; imported_datoms = 0
              ; rows_db = None
-             ; rows_imported = false
              ; repo
              ; total_datoms };
          Db_worker_effect.pure
@@ -478,9 +458,6 @@ let import_rows_chunk (rows : (int * string * string option) list)
             (Sync_util.ex_info "missing import rows db"
                [ Wire.Keyword "type", Wire.Keyword "db-sync/missing-field"
                ; Wire.Keyword "field", Wire.Keyword "rows-db" ]));
-     (match !import_state with
-      | Some s when s.import_id = import_id -> s.rows_imported <- true
-      | _ -> ());
      Db_worker_effect.pure true)
     (fun e ->
        (if is_stale_import e then Db_worker_effect.pure ()
@@ -489,17 +466,14 @@ let import_rows_chunk (rows : (int * string * string option) list)
        Db_worker_effect.error e)
 
 (* finalize-import! *)
-let finalize_import ?downloaded_rows repo graph_id remote_tx import_id
-    : unit Db_worker_effect.t =
+let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t =
   Db_worker_effect.catch
     (let state = import_state_of repo graph_id import_id in
-     let rows =
-       match downloaded_rows with
-       | Some _ -> downloaded_rows
-       | None when state.rows_imported -> state.rows_db
-       | None -> None
-     in
-     replay_imported_rows state rows
+     (match state.rows_db with
+      | Some rows_db ->
+          replay_imported_rows ~conn:state.conn ~graph_id ~graph_e2ee:state.graph_e2ee
+            ~aes_key:state.aes_key ?total_datoms:state.total_datoms rows_db
+      | None -> Db_worker_effect.pure ())
      >>= fun () ->
      (* cljs graph validate reuses the live conn (create-or-open-db
         early-returns), so the open-time heal never sees imported
@@ -512,6 +486,57 @@ let finalize_import ?downloaded_rows repo graph_id remote_tx import_id
         else clear_import_state import_id)
        >>= fun () ->
        Db_worker_effect.error e)
+
+let build_downloaded_graph graph_id graph_e2ee aes_key rows_db target_db =
+  let conn = Datascript.create_conn ~schema:(Db_schema.schema ())
+      ~storage:(Graph_store.storage target_db) () in
+  replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
+  Worker_db_fix.heal_instant_values conn;
+  Db_worker_effect.pure ()
+
+let replace_kvs ~source ~target =
+  let rec copy_after lower_bound =
+    let where, bind =
+      match lower_bound with
+      | None -> "", [||]
+      | Some addr -> " where addr > ?", [| addr |]
+    in
+    (* Transfer pages between handles without allocating a full graph blob. *)
+    let rows =
+      Sqlite.query source
+        ~sql:("select addr, content, addresses from kvs" ^ where ^ " order by addr limit 64")
+        ~bind
+    in
+    match rows with
+    | [] -> ()
+    | _ ->
+        let last_addr =
+          List.fold_left
+            (fun _ row ->
+               Sqlite.exec target
+                 ~sql:"insert into kvs (addr, content, addresses) values (?, ?, ?)" ~bind:row;
+               row.(0))
+            Sqlite.Null rows
+        in
+        copy_after (Some last_addr)
+  in
+  Sqlite.transaction target (fun () ->
+      Sqlite.exec target ~sql:"delete from kvs" ~bind:[||];
+      copy_after None)
+
+let copy_into_import_repo repo source =
+  let name = Graph_dir.pool_name repo in
+  (if Sqlite.pooled_runtime () then
+     Sqlite.prepare_pool ~name >>= fun () -> Db_worker_effect.pure "/db.sqlite"
+   else
+     let _, path = Common_sqlite.get_db_full_path (Sync_state.db_dir ()) repo in
+     File_sys.mkdir_p (Filename.dirname path) >>= fun () -> Db_worker_effect.pure path)
+  >>= fun path ->
+  let target = Sqlite.open_db_pool ~name ~path in
+  Fun.protect ~finally:(fun () -> Sqlite.close target) (fun () ->
+      Graph_store.create_kvs_table target;
+      replace_kvs ~source ~target);
+  Db_worker_effect.pure ()
 
 (* ---------- snapshot download ---------- *)
 
@@ -655,7 +680,6 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
   match http_base () with
   | Some base when repo <> "" && graph_id <> "" && base <> "" ->
       let stage = ref "init" in
-      let import_id_cell = ref None in
       let opening_fresh_db = ref false in
       let staging_repo = repo ^ "-" ^ Uuid_gen.uuid () in
       let staged_rows = ref None in
@@ -686,11 +710,6 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               (Sync_util.ex_info "download target already exists"
                  [ Wire.Keyword "repo", Wire.String repo ])
           else Db_worker_effect.pure ()
-      in
-      let before_open () =
-        check_target () >>= fun () ->
-        opening_fresh_db := fresh;
-        Db_worker_effect.pure ()
       in
       let download = Db_worker_effect.catch
         (check_target () >>= fun () ->
@@ -820,20 +839,23 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               , Wire.String "Graph snapshot downloaded" ]);
          (match !staged_rows with
           | Some db ->
-              (* Stream validation must finish before prepare_import replaces
-                 the live graph and its outbox. *)
-              stage := "prepare-import";
-              prepare_import repo (not fresh) graph_id (Some graph_e2ee) ~aes_key ~before_open ()
-              >>= fun result ->
-              (match Wire.get "import-id" result with
-               | Some (Wire.String import_id) ->
-                   import_id_cell := Some import_id;
-                   stage := "finalize-import";
-                   finalize_import ~downloaded_rows:db repo graph_id !remote_tx import_id
-               | _ ->
-                   Db_worker_effect.error
-                     (Sync_util.ex_info "prepare-import missing import-id"
-                        [ Wire.Keyword "repo", Wire.String repo ]))
+              (* Finish decoding, decrypting and building in detached storage
+                 before replacing the live graph or its outbox. *)
+              stage := "build-snapshot";
+              create_import_rows_db ~filename:"/download-graph.sqlite" staging_repo
+              >>= fun candidate ->
+              Db_worker_effect.finally
+                (Db_worker_effect.pure () >>= fun () ->
+                 build_downloaded_graph graph_id graph_e2ee aes_key db candidate
+                 >>= fun () ->
+                 stage := "install-snapshot";
+                 (if fresh then check_target () else reset_import_repo repo) >>= fun () ->
+                 opening_fresh_db := fresh;
+                 copy_into_import_repo repo candidate)
+                (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
+              >>= fun () ->
+              open_import_repo repo >>= fun _ ->
+              complete_datoms_import repo graph_id !remote_tx
           | None when fresh ->
               Db_worker_effect.error (Failure "Graph snapshot contains no rows")
           | None -> Db_worker_effect.pure ())
@@ -863,17 +885,12 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]))
         (fun e ->
            Db_worker_effect.catch
-             (Db_worker_effect.finally
-                (match !import_id_cell with
-                 | Some import_id -> clear_import_state import_id
-                 | None -> Db_worker_effect.pure ())
-                (fun () ->
-                   if !opening_fresh_db then
-                     let unlink_db =
-                       require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
-                     in
-                     unlink_db repo
-                   else Db_worker_effect.pure ()))
+             (if !opening_fresh_db then
+                let unlink_db =
+                  require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
+                in
+                unlink_db repo
+              else Db_worker_effect.pure ())
              (fun cleanup_error ->
                 Worker_log.error "db-sync/download-cleanup-failed"
                   [ "repo", repo; "error", Printexc.to_string cleanup_error ];

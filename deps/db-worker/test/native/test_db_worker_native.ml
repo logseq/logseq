@@ -513,9 +513,7 @@ let test_import_finalize_cleans_temp_state () =
           ; graph_e2ee = false
           ; graph_id
           ; import_id
-          ; imported_datoms = 0
           ; rows_db = Some rows_db
-          ; rows_imported = false
           ; repo
           ; total_datoms = None };
       ignore
@@ -599,7 +597,7 @@ let test_download_graph_by_id_cleans_on_failure () =
       check "rows file removed on failure"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
 
-let test_interrupted_redownload_preserves_existing_graph () =
+let test_redownload_preserves_existing_graph ~interrupted () =
   with_repo_env (fun () ->
       let repo = "interrupted-redownload" in
       let graph_id = "719a5d15-a215-4d20-a012-f932a02e7e1b" in
@@ -631,30 +629,78 @@ let test_interrupted_redownload_preserves_existing_graph () =
         Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
           Db_worker_effect.pure (Wire.Map
             [ kw "t", Wire.Int 11; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
-      let received = ref 0 in
+      let frame rows =
+        let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
+        let header = Bytes.create 4 in
+        Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+        Db_worker_effect.pure (Some (Bytes.to_string header ^ payload))
+      in
+      let received = ref 0 and eof = ref false in
+      let snapshot_rows =
+        if interrupted then []
+        else begin
+          let snapshot = Db_test_util.create_conn () in
+          let datoms =
+            List.init 3500 (fun i ->
+                let block = Temp_id (string_of_int i) in
+                [ Add (block, "block/uuid", Uuid (Printf.sprintf "0180a55d-0000-7000-0001-%012x" i))
+                ; Add (block, "block/title", String "Snapshot block")
+                ; Add (block, "block/name", String (Printf.sprintf "snapshot-%d" i)) ])
+            |> List.concat
+          in
+          ignore (transact_conn snapshot datoms);
+          kvs_wire_rows_of_conn snapshot
+          |> List.map (function
+            | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+            | row -> row)
+        end
+      in
+      let expected_rows = if interrupted then 25001 else List.length snapshot_rows in
       Sync_deps.http_send_stream :=
         Some (fun _ on_response ->
-          on_response 200 [ "x-snapshot-t", "11"; "x-snapshot-row-count", "25001" ] (fun () ->
-            if !received = 25000 then Db_worker_effect.pure None
-            else
-              let rows = List.init 500 (fun i ->
-                  Wire.Array [ Wire.Int (!received + i); Wire.String "content"; Wire.Nil ]) in
-              received := !received + 500;
-              let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
-              let header = Bytes.create 4 in
-              Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
-              Db_worker_effect.pure (Some (Bytes.to_string header ^ payload))));
+          on_response 200
+            [ "x-snapshot-t", "11"; "x-snapshot-row-count", string_of_int expected_rows ]
+            (fun () ->
+              let finish () =
+                eof := true;
+                Db_worker_effect.pure None
+              in
+              if not interrupted then
+                if !received = expected_rows then finish ()
+                else begin
+                  received := expected_rows;
+                  frame snapshot_rows
+                end
+              else if !received = 25000 then finish ()
+              else
+                let rows = List.init 500 (fun i ->
+                    Wire.Array [ Wire.Int (!received + i); Wire.String "content"; Wire.Nil ]) in
+                received := !received + 500;
+                frame rows));
+      let decrypted_batches = ref 0 in
+      Sync_deps.fetch_graph_aes_key_for_download :=
+        Some (fun _ _ -> Db_worker_effect.pure (Wire.String "key"));
+      Sync_deps.decrypt_snapshot_datoms_batch :=
+        Some (fun _ datoms ->
+          incr decrypted_batches;
+          if !decrypted_batches = 1 then Db_worker_effect.pure datoms
+          else Db_worker_effect.error (Failure "snapshot decryption failed"));
       let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
       Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
       let error =
         Fun.protect
-          (fun () -> await_error (Sync_download.download_graph_by_id repo graph_id false))
+          (fun () -> await_error (Sync_download.download_graph_by_id repo graph_id (not interrupted)))
           ~finally:(fun () -> Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
       in
-      check "one full staging batch arrived before EOF"
-        (!received = 25000
-         && Wire.get "error-message" (Sync_util.ex_data error)
-            = Some (Wire.String "snapshot stream row count mismatch"));
+      check "stream reached EOF" !eof;
+      let message = Wire.get "error-message" (Sync_util.ex_data error) in
+      if interrupted then
+        check "one full staging batch arrived before EOF"
+          (!received = 25000 && message = Some (Wire.String "snapshot stream row count mismatch"))
+      else
+        check "decryption failed after the first batch was materialized"
+          (!decrypted_batches = 2 && !received = expected_rows
+           && message = Some (Wire.String "snapshot decryption failed"));
       ignore (invoke "thread-api/close-db" [ Wire.String repo ]);
       ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
       let db = Conn.db (Option.get (Worker_state.datascript_conn repo)) in
@@ -1177,9 +1223,7 @@ let test_release_access_handles () =
           ; graph_e2ee = false
           ; graph_id = "g"
           ; import_id = "imp-1"
-          ; imported_datoms = 0
           ; rows_db = None
-          ; rows_imported = false
           ; repo
           ; total_datoms = None };
       check "release-access-handles nil"
@@ -1221,7 +1265,9 @@ let cases : unit Alcotest.test_case list =
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure
   ; Alcotest.test_case "interrupted-redownload-keeps-existing-graph" `Quick
-      test_interrupted_redownload_preserves_existing_graph
+      (test_redownload_preserves_existing_graph ~interrupted:true)
+  ; Alcotest.test_case "failed-snapshot-decryption-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph ~interrupted:false)
   ; Alcotest.test_case
       "snapshot-datoms-in-import-order-puts-schema-before-data-test"
       `Quick test_snapshot_datoms_import_order

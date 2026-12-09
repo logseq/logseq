@@ -101,6 +101,35 @@ theorem short_transfer_does_not_replace_local_graph (initial replacement : Local
   have different : received ≠ expected := by omega
   simp [publish, discard, different]
 
+/- After the final frame, the client still has to decode, decrypt and build
+   the replacement. These steps can fail independently of the stream. -/
+structure Materialization where
+  committed : Option LocalGraph
+  builtDatoms : Nat
+deriving DecidableEq
+
+inductive BuildEvent where
+  | start
+  | batch (datoms : Nat)
+  | abort
+
+def buildStep (eraseOnStart : Bool) (state : Materialization) : BuildEvent → Materialization
+  | .start => ⟨if eraseOnStart then none else state.committed, 0⟩
+  | .batch datoms => { state with builtDatoms := state.builtDatoms + datoms }
+  | .abort => { state with builtDatoms := 0 }
+
+theorem full_stream_then_in_place_build_failure_loses_graph (initial : LocalGraph) :
+    ([.start, .batch 1, .abort].foldl (buildStep true) ⟨some initial, 0⟩).committed = none := by
+  rfl
+
+theorem detached_build_preserves_committed_graph (initial : Materialization) (events : List BuildEvent) :
+    (events.foldl (buildStep false) initial).committed = initial.committed := by
+  induction events generalizing initial with
+  | nil => rfl
+  | cons event rest ih =>
+    have tail := ih (buildStep false initial event)
+    cases event <;> simpa [List.foldl, buildStep] using tail
+
 def importReady (graphSaved cursorSaved : Bool) : Bool := graphSaved && cursorSaved
 
 theorem readiness_requires_both_durable_writes (graphSaved cursorSaved : Bool)
