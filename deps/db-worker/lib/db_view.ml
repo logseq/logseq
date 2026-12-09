@@ -1120,9 +1120,10 @@ let id_of_ref_value = function
    materialize every row entity just to decide class membership. *)
 let entity_class_ids db (eid : entity_id) : Int_set.t =
   let direct =
-    List.filter_map
-      (fun (d : datom) -> id_of_ref_value d.v)
-      (List.of_seq (datoms db Eavt ~e:eid ~a:"block/tags" ()))
+    Seq.fold_left
+      (fun ids (d : datom) ->
+         match id_of_ref_value d.v with Some id -> id :: ids | None -> ids)
+      [] (datoms db Eavt ~e:eid ~a:"block/tags" ())
   in
   let rec loop frontier seen =
     match frontier with
@@ -1131,10 +1132,11 @@ let entity_class_ids db (eid : entity_id) : Int_set.t =
         if Int_set.mem id seen then loop rest seen
         else
           let parents =
-            List.filter_map
-              (fun (d : datom) -> id_of_ref_value d.v)
-              (List.of_seq
-                 (datoms db Eavt ~e:id ~a:"logseq.property.class/extends" ()))
+            Seq.fold_left
+              (fun ids (d : datom) ->
+                 match id_of_ref_value d.v with Some id -> id :: ids | None -> ids)
+              []
+              (datoms db Eavt ~e:id ~a:"logseq.property.class/extends" ())
           in
           loop (parents @ rest) (Int_set.add id seen)
   in
@@ -1143,11 +1145,10 @@ let entity_class_ids db (eid : entity_id) : Int_set.t =
 (* entity-plus/property-default-applies? — class-declared defaults apply
    only to class members; undeclared properties keep a global default. *)
 let property_declaring_class_ids db (property_eid : entity_id) : Int_set.t =
-  List.fold_left
+  Seq.fold_left
     (fun ids (d : datom) -> Int_set.add d.e ids)
     Int_set.empty
-    (List.of_seq
-       (datoms db Avet ~a:"logseq.property.class/properties" ~v:(Ref property_eid) ()))
+    (datoms db Avet ~a:"logseq.property.class/properties" ~v:(Ref property_eid) ())
 
 let property_default_value db (property_eid : entity_id) : value option =
   let checkbox =
