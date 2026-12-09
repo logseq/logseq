@@ -995,15 +995,17 @@
                    _ (when reset?
                        (<set-graph-ready-for-use! self graph-id false))
                    stream (maybe-decompress-stream stream encoding)
-                   count (import-snapshot-stream! self stream reset?)
-                   _ (when (and finished? (seq checksum-param))
-                       (storage/set-initial-checksum! (.-sql self) checksum-param))
-                   _ (when finished?
-                       (<set-graph-ready-for-use! self graph-id true))]
-             (when finished?
-               (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false))
-             (http/json-response :sync/snapshot-upload {:ok true
-                                                        :count count}))
+                   count (import-snapshot-stream! self stream reset?)]
+             (if (and finished? (not (storage/snapshot-index-complete? (.-sql self))))
+               (http/bad-request "incomplete snapshot index")
+               (p/do!
+                (when (and finished? (seq checksum-param))
+                  (storage/set-initial-checksum! (.-sql self) checksum-param))
+                (when finished?
+                  (p/let [_ (<set-graph-ready-for-use! self graph-id true)]
+                    (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false)))
+                (http/json-response :sync/snapshot-upload {:ok true
+                                                           :count count}))))
            (fn [error]
              (cond
                (= ::snapshot/frame-too-large (:type (ex-data error)))

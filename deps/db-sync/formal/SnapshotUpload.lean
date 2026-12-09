@@ -3,7 +3,8 @@
    This model covers a single snapshot upload, including its first reset,
    subsequent chunks, and publication. It treats each handler step as atomic
    and its guard as the persisted SQLite flag. It abstracts transaction
-   payloads, process scheduling, and database contents.
+   payloads and process scheduling. The root and all reachable nodes
+   are modeled separately because either can be missing after an upload.
 -/
 set_option autoImplicit false
 
@@ -13,13 +14,17 @@ structure Graph where
   uploading : Bool
   published : Bool
   finalized : Bool
+  rootStored : Bool
+  nodesStored : Bool
   deriving DecidableEq
 
-def readyGraph : Graph := ⟨false, true, true⟩
+def readyGraph : Graph := ⟨false, true, true, true, true⟩
 
 inductive UploadStep where
   | beginUpload
   | resetOrAppend
+  | writeRoot
+  | writeNodes
   | finishImport
   | publish
   deriving DecidableEq, Repr
@@ -27,9 +32,12 @@ inductive UploadStep where
 /-- A failed finalization leaves the guard set. Successful finalization
     includes validation of any supplied checksum and the graph index write. -/
 def step (g : Graph) : UploadStep → Graph
-  | .beginUpload => ⟨true, false, false⟩
+  | .beginUpload => ⟨true, false, false, false, false⟩
   | .resetOrAppend => g
-  | .finishImport => { g with finalized := g.uploading || g.finalized }
+  | .writeRoot => { g with rootStored := true }
+  | .writeNodes => { g with nodesStored := true }
+  | .finishImport =>
+      { g with finalized := (g.uploading && g.rootStored && g.nodesStored) || g.finalized }
   | .publish =>
       if g.finalized then { g with uploading := false, published := true } else g
 
@@ -39,6 +47,10 @@ def legacyReset (g : Graph) : Graph := { g with uploading := false }
 
 def legacyStep (g : Graph) : UploadStep → Graph
   | .resetOrAppend => legacyReset g
+  | action => step g action
+
+def withoutIndexCheck (g : Graph) : UploadStep → Graph
+  | .finishImport => { g with finalized := g.uploading || g.finalized }
   | action => step g action
 
 inductive BatchReply where
@@ -62,30 +74,33 @@ theorem legacy_rejection_removes_edit_from_outbox :
     pendingAfterReject false [1] = [] := by decide
 
 def Safe (g : Graph) : Prop :=
-  g.uploading = false → g.published = true ∧ g.finalized = true
+  (g.uploading = false → g.published = true ∧ g.finalized = true) ∧
+  (g.finalized = true → g.rootStored = true ∧ g.nodesStored = true)
 
 /- Following Veil's FloodSet tutorial, first check small concrete
    executions and require a successful publication as a sanity check.
    The inductive proof below then covers traces of arbitrary length. -/
 def traces : Nat → List (List UploadStep)
   | 0 => [[]]
-  | n + 1 => [] :: [.beginUpload, .resetOrAppend, .finishImport, .publish].flatMap
+  | n + 1 => [] :: [.beginUpload, .resetOrAppend, .writeRoot, .writeNodes, .finishImport, .publish].flatMap
       (fun action => (traces n).map (action :: ·))
 
 def findUnsafe (transition : Graph → UploadStep → Graph) (bound : Nat) :
     Option (List UploadStep) :=
   (traces bound).find? fun actions =>
     let g := actions.foldl transition readyGraph
-    allowsWrite g && !(g.published && g.finalized)
+    allowsWrite g && !(g.published && g.finalized && g.rootStored && g.nodesStored)
 
 #guard findUnsafe legacyStep 2 == some [.beginUpload, .resetOrAppend]
+#guard findUnsafe withoutIndexCheck 3 == some [.beginUpload, .finishImport, .publish]
 #guard findUnsafe step 5 == none
 
 theorem step_preserves_safety (g : Graph) (s : UploadStep) (h : Safe g) :
     Safe (step g s) := by
   cases g with
-  | mk uploading published finalized =>
+  | mk uploading published finalized rootStored nodesStored =>
     cases s <;> cases uploading <;> cases published <;> cases finalized <;>
+      cases rootStored <;> cases nodesStored <;>
       simp_all [Safe, step]
 
 theorem trace_preserves_safety (steps : List UploadStep) (g : Graph)
@@ -98,6 +113,15 @@ theorem writes_require_publication (steps : List UploadStep) :
     Safe (steps.foldl step readyGraph) :=
   trace_preserves_safety steps readyGraph (by simp [Safe, readyGraph])
 
+theorem writes_require_complete_index (steps : List UploadStep)
+    (h : allowsWrite (steps.foldl step readyGraph) = true) :
+    let g := steps.foldl step readyGraph
+    g.rootStored = true ∧ g.nodesStored = true := by
+  have ready : (steps.foldl step readyGraph).uploading = false := by
+    simpa [allowsWrite] using h
+  have safe := writes_require_publication steps
+  exact safe.2 (safe.1 ready).2
+
 theorem unfinished_upload_retries_all_pending
     {α : Type} (steps : List UploadStep) (pending : List α)
     (h : (steps.foldl step readyGraph).published = false) :
@@ -105,13 +129,13 @@ theorem unfinished_upload_retries_all_pending
       pendingAfterReject true pending = pending := by
   have guarded : (steps.foldl step readyGraph).uploading = true := by
     cases hu : (steps.foldl step readyGraph).uploading
-    · have hp := (writes_require_publication steps hu).1
+    · have hp := ((writes_require_publication steps).1 hu).1
       simp [h] at hp
     · rfl
   simp [submit, allowsWrite, guarded, pendingAfterReject]
 
 theorem completed_upload_admits_batch :
-    submit ([.beginUpload, .resetOrAppend, .resetOrAppend, .finishImport, .publish].foldl
+    submit ([.beginUpload, .resetOrAppend, .writeRoot, .writeNodes, .finishImport, .publish].foldl
       step readyGraph) = .admitted := by decide
 
 def confirmSnapshot (included pending : List Nat) : List Nat :=

@@ -65,6 +65,20 @@
       (when (every? pos-int? roots)
         (js/JSON.stringify (to-array roots))))))
 
+(defn snapshot-index-complete?
+  "Check the stored root and every reachable index address without decoding the nodes."
+  [sql]
+  (let [content (some-> (select-one sql "select content from kvs where addr = 0")
+                        (aget "content"))
+        roots (try (index-roots content)
+                   (catch :default _ nil))]
+    (and (some? roots)
+         (nil? (select-one sql
+                           (str "select reachable.addr from (" reachable-index-addresses-sql ") as reachable"
+                                " left join kvs as node on node.addr = reachable.addr"
+                                " where node.content is null limit 1")
+                           roots)))))
+
 (defn snapshot-index
   "Capture DataScript's mutable metadata rows and the immutable node addresses they reference."
   [sql]

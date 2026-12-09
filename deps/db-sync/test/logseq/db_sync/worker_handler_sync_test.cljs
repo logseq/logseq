@@ -2369,6 +2369,10 @@
     (is (= "snapshot upload in progress" (:reason response)))
     (is (true? (:retryable response)))))
 
+(defn- stored-snapshot-rows [sql]
+  (let [{:keys [metadata-rows node-addresses]} (storage/snapshot-index sql)]
+    (into metadata-rows (mapcat #(storage/snapshot-node-page sql [%] 1024)) node-addresses)))
+
 (deftest multipart-snapshot-blocks-sync-writes-until-finalized-test
   (async done
          (-> (with-memory-sql-async
@@ -2379,7 +2383,18 @@
                        entry {:tx-id (random-uuid)
                               :tx (protocol/tx->transit [{:block/uuid block-uuid
                                                           :block/title "Pending edit"}])}
-                       checksum "1be70518babe8784"
+                       [rows checksum] (with-memory-sql
+                                         (fn [source]
+                                           (let [conn (storage/open-conn source)]
+                                             (d/transact! conn [{:block/uuid (random-uuid)
+                                                                 :block/name "source"
+                                                                 :block/title "Source"}])
+                                             (d/store @conn)
+                                             [(stored-snapshot-rows source)
+                                              (sync-checksum/recompute-checksum @conn)])))
+                       root (first rows)
+                       leaf (last rows)
+                       frame (fn [rows] (#'sync-handler/frame-bytes (snapshot/encode-rows rows)))
                        upload! (fn [params body]
                                  (let [url (js/URL. (str "http://localhost/sync/graph-1/snapshot/upload?" params))
                                        request (js/Request. url #js {:method "POST" :body body})]
@@ -2394,8 +2409,7 @@
                                        (is (false? (sync-handler/snapshot-upload-finished? self))))
                                      (p/resolved true))]
                      (p/let [first-response (upload! "reset=true&finished=false"
-                                                    (#'sync-handler/frame-bytes
-                                                     (snapshot/encode-rows [[42 "snapshot-row" nil]])))
+                                                     (frame (vec (butlast (rest rows)))))
                              blocked (sync-handler/handle-tx-batch! self nil [entry] 0)
                              _ (is (= 200 (.-status first-response)))
                              _ (is (= {:type "tx/reject" :reason "snapshot upload in progress"
@@ -2405,8 +2419,15 @@
                              stream-request (js/Request. "http://localhost/sync/graph-1/snapshot/stream")
                              stream-response (sync-handler/handle-http self stream-request)
                              _ (is (= 409 (.-status stream-response)))
-                             final-response (upload! (str "reset=false&finished=true&checksum=" checksum)
-                                                     (js/Uint8Array. 0))]
+                             final-params (str "reset=false&finished=true&checksum=" checksum)
+                             missing-root-response (upload! final-params (js/Uint8Array. 0))
+                             _ (is (= 400 (.-status missing-root-response)))
+                             _ (is (nil? (storage/get-checksum sql)))
+                             missing-leaf-response (upload! final-params (frame [root]))
+                             _ (is (= 400 (.-status missing-leaf-response)))
+                             _ (is (false? (sync-handler/snapshot-upload-finished? self)))
+                             _ (is (nil? (storage/get-checksum sql)))
+                             final-response (upload! final-params (frame [leaf]))]
                        (is (= 200 (.-status final-response)))
                        (is (= checksum (storage/get-checksum sql)))
                        (let [accepted (sync-handler/handle-tx-batch! self nil [entry] 0)]
@@ -3091,37 +3112,24 @@
 
 (deftest finished-snapshot-upload-persists-provided-checksum-test
   (async done
-         (let [sql (test-sql/make-sql)
-               checksum "1be70518babe8784"
-               conn (d/create-conn db-schema/schema)
-               self #js {:sql sql
-                         :conn conn
-                         :schema-ready true
-                         :env #js {"DB" nil}}
-               request (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?graph-id=graph-1&finished=true&checksum=" checksum)
-                                    #js {:method "POST"
-                                         :body (js/Uint8Array. 0)})]
-           (d/transact! conn [{:block/uuid (random-uuid)
-                               :block/title "uploaded"}])
-           (is (nil? (storage/get-checksum sql)))
-           (-> (p/with-redefs [sync-handler/import-snapshot-stream! (fn [_self _stream _reset?]
-                                                                      (p/resolved 0))
-                               sync-handler/<set-graph-ready-for-use! (fn [_self _graph-id _graph-ready-for-use?]
-                                                                        (p/resolved true))]
-                 (p/let [resp (sync-handler/handle {:self self
-                                                    :request request
-                                                    :url (js/URL. (.-url request))
-                                                    :route {:handler :sync/snapshot-upload}})
-                         text (.text resp)
-                         body (js->clj (js/JSON.parse text) :keywordize-keys true)]
-                   (is (= 200 (.-status resp)))
-                   (is (= {:ok true :count 0} body))
-                   (is (= checksum (storage/get-checksum sql)))))
-               (p/then (fn []
-                         (done)))
-               (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))))))
+         (-> (with-memory-sql-async
+              (fn [sql]
+                (let [conn (storage/open-conn sql)
+                      checksum "1be70518babe8784"
+                      self #js {:sql sql :conn conn :schema-ready true}
+                      request (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?reset=false&finished=true&checksum=" checksum)
+                                           #js {:method "POST" :body (js/Uint8Array. 0)})]
+                  (d/store @conn)
+                  (is (nil? (storage/get-checksum sql)))
+                  (p/with-redefs [sync-handler/<set-graph-ready-for-use!
+                                  (fn [_self _graph-id _graph-ready-for-use?] (p/resolved true))]
+                    (p/let [response (sync-handler/handle-http self request)
+                            body (json-body response)]
+                      (is (= 200 (.-status response)))
+                      (is (= {:ok true :count 0} body))
+                      (is (= checksum (storage/get-checksum sql))))))))
+             (p/catch (fn [error] (is false (str error))))
+             (p/finally done))))
 
 (deftest snapshot-upload-returns-413-when-sqlite-row-is-too-large-test
   (async done
