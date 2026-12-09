@@ -317,7 +317,7 @@ let editing_occurrence ctx ~scope uuid =
 
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
-let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~scope ~collapse_scope ~library uuid
+let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?(flat = false) ?(depth = 0) ~scope ~collapse_scope ~library uuid
     (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
@@ -601,11 +601,9 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
                                    threading active_chain)
                                  (Ui_parts.string_prop Lui_protocol.BackgroundValue
                                      ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-                                       (* ring-like when active: the center stays the idle gray
-                                          dot and only the edge takes the thread color *)
-                                       if config.Plugin_protocol.threading_enabled && List.mem uuid chain then
-                                         Ui_components.block_bullet_color
-                                       else color_of config chain)
+                                       (* the original paints the whole bullet in the
+                                          thread color on the active path *)
+                                       color_of config chain)
                                        threading active_chain)
                                      bullet_el)
                            | _ -> bullet_el))
@@ -631,7 +629,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
   let threading_elbow =
     match threading, active_chain with
     | Some threading, Some active_chain
-      when (not b.Model.block_is_page) && b.Model.block_level > 0 ->
+      when (not flat) && depth > 0 && not b.Model.block_is_page ->
         reactive
           (fun (config : Plugin_protocol.bullet_threading_config) chain ->
             if not config.Plugin_protocol.threading_enabled then Logseq_el.nothing
@@ -650,8 +648,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
                 ; Ui_components.Prop.pointer_enabled false ]
                 (Lui_elements.paint ~key:("elbow-" ^ uuid) ~width:28 ~height:14
                    ~ops:[ Lui_elements.stroke_path
-                            ~commands:[ Move_to (1., 0.); Line_to (1., 6.)
-                                      ; Cubic_to (1., 9.3, 3.7, 12., 7., 12.)
+                            ~commands:[ Move_to (1., 0.); Line_to (1., 2.)
+                                      ; Cubic_to (1., 7.52, 6.52, 12., 11., 12.)
                                       ; Line_to (26., 12.) ]
                             ~color ~width ~cap:`round ~join:`round ]
                    []))
@@ -1137,7 +1135,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
                 Signal.set hover false;
                 Runtime.flush ()) row_hover)
-              [ reactive (control_wrap ?hover:row_hover ~scope ~collapse_scope:scope ~library uuid) bs
+              [ reactive (control_wrap ?hover:row_hover ~flat ~depth ~scope ~collapse_scope:scope ~library uuid) bs
               ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope bs] ] ])))))
 
 let row_drop_indicators ~scope uuid =
@@ -1173,7 +1171,7 @@ let rec block_row
 
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
-and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
+and row_main ?page_title ?extras ?inherited_query ?(flat = false) ?(depth = 0) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = editing_occurrence ctx ~scope uuid in
@@ -1292,7 +1290,7 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ~editable ~lib
           ((match block_heading_lvl b with
             | Some lvl -> [ ("data-has-heading", string_of_int lvl) ]
             | None -> []))
-        [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~scope ~collapse_scope:scope ~library uuid b
+        [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~flat ~depth ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
             (content @ reactions)
         ]))
@@ -1325,7 +1323,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
           only visible while the fill shows *)
        ~corner_radius:4
        ~data_attrs_signal:(row_attrs_sig ~scope ~depth ~editable uuid b)
-    ([ row_main ?extras ~editable ~library ?threading ?active_chain scope b
+    ([ row_main ?extras ~depth ~editable ~library ?threading ?active_chain scope b
     ; (* .ls-block-content-indent: block properties area + block-below
          pills, sibling of .block-main-container *)
       Properties_area.block_area ~scope ~uuid
@@ -1415,7 +1413,7 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?(flat = false) ~
           (fun ((a : Model.block), ga, ia, qa) ((b : Model.block), gb, ib, qb) ->
           a == b && ga = gb && qa = qb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i, inherited_query) ->
-          row_main ?page_title ?extras ?inherited_query ~flat ~editable ~library ?threading ?active_chain scope b)
+          row_main ?page_title ?extras ?inherited_query ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
         (Logseq_el.own ctx
            (Signal.map2 (fun (b, g, i) inherited_query -> (b, g, i, inherited_query))
               render_inputs inherited_query))
@@ -1627,7 +1625,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
           Signal.set hover false;
           Runtime.flush ()) row_hover)
         ~data_attrs:(heading_attrs b)
-        [ control_wrap ?hover:row_hover ~editing ~on_toggle ~siblings ~scope:collapse_scope ~collapse_scope ~library uuid b
+        [ control_wrap ?hover:row_hover ~editing ~on_toggle ~siblings ~depth ~scope:collapse_scope ~collapse_scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1.
             [ column ~key:("col2-" ^ key)
                 [ row ~key:("bmc-" ^ key)
