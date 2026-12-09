@@ -145,7 +145,8 @@
       (do (highlight-element! anchor)
           (state/set-state! :ui/anchor-target nil))
 
-      (< attempt 120)
+      ;; Up to 10 s: long pages opened from elsewhere take a while to mount.
+      (< attempt 200)
       (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50)
 
       :else
@@ -189,7 +190,17 @@
     (when-let [idx (first (keep-indexed (fn [i id] (when (contains? uuids id) i))
                                         block-uuids))]
       (when (pos? idx)
-        (js/setTimeout #(.scrollToIndex ref #js {:index idx}) 0)))))
+        ;; A freshly mounted list may ignore scrollToIndex until it has
+        ;; measured itself, and rows above it are still mounting, so retry
+        ;; until the row is in the main pane or the jump is over.
+        (let [row-id (nth block-uuids idx)
+              step (fn step [attempt]
+                     (when (and (= anchor-target (:ui/anchor-target (state/get-state)))
+                                (< attempt 60))
+                       (when-not (some main-pane-element? (util/get-blocks-by-id row-id))
+                         (.scrollToIndex ref #js {:index idx})
+                         (js/setTimeout #(step (inc attempt)) 100))))]
+          (js/setTimeout #(step 0) 0))))))
 
 (defn add-style-if-exists!
   []
