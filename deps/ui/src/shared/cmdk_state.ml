@@ -9,6 +9,17 @@
 
 module Svs = Cmdk_services
 
+(* tiling layout installs per-pane history navigation here at startup;
+   the default falls back to browser-style route history — cmdk_state
+   sits below layout_state in the dependency graph *)
+let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
+(* page navigation from cmdk: the tiling layout claims it when the
+   focused pane is not the route-driven main leaf — returning true means
+   handled, false falls back to the route hash *)
+let page_nav_hook : (string -> bool) ref = ref (fun _ -> false)
+let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
+
+
 module Find_in_page = struct
   type state =
     { query : string
@@ -1376,7 +1387,8 @@ let goto_page ?anchor st _repo uuid =
     | Some anchor -> hash ^ (if String.contains hash '?' then "&" else "?")
         ^ "anchor=" ^ anchor
     | None -> hash in
-  if Ui_services.nav_hash () = hash then
+  if !page_nav_hook uuid then ()
+  else if Ui_services.nav_hash () = hash then
     Option.iter st.svs.Svs.jump_to_anchor anchor
   else Ui_services.nav_set_hash hash
 
@@ -1692,12 +1704,6 @@ let editor_action st cid : (unit -> unit) option =
   | "editor/toggle-display-hidden-properties" ->
       Some (fun () -> st.svs.Svs.toggle_hidden_props ())
   | _ -> None
-
-(* tiling layout installs per-pane history navigation here at startup;
-   the default falls back to browser-style route history — cmdk_state
-   sits below layout_state in the dependency graph *)
-let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
-let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
 
 let shortcut_action cid : (unit -> unit) option =
   match !latest_st with

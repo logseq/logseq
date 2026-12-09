@@ -64,11 +64,27 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
                (fun (it : Sidebar_state.item) -> it.Sidebar_state.key = key)
                (Runtime.signal_get sst.Sidebar_state.items)
          | None -> None)
-  | L.Home | L.Plugin _ | L.Browser _ | L.Terminal _ ->
+  | L.Home -> (
+      let* ent = Sidebar_state.pull_entity repo (Dates.today ()) in
+      match ent with
+      | Wire.Map _ ->
+          if Sidebar_state.is_page_entity ent then
+            Sidebar_state.page_item_of_ref repo (Dates.today ())
+          else Sidebar_state.block_item_of_uuid repo (Dates.today ())
+      | _ -> Sidebar_state.page_item_of_ref repo (Dates.today ()))
+  | L.Plugin _ | L.Browser _ | L.Terminal _ ->
       Js.Promise.resolve None
+
+let payloads : (pane_cache_key, L.payload) Hashtbl.t = Hashtbl.create 8
 
 let load_pane st leaf_id payload =
   let key = leaf_id in
+  (match Hashtbl.find_opt payloads key with
+   | Some p when p <> payload ->
+       Hashtbl.remove items key;
+       Hashtbl.remove loading key
+   | _ -> ());
+  Hashtbl.replace payloads key payload;
   if (not (Hashtbl.mem items key)) && not (Hashtbl.mem loading key) then
     match st.Layout_state.repo with
     | None -> ()

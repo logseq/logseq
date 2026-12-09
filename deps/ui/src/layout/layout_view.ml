@@ -64,6 +64,8 @@ let payload_title item payload =
           match payload with
           | L.Plugin (id, _) -> id
           | L.Sidebar_item key -> key
+          | L.Page name -> name
+          | L.Block u -> u
           | _ -> "..."))
 
 let close_btn ~key ~on_press =
@@ -219,23 +221,29 @@ let pane_body _st (leaf : L.leaf) =
             ~style_class:"scrollbar-spacing"
             ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
             ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
-            [ (match !Sidebar_state.st_ref with
-               | Some sst ->
-                   (* panes render the same full item body the legacy
-                      sidebar did — properties, object tabs, add button,
-                      linked refs, help tables, embedded search cmdk *)
-                   Lui_elements.scoped (fun ctx ->
-                     let search =
-                       if it.Sidebar_state.kind = "search" then
-                         Some
-                           (Cmdk_view.make_sidebar
-                              ~services:(fun root -> Cmdk_host.services ~root ())
-                              ~is_collapsed:(fun () -> false)
-                              ~query:(Logseq_el.own ctx (Signal.constant ctx.Lui_ui.ui_scheduler it.Sidebar_state.title)) ctx)
-                       else None
-                     in
-                     Right_sidebar_view.item_body ?search sst 0 it)
-               | None -> blocks_body ~key:(key ^ "-bd") scope it) ]
+            [ column ~key:(key ^ "-doc") ~grow:1.
+                [ (if it.Sidebar_state.title = "" then box ~key:(key ^ "-nt") ~height:0 ~display:`none []
+                   else
+                     text ~key:(key ^ "-doct") ~value:it.Sidebar_state.title
+                       ~font_size:"24px" ~font_weight:600
+                       ~padding_horizontal:20 ~padding_vertical:8 [])
+                ; (match !Sidebar_state.st_ref with
+                   | Some sst ->
+                       (* panes render the same full item body the legacy
+                          sidebar did — properties, object tabs, add button,
+                          linked refs, help tables, embedded search cmdk *)
+                       Lui_elements.scoped (fun ctx ->
+                         let search =
+                           if it.Sidebar_state.kind = "search" then
+                             Some
+                               (Cmdk_view.make_sidebar
+                                  ~services:(fun root -> Cmdk_host.services ~root ())
+                                  ~is_collapsed:(fun () -> false)
+                                  ~query:(Logseq_el.own ctx (Signal.constant ctx.Lui_ui.ui_scheduler it.Sidebar_state.title)) ctx)
+                           else None
+                         in
+                         Right_sidebar_view.item_body ?search sst 0 it)
+                   | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ]
       | None -> box ~key ~grow:1. [])
 
 (* strip-mode pane card: compact header + content-sized body, capped at

@@ -140,7 +140,7 @@ let target_leaf_id layout =
 
 let payload_of_route (r : Model.route) =
   match r with
-  | Model.Page name -> Some (L.Page name)
+  | Model.Page name -> Some (L.Page (Ui_services.nav_decode_uri name))
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
   | _ -> None
@@ -149,9 +149,16 @@ let payload_of_route (r : Model.route) =
    re-trigger each other *)
 let navigating = ref false
 
+let last_synced_route : Model.route option ref = ref None
+
 let sync_pane_from_route st (r : Model.route) =
-  if !navigating then navigating := false
-  else
+  if !navigating then begin
+    navigating := false;
+    last_synced_route := Some r
+  end
+  else if !last_synced_route = Some r then ()
+  else begin
+    last_synced_route := Some r;
     match payload_of_route r with
     | Some payload ->
         let layout = Runtime.signal_get st.layout in
@@ -163,10 +170,11 @@ let sync_pane_from_route st (r : Model.route) =
              apply st (fun l -> L.navigate l mid payload)
          | _ -> ())
     | None -> ()
+  end
 
 let nav_hash_of_payload payload =
   match payload with
-  | L.Page name -> Some ("#/page/" ^ name)
+  | L.Page name -> Some ("#/page/" ^ Ui_services.uri_encode_component name)
   | L.Home -> Some "#/journals"
   | L.Plugin (id, _) -> Some ("#/plugin/" ^ id)
   | _ -> None
@@ -183,7 +191,7 @@ let follow_main_leaf st =
           let current = Runtime.route () in
           let same =
             match current, leaf.L.payload with
-            | Model.Page n, L.Page p -> n = p
+            | Model.Page n, L.Page p -> Ui_services.nav_decode_uri n = p
             | (Model.Home | Model.Journals), L.Home -> true
             | _ -> false
           in
@@ -353,6 +361,18 @@ let init (ms : Model.t Signal.signal) : t =
       model_signal := Some ms;
       Cmdk_state.nav_back_hook := (fun () -> nav_back st);
       Cmdk_state.nav_fwd_hook := (fun () -> nav_fwd st);
+      Cmdk_state.page_nav_hook :=
+        (fun uuid ->
+          let layout = Runtime.signal_get st.layout in
+          let mid = main_leaf_id layout in
+          let target = target_leaf_id layout in
+          if target <> mid && target >= 0 then begin
+            (* the focused tiling pane owns navigation; the route-driven
+               main leaf keeps the route in sync instead *)
+            navigate st target (L.Page uuid);
+            true
+          end
+          else false);
       (* follow graph switches: restore the per-graph layout document *)
       ignore
         (Signal.subscribe ~emit_initial:true ms (fun (m : Model.t) ->

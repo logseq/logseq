@@ -98,7 +98,7 @@ let mk_leaf leaf_id payload =
 
 let empty () =
   let ws =
-    { ws_id = 1; root = Leaf (mk_leaf 2 (Search "")); focus = 2; zoomed = 0; floating = [] }
+    { ws_id = 1; root = Leaf (mk_leaf 2 Home); focus = 2; zoomed = 0; floating = [] }
   in
   { workspaces = [ ws ]; active_ws = 1; strip = []; next_id = 3; next_z = 1 }
 
