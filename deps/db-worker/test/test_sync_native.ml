@@ -158,7 +158,7 @@ let asset_schema_edn =
     :logseq.property.asset/size {}
     :logseq.property.asset/remote-metadata {:db/valueType :db.type/ref :db/isComponent true}}"
 
-let asset_conn asset_uuid =
+let asset_conn ?(checksum = "sha-256-value") asset_uuid =
   let schema = Datascript.schema_of_edn_string asset_schema_edn in
   let conn = Datascript.create_conn ~schema () in
   ignore
@@ -166,9 +166,9 @@ let asset_conn asset_uuid =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\"
              :logseq.property.asset/type \"png\"
-             :logseq.property.asset/checksum \"sha-256-value\"
-             :logseq.property.asset/remote-metadata {:checksum \"sha-256-value\" :type \"png\"}}]"
-          asset_uuid));
+             :logseq.property.asset/checksum %S
+             :logseq.property.asset/remote-metadata {:checksum %S :type \"png\"}}]"
+          asset_uuid checksum checksum));
   conn
 
 (* ---- util_test.cljs ---- *)
@@ -1419,7 +1419,7 @@ let () =
            Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure key);
            List.iter
              (fun repo ->
-                let conn = asset_conn asset_id in
+                let conn = asset_conn ~checksum asset_id in
                 ignore
                   (Datascript.transact_conn_string conn
                      (Printf.sprintf
@@ -1514,7 +1514,8 @@ let () =
   in
   with_asset_server ~before_get (fun base stored ->
       with_client_ops_db repo (fun _ ->
-          Worker_state.set_datascript_conn repo (asset_conn asset_id);
+          let checksum = await (Crypto.sha256_hex "remote bytes") in
+          Worker_state.set_datascript_conn repo (asset_conn ~checksum asset_id);
           Hashtbl.replace stored path "remote bytes";
           let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
           let previous_config = Worker_state.db_sync_config () in
@@ -1534,6 +1535,52 @@ let () =
                  (await (Asset_store.read_bytes ~repo ~name) = "remote bytes");
                check "native on-demand download keeps edits queued during the GET"
                  (Sync_client_op.get_unpushed_asset_ops_count repo = 1))))
+
+let () =
+  List.iter (fun changed_during_get ->
+      let repo = if changed_during_get then "native-asset-download-raced-edit" else "native-asset-download-mismatched-bytes" in
+      let asset_id = fresh_uuid () in
+      let name = asset_id ^ ".png" in
+      let path = "/assets/graph/" ^ name in
+      let original = "original bytes" in
+      let edited = "new local bytes" in
+      let conn = asset_conn ~checksum:(await (Crypto.sha256_hex original)) asset_id in
+      let before_get requested_path =
+        if changed_during_get && requested_path = path then begin
+          await (Asset_store.write_bytes ~repo ~name edited);
+          let checksum = await (Crypto.sha256_hex edited) in
+          ignore (Datascript.transact_conn conn
+            [ Add (Lookup_ref ("block/uuid", Uuid asset_id), "logseq.property.asset/checksum", String checksum) ])
+        end
+      in
+      let previous_config = Worker_state.db_sync_config () in
+      Worker_state.set_datascript_conn repo conn;
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config)
+        (fun () -> with_asset_server ~before_get (fun base stored ->
+             set_sync_config base;
+             set_auth_token ();
+             Hashtbl.replace stored path (if changed_during_get then original else "wrong remote bytes");
+             let download () =
+               await_network (Sync_assets.download_remote_asset_impl repo (Some "graph") asset_id (Some "png"))
+             in
+             let rejected =
+               try download (); false
+               with error -> Sync_util.ex_message error = "asset bytes do not match the current checksum"
+             in
+             if changed_during_get then
+               check "a stale native GET preserves bytes edited during the transfer"
+                 (rejected && await (Asset_store.read_bytes ~repo ~name) = edited)
+             else begin
+               check "an HTTP 200 with the wrong checksum is not saved"
+                 (rejected && not (await (Asset_store.exists ~repo ~name)));
+               Hashtbl.replace stored path original;
+               download ();
+               check "a correct retry after a checksum mismatch is saved"
+                 (await (Asset_store.read_bytes ~repo ~name) = original)
+             end))) [false; true]
 
 (* ---- summary ---- *)
 

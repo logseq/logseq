@@ -462,6 +462,19 @@ let header_opt name (headers : (string * string) list) =
   | Some (_, v) -> Some v
   | None -> None
 
+let current_asset_checksum repo asset_uuid =
+  Option.bind (Worker_state.datascript_conn repo) (fun conn ->
+      let db = Conn.db conn in
+      Option.bind (Db_view.uuid_to_eid db asset_uuid) (fun eid ->
+          match Db_sync_checksum.first_datom_v db eid "logseq.property.asset/checksum" with
+          | Some (String checksum) when checksum <> "" -> Some checksum
+          | _ ->
+              Option.bind (Db_sync_checksum.first_datom_v db eid "logseq.property.asset/remote-metadata")
+                (fun metadata ->
+                   match Wire.get "checksum" (Ds_wire.transit_of_value metadata) with
+                   | Some (Wire.String checksum) when checksum <> "" -> Some checksum
+                   | _ -> None)))
+
 (* download-remote-asset! *)
 let download_remote_asset_impl repo graph_id asset_uuid asset_type
     : unit Db_worker_effect.t =
@@ -512,12 +525,20 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                 in
                 collect ())
             >>= fun body ->
-            match aes_key with
-            | None -> write_asset_bytes repo asset_id at body
-            | Some key ->
-                let untransited = Transit_codec.of_string body in
-                Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited
-                >>= fun decrypted -> write_asset_bytes repo asset_id at decrypted)
+            (match aes_key with
+             | None -> Db_worker_effect.pure body
+             | Some key ->
+                 let untransited = Transit_codec.of_string body in
+                 Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited)
+            >>= fun bytes ->
+            Crypto.sha256_hex bytes >>= fun actual_checksum ->
+            Sync_state.with_graph_access (fun () ->
+                (* The asset may have been edited while the GET was in flight. *)
+                match current_asset_checksum repo asset_id with
+                | Some checksum when checksum <> actual_checksum ->
+                    Db_worker_effect.error
+                      (err "rtc.exception/download-asset-failed" "asset bytes do not match the current checksum")
+                | _ -> write_asset_bytes repo asset_id at bytes))
            (fun () ->
              notify_asset_progress repo asset_id "download" 0 0;
              Db_worker_effect.pure ()))
