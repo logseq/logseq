@@ -1676,6 +1676,28 @@
                            tx-data)]
     (sync-order/fix-duplicate-orders! conn order-datoms {:gen-undo-ops? false})))
 
+(defn- restore-rebased-block-creators!
+  [conn db-before-replay tx-data]
+  (let [db @conn
+        temp-id->uuid (tx-temp-id->uuid tx-data)
+        creators (keep (fn [[op block attr creator]]
+                         (when (and (= :db/add op)
+                                    (= :logseq.property/created-by-ref attr))
+                           (when-let [block-uuid (get temp-id->uuid block)]
+                             (let [block-ref [:block/uuid block-uuid]
+                                   creator-uuid (tx-entity-uuid db temp-id->uuid creator)
+                                   creator-ref [:block/uuid creator-uuid]]
+                               (when (and (nil? (d/entity db-before-replay block-ref))
+                                          (d/entity db block-ref)
+                                          creator-uuid
+                                          (d/entity db creator-ref))
+                                 [:db/add block-ref attr creator-ref])))))
+                       tx-data)]
+    ;; Semantic insert ops omit authorship. Preserve the original creator
+    ;; from the pending transaction when replay recreates the block.
+    (when (seq creators)
+      (ldb/transact! conn creators))))
+
 (defn- rebase-local-op!
   [_repo conn local-tx rebase-db-before]
   ;; Built-in schema repairs are queued for upload without changing the DB.
@@ -1712,9 +1734,11 @@
                  ;; collision. Recheck its current siblings before repairing.
                  (if order-repair?
                    (reapply-order-repair! conn (:tx local-tx))
-                   (do
+                   (let [db-before-replay @conn]
                      (doseq [op forward-ops']
                        (replay-canonical-outliner-op! conn op rebase-db-before))
+                     (when (seq forward-ops)
+                       (restore-rebased-block-creators! conn db-before-replay (:tx local-tx)))
                      (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
                        (ldb/transact! conn fixups {:db-sync/replayed-tx-data? true}))))))
               status (if rebase-tx-report :rebased :no-op)]

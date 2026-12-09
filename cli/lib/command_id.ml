@@ -60,7 +60,7 @@ type t =
   | Skill_show
   | Skill_install
   | Example
-  | Agent_bridge
+  | Bot_listen
 
 let path segments = Vec.of_array segments
 
@@ -142,7 +142,7 @@ let table =
       (Skill_show, "skill-show", path [| "skill"; "show" |]);
       (Skill_install, "skill-install", path [| "skill"; "install" |]);
       (Example, "example", path [| "example" |]);
-      (Agent_bridge, "agent-bridge", path [| "agent"; "bridge" |]);
+      (Bot_listen, "bot-listen", path [| "bot"; "listen" |]);
     |]
 
 let to_string t =
@@ -159,7 +159,7 @@ let is_write = function
   | Remove_block | Remove_page | Remove_tag | Remove_property | Sync_start
   | Sync_stop | Sync_upload | Sync_download | Sync_asset_download
   | Sync_ensure_keys | Sync_grant_access | Sync_config_set | Sync_config_unset
-  | Login | Logout | Skill_install ->
+  | Login | Logout | Skill_install | Bot_listen ->
       true
   | _ -> false
 
