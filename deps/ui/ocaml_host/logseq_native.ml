@@ -3154,6 +3154,9 @@ let () =
             input
         | _ -> None
       in
+      (match input with
+       | Input.Move (x, y) -> Host_pdf_viewer.note_pointer x y
+       | _ -> ());
       let pdf_owned =
         Option.is_none media_actions &&
         (match input with
