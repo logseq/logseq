@@ -209,6 +209,23 @@
         (is (= "literal [[Alpha]]" (title)))
         (is (not (contains? (refs @conn id) (:db/id alpha))))))))
 
+(deftest display-type-content-ref-semantics
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Home"}} {:page {:block/title "Alpha"}}])
+        home (ldb/get-page @conn "Home")
+        alpha (ldb/get-page @conn "Alpha")]
+    (with-pipeline
+      (fn []
+        (doseq [[display-type ref?] [[:code false] [:math false] [:quote true]]]
+          (let [id (random-uuid)]
+            (input-helper/apply-ops!
+             conn [(insert-op {:block/uuid id
+                               :block/title (str display-type " content [[" (:block/uuid alpha) "]]")
+                               :logseq.property.node/display-type display-type} home)]
+             {})
+            (is (= ref? (contains? (refs @conn id) (:db/id alpha)))
+                (str display-type " canonical uuid content ref"))))))))
+
 (deftest cli-dry-run-uses-live-parser-without-committing
   (let [conn (db-test/create-conn-with-blocks [{:page {:block/title "Home"}}])
         home (ldb/get-page @conn "Home")
