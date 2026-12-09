@@ -3897,7 +3897,7 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum
                    receipt := List.find_opt (String.starts_with ~prefix:"receipt=")
                      (String.split_on_char '&' url);
                    Db_worker_effect.error (Failure "Lost upload response")
-                 end else if lost_response && contains_sub url "/snapshot/upload?" then begin
+                 end else if lost_response && meth = "GET" && contains_sub url "/snapshot/upload?" then begin
                    check "publication status uses GET" (meth = "GET");
                    check "publication status checks the final request's receipt"
                      (match !receipt with Some query -> Sync_transport.ends_with url query | None -> false);
@@ -16548,13 +16548,15 @@ let persist_journal_test_graph sql source =
   Datascript.conn_from_datoms ~schema:(Datascript.schema db)
     ~storage:(Graph_store.storage sql) (List.of_seq (Datascript.datoms db Eavt ()))
 
-let test_reopen_after_snapshot_receipt_was_lost () =
+let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let source, _, parent, _, _, _ = setup_parent_child () in
       let uuid = ent_block_uuid parent in
       let graph_id = fresh_uuid () in
       let receipt_query = ref None in
+      let final_url = ref None in
+      let staged_rows = ref false in
       let captured_tx_ids = ref [] in
       let late_tx_ids = ref [] in
       let reopened = ref false in
@@ -16572,26 +16574,41 @@ let test_reopen_after_snapshot_receipt_was_lost () =
       Sync_util.auth_token_fn := (fun () -> Some "test-token");
       Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
       Sync_deps.fetch_json :=
-        Some (fun url ?(meth = "GET") ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
             if Sync_transport.ends_with url "/graphs" then
               Db_worker_effect.pure
                 (if meth = "GET" then wire_map [ "graphs", Wire.Array [] ]
                  else wire_map [ "graph-id", Wire.String graph_id; "graph-e2ee?", Wire.Bool false ])
             else if meth = "POST" && contains_sub url "finished=true" then begin
-              receipt_query := List.find_opt (String.starts_with ~prefix:"receipt=")
-                (String.split_on_char '&' url);
-              let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
-              let display = Option.get (Worker_state.datascript_conn test_repo) in
-              save_title display "Edited after capture";
-              late_tx_ids := List.filter (fun id -> not (List.mem id pending))
-                (Sync_client_op.get_pending_local_tx_ids test_repo ());
-              Db_worker_effect.error (Failure "Lost final upload reply")
+              if !reopened then begin
+                check "retry uses the original publication URL" (!final_url = Some url);
+                check "retry has no snapshot data to import"
+                  (!staged_rows
+                   && body = Some (Sync_upload.frame_bytes (Sync_upload.encode_snapshot_rows [])));
+                Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 0 ])
+              end else if !final_url = None then begin
+                final_url := Some url;
+                receipt_query := List.find_opt (String.starts_with ~prefix:"receipt=")
+                  (String.split_on_char '&' url);
+                let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+                let display = Option.get (Worker_state.datascript_conn test_repo) in
+                save_title display "Edited after capture";
+                late_tx_ids := List.filter (fun id -> not (List.mem id pending))
+                  (Sync_client_op.get_pending_local_tx_ids test_repo ());
+                Db_worker_effect.error (Failure "Final upload or response lost")
+              end else Db_worker_effect.error (Failure "Client is still offline")
+            end else if meth = "POST" && contains_sub url "finished=false" then begin
+              check "data request carries snapshot rows"
+                (Option.fold ~none:false ~some:(fun data -> String.length data > 6) body);
+              staged_rows := true;
+              Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
             end else if !reopened then begin
               let query = Option.get !receipt_query in
               check "restart checks the receipt from the final POST"
                 (meth = "GET" && Sync_transport.ends_with url query);
-              Db_worker_effect.pure
+              if final_reaches_server then Db_worker_effect.pure
                 (wire_map [ "receipt", Wire.String (String.sub query 8 (String.length query - 8)) ])
+              else Db_worker_effect.error (Failure "The server has not published this receipt")
             end else Db_worker_effect.error (Failure "Client went offline"));
       with_journal_files (fun reopen ->
           reopen (fun sql ops ->
@@ -16619,13 +16636,13 @@ let test_reopen_after_snapshot_receipt_was_lost () =
                     (Sync_upload.resume_snapshot_publication test_repo ~graph_id
                        ~is_current:(fun () -> true)) in
                   check "an unavailable receipt keeps the upload unresolved" (not (resume ()));
-                  let _, receipt = Option.get (Sync_client_op.snapshot_publication test_repo) in
+                  let receipt = (Option.get (Sync_client_op.snapshot_publication test_repo)).receipt in
                   check "an unconfirmed snapshot has no published journal generation"
                     (Sync_client_op.journal_generation test_repo <> receipt);
                   check "captured edit stays in local history while the receipt is unknown"
                     (Sync_client_op.get_local_tx_entry test_repo (List.hd !captured_tx_ids) <> None);
                   reopened := true;
-                  check "matching receipt resumes publication" (resume ());
+                  check "reopen resolves publication" (resume ());
                   check "only the post-capture edit is still pending"
                     (Sync_client_op.get_pending_local_tx_ids test_repo () = !late_tx_ids);
                   check "confirmed cursor starts at the durable published snapshot"
@@ -16958,7 +16975,9 @@ let () =
             (test_upload_after_local_edits_stores_and_sends_full_checksum
                ~edit_during_upload:true ~title:"Original snapshot title")
         ; Alcotest.test_case "reopen-keeps-the-published-snapshot-base" `Quick
-            test_reopen_after_snapshot_receipt_was_lost ] )
+            (test_reopen_after_snapshot_receipt_was_lost ~final_reaches_server:true)
+        ; Alcotest.test_case "reopen retries a lost snapshot publication request" `Quick
+            (test_reopen_after_snapshot_receipt_was_lost ~final_reaches_server:false) ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits

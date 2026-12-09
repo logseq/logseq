@@ -371,8 +371,8 @@ let () =
   let rows n = [ Wire.Array [ Wire.Int n; Wire.String "a"; Wire.Nil ] ] in
   await
     (Sync_upload.upload_snapshot_rows_batches [ rows 1; rows 2; rows 3 ]
-       ~base:"https://sync.example.test" ~graph_id:"graph-1"
-       ~first_batch:true ~finished:true ~checksum:"abc+123=" ~auth_fetch);
+       ~endpoint:"https://sync.example.test/sync/graph-1/snapshot/upload"
+       ~first_batch:true ~auth_fetch);
   let urls = List.rev_map fst !calls in
   let contains s needle =
     let hl = String.length s and nl = String.length needle in
@@ -387,12 +387,11 @@ let () =
     (List.length urls = 3);
   (match urls with
    | [ u1; u2; u3 ] ->
-       check "upload flags: first resets, last finishes, checksum encoded"
+       check "upload flags: first resets and all batches stage data"
          (contains u1 "reset=true" && contains u1 "finished=false"
           && contains u2 "reset=false" && contains u2 "finished=false"
-          && contains u3 "reset=false" && contains u3 "finished=true"
-          && contains u3 "checksum=abc%2B123%3D")
-   | _ -> check "upload flags: first resets, last finishes, checksum encoded" false)
+          && contains u3 "reset=false" && contains u3 "finished=false")
+   | _ -> check "upload flags: first resets and all batches stage data" false)
 
 let () =
   let d e v : Datascript.datom =

@@ -374,6 +374,12 @@ let mark_pending_unapply_done repo : unit =
 
 let snapshot_publication_key = "pending-snapshot-publication"
 
+type snapshot_publication =
+  { graph_id : string
+  ; receipt : string
+  ; checksum : string option
+  }
+
 let snapshot_publication repo =
   if not (Sync_state.has_client_ops_conn repo) then None
   else
@@ -381,7 +387,10 @@ let snapshot_publication repo =
     | None -> None
     | Some raw ->
         (match Wire.as_seq (read_transit raw) with
-         | [ Wire.String graph_id; Wire.String receipt ] -> Some (graph_id, receipt)
+         | [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ] ->
+             Some { graph_id; receipt; checksum = Some checksum }
+         | [ Wire.String graph_id; Wire.String receipt ] ->
+             Some { graph_id; receipt; checksum = None }
          | _ -> failwith "Invalid pending snapshot publication")
 
 let begin_snapshot_publication repo ~graph_id ~receipt ~checksum ~covered_tx tx_ids =
@@ -400,7 +409,8 @@ let begin_snapshot_publication repo ~graph_id ~receipt ~checksum ~covered_tx tx_
           mark_pending_unapply_done repo;
           update_local_checksum repo checksum covered_tx;
           set_meta db snapshot_publication_key
-            (write_transit (Wire.Array [ Wire.String graph_id; Wire.String receipt ]))));
+            (write_transit
+               (Wire.Array [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ]))));
   Worker_state.drop_pending_local_tx_count repo
 
 let get_pending_local_tx_count repo : int =
@@ -920,7 +930,9 @@ let complete_snapshot_publication repo ~graph_id ~receipt =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->
       Sqlite.transaction db (fun () ->
-          if snapshot_publication repo = Some (graph_id, receipt) then begin
+          if Option.exists
+               (fun pending -> pending.graph_id = graph_id && pending.receipt = receipt)
+               (snapshot_publication repo) then begin
             run db "update client_ops set pending = 0 where kind = 'tx' and pending = 2" [];
             reset_local_tx_state db receipt;
             add_all_exists_asset_as_ops repo;

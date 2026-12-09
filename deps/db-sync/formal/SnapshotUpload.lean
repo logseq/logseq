@@ -245,6 +245,41 @@ theorem unconfirmed_snapshot_keeps_its_history (id : Nat) :
     settleCaptured false (id, .heldForReceipt) = (id, .heldForReceipt) := by
   simp [settleCaptured]
 
+structure StagedSnapshot where
+  rows : List Nat
+  completeIndex : Bool
+  head : Nat
+  phase : UploadPhase
+  receipt : Option Nat
+  deriving DecidableEq
+
+/-- Retrying an empty continuation can only change publication metadata.
+    The server still requires a complete staged snapshot. -/
+def finishStaged (g : StagedSnapshot) (receipt : Nat) : StagedSnapshot :=
+  if allowsUpload g.phase g.head false && g.completeIndex then
+    { g with phase := .published, receipt := some receipt }
+  else g
+
+theorem empty_finalize_preserves_rows_and_head (g : StagedSnapshot) (receipt : Nat) :
+    (finishStaged g receipt).rows = g.rows ∧ (finishStaged g receipt).head = g.head := by
+  simp only [finishStaged]
+  split <;> exact ⟨rfl, rfl⟩
+
+theorem empty_finalize_is_idempotent (g : StagedSnapshot) (receipt : Nat) :
+    finishStaged (finishStaged g receipt) receipt = finishStaged g receipt := by
+  by_cases ready : (allowsUpload g.phase g.head false && g.completeIndex) = true
+  · have published : finishStaged g receipt = { g with phase := .published, receipt := some receipt } := by
+      simp [finishStaged, ready]
+    rw [published]
+    simp [finishStaged, allowsUpload]
+  · have unchanged : finishStaged g receipt = g := by simp [finishStaged, ready]
+    rw [unchanged, unchanged]
+
+theorem delivered_retry_can_publish_staged_rows (g : StagedSnapshot) (receipt : Nat)
+    (phase : g.phase = .uploading) (head : g.head = 0) (complete : g.completeIndex = true) :
+    (finishStaged g receipt).phase = .published ∧ (finishStaged g receipt).receipt = some receipt := by
+  simp [finishStaged, allowsUpload, phase, head, complete]
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 
