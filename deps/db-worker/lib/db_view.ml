@@ -1122,25 +1122,30 @@ let entity_class_ids db (eid : entity_id) : Int_set.t =
   let direct =
     Seq.fold_left
       (fun ids (d : datom) ->
-         match id_of_ref_value d.v with Some id -> id :: ids | None -> ids)
-      [] (datoms db Eavt ~e:eid ~a:"block/tags" ())
+         match id_of_ref_value d.v with
+         | Some id -> Int_set.add id ids
+         | None -> ids)
+      Int_set.empty (datoms db Eavt ~e:eid ~a:"block/tags" ())
   in
   let rec loop frontier seen =
-    match frontier with
-    | [] -> seen
-    | id :: rest ->
-        if Int_set.mem id seen then loop rest seen
-        else
-          let parents =
-            Seq.fold_left
-              (fun ids (d : datom) ->
-                 match id_of_ref_value d.v with Some id -> id :: ids | None -> ids)
-              []
-              (datoms db Eavt ~e:id ~a:"logseq.property.class/extends" ())
-          in
-          loop (parents @ rest) (Int_set.add id seen)
+    if Int_set.is_empty frontier then seen
+    else
+      let extends =
+        Int_set.fold
+          (fun id acc ->
+             Seq.fold_left
+               (fun acc (d : datom) ->
+                  match id_of_ref_value d.v with
+                  | Some parent -> Int_set.add parent acc
+                  | None -> acc)
+               acc
+               (datoms db Eavt ~e:id ~a:"logseq.property.class/extends" ()))
+          frontier Int_set.empty
+      in
+      let new_ids = Int_set.diff extends seen in
+      loop new_ids (Int_set.union seen new_ids)
   in
-  loop direct Int_set.empty
+  loop direct direct
 
 (* entity-plus/property-default-applies? — class-declared defaults apply
    only to class members; undeclared properties keep a global default. *)
