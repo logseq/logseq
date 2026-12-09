@@ -1181,7 +1181,7 @@
 (defn- validate-insert-tree-uuids!
   [db blocks]
   (reduce (fn [seen id]
-            (when (or (contains? seen id) (d/entid db [:block/uuid id]))
+            (when (or (contains? seen id) (d/entity db [:block/uuid id]))
               (throw (ex-info (str "Block UUID already in use: " id) {:block/uuid id})))
             (conj seen id))
           #{}
