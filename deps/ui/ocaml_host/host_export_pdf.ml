@@ -49,6 +49,14 @@ let find_printable_main_content store =
         found := id);
   if !found <> 0 then Some !found else Host_export_png.find_main_content store
 
+let node_has_class store id wanted =
+  match Lui_store.string_prop store id "style-class" with
+  | None -> false
+  | Some classes -> List.mem wanted (String.split_on_char ' ' classes)
+
+let pdf_export_excluded store id =
+  node_has_class store id "pdf-export-exclude"
+
 let data_attr store id name =
   match Lui_store.string_prop store id "data-attrs" with
   | Some raw -> (
@@ -242,8 +250,9 @@ let paint env ~target ~layout_width () : painted option =
                 ; state_of = (fun _ -> Lui_paint.state_neutral)
                 ; hidden =
                     (fun id ->
-                      (not (Hashtbl.mem target_nodes id))
-                      && not (Hashtbl.mem target_ancestors id))
+                      pdf_export_excluded store id
+                      || ((not (Hashtbl.mem target_nodes id))
+                          && not (Hashtbl.mem target_ancestors id)))
                 ; scroll_of = (fun _ -> None)
                 ; mounted_children = (fun _ -> None)
                 ; text_ops =
