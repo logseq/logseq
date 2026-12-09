@@ -2413,7 +2413,9 @@
                                        (is (= checksum (storage/get-checksum sql)))
                                        (is (false? (sync-handler/snapshot-upload-finished? self))))
                                      (p/resolved true))]
-                     (p/let [first-response (upload! "reset=true&finished=false"
+                     (p/let [unstarted (upload! "reset=false&finished=false" (frame [root]))
+                             _ (is (= 409 (.-status unstarted)))
+                             first-response (upload! "reset=true&finished=false"
                                                      (frame (vec (butlast (rest rows)))))
                              blocked (sync-handler/handle-tx-batch! self nil [entry] 0)
                              _ (is (= 200 (.-status first-response)))
@@ -2433,18 +2435,30 @@
                              _ (is (false? (sync-handler/snapshot-upload-finished? self)))
                              _ (is (nil? (storage/get-checksum sql)))
                              final-response (upload! final-params (frame [leaf]))
+                             late-part (upload! "reset=false&finished=false" (frame [root]))
                              downloaded (sync-handler/handle-http self stream-request)
                              payload (.arrayBuffer downloaded)
                              downloaded-rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))]
                        (is (= 200 (.-status final-response)))
+                       (is (= 409 (.-status late-part)))
                        (is (= checksum (storage/get-checksum sql)))
                        (is (= (into [root] (rest rows)) downloaded-rows))
-                       (let [accepted (sync-handler/handle-tx-batch! self nil [entry] 0)]
+                       (let [accepted (sync-handler/handle-tx-batch! self nil [entry] 0)
+                             journal (storage/fetch-tx-since sql 0)
+                             retry-params (str "reset=true&finished=true&checksum=" checksum)]
                          (is (= "tx/batch/ok" (:type accepted)))
                          (is (= (:tx-id entry) (:tx-id (first (:txs accepted)))))
-                         (is (= "Pending edit"
-                                (:block/title (d/entity @(storage/open-conn sql)
-                                                        [:block/uuid block-uuid]))))))))))
+                         (p/let [replayed (upload! retry-params (frame rows))
+                                 _ (is (= 409 (.-status replayed)))
+                                 _ (common/sql-exec sql "delete from sync_meta where key = ?" "snapshot-uploading?")
+                                 replayed-legacy (upload! retry-params (frame rows))]
+                           (is (= 409 (.-status replayed-legacy)))
+                           (is (= 1 (storage/get-t sql)))
+                           (is (= journal (storage/fetch-tx-since sql 0)))
+                           (is (= (:checksum accepted) (storage/get-checksum sql)))
+                           (is (= "Pending edit"
+                                  (:block/title (d/entity @(storage/open-conn sql)
+                                                          [:block/uuid block-uuid])))))))))))
              (p/then (fn [] (done)))
              (p/catch (fn [error]
                         (is false (str error))
@@ -3164,6 +3178,7 @@
                       request (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?reset=false&finished=true&checksum=" checksum)
                                            #js {:method "POST" :body (js/Uint8Array. 0)})]
                   (d/store @conn)
+                  (storage/set-meta! sql :snapshot-uploading? true)
                   (is (nil? (storage/get-checksum sql)))
                   (p/with-redefs [sync-handler/<set-graph-ready-for-use!
                                   (fn [_self _graph-id _graph-ready-for-use?] (p/resolved true))]
@@ -3266,7 +3281,9 @@
                                     #js {:method "POST" :body header})]
            (-> (with-memory-sql-async
                  (fn [sql]
-                   (p/let [response (sync-handler/handle-http #js {:sql sql} request)
+                   (storage/init-schema! sql)
+                   (storage/set-meta! sql :snapshot-uploading? true)
+                   (p/let [response (sync-handler/handle-http #js {:sql sql :schema-ready true} request)
                            result (.json response)]
                      (is (= 413 (.-status response)))
                      (is (= "snapshot frame too large" (aget result "error"))))))

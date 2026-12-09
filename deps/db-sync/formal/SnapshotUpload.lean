@@ -151,6 +151,40 @@ theorem confirmation_preserves_edit_absent_from_snapshot (included pending : Lis
     id ∈ confirmSnapshot included pending := by
   simp [confirmSnapshot, queued, notIncluded]
 
+inductive UploadPhase where
+  | absent
+  | uploading
+  | published
+  deriving DecidableEq
+
+def allowsUpload (phase : UploadPhase) (position : Nat) (reset : Bool) : Bool :=
+  !(decide (phase = .published)) && (position == 0) &&
+    (reset || decide (phase = .uploading))
+
+def legacyPositionAfterUpload (position : Nat) (reset : Bool) : Nat :=
+  if reset then 0 else position
+
+def positionAfterUpload (phase : UploadPhase) (position : Nat) (reset : Bool) : Nat :=
+  if allowsUpload phase position reset then legacyPositionAfterUpload position reset else position
+
+theorem late_initial_upload_used_to_erase_the_confirmed_journal :
+    legacyPositionAfterUpload 1 true = 0 ∧
+    positionAfterUpload .published 1 true = 1 := by decide
+
+theorem snapshot_request_preserves_any_committed_position
+    (phase : UploadPhase) (position : Nat) (reset : Bool) (h : position > 0) :
+    positionAfterUpload phase position reset = position := by
+  simp [positionAfterUpload, allowsUpload, Nat.ne_of_gt h]
+
+theorem published_snapshots_reject_reset_and_append (position : Nat) (reset : Bool) :
+    allowsUpload .published position reset = false := by
+  simp [allowsUpload]
+
+theorem partial_upload_can_still_resume :
+    allowsUpload .absent 0 true = true ∧
+    allowsUpload .absent 0 false = false ∧
+    allowsUpload .uploading 0 false = true := by decide
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

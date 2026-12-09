@@ -976,6 +976,33 @@
       (-> (p/then (p/resolved nil) (fn [_] (f)))
           (p/finally #(set! (.-snapshot-upload-request-active self) false))))))
 
+(defn- receive-snapshot-upload!
+  [^js self graph-id stream {:keys [reset? finished? checksum encoding]}]
+  (ensure-schema! self)
+  (let [sql (.-sql self)
+        phase (storage/get-meta sql snapshot-uploading-meta-key)]
+    (cond
+      (or (= "false" phase) (pos? (storage/get-t sql)))
+      (http/error-response "snapshot already published" 409)
+
+      (and (not reset?) (not= "true" phase))
+      (http/error-response "snapshot upload has not started" 409)
+
+      :else
+      (p/let [_ (when reset?
+                  (storage/set-meta! sql snapshot-uploading-meta-key true)
+                  (<set-graph-ready-for-use! self graph-id false))
+              count (import-snapshot-stream! self (maybe-decompress-stream stream encoding) reset?)]
+        (if (and finished? (not (storage/snapshot-index-complete? sql)))
+          (http/bad-request "incomplete snapshot index")
+          (p/do!
+           (when (and finished? (seq checksum))
+             (storage/set-initial-checksum! sql checksum))
+           (when finished?
+             (p/let [_ (<set-graph-ready-for-use! self graph-id true)]
+               (storage/set-meta! sql snapshot-uploading-meta-key false)))
+           (http/json-response :sync/snapshot-upload {:ok true :count count})))))))
+
 (defn- handle-sync-snapshot-upload
   [^js self request url]
   (let [graph-id (graph-id-from-request request)
@@ -998,37 +1025,22 @@
         (if (and (= encoding snapshot-content-encoding)
                  (not (exists? js/DecompressionStream)))
           (http/error-response "gzip not supported" 500)
-          (with-snapshot-upload-request
-            self
-            (fn []
-              (p/catch
-               (p/let [_ (ensure-schema! self)
-                       _ (when reset?
-                           (storage/set-meta! (.-sql self) snapshot-uploading-meta-key true))
-                       _ (when reset?
-                           (<set-graph-ready-for-use! self graph-id false))
-                       stream (maybe-decompress-stream stream encoding)
-                       count (import-snapshot-stream! self stream reset?)]
-                 (if (and finished? (not (storage/snapshot-index-complete? (.-sql self))))
-                   (http/bad-request "incomplete snapshot index")
-                   (p/do!
-                    (when (and finished? (seq checksum-param))
-                      (storage/set-initial-checksum! (.-sql self) checksum-param))
-                    (when finished?
-                      (p/let [_ (<set-graph-ready-for-use! self graph-id true)]
-                        (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false)))
-                    (http/json-response :sync/snapshot-upload {:ok true
-                                                               :count count}))))
-               (fn [error]
-                 (cond
-                   (= ::snapshot/frame-too-large (:type (ex-data error)))
-                   (http/error-response "snapshot frame too large" 413)
+          (p/catch
+           (with-snapshot-upload-request
+             self
+             #(receive-snapshot-upload! self graph-id stream
+                                        {:reset? reset? :finished? finished?
+                                         :checksum checksum-param :encoding encoding}))
+           (fn [error]
+             (cond
+               (= ::snapshot/frame-too-large (:type (ex-data error)))
+               (http/error-response "snapshot frame too large" 413)
 
-                   (sqlite-too-big-error? error)
-                   (http/error-response "snapshot row too large" 413)
+               (sqlite-too-big-error? error)
+               (http/error-response "snapshot row too large" 413)
 
-                   :else
-                   (throw error)))))))))))
+               :else
+               (throw error)))))))))
 
 (defn handle [{:keys [^js self request url route]}]
   (case (:handler route)
