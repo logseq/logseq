@@ -469,7 +469,7 @@ let graph_name_of (g : Wire.t) : string option =
   | Some (Wire.String s) -> Some s
   | _ -> None
 
-let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
+let create_remote_graph_with_snapshot_tx_ids repo ~graph_e2ee ~graph_ready_for_use
     : (Wire.t * string list) Db_worker_effect.t =
   let target_graph_name = strip_db_version_prefix repo in
   if target_graph_name = "" then
@@ -504,6 +504,10 @@ let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
       Sync_deps.require "preflight_upload_e2ee"
         Sync_deps.preflight_upload_e2ee repo graph_e2ee
       >>= fun () -> create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
+
+let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
+  create_remote_graph_with_snapshot_tx_ids repo ~graph_e2ee ~graph_ready_for_use
+  >>= fun (graph, _) -> Db_worker_effect.pure graph
 
 let update_upload_progress payload =
   Sync_log_and_state.add_rtc_log "rtc.log/upload" payload
@@ -540,7 +544,7 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
             | Some _ -> false)
         | None -> true
       in
-      create_remote_graph repo ~graph_e2ee ~graph_ready_for_use:false
+      create_remote_graph_with_snapshot_tx_ids repo ~graph_e2ee ~graph_ready_for_use:false
       >>= fun (created, snapshot_tx_ids) ->
       let graph_id =
         match Wire.get "graph-id" created with
