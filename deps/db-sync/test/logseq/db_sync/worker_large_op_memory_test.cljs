@@ -2,6 +2,7 @@
   (:require ["better-sqlite3" :as sqlite3]
             [clojure.string :as string]
             [datascript.core :as d]
+            [logseq.db-sync.checksum :as sync-checksum]
             [logseq.db-sync.protocol :as protocol]
             [logseq.db-sync.storage :as storage]
             [logseq.db-sync.worker.handler.sync :as sync-handler]
@@ -90,9 +91,13 @@
                       :conn conn
                       :schema-ready true}
             tx-report-count (atom 0)
+            max-report-items (volatile! 0)
+            max-checksum-items (volatile! 0)
+            update-checksum sync-checksum/update-checksum
             response (try
                        (d/listen! conn ::large-op-memory-chunks
-                                  (fn [_tx-report]
+                                  (fn [{:keys [tx-data]}]
+                                    (vswap! max-report-items max (count tx-data))
                                     (swap! tx-report-count inc)))
                        (with-redefs [d/store (if skip-final-store?
                                                (fn [_db] nil)
@@ -101,6 +106,10 @@
                                      (if skip-validation?
                                        (fn [_tx-report _options] [true nil])
                                        db-validate/validate-tx-report)
+                                     sync-checksum/update-checksum
+                                     (fn [checksum report]
+                                       (vswap! max-checksum-items max (count (:tx-data report)))
+                                       (update-checksum checksum report))
                                      ws/broadcast! (fn [& _] nil)]
                          (sync-handler/handle-tx-batch! self nil [tx-entry] t-before))
                        (finally
@@ -109,6 +118,10 @@
                  (str "expected tx/batch/ok, got " (pr-str response)))
         (assert! (> @tx-report-count 1)
                  (str "expected more than one chunk, got " @tx-report-count))
+        (assert! (<= 1 @max-checksum-items @max-report-items)
+                 (str "checksum input exceeded a single journal chunk: " @max-checksum-items))
+        (assert! (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql))
+                 "stored checksum differs from a full graph recompute")
         (assert! (= (+ t-before @tx-report-count) (:t response))
                  (str "expected response t to advance by visible chunks, got " (:t response)))
         (let [page (sync-handler/pull-response self t-before)]

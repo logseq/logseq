@@ -3022,8 +3022,8 @@
           (is (= (count tx-data) (reduce + @tx-data-counts)))
           (is (every? #(<= % 500) @tx-data-counts)))))))
 
-(deftest tx-batch-large-entry-updates-checksum-once-for-logical-tx-test
-  (testing "large tx chunks append visible tx-log rows but update stored checksum once for the full logical tx"
+(deftest tx-batch-large-entry-checksum-matches-each-journal-prefix-test
+  (testing "the checksum at each staged journal position matches its graph state"
     (with-memory-sql
       (fn [sql]
         (storage/init-schema! sql)
@@ -3044,7 +3044,9 @@
               original-set-checksum! storage/set-checksum!
               checksum-updates (atom [])
               response (with-redefs [storage/set-checksum! (fn [sql* checksum]
-                                                             (swap! checksum-updates conj checksum)
+                                                             (swap! checksum-updates conj
+                                                                    [(storage/get-t sql*) checksum
+                                                                     (sync-checksum/recompute-checksum @conn)])
                                                              (original-set-checksum! sql* checksum))
                                      ws/broadcast! (fn [& _] nil)]
                          (sync-handler/handle-tx-batch! self nil [tx-entry] t-before))]
@@ -3054,9 +3056,12 @@
             (is (= (:txs response)
                    (storage/fetch-tx-since (.-sql self) (:t-before response)))))
           (is (> (:t response) (inc t-before)))
-          (is (= 1 (count @checksum-updates)))
-          (is (= (sync-checksum/recompute-checksum @conn)
-                 (storage/get-checksum sql))))))))
+          (is (= (range (inc t-before) (inc (:t response)))
+                 (map first @checksum-updates)))
+          (is (every? (fn [[_t stored recomputed]] (= stored recomputed)) @checksum-updates))
+          (is (= (sync-checksum/recompute-checksum @(storage/open-conn sql))
+                 (storage/get-checksum sql)
+                 (:checksum response))))))))
 
 (deftest inline-title-replacement-removes-the-superseded-object-test
   (with-memory-sql

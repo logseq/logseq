@@ -275,12 +275,9 @@
           (let [new-t (inc (get-t sql))]
             (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta))
             (set-t! sql new-t)
-            (when-not (:db-sync/skip-checksum-update? tx-meta)
-              (let [prev-checksum (get-checksum sql)
-                    checksum (sync-checksum/update-checksum
-                              prev-checksum
-                              (assoc tx-report :tx-data normalized-data))]
-                (set-checksum! sql checksum)))))))))
+            ;; The report describes the graph mutation, including datoms
+            ;; omitted or rewritten for transport.
+            (set-checksum! sql (sync-checksum/update-checksum (get-checksum sql) tx-report))))))))
 
 (defn- listen-db-updates!
   [sql conn]

@@ -68,6 +68,34 @@ theorem confirmed_prefix_checksum (initial : Digest) (history : List Delta)
     simp only [List.foldl_cons, recomputeFinal, rolling_matches_recompute]
     exact ih (after delta) continued
 
+/- Each server chunk produces one journal delta. SQLite commits the chunk
+   writes, journal positions and checksum together for the whole entry. -/
+structure StoredPrefix where
+  cursor : Nat
+  graphDigest : Digest
+  checksum : Digest
+
+def storeEntry (initial : StoredPrefix) (chunks : List Delta) (committed : Bool) :
+    StoredPrefix :=
+  if committed then
+    ⟨initial.cursor + chunks.length,
+      recomputeFinal initial.graphDigest chunks,
+      chunks.foldl roll initial.checksum⟩
+  else initial
+
+theorem rolling_checksum_covers_each_committed_entry (initial : StoredPrefix)
+    (chunks : List Delta) (committed : Bool)
+    (anchored : initial.checksum = initial.graphDigest)
+    (valid : continuous initial.graphDigest chunks) :
+    (storeEntry initial chunks committed).checksum =
+      (storeEntry initial chunks committed).graphDigest := by
+  cases committed
+  · exact anchored
+  · simp [storeEntry, anchored, confirmed_prefix_checksum _ _ valid]
+
+theorem entry_rollback_restores_the_previous_prefix (initial : StoredPrefix)
+    (chunks : List Delta) : storeEntry initial chunks false = initial := rfl
+
 theorem different_snapshot_can_share_transaction_number :
     recomputeFinal (0, 0) [] ≠ recomputeFinal (1, 0) [] := by decide
 
