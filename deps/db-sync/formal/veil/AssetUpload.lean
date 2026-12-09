@@ -10,6 +10,7 @@ veil module AssetUpload
 
 immutable individual requireRow : Bool
 immutable individual requireGraph : Bool
+immutable individual downloadAcknowledgesUpload : Bool
 
 individual graph : Bool
 individual version : Bool
@@ -19,6 +20,7 @@ individual uploading : Bool
 individual sentGraph : Bool
 individual sentVersion : Bool
 individual foreignWrite : Bool
+individual downloading : Bool
 
 after_init {
   graph := false
@@ -29,6 +31,7 @@ after_init {
   sentGraph := false
   sentVersion := false
   foreignWrite := false
+  downloading := false
 }
 
 action startUpload {
@@ -61,20 +64,35 @@ action finishUpload {
   uploading := false
 }
 
+action startDownload {
+  require !downloading
+  downloading := true
+}
+
+action finishDownload {
+  require downloading
+  pending := pending && !downloadAcknowledgesUpload
+  downloading := false
+}
+
 safety [keeps_newer_operation] pending || metadata == version
 safety [only_confirms_on_own_graph] !foreignWrite
 
 #gen_spec
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { requireRow := false, requireGraph := true }
+#model_check interpreted {} { requireRow := false, requireGraph := true, downloadAcknowledgesUpload := false }
   (sequential := true)
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { requireRow := true, requireGraph := false }
+#model_check interpreted {} { requireRow := true, requireGraph := false, downloadAcknowledgesUpload := false }
   (sequential := true)
 
-#model_check interpreted {} { requireRow := true, requireGraph := true }
+set_option veil.violationIsError false in
+#model_check interpreted {} { requireRow := true, requireGraph := true, downloadAcknowledgesUpload := true }
+  (sequential := true)
+
+#model_check interpreted {} { requireRow := true, requireGraph := true, downloadAcknowledgesUpload := false }
   (sequential := true)
 
 end AssetUpload

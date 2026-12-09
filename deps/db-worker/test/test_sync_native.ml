@@ -1354,7 +1354,7 @@ let await_network task =
   Mutex.unlock mutex;
   match value with Ok value -> value | Error exn -> raise exn
 
-let with_asset_server f =
+let with_asset_server ?(before_get = fun _ -> ()) f =
   let stored = Hashtbl.create 4 in
   let server =
     Http_server.create (fun req res ->
@@ -1369,6 +1369,7 @@ let with_asset_server f =
                 (await (Http_server.read_body_buffer req));
               200, ""
           | "GET" ->
+              before_get path;
               (match Hashtbl.find_opt stored path with
                | Some body -> 200, body
                | None -> 404, "missing asset")
@@ -1470,6 +1471,42 @@ let () =
                Sync_deps.ensure_graph_aes_key := previous_key;
                Worker_state.set_db_sync_config Wire.Nil))
         [ false; true ])
+
+let () =
+  let repo = "native-asset-download-with-pending-edit" in
+  let asset_id = fresh_uuid () in
+  let graph_id = "graph" in
+  let name = asset_id ^ ".png" in
+  let path = "/assets/" ^ graph_id ^ "/" ^ name in
+  let before_get requested_path =
+    if requested_path = path then
+      Sync_client_op.add_asset_ops repo
+        [ Wire.Array
+            [ kw "update-asset"; Wire.Int 11
+            ; Wire.Map [ kw "block-uuid", Wire.Uuid asset_id ] ] ]
+  in
+  with_asset_server ~before_get (fun base stored ->
+      with_client_ops_db repo (fun _ ->
+          Worker_state.set_datascript_conn repo (asset_conn asset_id);
+          Hashtbl.replace stored path "remote bytes";
+          let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+          let previous_config = Worker_state.db_sync_config () in
+          set_sync_config base;
+          set_auth_token ();
+          Fun.protect
+            ~finally:(fun () ->
+              Worker_state.drop_datascript_conn repo;
+              Worker_state.set_db_sync_config previous_config)
+            (fun () ->
+               Sync_assets.request_asset_download repo asset_id
+                 ~current_client:(fun _ -> Some client)
+                 ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                 ~broadcast_rtc_state:ignore;
+               await_network !(client.asset_queue);
+               check "native on-demand download saved the response"
+                 (await (Asset_store.read_bytes ~repo ~name) = "remote bytes");
+               check "native on-demand download keeps edits queued during the GET"
+                 (Sync_client_op.get_unpushed_asset_ops_count repo = 1))))
 
 (* ---- summary ---- *)
 

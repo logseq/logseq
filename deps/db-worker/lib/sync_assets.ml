@@ -610,10 +610,7 @@ let request_asset_download repo asset_uuid ~current_client ~enqueue_asset_task
                              Db_worker_effect.catch
                                (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
                                 >>= fun downloaded ->
-                                if downloaded then begin
-                                  Sync_client_op.remove_asset_op repo asset_uuid;
-                                  broadcast_rtc_state client
-                                end;
+                                if downloaded then broadcast_rtc_state client;
                                 Db_worker_effect.pure ())
                                (fun e ->
                                   log_request_asset_download_failed repo asset_uuid e;
