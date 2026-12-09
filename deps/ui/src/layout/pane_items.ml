@@ -77,6 +77,11 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
 
 let payloads : (pane_cache_key, L.payload) Hashtbl.t = Hashtbl.create 8
 
+(* per-leaf load generation: two navigations in quick succession overlap
+   their async loads, and without ordering the stale promise can land
+   last — the pane then shows the previous payload under the new title *)
+let load_gen : (pane_cache_key, int) Hashtbl.t = Hashtbl.create 8
+
 let load_pane st leaf_id payload =
   let key = leaf_id in
   (match Hashtbl.find_opt payloads key with
@@ -90,8 +95,13 @@ let load_pane st leaf_id payload =
     | None -> ()
     | Some repo ->
         Hashtbl.replace loading key ();
+        let gen = (match Hashtbl.find_opt load_gen key with Some g -> g | None -> 0) + 1 in
+        Hashtbl.replace load_gen key gen;
         ignore
           (let* item = item_of_payload repo payload in
+           if (match Hashtbl.find_opt load_gen key with Some g -> g | None -> 0) <> gen then
+             Js.Promise.resolve ()
+           else begin
            Hashtbl.remove loading key;
            (match item with
             | Some it when st.Layout_state.repo = Some repo ->
@@ -122,7 +132,7 @@ let load_pane st leaf_id payload =
                          ignore
                            (Ui_services.timers_timeout
                               (fun () ->
-                                match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d" leaf_id) with
+                                match Ui_services.dom_by_id (Layout_state.scroller_dom_id layout leaf_id) with
                                 | Some el when el.Ui_services.connected () ->
                                     el.Ui_services.set_scroll_top px;
                                     if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
@@ -132,7 +142,8 @@ let load_pane st leaf_id payload =
                      attempt 12
                  | _ -> ())
             | _ -> ());
-           Js.Promise.resolve ())
+           Js.Promise.resolve ()
+           end)
 
 let seen_repo = ref None
 

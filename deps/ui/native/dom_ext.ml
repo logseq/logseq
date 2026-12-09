@@ -1047,12 +1047,15 @@ let el_checked (el : element) : bool =
 
 (* Snapshot props — present when the host measured; 0 otherwise *)
 let el_scroll_top (el : element) : float =
-  match num_prop "node-id" el with
-  | Some id -> (
-      match !Platform.scroll_top_of (int_of_float id) with
+  (* the host resolves the dom/accessibility id against its store index and
+     reads the live scroll machine — snapshot elements never carry scroll
+     state, and pscroll lookup often yields a bare ref handle anyway *)
+  match dom_id_of el with
+  | Some id when id <> "" -> (
+      match !Platform.scroll_top_of id with
       | Some top -> top
       | None -> Option.value (num_prop "scrollTop" el) ~default:0.)
-  | None -> Option.value (num_prop "scrollTop" el) ~default:0.
+  | _ -> Option.value (num_prop "scrollTop" el) ~default:0.
 
 let el_scroll_height (el : element) : float =
   Option.value (num_prop "scrollHeight" el) ~default:0.
@@ -1070,10 +1073,11 @@ let el_offset_width (el : element) : float =
    it carries the ancestors closest/query walks need, which the bare
    handle lacks. *)
 let by_id (id : string) : element option =
+  let els = !doc_elements_provider () in
   match
     List.find_opt
       (fun el -> dom_id_of el = Some id)
-      (!doc_elements_provider ())
+      els
   with
   | Some el -> Some el
   | None ->

@@ -1179,28 +1179,9 @@ let on_composition st composing =
 
 (* -- open/close ------------------------------------------------------ *)
 
-(* cljs components/cmdk/state.cljs: the global palette's last query and
-   filter persist per repo in localStorage "ls-cmdk-last-search" and are
-   restored on the next default-context open *)
-let last_search_key = "ls-cmdk-last-search"
-
-let filter_name = function
-  | G_nodes -> Some "nodes"
-  | G_commands -> Some "commands"
-  | G_files -> Some "files"
-  | G_themes -> Some "themes"
-  | G_codes -> Some "codes"
-  | G_current_page -> Some "current-page"
-  | _ -> None
-
-let filter_of_name = function
-  | "nodes" -> Some G_nodes
-  | "commands" -> Some G_commands
-  | "files" -> Some G_files
-  | "themes" -> Some G_themes
-  | "codes" -> Some G_codes
-  | "current-page" -> Some G_current_page
-  | _ -> None
+(* cljs components/cmdk/state.cljs — the query itself intentionally
+   does NOT persist: every open starts empty, a restored query reads as
+   stale state and risks opening the wrong page *)
 
 let cancel_requests st =
   st.composing := false;

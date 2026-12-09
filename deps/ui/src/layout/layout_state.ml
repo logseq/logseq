@@ -63,10 +63,24 @@ let persist st =
 
 (* read each live pane scroller's offset into the model, so structural
    mutations and the persist that follows keep per-pane scroll *)
+(* the main leaf is the first leaf of column 0 — its content is the
+   route-driven view, and its payload mirrors navigation *)
+let main_leaf_id layout =
+  match L.columns layout with
+  | (l :: _) :: _ -> l.L.leaf_id
+  | _ -> -1
+
+(* the main leaf embeds the legacy route view, which brings its own
+   main-content-container scroller — no pscroll element exists for it.
+   every other pane scrolls in the pscroll-<id> element from pane_body *)
+let scroller_dom_id layout leaf_id =
+  if leaf_id = main_leaf_id layout then "main-content-container"
+  else Printf.sprintf "pscroll-%d" leaf_id
+
 let capture_scrolls st =
   let layout = Runtime.signal_get st.layout in
   let read l leaf_id =
-    match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d" leaf_id) with
+    match Ui_services.dom_by_id (scroller_dom_id l leaf_id) with
     | Some el when el.Ui_services.connected () ->
         let px = el.Ui_services.scroll_top () in
         L.set_scroll l leaf_id px
@@ -116,12 +130,6 @@ let restore st repo =
   st.route_follow_once <- true;
   persist st
 
-(* the main leaf is the first leaf of column 0 — its content is the
-   route-driven view, and its payload mirrors navigation *)
-let main_leaf_id layout =
-  match L.columns layout with
-  | (l :: _) :: _ -> l.L.leaf_id
-  | _ -> -1
 
 (* the focused leaf when it lives in the main tiling tree; strip cards
    own their leaf records too, so focus pointing at one falls back to
@@ -206,15 +214,44 @@ let follow_main_leaf st =
 
 let leaf_of_focus st = (L.active (Runtime.signal_get st.layout)).L.focus
 
-let navigate st leaf_id payload = apply st (fun l -> L.navigate l leaf_id payload)
+(* write the leaf's model scroll offset into its live scroller once the
+   content has had a chance to render — at navigate time the scroller is
+   still empty, so retry on deferred beats until the offset sticks *)
+let anchor_scroll st leaf_id px =
+  if px > 0.5 then
+    let rec attempt n =
+      if n > 0 then
+        ignore
+          (Ui_services.timers_timeout
+             (fun () ->
+               let layout = Runtime.signal_get st.layout in
+               match Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
+               | Some el when el.Ui_services.connected () ->
+                   el.Ui_services.set_scroll_top px;
+                   if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
+               | _ -> attempt (n - 1))
+             60)
+    in
+    attempt 12
+
+let anchor_leaf st leaf_id =
+  match L.find_leaf_in (Runtime.signal_get st.layout) leaf_id with
+  | Some leaf -> anchor_scroll st leaf_id leaf.L.scroll
+  | None -> ()
+
+let navigate st leaf_id payload =
+  apply st (fun l -> L.navigate l leaf_id payload);
+  anchor_leaf st leaf_id
 
 let go_back st leaf_id =
   apply st (fun l -> L.go_back l leaf_id);
+  anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st
 
 let go_fwd st leaf_id =
   apply st (fun l -> L.go_fwd l leaf_id);
+  anchor_leaf st leaf_id;
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st
 
