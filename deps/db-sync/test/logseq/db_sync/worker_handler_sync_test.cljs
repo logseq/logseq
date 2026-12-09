@@ -2475,6 +2475,40 @@
           (is (= block-count
                   (block-title-prefix-count @conn "large-op-block-"))))))))
 
+(deftest tx-batch-keeps-forward-parent-temp-id-with-its-creator-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            page (random-uuid)
+            child (random-uuid)
+            parent (random-uuid)
+            page-ref [:block/uuid page]
+            block-tx (fn [id uuid title parent-id]
+                       [[:db/add id :block/uuid uuid]
+                        [:db/add id :block/title title]
+                        [:db/add id :block/parent parent-id]
+                        [:db/add id :block/page page-ref]
+                        [:db/add id :block/order "z0"]
+                        [:db/add id :block/created-at 1]
+                        [:db/add id :block/updated-at 1]])
+            _ (d/transact! conn [{:block/uuid page :block/name "nested paste"
+                                  :block/title "Nested paste"}])
+            before (storage/get-t sql)
+            items (vec (concat (block-tx (str child) child "Nested block" (str parent))
+                               (large-block-insert-tx page 72)
+                               (block-tx (str parent) parent "Pasted parent" page-ref)))
+            expected (:db-after (d/with @conn items))
+            entry {:tx-id (random-uuid) :outliner-op :insert-blocks
+                   :tx (protocol/tx->transit items)}
+            self #js {:sql sql :conn conn :schema-ready true}
+            response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                       (sync-handler/handle-tx-batch! self nil [entry] before))]
+        (is (= parent (-> (d/entity expected [:block/uuid child]) :block/parent :block/uuid)))
+        (is (= "tx/batch/ok" (:type response)) (pr-str (dissoc response :txs)))
+        (is (= parent (-> (d/entity @conn [:block/uuid child]) :block/parent :block/uuid)))
+        (is (= 72 (block-title-prefix-count @conn "large-op-block-")))
+        (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql)))))))
+
 (deftest tx-batch-applies-large-entry-with-negative-tempids-in-ordered-chunks-test
   (testing "large tx entries with tempids are still accepted and chunked safely"
     (with-memory-sql

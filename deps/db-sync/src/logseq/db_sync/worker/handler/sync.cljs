@@ -384,7 +384,8 @@
 
 (defn- ref-attr?
   [db attr]
-  (= :db.type/ref (:db/valueType (d/entity db attr))))
+  (or (= :db.type/ref (get-in (d/schema db) [attr :db/valueType]))
+      (= :db.type/ref (:db/valueType (d/entity db attr)))))
 
 (defn- cardinality-many-attr?
   [db attr]
