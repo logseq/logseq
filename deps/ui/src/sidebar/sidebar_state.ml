@@ -1694,7 +1694,9 @@ let activate_page_ref_gesture st ~ctrl ~shift ~meta ref_ =
   end
   else if meta || ctrl then begin
     Page_ops.cancel_title_navigation ();
-    open_layout (fun lst mid -> Layout_state.open_tab lst mid (Layout_model.Page ref_))
+    (match !Layout_state.st_ref with
+      | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
+      | None -> ())
   end
   else if shift then begin
     Page_ops.cancel_title_navigation ();

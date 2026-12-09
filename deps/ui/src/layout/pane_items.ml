@@ -9,17 +9,17 @@
 open Promise_ext
 module L = Layout_model
 
-type pane_cache_key = int * int (* leaf_id, tab_id *)
+type pane_cache_key = int (* leaf_id *)
 
 let items : (pane_cache_key, Sidebar_state.item) Hashtbl.t = Hashtbl.create 8
 let loading : (pane_cache_key, unit) Hashtbl.t = Hashtbl.create 8
 
-let find_item leaf_id tab_id = Hashtbl.find_opt items (leaf_id, tab_id)
+let find_item leaf_id = Hashtbl.find_opt items leaf_id
 
-let pane_scope leaf_id tab_id = Printf.sprintf "pane-%d-%d" leaf_id tab_id
+let pane_scope leaf_id = Printf.sprintf "pane-%d" leaf_id
 
-let rekey_item leaf_id tab_id (it : Sidebar_state.item) =
-  { it with Sidebar_state.key = pane_scope leaf_id tab_id }
+let rekey_item leaf_id (it : Sidebar_state.item) =
+  { it with Sidebar_state.key = pane_scope leaf_id }
 
 let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
   match payload with
@@ -67,8 +67,8 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
   | L.Home | L.Plugin _ | L.Browser _ | L.Terminal _ ->
       Js.Promise.resolve None
 
-let load_pane st leaf_id tab_id payload =
-  let key = (leaf_id, tab_id) in
+let load_pane st leaf_id payload =
+  let key = leaf_id in
   if (not (Hashtbl.mem items key)) && not (Hashtbl.mem loading key) then
     match st.Layout_state.repo with
     | None -> ()
@@ -79,27 +79,23 @@ let load_pane st leaf_id tab_id payload =
            Hashtbl.remove loading key;
            (match item with
             | Some it when st.Layout_state.repo = Some repo ->
-                Hashtbl.replace items key (rekey_item leaf_id tab_id it);
+                Hashtbl.replace items key (rekey_item leaf_id it);
                 Runtime.signal_set st.Layout_state.gen
                   (Runtime.signal_get st.Layout_state.gen + 1);
                 (* re-anchor the pane's scroll position once content is
                    in — at mount time the scroller is still empty *)
                 let layout = Runtime.signal_get st.Layout_state.layout in
-                let scroll_of (leaf : L.leaf) =
-                  match List.find_opt (fun (t : L.tab) -> t.tab_id = tab_id) leaf.tabs with
-                  | Some t -> Some t.scroll
-                  | None -> None
-                in
                 let px =
-                  match L.find_leaf_in layout leaf_id with
-                  | Some leaf -> scroll_of leaf
-                  | None -> (
-                      match List.find_opt (fun (l : L.leaf) -> l.leaf_id = leaf_id) layout.strip with
-                      | Some leaf -> scroll_of leaf
-                      | None -> (
-                          match List.find_opt (fun (f : L.floating) -> f.flo_leaf.leaf_id = leaf_id) layout.floating with
-                          | Some f -> scroll_of f.flo_leaf
-                          | None -> None))
+                  (match L.find_leaf_in layout leaf_id with
+                   | Some leaf -> Some leaf.L.scroll
+                   | None -> (
+                       match List.find_opt (fun (l : L.leaf) -> l.leaf_id = leaf_id) layout.strip with
+                       | Some leaf -> Some leaf.L.scroll
+                       | None ->
+                           let w = L.active layout in
+                           (match List.find_opt (fun (f : L.floating) -> f.flo_leaf.leaf_id = leaf_id) w.L.floating with
+                            | Some f -> Some f.flo_leaf.L.scroll
+                            | None -> None)))
                 in
                 (match px with
                  | Some px when px > 0.5 ->
@@ -110,7 +106,7 @@ let load_pane st leaf_id tab_id payload =
                          ignore
                            (Ui_services.timers_timeout
                               (fun () ->
-                                match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d-%d" leaf_id tab_id) with
+                                match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d" leaf_id) with
                                 | Some el when el.Ui_services.connected () ->
                                     el.Ui_services.set_scroll_top px;
                                     if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
@@ -133,16 +129,11 @@ let ensure_loads st =
     Hashtbl.reset loading
   end;
   let layout = Runtime.signal_get st.Layout_state.layout in
-  let walk (leaf : L.leaf) =
-    (* every tab loads, not only the active one: inactive tabs still need
-       their titles in the tab strip, and switching tabs must be instant *)
-    List.iter
-      (fun (tab : L.tab) -> load_pane st leaf.leaf_id tab.tab_id tab.payload)
-      leaf.L.tabs
-  in
+  let walk (leaf : L.leaf) = load_pane st leaf.leaf_id leaf.L.payload in
   List.iter walk (L.all_leaves layout);
   List.iter walk layout.strip;
-  List.iter (fun (f : L.floating) -> walk f.flo_leaf) layout.floating
+  let w = L.active layout in
+  List.iter (fun (f : L.floating) -> walk f.flo_leaf) w.L.floating
 
 let refresh_all st =
   match st.Layout_state.repo with
@@ -160,9 +151,8 @@ let refresh_all st =
                   (let* fresh = Sidebar_state.refresh_item repo it in
                    Hashtbl.remove loading key;
                    if st.Layout_state.repo = Some repo then (
-                     let leaf_id, tab_id = key in
                      Hashtbl.replace items key
-                       (rekey_item leaf_id tab_id fresh);
+                       (rekey_item key fresh);
                      Runtime.signal_set st.Layout_state.gen
                        (Runtime.signal_get st.Layout_state.gen + 1));
                    Js.Promise.resolve ()))

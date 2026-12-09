@@ -1693,6 +1693,12 @@ let editor_action st cid : (unit -> unit) option =
       Some (fun () -> st.svs.Svs.toggle_hidden_props ())
   | _ -> None
 
+(* tiling layout installs per-pane history navigation here at startup;
+   the default falls back to browser-style route history — cmdk_state
+   sits below layout_state in the dependency graph *)
+let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
+let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
+
 let shortcut_action cid : (unit -> unit) option =
   match !latest_st with
   | None -> None
@@ -1700,8 +1706,8 @@ let shortcut_action cid : (unit -> unit) option =
   match cid with
   | "page/toggle-favorite" -> Some st.svs.Svs.sidebar_toggle_favorite
   | "misc/copy" -> Some (fun () -> st.svs.Svs.copy_selection ())
-  | "go/backward" -> Some (fun () -> Ui_services.nav_back ())
-  | "go/forward" -> Some (fun () -> Ui_services.nav_forward ())
+  | "go/backward" -> Some (fun () -> !nav_back_hook ())
+  | "go/forward" -> Some (fun () -> !nav_fwd_hook ())
   | "sidebar/clear" -> Some st.svs.Svs.sidebar_clear
   | "sidebar/close-top" -> Some st.svs.Svs.sidebar_close_top
   | "ui/toggle-contents" -> Some st.svs.Svs.sidebar_ensure_contents

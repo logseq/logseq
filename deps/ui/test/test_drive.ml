@@ -600,10 +600,7 @@ let test_right_sidebar () =
        Layout_state.apply lst (fun l -> { l with LM.strip = [] });
        let strip_payloads () =
          List.map
-           (fun (l : LM.leaf) ->
-             match l.LM.tabs with
-             | t :: _ -> t.LM.payload
-             | [] -> LM.Home)
+           (fun (l : LM.leaf) -> l.LM.payload)
            (Runtime.signal_get lst.Layout_state.layout).LM.strip
        in
        Sidebar_state.push_item st

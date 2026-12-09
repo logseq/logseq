@@ -398,11 +398,17 @@ let back_and_forward () =
     [ icon_btn ~key:"nav-back" ~id:"" ~shortcut_id:"go/backward"
         ~cls:(ghost_btn_cls ~tail:"navigation nav-left" ())
         ~icon:"arrow-left" ~tip:(I18n.t "header/go-back")
-        ~on_click:(fun _ -> Ui_services.nav_back ()) ()
+        ~on_click:(fun _ ->
+          match !Layout_state.st_ref with
+          | Some lst -> Layout_state.nav_back lst
+          | None -> Ui_services.nav_back ()) ()
     ; icon_btn ~key:"nav-fwd" ~id:"" ~shortcut_id:"go/forward"
         ~cls:(ghost_btn_cls ~tail:"navigation nav-right" ())
         ~icon:"arrow-right" ~tip:(I18n.t "header/go-forward")
-        ~on_click:(fun _ -> Ui_services.nav_forward ()) ()
+        ~on_click:(fun _ ->
+          match !Layout_state.st_ref with
+          | Some lst -> Layout_state.nav_fwd lst
+          | None -> Ui_services.nav_forward ()) ()
     ]
 
 let back_and_forward_if_electron () =

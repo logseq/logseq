@@ -363,8 +363,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
       (fun uuid ->
         match !Layout_state.st_ref with
         | Some lst ->
-            let layout = Runtime.signal_get lst.Layout_state.layout in
-            Layout_state.open_tab lst (Layout_state.target_leaf_id layout) (Layout_model.Page uuid)
+            Layout_state.open_in_new_workspace lst (Layout_model.Page uuid)
         | None -> ())
   ; layout_open_split_uuid =
       (fun uuid ->
