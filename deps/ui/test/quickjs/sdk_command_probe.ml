@@ -144,7 +144,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 19);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 20);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
