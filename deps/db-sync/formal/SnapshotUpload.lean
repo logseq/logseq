@@ -209,6 +209,17 @@ theorem recovery_retries_only_the_external_write (d1PreviouslyCommitted : Bool) 
     resumePublication .prepared indexReadyAfterRetry = .published := by
   cases d1PreviouslyCommitted <;> decide
 
+def confirmsReceipt (phase : PublicationPhase) (stored : Option Nat) (id : Nat) : Bool :=
+  match phase with
+  | .published => stored == some id
+  | _ => false
+
+theorem receipt_confirmation_requires_the_committed_upload
+    (phase : PublicationPhase) (stored : Option Nat) (id : Nat)
+    (h : confirmsReceipt phase stored id = true) :
+    phase = .published ∧ stored = some id := by
+  cases phase <;> simp_all [confirmsReceipt]
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

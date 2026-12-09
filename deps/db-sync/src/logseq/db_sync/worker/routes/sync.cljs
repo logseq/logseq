@@ -9,7 +9,8 @@
    ["/snapshot/stream" {:methods {"GET" :sync/snapshot-stream}}]
    ["/admin/reset" {:methods {"DELETE" :sync/admin-reset}}]
    ["/tx/batch" {:methods {"POST" :sync/tx-batch}}]
-   ["/snapshot/upload" {:methods {"POST" :sync/snapshot-upload}}]])
+   ["/snapshot/upload" {:methods {"POST" :sync/snapshot-upload
+                                  "GET" :sync/snapshot-upload-status}}]])
 
 (def ^:private router
   (r/router route-data))

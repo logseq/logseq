@@ -3848,7 +3848,7 @@ let test_graph_becoming_remote_starts_from_full_checksum () =
    network fns; the native port runs the real temp-sqlite path and stubs
    the http layer via Sync_deps.fetch_json. *)
 let test_upload_after_local_edits_stores_and_sends_full_checksum
-    ?(edit_during_upload = false) ~title () =
+    ?(edit_during_upload = false) ?(lost_response = false) ~title () =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
       let graph_id = fresh_uuid () in
@@ -3877,6 +3877,7 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum
           Sync_deps.preflight_upload_e2ee :=
             Some (fun _repo _e2ee -> Db_worker_effect.pure ());
           let late_pending = ref [] in
+          let receipt = ref None in
           Sync_deps.fetch_json :=
             Some
               (fun url ?(meth = "GET") ?headers:_ ?body:_ ?response_schema:_
@@ -3892,7 +3893,19 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum
                       |> List.filter (fun id -> not (List.mem id already_pending));
                     check "one new pending edit is queued during upload" (List.length !late_pending = 1)
                   end);
-                 Db_worker_effect.pure
+                 if lost_response && contains_sub url "finished=true" then begin
+                   receipt := List.find_opt (String.starts_with ~prefix:"receipt=")
+                     (String.split_on_char '&' url);
+                   Db_worker_effect.error (Failure "Lost upload response")
+                 end else if lost_response && contains_sub url "/snapshot/upload?" then begin
+                   check "publication status uses GET" (meth = "GET");
+                   check "publication status checks the final request's receipt"
+                     (match !receipt with Some query -> Sync_transport.ends_with url query | None -> false);
+                   let query = Option.get !receipt in
+                   let id = String.sub query 8 (String.length query - 8) in
+                   Db_worker_effect.pure (wire_map [ "receipt", Wire.String id ])
+                 end else
+                   Db_worker_effect.pure
                    (if Sync_transport.ends_with url "/graphs" then
                       if meth = "GET" then
                         wire_map [ "graphs", Wire.Array [] ]
@@ -17122,6 +17135,11 @@ let () =
             `Quick
             (test_upload_after_local_edits_stores_and_sends_full_checksum
                ~title:"local edit before upload")
+        ; Alcotest.test_case
+            "snapshot-upload-recovers-a-lost-final-response"
+            `Quick
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~edit_during_upload:true ~lost_response:true ~title:"edit before capture")
         ; Alcotest.test_case
             "local-checksum-ignores-aborted-batch-transact"
             `Quick test_local_checksum_ignores_aborted_batch_transact

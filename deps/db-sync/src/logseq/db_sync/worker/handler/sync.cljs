@@ -29,6 +29,7 @@
 (def ^:private snapshot-content-type "application/transit+json")
 (def ^:private snapshot-content-encoding "gzip")
 (def ^:private snapshot-uploading-meta-key :snapshot-uploading?)
+(def ^:private snapshot-upload-receipt-key :snapshot-upload-receipt)
 (def ^:private large-tx-min-items 500)
 (def ^:private large-tx-max-chunk-items 500)
 ;; 10m
@@ -996,7 +997,7 @@
         (string/includes? message "statement too long"))))
 
 (defn- receive-snapshot-upload!
-  [^js self graph-id stream {:keys [reset? finished? checksum encoding]}]
+  [^js self graph-id stream {:keys [reset? finished? checksum encoding receipt]}]
   (let [phase (snapshot-upload-phase self)
         sql (.-sql self)]
     (cond
@@ -1023,12 +1024,40 @@
                                    (fn []
                                      (when (seq checksum)
                                        (storage/set-initial-checksum! sql checksum))
+                                     (when receipt
+                                       (storage/set-meta! sql snapshot-upload-receipt-key receipt))
                                      (storage/set-meta! sql snapshot-uploading-meta-key "publishing")))
                                  (<complete-snapshot-publication! self graph-id))
                                true)]
             (if published?
               (http/json-response :sync/snapshot-upload {:ok true :count count})
               (http/error-response "snapshot publication interrupted" 409))))))))
+
+(defn- snapshot-upload-receipt [^js url]
+  (when-let [receipt (.get (.-searchParams url) "receipt")]
+    (when (re-matches #"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}" receipt)
+      receipt)))
+
+(defn- handle-sync-snapshot-upload-status [^js self request url]
+  (let [graph-id (graph-id-from-request request)
+        receipt (snapshot-upload-receipt url)]
+    (p/let [response
+            (cond
+              (or (not (seq graph-id)) (nil? receipt))
+              (http/bad-request "missing or invalid snapshot receipt")
+
+              :else
+              (do
+                (ensure-schema! self)
+                (let [receipt-matches? #(= receipt (storage/get-meta (.-sql self) snapshot-upload-receipt-key))]
+                  (if (not (receipt-matches?))
+                    (http/not-found)
+                    (p/let [ready? (<ready-for-sync? self graph-id)]
+                      (if (and ready? (= "false" (snapshot-upload-phase self)) (receipt-matches?))
+                        (http/json-response nil {:receipt receipt})
+                        (http/error-response "graph not ready" 409)))))))]
+      (.set (.-headers response) "cache-control" "no-store")
+      response)))
 
 (defn- handle-sync-snapshot-upload
   [^js self request url]
@@ -1058,7 +1087,8 @@
              (http/error-response "snapshot upload request in progress" 409)
              #(receive-snapshot-upload! self graph-id stream
                                         {:reset? reset? :finished? finished?
-                                         :checksum checksum-param :encoding encoding}))
+                                         :checksum checksum-param :encoding encoding
+                                         :receipt (snapshot-upload-receipt url)}))
            (fn [error]
              (cond
                (= ::snapshot/frame-too-large (:type (ex-data error)))
@@ -1095,6 +1125,9 @@
 
     :sync/snapshot-upload
     (handle-sync-snapshot-upload self request url)
+
+    :sync/snapshot-upload-status
+    (handle-sync-snapshot-upload-status self request url)
 
     (http/not-found)))
 

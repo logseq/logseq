@@ -2499,12 +2499,14 @@
         (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 
-(deftest snapshot-publication-resumes-on-pull-after-losing-the-d1-reply-test
+(deftest snapshot-receipt-resumes-publication-after-losing-the-d1-reply-test
   (async done
     (-> (with-memory-sql-async
          (fn [sql]
            (let [[rows checksum] (test-snapshot)
-                 upload (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?finished=true&checksum=" checksum)
+                 receipt (str (random-uuid))
+                 status-url "http://localhost/sync/graph-1/snapshot/upload?receipt="
+                 upload (js/Request. (str status-url receipt "&finished=true&checksum=" checksum)
                                      #js {:method "POST"
                                           :body (#'sync-handler/frame-bytes (snapshot/encode-rows rows))})
                  pull (js/Request. "http://localhost/sync/graph-1/pull?graph-id=graph-1&since=0")
@@ -2519,8 +2521,15 @@
                        _ (is (= 500 (.-status failed)))
                        _ (is (= "publishing" (storage/get-meta sql :snapshot-uploading?)))
                        _ (is (false? (sync-handler/snapshot-upload-finished? reopened)))
+                       wrong (sync-handler/handle-http reopened (js/Request. (str status-url (random-uuid))))
+                       _ (is (= 404 (.-status wrong)))
+                       _ (is (= 1 @publication-attempts))
+                       status (sync-handler/handle-http reopened (js/Request. (str status-url receipt)))
+                       confirmation (json-body status)
                        recovered (sync-handler/handle-http reopened pull)
                        result (json-body recovered)]
+                 (is (= 200 (.-status status)))
+                 (is (= {:receipt receipt} confirmation))
                  (is (= 200 (.-status recovered)))
                  (is (= 2 @publication-attempts))
                  (is (sync-handler/snapshot-upload-finished? reopened))

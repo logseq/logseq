@@ -146,14 +146,20 @@ let snapshot_upload_body (rows : Wire.t list)
     Db_worker_effect.pure (encoded, Some snapshot_content_encoding)
   else Db_worker_effect.pure (frame, None)
 
-let snapshot_upload_url base graph_id reset finished checksum =
-  Printf.sprintf "%s/sync/%s/snapshot/upload?reset=%s&finished=%s%s" base
-    graph_id
-    (if reset then "true" else "false")
-    (if finished then "true" else "false")
-    (if finished then
-       "&checksum=" ^ Sync_transport.uri_encode checksum
-     else "")
+let snapshot_upload_url endpoint ~reset ~checksum receipt =
+  let start = Printf.sprintf "%s?reset=%b" endpoint reset in
+  match receipt with
+  | None -> start ^ "&finished=false"
+  | Some id -> start ^ "&finished=true&checksum=" ^ Sync_transport.uri_encode checksum ^ "&receipt=" ^ id
+
+let recover_snapshot_upload endpoint receipt upload_error =
+  Db_worker_effect.catch
+    (Sync_util.fetch_json (endpoint ^ "?receipt=" ^ receipt) ())
+    (fun _ -> Db_worker_effect.pure Wire.Nil)
+  >>= fun response ->
+  if Wire.get "receipt" response = Some (Wire.String receipt)
+  then Db_worker_effect.pure ()
+  else Db_worker_effect.error upload_error
 
 (* <upload-snapshot-rows-batches! *)
 let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
@@ -161,6 +167,7 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
     ~(auth_fetch : string -> (string * string) list -> string ->
         unit Db_worker_effect.t) : unit Db_worker_effect.t =
   let remaining = ref rows_batches in
+  let endpoint = Printf.sprintf "%s/sync/%s/snapshot/upload" base graph_id in
   let first_request = ref first_batch in
   let done_task, done_resolver = Db_worker_effect.wait () in
   (* flat step driver — see stream_snapshot_row_batches *)
@@ -168,11 +175,9 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
     match !remaining with
     | [] -> Db_worker_effect.wakeup done_resolver ()
     | batch :: rest ->
-        let last_request = rest = [] in
-        let finished_request = finished && last_request in
+        let receipt = if finished && rest = [] then Some (Uuid_gen.uuid ()) else None in
         let upload_url =
-          snapshot_upload_url base graph_id !first_request finished_request
-            checksum
+          snapshot_upload_url endpoint ~reset:!first_request ~checksum receipt
         in
         Db_worker_effect.on_any
           (snapshot_upload_body batch
@@ -183,7 +188,12 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
                  | Some e -> [ ("content-encoding", e) ]
                  | None -> [])
            in
-           auth_fetch upload_url headers body)
+           Db_worker_effect.catch
+             (auth_fetch upload_url headers body)
+             (fun error ->
+                match receipt with
+                | Some id -> recover_snapshot_upload endpoint id error
+                | None -> Db_worker_effect.error error))
           (fun () ->
              remaining := rest;
              first_request := false;
