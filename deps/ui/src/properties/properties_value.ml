@@ -2045,16 +2045,18 @@ and table_many_text_values_view ctx row : t =
     List.concat
       (List.mapi
          (fun index value ->
-            let rendered = Render_inline.parse ~table:true (D.ref_title value) in
-            if index = 0 then rendered else comma () :: rendered)
+            let rendered =
+              Lui_elements.row ~flex_wrap:`nowrap ~shrink:0. ~cross:`center
+                (Render_inline.parse ~table:true (D.ref_title value))
+            in
+            if index = 0 then [ rendered ] else [ comma (); rendered ])
          values)
   in
   let value_parts =
     if value_parts = [] then [ Lui_elements.text ~value:"" [] ] else value_parts
   in
   Ui_parts.pressable ~on_press:(fun _ -> activate ())
-    (Ui_components.with_props
-       [ Ui_components.Prop.white_space `nowrap; Ui_components.Prop.overflow `hidden ]
+    (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
        (Lui_elements.row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
           ~flex_wrap:`nowrap ~accessibility_identifier:anchor_id value_parts)))
 
