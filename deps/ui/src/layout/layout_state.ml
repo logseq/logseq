@@ -376,6 +376,7 @@ let open_in_new_workspace st payload =
 let new_workspace st = apply st L.new_workspace
 let switch_workspace st ws_id = apply st (fun l -> L.switch_workspace l ws_id)
 let close_workspace st ws_id = apply st (fun l -> L.close_workspace l ws_id)
+let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
 
 (* ---------- init ---------- *)
 

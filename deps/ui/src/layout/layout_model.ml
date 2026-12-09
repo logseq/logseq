@@ -494,6 +494,23 @@ let switch_workspace st ws_id =
   if List.exists (fun w -> w.ws_id = ws_id) st.workspaces then { st with active_ws = ws_id }
   else st
 
+(* positional reorder for drag interaction: insert the workspace before
+   [before_id] in the strip order; -1 appends past the end *)
+let reorder_workspace st ws_id before_id =
+  match List.find_opt (fun w -> w.ws_id = ws_id) st.workspaces with
+  | None -> st
+  | Some ws ->
+      let others = List.filter (fun w -> w.ws_id <> ws_id) st.workspaces in
+      let rec insert acc = function
+        | (w :: rest) when w.ws_id = before_id -> List.rev_append acc (ws :: w :: rest)
+        | w :: rest -> insert (w :: acc) rest
+        | [] -> List.rev (ws :: acc)
+      in
+      if before_id = -1 then { st with workspaces = others @ [ ws ] }
+      else if List.exists (fun w -> w.ws_id = before_id) others then
+        { st with workspaces = insert [] others }
+      else st
+
 let close_workspace st ws_id =
   match st.workspaces with
   | [ _ ] -> st (* the last workspace cannot close *)

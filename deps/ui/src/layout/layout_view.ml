@@ -484,8 +484,27 @@ let floating_overlay st (w : L.workspace) : t list =
 
 (* ---------- header workspace tabs ---------- *)
 
-(* each header tab is a workspace: click switches, × closes (except the
-   last one), + spawns a clone of the current layout *)
+(* workspace drag state lives at module level, not in per-render closures:
+   every live reorder commits a model write that re-renders the strip, and
+   a closure-born ref would reset mid-drag and kill the gesture. One drag
+   at a time is the reality of a single pointer. *)
+type ws_drag_state = {
+  mutable wd_origin : (float * float) option;
+  mutable wd_dragged : bool;
+  mutable wd_ws : int;
+  mutable wd_slots : (float * float * float * float) array option;
+  mutable wd_last_before : int;
+}
+
+let the_ws_drag = {
+  wd_origin = None; wd_dragged = false; wd_ws = 0; wd_slots = None;
+  wd_last_before = min_int;
+}
+
+(* each header tab is a workspace: click switches, drag reorders
+   (Rex-style live reorder against slots frozen at drag start), × closes
+   (except the last one), middle-click closes. The × is hover-revealed
+   like Rex: its width is always reserved so the label never shifts *)
 let workspace_tab st (w : L.workspace) ~active =
   let key = Printf.sprintf "ws-%d" w.ws_id in
   let title =
@@ -496,51 +515,117 @@ let workspace_tab st (w : L.workspace) ~active =
         truncate_title (payload_title (Pane_items.find_item l.L.leaf_id) l.L.payload)
     | [] -> "…"
   in
-  Ui_components.with_props
-    ([ Ui_components.Prop.hover_background
-         "var(--lx-gray-05, var(--ls-tertiary-background-color))"
-     ; Ui_components.Prop.overflow `hidden ]
-     @ (if active then
-          [ Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.12), 0 1px 2px rgb(0 0 0 / 0.06)" ]
-        else []))
-    (row ~key ~accessibility_identifier:key
-       ~cross:`center ~height:24 ~padding_horizontal:9 ~corner_radius:7
-       ~max_width:150 ~border_width:1
-       ~transition:"background-color 150ms ease-out, layout 150ms ease-out"
-       ~border_color:
-         (if active then "var(--ls-border-color, hsl(var(--border)))"
-          else "transparent")
-       ~background:
-         (if active then "var(--ls-primary-background-color, hsl(var(--background)))"
-          else "transparent")
-       ~on_pointer_down:(fun (_ : pointer_detail) ->
-         if not active then Layout_state.switch_workspace st w.ws_id)
-       [ text ~key:"t" ~value:title
-           ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
-           ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
-           ~transition:"color 150ms ease-out"
-           ~foreground:
-             (if active then "var(--ls-primary-text-color)"
-              else "hsl(var(--muted-foreground))")
-           []
-       ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 []
-       ; reactive
-           (fun (l : L.t) ->
-             if List.length l.L.workspaces <= 1 then box ~key:"wx-no" ~width:0 ~height:0 []
-             else
-               box ~key:"wxw" ~shrink:0. ~width:14 ~height:14
-                 [ Ui_components.icon_button ~key:"wx" ~variant:`ghost ~size:`icon
-                     ~width:14 ~height:14 ~padding:1 ~corner_radius:3
-                     ~label:(t "ui/close-tab") ~icon:(`app "x")
-                     ~foreground:"hsl(var(--muted-foreground))"
-                     ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id) [] ])
-           (Signal.value st.Layout_state.layout) ])
+  Lui_elements.scoped (fun context ->
+    let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+    let live_reorder x =
+      let commit slots =
+        (* positional insertion index from the frozen drag-start slots:
+           how many slot midpoints sit left of the cursor. Comparing an
+           index instead of a workspace identity keeps multi-position
+           drags consistent as the arrangement reshuffles underneath *)
+        let insert_at = ref 0 in
+        Array.iter (fun (tleft, _, twidth, _) ->
+          if x >= tleft +. twidth /. 2. then incr insert_at) slots;
+        let layout = Runtime.signal_get st.Layout_state.layout in
+        let others = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) layout.L.workspaces in
+        let before_id =
+          if !insert_at >= List.length others then -1
+          else (List.nth others !insert_at).L.ws_id
+        in
+        if before_id <> the_ws_drag.wd_last_before then begin
+          the_ws_drag.wd_last_before <- before_id;
+          Layout_state.reorder_workspace st w.ws_id before_id
+        end
+      in
+      match the_ws_drag.wd_slots with
+      | Some slots -> commit slots
+      | None ->
+        (* slots are the OTHER tabs' drag-start positions: the insertion
+           index counted over their midpoints maps directly onto the
+           arrangement with the dragged tab removed *)
+        let layout = Runtime.signal_get st.Layout_state.layout in
+        let others0 = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) layout.L.workspaces in
+        let tasks =
+          List.map (fun (ow : L.workspace) ->
+            Ui_services.dom_measure_rect (Printf.sprintf "ws-%d" ow.ws_id)) others0
+        in
+        Ui_effect.task ~scope:context.Lui_ui.ui_scope
+          (Ui_task.all (Array.of_list tasks))
+          ~ok:(fun slots ->
+            the_ws_drag.wd_slots <- Some slots;
+            the_ws_drag.wd_last_before <- w.ws_id;
+            commit slots)
+          ~error:(fun _ -> ())
+    in
+    Ui_components.with_props
+      [ Ui_components.Prop.overflow `hidden ]
+      (row ~key ~accessibility_identifier:key
+         ~cross:`center ~height:24 ~padding_horizontal:9 ~corner_radius:7
+         ~max_width:180
+         ~transition:"background-color 150ms ease-out, layout 150ms ease-out"
+         ~background:
+           (if active then "var(--ls-primary-background-color, hsl(var(--background)))"
+            else "transparent")
+         ~on_pointer_enter:(fun _ -> Signal.set hovered true)
+         ~on_pointer_leave:(fun _ -> Signal.set hovered false)
+         ~pointer_capture:true
+         ~on_pointer_down:(fun (d : pointer_detail) ->
+           if d.button = 0 then begin
+             (* activation on down is the Rex feel: a background tab
+                springs forward immediately and the drag can continue *)
+             if not active then Layout_state.switch_workspace st w.ws_id;
+             the_ws_drag.wd_ws <- w.ws_id;
+             the_ws_drag.wd_dragged <- false;
+             the_ws_drag.wd_slots <- None;
+             the_ws_drag.wd_last_before <- min_int;
+             the_ws_drag.wd_origin <- Some (d.x, d.y)
+           end)
+         ~on_pointer_move:(fun (d : pointer_detail) ->
+           if the_ws_drag.wd_ws = w.ws_id then begin
+             (match the_ws_drag.wd_origin with
+              | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
+                  the_ws_drag.wd_dragged <- true
+              | _ -> ());
+             if the_ws_drag.wd_dragged then live_reorder d.x
+           end)
+         ~on_pointer_up:(fun (d : pointer_detail) ->
+           if d.button = 1 then Layout_state.close_workspace st w.ws_id;
+           if d.button = 0 then begin
+             the_ws_drag.wd_origin <- None;
+             the_ws_drag.wd_ws <- 0
+           end)
+         ~on_pointer_cancel:(fun _ ->
+           the_ws_drag.wd_origin <- None;
+           the_ws_drag.wd_ws <- 0)
+         [ text ~key:"t" ~value:title
+             ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
+             ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
+             ~transition:"color 150ms ease-out"
+             ~foreground:
+               (if active then "var(--ls-primary-text-color)"
+                else "hsl(var(--muted-foreground))")
+             []
+         ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 []
+         ; reactive
+             (fun (l : L.t) hov ->
+               if List.length l.L.workspaces <= 1 then box ~key:"wx-no" ~width:0 ~height:0 []
+               else
+                 box ~key:"wxw" ~shrink:0. ~width:20 ~height:24
+                   ~main:`center ~cross:`center
+                   ~opacity:(if hov then 1.0 else 0.0)
+                   [ Ui_components.icon_button ~key:"wx" ~variant:`ghost ~size:`icon
+                       ~width:16 ~height:16 ~padding:2 ~corner_radius:4
+                       ~label:(t "ui/close-tab") ~icon:(`app "x")
+                       ~foreground:"hsl(var(--muted-foreground))"
+                       ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id) [] ])
+             (Signal.value st.Layout_state.layout)
+             (Signal.value hovered) ]))
 
 (* the workspace strip, mounted in the window header *)
 let main_tab_strip st : t =
   reactive
     (fun (layout : L.t) _gen ->
-      row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:2
+      row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:4
         ~padding_horizontal:4
         ~style_class:"ls-tab-strip"
         ~background:"var(--lx-gray-04, var(--ls-tertiary-background-color, hsl(var(--secondary))))"

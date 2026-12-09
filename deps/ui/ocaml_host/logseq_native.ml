@@ -3714,6 +3714,13 @@ let () =
   (* Same-hit free moves carry no new information — cap them the way
      native hosts do (~25/s); drags emit every move. *)
   let last_move_emit = ref (0, 0.) in
+  (* pointer enter/leave synthesis: the DOM-emulation motion path never
+     produced the lui protocol enter/leave events, so every hover-revealed
+     control (tab close buttons, block carets) stayed invisible on native.
+     Diff the enter-eligible ancestry between motions, mirroring
+     lui_pointer.move — entered nodes fire PointerEnter, departed nodes
+     fire PointerLeave *)
+  let hover_details = ref [] in
   let mods_fields (m : Input.mods) =
     [ ("shiftKey", jbool m.Input.shift)
     ; ("metaKey", jbool m.Input.meta)
@@ -3902,6 +3909,23 @@ let () =
         apply_action (Dispatch (Lui_protocol.PointerMove (captured, detail)))
       end else cancel_captured_pointer ())
       !captured_pointer;
+    (match dom_hit_path ~x ~y () with
+     | [] -> ()
+     | path ->
+       let eligible = List.filter (fun id ->
+         Lui_query.pointer_enabled store id && Lui_query.node_enabled store id
+         && Lui_query.event_supported store id (Lui_protocol.PointerEnter id)) path in
+       if eligible <> !hover_details then begin
+         List.iter (fun id ->
+           if not (List.mem id eligible) && Lui_store.mem store id
+              && Lui_query.node_enabled store id
+              && Lui_query.event_supported store id (Lui_protocol.PointerLeave id) then
+             apply_action (Dispatch (Lui_protocol.PointerLeave id))) !hover_details;
+         List.iter (fun id ->
+           if not (List.mem id !hover_details) then
+             apply_action (Dispatch (Lui_protocol.PointerEnter id))) (List.rev eligible);
+         hover_details := eligible
+       end);
     update_cursor node;
     let now = Unix.gettimeofday () in
     let last_node, last_t = !last_move_emit in
