@@ -512,6 +512,36 @@
         (is (= ["a1" "a2"] (child-titles conn a)))
         (is (= ["a2x"] (child-titles conn a2)))))))
 
+(deftest resolve-position-places-moved-blocks
+  (doseq [[position moved target parent expected]
+          [["before" ["c"] "b" "page1" ["a" "c" "b"]]
+           ["before" ["c"] "a" "page1" ["c" "a" "b"]]
+           ["before" ["c"] "a2" "a" ["a1" "c" "a2"]]
+           ["before" ["a" "b"] "c" "page1" ["a" "b" "c"]]
+           ["after" ["a"] "b" "page1" ["b" "a" "c"]]
+           ["after" ["c"] "a1" "a" ["a1" "c" "a2"]]
+           ["first-child" ["c"] "a" "a" ["c" "a1" "a2"]]
+           ["last-child" ["c"] "a" "a" ["a1" "a2" "c"]]
+           ["first-child" ["c"] "page1" "page1" ["c" "a" "b"]]
+           ["last-child" ["a"] "page1" "page1" ["b" "c" "a"]]]]
+    (testing (str "move " moved " " position " " target)
+      (let [conn (nested-outline-conn)
+            lookup (fn [title]
+                     (if (= "page1" title)
+                       (db-test/find-page-by-title @conn title)
+                       (db-test/find-block-by-content @conn title)))
+            blocks (mapv lookup moved)
+            [target' opts] (outliner-core/resolve-position @conn (lookup target) position
+                                                           (set (map :db/id blocks)))]
+        (outliner-core/move-blocks! conn blocks target' opts)
+        (is (= expected (child-titles conn (lookup parent))))))))
+
+(deftest resolve-position-rejects-sibling-positions-for-pages
+  (let [conn (nested-outline-conn)
+        page (db-test/find-page-by-title @conn "page1")]
+    (is (nil? (outliner-core/resolve-position @conn page "before")))
+    (is (nil? (outliner-core/resolve-position @conn page "after")))))
+
 (deftest move-blocks-protects-comment-blocks
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "page1"}
