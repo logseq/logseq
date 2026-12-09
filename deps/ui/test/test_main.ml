@@ -3248,6 +3248,35 @@ let test_views_query () =
     (List.exists (fun c -> c.Views_state.c_id = "logseq.property/type"
        && c.Views_state.c_name = I18n.t "property.built-in/type")
        (Views_table.build_columns inst []));
+  let ordered_inst = Views_state.make ~sched:test_sched
+      ~kind:(Views_state.KQuery {block_uuid = "ordered-property-query"})
+      ~feature:"query-result" ~owner:Wire.Nil in
+  let property ident ty order uuid =
+    Wire.Map
+      [ Wire.kw "db/ident", Wire.Keyword ident
+      ; Wire.kw "logseq.property/type", Wire.Keyword ty
+      ; Wire.kw "db/cardinality", Wire.Keyword "db.cardinality/one"
+      ; Wire.kw "block/order", Wire.String order
+      ; Wire.kw "block/uuid", Wire.Uuid uuid ]
+  in
+  let all_props = Hashtbl.create 7 in
+  List.iter (fun (ident, ty, order, uuid) ->
+    Hashtbl.replace all_props ident (property ident ty order uuid))
+    [ "user.property/label", "node", "a2", "label-prop"
+    ; "user.property/rank", "number", "a1", "rank-prop" ];
+  Views_state.update ordered_inst (fun s ->
+      { s with
+        Views_state.query_idents =
+          [ "user.property/label"; "block/page"; "user.property/rank"
+          ; "block/created-at"; "block/updated-at" ]
+      ; is_advanced = true
+      ; all_props });
+  Signal.stabilize test_sched;
+  check "advanced query columns follow property order and omit entity page"
+    (List.map (fun c -> c.Views_state.c_id)
+       (Views_table.build_columns ordered_inst [])
+     = [ "select"; "block/title"; "user.property/rank"; "user.property/label"
+       ; "block/created-at"; "block/updated-at" ]);
   check "plain-text query source becomes a full-text DSL string"
     (Views_query.parse_src "Search seed parity" = Views_query.QDsl "\"Search seed parity\"");
   check "plain-text query quoting preserves literal quotes and backslashes"
