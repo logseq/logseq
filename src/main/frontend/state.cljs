@@ -168,6 +168,8 @@
       ;; block uuids whose lazy children must mount regardless of viewport
       ;; distance (set while scrolling to an anchor target inside them)
       :ui/anchor-mount                       {}
+      ;; {:anchor-id uuid :uuids #{anchor + ancestor uuids}} while jumping to a block anchor
+      :ui/anchor-target                      nil
       :ui/file-component                     nil
       :ui/developer-mode?                    (or (= (storage/get "developer-mode") "true")
                                                  false)
