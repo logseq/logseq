@@ -774,11 +774,14 @@ let on_committed_title uuid f =
     committed_title_listeners :=
       List.filter (fun (id', _, _) -> id' <> id) !committed_title_listeners
 
-let override_title uuid title =
-  Hashtbl.replace display_overrides uuid title;
+let notify_committed_title uuid title =
   List.iter
     (fun (_, listened_uuid, f) -> if listened_uuid = uuid then f title)
     !committed_title_listeners
+
+let override_title uuid title =
+  Hashtbl.replace display_overrides uuid title;
+  notify_committed_title uuid title
 
 let retire_title_override uuid title =
   if Hashtbl.find_opt display_overrides uuid = Some title then

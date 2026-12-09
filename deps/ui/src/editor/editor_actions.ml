@@ -3572,7 +3572,14 @@ let restore_history result =
       (match Wire.map_get_uuid cursor "block-uuid" with
        | Some uuid ->
            let scope = Option.get (Wire.map_get_string cursor "scope") in
-           let* title = Ops.title_for_edit (model_title uuid) in
+           let restored =
+             match Wire.map_get_string result "block-content" with
+             | Some content ->
+                 S.notify_committed_title uuid content;
+                 content
+             | None -> model_title uuid
+           in
+           let* title = Ops.title_for_edit restored in
            if not (current ()) then Js.Promise.resolve () else
            (* Master restore-cursor!: undo prefers start-pos, redo end-pos. *)
            let caret =
