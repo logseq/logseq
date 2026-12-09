@@ -1033,12 +1033,12 @@ let () =
   let repo = "asset-upload-repo" in
   let graph_id = "graph-1" in
   let asset_uuid = fresh_uuid () in
-  let checksum = "sha-256-value" in
+  let asset_bytes = "\x01\x02\x03" in
+  let checksum = await (Crypto.sha256_hex asset_bytes) in
   let conn = asset_conn asset_uuid in
   Worker_state.set_datascript_conn repo conn;
   set_sync_config "https://sync.example.test";
   set_auth_token ();
-  let asset_bytes = "\x01\x02\x03" in
   await
     (Asset_store.write_bytes ~repo ~name:(asset_uuid ^ ".png") asset_bytes);
   let encrypted_payload =
@@ -1388,6 +1388,7 @@ let with_asset_server ?(before_get = fun _ -> ()) f =
 let () =
   with_asset_server (fun base stored ->
       let payload = String.init 256 Char.chr in
+      let checksum = await (Crypto.sha256_hex payload) in
       Hashtbl.replace stored "/binary" payload;
       (try
          let response =
@@ -1434,7 +1435,7 @@ let () =
                   await (Asset_store.write_bytes ~repo:uploader ~name:(asset_id ^ ".png") payload);
                   await_network
                     (Sync_assets.upload_remote_asset uploader (Some "graph") asset_id
-                       (Some "png") (Some "sha-256-value"));
+                       (Some "png") (Some checksum));
                   let uploaded = Hashtbl.find stored ("/assets/graph/" ^ asset_id ^ ".png") in
                   if e2ee then begin
                     check "encrypted asset upload is nonempty ciphertext"
@@ -1471,6 +1472,32 @@ let () =
                Sync_deps.ensure_graph_aes_key := previous_key;
                Worker_state.set_db_sync_config Wire.Nil))
         [ false; true ])
+
+let () =
+  let repo = "native-asset-changed-before-read" in
+  let asset_id = fresh_uuid () in
+  let graph_id = "graph" in
+  let name = asset_id ^ ".png" in
+  let path = "/assets/" ^ graph_id ^ "/" ^ name in
+  with_asset_server (fun base stored ->
+      let checksum = await (Crypto.sha256_hex "old bytes") in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ();
+      Fun.protect
+        ~finally:(fun () -> Worker_state.set_db_sync_config previous_config)
+        (fun () ->
+           await (Asset_store.write_bytes ~repo ~name "new bytes");
+           let result =
+             try
+               await_network (Sync_assets.upload_remote_asset repo (Some graph_id) asset_id
+                                (Some "png") (Some checksum));
+               None
+             with error -> Some error
+           in
+           check "native upload rejects bytes changed since the queued checksum"
+             (Option.exists (fun error -> Sync_util.ex_message error = "asset bytes do not match the queued checksum") result);
+           check "mismatched bytes never reach the remote asset store" (not (Hashtbl.mem stored path))))
 
 let () =
   let repo = "native-asset-download-with-pending-edit" in

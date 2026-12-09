@@ -11,6 +11,7 @@ veil module AssetUpload
 immutable individual requireRow : Bool
 immutable individual requireGraph : Bool
 immutable individual downloadAcknowledgesUpload : Bool
+immutable individual requireChecksum : Bool
 
 individual graph : Bool
 individual version : Bool
@@ -21,6 +22,8 @@ individual sentGraph : Bool
 individual sentVersion : Bool
 individual foreignWrite : Bool
 individual downloading : Bool
+individual sent : Bool
+individual mismatchedBody : Bool
 
 after_init {
   graph := false
@@ -32,6 +35,8 @@ after_init {
   sentVersion := false
   foreignWrite := false
   downloading := false
+  sent := false
+  mismatchedBody := false
 }
 
 action startUpload {
@@ -55,13 +60,22 @@ action replaceGraph {
   pending := true
 }
 
+action sendBody {
+  require uploading && !sent
+  let valid := !requireChecksum || sentVersion == version
+  mismatchedBody := mismatchedBody || (valid && sentVersion != version)
+  sent := valid
+  uploading := valid
+}
+
 action finishUpload {
-  require uploading
+  require uploading && sent
   let accept := pending && (!requireRow || sentVersion == version) && (!requireGraph || sentGraph == graph)
   foreignWrite := foreignWrite || (accept && sentGraph != graph)
   metadata := if accept then sentVersion else metadata
   pending := pending && !accept
   uploading := false
+  sent := false
 }
 
 action startDownload {
@@ -77,22 +91,32 @@ action finishDownload {
 
 safety [keeps_newer_operation] pending || metadata == version
 safety [only_confirms_on_own_graph] !foreignWrite
+safety [bytes_match_declared_checksum] !mismatchedBody
 
 #gen_spec
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { requireRow := false, requireGraph := true, downloadAcknowledgesUpload := false }
+#model_check interpreted {}
+  { requireRow := false, requireGraph := true, downloadAcknowledgesUpload := false, requireChecksum := true }
   (sequential := true)
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { requireRow := true, requireGraph := false, downloadAcknowledgesUpload := false }
+#model_check interpreted {}
+  { requireRow := true, requireGraph := false, downloadAcknowledgesUpload := false, requireChecksum := true }
   (sequential := true)
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { requireRow := true, requireGraph := true, downloadAcknowledgesUpload := true }
+#model_check interpreted {}
+  { requireRow := true, requireGraph := true, downloadAcknowledgesUpload := true, requireChecksum := true }
   (sequential := true)
 
-#model_check interpreted {} { requireRow := true, requireGraph := true, downloadAcknowledgesUpload := false }
+set_option veil.violationIsError false in
+#model_check interpreted {}
+  { requireRow := true, requireGraph := true, downloadAcknowledgesUpload := false, requireChecksum := false }
+  (sequential := true)
+
+#model_check interpreted {}
+  { requireRow := true, requireGraph := true, downloadAcknowledgesUpload := false, requireChecksum := true }
   (sequential := true)
 
 end AssetUpload

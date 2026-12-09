@@ -221,6 +221,15 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
                 (err "rtc.exception/read-asset-failed" "read-asset failed"))
          >>= fun asset_bytes ->
          clear_missing_asset_upload_file repo asset_id;
+         Crypto.sha256_hex asset_bytes >>= fun actual_checksum ->
+         (if actual_checksum = cs then Db_worker_effect.pure ()
+          else begin
+            Worker_log.warn "db-sync/asset-upload-checksum-mismatch"
+              [ "repo", repo; "asset-uuid", asset_id ];
+            Db_worker_effect.error
+              (err "rtc.exception/upload-asset-failed" "asset bytes do not match the queued checksum")
+          end)
+         >>= fun () ->
          let size = String.length asset_bytes in
          (match aes_key with
           | None -> Db_worker_effect.pure (asset_bytes, false)
