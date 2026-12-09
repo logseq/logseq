@@ -88,4 +88,15 @@ theorem map_use_and_creator_have_same_side {cut : Nat}
     (valid : clears cut ⟨0, 505⟩) : (0 < cut ↔ 505 < cut) :=
   same_side valid (by decide) (by decide)
 
+-- A retract of a required field must never be observed without the
+-- replacement. The claim depends on the affected entity/attribute pair,
+-- independent of whether the replacement is a datom, CAS, or map field.
+theorem required_value_is_present_at_cut {cut removed written : Nat} {pair : Span}
+    (valid : clears cut pair)
+    (removeInside : pair.first ≤ removed ∧ removed ≤ pair.last)
+    (writeInside : pair.first ≤ written ∧ written ≤ pair.last)
+    (removedBeforeCut : removed < cut) :
+    written < cut :=
+  (same_side valid removeInside writeInside).mp removedBeforeCut
+
 end ServerChunking

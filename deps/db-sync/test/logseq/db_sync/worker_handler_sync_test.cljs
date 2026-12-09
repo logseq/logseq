@@ -2554,6 +2554,54 @@
             (is (= parent (-> (d/entity @conn [:block/uuid child]) :block/parent :block/uuid)))
             (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql)))))))))
 
+(deftest tx-batch-keeps-required-attribute-replacements-in-one-chunk-test
+  (doseq [form [:cas :entity-map :reverse-map]]
+    (testing (name form)
+      (with-memory-sql
+        (fn [sql]
+          (let [conn (storage/open-conn sql)
+                page (random-uuid)
+                target (random-uuid)
+                parent (random-uuid)
+                page-ref [:block/uuid page]
+                target-ref [:block/uuid target]
+                parent-ref [:block/uuid parent]
+                block (fn [uuid title order]
+                        {:block/uuid uuid :block/title title :block/page page-ref :block/parent page-ref
+                         :block/order order :block/created-at 1 :block/updated-at 1})
+                _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
+                _ (d/transact! conn [{:block/uuid page :block/name "required replacement"
+                                      :block/title "Required replacement"}
+                                     (block target "Target" "a0")
+                                     (block parent "Destination" "a1")])
+                before (storage/get-t sql)
+                [retract replacement read-result wanted]
+                (case form
+                  :cas
+                  [[:db/retract target-ref :block/updated-at 1]
+                   [:db/cas target-ref :block/updated-at nil 2]
+                   :block/updated-at 2]
+
+                  :entity-map
+                  [[:db/retract target-ref :block/updated-at 1]
+                   {:db/id target-ref :block/updated-at 2}
+                   :block/updated-at 2]
+
+                  :reverse-map
+                  [[:db/retract target-ref :block/parent page-ref]
+                   {:db/id parent-ref :block/_parent [target-ref]}
+                   #(-> % :block/parent :block/uuid) parent])
+                items (vec (concat [retract] (large-block-insert-tx page 72) [replacement]))
+                expected (:db-after (d/with @conn items))
+                entry {:tx-id (random-uuid) :outliner-op :save-block :tx (protocol/tx->transit items)}
+                self #js {:sql sql :conn conn :schema-ready true}
+                response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                           (sync-handler/handle-tx-batch! self nil [entry] before))]
+            (is (= wanted (read-result (d/entity expected target-ref))))
+            (is (= "tx/batch/ok" (:type response)) (pr-str (dissoc response :txs)))
+            (is (= wanted (read-result (d/entity @conn target-ref))))
+            (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql)))))))))
+
 (deftest tx-batch-keeps-dependency-for-a-property-created-in-the-same-entry-test
   (doseq [schema-ops
           [(fn [id schema] [(assoc schema :db/id id)])
