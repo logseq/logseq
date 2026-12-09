@@ -323,7 +323,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                   ; box ~key:"tcx" ~shrink:0. ~width:14 ~height:14
                       [ Ui_components.icon_button ~key:"tc" ~variant:`ghost ~size:`icon
                           ~width:14 ~height:14 ~padding:1 ~corner_radius:3
-                          ~label:"Close tab" ~icon:(`app "x")
+                          ~label:(t "ui/close-tab") ~icon:(`app "x")
                           ~foreground:"hsl(var(--muted-foreground))"
                           ~on_press:(fun _ ->
                             Layout_state.close_tab st leaf.leaf_id tab.tab_id) [] ]
@@ -348,14 +348,14 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                  | Some payload ->
                      Ui_components.icon_button ~key:"act-split" ~variant:`ghost ~size:`icon
                        ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-                       ~label:"Split right" ~icon:(`app "layout-columns")
+                       ~label:(t "ui/split-right") ~icon:(`app "layout-columns")
                        ~foreground:"hsl(var(--muted-foreground))"
                        ~on_press:(fun _ ->
                          Layout_state.open_split st leaf.leaf_id L.H payload) []
                  | None -> box ~key:"act-split-x" ~width:0 ~height:0 [])
               ; Ui_components.icon_button ~key:"act-zoom" ~variant:`ghost ~size:`icon
                   ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-                  ~label:"Zoom pane"
+                  ~label:(t "ui/zoom-pane")
                   ~icon:
                     (reactive
                        (fun z ->
@@ -566,7 +566,7 @@ let rec render_node st ~main_leaf_id ~main_content node : t =
       match s.dir with
       | L.H ->
           split ~key:(Printf.sprintf "sp-%d" s.split_id) ~grow:1. ~min_height:0
-            ~gap:6 ~resize_handle_width:8 ~resize_handle_offset:0.5
+            ~gap:6 ~resize_handle_width:14 ~resize_handle_offset:0.5
             ~sizing:(Fraction s.ratio) ~motion:split_motion
             ~on_resize:(fun ratio -> Layout_state.set_ratio st s.split_id ratio)
             (render_node st ~main_leaf_id ~main_content s.L.a)

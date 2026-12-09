@@ -47,7 +47,7 @@ let persist_now st =
 let persist_dirty = ref false
 let persist_scheduled = ref false
 
-let rec persist st =
+let persist st =
   match st.repo with
   | Some _ when st.restore_pending = false ->
       persist_dirty := true;
