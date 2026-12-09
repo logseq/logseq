@@ -546,7 +546,6 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
               Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~main:`start
                 ~label
                 ~on_press:(fun _ ->
-                  if initial=None then P.close_all ();
                   set_clause (Some {V.c_prop=ident;c_op=op;c_val=Some (W.Keyword "empty")}))
                 [Ui_components.with_props
                    [Ui_components.Prop.opacity 0.75;Ui_components.Prop.hover_opacity 1.]
