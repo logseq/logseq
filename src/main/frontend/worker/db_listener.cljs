@@ -84,7 +84,7 @@
                           (:db/id %))) blocks)})
 
 (defn- canonical-replacements
-  [{:keys [db-after tx-data]}]
+  [{:keys [db-after tx-data]} affected-keys]
   (let [block-uuids (into []
                           (comp
                            (filter #(and (:added %) (= :block/tx-id (:a %))))
@@ -96,13 +96,17 @@
                            (comp
                             (filter #(= :block/parent (:a %)))
                             (keep #(some-> (d/entity db-after (:v %)) :block/uuid)))
-                           tx-data)]
-    (:blocks (block-handler/canonical-blocks db-after (into block-uuids parent-uuids)))))
+                           tx-data)
+        history-owner-uuids (keep (fn [[tag block-uuid]]
+                                    (when (= :task-time tag) block-uuid))
+                                  affected-keys)]
+    (:blocks (block-handler/canonical-blocks
+              db-after (into #{} cat [block-uuids parent-uuids history-owner-uuids])))))
 
 (defn- build-render-delta
   [repo {:keys [db-after tx-meta] :as tx-report}
    {:keys [affected-keys deleted-block-uuids]}]
-  (let [blocks (canonical-replacements tx-report)
+  (let [blocks (canonical-replacements tx-report affected-keys)
         deleted-block-uuids (reduce disj deleted-block-uuids (keys blocks))]
     (render-delta/build
      {:graph-id repo

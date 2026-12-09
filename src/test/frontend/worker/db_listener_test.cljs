@@ -5,6 +5,7 @@
             [frontend.worker.markdown-mirror :as markdown-mirror]
             [frontend.worker.pipeline :as worker-pipeline]
             [frontend.worker.platform :as platform]
+            [frontend.worker.render-affected-keys :as render-affected-keys]
             [frontend.worker.render-delta :as render-delta]
             [frontend.worker.search :as search]
             [frontend.worker.shared-service :as shared-service]
@@ -217,8 +218,33 @@
         report (d/transact! conn [[:db/add block-id :block/tx-id 1]
                                   [:db.fn/retractEntity block-id]])]
     (is (= {}
-           (#'db-listener/canonical-replacements report))
+           (#'db-listener/canonical-replacements report #{}))
         "A tx-id datom must not publish an entity absent from db-after.")))
+
+(deftest history-only-transactions-refresh-the-owning-block-test
+  (let [conn (db-test/create-conn)
+        block-uuid (random-uuid)
+        history-uuid (random-uuid)
+        _ (d/transact! conn [{:block/uuid block-uuid
+                              :block/title "Example"
+                              :block/tx-id 1}])
+        added (d/transact! conn [{:block/uuid history-uuid
+                                  :block/created-at 1000
+                                  :logseq.property.history/block [:block/uuid block-uuid]
+                                  :logseq.property.history/property :logseq.property/priority
+                                  :logseq.property.history/ref-value :logseq.property/priority.high}])
+        removed (d/transact! conn [[:db.fn/retractEntity [:block/uuid history-uuid]]])
+        owner-after (fn [report]
+                      (get-in (#'db-listener/build-render-delta
+                               "repo" report
+                               {:affected-keys (render-affected-keys/affected-keys report)
+                                :deleted-block-uuids #{}})
+                              [:blocks block-uuid]))]
+    (is (= [1 1000] ((juxt :block/tx-id
+                           #(get-in % [:block.temp/history-summary :latest-created-at]))
+                     (owner-after added))))
+    (is (= {:block/tx-id 1} (select-keys (owner-after removed)
+                                        [:block/tx-id :block.temp/history-summary])))))
 
 (deftest canonical-replacements-override-same-uuid-tombstones-test
   (let [conn (db-test/create-conn)
