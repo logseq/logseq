@@ -14259,6 +14259,48 @@ let test_changed_discards_previous_revision_checksum () =
       check "same-watermark notification preserves the paired checksum"
         (Sync_apply.latest_remote_checksum test_repo = Some "fedcba9876543210"))
 
+let test_reopen_recomputes_legacy_checksum_at_current_commit () =
+  preserve_state (fun () ->
+      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          ignore (Datascript.transact_conn conn
+            [ Add (Entity_id parent.id, "block/title", String "中文🙂") ]);
+          let db = Conn.db conn in
+          let legacy = "eb6b4d339cd4f3f7" in
+          let store = Sync_client_op.store test_repo in
+          Sqlite.exec store ~sql:"delete from sync_meta where key = 'db-sync/checksum-format'" ~bind:[||];
+          Sync_client_op.set_meta store "db-sync/checksum" legacy;
+          Sync_client_op.set_meta store "db-sync/checksum-covered-tx" (string_of_int db.max_tx);
+          Sync_client.reconcile_local_checksum test_repo conn;
+          Alcotest.(check (option string)) "reopen refreshes checksum at the same commit"
+            (Some (Db_sync_checksum.recompute_checksum db))
+            (Sync_client_op.get_local_checksum test_repo)))
+
+let test_checksum_and_covered_commit_write_atomically () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let old_checksum = "0123456789abcdef" in
+          Sync_client_op.update_local_checksum test_repo old_checksum 1;
+          Sqlite.exec ops
+            ~sql:{|create trigger reject_checksum_checkpoint
+                   before update on sync_meta
+                   when new.key = 'db-sync/checksum-covered-tx'
+                   begin select raise(abort, 'injected checkpoint write failure'); end|}
+            ~bind:[||];
+          let failed =
+            try
+              Sync_client_op.update_local_checksum test_repo "fedcba9876543210" 2;
+              false
+            with _ -> true
+          in
+          check "checkpoint write failed" failed;
+          Alcotest.(check (option string)) "old checksum survives rejected write"
+            (Some old_checksum) (Sync_client_op.get_local_checksum test_repo);
+          check "old covered commit survives rejected write"
+            (Sync_client_op.get_local_checksum_covered_tx test_repo = Some 1)))
+
 (* cljs checksum-eligible-entity? reads raw datom values: tag membership
    checks (:v tag-datom) against the class eid set — a literal keyword tag
    value never matches — and (not (:v built-in?-datom)) treats only
@@ -14392,10 +14434,11 @@ let test_reopened_graph_keeps_max_tx_of_pipeline_transaction () =
              | Some e -> Ldb.value e "block/title" = Some (String "edited")
              | None -> false);
           with_datascript_conns reopened (Some ops) (fun () ->
-              Sync_client_op.update_local_checksum test_repo "stale" max_tx;
+              let current_format_checksum = "0123456789abcdef" in
+              Sync_client_op.update_local_checksum test_repo current_format_checksum max_tx;
               Sync_client.reconcile_local_checksum test_repo reopened;
               check "stored checksum still covers the reopened graph"
-                (Sync_client_op.get_local_checksum test_repo = Some "stale"))))
+                (Sync_client_op.get_local_checksum test_repo = Some current_format_checksum))))
 
 (* The display projection reads the server conn's storage pages lazily
    (each PSet carries its own set_storage) but must never reach a
@@ -16047,6 +16090,10 @@ let () =
             test_checksum_counts_entity_with_two_uuid_datoms
         ; Alcotest.test_case "checksum-keeps-its-remote-watermark" `Quick
             test_changed_discards_previous_revision_checksum
+        ; Alcotest.test_case "reopen-recomputes-legacy-checksum" `Quick
+            test_reopen_recomputes_legacy_checksum_at_current_commit
+        ; Alcotest.test_case "checksum-checkpoint-write-is-atomic" `Quick
+            test_checksum_and_covered_commit_write_atomically
         ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
             test_checksum_follows_tag_eligibility_after_ident_change ] )
     ; ( "sync-failure-recovery"

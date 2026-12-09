@@ -38,25 +38,28 @@ let update_local_sync_checksum repo (tx_report : tx_report) : unit =
   if
     Sync_state.has_client_ops_conn repo && graph_remote tx_report.db_after
   then begin
+    let already_exempted = Sync_client_op.checksum_exempted repo in
     if checksum_exempt then Sync_client_op.mark_checksum_exempted repo;
-    (* cljs reads the stored checksum only when the graph was already
-       remote, so a graph that just became remote anchors on a full
-       checksum instead of deltas on an empty base. *)
+    (* Use deltas only with an anchor covering the input graph image.
+       Exempted graphs retain their server checksum across local purges. *)
     let current_checksum =
-      if graph_remote tx_report.db_before then
+      if graph_remote tx_report.db_before
+         && (already_exempted
+             || (Sync_client_op.has_current_checksum_format repo
+                 && Sync_client_op.get_local_checksum_covered_tx repo
+                    = Some tx_report.db_before.max_tx))
+      then
         Sync_client_op.get_local_checksum repo
       else None
     in
     let new_checksum =
       try
-        if checksum_exempt && current_checksum = None then
-          (* an exempt tx with no stored anchor: the [] delta would
-             short-circuit update_checksum into storing "". Anchor on the
-             pre-tx image instead — same value the anchor branch computes *)
-          Db_sync_checksum.recompute_checksum tx_report.db_before
-        else
-          Db_sync_checksum.update_checksum
-            (Option.value current_checksum ~default:"")
+        match current_checksum with
+        | None ->
+          Db_sync_checksum.recompute_checksum
+            (if checksum_exempt then tx_report.db_before else tx_report.db_after)
+        | Some checksum ->
+          Db_sync_checksum.update_checksum checksum
             ~db_before:tx_report.db_before ~db_after:tx_report.db_after
             ~tx_data:(if checksum_exempt then [] else tx_report.tx_data)
       with Invalid_argument _ ->
@@ -129,39 +132,25 @@ let reconcile_local_checksum repo conn =
     let checksum = Sync_client_op.get_local_checksum repo in
     let covered_tx = Sync_client_op.get_local_checksum_covered_tx repo in
     let current_tx = (Datascript.db conn).max_tx in
-    (match checksum with
-     | Some stored when covered_tx <> Some current_tx ->
-         if Sync_client_op.checksum_exempted repo then
-           (* the stored value is a server image a local recompute cannot
-              reproduce (gc'd ghosts are absent locally). covered_tx
-              trails because the last commit had no counted deltas —
-              advance it without overwriting the checksum *)
-           begin
-             Worker_log.info "db-sync/checksum-heal-skipped-exempt"
-               [ "repo", repo ; "covered-tx",
-                 (match covered_tx with
-                  | Some t -> string_of_int t
-                  | None -> "nil")
-               ; "current-tx", string_of_int current_tx ];
-             Sync_client_op.update_local_checksum repo stored current_tx
-           end
-         else begin
-           let recomputed =
-             Db_sync_checksum.recompute_checksum (Datascript.db conn)
-           in
-           if Some recomputed <> checksum then
-             Worker_log.info "db-sync/checksum-healed-on-open"
-               [ "repo", repo
-               ; "stored-checksum", Option.value checksum ~default:""
-               ; "recomputed-checksum", recomputed
-               ; "covered-tx",
-                 (match covered_tx with
-                  | Some t -> string_of_int t
-                  | None -> "nil")
-               ; "current-tx", string_of_int current_tx ];
-           Sync_client_op.update_local_checksum repo recomputed current_tx
-         end
-     | _ -> ())
+    if Sync_client_op.checksum_exempted repo then begin
+      (* The checksum includes server entities removed by local maintenance. *)
+      if covered_tx <> Some current_tx then
+        Option.iter
+          (fun stored -> Sync_client_op.update_local_checksum repo stored current_tx)
+          checksum
+    end else if covered_tx <> Some current_tx
+                || not (Sync_client_op.has_current_checksum_format repo)
+                || not (Option.exists Db_sync_checksum.valid_checksum checksum)
+    then begin
+      let recomputed = Db_sync_checksum.recompute_checksum (Datascript.db conn) in
+      if Some recomputed <> checksum then
+        Worker_log.info "db-sync/checksum-healed-on-open"
+          [ "repo", repo
+          ; "stored-checksum", Option.value checksum ~default:""
+          ; "recomputed-checksum", recomputed
+          ; "current-tx", string_of_int current_tx ];
+      Sync_client_op.update_local_checksum repo recomputed current_tx
+    end
   end
 
 let broadcast_rtc_state (client : Sync_state.client option) : unit =

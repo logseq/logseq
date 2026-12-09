@@ -193,10 +193,18 @@ let reset_local_tx repo = set_meta (store repo) "local-tx" "0"
    to the client-ops sqlite file, separate from the graph store, so
    process death between the two writes leaves it stale; the covered
    commit lets graph open detect that and recompute. *)
+let checksum_format = "1"
+
+let has_current_checksum_format repo =
+  get_meta (store repo) "db-sync/checksum-format" = Some checksum_format
+
 let update_local_checksum repo checksum covered_tx =
-  let st = store repo in
-  set_meta st "db-sync/checksum" checksum;
-  set_meta st "db-sync/checksum-covered-tx" (string_of_int covered_tx)
+  run (store repo)
+    "insert into sync_meta (key, value) values (?, ?), (?, ?), (?, ?)
+     on conflict(key) do update set value = excluded.value"
+    [ text "db-sync/checksum"; text checksum
+    ; text "db-sync/checksum-covered-tx"; text (string_of_int covered_tx)
+    ; text "db-sync/checksum-format"; text checksum_format ]
 
 let get_local_checksum repo = get_meta (store repo) "db-sync/checksum"
 
