@@ -1202,52 +1202,6 @@ let filter_of_name = function
   | "current-page" -> Some G_current_page
   | _ -> None
 
-let save_last_search (svs : Svs.t) (v : view) =
-  let repo = Option.value (svs.Svs.repo ()) ~default:"__no-repo__" in
-  let entry =
-    Json.Obj
-      [ "query", Json.Str v.input
-      ; ( "filter-group"
-        , (match Option.bind v.filter filter_name with
-           | Some s -> Json.Str s
-           | None -> Json.Null) )
-      ; "updated-at", Json.Num (svs.Svs.now_ms ()) ]
-  in
-  let map =
-    match Ui_services.storage_get last_search_key with
-    | Some s -> (
-        try
-          match Json.get_obj (Json.decode s) with
-          | Some o -> o
-          | None -> []
-        with _ -> [])
-    | None -> []
-  in
-  let map = (repo, entry) :: List.remove_assoc repo map in
-  Ui_services.storage_set last_search_key (Json.encode (Json.Obj map))
-
-let load_last_search (svs : Svs.t) : (string * group_id option) option =
-  let repo = Option.value (svs.Svs.repo ()) ~default:"__no-repo__" in
-  match Ui_services.storage_get last_search_key with
-  | None -> None
-  | Some s -> (
-      try
-        match Json.member repo (Json.decode s) with
-        | Some eo -> (
-            let q =
-              match Json.member "query" eo with
-              | Some (Json.Str s) -> s
-              | _ -> ""
-            in
-            let fg =
-              match Json.member "filter-group" eo with
-              | Some (Json.Str s) -> filter_of_name s
-              | _ -> None
-            in
-            Some (q, fg))
-        | None -> None
-      with _ -> None)
-
 let cancel_requests st =
   st.composing := false;
   ignore (Ui_effect.issue st.req);
@@ -1264,19 +1218,18 @@ let open_palette ?(move = false) st =
      in one batch, which the store/dom replay cannot survive *)
   let svs = st.svs in
   let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
-  let saved = if move then None else load_last_search svs in
+  (* every open starts empty — a restored query reads as stale state
+     and risks opening the wrong page *)
   set_in st (fun v ->
           { v with groups = []; hl = -1; recents = []; files = []
-          ; input = (match saved with Some (q, _) -> q | None -> "")
+          ; input = ""
           ; move_mode = move
           ; mouse = false
           ; edited = false
           ; filter_results = None
           (* cljs move-selected-blocks opens via go-to-search! :nodes,
              which pins the nodes filter — keeps recents/filters out *)
-          ; filter =
-              (if move then Some G_nodes
-               else match saved with Some (_, g) -> g | None -> None)
+          ; filter = (if move then Some G_nodes else None)
           ; tip
           ; persist = true });
   set_in st (fun v -> { v with open_ = true });
@@ -1293,16 +1246,6 @@ let open_palette ?(move = false) st =
 
 let close st =
   cancel_requests st;
-  let v = get st in
-  (* cljs persist-cmdk-query-state! runs on unmount and every committed
-     action; move mode is outside the default context. A command-palette
-     session (persist = false) must not overwrite the last real search
-     with its forced Commands filter. Embedded searches intentionally
-     never write the modal's saved query, including committed actions. A
-     command dispatched while the modal is already closed must not rewrite
-     that saved query either. *)
-  if v.open_ && v.persist && not v.move_mode && not v.sidebar then
-    save_last_search st.svs v;
   set_in st (fun v -> { v with open_ = v.sidebar; persist = not v.sidebar })
 
 let clear_filter st =
