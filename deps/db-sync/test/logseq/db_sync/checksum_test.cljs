@@ -96,6 +96,21 @@
     (is (not= "0000000000000000" initial))
     (is (= "0000000000000000" (:checksum renamed)))))
 
+(deftest checksum-uses-content-checksum-of-offloaded-title-test
+  (let [u (uuid "0180a55d-0000-7000-0000-000000000001")
+        base (d/db-with (d/empty-db db-schema/schema) [{:db/id 1 :block/uuid u :block/name "page"}])
+        stored (assert-incremental=full!
+                base (checksum/recompute-checksum base)
+                [[:db/add 1 :block/title ""]
+                 [:db/add 1 :logseq.property.sync/large-title-object
+                  {:asset-type "txt" :asset-uuid "title-1" :title-checksum "94521b08dcca334a"}]])
+        next-title (assert-incremental=full!
+                    (:db stored) (:checksum stored)
+                    [[:db/add 1 :logseq.property.sync/large-title-object
+                      {:asset-type "txt" :asset-uuid "title-2" :title-checksum "94521b08dcca334b"}]])]
+    (is (= "520f1b407ce46f48" (:checksum stored)))
+    (is (not= (:checksum stored) (:checksum next-title)))))
+
 (deftest incremental-checksum-matches-recompute-on-rebased-retract-entity-log-repro-test
   (testing "incremental checksum should equal full recompute on rebased retract-entity replay payload"
     (let [{:keys [db-before db-after tx-data]} (load-rebased-retract-checksum-fixture)

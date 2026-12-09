@@ -126,22 +126,6 @@ let normalize_checksum_value db attr (v : value) : value =
   | "block/page", Ref eid -> Option.value (get_block_uuid db eid) ~default:Nil
   | _ -> v
 
-let entity_values db eid e2ee : (string * value) list =
-  let attrs = relevant_attrs e2ee in
-  List.of_seq (datoms db Eavt ~e:eid ())
-  |> List.filter_map (fun (d : datom) ->
-         if List.mem d.a attrs then
-           let v =
-             match d.a with
-             | "block/parent" | "block/page" ->
-                 (match d.v with
-                  | Ref e -> Option.value (get_block_uuid db e) ~default:Nil
-                  | _ -> Nil)
-             | _ -> d.v
-           in
-           Some (d.a, v)
-         else None)
-
 (* cljs page-tag-eids: tag eids ldb/page? looks for. *)
 let page_tag_eids (db : db) : entity_id list =
   List.filter_map
@@ -153,6 +137,65 @@ let first_datom_v db eid attr : value option =
   match find_datom db Eavt ~e:eid ~a:attr () with
   | Some d -> Some d.v
   | None -> None
+
+let large_title_object_attr = "logseq.property.sync/large-title-object"
+let large_title_byte_limit = 4096
+
+let oversized_title title =
+  let length = String.length title in
+  if length > large_title_byte_limit then true
+  else if length * 3 <= large_title_byte_limit then false
+  else
+    let units = Unicode.utf16_units title in
+    let rec loop i bytes =
+      if bytes > large_title_byte_limit then true
+      else if i = Array.length units then false
+      else
+        let u = units.(i) in
+        if u < 0x80 then loop (i + 1) (bytes + 1)
+        else if u < 0x800 then loop (i + 1) (bytes + 2)
+        else if u >= 0xD800 && u <= 0xDBFF && i + 1 < Array.length units
+                && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF
+        then loop (i + 2) (bytes + 4)
+        else loop (i + 1) (bytes + 3)
+    in
+    loop 0 0
+
+let title_checksum title =
+  digest_string (fnv_offset, djb_offset) title |> checksum_of_state
+
+let checksum_title db eid value =
+  match value with
+  | String title when title = "" || oversized_title title ->
+      (match first_datom_v db eid large_title_object_attr with
+       | Some (Map fields)
+         when List.assoc_opt (Keyword "asset-type") fields = Some (String "txt") ->
+           (match List.assoc_opt (Keyword "title-checksum") fields with
+            | Some (String checksum)
+              when valid_checksum checksum
+                   && (title = "" || title_checksum title = checksum) ->
+                Keyword ("logseq.sync.large-title/" ^ checksum)
+            | None -> String ""
+            | _ -> value)
+       | _ -> value)
+  | _ -> value
+
+let entity_values db eid e2ee : (string * value) list =
+  let attrs = relevant_attrs e2ee in
+  List.of_seq (datoms db Eavt ~e:eid ())
+  |> List.filter_map (fun (d : datom) ->
+         if List.mem d.a attrs then
+           let v =
+             match d.a with
+             | "block/parent" | "block/page" ->
+                 (match d.v with
+                  | Ref e -> Option.value (get_block_uuid db e) ~default:Nil
+                  | _ -> Nil)
+             | "block/title" -> checksum_title db eid d.v
+             | _ -> d.v
+           in
+           Some (d.a, v)
+         else None)
 
 (* cljs checksum-eligible-entity? — callers that check eligibility on many
    entities pass a per-db [tag_eids]; the two-arity form (cljs 2-arity,
@@ -208,7 +251,9 @@ let entity_checksum_tuples db eid e2ee : Tuple_set.t =
            (fun acc (d : datom) ->
               if List.mem d.a attrs then
                 Tuple_set.add
-                  (entity_uuid, d.a, normalize_checksum_value db d.a d.v)
+                  (entity_uuid, d.a,
+                   if d.a = "block/title" then checksum_title db eid d.v
+                   else normalize_checksum_value db d.a d.v)
                   acc
               else acc)
            Tuple_set.empty

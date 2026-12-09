@@ -196,21 +196,23 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
 (* <prepare-upload-temp-sqlite! *)
 let prepare_upload_temp_sqlite repo graph_id (source_conn : conn)
     ~(aes_key : Wire.t) ~(update_progress : Wire.t -> unit)
-    : Sqlite.db Db_worker_effect.t =
-  let schema = Datascript.schema (Conn.db source_conn) in
+    : (Sqlite.db * conn) Db_worker_effect.t =
+  let source_db = Conn.db source_conn in
+  let schema = Datascript.schema source_db in
   Sync_temp_sqlite.create_temp_sqlite_conn schema [] >>= fun (db, conn) ->
   let datoms_seq () =
-    datoms (Conn.db source_conn) Eavt ()
+    datoms source_db Eavt ()
     |> Seq.filter (fun (d : datom) -> not (snapshot_local_only_attr d.a))
   in
-  let large_title_eids =
-    datoms_seq ()
-    |> Seq.filter_map (fun (d : datom) ->
-           if Sync_large_title.large_title_datom d then Some d.e else None)
-    |> List.of_seq
+  let total, large_title_eids =
+    Seq.fold_left
+      (fun (count, eids) (d : datom) ->
+         count + 1,
+         if Sync_large_title.large_title_datom d then d.e :: eids else eids)
+      (0, []) (datoms_seq ())
   in
   Sync_large_title.process_upload_datoms_in_batches (datoms_seq ())
-    ~total:(Seq.length (datoms_seq ()))
+    ~total
     ~batch_size:upload_prepare_datoms_batch_size
     ~process_batch:
       (fun batch ->
@@ -279,7 +281,29 @@ let prepare_upload_temp_sqlite repo graph_id (source_conn : conn)
                        Printf.sprintf "Preparing %d/%d" processed total
                    | _ ->
                        Printf.sprintf "Encrypting %d/%d" processed total) ]))
-  >>= fun () -> Db_worker_effect.pure db
+  >>= fun () -> Db_worker_effect.pure (db, conn)
+
+let remember_snapshot_title_objects (source : conn) (snapshot : db) =
+  let source_db = Conn.db source in
+  let tx =
+    Sync_large_title.large_title_object_datoms snapshot
+    |> Seq.filter_map (fun (object_datom : datom) ->
+        match
+          Db_sync_checksum.block_uuid_str snapshot object_datom.e,
+          Db_sync_checksum.block_uuid_str source_db object_datom.e,
+          Db_sync_checksum.first_datom_v source_db object_datom.e "block/title",
+          Sync_large_title.value_attr object_datom.v "title-checksum"
+        with
+        | Some expected, Some current, Some (String title), Some (String digest)
+          when expected = current && Db_sync_checksum.title_checksum title = digest ->
+            Some (Add (Entity_id object_datom.e, object_datom.a, object_datom.v))
+        | _ -> None)
+    |> List.of_seq
+  in
+  if tx <> [] then
+    ignore
+      (Datascript.transact_conn source tx
+         ~tx_meta:[ "rtc-tx?", Bool true; "persist-op?", Bool false ])
 
 (* cljs normalize-graph-e2ee? : (if (nil? g) true (true? g)) *)
 let normalize_graph_e2ee (v : Wire.t) : bool =
@@ -537,16 +561,6 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
                 ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
        | _ -> Db_worker_effect.pure ())
       >>= fun () ->
-      let snapshot_checksum =
-        Db_sync_checksum.recompute_checksum (Conn.db source_conn)
-      in
-      (* clear before the fresh-image anchor lands: dying in between
-         leaves flag=0 + the old checksum, which reconcile-on-open
-         recomputes into the right value — clearing after would pin
-         flag=1 to a fresh image and silence heal/drift forever *)
-      Sync_client_op.clear_checksum_exempted repo;
-      Sync_client_op.update_local_checksum repo snapshot_checksum
-        (Conn.db source_conn).max_tx;
       update_upload_progress
         (Wire.Map
            [ Wire.Keyword "sub-type", Wire.Keyword "upload-progress"
@@ -556,8 +570,10 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
       Db_worker_effect.finally
         (prepare_upload_temp_sqlite repo graph_id source_conn ~aes_key
            ~update_progress:update_upload_progress
-         >>= fun temp_db ->
+         >>= fun (temp_db, snapshot_conn) ->
          temp_db_ref := Some temp_db;
+         let snapshot = Conn.db snapshot_conn in
+         let snapshot_checksum = Db_sync_checksum.recompute_checksum snapshot in
          let total_rows = count_kvs_rows temp_db in
          let last_addr = ref (-1) in
          let first_batch = ref true in
@@ -570,6 +586,10 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
            in
            match rows with
            | [] ->
+               Sync_client_op.clear_checksum_exempted repo;
+               remember_snapshot_title_objects source_conn snapshot;
+               Sync_client_op.update_local_checksum repo snapshot_checksum
+                 (Conn.db source_conn).max_tx;
                ignore (Sync_replay.clear_pending_txs repo);
                Sync_client_op.reset_local_tx repo;
                Sync_client_op.add_all_exists_asset_as_ops repo;

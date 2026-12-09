@@ -3829,7 +3829,7 @@ let test_graph_becoming_remote_starts_from_full_checksum () =
    stale stored one left by local edits. cljs stubs the temp-sqlite +
    network fns; the native port runs the real temp-sqlite path and stubs
    the http layer via Sync_deps.fetch_json. *)
-let test_upload_after_local_edits_stores_and_sends_full_checksum () =
+let test_upload_after_local_edits_stores_and_sends_full_checksum ~title () =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
       let graph_id = fresh_uuid () in
@@ -3845,7 +3845,7 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum () =
           ignore
             (Db_transact.transact conn
                [ db_add (Wire.Int parent.id) "block/title"
-                   (Wire.String "local edit before upload")
+                   (Wire.String title)
                ; Wire.Map
                    [ Wire.Keyword "db/ident"
                    , Wire.Keyword "logseq.kv/graph-rtc-e2ee?"
@@ -3871,7 +3871,20 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum () =
                           [ "graph-id", Wire.String graph_id
                           ; "graph-e2ee?", Wire.Bool false ]
                     else wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ]));
-          ignore (await_task (Sync_upload.upload_graph test_repo));
+          let upload () = ignore (await_task (Sync_upload.upload_graph test_repo)) in
+          if Db_sync_checksum.oversized_title title then begin
+            Native_test_hooks.install_http
+              ~send:(fun (req : Native_test_hooks.http_req) ->
+                check "asset upload carries the original title" (req.body = Some title);
+                Db_worker_effect.pure
+                  { Native_test_hooks.status = 200; headers = []; body = "" })
+              ~send_binary:(fun _ -> Db_worker_effect.pure "");
+            Fun.protect upload ~finally:Native_test_hooks.restore_http;
+            check "confirmed graph retains the uploaded object reference"
+              (Option.is_some
+                (Db_sync_checksum.first_datom_v (Conn.db conn) parent.id
+                   Sync_large_title.large_title_object_attr))
+          end else upload ();
           let recomputed =
             Db_sync_checksum.recompute_checksum (Datascript.db conn)
           in
@@ -11922,6 +11935,34 @@ let test_rehydrate_large_title () =
                  (Ldb.value block' "block/title"
                   = Some (String "rehydrated-title"))))
 
+let test_offloaded_title_checksum_survives_hydration () =
+  let title = String.make 4101 'a' in
+  let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
+  let e = Entity_id 1 in
+  let attr = Sync_large_title.large_title_object_attr in
+  let marker = Map [ Keyword "asset-type", String "txt"
+                   ; Keyword "asset-uuid", String "title-1"
+                   ; Keyword "title-checksum", String (Db_sync_checksum.title_checksum title) ] in
+  let base = Datascript.empty_db ~schema:(Db_schema.schema ()) ()
+      |> Datascript.db_with [ Add (e, "block/uuid", uuid); Add (e, "block/name", String "page") ] in
+  let offload = Datascript.with_tx base [ Add (e, "block/title", String ""); Add (e, attr, marker) ] in
+  let check_digest label expected (tx : tx_report) =
+    let recomputed = Db_sync_checksum.recompute_checksum tx.db_after in
+    let incremental =
+      Db_sync_checksum.update_checksum (Db_sync_checksum.recompute_checksum tx.db_before)
+        ~db_before:tx.db_before ~db_after:tx.db_after ~tx_data:tx.tx_data
+    in
+    Alcotest.(check string) (label ^ " recompute") expected recomputed;
+    Alcotest.(check string) (label ^ " incremental") expected incremental
+  in
+  check_digest "server snapshot" "520f1b407ce46f48" offload;
+  check_digest "hydrated client" "520f1b407ce46f48"
+    (Datascript.with_tx offload.db_after [ Add (e, "block/title", String title) ]);
+  let legacy = Datascript.db_with [ Add (e, attr, Sync_large_title.large_title_object "old" "txt") ]
+      offload.db_after in
+  check_digest "legacy hydrated client" (Db_sync_checksum.recompute_checksum legacy)
+    (Datascript.with_tx legacy [ Add (e, "block/title", String title) ])
+
 (* cljs rehydrate-large-title-tempid-test *)
 let test_rehydrate_large_title_tempid () =
   preserve_state (fun () ->
@@ -16096,6 +16137,12 @@ let () =
             test_checksum_and_covered_commit_write_atomically
         ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
             test_checksum_follows_tag_eligibility_after_ident_change ] )
+    ; ( "large-title-invariants"
+      , [ Alcotest.test_case "offloaded-title-checksum-survives-hydration" `Quick
+            test_offloaded_title_checksum_survives_hydration
+        ; Alcotest.test_case "snapshot-checksum-matches-offloaded-title" `Quick
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~title:(String.make 4101 'a')) ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits
@@ -16328,7 +16375,8 @@ let () =
         ; Alcotest.test_case
             "upload-after-local-edits-stores-and-sends-full-checksum"
             `Quick
-            test_upload_after_local_edits_stores_and_sends_full_checksum
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~title:"local edit before upload")
         ; Alcotest.test_case
             "local-checksum-ignores-aborted-batch-transact"
             `Quick test_local_checksum_ignores_aborted_batch_transact

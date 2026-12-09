@@ -6,19 +6,13 @@ open Db_worker_effect.Infix
 
 module Int_set = Set.Make (Int)
 
-let large_title_byte_limit = 4096
 let large_title_asset_type = "txt"
-let large_title_object_attr = "logseq.property.sync/large-title-object"
-
-let utf8_byte_length (v : value) : int option =
-  match v with
-  | String s -> Some (String.length s)
-  | _ -> None
+let large_title_object_attr = Db_sync_checksum.large_title_object_attr
 
 let large_title (v : value) : bool =
-  match utf8_byte_length v with
-  | Some n -> n > large_title_byte_limit
-  | None -> false
+  match v with
+  | String title -> Db_sync_checksum.oversized_title title
+  | _ -> false
 
 let large_title_datom (d : datom) : bool =
   d.a = "block/title" && large_title d.v
@@ -131,8 +125,15 @@ let upload_large_title ~repo ~graph_id ~title ~(aes_key : Wire.t)
     ; body = Some payload }
   >>= fun (resp : Http.response) ->
   if resp.status >= 200 && resp.status < 300 then
-    Db_worker_effect.pure
-      (large_title_object_wire asset_uuid large_title_asset_type)
+    let object_ref = large_title_object_wire asset_uuid large_title_asset_type in
+    let object_ref =
+      if aes_key = Wire.Nil then
+        Wire.Map
+          ((Wire.Keyword "title-checksum", Wire.String (Db_sync_checksum.title_checksum title))
+           :: Wire.as_map object_ref)
+      else object_ref
+    in
+    Db_worker_effect.pure object_ref
   else
     Sync_util.fail_fast "db-sync/large-title-upload-failed"
       (Wire.Map
@@ -210,7 +211,7 @@ let offload_large_titles (tx_data : Wire.t list)
             | op :: e :: a :: (Wire.String title as v) :: _
               when op = Wire.Keyword "db/add"
                    && a = Wire.Keyword "block/title"
-                   && String.length title > large_title_byte_limit ->
+                   && Db_sync_checksum.oversized_title title ->
                 ignore v;
                 upload_fn title >>= fun obj ->
                 let placeholder = assoc_datom_value item (Wire.String "") in

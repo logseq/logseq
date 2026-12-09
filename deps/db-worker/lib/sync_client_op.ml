@@ -193,7 +193,7 @@ let reset_local_tx repo = set_meta (store repo) "local-tx" "0"
    to the client-ops sqlite file, separate from the graph store, so
    process death between the two writes leaves it stale; the covered
    commit lets graph open detect that and recompute. *)
-let checksum_format = "1"
+let checksum_format = "2"
 
 let has_current_checksum_format repo =
   get_meta (store repo) "db-sync/checksum-format" = Some checksum_format
