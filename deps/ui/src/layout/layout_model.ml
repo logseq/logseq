@@ -451,12 +451,43 @@ let resize_floating st flo_id ~w ~h =
 
 (* a new workspace starts as a clone of the current one — the Rex-style
    "duplicate everything and diverge" mental model is the least
-   surprising for a tab opener *)
+   surprising for a tab opener. leaf ids are remapped fresh: two
+   workspaces sharing a leaf id would collide in the pane item cache
+   and in per-leaf DOM keys, cross-pollinating their views *)
 let new_workspace st =
   let ws_id = st.next_id in
-  let st = { st with next_id = st.next_id + 1 } in
+  let next_id = ref (st.next_id + 1) in
   let cur = active st in
-  let ws = { cur with ws_id } in
+  let focus_map = ref [] in
+  let rec collect = function
+    | Leaf leaf -> collect_leaf leaf
+    | Split sp -> collect sp.a; collect sp.b
+  and collect_leaf leaf =
+    let leaf_id = !next_id in
+    next_id := leaf_id + 1;
+    focus_map := (leaf.leaf_id, leaf_id) :: !focus_map
+  in
+  let rec remap = function
+    | Leaf leaf ->
+        let leaf_id = List.assoc leaf.leaf_id !focus_map in
+        Leaf { leaf with leaf_id }
+    | Split sp -> Split { sp with a = remap sp.a; b = remap sp.b }
+  in
+  collect cur.root;
+  let root = remap cur.root in
+  let remap_id id = match List.assoc_opt id !focus_map with
+    | Some n -> n | None -> id in
+  let floating =
+    List.map (fun f ->
+      let leaf_id = !next_id in
+      next_id := leaf_id + 1;
+      { f with flo_leaf = { f.flo_leaf with leaf_id } }) cur.floating
+  in
+  let ws =
+    { ws_id; root; floating;
+      focus = remap_id cur.focus; zoomed = remap_id cur.zoomed }
+  in
+  let st = { st with next_id = !next_id } in
   { st with workspaces = st.workspaces @ [ ws ]; active_ws = ws_id }
 
 let switch_workspace st ws_id =

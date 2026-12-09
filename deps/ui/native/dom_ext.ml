@@ -1047,7 +1047,12 @@ let el_checked (el : element) : bool =
 
 (* Snapshot props — present when the host measured; 0 otherwise *)
 let el_scroll_top (el : element) : float =
-  Option.value (num_prop "scrollTop" el) ~default:0.
+  match num_prop "node-id" el with
+  | Some id -> (
+      match !Platform.scroll_top_of (int_of_float id) with
+      | Some top -> top
+      | None -> Option.value (num_prop "scrollTop" el) ~default:0.)
+  | None -> Option.value (num_prop "scrollTop" el) ~default:0.
 
 let el_scroll_height (el : element) : float =
   Option.value (num_prop "scrollHeight" el) ~default:0.

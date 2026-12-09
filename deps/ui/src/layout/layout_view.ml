@@ -47,6 +47,39 @@ let ensure_source ~scope ~repo (blocks_list : Model.block list) =
 
 (* ---------- payload labels ---------- *)
 
+(* page titles for uuid payloads resolve asynchronously — panes of
+   background workspaces never mount items, so without this cache their
+   workspace tabs would label themselves with raw uuids. the cache fills
+   once per uuid and the generation bump re-renders the tab strip *)
+let title_cache : (string, string) Hashtbl.t = Hashtbl.create 16
+let title_pending : (string, unit) Hashtbl.t = Hashtbl.create 16
+
+let resolve_uuid_title name =
+  match Hashtbl.find_opt title_cache name with
+  | Some title -> title
+  | None ->
+      (match !Layout_state.st_ref with
+       | Some st when not (Hashtbl.mem title_pending name) ->
+           Hashtbl.replace title_pending name ();
+           (match st.Layout_state.repo with
+            | Some repo ->
+                let (_ : unit Js.Promise.t) =
+                  let open Js.Promise in
+                  Sidebar_state.pull_entity repo name
+                  |> then_ (fun ent ->
+                      (match Wire.get ent "block/title" with
+                       | Some (Wire.String title) when title <> "" ->
+                           Hashtbl.replace title_cache name title
+                       | _ -> ());
+                      Runtime.signal_set st.Layout_state.gen
+                        (Runtime.signal_get st.Layout_state.gen + 1);
+                      resolve ())
+                in
+                ()
+            | None -> ())
+       | _ -> ());
+      name
+
 let payload_title item payload =
   (* fixed payloads label themselves; only entity payloads defer to the
      mounted item's resolved title *)
@@ -64,8 +97,10 @@ let payload_title item payload =
           match payload with
           | L.Plugin (id, _) -> id
           | L.Sidebar_item key -> key
-          | L.Page name -> name
-          | L.Block u -> u
+          | L.Page name ->
+              if Wire.is_uuid_string name then resolve_uuid_title name else name
+          | L.Block u ->
+              if Wire.is_uuid_string u then resolve_uuid_title u else u
           | _ -> "..."))
 
 let close_btn ~key ~on_press =
