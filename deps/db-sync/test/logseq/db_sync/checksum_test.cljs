@@ -71,6 +71,31 @@
       (is (= checksum-before
              (checksum/update-checksum checksum-before tx-report))))))
 
+(deftest unicode-snapshot-and-journal-checksum-parity-test
+  ;; The OCaml Native and Melange checksum tests use the same logical data.
+  (let [u (uuid "0180a55d-0000-7000-0000-000000000001")
+        base (d/db-with (d/empty-db db-schema/schema)
+                        [{:db/id 1 :block/uuid u :block/name "𐐷-café"
+                          :block/title "中文🙂 café e\u0301"}])
+        initial (checksum/recompute-checksum base)
+        edited (assert-incremental=full! base initial [[:db/add 1 :block/title "漢字🚀 hélène"]])
+        encrypted (assert-incremental=full! (:db edited) (:checksum edited)
+                                           [{:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value true}])]
+    (is (= "33be0e894dfdda13" initial))
+    (is (= "f6316f9583773d55" (:checksum edited)))
+    (is (= "3960442260e738d6" (:checksum encrypted)))))
+
+(deftest incremental-checksum-follows-tag-eligibility-after-ident-change-test
+  (let [base (d/db-with (d/empty-db db-schema/schema)
+                        [{:db/id 1 :db/ident :logseq.class/Page}
+                         {:db/id 2 :block/uuid (random-uuid) :block/tags [1]
+                          :block/title "Page identified only by tag"}])
+        initial (checksum/recompute-checksum base)
+        renamed (assert-incremental=full! base initial
+                                         [[:db/add 1 :db/ident :test/ordinary-tag]])]
+    (is (not= "0000000000000000" initial))
+    (is (= "0000000000000000" (:checksum renamed)))))
+
 (deftest incremental-checksum-matches-recompute-on-rebased-retract-entity-log-repro-test
   (testing "incremental checksum should equal full recompute on rebased retract-entity replay payload"
     (let [{:keys [db-before db-after tx-data]} (load-rebased-retract-checksum-fixture)

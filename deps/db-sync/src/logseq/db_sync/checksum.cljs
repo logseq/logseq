@@ -449,6 +449,11 @@
       (empty? tx-data)
       checksum
 
+      (and (some #(contains? #{nil :db/ident} (tx-item-attr %)) tx-data)
+           (not= (page-tag-eids db-before) (page-tag-eids db-after)))
+      ;; A class identity change affects eligibility even for untouched blocks.
+      (recompute-checksum db-after)
+
       :else
       (let [initial-state (if (valid-checksum? checksum)
                             (checksum->state checksum)

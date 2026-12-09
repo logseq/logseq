@@ -27,6 +27,27 @@ external browser_location : 'a Js.Undefined.t = "location" [@@mel.scope "globalT
 external set_browser_location : 'a -> 'b Js.Undefined.t -> unit = "location" [@@mel.set]
 
 let () =
+  Fest.test "Unicode snapshot and journal checksums match the CLJS server" (fun () ->
+    let open Datascript in
+    let schema = schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
+    let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
+    let e = Entity_id 83 in
+    let db =
+      empty_db ~schema ()
+      |> db_with
+           [ Add (e, "block/uuid", uuid)
+           ; Add (e, "block/name", String {js|𐐷-café|js})
+           ; Add (e, "block/title", String {js|中文🙂 café é|js}) ]
+    in
+    let before = Db_sync_checksum.recompute_checksum db in
+    Fest.equal before "33be0e894dfdda13" Fest.expect;
+    let tx = with_tx db [ Add (e, "block/title", String {js|漢字🚀 hélène|js}) ] in
+    let after = Db_sync_checksum.recompute_checksum tx.db_after in
+    Fest.equal after "f6316f9583773d55" Fest.expect;
+    Fest.equal
+      (Db_sync_checksum.update_checksum before ~db_before:db
+         ~db_after:tx.db_after ~tx_data:tx.tx_data)
+      after Fest.expect);
   Fest.test "browser runtime reads worker URL flags" (fun () ->
     let previous_process = browser_process in
     let previous_location = browser_location in

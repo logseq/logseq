@@ -15,13 +15,24 @@ let sub_step acc v = mask32 (acc - v)
 
 let hash_code (fnv, djb) code = (fnv_step fnv code, djb_step djb code)
 
-(* cljs digest-string — the 2 hashes live in loop locals so hashing a
-   string costs no pair per char *)
+(* The wire checksum hashes JS UTF-16 code units. Native strings are UTF-8,
+   so only the ASCII prefix can be hashed directly on every runtime. *)
 let digest_string (fnv, djb) (value : string) =
+  let length = String.length value in
   let rec loop idx fnv djb =
-    if idx < String.length value then
+    if idx < length then
       let code = Char.code value.[idx] in
-      loop (idx + 1) (fnv_step fnv code) (djb_step djb code)
+      if code < 0x80 then
+        loop (idx + 1) (fnv_step fnv code) (djb_step djb code)
+      else
+        let units = Unicode.utf16_units (String.sub value idx (length - idx)) in
+        let rec hash_units idx fnv djb =
+          if idx = Array.length units then (fnv, djb)
+          else
+            let code = units.(idx) in
+            hash_units (idx + 1) (fnv_step fnv code) (djb_step djb code)
+        in
+        hash_units 0 fnv djb
     else (fnv, djb)
   in
   loop 0 fnv djb
@@ -400,7 +411,13 @@ let net_tuple_delta db_before db_after e2ee (tx_data : tx_item list)
     let touched_uuids =
       touched_checksum_uuids db_before db_after effective_eids
     in
-    if duplicate_block_uuid db_before db_after touched_uuids then begin
+    if duplicate_block_uuid db_before db_after touched_uuids
+       || Int_set.exists
+            (fun eid ->
+               block_uuid_datom_count db_before eid > 1
+               || block_uuid_datom_count db_after eid > 1)
+            effective_eids
+    then begin
       let peer_eids =
         Str_set.fold
           (fun u acc ->
@@ -539,6 +556,10 @@ let update_checksum checksum ~db_before ~db_after ~tx_data =
     (* E2EE mode changes the global digest semantics; deltas invalid. *)
     recompute_checksum db_after
   else if tx_data = [] then checksum
+  else if List.exists (fun item -> tx_item_attr item = Some "db/ident") tx_data
+          && page_tag_eids db_before <> page_tag_eids db_after then
+    (* A class identity change affects eligibility even for untouched blocks. *)
+    recompute_checksum db_after
   else
     let initial_state =
       if valid_checksum checksum then state_of_checksum checksum

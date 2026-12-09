@@ -1,0 +1,80 @@
+import Std
+
+/- Run with Lean 4.19.0: lean ChecksumParity.lean
+
+   A digest is the two 32-bit sums used by db-sync. Each transaction
+   partitions canonical tuple contributions into retained, removed, and
+   added sums, with multiplicity. Runtime tests check the projection
+   and digest encoding against the server. Equality assumes the same
+   snapshot and a complete, faithfully replayed journal prefix.
+-/
+set_option autoImplicit false
+
+namespace Logseq.ChecksumParity
+
+abbrev Digest := BitVec 32 × BitVec 32
+
+def plus (left right : Digest) : Digest :=
+  (left.1 + right.1, left.2 + right.2)
+
+def minus (left right : Digest) : Digest :=
+  (left.1 - right.1, left.2 - right.2)
+
+theorem contribution_order_independent (x y : Digest) : plus x y = plus y x := by
+  simp [plus, BitVec.add_comm]
+
+structure Delta where
+  retained : Digest
+  removed : Digest
+  added : Digest
+
+def before (delta : Delta) : Digest := plus delta.retained delta.removed
+def after (delta : Delta) : Digest := plus delta.retained delta.added
+
+def roll (checksum : Digest) (delta : Delta) : Digest :=
+  plus (minus checksum delta.removed) delta.added
+
+theorem rolling_matches_recompute (delta : Delta) :
+    roll (before delta) delta = after delta := by
+  simp [roll, before, after, plus, minus, BitVec.add_sub_cancel]
+
+theorem noop_preserves_checksum (checksum : Digest) :
+    roll checksum ⟨checksum, (0, 0), (0, 0)⟩ = checksum := by
+  simp [roll, plus, minus]
+
+def continuous (initial : Digest) : List Delta → Prop
+  | [] => True
+  | delta :: tail => initial = before delta ∧ continuous (after delta) tail
+
+def recomputeFinal (initial : Digest) : List Delta → Digest
+  | [] => initial
+  | delta :: tail => recomputeFinal (after delta) tail
+
+theorem confirmed_prefix_checksum (initial : Digest) (history : List Delta)
+    (valid : continuous initial history) :
+    history.foldl roll initial = recomputeFinal initial history := by
+  induction history generalizing initial with
+  | nil => rfl
+  | cons delta tail ih =>
+    obtain ⟨rfl, continued⟩ := valid
+    simp only [List.foldl_cons, recomputeFinal, rolling_matches_recompute]
+    exact ih (after delta) continued
+
+theorem different_snapshot_can_share_transaction_number :
+    recomputeFinal (0, 0) [] ≠ recomputeFinal (1, 0) [] := by decide
+
+def publishDigest (current : Nat) (cached : Option Digest) (observed : Nat)
+    (incoming : Option Digest) : Option Digest :=
+  match incoming with
+  | some digest => some digest
+  | none => if current = observed then cached else none
+
+theorem notification_without_digest_clears_previous_revision
+    (current observed : Nat) (cached : Option Digest) (changed : current ≠ observed) :
+    publishDigest current cached observed none = none := by
+  simp [publishDigest, changed]
+
+#print axioms confirmed_prefix_checksum
+#print axioms noop_preserves_checksum
+
+end Logseq.ChecksumParity

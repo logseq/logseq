@@ -14176,6 +14176,73 @@ let test_tuple_digest_matches_cljs_str_format () =
     "keyword value keeps colon" "8abd67ddbbf807ef"
     (checksum_of (digest (u, "block/tags", Keyword "logseq.class/Page")))
 
+let test_unicode_checksum_matches_cljs_replay () =
+  let schema = Datascript.schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
+  let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
+  let e = Entity_id 17 in
+  let db =
+    Datascript.empty_db ~schema ()
+    |> Datascript.db_with
+         [ Add (e, "block/uuid", uuid)
+         ; Add (e, "block/name", String "𐐷-café")
+         ; Add (e, "block/title", String "中文🙂 café e\u{0301}") ]
+  in
+  let check_checksum label expected actual =
+    Alcotest.(check string) label expected actual
+  in
+  let before = Db_sync_checksum.recompute_checksum db in
+  check_checksum "Unicode snapshot" "33be0e894dfdda13" before;
+  let tx = Datascript.with_tx db [ Add (e, "block/title", String "漢字🚀 hélène") ] in
+  let incremental =
+    Db_sync_checksum.update_checksum before ~db_before:db ~db_after:tx.db_after ~tx_data:tx.tx_data
+  in
+  check_checksum "Unicode journal replay" "f6316f9583773d55" incremental;
+  check_checksum "Unicode recompute" incremental (Db_sync_checksum.recompute_checksum tx.db_after);
+  check_checksum "empty confirmed row preserves checksum" incremental
+    (Db_sync_checksum.update_checksum incremental ~db_before:tx.db_after
+       ~db_after:tx.db_after ~tx_data:[]);
+  let e2ee = Datascript.with_tx tx.db_after
+      [ Add (Temp_id "flag", "db/ident", Keyword "logseq.kv/graph-rtc-e2ee?")
+      ; Add (Temp_id "flag", "kv/value", Bool true) ] in
+  check_checksum "E2EE switches to structural checksum" "3960442260e738d6"
+    (Db_sync_checksum.update_checksum incremental ~db_before:tx.db_after
+       ~db_after:e2ee.db_after ~tx_data:e2ee.tx_data)
+
+let test_checksum_counts_entity_with_two_uuid_datoms () =
+  let schema = Datascript.schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
+  let datom a v = { e = 1; a; v; tx = 536870913; added = true } in
+  let db =
+    Datascript.init_db ~schema
+      [ datom "block/uuid" (Uuid "0180a55d-0000-7000-0000-000000000001")
+      ; datom "block/uuid" (Uuid "0180a55d-0000-7000-0000-000000000002")
+      ; datom "block/name" (String "page")
+      ; datom "block/title" (String "Old") ]
+  in
+  let tx = Datascript.with_tx db [ Add (Entity_id 1, "block/title", String "New") ] in
+  let incremental =
+    Db_sync_checksum.update_checksum (Db_sync_checksum.recompute_checksum db)
+      ~db_before:db ~db_after:tx.db_after ~tx_data:tx.tx_data
+  in
+  Alcotest.(check string) "both UUID datoms retain their multiplicity"
+    (Db_sync_checksum.recompute_checksum tx.db_after) incremental
+
+let test_checksum_follows_tag_eligibility_after_ident_change () =
+  let db =
+    Datascript.empty_db ~schema:(Db_schema.schema ()) ()
+    |> Datascript.db_with
+         [ Add (Entity_id 1, "db/ident", Keyword "logseq.class/Page")
+         ; Add (Entity_id 2, "block/uuid", Uuid "0180a55d-0000-7000-0000-000000000001")
+         ; Add (Entity_id 2, "block/tags", Ref 1)
+         ; Add (Entity_id 2, "block/title", String "Page identified only by tag") ]
+  in
+  let before = Db_sync_checksum.recompute_checksum db in
+  check "tag makes block eligible" (before <> "0000000000000000");
+  let tx = Datascript.with_tx db
+      [ Add (Entity_id 1, "db/ident", Keyword "test/ordinary-tag") ] in
+  Alcotest.(check string) "untouched block stops contributing"
+    (Db_sync_checksum.recompute_checksum tx.db_after)
+    (Db_sync_checksum.update_checksum before ~db_before:db ~db_after:tx.db_after ~tx_data:tx.tx_data)
+
 (* cljs checksum-eligible-entity? reads raw datom values: tag membership
    checks (:v tag-datom) against the class eid set — a literal keyword tag
    value never matches — and (not (:v built-in?-datom)) treats only
@@ -15957,7 +16024,14 @@ let test_failed_pull_does_not_confirm_journal_echo () =
 
 let () =
   Alcotest.run "db-sync-native"
-    [ ( "sync-failure-recovery"
+    [ ( "checksum-invariants"
+      , [ Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
+            test_unicode_checksum_matches_cljs_replay
+        ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick
+            test_checksum_counts_entity_with_two_uuid_datoms
+        ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
+            test_checksum_follows_tag_eligibility_after_ident_change ] )
+    ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits
                ~reason:"db transact failed" ~include_failed_id:true)
