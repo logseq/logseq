@@ -3179,6 +3179,30 @@
                           (is false (str error))
                           (done)))))))
 
+(deftest import-snapshot-stream-reads-the-visible-bytes-of-each-chunk-test
+  (async done
+         (let [rows [[42 "payload" nil]]
+               frame (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
+               backing (js/Uint8Array. (+ 11 (.-byteLength frame)))
+               _ (.setUint32 (js/DataView. (.-buffer backing)) 0 1 false)
+               _ (.set backing frame 11)
+               chunk (.subarray backing 11)
+               read? (volatile! false)
+               reader #js {:read (fn []
+                                   (p/resolved (if @read?
+                                                 #js {:done true}
+                                                 (do (vreset! read? true)
+                                                     #js {:done false :value chunk}))))
+                           :releaseLock (fn [])}
+               stream #js {:getReader (constantly reader)}]
+           (-> (with-memory-sql-async
+                 (fn [sql]
+                   (p/let [count (#'sync-handler/import-snapshot-stream! #js {:sql sql} stream true)]
+                     (is (= 1 count))
+                     (is (= rows (storage/snapshot-node-page sql [42] 1024))))))
+               (p/catch (fn [error] (is false (str error))))
+               (p/finally done)))))
+
 (deftest tx-batch-rejects-when-a-tx-entry-fails-test
   (testing "db transact failure rejects the batch"
     (let [sql (test-sql/make-sql)

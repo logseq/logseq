@@ -42,7 +42,7 @@
         {:rows rows
          :buffer (when (< offset total)
                    (.slice data offset total))}
-        (let [view (js/DataView. (.-buffer data) offset 4)
+        (let [view (js/DataView. (.-buffer data) (+ (.-byteOffset data) offset) 4)
               len (.getUint32 view 0 false)
               next-offset (+ offset 4 len)]
           (if (<= next-offset total)
