@@ -3837,8 +3837,53 @@ let () =
      up the hovered path (editor sinks and text inputs read as text). *)
   let cursor_cache = Hashtbl.create 8 in
   let current_cursor = ref "" in
+  (* The reference mark-map pen cursor. Lui_svg rasterizes the exact SVG;
+     SDL owns the platform color cursor. The surface stays cached with the
+     cursor because SDL does not specify copy semantics across backends. *)
+  let pencil_svg = {|<svg t='1664251073231' class='icon' viewBox='0 0 1024 1024' version='1.1' xmlns='http://www.w3.org/2000/svg' p-id='9380' width='16' height='16'><path d='M508.202667 270.08l245.76 245.76-337.066667 337.493333a107.562667 107.562667 0 0 1-57.6 29.866667l-202.24 33.706667a41.386667 41.386667 0 0 1-7.253333 0.426666 43.392 43.392 0 0 1-30.293334-12.8 43.861333 43.861333 0 0 1-12.373333-37.546666l33.706667-202.24A107.562667 107.562667 0 0 1 170.666667 607.146667zM866.133333 157.866667a173.056 173.056 0 0 0-245.76 0l-51.626666 51.626666 245.76 245.76 51.626666-51.626666a173.056 173.056 0 0 0 0-245.76z' fill='#41416E' p-id='9381'></path></svg>|} in
+  let pencil_cursor_cache = ref None in
+  let create_pencil_cursor () =
+    let size = 16 in
+    match Lui_svg.parse pencil_svg with
+    | Error _ -> None
+    | Ok doc -> (
+      let bgra = Lui_svg.rasterize doc ~w:size ~h:size in
+      let format = Sdl3.T.pixel_format_to_enum Sdl3.T.PIXELFORMAT_RGBA32 in
+      match Sdl3.Sdl.Surface.create size size format with
+      | Error _ -> None
+      | Ok surface -> (
+        let pixels = Sdl3.Sdl.Surface.get_pixels_ba surface in
+        for index = 0 to (size * size) - 1 do
+          let at = index * 4 in
+          let byte offset = Char.code (Bytes.get bgra (at + offset)) in
+          let blue = byte 0 and green = byte 1 and red = byte 2 and alpha = byte 3 in
+          let unpremultiply value =
+            if alpha = 0 then 0 else min 255 (((value * 255) + (alpha / 2)) / alpha)
+          in
+          Bigarray.Array1.set pixels at (unpremultiply red);
+          Bigarray.Array1.set pixels (at + 1) (unpremultiply green);
+          Bigarray.Array1.set pixels (at + 2) (unpremultiply blue);
+          Bigarray.Array1.set pixels (at + 3) alpha
+        done;
+        match Sdl3.Sdl.Cursor.create_color surface 0 12 with
+        | Ok cursor -> Some (cursor, surface)
+        | Error _ ->
+            Sdl3.Sdl.Surface.destroy surface;
+            None))
+  in
+  let pencil_cursor () =
+    match !pencil_cursor_cache with
+    | Some (cursor, _) -> Some cursor
+    | None -> (
+      match create_pencil_cursor () with
+      | Some (cursor, surface) ->
+          pencil_cursor_cache := Some (cursor, surface);
+          Some cursor
+      | None -> None)
+  in
   let sys_cursor name =
-    match Hashtbl.find_opt cursor_cache name with
+    if name = "pencil" then pencil_cursor ()
+    else match Hashtbl.find_opt cursor_cache name with
     | Some c -> Some c
     | None ->
       let kind =

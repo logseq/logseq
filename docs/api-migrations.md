@@ -1,5 +1,18 @@
 # Plugin API Migrations
 
+## Portable surface layout and pen cursor primitives
+
+Declarative plugin `row` and `column` nodes accept optional directional
+padding (`paddingHorizontal`, `paddingVertical`), main-axis alignment
+(`main: "start" | "center" | "end" | "space-between"`), and viewport-relative
+dimensions (`widthViewport`, `heightViewport`, fractions greater than 0 and at
+most 1). Rows additionally accept `flexWrap: true`. Canvas nodes accept
+`cursor: "pencil"` for host-owned drawing affordances. All properties are
+additive and optional; existing plugin trees need no migration. For example,
+a drawing toolbar can use
+`ui.row({ widthViewport: 1, main: "center", flexWrap: true }, children)` and a
+drawing surface can use `ui.canvas({ cursor: "pencil", children })`.
+
 ## Graph view removal
 
 The unimplemented graph-view surface has been removed from the LUI application:
