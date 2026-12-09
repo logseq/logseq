@@ -1117,7 +1117,9 @@ export const ui = surface({
       (props.onWheel !== undefined && typeof props.onWheel !== 'function') ||
       (props.onMeasure !== undefined && typeof props.onMeasure !== 'function') ||
       (props.panEnabled !== undefined && typeof props.panEnabled !== 'boolean') ||
-      (props.cursor !== undefined && props.cursor !== 'pencil')
+      /* state refs unwrap at serialization time, so only validate plain
+         strings here; resolved values are still validated host-side */
+      (typeof props.cursor === 'string' && props.cursor !== 'pencil')
     )
       failure('Invalid_request')
     return frozenNode('canvas', {
