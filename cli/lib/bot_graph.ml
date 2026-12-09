@@ -110,7 +110,9 @@ let bot_page_ids config repo =
 
 let children ?(bot_pages = Bot_ids.empty) config repo root =
   query config repo
-    "[:find [(pull ?b [* {:block/refs [:block/uuid :block/title]}]) ...] :in $ ?page :where
+    "[:find [(pull ?b [* {:block/refs [:block/uuid :block/title]
+                           :logseq.property/status [:db/id :db/ident]
+                           :block/tags [:db/id :db/ident]}]) ...] :in $ ?page :where
       [?b :block/page ?page] [?b :block/parent _]
       (not [?b :logseq.property/deleted-at _])]"
     [ Edn_util.int64 root.id ]
@@ -140,11 +142,6 @@ let children ?(bot_pages = Bot_ids.empty) config repo root =
              children = tree id })
   in
   Cli_effect.pure (tree root.id)
-
-let tags node =
-  Edn_util.get node.raw "block/tags"
-  |> Option.map values |> Option.value ~default:[]
-  |> List.filter_map (fun tag -> Edn_util.get_int64 tag "db/id")
 
 let journal config repo ~(bot_page : page) =
   let year, month, day = Time.local_date (Time.now ()) in
@@ -194,30 +191,50 @@ let memory config repo ~bot_page =
   | Some page ->
       Cli_effect.map (fun nodes -> (Some page, nodes)) (children config repo page)
 
-let is_empty_leaf node =
-  node.children = []
-  && Option.fold ~none:true ~some:(fun title -> String.trim title = "")
-       (Edn_util.get_string node.raw "block/title")
-  && tags node = []
-  && not
-       (Vec.exists
-          (fun (key, _) ->
-            match Edn_util.as_keyword key with
-            | Some ("logseq.property/status" | "logseq.property/scheduled"
-                   | "logseq.property/deadline") -> true
-            | Some key -> String.starts_with ~prefix:"user.property/" key
-            | None -> false)
-          (Option.get (Edn_util.as_map node.raw)))
+let status_key = "logseq.property/status"
+let todo = "logseq.property/status.todo"
+let doing = "logseq.property/status.doing"
+let task = "logseq.class/Task"
 
-let rec journal_input nodes =
+let status node =
+  Option.bind (Edn_util.get node.raw status_key)
+    (fun value -> Edn_util.get_string value "db/ident")
+
+let has_task_tag node =
+  Option.exists (fun tags ->
+    List.exists (fun tag -> Edn_util.get_string tag "db/ident" = Some task) (values tags))
+    (Edn_util.get node.raw "block/tags")
+
+let rec journal_tasks ~claimed nodes =
   List.concat_map
     (fun node ->
-      let children = journal_input node.children in
-      if node.bot_authored then children
-      else
-        let node = { node with children } in
-        if is_empty_leaf node then [] else [ node ])
+      let children = journal_tasks ~claimed node.children in
+      if not node.bot_authored
+         && Option.is_none (Edn_util.get node.raw "logseq.property.node/display-type")
+         && ((status node = Some todo
+              && Option.exists (fun title -> String.trim title <> "")
+                   (Edn_util.get_string node.raw "block/title"))
+             || (status node = Some doing && List.mem_assoc node.uuid claimed))
+      then [ { node with children } ]
+      else children)
     nodes
+
+let submitted_tasks ~claimed nodes =
+  let rec strip node =
+    let committed = if status node = Some doing then List.assoc_opt node.uuid claimed else None in
+    let live_content () =
+      let raw = Edn_util.remove status_key node.raw in
+      match Edn_util.get raw "block/tags" with
+      | None -> raw
+      | Some tags ->
+          match List.filter (fun tag -> Edn_util.get_string tag "db/ident" <> Some task) (values tags) with
+          | [] -> Edn_util.remove "block/tags" raw
+          | tags -> Edn_util.assoc "block/tags" (Edn_util.vector tags) raw
+    in
+    let raw = match committed with Some raw -> raw | None -> live_content () in
+    { node with raw; children = List.map strip node.children }
+  in
+  List.map strip nodes
 
 let rec context ~include_references node =
   let attrs = Edn_util.as_map node.raw |> Option.get |> Vec.to_list in
@@ -497,6 +514,34 @@ let append_ops ~bot_page ~target ~uuid ~title ~children ~tasks ~attachments =
 let write config repo ops =
   if Vec.is_empty ops then Cli_effect.pure ()
   else Cli_effect.map ignore (Add.apply_outliner_ops config repo ops)
+
+let write_tasks config repo ops tx =
+  if tx = [] then write config repo ops
+  else
+    Transport.thread_api_apply_outliner_ops config ~repo
+      ~ops:(Edn_util.vector_t_vec ops)
+      ~options:(Edn_util.map_t_vec
+        (Vec.singleton (kw "additional-tx", Edn_util.vector tx)))
+    |> Cli_effect.map ignore
+
+let task_transition node ~from ~into =
+  let block = Edn_util.vector [ kw "block/uuid"; Edn_util.uuid node.uuid ] in
+  let ident name = Edn_util.vector [ kw "db/ident"; kw name ] in
+  let from = ident from in
+  let cas attr old_value value =
+    Edn_util.vector [ kw "db.fn/cas"; block; kw attr; old_value; value ]
+  in
+  match into with
+  | Some next ->
+      let status = cas status_key from (ident next) in
+      if next = doing then
+        let title = Option.get (Edn_util.get node.raw "block/title") in
+        [ cas "block/title" title title; status ]
+      else [ status ]
+  | None ->
+      let retract attr value = Edn_util.vector [ kw "db/retract"; block; kw attr; value ] in
+      let status = [ cas status_key from from; retract status_key from ] in
+      if has_task_tag node then status @ [ retract "block/tags" (ident task) ] else status
 
 let ensure_memory_page config repo ~bot_page =
   memory_page config repo ~bot_page >>= function

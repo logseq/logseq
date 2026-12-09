@@ -81,3 +81,29 @@ let save store key snapshot =
   let text = Bot_session.encode snapshot |> Melange_edn_melange.to_edn_string in
   Cli_unix.write_text_file temporary text;
   Cli_unix.rename temporary destination
+
+let claimed store (key : Bot_session.key) =
+  match load store key with
+  | None -> []
+  | Some snapshot ->
+      let value = Bot_session.encode snapshot in
+      match Bot_graph.values (Option.get (Edn_util.get value "phase")) with
+      | phase :: _ when Edn_util.as_string phase <> Some "idle" ->
+          Option.bind (Edn_util.get value "latest") (fun input ->
+            match Edn_util.get_string input "legacy-digest" with
+            | Some digest when Option.is_some (Bot_task_input.root_digest digest) ->
+                Edn_util.get_string input "outline"
+            | _ -> None)
+          |> Option.map (fun outline ->
+            let children node =
+              Option.fold ~none:[] ~some:Bot_graph.values (Edn_util.get node "children")
+            in
+            let rec collect result node =
+              let uuid = Option.get (Edn_util.get_string node "block/uuid") in
+              List.fold_left collect ((uuid, node) :: result) (children node)
+            in
+            match Bot_graph.values (Melange_edn_melange.of_edn_string outline) with
+            | [ root ] -> List.fold_left collect [] (children root)
+            | _ -> [])
+          |> Option.value ~default:[]
+      | _ -> []

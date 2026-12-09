@@ -132,6 +132,15 @@ let keep state = { next = state; effects = [] }
 
 let same_content left right = String.equal left.legacy_digest right.legacy_digest
 
+let has_work state input =
+  match Bot_task_input.root_digest input.legacy_digest with
+  | None -> true
+  | Some root_digest ->
+      Bot_task_input.requests ~root:state.key.root input.human_blocks <> []
+      || Option.fold ~none:true ~some:(fun latest ->
+        Bot_task_input.saved_root_digest ~digest:latest.legacy_digest
+          ~outline:latest.outline_edn <> Some root_digest) state.latest
+
 let updated_input state input =
   match state.latest with
   | Some latest when input.revision <= latest.revision
@@ -160,9 +169,11 @@ let observe state input =
       let transition =
         match state.phase with
         | Idle when state.legacy = Some input.legacy_digest -> keep updated
+        | Idle when not (has_work state input) -> keep updated
         | Legacy_ready (digest, result) when digest = input.legacy_digest ->
             stage updated input result
         | Idle | Legacy_ready _ -> launch updated ~turn:(updated.turn + 1) input
+        | Running _ when not (has_work state input) -> keep state
         | Running _ ->
             { next = updated; effects = [ Steer { run = updated.run; input } ] }
         | Publishing _ -> keep updated
@@ -204,7 +215,12 @@ let step state event =
           let updated, acks =
             updated_input state input |> Option.value ~default:(state, [])
           in
-          let transition = launch updated ~turn:state.turn (current updated) in
+          let latest = current updated in
+          let transition =
+            if has_work { state with latest = Some expected } latest
+            then launch updated ~turn:state.turn latest
+            else keep { updated with phase = Idle }
+          in
           { transition with effects = transition.effects @ acks })
   | _ -> keep state
 
@@ -215,7 +231,12 @@ let recovery state =
   in
   match state.phase with
   | Running Queued -> ([], start state (current state) :: acks)
-  | Running Active -> ([ Failed (state.run, (current state).revision) ], acks)
+  | Running Active ->
+      let input = current state in
+      if Option.is_some (Bot_task_input.root_digest input.legacy_digest)
+         && Bot_task_input.requests ~root:state.key.root input.human_blocks <> []
+      then ([], start state input :: acks)
+      else ([ Failed (state.run, input.revision) ], acks)
   | Publishing (expected, result) -> ([], (stage state expected result).effects @ acks)
   | Idle | Waiting_to_publish _ | Legacy_ready _ -> ([], acks)
 
