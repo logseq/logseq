@@ -2038,7 +2038,7 @@ and table_many_text_values_view ctx row : t =
         let (_, _, anchor_width, _) = anchor.Ui_services.rect () in
         let width = max 160 (int_of_float anchor_width - 18) in
         ignore
-          (Properties_popup.open_anchored ~padding:4 ~width:(width + 16) anchor
+          (Properties_popup.open_anchored ~modal:true ~padding:4 ~width:(width + 16) anchor
              (column ~width ~max_width:width ~min_width:0 ~padding_vertical:2
                 ~style_class:"ls-table-block"
                 [ view ~table_view:false ~hover:None ctx row ]))
