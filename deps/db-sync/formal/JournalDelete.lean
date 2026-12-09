@@ -1,0 +1,74 @@
+/- Run with Lean 4.19.0: lean JournalDelete.lean
+
+   One block, a local pending status update, and one remote journal entry
+   that hard-deletes the block. Cursor zero refers to the common base
+   before deletion. This models a persistence requirement and abstracts
+   actual SQLite durability and the rest of the graph.
+-/
+set_option autoImplicit false
+
+namespace Logseq.JournalDelete
+
+structure Client where
+  hasBlock : Bool
+  cursorCoversDelete : Bool
+  pendingDone : Bool
+  deriving DecidableEq
+
+def initial : Client := ⟨true, false, false⟩
+
+inductive Event where
+  | editOffline
+  | persistDelete
+  | advanceCursor
+  | rebase
+  | restart
+
+def step (client : Client) : Event → Client
+  | .editOffline => { client with pendingDone := client.hasBlock }
+  | .persistDelete => { client with hasBlock := false }
+  | .advanceCursor => { client with cursorCoversDelete := !client.hasBlock }
+  | .rebase => { client with pendingDone := client.pendingDone && client.hasBlock }
+  | .restart => client
+
+def showsDone (client : Client) : Bool := client.hasBlock && client.pendingDone
+
+theorem cursor_before_delete_can_skip_delete_after_restart :
+    let client := { (step initial .editOffline) with cursorCoversDelete := true }
+    let restarted := step client .restart
+    restarted.cursorCoversDelete = true ∧ restarted.hasBlock = true := by decide
+
+def Safe (client : Client) : Prop :=
+  client.cursorCoversDelete = true → client.hasBlock = false
+
+theorem step_preserves_cursor_coverage (client : Client) (event : Event)
+    (h : Safe client) : Safe (step client event) := by
+  cases client with
+  | mk hasBlock cursor pending =>
+    cases event <;> cases hasBlock <;> simp_all [Safe, step]
+
+theorem trace_preserves_cursor_coverage (events : List Event) (client : Client)
+    (h : Safe client) : Safe (events.foldl step client) := by
+  induction events generalizing client with
+  | nil => exact h
+  | cons event events ih =>
+    exact ih (step client event) (step_preserves_cursor_coverage client event h)
+
+theorem deleted_block_cannot_reappear (events : List Event) (client : Client)
+    (h : client.hasBlock = false) : (events.foldl step client).hasBlock = false := by
+  induction events generalizing client with
+  | nil => exact h
+  | cons event events ih =>
+    apply ih
+    cases event <;> simp_all [step]
+
+theorem offline_status_then_remote_delete_converges :
+    let client := [.editOffline, .persistDelete, .restart, .rebase, .advanceCursor].foldl
+      step initial
+    client.cursorCoversDelete = true ∧ client.hasBlock = false ∧
+      client.pendingDone = false ∧ showsDone client = false := by decide
+
+#print axioms trace_preserves_cursor_coverage
+#print axioms deleted_block_cannot_reappear
+
+end Logseq.JournalDelete

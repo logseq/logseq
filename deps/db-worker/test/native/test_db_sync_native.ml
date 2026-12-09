@@ -2000,6 +2000,8 @@ let with_pull_ok_prelude (f : unit -> 'a) : 'a =
     Some (fun _ -> Db_worker_effect.pure Wire.Nil);
   f ()
 
+let empty_journal_row t = wire_map [ "t", Wire.Int t; "tx", Wire.String "[]" ]
+
 (* cljs pull-ok-with-older-remote-tx-is-ignored-test *)
 let test_pull_ok_with_older_remote_tx_is_ignored () =
   preserve_state (fun () ->
@@ -2067,7 +2069,7 @@ let test_pull_ok_out_of_order_stale_response_is_ignored () =
           ; "checksum", Wire.String new_checksum
           ; ( "txs"
             , Wire.Array
-                [ wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
+                [ empty_journal_row 1; wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
             ) ]
       in
       let raw_stale =
@@ -2944,7 +2946,7 @@ let test_pull_ok_without_checksum_is_accepted () =
           [ "type", Wire.String "pull/ok"; "t", Wire.Int 2
           ; ( "txs"
             , Wire.Array
-                [ wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
+                [ empty_journal_row 1; wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
             ) ]
       in
       let client = mk_client () in
@@ -7941,6 +7943,7 @@ let test_rebase_drops_pending_reaction_tx_when_target_deleted () =
 (* cljs tx-batch-ok-removes-acked-pending-txs-test *)
 let test_tx_batch_ok_removes_acked_pending_txs () =
   preserve_state (fun () ->
+      wire_no_e2ee ();
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let client = mk_client () in
       let raw =
@@ -7963,7 +7966,7 @@ let test_tx_batch_ok_removes_acked_pending_txs () =
           Sync_handle_message.handle_message test_repo client
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-               ; "txs", Wire.Array [] ]);
+               ; "txs", Wire.Array [ empty_journal_row 1 ] ]);
           check "local tx 1"
             (Sync_client_op.get_local_tx test_repo = Some 1)))
 
@@ -8000,6 +8003,7 @@ let test_tx_batch_ok_broadcasts_cleared_pending_state () =
 (* cljs tx-batch-ok-removes-only-inflight-acked-pending-txs-test *)
 let test_tx_batch_ok_removes_only_inflight_acked_pending_txs () =
   preserve_state (fun () ->
+      wire_no_e2ee ();
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let client = mk_client () in
       let raw =
@@ -8023,13 +8027,14 @@ let test_tx_batch_ok_removes_only_inflight_acked_pending_txs () =
           Sync_handle_message.handle_message test_repo client
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-               ; "txs", Wire.Array [] ]);
+               ; "txs", Wire.Array [ empty_journal_row 1 ] ]);
           check "local tx 1"
             (Sync_client_op.get_local_tx test_repo = Some 1)))
 
 (* cljs tx-batch-ok-does-not-anchor-remote-checksum-after-acked-pending-txs-test *)
 let test_tx_batch_ok_does_not_anchor_remote_checksum () =
   preserve_state (fun () ->
+      wire_no_e2ee ();
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let remote_checksum = "bad-remote-checksum" in
       let client = mk_client () in
@@ -8060,7 +8065,7 @@ let test_tx_batch_ok_does_not_anchor_remote_checksum () =
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
                ; "checksum", Wire.String remote_checksum
-               ; "txs", Wire.Array [] ]);
+               ; "txs", Wire.Array [ empty_journal_row 1 ] ]);
           check "local tx 1"
             (Sync_client_op.get_local_tx test_repo = Some 1);
           check "local checksum stays"
@@ -15615,7 +15620,7 @@ let test_upload_rebase_releases_temporary_db outcome () =
           Gc.full_major ();
           check "temporary database can be collected" (not (Weak.check temporary_db 0))))
 
-let test_retryable_reject_preserves_dependent_edits () =
+let test_retryable_reject_preserves_dependent_edits ~reason ~include_failed_id () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let conn, ops, parent, _, _, _ = setup_parent_child () in
@@ -15642,9 +15647,11 @@ let test_retryable_reject_preserves_dependent_edits () =
           ignore (expect_reject_error (fun () ->
               Sync_handle_message.handle_message test_repo client
                 (msg_json
-                   [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"
-                   ; "t", Wire.Int 0; "retryable", Wire.Bool true
-                   ; "failed-tx-id", Wire.String (List.hd original).tx_id ])));
+                   ([ "type", Wire.String "tx/reject"; "reason", Wire.String reason
+                    ; "t", Wire.Int 0; "retryable", Wire.Bool true ]
+                    @ if include_failed_id
+                      then [ "failed-tx-id", Wire.String (List.hd original).tx_id ]
+                      else []))));
           check "all dependent edits remain pending"
             (List.map (fun (r : Sync_client_op.local_tx_entry) -> r.tx_id)
                (Sync_apply.pending_txs test_repo ())
@@ -15864,6 +15871,53 @@ let test_lost_ack_journal_confirms_before_pending_overlay () =
           check "confirmed operation is not retransmitted"
             (not (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent))))
 
+let test_remote_hard_delete_wins_over_offline_status_update () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      let status = "logseq.property/status" in
+      let block = Option.get (ent_by_block_uuid (Conn.db display) uuid) in
+      Outliner_property.set_block_property display (Wire.Int block.id) status
+        (Wire.String "Done");
+      let pending = Sync_apply.pending_txs test_repo () in
+      check "offline status is queued" (pending <> []);
+      let row =
+        journal_uploaded_entry server 1
+          (wire_map
+             [ "tx-id", Wire.String (fresh_uuid ())
+             ; "outliner-op", Wire.String "delete-blocks"
+             ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                 [ Wire.Array [ kw "db/retractEntity"; block_uuid_lookup (Wire.Uuid uuid) ] ])) ])
+      in
+      pull_journal client 1 [ row ];
+      await_task !(client.send_queue);
+      check "client cursor covers deletion" (Sync_client_op.get_local_tx test_repo = Some 1);
+      List.iter (fun conn ->
+          check "the deleted block stays absent" (ent_by_block_uuid (Conn.db conn) uuid = None))
+        [ server; confirmed; display ];
+      check "no stale status update was sent"
+        (not (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent));
+      check "stale edit is no longer pending" (Sync_apply.pending_txs test_repo () = []))
+
+let test_pull_requires_complete_journal_prefix () =
+  with_remote_upload (fun _display _confirmed _server _client _sent _parent _c1 _c2 _c3 ->
+      let row = empty_journal_row in
+      Sync_client_op.update_local_tx test_repo 9;
+      List.iter
+        (fun rows ->
+           let closed = ref false in
+           let client = mk_client ~ws:(fake_ws ~on_close:(fun () -> closed := true) ()) () in
+           pull_journal client 11 rows;
+           await_task !(client.send_queue);
+           check "incomplete or unordered pull leaves durable cursor unchanged"
+             (Sync_client_op.get_local_tx test_repo = Some 9);
+           check "invalid pull causes reconnect" !closed)
+        [ []; [ row 11 ]; [ row 10 ]; [ row 11; row 10 ]; [ row 10; row 10; row 11 ] ];
+      let client = mk_client () in
+      pull_journal client 11 [ row 9; row 10; row 11 ];
+      await_task !(client.send_queue);
+      check "overlapping pull with complete suffix advances cursor"
+        (Sync_client_op.get_local_tx test_repo = Some 11))
+
 let test_failed_pull_does_not_confirm_journal_echo () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -15905,7 +15959,15 @@ let () =
   Alcotest.run "db-sync-native"
     [ ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
-            test_retryable_reject_preserves_dependent_edits
+            (test_retryable_reject_preserves_dependent_edits
+               ~reason:"db transact failed" ~include_failed_id:true)
+        ; Alcotest.test_case "snapshot-reject-keeps-pending-edits" `Quick
+            (test_retryable_reject_preserves_dependent_edits
+               ~reason:"snapshot upload in progress" ~include_failed_id:false)
+        ; Alcotest.test_case "remote-hard-delete-wins-over-offline-status" `Quick
+            test_remote_hard_delete_wins_over_offline_status_update
+        ; Alcotest.test_case "pull-requires-complete-journal-prefix" `Quick
+            test_pull_requires_complete_journal_prefix
         ; Alcotest.test_case "same-watermark-reject-resumes-tail" `Quick
             test_reject_at_same_watermark_uploads_tail
         ; Alcotest.test_case "cleanup-retains-failed-user-content" `Quick

@@ -481,13 +481,28 @@ let handle_journal_ok
        (match txs with
         | Some t -> require_seq t (context ~repo ~typ ~field:"txs" ())
         | None -> require_seq Wire.Nil (context ~repo ~typ ~field:"txs" ()));
-       let remote_txs =
+       let invalid_window () =
+         (* Reconnect so the next handshake pulls from the unchanged cursor. *)
+         (match typ, client.ws with
+          | "pull/ok", Some ws ->
+              Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
+          | _ -> ());
+         fail_fast "db-sync/invalid-journal-window" (context ~repo ~typ ~field:"txs" ())
+       in
+       let covered_t = ref local_tx_n in
+       let rows =
          seq_items (Option.get txs)
          |> List.filter (fun row ->
-           let row_t = Option.get (Wire.get "t" row) |> wire_to_int |> Option.get in
-           if row_t < 0 || row_t > remote_tx_n
-           then fail_fast "db-sync/invalid-field" (context ~repo ~typ ~field:"txs" ());
-           row_t > local_tx_n)
+           match Option.bind (Wire.get "t" row) wire_to_int with
+           | Some t when t >= 0 && t <= local_tx_n -> false
+           | Some t when t <= remote_tx_n && t = !covered_t + 1 ->
+               covered_t := t;
+               true
+           | _ -> invalid_window ())
+       in
+       if !covered_t <> remote_tx_n then invalid_window ();
+       let remote_txs =
+         rows
          |> List.map (fun data ->
            let tx_data =
              parse_transit
@@ -565,9 +580,7 @@ let handle_journal_ok
                  [ "repo", repo; "error", Printexc.to_string e ];
                Db_worker_effect.error e))
        >>= fun () ->
-       (* journal truth: local-tx follows the server watermark even when
-          the pulled window carries no rows — an empty window means the
-          prefix is already covered, not that the response is stale *)
+       (* Persist the cursor only after replaying the complete journal suffix. *)
        Sync_client_op.update_local_tx repo remote_tx_n;
        (* a later server watermark (tx/batch/ok, changed, hello) can
           outrun this response — own batch rows journaled after the

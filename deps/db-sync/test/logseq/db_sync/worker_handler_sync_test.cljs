@@ -2003,6 +2003,36 @@
         (is (= "pull/ok" (:type pull-response)))
         (is (empty? (:txs pull-response)))))))
 
+(deftest remote-hard-delete-wins-over-offline-status-update-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            block-uuid (random-uuid)
+            status-entry {:tx-id (random-uuid)
+                          :outliner-op :set-block-property
+                          :tx (protocol/tx->transit
+                               [[:db/add [:block/uuid block-uuid]
+                                 :logseq.property/status :logseq.property/status.done]])}
+            delete-entry {:tx-id (random-uuid)
+                          :outliner-op :delete-blocks
+                          :tx (protocol/tx->transit
+                               [[:db/retractEntity [:block/uuid block-uuid]]])}]
+        (d/transact! conn [{:block/uuid block-uuid :block/title "Offline task"}])
+        (let [base (storage/get-t sql)]
+          (with-redefs [ws/broadcast! (fn [& _] nil)]
+            (let [deleted (sync-handler/handle-tx-batch! self nil [delete-entry] base)
+                  t (:t deleted)
+                  stale (sync-handler/handle-tx-batch! self nil [status-entry] base)
+                  journal (sync-handler/pull-response self base)
+                  retried (sync-handler/handle-tx-batch! self nil [status-entry] t)]
+              (is (= "tx/batch/ok" (:type deleted)))
+              (is (= {:type "tx/reject" :reason "stale" :t t} stale))
+              (is (= [(:tx-id delete-entry)] (mapv :tx-id (:txs journal))))
+              (is (= "tx/reject" (:type retried)))
+              (is (= t (storage/get-t sql)))
+              (is (nil? (d/entity @(storage/open-conn sql) [:block/uuid block-uuid]))))))))))
+
 (deftest tx-batch-adds-request-context-to-transact-meta-test
   (testing "graph id and client revision should be present in transact failure diagnostics"
     (let [sql (test-sql/make-sql)
