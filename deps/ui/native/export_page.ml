@@ -162,7 +162,7 @@ let export_png (st : S.t Signal.state) =
   | None ->
       Toast.error (I18n.t1 "file/format-not-supported" "PNG")
 
-let pdf_export_supported = true
+let pdf_export_supported = Platform.is_mac ()
 
 let export_pdf (st : S.t Signal.state) =
   S.mutate st (fun s -> { s with pdf_bytes = None });
@@ -170,8 +170,12 @@ let export_pdf (st : S.t Signal.state) =
   let cur = S.cur st in
   let target : Dom_ext.export_target =
     match cur.S.block_uuids with
-    | u :: _ -> `Block u
-    | [] -> `Page
+    | [ u ] -> `Block u
+    | _ :: _ as us -> `Blocks us
+    | [] -> (
+        match cur.S.page_uuid with
+        | Some uuid -> `Page_uuid uuid
+        | None -> `Page)
   in
   match !Dom_ext.export_pdf_hook target ~page_size:Dom_ext.A4_pdf with
   | Some bytes ->

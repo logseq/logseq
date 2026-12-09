@@ -13,6 +13,7 @@ external push_clip : context -> float array -> unit = "logseq_pdf_export_push_cl
 external pop_clip : context -> unit = "logseq_pdf_export_pop_clip"
 external draw_image : context -> float array -> bytes -> int -> int -> unit = "logseq_pdf_export_draw_image"
 external draw_text : context -> float array -> Host_platform.Text.font -> string -> unit = "logseq_pdf_export_draw_text"
+external merge_files : string array -> string -> bool = "logseq_pdf_export_merge_files"
 
 let fill_box context ~x ~y ~w ~h ~radius
     ~(fill : Lui_scene.color) ~(stroke : Lui_scene.color) ~stroke_width =

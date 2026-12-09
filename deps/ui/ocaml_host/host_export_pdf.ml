@@ -9,6 +9,13 @@
    shaping, and each scene Glyphs op replays its matching run group through
    CoreText so the PDF keeps searchable/selectable subsetted fonts. *)
 
+(* The native executable installs its patch-application pipeline here.
+   Export-triggered materialization must reach the retained host store in
+   the same synchronous operation; merely flushing the LUI application only
+   queues patches for the next frame. *)
+let apply_generated_patches =
+  ref (fun (_ : Lui_protocol.patch_batch list) -> ())
+
 type env = {
   store : unit -> Lui_store.t;
   scale : unit -> float;
@@ -42,6 +49,18 @@ let find_printable_main_content store =
         found := id);
   if !found <> 0 then Some !found else Host_export_png.find_main_content store
 
+let data_attr store id name =
+  match Lui_store.string_prop store id "data-attrs" with
+  | Some raw -> (
+      match List.assoc_opt name (Lui_protocol.data_attrs_decode raw) with
+      | Some value when value <> "" -> Some value
+      | _ -> None)
+  | None -> None
+
+(* Journal days are sections in one shared reading column. Their projection
+   rows are not descendants of the section chrome, so page scoping uses the
+   data-page-uuid/data-pu vertical span measured after export layout. *)
+
 let paint env ~target ~layout_width () : painted option =
   if not Host_platform.is_macos then None
   else
@@ -49,12 +68,29 @@ let paint env ~target ~layout_width () : painted option =
   let node_id =
     match target with
     | `Page -> find_printable_main_content store
+    | `Page_uuid _ -> find_printable_main_content store
     | `Block uuid -> Host_export_png.find_block_node store uuid
+    | `Blocks _ -> None
   in
   match node_id with
   | None -> None
   | Some node_id -> (
-      match env.live_rect node_id with
+      let live =
+        match env.live_rect node_id with
+        | Some _ as live -> live
+        | None -> (
+            (* A selected root can be outside the interactive viewport and
+               therefore have no live frame yet. Its export width still comes
+               from the reading column; the offscreen relayout below computes
+               the root's own geometry. *)
+            match target with
+            | `Block _ -> (
+                match find_printable_main_content store with
+                | Some main -> env.live_rect main
+                | None -> None)
+            | `Page | `Page_uuid _ | `Blocks _ -> None)
+      in
+      match live with
       | None -> None
       | Some live ->
         let scale = 1. in
@@ -105,7 +141,15 @@ let paint env ~target ~layout_width () : painted option =
             Fun.protect ~finally:(fun () -> Host_images.dispose export_images) @@ fun () ->
             let export_image_of id =
               match Host_images.image_of export_images id with
-              | Some _ as hit -> hit
+              | Some image -> (
+                  (* defer_webp stages an animated WebP as dimensions plus an
+                     empty pixel buffer so interactive paint can cheaply show
+                     a placeholder. PDF needs the real first-frame preview;
+                     without this resolution the writer rejects the short
+                     buffer and the whole export aborts. *)
+                  match Host_images.resolve_export_image export_images image with
+                  | Some _ as resolved -> resolved
+                  | None -> None)
               | None -> Host_images.image_of env.images id
             in
             Host_images.sync_subtree export_images store node_id;
@@ -129,7 +173,29 @@ let paint env ~target ~layout_width () : painted option =
               | Some r -> r
               | None -> Lui_scene.rect 0. 0. 0. 0.
             in
-            let content_bottom = ref (target_r.Lui_scene.y +. target_r.Lui_scene.h) in
+            (* Journal sections are interleaved with virtualized projection
+               rows rather than being their DOM ancestor. Scope by the
+               vertical span of rows and chrome carrying the page uuid; replay
+               then paginates only that contiguous slice of the shared column. *)
+            let target_r, scoped_bottom =
+              match target with
+              | `Page_uuid uuid ->
+                  let top = ref Float.infinity and bottom = ref Float.neg_infinity in
+                  Lui_store.iter_preorder ~root:node_id store (fun id ->
+                    if data_attr store id "data-page-uuid" = Some uuid
+                       || data_attr store id "data-pu" = Some uuid
+                    then
+                      match Lui_layout.rect engine id with
+                      | Some r when r.Lui_scene.w > 0.5 && r.Lui_scene.h > 0.5 ->
+                          top := Float.min !top r.Lui_scene.y;
+                          bottom := Float.max !bottom (r.Lui_scene.y +. r.Lui_scene.h)
+                      | _ -> ());
+                  if !top < Float.infinity && !bottom > !top then
+                    { target_r with Lui_scene.y = !top; h = !bottom -. !top }, Some !bottom
+                  else target_r, None
+              | `Page | `Block _ | `Blocks _ -> target_r, None
+            in
+            let content_bottom = ref (Option.value scoped_bottom ~default:(target_r.Lui_scene.y +. target_r.Lui_scene.h)) in
             let inner_bottom = ref 0. in
             Lui_store.iter_preorder ~root:node_id store (fun id ->
                 if id <> node_id then
@@ -213,11 +279,6 @@ let paint env ~target ~layout_width () : painted option =
               in
               scene.Lui_scene.ops <- drop !target_entry_ops scene.Lui_scene.ops
             end;
-            let target_r =
-              match Lui_layout.rect engine node_id with
-              | Some r -> r
-              | None -> target_r
-            in
             Some
               { scene
               ; target_rect = target_r
@@ -346,10 +407,21 @@ let replay_page pdf scene glyph_array events_ref ~(target : Lui_scene.rect) ~pag
   let draw_image (op : image_op) =
     let x, y, w, h = xform op.irect2 in
     let img = op.iimage in
-    if visible_vertical y h then
-      Host_pdf_writer.draw_image pdf
-        [| x; y; w; h; op.isrc.x; op.isrc.y; op.isrc.w; op.isrc.h; op.iopacity; 0. |]
-        img.ipix img.iw img.ih
+    if visible_vertical y h then begin
+      let needed = img.iw * img.ih * 4 in
+      if img.iw > 0 && img.ih > 0 && Bytes.length img.ipix >= needed then
+        Host_pdf_writer.draw_image pdf
+          [| x; y; w; h; op.isrc.x; op.isrc.y; op.isrc.w; op.isrc.h; op.iopacity; 0. |]
+          img.ipix img.iw img.ih
+      else
+        (* A damaged or deferred bitmap must never abort the document. Keep
+           the image frame visible as a bordered placeholder; the surrounding
+           alt/caption text remains selectable document text. *)
+        Host_pdf_writer.fill_box pdf ~x ~y ~w ~h ~radius:0.
+          ~fill:(Lui_scene.color 128 128 128 32)
+          ~stroke:(Lui_scene.color 128 128 128 180)
+          ~stroke_width:1.
+    end
   in
   let draw_text_group (g : glyphs_op) =
     take_text_group ~gstart:g.gstart ~gend:g.gend ~glyph_array
@@ -516,7 +588,7 @@ let read_file path =
   In_channel.with_open_bin path (fun ic ->
       really_input_string ic (in_channel_length ic))
 
-let render env ~target ~page_size () =
+let render_single env ~target ~page_size () =
   let path = Filename.temp_file "logseq-export-" ".pdf" in
   (try Sys.remove path with Sys_error _ -> ());
   let result = render_to_file env ~target ~page_size path in
@@ -528,3 +600,53 @@ let render env ~target ~page_size () =
     (try Sys.remove path with Sys_error _ -> ());
     Some bytes
   end
+
+let fresh_pdf_path () =
+  let path = Filename.temp_file "logseq-export-" ".pdf" in
+  (try Sys.remove path with Sys_error _ -> ());
+  path
+
+let render_blocks env uuids ~page_size =
+  let inputs = ref [] in
+  let output = ref None in
+  let cleanup () =
+    List.iter (fun path -> try Sys.remove path with Sys_error _ -> ()) !inputs;
+    Option.iter (fun path -> try Sys.remove path with Sys_error _ -> ()) !output
+  in
+  Fun.protect ~finally:cleanup (fun () ->
+    List.iter
+      (fun uuid ->
+        let path = fresh_pdf_path () in
+        if render_to_file env ~target:(`Block uuid) ~page_size path then
+          inputs := path :: !inputs
+        else (try Sys.remove path with Sys_error _ -> ()))
+      uuids;
+    match List.rev !inputs with
+    | [] -> None
+    | [ path ] -> Some (read_file path)
+    | paths ->
+        let merged = fresh_pdf_path () in
+        output := Some merged;
+        if Host_pdf_writer.merge_files (Array.of_list paths) merged then
+          Some (read_file merged)
+        else None)
+
+let flush_materialization () =
+  Native_embed.with_entry_lock Native_embed.flush;
+  !apply_generated_patches (Native_embed.take_patches_dbg "pdf-export")
+
+let with_materialized_rows f =
+  Lazy_children.export_windows_begin ();
+  flush_materialization ();
+  Fun.protect
+    ~finally:(fun () ->
+      Lazy_children.export_windows_end ();
+      flush_materialization ())
+    f
+
+let render env ~target ~page_size () =
+  with_materialized_rows (fun () ->
+    match target with
+    | `Blocks uuids -> render_blocks env uuids ~page_size
+    | (`Page | `Page_uuid _ | `Block _) as target ->
+        render_single env ~target ~page_size ())

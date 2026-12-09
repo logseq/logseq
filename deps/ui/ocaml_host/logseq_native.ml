@@ -813,6 +813,25 @@ module Host_media = struct
     let source = media_src store id in
     if audio_uses_webview store id source then
       Host_webviews.paint_audio webviews source ctx store node frame
+    else if Host_webviews.passive_painting webviews && source <> "" then begin
+      (* Native audio controls and output-device errors are interactive host
+         chrome. A PDF cannot play them, so export the media source as a
+         visible document placeholder instead. *)
+      let inset = 8. *. ctx.Lui_paint.scale in
+      let label = rect (frame.x +. inset) frame.y
+          (Float.max 0. (frame.w -. (2. *. inset))) frame.h in
+      let clip = Push_clip
+          { crect = label; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+      let source_label =
+        match String.rindex_opt source '/' with
+        | Some slash when slash + 1 < String.length source ->
+            String.sub source (slash + 1) (String.length source - slash - 1)
+        | _ -> source
+      in
+      [ solid_fill (color 243 244 246 255) frame 1. ]
+      @ (clip :: (ctx.Lui_paint.hooks.text_ops id label (color 55 65 81 255) source_label
+        @ [ Pop_clip ]))
+    end
     else paint ~measure false ctx store node frame
 
   let seek state ratio =
@@ -2483,13 +2502,22 @@ let () =
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);
   Dom_ext.export_png_hook :=
     (fun target ~transparent ->
+      let png_target =
+        (* PDF gained page-uuid scoping and multi-root selection first. PNG
+           keeps its previous page/first-block behavior until its renderer
+           grows the same target algebra. *)
+        match target with
+        | `Page | `Page_uuid _ | `Blocks [] -> `Page
+        | `Block uuid -> `Block uuid
+        | `Blocks (uuid :: _) -> `Block uuid
+      in
       Host_webviews.with_passive_paints webviews (fun () ->
         Host_export_png.render
           { Host_export_png.store = store_of
           ; scale = (fun () -> !scale_cell)
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
-          ~target:(target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+          ~target:(png_target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
   Dom_ext.export_pdf_hook :=
     (fun target ~page_size ->
       Host_webviews.with_passive_paints webviews (fun () ->
@@ -2660,6 +2688,7 @@ let () =
       Renderer_metrics.record_phase metrics Patch_apply ((perf_s () -. started) *. 1000.)
     end
   in
+  Host_export_pdf.apply_generated_patches := (fun batches -> apply_patches batches);
   let content_width () =
     Renderer_metrics.content_width metrics (float !win_w)
   in
@@ -6723,8 +6752,15 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           if running then Rtc_ops.start (Runtime.repo ()) else Rtc_ops.stop ());
         Some input_reply
-    | Export_pdf ->
-        (match !Dom_ext.export_pdf_hook `Page ~page_size:Dom_ext.A4_pdf with
+    | Export_pdf (block_uuids, page_uuid) ->
+        let target : Dom_ext.export_target =
+          match block_uuids, page_uuid with
+          | [ uuid ], _ -> `Block uuid
+          | _ :: _ as uuids, _ -> `Blocks uuids
+          | [], Some uuid -> `Page_uuid uuid
+          | [], None -> `Page
+        in
+        (match !Dom_ext.export_pdf_hook target ~page_size:Dom_ext.A4_pdf with
          | Some bytes ->
              Some (`Assoc [
                "bytes", `Int (String.length bytes);

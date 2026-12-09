@@ -241,11 +241,11 @@ CAMLprim value logseq_pdf_export_draw_image(value vctx, value vgeom, value vpixe
     double opacity = Double_field(vgeom, 8);
     CGContextSaveGState(ctx->pdf);
     CGContextSetAlpha(ctx->pdf, opacity);
-    /* Bitmap rows are top-first. Flip inside the destination rectangle so
-       they remain top-first in PDF's bottom-left coordinate space. */
-    CGContextTranslateCTM(ctx->pdf, x, ctx->height - y);
-    CGContextScaleCTM(ctx->pdf, 1.0, -1.0);
-    CGContextDrawImage(ctx->pdf, CGRectMake(0, 0, w, h), drawn);
+    /* Export geometry is top-left based, while the PDF context is
+       bottom-left based. Place the destination rectangle directly in PDF
+       space; CGImageDrawing already maps the first bitmap row to the top
+       of that rectangle. An extra vertical flip mirrors every image. */
+    CGContextDrawImage(ctx->pdf, CGRectMake(x, ctx->height - y - h, w, h), drawn);
     CGContextRestoreGState(ctx->pdf);
     CGImageRelease(drawn);
     CGImageRelease(image);
@@ -306,6 +306,68 @@ CAMLprim value logseq_pdf_export_draw_text(value vctx, value vgeom, value vfont,
   CAMLreturn(Val_unit);
 }
 
+static CFURLRef pdf_file_url(value vpath) {
+  CFStringRef path = CFStringCreateWithBytes(NULL, (const UInt8 *)String_val(vpath),
+      (CFIndex)caml_string_length(vpath), kCFStringEncodingUTF8, false);
+  if (!path) return NULL;
+  CFURLRef url = CFURLCreateWithFileSystemPath(NULL, path, kCFURLPOSIXPathStyle, false);
+  CFRelease(path);
+  return url;
+}
+
+/* Concatenate same-page-size PDFs produced by this exporter. CoreGraphics
+   draws each source page into the destination context as PDF content rather
+   than flattening it to a bitmap. */
+CAMLprim value logseq_pdf_export_merge_files(value vpaths, value voutpath) {
+  CAMLparam2(vpaths, voutpath);
+  size_t count = (size_t)Wosize_val(vpaths);
+  int wrote = 0;
+  CGRect first_media = CGRectZero;
+  int have_media = 0;
+
+  for (size_t i = 0; i < count && !have_media; i++) {
+    CFURLRef url = pdf_file_url(Field(vpaths, i));
+    if (!url) continue;
+    CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL(url);
+    CFRelease(url);
+    if (!doc) continue;
+    CGPDFPageRef page = CGPDFDocumentGetPage(doc, 1);
+    if (page) {
+      first_media = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+      have_media = 1;
+    }
+    CGPDFDocumentRelease(doc);
+  }
+  if (!have_media) CAMLreturn(Val_false);
+
+  CFURLRef outurl = pdf_file_url(voutpath);
+  if (!outurl) CAMLreturn(Val_false);
+  CGContextRef out = CGPDFContextCreateWithURL(outurl, &first_media, NULL);
+  CFRelease(outurl);
+  if (!out) CAMLreturn(Val_false);
+
+  for (size_t i = 0; i < count; i++) {
+    CFURLRef url = pdf_file_url(Field(vpaths, i));
+    if (!url) continue;
+    CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL(url);
+    CFRelease(url);
+    if (!doc) continue;
+    size_t pages = CGPDFDocumentGetNumberOfPages(doc);
+    for (size_t p = 1; p <= pages; p++) {
+      CGPDFPageRef page = CGPDFDocumentGetPage(doc, p);
+      if (!page) continue;
+      CGPDFContextBeginPage(out, NULL);
+      CGContextDrawPDFPage(out, page);
+      CGPDFContextEndPage(out);
+      wrote = 1;
+    }
+    CGPDFDocumentRelease(doc);
+  }
+  CGPDFContextClose(out);
+  CFRelease(out);
+  CAMLreturn(Val_bool(wrote));
+}
+
 #else
 
 CAMLprim value logseq_pdf_export_create(value vpath, value vwidth, value vheight) {
@@ -339,6 +401,10 @@ CAMLprim value logseq_pdf_export_draw_image(value vctx, value vgeom, value vpixe
 }
 CAMLprim value logseq_pdf_export_draw_text(value vctx, value vgeom, value vfont, value vtext) {
   (void)vctx; (void)vgeom; (void)vfont; (void)vtext;
+  caml_failwith("PDF export requires macOS CoreGraphics"); return Val_unit;
+}
+CAMLprim value logseq_pdf_export_merge_files(value vpaths, value voutpath) {
+  (void)vpaths; (void)voutpath;
   caml_failwith("PDF export requires macOS CoreGraphics"); return Val_unit;
 }
 

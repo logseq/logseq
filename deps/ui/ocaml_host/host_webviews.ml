@@ -68,6 +68,8 @@ let with_passive_paints t f =
     ~finally:(fun () -> t.passive_paints <- t.passive_paints - 1)
     f
 
+let passive_painting t = t.passive_paints > 0
+
 let debug =
   lazy
     (match Sys.getenv_opt "LOGSEQ_NATIVE_WEBVIEW_DEBUG" with
@@ -747,6 +749,11 @@ let solid_black r =
     ~c2:(color 0 0 0 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
     ~bcolor:(color 0 0 0 0) ~dashed:false ~alpha:1.
 
+let solid_export_placeholder r =
+  Lui_paint.fill r (0., 0., 0., 0.) ~paint:Solid ~c1:(color 243 244 246 255)
+    ~c2:(color 243 244 246 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
+    ~bcolor:(color 0 0 0 0) ~dashed:false ~alpha:1.
+
 let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
   let id = Lui_store.node_id node in
   let local_path = local_path_for content store id source in
@@ -825,8 +832,12 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
        hides that overlay, leave the page background visible instead. Input
        capture is different: the embed disappears only while the resize drag
        owns the pointer, so keep its backing rect visible. *)
+    let export_source_placeholder =
+      passive && source <> "" && (state.image = None || content = Audio)
+    in
     let base =
       if occluded && not t.input_capture && not passive then []
+      else if export_source_placeholder then [ solid_export_placeholder frame ]
       else
         let backing = solid_black (if state.composited then clipped else frame) in
         match state.image with
@@ -841,7 +852,21 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
                   ; isrc = source; igrayscale = false; iopacity = 1. } ]
         | _ -> [ backing ]
     in
-    if state.error = "" then base
+    if export_source_placeholder then begin
+      (* PDF/PNG export paints passively, so a composited webview often has
+         no portable frame pixels. Keep the media visible as its source URL on
+         the backing rectangle instead of exporting an unexplained black box
+         or an interactive-load error. The URL is document content, not chrome
+         text. *)
+      let inset = 8. *. ctx.scale in
+      let label = rect (frame.x +. inset) frame.y
+          (Float.max 0. (frame.w -. (2. *. inset))) frame.h in
+      base
+      @ Push_clip { crect = label; cradii = (0., 0., 0., 0.); ccontinuous = false }
+        :: (ctx.hooks.text_ops id label (color 55 65 81 255) source)
+      @ [ Pop_clip ]
+    end
+    else if state.error = "" then base
     else
       base
       @ ctx.hooks.text_ops id frame (color 252 165 165 255) state.error

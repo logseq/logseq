@@ -13,7 +13,7 @@ type command =
   | Scroll of float * float * float * float * int
   | Drag of float * float * float * float * int * int
   | Rtc of bool
-  | Export_pdf
+  | Export_pdf of string list * string option
   | Wait of int option * float
 
 exception Request_error of string * string
@@ -96,7 +96,15 @@ let parse line =
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
       Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
   | "rtc" -> Rtc (match required "running" with `Bool b -> b | _ -> invalid "Expected a boolean running")
-  | "export-pdf" -> Export_pdf
+  | "export-pdf" ->
+      let block_uuids = match field "blockUuids" with
+        | None -> []
+        | Some (`List values) -> List.map string values
+        | Some _ -> invalid "Expected an array of blockUuids" in
+      let page_uuid = match field "pageUuid" with
+        | None -> None
+        | Some value -> Some (string value) in
+      Export_pdf (block_uuids, page_uuid)
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";
@@ -214,6 +222,10 @@ let tick server ~now ~run =
           if now >= client.deadline then close server client
           else begin
             let sent = Unix.single_write_substring client.fd data offset (String.length data - offset) in
+            (* PDF replies can carry several hundred KiB of base64. The
+               fixed command deadline must not expire mid-reply while the
+               nonblocking socket is still making progress. *)
+            client.deadline <- now +. 2.;
             if offset + sent = String.length data then close server client
             else client.stage <- Writing (data, offset + sent)
           end in
@@ -256,6 +268,8 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "label", prop "accessibility-label";
       "text", prop "text";
       "parentBlockUuid", json_option json_string (parent_block_uuid store id);
+      "key", prop "key";
+      "dataAttrs", prop "data-attrs";
       "focused", `Bool (focused = id);
       "rect", json_option (fun (r : Lui_scene.rect) ->
         `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
