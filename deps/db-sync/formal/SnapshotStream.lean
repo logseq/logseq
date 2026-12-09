@@ -52,4 +52,17 @@ theorem each_nonempty_read_reduces_remaining_rows (budget size : Nat) (rest : Li
   simp [remaining, pageLength]
   omega
 
+def snapshotCursor (previous advertised expected received : Nat) (atFrameEnd : Bool) : Nat :=
+  if atFrameEnd && expected == received then advertised else previous
+
+theorem short_stream_at_frame_boundary_cannot_advance_cursor
+    (previous advertised expected received : Nat) (short : received < expected) :
+    snapshotCursor previous advertised expected received true = previous := by
+  have different : expected ≠ received := by omega
+  simp [snapshotCursor, different]
+
+theorem exact_stream_can_publish_snapshot (previous advertised count : Nat) :
+    snapshotCursor previous advertised count count true = advertised := by
+  simp [snapshotCursor]
+
 end Logseq.SnapshotStream

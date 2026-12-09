@@ -616,7 +616,34 @@ let () =
          batches := batch :: !batches;
          Db_worker_effect.pure ()));
   check "stream-snapshot-row-batches ignores stale gzip header"
-    (List.rev !batches = [ rows ])
+    (List.rev !batches = [ rows ]);
+  let consume expected_rows bytes =
+    let unread = ref (Some bytes) in
+    let delivered = ref [] in
+    let read () =
+      let chunk = !unread in
+      unread := None;
+      Db_worker_effect.pure chunk
+    in
+    let task =
+      Sync_download.stream_snapshot_row_batches ~expected_rows read 1000 (fun batch ->
+          delivered := batch;
+          Db_worker_effect.pure ())
+    in
+    task, delivered
+  in
+  let task, delivered = consume 2 payload in
+  await task;
+  check "snapshot delivers all declared rows" (!delivered = rows);
+  let task, delivered = consume 3 payload in
+  ignore (await_error task);
+  check "a complete frame at EOF can still be a truncated snapshot" (!delivered = []);
+  let task, delivered = consume 1 payload in
+  ignore (await_error task);
+  check "extra snapshot rows are rejected before delivery" (!delivered = []);
+  let task, delivered = consume 2 (String.sub payload 0 (String.length payload - 1)) in
+  ignore (await_error task);
+  check "a truncated frame rejects the download task" (!delivered = [])
 
 let () =
   Worker_core.init ();
@@ -804,6 +831,27 @@ let () =
     "https://assets.example.test/graph-1.snapshot?X-Amz-Signature=abc"
   in
   check_stream_url external_url external_url
+
+let () =
+  List.iter (fun row_count ->
+      Sync_deps.fetch_json :=
+        Some (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          Db_worker_effect.pure
+            (Wire.Map [ kw "t", Wire.Int 11
+                      ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+      Sync_deps.http_send_stream :=
+        Some (fun _req on_response ->
+          on_response 200 [ "x-snapshot-t", "11"; "x-snapshot-row-count", row_count ]
+            (fun () -> Db_worker_effect.pure None));
+      Fun.protect
+        (fun () ->
+           set_sync_config "https://sync.example.test";
+           set_auth_token ();
+           let error = await_error (Sync_download.download_graph_by_id "repo" "graph-1" false) in
+           check ("discard snapshot with invalid or unfulfilled row count " ^ row_count)
+             (match error with Dispatcher.Exn_info ("db-sync download failed", _) -> true | _ -> false))
+        ~finally:clear_sync_hooks)
+    [ "1"; "-1" ]
 
 (* ---- assets_test.cljs ---- *)
 

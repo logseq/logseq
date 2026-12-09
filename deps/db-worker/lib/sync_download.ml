@@ -567,12 +567,18 @@ let row_of_wire (w : Wire.t) : int * string * string option =
    [batch_size] chunks. cljs only decompresses when the response has
    content-encoding: gzip AND the first bytes carry the gzip magic —
    encoding alone is never trusted, magic alone never decodes. *)
-let stream_snapshot_row_batches ?(gzip_encoded = false) read_fn batch_size
+let stream_snapshot_row_batches ?(gzip_encoded = false) ?expected_rows read_fn batch_size
     (on_batch : (int * string * string option) list -> unit Db_worker_effect.t)
     : unit Db_worker_effect.t =
   let state = Db_sync_snapshot.framed_state () in
   let pending = Queue.create () in
   let first_chunk = ref true in
+  let received = ref 0 in
+  let count_error expected =
+    Sync_util.ex_info "snapshot stream row count mismatch"
+      [ Wire.Keyword "expected", Wire.Int expected
+      ; Wire.Keyword "received", Wire.Int !received ]
+  in
   let rec flush_pending () : unit Db_worker_effect.t =
     if Queue.length pending >= batch_size then begin
       let rec take acc n =
@@ -584,64 +590,53 @@ let stream_snapshot_row_batches ?(gzip_encoded = false) read_fn batch_size
     else Db_worker_effect.pure ()
   in
   let process_chunk chunk : unit Db_worker_effect.t =
-    List.iter
-      (fun r -> Queue.add r pending)
-      (List.map row_of_wire
-         (Db_sync_snapshot.parse_framed_chunk state chunk));
-    flush_pending ()
+    let rows = Db_sync_snapshot.parse_framed_chunk state chunk in
+    received := !received + List.length rows;
+    match expected_rows with
+    | Some expected when !received > expected -> Db_worker_effect.error (count_error expected)
+    | _ ->
+        List.iter (fun row -> Queue.add (row_of_wire row) pending) rows;
+        flush_pending ()
   in
   let rec collect acc =
     read_fn () >>= function
     | None -> Db_worker_effect.pure (String.concat "" (List.rev acc))
     | Some c -> collect (c :: acc)
   in
-  let done_task, done_resolver = Db_worker_effect.wait () in
-  let finish rows =
-    Db_worker_effect.on_any
-      (if rows <> [] then on_batch rows else Db_worker_effect.pure ())
-      (fun () -> Db_worker_effect.wakeup done_resolver ())
-      (fun e -> Db_worker_effect.reject done_resolver e)
+  let finish () =
+    let tail =
+      if Buffer.length state.buf > state.pos then
+        List.map row_of_wire (Db_sync_snapshot.finalize_framed_buffer state)
+      else []
+    in
+    received := !received + List.length tail;
+    match expected_rows with
+    | Some expected when expected <> !received -> Db_worker_effect.error (count_error expected)
+    | _ ->
+        let pending_rows = Queue.fold (fun acc row -> row :: acc) [] pending in
+        match List.rev_append pending_rows tail with
+        | [] -> Db_worker_effect.pure ()
+        | rows -> on_batch rows
   in
+  let done_task, done_resolver = Db_worker_effect.wait () in
   (* flat step driver: each iteration completes its own task and the
      next chunk is scheduled from the callback — a recursive
      [process_chunk >>= loop] chain would leave the result of every
      earlier iteration bound to the next one's resolution, and that
      deep unwind chain never fully propagated on large snapshots. *)
   let rec step () : unit =
-    Db_worker_effect.on_any (read_fn ())
-      (function
-        | None ->
-            let tail =
-              if Buffer.length state.buf - state.pos > 0
-              then
-                List.map row_of_wire
-                  (Db_sync_snapshot.finalize_framed_buffer state)
-              else []
-            in
-            let pending_rows =
-              Queue.fold (fun acc r -> r :: acc) [] pending
-            in
-            finish (List.rev_append pending_rows tail)
-        | Some chunk ->
-            (* transports that don't decompress themselves (Http_bytes
-               does) still land here — bounded whole-body decode
-               fallback *)
-            if !first_chunk && gzip_encoded && gzip_bytes chunk then begin
-              first_chunk := false;
-              Db_worker_effect.on_any
-                (collect [ chunk ] >>= Compression.gzip_decode)
-                (fun decoded ->
-                   Db_worker_effect.on_any (process_chunk decoded)
-                     (fun () -> step ())
-                     (fun e -> Db_worker_effect.reject done_resolver e))
-                (fun e -> Db_worker_effect.reject done_resolver e)
-            end
-            else begin
-              first_chunk := false;
-              Db_worker_effect.on_any (process_chunk chunk)
-                (fun () -> step ())
-                (fun e -> Db_worker_effect.reject done_resolver e)
-            end)
+    let advance =
+      Db_worker_effect.pure () >>= read_fn >>= function
+      | None -> finish () >>= fun () -> Db_worker_effect.pure false
+      | Some chunk ->
+          let decode_gzip = !first_chunk && gzip_encoded && gzip_bytes chunk in
+          first_chunk := false;
+          (if decode_gzip then collect [ chunk ] >>= Compression.gzip_decode
+           else Db_worker_effect.pure chunk)
+          >>= process_chunk >>= fun () -> Db_worker_effect.pure true
+    in
+    Db_worker_effect.on_any advance
+      (fun more -> if more then step () else Db_worker_effect.wakeup done_resolver ())
       (fun e -> Db_worker_effect.reject done_resolver e)
   in
   step ();
@@ -727,6 +722,11 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                     if String.lowercase_ascii key = name then Some value else None)
                   headers
               in
+              let parse_count value =
+                if value <> "" && String.for_all (function '0' .. '9' -> true | _ -> false) value
+                then int_of_string_opt value
+                else None
+              in
               let gzip_encoded = header "content-encoding" = Some "gzip" in
               rtc_download_log
                 (Wire.Map
@@ -744,12 +744,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                 match header "x-snapshot-t" with
                 | None -> Db_worker_effect.pure metadata_tx
                 | Some value ->
-                    let position =
-                      if value <> "" && String.for_all (function '0' .. '9' -> true | _ -> false) value
-                      then int_of_string_opt value
-                      else None
-                    in
-                    (match position with
+                    (match parse_count value with
                      | Some t -> Db_worker_effect.pure t
                      | None ->
                          Db_worker_effect.error
@@ -759,6 +754,17 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                               ; Wire.Keyword "remote-tx", Wire.String value ])))
               >>= fun position ->
               remote_tx := position;
+              (match header "x-snapshot-row-count" with
+               | None -> Db_worker_effect.pure None
+               | Some value ->
+                   (match parse_count value with
+                    | Some count -> Db_worker_effect.pure (Some count)
+                    | None ->
+                        Db_worker_effect.error
+                          (Sync_util.ex_info "invalid snapshot stream row count"
+                             [ Wire.Keyword "repo", Wire.String repo
+                             ; Wire.Keyword "row-count", Wire.String value ])))
+              >>= fun expected_rows ->
               let ensure_import () : string Db_worker_effect.t =
                 match !import_id_cell with
                 | Some id -> Db_worker_effect.pure id
@@ -801,7 +807,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                       Db_worker_effect.pure chunk
                 | _ -> read
               in
-              stream_snapshot_row_batches ~gzip_encoded read 25000
+              stream_snapshot_row_batches ~gzip_encoded ?expected_rows read 25000
                 (fun rows ->
                    ensure_import () >>= fun import_id ->
                    import_rows_chunk rows graph_id import_id >>= fun _ ->
