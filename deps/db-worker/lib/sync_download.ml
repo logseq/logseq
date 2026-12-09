@@ -85,22 +85,25 @@ let is_stale_import (e : exn) : bool =
       = Some (Wire.Keyword "db-sync/stale-import")
   | _ -> false
 
-let close_import_state (state : import_state) : unit Db_worker_effect.t =
+let close_import_rows_db repo rows_db : unit Db_worker_effect.t =
   (* cljs close-import-state!: try/catch around close, p/catch around
      remove-storage-pool! *)
-  (match state.rows_db with
+  (match rows_db with
    | Some db -> (try Sqlite.close db with _ -> ())
    | None -> ());
   if Sqlite.pooled_runtime () then
     (* the rows file lives inside the download-import pool —
        remove-storage-pool! drops the whole pool *)
     Db_worker_effect.catch
-      (Sqlite.remove_vfs ~repo:("download-import-" ^ state.repo))
+      (Sqlite.remove_vfs ~repo:("download-import-" ^ repo))
       (fun _ -> Db_worker_effect.pure ())
   else
-    let path = import_rows_path state.repo in
+    let path = import_rows_path repo in
     File_sys.exists path >>= fun exists ->
     if exists then File_sys.remove path else Db_worker_effect.pure ()
+
+let close_import_state (state : import_state) =
+  close_import_rows_db state.repo state.rows_db
 
 let close_import_state_for_repo repo : unit Db_worker_effect.t =
   match !import_state with
@@ -140,17 +143,7 @@ let create_import_rows_db repo : Sqlite.db Db_worker_effect.t =
      Db_worker_effect.error error)
 
 (* import-rows-batch! — rows are (addr, content, addresses) triples *)
-let import_rows_batch (state : import_state)
-    (rows : (int * string * string option) list) : int =
-  let rows_db =
-    match state.rows_db with
-    | Some db -> db
-    | None ->
-        raise
-          (Sync_util.ex_info "missing import rows db"
-             [ Wire.Keyword "type", Wire.Keyword "db-sync/missing-field"
-             ; Wire.Keyword "field", Wire.Keyword "rows-db" ])
-  in
+let write_import_rows rows_db (rows : (int * string * string option) list) =
   Sqlite.transaction rows_db (fun () ->
       List.iter
         (fun (addr, content, addresses) ->
@@ -169,8 +162,7 @@ let import_rows_batch (state : import_state)
                 ; addresses_bind
                 ; Sqlite.Text content
                 ; addresses_bind |])
-        rows);
-  List.length rows
+        rows)
 
 (* ---------- datoms import ---------- *)
 
@@ -287,8 +279,8 @@ let log_import_progress (state : import_state) datoms_count =
 
 let snapshot_import_batch_size = 10000
 
-let replay_imported_rows (state : import_state) : unit Db_worker_effect.t =
-  match state.rows_db with
+let replay_imported_rows (state : import_state) rows : unit Db_worker_effect.t =
+  match rows with
   | None -> Db_worker_effect.pure ()
   | Some rows_db ->
       let storage = Graph_store.storage rows_db in
@@ -475,7 +467,13 @@ let import_rows_chunk (rows : (int * string * string option) list)
           Db_worker_effect.pure ())
      >>= fun () ->
      let state = import_state_of "" graph_id import_id in
-     ignore (import_rows_batch state rows);
+     (match state.rows_db with
+      | Some db -> write_import_rows db rows
+      | None ->
+          raise
+            (Sync_util.ex_info "missing import rows db"
+               [ Wire.Keyword "type", Wire.Keyword "db-sync/missing-field"
+               ; Wire.Keyword "field", Wire.Keyword "rows-db" ]));
      (match !import_state with
       | Some s when s.import_id = import_id -> s.rows_imported <- true
       | _ -> ());
@@ -487,12 +485,17 @@ let import_rows_chunk (rows : (int * string * string option) list)
        Db_worker_effect.error e)
 
 (* finalize-import! *)
-let finalize_import repo graph_id remote_tx import_id
+let finalize_import ?downloaded_rows repo graph_id remote_tx import_id
     : unit Db_worker_effect.t =
   Db_worker_effect.catch
     (let state = import_state_of repo graph_id import_id in
-     (if state.rows_imported then replay_imported_rows state
-      else Db_worker_effect.pure ())
+     let rows =
+       match downloaded_rows with
+       | Some _ -> downloaded_rows
+       | None when state.rows_imported -> state.rows_db
+       | None -> None
+     in
+     replay_imported_rows state rows
      >>= fun () ->
      (* cljs graph validate reuses the live conn (create-or-open-db
         early-returns), so the open-time heal never sees imported
@@ -650,6 +653,26 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
       let stage = ref "init" in
       let import_id_cell = ref None in
       let opening_fresh_db = ref false in
+      let staging_repo = repo ^ "-" ^ Uuid_gen.uuid () in
+      let staged_rows = ref None in
+      let stage_rows rows =
+        (match !staged_rows with
+         | Some db -> Db_worker_effect.pure db
+         | None ->
+             create_import_rows_db staging_repo >>= fun db ->
+             staged_rows := Some db;
+             Db_worker_effect.pure db)
+        >>= fun db ->
+        write_import_rows db rows;
+        Db_worker_effect.pure ()
+      in
+      let close_staged_rows () =
+        Db_worker_effect.catch (close_import_rows_db staging_repo !staged_rows)
+          (fun e ->
+             Worker_log.error "db-sync/download-cleanup-failed"
+               [ "repo", repo; "error", Printexc.to_string e ];
+             Db_worker_effect.pure ())
+      in
       let check_target () =
         if not fresh then Db_worker_effect.pure ()
         else
@@ -665,7 +688,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
         opening_fresh_db := fresh;
         Db_worker_effect.pure ()
       in
-      Db_worker_effect.catch
+      let download = Db_worker_effect.catch
         (check_target () >>= fun () ->
          rtc_download_log
            (Wire.Map
@@ -765,24 +788,6 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                              [ Wire.Keyword "repo", Wire.String repo
                              ; Wire.Keyword "row-count", Wire.String value ])))
               >>= fun expected_rows ->
-              let ensure_import () : string Db_worker_effect.t =
-                match !import_id_cell with
-                | Some id -> Db_worker_effect.pure id
-                | None ->
-                    stage := "prepare-import";
-                    prepare_import repo (not fresh) graph_id (Some graph_e2ee)
-                      ~before_open ()
-                    >>= fun result ->
-                    (match Wire.get "import-id" result with
-                     | Some (Wire.String id) ->
-                         import_id_cell := Some id;
-                         Db_worker_effect.pure id
-                     | _ ->
-                         Db_worker_effect.error
-                           (Sync_util.ex_info
-                              "prepare-import missing import-id"
-                              [ Wire.Keyword "repo", Wire.String repo ]))
-              in
               stage := "stream-snapshot";
               let read =
                 match header "content-encoding",
@@ -807,11 +812,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                       Db_worker_effect.pure chunk
                 | _ -> read
               in
-              stream_snapshot_row_batches ~gzip_encoded ?expected_rows read 25000
-                (fun rows ->
-                   ensure_import () >>= fun import_id ->
-                   import_rows_chunk rows graph_id import_id >>= fun _ ->
-                   Db_worker_effect.pure ()))
+              stream_snapshot_row_batches ~gzip_encoded ?expected_rows read 25000 stage_rows)
          >>= fun () ->
          rtc_download_log
            (Wire.Map
@@ -819,10 +820,22 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               ; Wire.Keyword "graph-uuid", Wire.String graph_id
               ; Wire.Keyword "message"
               , Wire.String "Graph snapshot downloaded" ]);
-         (match !import_id_cell with
-          | Some import_id ->
-              stage := "finalize-import";
-              finalize_import repo graph_id !remote_tx import_id
+         (match !staged_rows with
+          | Some db ->
+              (* Stream validation must finish before prepare_import replaces
+                 the live graph and its outbox. *)
+              stage := "prepare-import";
+              prepare_import repo (not fresh) graph_id (Some graph_e2ee) ~before_open ()
+              >>= fun result ->
+              (match Wire.get "import-id" result with
+               | Some (Wire.String import_id) ->
+                   import_id_cell := Some import_id;
+                   stage := "finalize-import";
+                   finalize_import ~downloaded_rows:db repo graph_id !remote_tx import_id
+               | _ ->
+                   Db_worker_effect.error
+                     (Sync_util.ex_info "prepare-import missing import-id"
+                        [ Wire.Keyword "repo", Wire.String repo ]))
           | None when fresh ->
               Db_worker_effect.error (Failure "Graph snapshot contains no rows")
           | None -> Db_worker_effect.pure ())
@@ -896,6 +909,8 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                 ; Wire.Keyword "error-message"
                 , Wire.String (Sync_util.ex_message e)
                 ; Wire.Keyword "error-cause", Wire.Nil ]))
+      in
+      Db_worker_effect.finally download close_staged_rows
   | _ ->
       Db_worker_effect.error
         (Sync_util.ex_info "db-sync missing graph download info"

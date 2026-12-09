@@ -65,4 +65,40 @@ theorem exact_stream_can_publish_snapshot (previous advertised count : Nat) :
     snapshotCursor previous advertised count count true = advertised := by
   simp [snapshotCursor]
 
+structure LocalGraph where
+  graph : Nat
+  outbox : Nat
+  cursor : Nat
+  checksum : Nat
+deriving DecidableEq
+
+structure Download where
+  localGraph : LocalGraph
+  stagedRows : Nat
+deriving DecidableEq
+
+def receive (download : Download) (rows : Nat) : Download :=
+  { download with stagedRows := download.stagedRows + rows }
+
+def discard (download : Download) : Download :=
+  { download with stagedRows := 0 }
+
+def publish (download : Download) (expected : Nat) (replacement : LocalGraph) : Download :=
+  if download.stagedRows = expected then ⟨replacement, 0⟩ else discard download
+
+theorem interrupted_transfer_preserves_local_state (initial : LocalGraph) (batches : List Nat) :
+    discard (batches.foldl receive ⟨initial, 0⟩) = ⟨initial, 0⟩ := by
+  have local_unchanged (state : Download) (batches : List Nat) :
+      (batches.foldl receive state).localGraph = state.localGraph := by
+    induction batches generalizing state with
+    | nil => rfl
+    | cons rows rest ih => exact ih (receive state rows)
+  simp [discard, local_unchanged]
+
+theorem short_transfer_does_not_replace_local_graph (initial replacement : LocalGraph)
+    (received expected : Nat) (short : received < expected) :
+    publish ⟨initial, received⟩ expected replacement = ⟨initial, 0⟩ := by
+  have different : received ≠ expected := by omega
+  simp [publish, discard, different]
+
 end Logseq.SnapshotStream

@@ -570,6 +570,76 @@ let test_download_graph_by_id_cleans_on_failure () =
       check "rows file removed on failure"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
 
+let test_interrupted_redownload_preserves_existing_graph () =
+  with_repo_env (fun () ->
+      let repo = "interrupted-redownload" in
+      let graph_id = "719a5d15-a215-4d20-a012-f932a02e7e1b" in
+      let page_uuid = "0180a55d-0000-7000-0000-000000000001" in
+      let tx_id = "0180a55d-0000-7000-0000-000000000002" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let conn = Option.get (Worker_state.datascript_conn repo) in
+      let open Datascript in
+      ignore (transact_conn conn
+        [ Add (Temp_id "retained", "block/uuid", Uuid page_uuid)
+        ; Add (Temp_id "retained", "block/name", String "retained")
+        ; Add (Temp_id "retained", "block/title", String "Offline title") ]);
+      Sync_client_op.update_local_tx repo 9;
+      let offline_edit =
+        Wire.Array
+          [ Wire.Array [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid page_uuid ]
+                       ; kw "block/title"; Wire.String "Offline title" ] ]
+      in
+      ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id
+        ~outliner_op:None ~undo_redo:None ~forward_outliner_ops:[]
+        ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+        ~normalized_tx_data:offline_edit
+        ~reversed_tx_data:(Wire.Array []) ());
+      let checksum = Db_sync_checksum.recompute_checksum (Conn.db conn) in
+      Sync_client_op.update_local_checksum repo checksum (Conn.db conn).max_tx;
+      Worker_state.set_db_sync_config
+        (Wire.Map [ kw "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_deps.fetch_json :=
+        Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          Db_worker_effect.pure (Wire.Map
+            [ kw "t", Wire.Int 11; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+      let received = ref 0 in
+      Sync_deps.http_send_stream :=
+        Some (fun _ on_response ->
+          on_response 200 [ "x-snapshot-t", "11"; "x-snapshot-row-count", "25001" ] (fun () ->
+            if !received = 25000 then Db_worker_effect.pure None
+            else
+              let rows = List.init 500 (fun i ->
+                  Wire.Array [ Wire.Int (!received + i); Wire.String "content"; Wire.Nil ]) in
+              received := !received + 500;
+              let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
+              let header = Bytes.create 4 in
+              Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+              Db_worker_effect.pure (Some (Bytes.to_string header ^ payload))));
+      let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
+      Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
+      let error =
+        Fun.protect
+          (fun () -> await_error (Sync_download.download_graph_by_id repo graph_id false))
+          ~finally:(fun () -> Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
+      in
+      check "one full staging batch arrived before EOF"
+        (!received = 25000
+         && Wire.get "error-message" (Sync_util.ex_data error)
+            = Some (Wire.String "snapshot stream row count mismatch"));
+      ignore (invoke "thread-api/close-db" [ Wire.String repo ]);
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let db = Conn.db (Option.get (Worker_state.datascript_conn repo)) in
+      check "reopen preserves the existing graph"
+        (Db_sync_checksum.recompute_checksum db = checksum);
+      check "the snapshot never advances the existing cursor"
+        (Sync_client_op.get_local_tx repo = Some 9);
+      check "reopen preserves the offline outbox"
+        (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids repo ())
+         && Option.map (fun (entry : Sync_client_op.local_tx_entry) -> entry.tx)
+              (Sync_client_op.get_local_tx_entry repo tx_id) = Some offline_edit);
+      check "reopen preserves the checksum checkpoint"
+        (Sync_client_op.get_local_checksum repo = Some checksum))
+
 (* ---------- snapshot / datom batching ---------- *)
 
 (* (deftest snapshot-datoms-in-import-order-puts-schema-before-data-test ...) *)
@@ -1115,6 +1185,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure
+  ; Alcotest.test_case "interrupted-redownload-keeps-existing-graph" `Quick
+      test_interrupted_redownload_preserves_existing_graph
   ; Alcotest.test_case
       "snapshot-datoms-in-import-order-puts-schema-before-data-test"
       `Quick test_snapshot_datoms_import_order
