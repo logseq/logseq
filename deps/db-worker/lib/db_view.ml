@@ -1159,8 +1159,7 @@ let property_default_value db (property_eid : entity_id) : value option =
     (if checkbox then "logseq.property/scalar-default-value" else "logseq.property/default-value")
 
 type property_default_info =
-  { pdi_eid : entity_id option
-  ; pdi_value : value option
+  { pdi_value : value option
   ; pdi_classes : Int_set.t }
 
 type row_read_cache =
@@ -1178,8 +1177,7 @@ let property_default_info db (a : attr) : property_default_info option =
     let prop_eid = Db_class.ident_eid db a in
     let value = Option.bind prop_eid (property_default_value db) in
     Some
-      { pdi_eid = prop_eid
-      ; pdi_value = value
+      { pdi_value = value
       ; pdi_classes =
           (match prop_eid, value with
            | Some pid, Some _ -> property_declaring_class_ids db pid
@@ -1689,6 +1687,7 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
              (match match_ids with
               | [] -> None
               | ids ->
+                  let row_cache = create_row_read_cache () in
                   Some
                     (let id_set =
                        List.fold_left (fun s id -> Int_set.add id s) Int_set.empty ids
@@ -1700,7 +1699,7 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
                               match filter_match_id db v with
                               | Some id -> Int_set.mem id id_set
                               | None -> false)
-                           (row_value_list (row_get row f_ident))
+                           (row_value_list (row_get ~cache:row_cache row f_ident))
                        in
                        if f_op = "is" then hit else not hit))
          | _ -> None)
