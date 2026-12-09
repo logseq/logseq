@@ -16,6 +16,12 @@ module P = Lui_protocol
 
 let t = Sidebar_state.t
 
+(* Sidebar page/nav link text size. Themes may pin an exact value through
+   typography.sidebarItem.size (compiled as --lx-sidebar-item-size); when no
+   theme defines it the fallback keeps the stock 0.875rem and the var chain
+   resolves exactly like the plain literal did. *)
+let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.875rem)"
+
 (* Container activation must opt into Press as well as pointer details;
    otherwise a passive text or icon leaf can own the native click. *)
 let arm_press ~on_press_detail (elem : Lui_elements.t) : Lui_elements.t =
@@ -478,7 +484,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
                if d.modifiers land 2 <> 0 then shift_click () else on_click ()))
         (Ui_components.with_props
            [ Ui_components.Prop.cursor `pointer
-           ; Ui_components.Prop.font_size "0.875rem"
+           ; Ui_components.Prop.font_size sidebar_link_font_size
            ; Ui_components.Prop.font_weight 500
            ; Ui_components.Prop.line_height "1rem"
            ; Ui_components.Prop.padding_left 6
@@ -863,7 +869,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                ; Ui_components.Prop.padding_right 32 ]
                (text ~style_class:"page-title" ~value:p.Model.page_title
                   ~foreground:"hsl(var(--foreground))"
-                  ~font_size:"0.875rem" ~line_height:"1.25rem"
+                  ~font_size:sidebar_link_font_size ~line_height:"1.25rem"
                   ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
                   ~min_width:0 []) ] ]))
         (* The menu button is outside the navigation target. *)
