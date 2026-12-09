@@ -561,15 +561,23 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
            (block_map_wire opts));
       None
   | "insert-blocks", [ blocks; target_id; opts ] ->
-      let sibling =
-        match Wire.get "sibling?" (opts_wire_map opts) with
-        | Some (Wire.Bool b) -> b
-        | _ -> false
+      let opts = opts_wire_map opts in
+      let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
+      let resolved =
+        match rebase_resolve_target_and_sibling ~repo db rebase_db_before
+                target_id ~page_root_fallback:true sibling with
+        | Some _ as target -> target
+        | None ->
+            Option.value (Wire.get insert_ancestors_key opts) ~default:Wire.Nil
+            |> Wire.as_seq
+            |> List.find_map (function
+                 | Wire.Uuid uuid -> (
+                     match Outliner_op.entity_of_uuid db uuid with
+                     | Some e when not (Ldb.recycled e) -> Some (e, false)
+                     | _ -> None)
+                 | _ -> None)
       in
-      (match
-         rebase_resolve_target_and_sibling ~repo db rebase_db_before
-           target_id ~page_root_fallback:true sibling
-       with
+      (match resolved with
        | Some (target, sibling') -> (
            let blocks' =
              tx_items_of blocks
@@ -584,8 +592,8 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
                  (Wire.Map [ Wire.keyword "args", Wire.Array args ])
            | _ ->
                let opts' =
-                 Cljs_map.assoc (opts_wire_map opts) "sibling?"
-                   (Wire.Bool sibling')
+                 Cljs_map.assoc (Cljs_map.dissoc opts insert_ancestors_key)
+                   "sibling?" (Wire.Bool sibling')
                in
                ignore
                  (Outliner_core.insert_blocks_conn conn
@@ -1449,6 +1457,42 @@ let replay_pending_txs repo (conn : conn) : unit =
   end
 
 
+(* Older outbox rows carry the inserted block's page in the normalized
+   transaction. Match the block UUID because a compound transaction can
+   edit more than one page. Only legacy entries need the index. *)
+let insert_pages_by_uuid items =
+  let pages = Hashtbl.create 8 in
+  List.iter
+    (function
+      | Wire.Array (op :: subject :: attr :: value :: _)
+      | Wire.List (op :: subject :: attr :: value :: _)
+        when op = Wire.keyword "db/add" && attr = Wire.keyword "block/page" ->
+          (match entity_pos_uuid subject, block_uuid_lookup_ref_value value with
+           | Some uuid, Some page -> Hashtbl.replace pages uuid page
+           | _ -> ())
+      | _ -> ())
+    items;
+  pages
+
+let recover_legacy_insert_page pages entry =
+  match Outliner_op.op_of_entry entry with
+  | Some ("insert-blocks", [ blocks; target; opts ])
+    when Wire.get insert_ancestors_key opts = None ->
+      let pages = Lazy.force pages in
+      let page =
+        Wire.as_seq blocks
+        |> List.find_map (fun block ->
+            Option.bind (Option.bind (Wire.get "block/uuid" block) uuid_str_of_wire)
+              (Hashtbl.find_opt pages))
+      in
+      (match page with
+       | Some uuid ->
+           Outliner_op_construct.op_entry "insert-blocks"
+             [ blocks; target
+             ; Cljs_map.assoc opts insert_ancestors_key (Wire.Array [ Wire.Uuid uuid ]) ]
+       | None -> entry)
+  | _ -> entry
+
 (* upload-time rebase: an entry whose stored .tx can't produce a legal
    wire tx gets ONE semantic re-derive — re-execute its recorded
    outliner ops on a throwaway conn seeded from the freshest local base
@@ -1472,11 +1516,11 @@ let rebase_pending_entry (repo : string) (conn : conn)
       in
       (try
          Db_tx.with_temp_conn_cleanup temp_conn lid (fun () ->
+             let items = tx_items_of local_tx.tx in
              let ops =
                Outliner_op_construct.canonicalize_insert_ops
-                 (Conn.db temp_conn)
-                 (tx_items_of local_tx.tx)
-                 forward_ops
+                 (Conn.db temp_conn) items forward_ops
+               |> List.map (recover_legacy_insert_page (lazy (insert_pages_by_uuid items)))
              in
              List.iter
                (fun op ->

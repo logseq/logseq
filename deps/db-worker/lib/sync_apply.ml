@@ -2385,6 +2385,49 @@ let enqueue_flush_pending repo (client : Sync_state.client) : unit =
 
 (* ---- enqueue-local-tx! ---- *)
 
+let insert_ancestors_key = "db-sync/insert-ancestors"
+
+(* Keep placement intent in the same durable row as the edit. The
+   authoritative graph can lose the target before a restart or rebase. *)
+let remember_insert_ancestors ~before ~after entry =
+  match Outliner_op.op_of_entry entry with
+  | Some ("insert-blocks", [ blocks; target; opts ]) ->
+      let ancestors =
+        let find db uuid = Outliner_op.entity_of_uuid db uuid in
+        Option.bind (entity_pos_uuid target) (fun uuid ->
+            match find before uuid with
+            | Some _ as original -> original
+            | None -> find after uuid)
+        |> Option.map (fun entity ->
+            match Ldb.ref_ent entity "block/page" with
+            | None -> []
+            | Some page ->
+                let seen = Hashtbl.create 8 in
+                let rec ascend block acc =
+                  if Hashtbl.mem seen block.id then List.rev acc
+                  else begin
+                    Hashtbl.add seen block.id ();
+                    match Ldb.ref_ent block "block/parent" with
+                    | Some parent when parent.id <> page.id ->
+                        let acc =
+                          match Db_normalize.entity_block_uuid parent with
+                          | Some uuid -> uuid :: acc
+                          | None -> acc
+                        in
+                        ascend parent acc
+                    | _ -> List.rev acc
+                  end
+                in
+                ascend entity [] @ Option.to_list (Db_normalize.entity_block_uuid page))
+      in
+      (match ancestors with
+       | Some (_ :: _ as anchors) ->
+           Outliner_op_construct.op_entry "insert-blocks"
+             [ blocks; target
+             ; Cljs_map.assoc opts insert_ancestors_key (Wire.Array anchors) ]
+       | _ -> entry)
+  | _ -> entry
+
 let rec enqueue_local_tx_aux repo (tx_report : tx_report) : string option =
   let normalized =
     normalize_tx_data ~memo:(Db_normalize.create_memo ())
@@ -2423,6 +2466,11 @@ and persist_local_tx repo (tx_report : tx_report) normalized reversed
       derive_history_outliner_ops tx_report.db_before tx_report.db_after
         (Db_normalize.wire_of_datoms tx_report.tx_data)
         tx_meta
+    in
+    let forward_ops =
+      List.map
+        (remember_insert_ancestors ~before:tx_report.db_before ~after:tx_report.db_after)
+        forward_ops
     in
     let result =
       Sync_client_op.upsert_local_tx_entry repo ~tx_id

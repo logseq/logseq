@@ -140,7 +140,39 @@ theorem confirmed_chain_recovers_the_insert_anchor :
     resolveAncestor [0] display 3 2 = none ∧
     resolveAncestor [0] (rememberedParent display confirmed) 3 2 = some 0 := by decide
 
+/- Pending inserts keep their originally observed ancestors, ordered
+   nearest first. This fallback applies when the target and the volatile
+   before-images have disappeared. -/
+def recordedInsertParent (live ancestors : Blocks) : Option Nat :=
+  ancestors.find? live.contains
+
+theorem recorded_insert_parent_is_nearest_survivor
+    (live absent rest : Blocks) (ancestor : Nat)
+    (dead : absent.all (fun uuid => !live.contains uuid) = true)
+    (present : live.contains ancestor = true) :
+    recordedInsertParent live (absent ++ ancestor :: rest) = some ancestor := by
+  induction absent with
+  | nil =>
+    unfold recordedInsertParent
+    rw [List.nil_append, List.find?_cons, present]
+  | cons uuid tail ih =>
+    simp only [List.all_cons, Bool.and_eq_true, Bool.not_eq_true] at dead
+    have missing : live.contains uuid = false := by
+      cases h : live.contains uuid with
+      | false => rfl
+      | true => rw [h] at dead; exact dead.1.symm
+    unfold recordedInsertParent
+    rw [List.cons_append, List.find?_cons, missing]
+    exact ih dead.2
+
+theorem preserved_pending_placement_after_restart :
+    let live := [0, 1]
+    let recorded := [1, 0]
+    resolveAncestor live (fun _ => none) 3 2 = none ∧
+      recordedInsertParent live recorded = some 1 := by decide
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
+#print axioms recorded_insert_parent_is_nearest_survivor
 
 end Logseq.UploadDeleteBoundary

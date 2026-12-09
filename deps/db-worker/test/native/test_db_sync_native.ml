@@ -16161,6 +16161,27 @@ let test_pull_rejects_narrowed_journal_position () =
       check "valid empty journal rows advance the cursor"
         (Sync_client_op.get_local_tx test_repo = Some 11))
 
+let with_journal_files f =
+  let graph_path = Filename.temp_file "sync-replay-graph-" ".sqlite" in
+  let ops_path = Filename.temp_file "sync-replay-ops-" ".sqlite" in
+  let reopen run =
+    let sql = Sqlite.open_db ~path:graph_path in
+    let ops = Sqlite.open_db ~path:ops_path in
+    Worker_state.set_sqlite_conn test_repo sql;
+    Fun.protect (fun () -> run sql ops) ~finally:(fun () ->
+        Worker_state.drop_sqlite_conn test_repo;
+        Sqlite.close sql;
+        Sqlite.close ops)
+  in
+  Fun.protect (fun () -> f reopen)
+    ~finally:(fun () -> List.iter Sys.remove [ graph_path; ops_path ])
+
+let persist_journal_test_graph sql source =
+  Graph_store.create_kvs_table sql;
+  let db = Conn.db source in
+  Datascript.conn_from_datoms ~schema:(Datascript.schema db)
+    ~storage:(Graph_store.storage sql) (List.of_seq (Datascript.datoms db Eavt ()))
+
 type journal_commit_fault = Graph_checkpoint | Outbox | Processed_cursor
 
 let test_reopen_journal_at_commit_boundary fault () =
@@ -16183,17 +16204,6 @@ let test_reopen_journal_at_commit_boundary fault () =
         [ journal ~tx_id 1 [ title_update ]
         ; journal 2 [ Wire.Array [ kw "db/retractEntity"; child_ref ] ] ]
       in
-      let graph_path = Filename.temp_file "sync-replay-graph-" ".sqlite" in
-      let ops_path = Filename.temp_file "sync-replay-ops-" ".sqlite" in
-      let with_dbs f =
-        let sql = Sqlite.open_db ~path:graph_path in
-        let ops = Sqlite.open_db ~path:ops_path in
-        Worker_state.set_sqlite_conn test_repo sql;
-        Fun.protect (fun () -> f sql ops) ~finally:(fun () ->
-            Worker_state.drop_sqlite_conn test_repo;
-            Sqlite.close sql;
-            Sqlite.close ops)
-      in
       let graph_committed = fault <> Graph_checkpoint in
       let get_checkpoint sql =
         Sync_journal_store.checkpoint sql ~graph_id:"graph-1"
@@ -16204,13 +16214,9 @@ let test_reopen_journal_at_commit_boundary fault () =
         pull_journal client t rows;
         await_task !(client.send_queue)
       in
-      Fun.protect (fun () ->
+      with_journal_files (fun with_dbs ->
           with_dbs (fun sql ops ->
-              Graph_store.create_kvs_table sql;
-              let db = Conn.db source in
-              let conn = Datascript.conn_from_datoms
-                  ~schema:(Datascript.schema db) ~storage:(Graph_store.storage sql)
-                  (List.of_seq (Datascript.datoms db Eavt ())) in
+              let conn = persist_journal_test_graph sql source in
               with_datascript_conns conn (Some ops) (fun () ->
                   seed_client_op_txs test_repo
                     [ seed_tx ~created_at:1 ~tx_data_v:(Wire.Array [ title_update ]) tx_id ];
@@ -16264,8 +16270,75 @@ let test_reopen_journal_at_commit_boundary fault () =
                     (get_checkpoint sql = Some 1
                      && Sync_client_op.get_local_tx test_repo = Some 1
                      && Option.bind (ent_by_block_uuid (Conn.db conn) parent_uuid)
-                          (fun entity -> Ldb.string_value entity "block/title") = Some "New journal"))))
-        ~finally:(fun () -> List.iter Sys.remove [ graph_path; ops_path ]))
+                          (fun entity -> Ldb.string_value entity "block/title") = Some "New journal")))))
+
+let test_restart_keeps_insert_ancestor_after_remote_delete ~legacy () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let parent_uuid = ent_block_uuid parent
+      and target_uuid = ent_block_uuid child
+      and inserted_uuid = fresh_uuid () in
+      let page_uuid = ent_block_uuid (Option.get (Ldb.ref_ent child "block/page")) in
+      let row =
+        wire_map [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string
+                     (Wire.Array [ tx_retract_entity (block_uuid_lookup (Wire.Uuid target_uuid)) ])) ]
+      in
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let target = Option.get (ent_by_block_uuid (Conn.db display) target_uuid) in
+                  ignore (Outliner_core.insert_blocks_conn display
+                            [ Block_map.of_transit (wire_map
+                                [ "block/uuid", Wire.Uuid inserted_uuid
+                                ; "block/title", Wire.String "Offline insert" ]) ]
+                            (Block_map.of_entity target)
+                            { Outliner_core.default_insert_opts with keep_uuid = true }
+                            Block_map.empty);
+                  if legacy then begin
+                    let pending = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
+                    let ops_without_ancestors =
+                      Lazy.force pending.forward_outliner_ops
+                      |> List.map (fun op ->
+                           match Outliner_op.op_of_entry op with
+                           | Some ("insert-blocks", [ blocks; target; opts ]) ->
+                               Outliner_op_construct.op_entry "insert-blocks"
+                                 [ blocks; target; Cljs_map.dissoc opts Sync_apply.insert_ancestors_key ]
+                           | _ -> op)
+                    in
+                    Sqlite.exec ops
+                      ~sql:"update client_ops set forward_outliner_ops = ? where tx_id = ?"
+                      ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array ops_without_ancestors))
+                             ; Sqlite.Text pending.tx_id |]
+                  end;
+                  let client = mk_client () in
+                  pull_journal client 1 [ row ];
+                  await_task !(client.send_queue);
+                  check "delete is applied while insert is still queued"
+                    (ent_by_block_uuid (Conn.db conn) target_uuid = None
+                     && List.length (Sync_apply.pending_tx_rows test_repo ()) = 1)));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  check "reopen discards the in-memory deletion ancestry"
+                    (Sync_state.remote_deleted_parent test_repo target_uuid = None);
+                  let entries, dropped, _ =
+                    Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+                      (Sync_apply.pending_tx_rows test_repo ())
+                  in
+                  check "insert is still uploadable after reopen"
+                    (List.length entries = 1 && dropped = []);
+                  List.iter (server_apply_entry conn) entries;
+                  let entity = Option.get (ent_by_block_uuid (Conn.db conn) inserted_uuid) in
+                  let expected = if legacy then page_uuid else parent_uuid in
+                  Alcotest.(check (option string)) "insert uses its surviving placement"
+                    (Some expected) (Option.map ent_block_uuid (Ldb.ref_ent entity "block/parent"));
+                  check "insert keeps the offline text"
+                    (Ldb.string_value entity "block/title" = Some "Offline insert")))))
 
 let test_failed_pull_does_not_confirm_journal_echo () =
   preserve_state (fun () ->
@@ -16358,6 +16431,10 @@ let () =
             (test_reopen_journal_at_commit_boundary Outbox)
         ; Alcotest.test_case "restart-before-processed-cursor" `Quick
             (test_reopen_journal_at_commit_boundary Processed_cursor)
+        ; Alcotest.test_case "restart-keeps-insert-ancestor" `Quick
+            (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:false)
+        ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick
+            (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:true)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo ] )
     ; ( "journal-truth-regressions"
