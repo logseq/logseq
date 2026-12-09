@@ -530,7 +530,7 @@ let strip_card st (leaf : L.leaf) (tab : L.tab) ~viewport_h =
        ~accessibility_identifier:(Printf.sprintf "strip-pane-%d-%d" leaf.leaf_id tab.tab_id)
        [ row ~key:(key ^ "-hd") ~height:32 ~min_height:32 ~cross:`center
            ~main:`space_between ~padding_horizontal:8
-           ~background:"var(--ls-tertiary-background-color, hsl(var(--secondary)))"
+           ~background:"var(--ls-quaternary-background-color, var(--ls-tertiary-background-color, hsl(var(--secondary))))"
            ~style_class:"sidebar-item-header"
            [ text ~key:(key ^ "-ttl")
                ~value:(payload_title (Pane_items.find_item leaf.leaf_id tab.tab_id) tab.L.payload)
