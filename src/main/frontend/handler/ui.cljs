@@ -142,10 +142,14 @@
       (or (not (exists? js/document))
           ;; A copy in the right sidebar doesn't count: wait for the main pane.
           (some main-pane-element? (util/get-blocks-by-id id)))
-      (highlight-element! anchor)
+      (do (highlight-element! anchor)
+          (state/set-state! :ui/anchor-target nil))
 
       (< attempt 120)
-      (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50))))
+      (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50)
+
+      :else
+      (state/set-state! :ui/anchor-target nil))))
 
 (defn block-anchor-uuid
   "Returns the block uuid of an `ls-block-<uuid>` anchor, else nil."
@@ -166,11 +170,26 @@
       (p/let [block (<pull-anchor-block repo anchor-id)
               parents (when-let [db-id (:db/id block)]
                         (<get-block-parents repo db-id))]
+        ;; Lets long (virtualized) child lists on the path scroll to the
+        ;; ancestor they contain; cleared once the anchor is highlighted.
+        (state/set-state! :ui/anchor-target
+                          {:anchor-id anchor-id
+                           :uuids (into #{anchor-id} (keep :block/uuid) parents)})
         (doseq [parent parents]
           (when (:block/uuid parent)
             (state/set-state! [:ui/anchor-mount (:block/uuid parent)] true)
             (expand-collapsed-ancestor! parent)))
         (wait-for-anchor-element! anchor 0)))))
+
+(defn scroll-list-to-anchor-target!
+  "Scrolls a virtualized block list to the row that is, or contains, the
+   block being jumped to, so that row mounts."
+  [^js ref block-uuids anchor-target]
+  (when-let [uuids (and ref (:uuids anchor-target))]
+    (when-let [idx (first (keep-indexed (fn [i id] (when (contains? uuids id) i))
+                                        block-uuids))]
+      (when (pos? idx)
+        (js/setTimeout #(.scrollToIndex ref #js {:index idx}) 0)))))
 
 (defn add-style-if-exists!
   []

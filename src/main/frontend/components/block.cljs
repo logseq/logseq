@@ -5142,7 +5142,17 @@
   "Flat block list that switches to windowed rendering for large lists; used by
    page roots and by nested children."
   [config block-uuids]
-  (let [{:keys [virtualized? virtual-opts]} (use-virtual-list-opts config block-uuids)]
+  (let [{:keys [virtualized? virtual-opts *virtualized-ref]} (use-virtual-list-opts config block-uuids)
+        anchor-target (rfx/use-sub [:ui/anchor-target])]
+    ;; A long nested list only renders rows near the viewport: when jumping
+    ;; to a block inside it, scroll the list so the right row mounts.
+    (hooks/use-effect!
+     (fn []
+       (when virtualized?
+         (ui-handler/scroll-list-to-anchor-target!
+          (.-current *virtualized-ref) block-uuids anchor-target))
+       (fn []))
+     [virtualized? anchor-target])
     (when (seq block-uuids)
       (if virtualized?
         [:div.blocks-list-wrap
