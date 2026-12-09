@@ -1487,6 +1487,25 @@ let install_ops () =
    the same context share their source editor and function macro results. *)
 let query_insts : (string * string * string option, V.inst) Hashtbl.t = Hashtbl.create 8
 
+(* linked/unlinked refs instances are cached by owner across remounts:
+   layout rebuilds (focus changes, tab close, pane structure) can
+   unmount and remount the section, and a fresh instance per remount
+   both re-queries needlessly and repaints through the empty loading
+   state — the flicker. The cached instance keeps its rows; the mount
+   refresh updates them in place. Bounded crudely: past the cap the
+   table resets rather than growing with every page ever visited *)
+let ref_insts : (string * W.t, V.inst) Hashtbl.t = Hashtbl.create 8
+
+let ref_inst ~sched ~kind ~owner =
+  let key = (Runtime.repo (), owner) in
+  if Hashtbl.length ref_insts > 64 then Hashtbl.reset ref_insts;
+  match Hashtbl.find_opt ref_insts key with
+  | Some inst -> (inst, false)
+  | None ->
+      let inst = V.make ~sched ~kind ~feature:(feature_of_kind kind) ~owner in
+      Hashtbl.replace ref_insts key inst;
+      (inst, true)
+
 (* Currently-mounted instances are refreshed on sync-db-changes.
    Queries stay registered until their last view unmounts. *)
 let live : (int, V.inst) Hashtbl.t = Hashtbl.create 16
@@ -1607,6 +1626,13 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
   let shared_inst, fresh =
     match kind with
     | V.KQuery { block_uuid } -> query_inst ?page_title ~sched ~kind ~owner block_uuid
+    | V.KLinkedRefs | V.KUnlinkedRefs -> (
+        match initial with
+        | Some prepared ->
+            (* route-prepared state is fresher than any cache entry *)
+            (V.make_with_state ~sched ~kind ~feature:(feature_of_kind kind) ~owner
+               prepared.state, true)
+        | None -> ref_inst ~sched ~kind ~owner)
     | _ ->
         let state = match initial with
           | Some prepared -> prepared.state
@@ -1635,6 +1661,11 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
           if Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo then
           (match kind, initial with
            | V.KQuery _, _ -> refresh inst
+           | (V.KLinkedRefs | V.KUnlinkedRefs), None when not fresh ->
+               (* cache-hit remount: the instance already holds its view
+                  list and rows — refresh in place instead of rerunning
+                  the whole load pipeline *)
+               refresh inst
            | V.KLinkedRefs, Some _ ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
