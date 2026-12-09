@@ -302,6 +302,27 @@ let row_count = function
         0 gs
   | VEmpty -> 0
 
+let row_count_distinct data =
+  let seen = Hashtbl.create 31 in
+  let count = ref 0 in
+  let add uuid =
+    if not (Hashtbl.mem seen uuid) then begin
+      Hashtbl.replace seen uuid ();
+      incr count
+    end
+  in
+  (match data with
+   | VGrouped gs ->
+       List.iter (fun g -> List.iter add g.grows) gs
+   | VGroupedList gs ->
+       List.iter
+         (fun g -> List.iter (fun (_, rows) -> List.iter add rows) g.glparts)
+         gs
+   | _ -> ());
+  match data with
+  | VGrouped _ | VGroupedList _ -> !count
+  | _ -> row_count data
+
 let rec take_acc n acc = function
   | _ when n <= 0 -> List.rev acc
   | [] -> List.rev acc
