@@ -1178,6 +1178,15 @@
                  :logseq.property/created-by-ref :logseq.property/updated-by-ref}
                (keys block))))
 
+(defn- validate-insert-tree-uuids!
+  [db blocks]
+  (reduce (fn [seen id]
+            (when (or (contains? seen id) (d/entity db [:block/uuid id]))
+              (throw (ex-info (str "Block UUID already in use: " id) {:block/uuid id})))
+            (conj seen id))
+          #{}
+          (keep :block/uuid blocks)))
+
 (defn ^:api ^:large-vars/cleanup-todo insert-blocks
   "Insert blocks as children (or siblings) of target-node.
   Args:
@@ -1212,6 +1221,8 @@
                            :or {update-timestamps? true}}]
   {:pre [(seq blocks)]}
   (when (m/validate block-map-or-entity target-block)
+    (when (= :insert-block-tree outliner-real-op)
+      (validate-insert-tree-uuids! db blocks))
     (let [clipboard-copy? (and (= :paste outliner-op) (false? ordered-list?) (not keep-uuid?))
           blocks (cond->>
                  (keep (fn [b]
@@ -1232,7 +1243,7 @@
                                       b)
                                  dissoc-keys (concat [:block/tx-id]
                                                      (when (and (contains? #{:insert-template-blocks :paste} outliner-op)
-                                                                (not (contains? #{:paste-text} outliner-real-op)))
+                                                                (not (contains? #{:paste-text :insert-block-tree} outliner-real-op)))
                                                        [:block/refs]))]
                              (apply dissoc b' dissoc-keys))
                            b))

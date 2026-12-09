@@ -2365,7 +2365,9 @@
                     content* (str (if (= :markdown format) "- " "* ") content)
                     ast (mldoc/->edn content* format)
                     blocks (->> (block/extract-blocks ast content* format {:page-name page-name})
-                                (map wrap-parse-block))
+                                ;; These refs came from parsing without a DB. Treating
+                                ;; them as cached refs drops their new-page metadata.
+                                (map #(wrap-parse-block (dissoc % :block/refs))))
                     fst-block (first blocks)
                     fst-block (if (and keep-uuid? (uuid? (:uuid block)))
                                 (assoc fst-block :block/uuid (:uuid block))
@@ -2388,7 +2390,10 @@
         blocks (block-tree->blocks tree-vec format keep-uuid? page-name)
         blocks (gp-block/with-parent-and-order page-id blocks)]
 
+    ;; The tree is parsed text, so its :block/refs must be kept and resolved
+    ;; against the db like pasted text, not dropped like a clipboard copy.
     (paste-blocks blocks (merge opts {:ops-only? true
+                                      :outliner-real-op :insert-block-tree
                                       :ui/page-id page-id}))))
 
 (defn insert-block-tree-after-target
