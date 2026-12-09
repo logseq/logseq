@@ -369,15 +369,32 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
          [ ("error", Printexc.to_string e) ];
        Db_worker_effect.error e)
 
+let fetch_import_key repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
+  if not graph_e2ee then Db_worker_effect.pure Wire.Nil
+  else
+    Sync_deps.require "fetch_graph_aes_key_for_download"
+      Sync_deps.fetch_graph_aes_key_for_download repo graph_id
+    >>= function
+    | Wire.Nil ->
+        Sync_util.fail_fast "db-sync/missing-field"
+          (Wire.Map
+             [ Wire.Keyword "repo", Wire.String repo
+             ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
+    | key -> Db_worker_effect.pure key
+
 (* prepare-import! — total-datoms optionally recorded on the state *)
 let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
-    ?(before_open = fun () -> Db_worker_effect.pure ()) ()
+    ?aes_key ?(before_open = fun () -> Db_worker_effect.pure ()) ()
     : Wire.t Db_worker_effect.t =
   let graph_e2ee =
     match graph_e2ee_opt with
     | Some b -> b
     | None -> true
   in
+  (match aes_key with
+   | Some key -> Db_worker_effect.pure key
+   | None -> fetch_import_key repo graph_id graph_e2ee)
+  >>= fun aes_key ->
   Db_worker_effect.catch
     (let close_db_f =
        require_thread_fn Sync_deps.close_db "thread-api/db-sync-close-db"
@@ -406,19 +423,6 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
       else Db_worker_effect.pure ())
      >>= fun () ->
      let import_id = Uuid_gen.uuid () in
-     (if graph_e2ee then
-        Sync_deps.require "fetch_graph_aes_key_for_download"
-          Sync_deps.fetch_graph_aes_key_for_download repo graph_id
-      else Db_worker_effect.pure Wire.Nil)
-     >>= fun aes_key ->
-     (match aes_key with
-      | Wire.Nil when graph_e2ee ->
-          Sync_util.fail_fast "db-sync/missing-field"
-            (Wire.Map
-               [ Wire.Keyword "repo", Wire.String repo
-               ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
-      | _ -> Db_worker_effect.pure ())
-     >>= fun () ->
      before_open () >>= fun () ->
      create_or_open_db_f repo
        (Wire.Map
@@ -715,14 +719,8 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                     , Option.value v ~default:Wire.Nil ])
          in
          let remote_tx = ref metadata_tx in
-         (if graph_e2ee then begin
-            stage := "prepare-e2ee";
-            Sync_deps.require "fetch_graph_aes_key_for_download"
-              Sync_deps.fetch_graph_aes_key_for_download repo graph_id
-            >>= fun _ -> Db_worker_effect.pure ()
-          end
-          else Db_worker_effect.pure ())
-         >>= fun () ->
+         stage := "prepare-e2ee";
+         fetch_import_key repo graph_id graph_e2ee >>= fun aes_key ->
          stage := "fetch-snapshot-stream";
          let url =
            match Wire.get "url" snapshot_resp with
@@ -825,7 +823,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               (* Stream validation must finish before prepare_import replaces
                  the live graph and its outbox. *)
               stage := "prepare-import";
-              prepare_import repo (not fresh) graph_id (Some graph_e2ee) ~before_open ()
+              prepare_import repo (not fresh) graph_id (Some graph_e2ee) ~aes_key ~before_open ()
               >>= fun result ->
               (match Wire.get "import-id" result with
                | Some (Wire.String import_id) ->

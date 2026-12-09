@@ -1047,10 +1047,12 @@ let test_db_sync_delegate_import_ops () =
       wire_import_hooks repo conn calls;
       Sync_deps.rehydrate_large_titles :=
         Some (fun _ _ -> Db_worker_effect.pure ());
+      let key_fetches = ref 0 in
       Sync_deps.fetch_graph_aes_key_for_download :=
         Some (fun _ _ ->
-            Db_worker_effect.pure
-              (Wire.Map [ kw "aes-key", Wire.String "key" ]));
+            incr key_fetches;
+            if !key_fetches > 1 then Db_worker_effect.error (Failure "key service unavailable")
+            else Db_worker_effect.pure (Wire.Map [ kw "aes-key", Wire.String "key" ]));
       Sync_deps.decrypt_snapshot_datoms_batch :=
         Some (fun _ ds -> Db_worker_effect.pure ds);
       (* import-prepare -> {:import-id} *)
@@ -1122,19 +1124,21 @@ let test_db_sync_delegate_import_ops () =
                  end));
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.String "tok" ]);
+      key_fetches := 0;
       (match
          invoke "thread-api/db-sync-download-graph-by-id"
-           [ Wire.String repo; Wire.String graph_id; Wire.Bool false ]
+           [ Wire.String repo; Wire.String graph_id; Wire.Bool true ]
        with
        | Wire.Map kvs as w ->
            check "download result map"
              (Wire.get "repo" w = Some (Wire.String repo)
               && Wire.get "graph-id" w = Some (Wire.String graph_id)
               && Wire.get "remote-tx" w = Some (Wire.Int 79)
-              && Wire.get "graph-e2ee?" w = Some (Wire.Bool false))
+              && Wire.get "graph-e2ee?" w = Some (Wire.Bool true))
        | _ -> check "download returned map" false);
       check "download persists the stream journal position"
         (Sync_client_op.get_local_tx repo = Some 79);
+      check "download reuses the key fetched before streaming" (!key_fetches = 1);
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.Nil ]))
 
