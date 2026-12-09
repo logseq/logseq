@@ -2020,12 +2020,11 @@ and table_many_text_values_view ctx row : t =
       (fun value -> not (D.empty_placeholder_p value))
       (D.value_elems (D.row_value row))
   in
-  let title = String.concat ", " (List.map D.ref_title values) in
   let activate () =
     (match List.find_map D.ref_uuid values with
      | Some value_uuid ->
-         set_pending_edit ~owner_key:ctx.owner_key ~block_uuid:ctx.block_uuid
-           ~ident ~value_uuid ()
+         set_pending_edit ~owner_key:(ctx.owner_key ^ "-" ^ value_uuid)
+           ~block_uuid:ctx.block_uuid ~ident ~value_uuid ()
      | None -> ());
     match Ui_services.dom_by_id anchor_id with
     | Some anchor ->
@@ -2038,11 +2037,27 @@ and table_many_text_values_view ctx row : t =
                 [ view ~table_view:false ~hover:None ctx row ]))
     | None -> ()
   in
+  let comma () =
+    Ui_components.with_props [ Ui_components.Prop.margin_right 4 ]
+      (Lui_elements.text ~value:"," [])
+  in
+  let value_parts =
+    List.concat
+      (List.mapi
+         (fun index value ->
+            let rendered =
+              paragraph ~as_:`Span
+                (Render_inline.parse ~table:true (D.ref_title value))
+            in
+            if index = 0 then [ rendered ] else [ comma (); rendered ])
+         values)
+  in
+  let value_parts =
+    if value_parts = [] then [ Lui_elements.text ~value:"" [] ] else value_parts
+  in
   Ui_parts.pressable ~on_press:(fun _ -> activate ())
     (Lui_elements.row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-       ~accessibility_identifier:anchor_id
-       [ paragraph ~as_:`Span ~truncate:true ~grow:1.
-           (Render_inline.parse ~table:true title) ]))
+       ~accessibility_identifier:anchor_id value_parts))
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
    text/closed-value editor — the {:type :id} map value can't be
