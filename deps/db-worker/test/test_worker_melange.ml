@@ -27,6 +27,12 @@ external browser_location : 'a Js.Undefined.t = "location" [@@mel.scope "globalT
 external set_browser_location : 'a -> 'b Js.Undefined.t -> unit = "location" [@@mel.set]
 
 let () =
+  Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
+    let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1366 {js|界|js})) true Fest.expect;
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1024 {js|🙂|js})) false Fest.expect;
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1025 {js|🙂|js})) true Fest.expect);
   Fest.test "Unicode snapshot and journal checksums match the CLJS server" (fun () ->
     let open Datascript in
     let schema = schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
