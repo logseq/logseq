@@ -13,6 +13,7 @@ type command =
   | Scroll of float * float * float * float * int
   | Drag of float * float * float * float * int * int
   | Rtc of bool
+  | Export_pdf
   | Wait of int option * float
 
 exception Request_error of string * string
@@ -95,6 +96,7 @@ let parse line =
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
       Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
   | "rtc" -> Rtc (match required "running" with `Bool b -> b | _ -> invalid "Expected a boolean running")
+  | "export-pdf" -> Export_pdf
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";

@@ -150,6 +150,9 @@ CAMLprim value logseq_pdf_export_fill_boxes(value vctx, value vparts) {
     double sw = Double_field(vparts, i + 13);
     CGPathRef path = pdf_path(ctx, x, y, w, h, radius);
     if (!path) continue;
+    /* Begin explicitly so independent scene fills never accumulate and
+       repeatedly repaint earlier geometry. */
+    CGContextBeginPath(ctx->pdf);
     CGContextAddPath(ctx->pdf, path);
     if (fa > 0.) {
       pdf_set_rgb_fill(ctx->pdf, Double_field(vparts, i + 5), Double_field(vparts, i + 6),
@@ -184,6 +187,7 @@ CAMLprim value logseq_pdf_export_push_clip(value vctx, value vparts) {
   CGPathRef path = pdf_path(ctx, x, y, w, h, radius);
   CGContextSaveGState(ctx->pdf);
   if (path) {
+    CGContextBeginPath(ctx->pdf);
     CGContextAddPath(ctx->pdf, path);
     CGContextClip(ctx->pdf);
     CGPathRelease(path);

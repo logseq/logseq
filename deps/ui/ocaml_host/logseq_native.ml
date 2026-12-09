@@ -6723,6 +6723,13 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           if running then Rtc_ops.start (Runtime.repo ()) else Rtc_ops.stop ());
         Some input_reply
+    | Export_pdf ->
+        (match !Dom_ext.export_pdf_hook `Page ~page_size:Dom_ext.A4_pdf with
+         | Some bytes ->
+             Some (`Assoc [
+               "bytes", `Int (String.length bytes);
+               "data-b64", `String (Platform_native.base64_encode bytes) ])
+         | None -> fail "export_failed" "PDF export produced no document")
     | Wait (after_frame, _) ->
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
         then Some input_reply

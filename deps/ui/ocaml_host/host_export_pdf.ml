@@ -30,13 +30,25 @@ type painted = {
   target_node : int;
 }
 
-let paint env ~target () : painted option =
+let find_printable_main_content store =
+  (* The scroll container spans the window so the sidebar can overlay it.
+     Its keyed main-inner child is the centered reading column; exporting
+     the scroll container would scale the page down with two empty window
+     margins. Fall back to the PNG boundary for unusual routes without the
+     reading column. *)
+  let found = ref 0 in
+  Lui_store.iter_preorder store (fun id ->
+      if !found = 0 && Lui_store.string_prop store id "key" = Some "main-inner" then
+        found := id);
+  if !found <> 0 then Some !found else Host_export_png.find_main_content store
+
+let paint env ~target ~layout_width () : painted option =
   if not Host_platform.is_macos then None
   else
   let store = env.store () in
   let node_id =
     match target with
-    | `Page -> Host_export_png.find_main_content store
+    | `Page -> find_printable_main_content store
     | `Block uuid -> Host_export_png.find_block_node store uuid
   in
   match node_id with
@@ -49,7 +61,11 @@ let paint env ~target () : painted option =
         let logical_w = live.Lui_scene.w /. env.scale () in
         if logical_w < 1. then None
         else begin
-          let width = logical_w in
+          (* PDF user space uses print points. CSS/LUI logical px map to
+             paper at 3/4 pt per px (96 px/in against 72 pt/in). Relayout
+             at the corresponding print-column width instead of shrinking
+             the wide desktop column as a bitmap-like unit. *)
+          let width = Float.min logical_w layout_width in
           let height = 100000. in
           let engine = Lui_layout.create () in
           let scene_cell = ref None in
@@ -270,26 +286,49 @@ let take_text_group ~gstart ~gend ~glyph_array events events_ref =
         List.iter (fun ev -> events ev) group_events
       end
 
-let replay_page pdf scene glyph_array events_ref ~(target : Lui_scene.rect) ~page_y ~scale ~page_w ~page_h =
+let replay_page pdf scene glyph_array events_ref ~(target : Lui_scene.rect) ~page_y ~clip_bottom ~row_fill_keys ~chrome_colors ~scale ~page_w ~page_h =
   let open Lui_scene in
   let sx x = margin +. ((x -. target.x) *. scale) in
   let sy y = margin +. ((y -. page_y) *. scale) in
   let slen v = v *. scale in
   let xform (r : rect) = sx r.x, sy r.y, slen r.w, slen r.h in
-  let visible_vertical y h = y < page_h -. margin && y +. h > margin in
+  let printable_w = page_w -. (2. *. margin) in
+  let printable_h = page_h -. (2. *. margin) in
+  let content_clip_h = Float.min printable_h ((clip_bottom -. page_y) *. scale) in
+  let clip_bottom_y = margin +. content_clip_h in
+  let visible_vertical y h = y < clip_bottom_y && y +. h > margin in
   Host_pdf_writer.begin_page pdf;
   (* White paper outside the fitted content; the scene itself carries the
      application background rectangle when the tree paints one. *)
   Host_pdf_writer.fill_box pdf ~x:0. ~y:0. ~w:page_w ~h:page_h ~radius:0.
     ~fill:(Lui_scene.color 255 255 255 255) ~stroke:(Lui_scene.color 0 0 0 0) ~stroke_width:0.;
-  Host_pdf_writer.push_clip pdf [| margin; margin; page_w -. (2. *. margin); page_h -. (2. *. margin); 0. |];
+  Host_pdf_writer.push_clip pdf [| margin; margin; printable_w; content_clip_h; 0. |];
   let draw_fill (f : fill_op) =
     let x, y, w, h = xform f.frect in
     let opacity = f.fopacity in
     let fill = color_alpha_scaled f.fcolor opacity in
     let stroke = color_alpha_scaled f.fborder_color opacity in
     let stroke_width = slen (border_width f.fborder) in
-    if visible_vertical y h then
+    (* Selection and recent-edit fills are interaction state, not document
+       content. They vertically match a block row and horizontally cover it;
+       nested rows paint the highlight full-width while their layout frame is
+       indented. Inline or child content backgrounds have different geometry
+       and still print. *)
+    let chrome_color =
+      List.exists
+        (fun (c : Lui_scene.color) ->
+          c.r = f.fcolor.r && c.g = f.fcolor.g && c.b = f.fcolor.b)
+        chrome_colors
+    in
+    let row_frame =
+      match Hashtbl.find_opt row_fill_keys (f.frect.y, f.frect.h) with
+      | Some (row_x, row_w) ->
+          f.frect.x <= row_x +. 0.5
+          && f.frect.x +. f.frect.w >= row_x +. row_w -. 0.5
+      | None -> false
+    in
+    let row_chrome = fill.Lui_scene.a > 0 && chrome_color && row_frame in
+    if visible_vertical y h && not row_chrome then
       Host_pdf_writer.fill_box pdf ~x ~y ~w ~h
         ~radius:(slen (radius_of f.fradii)) ~fill ~stroke ~stroke_width
   in
@@ -318,7 +357,7 @@ let replay_page pdf scene glyph_array events_ref ~(target : Lui_scene.rect) ~pag
         let x = sx ev.Text_engine.vt_x in
         let baseline = sy ev.Text_engine.vt_baseline in
         let color = color_alpha_scaled ev.vt_color g.gopacity in
-        if baseline > margin -. 32. && baseline < page_h -. margin +. 32. then
+        if baseline >= margin && baseline <= clip_bottom_y then
           Host_pdf_writer.draw_text pdf
             (Host_pdf_writer.text_geometry ~x ~baseline ~font_scale:scale color)
             ev.vt_font ev.vt_text)
@@ -340,35 +379,43 @@ let replay_page pdf scene glyph_array events_ref ~(target : Lui_scene.rect) ~pag
   Host_pdf_writer.pop_clip pdf;
   Host_pdf_writer.end_page pdf
 
-let node_data_attr store id name =
-  match Lui_store.string_prop store id "data-attrs" with
-  | Some raw -> (
-      match List.assoc_opt name (Lui_protocol.data_attrs_decode raw) with
-      | Some v when v <> "" -> Some v
-      | _ -> None)
-  | None -> None
+let is_block_row_node store id =
+  Host_export_png.node_has_class store id "ls-block"
+  ||
+  (match Lui_store.string_prop store id "accessibility-identifier" with
+   | Some identifier -> String.starts_with ~prefix:"ls-block-" identifier
+   | None -> false)
 
-let block_tops painted =
-  let tops = ref [] in
+type block_row = {
+  row_x : float;
+  row_top : float;
+  row_w : float;
+  row_bottom : float;
+}
+
+let block_rows painted =
+  let rows = ref [] in
   Lui_store.iter_preorder ~root:painted.target_node painted.store_nodes (fun id ->
-      let is_block =
-        Host_export_png.node_has_class painted.store_nodes id "ls-block"
-        || node_data_attr painted.store_nodes id "data-blockid" <> None
-      in
+      let is_block = is_block_row_node painted.store_nodes id in
       if is_block then
         match painted.rect_of id with
-        | Some r when r.Lui_scene.h > 1. -> tops := r.Lui_scene.y :: !tops
+        | Some r when r.Lui_scene.h > 1. ->
+            rows :=
+              { row_x = r.Lui_scene.x
+              ; row_top = r.y
+              ; row_w = r.w
+              ; row_bottom = r.y +. r.h
+              }
+            :: !rows
         | _ -> ());
-  let tops = List.sort_uniq compare !tops in
-  tops
+  List.sort_uniq
+    (fun a b -> compare (a.row_top, a.row_bottom) (b.row_top, b.row_bottom))
+    !rows
 
 let block_bottom painted =
   let bottom = ref 0. in
   Lui_store.iter_preorder ~root:painted.target_node painted.store_nodes (fun id ->
-      let is_block =
-        Host_export_png.node_has_class painted.store_nodes id "ls-block"
-        || node_data_attr painted.store_nodes id "data-blockid" <> None
-      in
+      let is_block = is_block_row_node painted.store_nodes id in
       if is_block then
         match painted.rect_of id with
         | Some r when r.Lui_scene.h > 1. ->
@@ -376,60 +423,92 @@ let block_bottom painted =
         | _ -> ());
   !bottom
 
-let page_starts ~top ~bottom ~span tops =
+let page_starts ~top ~bottom ~span rows =
   let rec loop start acc =
     if start >= bottom then List.rev acc
     else if start +. span >= bottom then List.rev (start :: acc)
     else begin
       let limit = start +. span in
-      let candidates =
-        List.filter (fun y -> y > start +. 8. && y <= limit -. 2.) tops
+      (* Break before the first row whose own bottom would cross the
+         printable frame. Row tops are document boundaries; choosing only
+         their tops clips a wrapped row at the foot and then repeats it on
+         the next page. *)
+      let overflow =
+        List.find_opt
+          (fun row -> row.row_top > start +. 1. && row.row_bottom > limit -. 0.5)
+          rows
       in
-      let next =
-        match List.sort compare candidates with
-        | [] -> limit
-        | ys -> List.fold_left Float.max (List.hd ys) ys
-      in
-      if next >= bottom then List.rev (start :: acc)
-      else loop next (start :: acc)
+      match overflow with
+      | None -> loop limit (start :: acc)
+      | Some row when row.row_top > start +. 8. && row.row_top < bottom ->
+          loop row.row_top (start :: acc)
+      | Some _ ->
+          (* A row taller than the remaining/full frame cannot be placed
+             whole. Hard clipping is the documented fallback for oversized
+             content. *)
+          loop limit (start :: acc)
     end
   in
   loop top []
 
 let render_to_file env ~target ~(page_size : page_size) path =
-  match paint env ~target () with
+  let page_w, page_h = point_size page_size in
+  let printable_w = page_w -. (2. *. margin) in
+  let printable_h = page_h -. (2. *. margin) in
+  let px_to_pt = 0.75 in
+  let layout_width = printable_w /. px_to_pt in
+  match paint env ~target ~layout_width () with
   | None -> false
   | Some painted ->
-      let page_w, page_h = point_size page_size in
-      let printable_w = page_w -. (2. *. margin) in
-      let printable_h = page_h -. (2. *. margin) in
       let target = painted.target_rect in
       if target.Lui_scene.w < 1. then false
       else begin
-        let scale = Float.min 1. (printable_w /. target.Lui_scene.w) in
+        let scale = Float.min px_to_pt (printable_w /. target.Lui_scene.w) in
         let span = printable_h /. scale in
-        let tops = block_tops painted in
+        let rows = block_rows painted in
+        let row_fill_keys = Hashtbl.create (List.length rows) in
+        List.iter
+          (fun row ->
+            Hashtbl.replace row_fill_keys
+              (row.row_top, row.row_bottom -. row.row_top)
+              (row.row_x, row.row_w))
+          rows;
+        let chrome_colors =
+          List.filter_map Theme_vars.color_of
+            [ "var(--ls-block-highlight-color)"
+            ; "var(--ls-secondary-background-color, var(--lx-gray-03))"
+            ]
+        in
         let semantic_bottom = block_bottom painted in
         let bottom =
           if semantic_bottom > target.Lui_scene.y then
             Float.min painted.content_bottom (semantic_bottom +. 12.)
           else painted.content_bottom
         in
-        let starts = page_starts ~top:target.Lui_scene.y ~bottom ~span tops in
+        let starts = page_starts ~top:target.Lui_scene.y ~bottom ~span rows in
         let pdf = Host_pdf_writer.create path page_w page_h in
         Fun.protect
           ~finally:(fun () -> Host_pdf_writer.close pdf)
           (fun () ->
             let glyph_array = Array.of_list painted.scene.Lui_scene.glyphs in
-            List.iter
-              (fun page_y ->
+            let starts_array = Array.of_list starts in
+            Array.iteri
+              (fun index page_y ->
+                (* Clip/cull at the next block start rather than the physical
+                   frame bottom. Otherwise the first row of the next page is
+                   partially replayed at the foot of this page before being
+                   repeated whole after the break. *)
+                let clip_bottom =
+                  if index + 1 < Array.length starts_array then starts_array.(index + 1)
+                  else bottom
+                in
                 (* Replay is whole-scene per page with the printable frame as
                    the clip. Start each page with the complete semantic-text
                    queue so text below a page break is still available when
                    its Glyphs op is replayed in that page's translated frame. *)
                 let events_ref = ref painted.text_events in
-                replay_page pdf painted.scene glyph_array events_ref ~target ~page_y ~scale ~page_w ~page_h)
-              starts);
+                replay_page pdf painted.scene glyph_array events_ref ~target ~page_y ~clip_bottom ~row_fill_keys ~chrome_colors ~scale ~page_w ~page_h)
+              starts_array);
         true
       end
 
