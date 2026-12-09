@@ -67,17 +67,8 @@ let value_attr (v : value) (a : string) : value option =
   | Map kvs -> List.assoc_opt (Keyword a) kvs
   | _ -> None
 
-let schema_indexed (db : db) (a : attr) : bool =
-  match Schema.schema_attr_by_name (Datascript.schema db) a with
-  | Some s -> s.indexed
-  | None -> false
-
 let large_title_object_datoms (db : db) : datom Seq.t =
-  if schema_indexed db large_title_object_attr then
-    datoms db Avet ~a:large_title_object_attr ()
-  else
-    datoms db Eavt ()
-    |> Seq.filter (fun (d : datom) -> d.a = large_title_object_attr)
+  datoms db Aevt ~a:large_title_object_attr ()
 
 let find_large_title_object_eid (db : db) (obj : value) : entity_id option =
   (* cljs (= obj (:v datom)) — map equality is entry-order-insensitive,
