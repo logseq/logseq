@@ -1110,9 +1110,93 @@ let entity_title_or_value db (eid : entity_id) : value option =
   | Some v -> Some v
   | None -> indexed_attr_value db eid "logseq.property/value"
 
-(* cljs (get e a) — card-many gives a set *)
+let id_of_ref_value = function
+  | Ref id -> Some id
+  | Int64 id -> Datascript.Util.int64_to_int id
+  | _ -> None
+
+(* entity-plus/entity-class-ids — direct tags plus their transitive
+   class parents. Kept datom-level because view filtering must not
+   materialize every row entity just to decide class membership. *)
+let entity_class_ids db (eid : entity_id) : Int_set.t =
+  let direct =
+    List.filter_map
+      (fun (d : datom) -> id_of_ref_value d.v)
+      (List.of_seq (datoms db Eavt ~e:eid ~a:"block/tags" ()))
+  in
+  let rec loop frontier seen =
+    match frontier with
+    | [] -> seen
+    | id :: rest ->
+        if Int_set.mem id seen then loop rest seen
+        else
+          let parents =
+            List.filter_map
+              (fun (d : datom) -> id_of_ref_value d.v)
+              (List.of_seq
+                 (datoms db Eavt ~e:id ~a:"logseq.property.class/extends" ()))
+          in
+          loop (parents @ rest) (Int_set.add id seen)
+  in
+  loop direct Int_set.empty
+
+(* entity-plus/property-default-applies? — class-declared defaults apply
+   only to class members; undeclared properties keep a global default. *)
+let property_declaring_class_ids db (property_eid : entity_id) : Int_set.t =
+  List.fold_left
+    (fun ids (d : datom) -> Int_set.add d.e ids)
+    Int_set.empty
+    (List.of_seq
+       (datoms db Avet ~a:"logseq.property.class/properties" ~v:(Ref property_eid) ()))
+
+let property_default_value db (property_eid : entity_id) : value option =
+  let checkbox =
+    match attr_keyword db property_eid "logseq.property/type" with
+    | Some (Keyword "checkbox" | String "checkbox") -> true
+    | _ -> false
+  in
+  indexed_attr_value db property_eid
+    (if checkbox then "logseq.property/scalar-default-value" else "logseq.property/default-value")
+
+type property_default_info =
+  { pdi_eid : entity_id option
+  ; pdi_value : value option
+  ; pdi_classes : Int_set.t }
+
+let property_default_info db (a : attr) : property_default_info option =
+  let qualified = match String.index_opt a '/' with Some i -> i > 0 | None -> false in
+  if not qualified then None
+  else
+    let prop_eid = Db_class.ident_eid db a in
+    let value = Option.bind prop_eid (property_default_value db) in
+    Some
+      { pdi_eid = prop_eid
+      ; pdi_value = value
+      ; pdi_classes =
+          (match prop_eid, value with
+           | Some pid, Some _ -> property_declaring_class_ids db pid
+           | _ -> Int_set.empty) }
+
+let row_property_default db (eid : entity_id) (a : attr) : value option =
+  match property_default_info db a with
+  | Some { pdi_value = Some default; pdi_classes; _ } ->
+      if Int_set.is_empty pdi_classes
+         ||
+         let classes = entity_class_ids db eid in
+         Int_set.exists (fun id -> Int_set.mem id classes) pdi_classes
+      then Some default
+      else None
+  | _ -> None
+
+let row_values (e : entity) (a : attr) : value list =
+  match Ldb.values e a with
+  | [] -> (match row_property_default e.db e.id a with Some v -> [ v ] | None -> [])
+  | vs -> vs
+
+(* cljs (get e a), including entity-plus property defaults — card-many
+   gives a set. *)
 let row_get (e : entity) (a : attr) : value option =
-  let vs = Ldb.values e a in
+  let vs = row_values e a in
   if Ldb.many_attr e.db a then
     (match vs with [] -> None | _ -> Some (Set vs))
   else List.nth_opt vs 0
@@ -1209,7 +1293,7 @@ let get_property_value_for_search db (block : entity) (property : entity) : valu
             (fun v ->
               if ref_type then dp_pvc_of_value db v
               else (match v with Nil -> None | _ -> Some v))
-            (List.filter (fun value -> not (empty_placeholder_value (Db_class.ident_eid db "logseq.property/empty-placeholder") value)) (Ldb.values block ident))
+            (List.filter (fun value -> not (empty_placeholder_value (Db_class.ident_eid db "logseq.property/empty-placeholder") value)) (row_values block ident))
         in
         if number_type then
           (match List.filter_map strict_number_opt col with
@@ -1218,7 +1302,7 @@ let get_property_value_for_search db (block : entity) (property : entity) : valu
         else match col with [] -> None | _ -> Some (String (String.concat ", " (List.map js_str col)))
       end
       else
-        match Ldb.value block ident with
+        match row_get block ident with
         | Some v when valid_type_for_sort v -> Some v
         | raw ->
             (match raw with
@@ -1255,19 +1339,19 @@ let get_value_for_sort db (property : entity option) (db_ident : attr) :
     match property with
     | Some p ->
         if prop_type_kw (Some p) = Some "date" then
-          (match Ldb.value e db_ident with
+          (match row_get e db_ident with
            | Some (Ref id) ->
                (match Ldb.ent_of_id db id with
                 | Some je -> Ldb.value je "block/journal-day"
                 | None -> None)
            | _ -> None)
         else get_property_value_for_search db e p
-    | None -> Ldb.value e db_ident
+    | None -> row_get e db_ident
   in
   fun (e : entity) : value option ->
     match closed_map with
     | Some m ->
-        (match Ldb.value e db_ident with
+        (match row_get e db_ident with
          | Some (Ref id) -> Hashtbl.find_opt m id
          | _ -> None)
     | None ->
@@ -1329,6 +1413,19 @@ let partition_by (key_eq : 'a -> 'a -> bool) (f : 'b -> 'a) (xs : 'b list) :
       in
       List.rev (List.rev cur :: groups)
 
+(* cljs memoizes each sort key function while sorting one immutable row
+   set. This matters more in the storage-backed worker: entity/property
+   reads are seeks, and an O(n log n) comparator must not repeat them. *)
+let memoize_sort_values (f : entity -> value option) : entity -> value option =
+  let cache : (entity_id, value option) Hashtbl.t = Hashtbl.create 31 in
+  fun (e : entity) ->
+    match Hashtbl.find_opt cache e.id with
+    | Some value -> value
+    | None ->
+        let value = f e in
+        Hashtbl.replace cache e.id value;
+        value
+
 let sort_key_eq (a : value option) (b : value option) : bool =
   match a, b with
   | None, None -> true
@@ -1361,6 +1458,7 @@ let sort_by_single_property db (s : sorting_item) (entities : entity list)
     end
     else sort_key_fn db s
   in
+  let get_value_fn = memoize_sort_values get_value_fn in
   let sorted =
     if s.s_id = "block.temp/refs-count" then
       let r =
@@ -1424,7 +1522,7 @@ let sort_entities db (sorting : sorting_item list) (entities : entity list) :
   if minors = [] then List.concat groups
   else begin
     let minor_fns =
-      List.map (fun (s : sorting_item) -> (s.s_asc, sort_key_fn db s)) minors
+      List.map (fun (s : sorting_item) -> (s.s_asc, memoize_sort_values (sort_key_fn db s))) minors
     in
     let cmp a b =
       let rec loop = function
@@ -1765,7 +1863,10 @@ type attr_schema =
   ; s_type : string option
   ; s_ref : bool
   ; s_many : bool
-  ; s_closed_order : (entity_id, value) Hashtbl.t option }
+  ; s_closed_order : (entity_id, value) Hashtbl.t option
+  ; s_prop_eid : entity_id option
+  ; s_default_value : value option
+  ; s_default_classes : Int_set.t }
 
 (* view/property-attr-schema *)
 let property_attr_schema db (property_ident : attr) : attr_schema =
@@ -1821,13 +1922,32 @@ let property_attr_schema db (property_ident : attr) : attr_schema =
         end;
         Some m
   in
+  let type_string = kw_str prop_type in
+  let default_info = property_default_info db property_ident in
   { s_ident = property_ident
-  ; s_type = kw_str prop_type
+  ; s_type = type_string
   ; s_ref
   ; s_many =
       property_ident = "block/tags"
       || cardinality = Some (Keyword "db.cardinality/many")
-  ; s_closed_order }
+  ; s_closed_order
+  ; s_prop_eid = prop_eid
+  ; s_default_value =
+      (match default_info with Some info -> info.pdi_value | None -> None)
+  ; s_default_classes =
+      (match default_info with Some info -> info.pdi_classes | None -> Int_set.empty) }
+
+(* view/attr-values-with-default — stored values or the class-scoped
+   property default when entity lookup would expose one. *)
+let attr_values_with_default db (eid : entity_id) (schema : attr_schema) : value list =
+  let values = indexed_attr_values db eid schema.s_ident in
+  match values, schema.s_default_value, schema.s_prop_eid with
+  | [], Some default, Some _
+    when Int_set.is_empty schema.s_default_classes
+         || (let classes = entity_class_ids db eid in
+             Int_set.exists (fun id -> Int_set.mem id classes) schema.s_default_classes) ->
+      [ default ]
+  | _ -> values
 
 (* view/eid-sort-value *)
 let eid_sort_value db ~empty_id (schema : attr_schema) (eid : entity_id) : value option =
@@ -1837,7 +1957,7 @@ let eid_sort_value db ~empty_id (schema : attr_schema) (eid : entity_id) : value
     match List.filter (function
       | Keyword "logseq.property/empty-placeholder" -> false
       | Ref id when schema.s_ref && Some id = empty_id -> false
-      | _ -> true) (indexed_attr_values db eid schema.s_ident) with
+      | _ -> true) (attr_values_with_default db eid schema) with
     | [] -> None
     | v0 :: _ as vs ->
         (match schema.s_closed_order with
@@ -2291,7 +2411,7 @@ type clause_row =
   ; r_empty_values : bool }
 
 let clause_row db (eid : entity_id) (schema : attr_schema) (empty_id : entity_id option) : clause_row =
-  let raw = indexed_attr_values db eid schema.s_ident in
+  let raw = attr_values_with_default db eid schema in
   let first_raw = match raw with v :: _ -> Some v | [] -> None in
   { r_raw = raw
   ; r_ref = schema.s_ref
