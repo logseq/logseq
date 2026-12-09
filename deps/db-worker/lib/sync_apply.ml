@@ -252,9 +252,9 @@ let offload_large_titles repo graph_id (tx_data : Wire.t list)
   Sync_large_title.offload_large_titles tx_data
     ~upload_fn:(fun title -> upload_large_title repo graph_id title aes_key)
 
-let rehydrate_large_titles repo ~(tx_data : Wire.t list option)
+let rehydrate_large_titles ?is_current repo ~(tx_data : Wire.t list option)
     ~(graph_id : string option) : unit Db_worker_effect.t =
-  Sync_large_title.rehydrate_large_titles repo ~tx_data ~graph_id
+  Sync_large_title.rehydrate_large_titles ?is_current repo ~tx_data ~graph_id
     ~graph_e2ee:(fun () ->
        match Worker_state.datascript_conn repo with
        | Some conn ->

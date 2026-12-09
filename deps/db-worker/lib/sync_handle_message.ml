@@ -510,11 +510,11 @@ let handle_journal_ok
        in
        let journal =
          Sync_state.with_graph_access (fun () ->
-             Sync_replay.journal_window repo client ~first:local_tx_n ~last:remote_tx_n)
+             Sync_replay.journal_target repo client ~first:local_tx_n ~last:remote_tx_n)
        in
        (* After a crash the saved graph may already cover the whole page.
           Its checkpoint must still fit within the advertised server head. *)
-       (match journal with
+       (match journal.window with
         | Some window when window.applied < local_tx_n
                            || window.applied > Option.value head ~default:remote_tx_n ->
             invalid_window ()
@@ -568,7 +568,7 @@ let handle_journal_ok
                   remote_txs))
           >>= fun remote_txs' ->
           Db_worker_effect.catch
-            (Sync_replay.apply_remote_txs ?journal ~prune_receipts:(Option.is_none head)
+            (Sync_replay.apply_remote_txs ~journal ~prune_receipts:(Option.is_none head)
                repo client remote_txs')
             (fun e ->
                Worker_log.error
@@ -576,23 +576,16 @@ let handle_journal_ok
                  [ "repo", repo; "error", Printexc.to_string e ];
                Db_worker_effect.error e))
        >>= fun () ->
-       (* Persist the cursor only after replaying the complete journal suffix. *)
-       Sync_client_op.update_local_tx repo remote_tx_n;
-       (* a later server watermark (tx/batch/ok, changed, hello) can
-          outrun this response — own batch rows journaled after the
-          server generated it, or txs broadcast mid-flight — pull
-          again until the journal prefix actually covers it *)
-       request_next remote_tx_n;
-       broadcast_rtc_state client;
-       verify_sync_checksum
-         repo
-         client
-         remote_tx_n
-         remote_tx_n
-         remote_checksum
-         (context ~repo ~typ ());
-       Sync_apply.enqueue_flush_pending repo client;
-       Db_worker_effect.pure (Sync_util.clear_last_sync_error client))
+       Sync_state.with_graph_access (fun () ->
+           if Sync_replay.journal_target_is_current repo journal then begin
+             (* Pull again if the server head moved while this page was in flight. *)
+             request_next remote_tx_n;
+             broadcast_rtc_state client;
+             verify_sync_checksum repo client remote_tx_n remote_tx_n remote_checksum (context ~repo ~typ ());
+             Sync_apply.enqueue_flush_pending repo client;
+             Sync_util.clear_last_sync_error client
+           end);
+       Db_worker_effect.pure ())
       (fun error ->
          Sync_util.set_last_sync_error client error;
          if typ = "tx/batch/ok" then request_pull client local_tx_n;

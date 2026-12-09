@@ -227,7 +227,7 @@ let offload_large_titles (tx_data : Wire.t list)
   loop [] tx_data
 
 (* rehydrate-large-titles! *)
-let rehydrate_large_titles repo ~(graph_id : string option)
+let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : string option)
     ~(tx_data : Wire.t list option)
     ~(download_fn : repo:string -> graph_id:string -> obj:Wire.t ->
        aes_key:Wire.t -> string Db_worker_effect.t)
@@ -283,7 +283,8 @@ let rehydrate_large_titles repo ~(graph_id : string option)
               | _ -> Db_worker_effect.pure k)
            else Db_worker_effect.pure Wire.Nil)
           >>= fun aes_key ->
-          Db_worker_effect.all
+          if not (Sync_state.with_graph_access is_current) then Db_worker_effect.pure ()
+          else Db_worker_effect.all
             (List.map
                (fun (e, obj_wire) ->
                   let obj_value = Util.normalize_value (Ds_wire.value_of_transit obj_wire) in
@@ -343,22 +344,24 @@ let rehydrate_large_titles repo ~(graph_id : string option)
                       else
                         download_fn ~repo ~graph_id ~obj:obj_wire ~aes_key
                         >>= fun title ->
-                        (match value_attr obj_value "title-checksum" with
-                         | Some (String expected) when Db_sync_checksum.title_checksum title <> expected ->
-                             Sync_util.fail_fast "db-sync/large-title-checksum-mismatch"
-                               (Wire.kw_map [ "repo", Wire.String repo; "obj", obj_wire ])
-                         | _ -> ());
-                        (* A newer journal row or an optimistic edit can replace the
-                           placeholder while the object is downloading. *)
-                        List.iter (fun target ->
-                            Option.iter (fun eid ->
-                                ignore (Db_transact.transact target
-                                  [ Wire.Array [ Wire.Keyword "db/add"; Wire.Int eid
-                                               ; Wire.Keyword "block/title"; Wire.String title ] ]
-                                  [ "rtc-tx?", Bool true; "persist-op?", Bool false
-                                  ; "op", Keyword "large-title-rehydrate" ]))
-                              (placeholder target))
-                          targets;
+                        Sync_state.with_graph_access (fun () ->
+                            if is_current () then begin
+                              (match value_attr obj_value "title-checksum" with
+                               | Some (String expected) when Db_sync_checksum.title_checksum title <> expected ->
+                                   Sync_util.fail_fast "db-sync/large-title-checksum-mismatch"
+                                     (Wire.kw_map [ "repo", Wire.String repo; "obj", obj_wire ])
+                               | _ -> ());
+                              (* Recheck the placeholder after the network request. *)
+                              List.iter (fun target ->
+                                  Option.iter (fun eid ->
+                                      ignore (Db_transact.transact target
+                                        [ Wire.Array [ Wire.Keyword "db/add"; Wire.Int eid
+                                                     ; Wire.Keyword "block/title"; Wire.String title ] ]
+                                        [ "rtc-tx?", Bool true; "persist-op?", Bool false
+                                        ; "op", Keyword "large-title-rehydrate" ]))
+                                    (placeholder target))
+                                targets
+                            end);
                         Db_worker_effect.pure ())
                items)
           >>= fun _ -> Db_worker_effect.pure ())

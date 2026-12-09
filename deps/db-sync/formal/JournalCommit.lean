@@ -173,6 +173,58 @@ theorem cold_reopen_never_requests_ahead (t : Nat) (events : List Event) :
 
 end PowerLoss
 
+namespace Replacement
+
+structure OpenGraph where
+  connection : Nat
+  applied : Nat
+  cursor : Nat
+deriving DecidableEq
+
+def safe (g : OpenGraph) : Prop := g.cursor ≤ g.applied
+
+inductive Event where
+  | replace (connection position : Nat)
+  | apply (connection last : Nat)
+  | finishAssets
+
+def step (g : OpenGraph) : Event → OpenGraph
+  | .replace connection position => ⟨connection, position, position⟩
+  | .apply connection last =>
+      if connection = g.connection then
+        { g with applied := max g.applied last, cursor := last }
+      else g
+  | .finishAssets => g
+
+theorem late_asset_completion_used_to_skip_a_row :
+    let oldReplyLast := 9
+    let oldGraph := step ⟨1, 8, 8⟩ (.apply 1 oldReplyLast)
+    let newGraph := step oldGraph (.replace 2 8)
+    ¬ safe { newGraph with cursor := oldReplyLast } := by simp [step, safe]
+
+theorem late_decryption_cannot_write_to_a_replacement (g : OpenGraph)
+    (oldConnection last : Nat) (retired : oldConnection ≠ g.connection) :
+    step g (.apply oldConnection last) = g := by
+  simp [step, retired]
+
+theorem step_safe (g : OpenGraph) (event : Event) (h : safe g) : safe (step g event) := by
+  cases event with
+  | replace connection position => simp [safe, step]
+  | apply connection last =>
+    rw [step]
+    split
+    · exact Nat.le_max_right _ _
+    · exact h
+  | finishAssets => exact h
+
+theorem trace_safe (g : OpenGraph) (events : List Event) (h : safe g) :
+    safe (events.foldl step g) := by
+  induction events generalizing g with
+  | nil => exact h
+  | cons event rest ih => exact ih (step g event) (step_safe g event h)
+
+end Replacement
+
 #print axioms trace_safe
 #print axioms recovery_never_replays_an_applied_row
 

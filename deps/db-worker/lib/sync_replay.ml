@@ -2484,19 +2484,21 @@ let download_missing_remote_assets_for_owner repo
       | None -> Db_worker_effect.pure ())
   | _ -> Db_worker_effect.pure ()
 
-let finish_apply_remote_txs repo (client : Sync_state.client)
+let finish_apply_remote_txs ~is_current repo (client : Sync_state.client)
     (remote_tx_data : Wire.t list) (remote_asset_tx_data : datom list)
     (recovered : Wire.t list) : unit Db_worker_effect.t =
   client.inflight := [];
   Db_worker_effect.catch
-    (rehydrate_large_titles repo ~tx_data:(Some remote_tx_data)
+    (rehydrate_large_titles ~is_current repo ~tx_data:(Some remote_tx_data)
        ~graph_id:client.graph_id)
     (fun error ->
        Worker_log.error "db-sync/large-title-rehydrate-failed"
          [ "repo", repo; "error", Printexc.to_string error ];
        Db_worker_effect.pure ())
   >>= fun () ->
-  download_missing_remote_assets_for_owner repo client remote_asset_tx_data recovered
+  if Sync_state.with_graph_access is_current then
+    download_missing_remote_assets_for_owner repo client remote_asset_tx_data recovered
+  else Db_worker_effect.pure ()
 
 (* A journal batch whose rows are all own echoes carrying exactly the
    stored pending facts leaves the display projection already equal to
@@ -2662,6 +2664,12 @@ type journal_window =
   ; last : int
   }
 
+type journal_target =
+  { conn : conn option
+  ; window : journal_window option
+  ; through : int
+  }
+
 let graph_journal repo (client : Sync_state.client) =
   match Worker_state.sqlite_conn repo, client.graph_id, Sync_state.confirmed_conn repo with
   | Some store, Some graph_id, Some conn when Option.is_some (Conn.db conn).storage_ref ->
@@ -2685,14 +2693,25 @@ let recover_journal_cursor repo client =
                [ "repo", repo; "processed", string_of_int processed; "applied", string_of_int applied ]
            end)
 
-let journal_window repo (client : Sync_state.client) ~first ~last =
-  match graph_journal repo client with
-  | Some (store, graph_id, generation) ->
-      let applied =
-        Sync_journal_store.ensure_durable_checkpoint store ~graph_id ~generation ~baseline:first
-      in
-      Some { store; graph_id; generation; applied; last }
-  | None -> None
+let journal_target repo (client : Sync_state.client) ~first ~last =
+  let window =
+    match graph_journal repo client with
+    | Some (store, graph_id, generation) ->
+        let applied =
+          Sync_journal_store.ensure_durable_checkpoint store ~graph_id ~generation ~baseline:first
+        in
+        Some { store; graph_id; generation; applied; last }
+    | None -> None
+  in
+  { conn = Sync_state.confirmed_conn repo; window; through = last }
+
+let journal_target_is_current repo target =
+  match target.conn, Sync_state.confirmed_conn repo with
+  | Some initial, Some current when initial == current ->
+      Option.for_all (fun window -> Sync_client_op.journal_generation repo = window.generation)
+        target.window
+  | None, None -> true
+  | _ -> false
 
 let split_applied_journal journal remote_txs =
   match journal with
@@ -2889,6 +2908,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
 
 let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state.client)
     (remote_txs : Wire.t list) : unit Db_worker_effect.t =
+  let is_current () = Option.for_all (journal_target_is_current repo) journal in
   let remote_tx_data =
     List.concat_map
       (fun tx ->
@@ -2904,7 +2924,15 @@ let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state
     (Db_worker_effect.bind (Db_worker_effect.pure ()) (fun () ->
          Db_worker_effect.pure
            (Sync_state.with_graph_access (fun () ->
-                apply_remote_txs_once ?journal ~prune_receipts repo client remote_txs))))
+                if not (is_current ()) then None
+                else begin
+                  let window = Option.bind journal (fun target -> target.window) in
+                  let result = apply_remote_txs_once ?journal:window ~prune_receipts repo client remote_txs in
+                  (* Asset hydration can await network IO while a snapshot
+                     installs a new graph. Persist coverage before yielding. *)
+                  Option.iter (fun target -> Sync_client_op.update_local_tx repo target.through) journal;
+                  Some result
+                end))))
     (fun error ->
        let local_txs = pending_tx_rows repo () in
        Worker_log.error "db-sync/apply-remote-txs-failed"
@@ -2916,14 +2944,16 @@ let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state
        report_apply_remote_txs_error error (local_txs <> [])
          (List.length remote_txs) (List.length local_txs);
        Db_worker_effect.error error)
-  >>= fun (remote_tx_results, recovered) ->
-  let remote_asset_tx_data =
-    List.concat_map
-      (fun (_, report) ->
-         match report with Some r -> r.tx_data | None -> [])
-      remote_tx_results
-  in
-  finish_apply_remote_txs repo client remote_tx_data remote_asset_tx_data recovered
+  >>= function
+  | Some (remote_tx_results, recovered) when Sync_state.with_graph_access is_current ->
+      let remote_asset_tx_data =
+        List.concat_map
+          (fun (_, report) ->
+             match report with Some r -> r.tx_data | None -> [])
+          remote_tx_results
+      in
+      finish_apply_remote_txs ~is_current repo client remote_tx_data remote_asset_tx_data recovered
+  | _ -> Db_worker_effect.pure ()
 
 let apply_remote_tx repo client (tx_data : Wire.t list) =
   apply_remote_txs repo client

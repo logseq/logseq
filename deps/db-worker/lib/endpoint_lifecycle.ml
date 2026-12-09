@@ -749,13 +749,14 @@ let () =
   Sync_deps.open_snapshot := Some (fun repo install ->
       (* Reserve the normal open lifecycle before yielding to SQLite/OPFS.
          Other opens share this initialization, including recovery. *)
-      cancel_ui_requests "db-sync-close-db" repo;
-      close_db_aux repo;
-      create_or_open_db ~before_restore:install
-        [ Wire.String repo
-        ; Wire.Map
-            [ Wire.Keyword "close-other-db?", Wire.Bool true
-            ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ])
+      Sync_state.with_graph_access (fun () ->
+          cancel_ui_requests "db-sync-close-db" repo;
+          close_db_aux repo;
+          create_or_open_db ~before_restore:install
+            [ Wire.String repo
+            ; Wire.Map
+                [ Wire.Keyword "close-other-db?", Wire.Bool true
+                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]))
 
 (* :thread-api/unsafe-unlink-db [repo options?] — cancel requests, close,
    then delete the graph's storage file (node storage root). Internal

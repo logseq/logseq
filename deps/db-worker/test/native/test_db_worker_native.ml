@@ -789,6 +789,106 @@ let test_redownload_preserves_existing_graph failure () =
           (Sync_client_op.get_local_checksum repo = Some checksum)
       end)
 
+let test_redownload_ignores_inflight_journal ~before_commit () =
+  with_repo_env (fun () ->
+      let repo = if before_commit then "redownload-decrypting" else "redownload-hydrating" in
+      let graph_id = "719a5d15-a215-4d20-a012-f932a02e7e1b" in
+      let block_id = "0180a55d-0000-7000-0000-000000000002" in
+      let open Datascript in
+      let snapshot = Db_test_util.create_conn_bare () in
+      ignore (transact_conn snapshot
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot) ~config_content:Templates.config_edn ()));
+      ignore (transact_conn_string snapshot
+        "[{:db/id \"page\" :block/uuid #uuid \"0180a55d-0000-7000-0000-000000000001\"
+           :block/name \"journal test\" :block/title \"Journal Test\"
+           :block/created-at 1 :block/updated-at 1}
+          {:block/uuid #uuid \"0180a55d-0000-7000-0000-000000000002\"
+           :block/title \"Snapshot title\" :block/page \"page\" :block/parent \"page\" :block/order \"a0\"
+           :block/created-at 1 :block/updated-at 1}]");
+      let rows =
+        kvs_wire_rows_of_conn snapshot
+        |> List.map (function
+             | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+             | row -> row)
+      in
+      let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
+      let header = Bytes.create 4 in
+      Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+      Worker_state.set_db_sync_config
+        (Wire.Map [ kw "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_deps.fetch_json := Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          Db_worker_effect.pure (Wire.Map
+            [ kw "t", Wire.Int 8; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+      Sync_deps.http_send_stream := Some (fun _ on_response ->
+          let unread = ref (Some (Bytes.to_string header ^ payload)) in
+          on_response 200 [ "x-snapshot-t", "8"; "x-snapshot-row-count", string_of_int (List.length rows) ]
+            (fun () ->
+               let chunk = !unread in
+               unread := None;
+               Db_worker_effect.pure chunk));
+      Sync_deps.fetch_graph_aes_key_for_download := Some (fun _ _ -> Db_worker_effect.pure (Wire.String "key"));
+      Sync_deps.decrypt_snapshot_datoms_batch := Some (fun _ datoms -> Db_worker_effect.pure datoms);
+      let previous_key = !Sync_deps.ensure_graph_aes_key in
+      let previous_decrypt = !Sync_deps.decrypt_tx_data in
+      let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
+      Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_deps.ensure_graph_aes_key := previous_key;
+          Sync_deps.decrypt_tx_data := previous_decrypt;
+          Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
+        (fun () ->
+           ignore (await (Sync_download.download_graph_by_id ~fresh:true repo graph_id true));
+           let checksum () =
+             let conn = Option.get (Sync_state.confirmed_conn repo) in
+             Db_sync_checksum.recompute_checksum (Conn.db conn)
+           in
+           let snapshot_checksum = checksum () in
+           let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+           let decrypt, finish_decrypt = Db_worker_effect.wait () in
+           let hydrate_key, finish_hydration = Db_worker_effect.wait () in
+           let key_requests = ref 0 in
+           Sync_deps.ensure_graph_aes_key := Some (fun _ ->
+               incr key_requests;
+               if !key_requests = 1 || before_commit then Db_worker_effect.pure (Wire.String "key")
+               else hydrate_key);
+           Sync_deps.decrypt_tx_data := Some (fun _ data ->
+               if before_commit then decrypt else Db_worker_effect.pure data);
+           let add attr value =
+             Wire.Array [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid block_id ]; kw attr; value ]
+           in
+           let edits =
+             if before_commit then [ add "block/title" (Wire.String "Journal title") ]
+             else
+               [ add "block/title" (Wire.String "")
+               ; add Sync_large_title.large_title_object_attr
+                   (Sync_large_title.large_title_object_wire block_id Sync_large_title.large_title_asset_type) ]
+           in
+           let message = Yojson.Safe.to_string
+               (`Assoc [ "type", `String "pull/ok"; "t", `Int 9;
+                         "txs", `List [ `Assoc [ "t", `Int 9;
+                             "tx", `String (Transit_codec.to_string (Wire.Array edits)) ] ] ]) in
+           let pending = Sync_handle_message.handle_message_effect repo client message in
+           check "journal is suspended at the selected IO boundary"
+             (Db_worker_effect.is_pending pending
+              && !key_requests = (if before_commit then 1 else 2));
+           check "only the already-applied journal covers v9"
+             (Sync_client_op.get_local_tx repo = Some (if before_commit then 8 else 9));
+           ignore (await (Sync_download.download_graph_by_id repo graph_id true));
+           check "replacement starts with its snapshot checksum and cursor"
+             (checksum () = snapshot_checksum && Sync_client_op.get_local_tx repo = Some 8);
+           (if before_commit then Db_worker_effect.wakeup finish_decrypt edits
+            else Db_worker_effect.wakeup finish_hydration Wire.Nil);
+           await pending;
+           check "retired replay does not record a sync failure" (!(client.last_sync_error) = None);
+           check "old journal does not write into the replacement" (checksum () = snapshot_checksum);
+           check "old journal does not advance the replacement cursor"
+             (Sync_client_op.get_local_tx repo = Some 8);
+           ignore (invoke "thread-api/close-db" [ Wire.String repo ]);
+           ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+           check "reopen keeps the replacement journal prefix"
+             (checksum () = snapshot_checksum && Sync_client_op.get_local_tx repo = Some 8)))
+
 (* ---------- snapshot / datom batching ---------- *)
 
 (* (deftest snapshot-datoms-in-import-order-puts-schema-before-data-test ...) *)
@@ -1350,6 +1450,10 @@ let cases : unit Alcotest.test_case list =
       (test_redownload_preserves_existing_graph `Install)
   ; Alcotest.test_case "snapshot-reopen-resumes-interrupted-outbox-reset" `Quick
       (test_redownload_preserves_existing_graph `Client_ops)
+  ; Alcotest.test_case "snapshot-replacement-fences-decrypting-journal" `Quick
+      (test_redownload_ignores_inflight_journal ~before_commit:true)
+  ; Alcotest.test_case "snapshot-replacement-fences-hydrating-journal" `Quick
+      (test_redownload_ignores_inflight_journal ~before_commit:false)
   ; Alcotest.test_case
       "snapshot-datoms-in-import-order-puts-schema-before-data-test"
       `Quick test_snapshot_datoms_import_order
