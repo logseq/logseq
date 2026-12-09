@@ -14243,6 +14243,22 @@ let test_checksum_follows_tag_eligibility_after_ident_change () =
     (Db_sync_checksum.recompute_checksum tx.db_after)
     (Db_sync_checksum.update_checksum before ~db_before:db ~db_after:tx.db_after ~tx_data:tx.tx_data)
 
+let test_changed_discards_previous_revision_checksum () =
+  preserve_state (fun () ->
+      let update fields =
+        ignore (Sync_handle_message.update_latest_remote_state test_repo (wire_map fields))
+      in
+      update [ "type", Wire.String "hello"; "t", Wire.Int 10;
+               "checksum", Wire.String "0123456789abcdef" ];
+      update [ "type", Wire.String "changed"; "t", Wire.Int 11 ];
+      check "watermark moves to 11" (Sync_apply.latest_remote_tx test_repo = Some 11);
+      check "v10 checksum is absent at v11" (Sync_apply.latest_remote_checksum test_repo = None);
+      update [ "type", Wire.String "pull/ok"; "t", Wire.Int 11;
+               "checksum", Wire.String "fedcba9876543210" ];
+      update [ "type", Wire.String "changed"; "t", Wire.Int 11 ];
+      check "same-watermark notification preserves the paired checksum"
+        (Sync_apply.latest_remote_checksum test_repo = Some "fedcba9876543210"))
+
 (* cljs checksum-eligible-entity? reads raw datom values: tag membership
    checks (:v tag-datom) against the class eid set — a literal keyword tag
    value never matches — and (not (:v built-in?-datom)) treats only
@@ -16029,6 +16045,8 @@ let () =
             test_unicode_checksum_matches_cljs_replay
         ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick
             test_checksum_counts_entity_with_two_uuid_datoms
+        ; Alcotest.test_case "checksum-keeps-its-remote-watermark" `Quick
+            test_changed_discards_previous_revision_checksum
         ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
             test_checksum_follows_tag_eligibility_after_ident_change ] )
     ; ( "sync-failure-recovery"

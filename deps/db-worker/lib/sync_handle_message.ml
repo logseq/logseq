@@ -389,7 +389,6 @@ let update_latest_remote_state repo (message : Wire.t)
   in
   let remote_tx = Wire.get "t" message in
   let remote_checksum = Wire.get "checksum" message in
-  let has_checksum = remote_checksum <> None in
   let latest_remote_tx = Sync_apply.latest_remote_tx repo in
   let authoritative =
     message_type = "hello" || message_type = "changed"
@@ -401,23 +400,17 @@ let update_latest_remote_state repo (message : Wire.t)
     | _ -> false
   in
   (match remote_tx_n with
-   | Some r ->
-       if authoritative then
-         Hashtbl.replace Sync_apply.repo_latest_remote_tx repo r
-       else
-         Hashtbl.replace Sync_apply.repo_latest_remote_tx repo
-           (match latest_remote_tx with
-            | Some prev -> max prev r
-            | None -> r)
-   | None -> ());
-  (* cljs assoc-any: :checksum nil clobbers the stored checksum *)
-  (if has_checksum && not stale_remote_tx then
-     match remote_checksum with
-     | Some Wire.Nil ->
-         Hashtbl.remove Sync_apply.repo_latest_remote_checksum repo
-     | Some (Wire.String c) ->
-         Hashtbl.replace Sync_apply.repo_latest_remote_checksum repo c
-     | _ -> ());
+   | Some r when not stale_remote_tx ->
+       Hashtbl.replace Sync_apply.repo_latest_remote_tx repo r;
+       (match remote_checksum with
+        | Some (Wire.String c) ->
+            Hashtbl.replace Sync_apply.repo_latest_remote_checksum repo c
+        | Some Wire.Nil ->
+            Hashtbl.remove Sync_apply.repo_latest_remote_checksum repo
+        | _ when latest_remote_tx <> Some r ->
+            Hashtbl.remove Sync_apply.repo_latest_remote_checksum repo
+        | _ -> ())
+   | _ -> ());
   (stale_remote_tx, latest_remote_tx)
 
 let validate_local_tx repo (message : Wire.t) (local_tx : int option) =
