@@ -334,6 +334,35 @@ let test_complete_datoms_import () =
            (fun (kind, _) -> kind = "add-repo")
            !rtc_logs))
 
+let test_snapshot_cursor_write_failure_is_not_success () =
+  with_repo_env (fun () ->
+      let repo = "snapshot-cursor-write" in
+      Sync_client_op.update_local_tx repo 9;
+      let ops = Sync_state.client_ops_conn repo in
+      Sqlite.exec ops ~bind:[||]
+        ~sql:{|create trigger reject_snapshot_cursor
+          before update on sync_meta when new.key = 'local-tx'
+          begin select raise(abort, 'injected snapshot cursor failure'); end|};
+      let ready = ref false in
+      let added_repo = ref false in
+      Broadcast.set_post_fn (fun ~kind ~payload ->
+          if kind = "add-repo" then added_repo := true;
+          if kind = "rtc-log" then
+            match Transit_codec.of_string payload with
+            | Wire.Array [ _; entry ]
+              when Wire.get "message" entry = Some (Wire.String "Graph is ready!") ->
+                ready := true
+            | _ -> ());
+      Sync_deps.rehydrate_large_titles :=
+        Some (fun _ _ -> Db_worker_effect.pure ());
+      let outcome = Sync_download.complete_datoms_import repo "graph-1" 11 in
+      let did_fail = ref false in
+      Db_worker_effect.on_any outcome (fun () -> ()) (fun _ -> did_fail := true);
+      check "failed snapshot cursor write rejects import completion" !did_fail;
+      check "failed publication preserves the previous cursor"
+        (Sync_client_op.get_local_tx repo = Some 9);
+      check "failed publication advertises no graph readiness" (not !ready && not !added_repo))
+
 (* ---------- import prepare / finalize ---------- *)
 
 (* cljs with-fake-create-or-open-db: thread-api fns swapped for
@@ -1170,6 +1199,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "complete-datoms-import-invalidates-existing-search-db-test"
       `Quick test_complete_datoms_import
+  ; Alcotest.test_case "snapshot-cursor-write-failure-is-not-success" `Quick
+      test_snapshot_cursor_write_failure_is_not_success
   ; Alcotest.test_case
       "db-sync-import-prepare-replaces-active-import-state-test"
       `Quick test_import_prepare_replaces_state

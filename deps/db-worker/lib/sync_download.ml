@@ -347,16 +347,16 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
             [ ("error", Printexc.to_string e) ];
           Db_worker_effect.pure ())
      >>= fun () ->
-     Sync_log_and_state.add_rtc_log "rtc.log/download"
-       (Wire.Map
-          [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
-          ; Wire.Keyword "graph-uuid", Wire.String graph_id
-          ; Wire.Keyword "message", Wire.String "Graph is ready!" ]);
      (match Worker_state.sqlite_conn_of repo Db with
       | Some db ->
           Sqlite.exec db ~sql:"PRAGMA wal_checkpoint(TRUNCATE)" ~bind:[||]
       | None -> ());
      Sync_client_op.update_local_tx repo remote_tx;
+     Sync_log_and_state.add_rtc_log "rtc.log/download"
+       (Wire.Map
+          [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
+          ; Wire.Keyword "graph-uuid", Wire.String graph_id
+          ; Wire.Keyword "message", Wire.String "Graph is ready!" ]);
      Broadcast.to_clients ~kind:"add-repo"
        ~transit_payload:
          (Transit_codec.to_string
@@ -367,7 +367,7 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
     (fun e ->
        Worker_log.error "complete-datoms-import-failed"
          [ ("error", Printexc.to_string e) ];
-       Db_worker_effect.pure ())
+       Db_worker_effect.error e)
 
 (* prepare-import! — total-datoms optionally recorded on the state *)
 let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms

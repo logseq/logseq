@@ -101,4 +101,11 @@ theorem short_transfer_does_not_replace_local_graph (initial replacement : Local
   have different : received ≠ expected := by omega
   simp [publish, discard, different]
 
+def importReady (graphSaved cursorSaved : Bool) : Bool := graphSaved && cursorSaved
+
+theorem readiness_requires_both_durable_writes (graphSaved cursorSaved : Bool)
+    (ready : importReady graphSaved cursorSaved = true) :
+    graphSaved = true ∧ cursorSaved = true := by
+  simpa [importReady, Bool.and_eq_true] using ready
+
 end Logseq.SnapshotStream
