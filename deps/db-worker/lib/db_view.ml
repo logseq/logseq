@@ -1163,6 +1163,14 @@ type property_default_info =
   ; pdi_value : value option
   ; pdi_classes : Int_set.t }
 
+type row_read_cache =
+  { rc_property_defaults : (attr, property_default_info option) Hashtbl.t
+  ; rc_class_ids : (entity_id, Int_set.t) Hashtbl.t }
+
+let create_row_read_cache () =
+  { rc_property_defaults = Hashtbl.create 7
+  ; rc_class_ids = Hashtbl.create 31 }
+
 let property_default_info db (a : attr) : property_default_info option =
   let qualified = match String.index_opt a '/' with Some i -> i > 0 | None -> false in
   if not qualified then None
@@ -1177,26 +1185,51 @@ let property_default_info db (a : attr) : property_default_info option =
            | Some pid, Some _ -> property_declaring_class_ids db pid
            | _ -> Int_set.empty) }
 
-let row_property_default db (eid : entity_id) (a : attr) : value option =
-  match property_default_info db a with
+let cached_property_default_info cache db (a : attr) : property_default_info option =
+  match Hashtbl.find_opt cache.rc_property_defaults a with
+  | Some info -> info
+  | None ->
+      let info = property_default_info db a in
+      Hashtbl.replace cache.rc_property_defaults a info;
+      info
+
+let cached_entity_class_ids cache db (eid : entity_id) : Int_set.t =
+  match Hashtbl.find_opt cache.rc_class_ids eid with
+  | Some ids -> ids
+  | None ->
+      let ids = entity_class_ids db eid in
+      Hashtbl.replace cache.rc_class_ids eid ids;
+      ids
+
+let row_property_default ?cache db (eid : entity_id) (a : attr) : value option =
+  let info =
+    match cache with
+    | Some cache -> cached_property_default_info cache db a
+    | None -> property_default_info db a
+  in
+  match info with
   | Some { pdi_value = Some default; pdi_classes; _ } ->
       if Int_set.is_empty pdi_classes
          ||
-         let classes = entity_class_ids db eid in
+         let classes =
+           match cache with
+           | Some cache -> cached_entity_class_ids cache db eid
+           | None -> entity_class_ids db eid
+         in
          Int_set.exists (fun id -> Int_set.mem id classes) pdi_classes
       then Some default
       else None
   | _ -> None
 
-let row_values (e : entity) (a : attr) : value list =
+let row_values ?cache (e : entity) (a : attr) : value list =
   match Ldb.values e a with
-  | [] -> (match row_property_default e.db e.id a with Some v -> [ v ] | None -> [])
+  | [] -> (match row_property_default ?cache e.db e.id a with Some v -> [ v ] | None -> [])
   | vs -> vs
 
 (* cljs (get e a), including entity-plus property defaults — card-many
    gives a set. *)
-let row_get (e : entity) (a : attr) : value option =
-  let vs = row_values e a in
+let row_get ?cache (e : entity) (a : attr) : value option =
+  let vs = row_values ?cache e a in
   if Ldb.many_attr e.db a then
     (match vs with [] -> None | _ -> Some (Set vs))
   else List.nth_opt vs 0
@@ -1274,7 +1307,7 @@ let dp_pvc_of_map (kvs : (value * value) list) : value option =
   | None -> vmap_get "logseq.property/value" kvs
 
 (* view/get-property-value-for-search *)
-let get_property_value_for_search db (block : entity) (property : entity) : value option =
+let get_property_value_for_search ?cache db (block : entity) (property : entity) : value option =
   match Ldb.ident_of property with
   | None -> None
   | Some ident ->
@@ -1293,7 +1326,7 @@ let get_property_value_for_search db (block : entity) (property : entity) : valu
             (fun v ->
               if ref_type then dp_pvc_of_value db v
               else (match v with Nil -> None | _ -> Some v))
-            (List.filter (fun value -> not (empty_placeholder_value (Db_class.ident_eid db "logseq.property/empty-placeholder") value)) (row_values block ident))
+            (List.filter (fun value -> not (empty_placeholder_value (Db_class.ident_eid db "logseq.property/empty-placeholder") value)) (row_values ?cache block ident))
         in
         if number_type then
           (match List.filter_map strict_number_opt col with
@@ -1302,7 +1335,7 @@ let get_property_value_for_search db (block : entity) (property : entity) : valu
         else match col with [] -> None | _ -> Some (String (String.concat ", " (List.map js_str col)))
       end
       else
-        match row_get block ident with
+        match row_get ?cache block ident with
         | Some v when valid_type_for_sort v -> Some v
         | raw ->
             (match raw with
@@ -1335,23 +1368,24 @@ let get_value_for_sort db (property : entity option) (db_ident : attr) :
           List.iteri (fun i (cv : entity) -> Hashtbl.replace m cv.id (Int64 (Int64.of_int i))) cvs;
         Some m
   in
+  let row_cache = create_row_read_cache () in
   let get_property_value (e : entity) : value option =
     match property with
     | Some p ->
         if prop_type_kw (Some p) = Some "date" then
-          (match row_get e db_ident with
+          (match row_get ~cache:row_cache e db_ident with
            | Some (Ref id) ->
                (match Ldb.ent_of_id db id with
                 | Some je -> Ldb.value je "block/journal-day"
                 | None -> None)
            | _ -> None)
-        else get_property_value_for_search db e p
-    | None -> row_get e db_ident
+        else get_property_value_for_search ~cache:row_cache db e p
+    | None -> row_get ~cache:row_cache e db_ident
   in
   fun (e : entity) : value option ->
     match closed_map with
     | Some m ->
-        (match row_get e db_ident with
+        (match row_get ~cache:row_cache e db_ident with
          | Some (Ref id) -> Hashtbl.find_opt m id
          | _ -> None)
     | None ->
@@ -1673,7 +1707,7 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
     | _ -> None
 
 (* view/row-matched? — entity-level clause evaluation *)
-let row_matched db (row : entity) (filters : view_filters) (input : string) : bool =
+let row_matched row_cache db (row : entity) (filters : view_filters) (input : string) : bool =
   let title_ok =
     Unicode.trim input = ""
     || (match Db_content.block_title row with
@@ -1685,7 +1719,7 @@ let row_matched db (row : entity) (filters : view_filters) (input : string) : bo
   let check (c : filter_clause) : bool =
     if c.f_match = Nil then true
     else
-      let raw = row_get row c.f_ident in
+      let raw = row_get ~cache:row_cache row c.f_ident in
       let value' = row_value_list raw in
       let entity_in_values = match value' with Ref _ :: _ -> true | _ -> false in
       let prop_entity = Ldb.ent_of_ref db (Ident c.f_ident) in
@@ -3339,7 +3373,9 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
           if filters.vf_present || Unicode.trim input <> "" then
             match build_fast_filter_pred db filters input with
             | Some p -> List.filter p entities
-            | None -> List.filter (fun e -> row_matched db e filters input) entities
+            | None ->
+              let row_cache = create_row_read_cache () in
+              List.filter (fun e -> row_matched row_cache db e filters input) entities
           else entities
         in
         let nested_list_view =
