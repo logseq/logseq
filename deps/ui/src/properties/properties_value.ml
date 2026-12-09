@@ -775,12 +775,17 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
   let alive () = Ui_effect.alive context.Lui_ui.ui_scope
     && current = (Runtime.repo (), Runtime.route ()) in
   let uuid = D.ref_uuid value in
+  let latest_title = ref initial in
   (match uuid with
-   | Some _ ->
-       let block = Decode.block_of_wire value in
+   | Some source_uuid ->
+       let latest_block = ref (Decode.block_of_wire value) in
+       Signal.on_dispose context.Lui_ui.ui_scope
+         (Editor_state.on_committed_title source_uuid (fun title ->
+            latest_title := title;
+            latest_block := {!latest_block with Model.block_title = title}));
        Signal.on_dispose context.Lui_ui.ui_scope
          (Editor_state.register_block_source ~scope ~kind:Editor_state.Field_editor
-            (fun () -> [block]))
+            (fun () -> [!latest_block]))
    | None -> ());
   let creating = ref false in
   let activate () =
@@ -825,14 +830,14 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
              Editor_surface.mount uuid scope
          | _ ->
              let label =
-               if initial = "" && ident = D.description_ident then
+               if !latest_title = "" && ident = D.description_ident then
                  I18n.t "property/add-description"
-               else initial
+               else !latest_title
              in
              Jump_state.target ~enabled:jump_target
                ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
                ~owner:ctx.jump_owner ~activate
-               (if initial = "" && ident <> D.description_ident then
+               (if !latest_title = "" && ident <> D.description_ident then
                   empty_value_button ~data_attrs:["data-field-editor-scope", scope]
                     row ~on_press:(fun _ -> activate ()) ()
                 else
