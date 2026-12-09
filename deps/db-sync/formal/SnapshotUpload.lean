@@ -220,6 +220,31 @@ theorem receipt_confirmation_requires_the_committed_upload
     phase = .published ∧ stored = some id := by
   cases phase <;> simp_all [confirmsReceipt]
 
+inductive OutboxState where
+  | pending
+  | heldForReceipt
+  | confirmed
+  deriving DecidableEq
+
+def holdCaptured (included : List Nat) (row : Nat × OutboxState) : Nat × OutboxState :=
+  if included.contains row.1 && decide (row.2 = .pending)
+  then (row.1, .heldForReceipt)
+  else row
+
+def settleCaptured (receiptMatched : Bool) (row : Nat × OutboxState) : Nat × OutboxState :=
+  if receiptMatched && decide (row.2 = .heldForReceipt)
+  then (row.1, .confirmed)
+  else row
+
+theorem later_edit_stays_pending (included : List Nat) (id : Nat)
+    (h : id ∉ included) (matched : Bool) :
+    settleCaptured matched (holdCaptured included (id, .pending)) = (id, .pending) := by
+  simp [holdCaptured, settleCaptured, h]
+
+theorem unconfirmed_snapshot_keeps_its_history (id : Nat) :
+    settleCaptured false (id, .heldForReceipt) = (id, .heldForReceipt) := by
+  simp [settleCaptured]
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

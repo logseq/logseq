@@ -234,14 +234,16 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t =
             set_meta db "local-tx" (string_of_int t)));
   Worker_state.drop_pending_local_tx_count repo
 
-let reset_local_tx repo =
+let reset_local_tx_state db generation =
   (* Replies from before an upload reset cannot prove coverage of the
      replacement journal, even when the graph keeps its UUID. *)
+  set_meta db "journal-generation" generation;
+  set_meta db "local-tx" "0";
+  run db "delete from sync_upload_fragments" []
+
+let reset_local_tx repo =
   let db = store repo in
-  Sqlite.transaction db (fun () ->
-      set_meta db "journal-generation" (Uuid_gen.uuid ());
-      set_meta db "local-tx" "0";
-      run db "delete from sync_upload_fragments" [])
+  Sqlite.transaction db (fun () -> reset_local_tx_state db (Uuid_gen.uuid ()))
 
 (* cljs update-local-checksum — stores the checksum together with the
    graph commit (:max-tx) it covers. The checksum is written post-commit
@@ -369,6 +371,37 @@ let pending_unapply_done repo : bool =
 let mark_pending_unapply_done repo : unit =
   if Sync_state.has_client_ops_conn repo then
     set_meta (store repo) "db-sync/pending-unapply-done" "1"
+
+let snapshot_publication_key = "pending-snapshot-publication"
+
+let snapshot_publication repo =
+  if not (Sync_state.has_client_ops_conn repo) then None
+  else
+    match get_meta (store repo) snapshot_publication_key with
+    | None -> None
+    | Some raw ->
+        (match Wire.as_seq (read_transit raw) with
+         | [ Wire.String graph_id; Wire.String receipt ] -> Some (graph_id, receipt)
+         | _ -> failwith "Invalid pending snapshot publication")
+
+let begin_snapshot_publication repo ~graph_id ~receipt ~checksum ~covered_tx tx_ids =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          if snapshot_publication repo <> None then
+            failwith "A snapshot publication is already pending";
+          (* The prepared graph contains these edits. Retain their history
+             while the receipt is unknown, outside the pending replay and
+             upload queue. New edits keep the ordinary pending status. *)
+          List.iter (fun id ->
+              run db "update client_ops set pending = 2 where kind = 'tx' and pending = 1 and tx_id = ?"
+                [ text id ]) tx_ids;
+          clear_checksum_exempted repo;
+          mark_pending_unapply_done repo;
+          update_local_checksum repo checksum covered_tx;
+          set_meta db snapshot_publication_key
+            (write_transit (Wire.Array [ Wire.String graph_id; Wire.String receipt ]))));
+  Worker_state.drop_pending_local_tx_count repo
 
 let get_pending_local_tx_count repo : int =
   match Worker_state.pending_local_tx_count repo with
@@ -882,6 +915,18 @@ let add_all_exists_asset_as_ops repo =
                 [ Wire.Keyword "update-asset"; Wire.Int 1
                 ; Wire.Map [ Wire.Keyword "block-uuid", Wire.Uuid u ] ])
            uuids)
+
+let complete_snapshot_publication repo ~graph_id ~receipt =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          if snapshot_publication repo = Some (graph_id, receipt) then begin
+            run db "update client_ops set pending = 0 where kind = 'tx' and pending = 2" [];
+            reset_local_tx_state db receipt;
+            add_all_exists_asset_as_ops repo;
+            run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
+          end));
+  Worker_state.drop_pending_local_tx_count repo
 
 let get_unpushed_asset_ops_count repo : int =
   match

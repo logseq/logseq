@@ -152,17 +152,38 @@ let snapshot_upload_url endpoint ~reset ~checksum receipt =
   | None -> start ^ "&finished=false"
   | Some id -> start ^ "&finished=true&checksum=" ^ Sync_transport.uri_encode checksum ^ "&receipt=" ^ id
 
-let recover_snapshot_upload endpoint receipt upload_error =
+let confirms_snapshot_publication endpoint receipt =
   Db_worker_effect.catch
     (Sync_util.fetch_json (endpoint ^ "?receipt=" ^ receipt) ())
     (fun _ -> Db_worker_effect.pure Wire.Nil)
   >>= fun response ->
-  if Wire.get "receipt" response = Some (Wire.String receipt)
-  then Db_worker_effect.pure ()
-  else Db_worker_effect.error upload_error
+  Db_worker_effect.pure (Wire.get "receipt" response = Some (Wire.String receipt))
+
+let resume_snapshot_publication repo ~graph_id ~is_current =
+  let pending, ops, base_conn = Sync_state.with_graph_access (fun () ->
+      Sync_client_op.snapshot_publication repo, Sync_state.client_ops_conn_opt repo,
+      Sync_state.confirmed_conn repo)
+  in
+  match pending, http_base () with
+  | None, _ -> Db_worker_effect.pure true
+  | Some (target_graph, receipt), Some base when target_graph = graph_id ->
+      let endpoint = Printf.sprintf "%s/sync/%s/snapshot/upload" base graph_id in
+      confirms_snapshot_publication endpoint receipt >>= fun confirmed ->
+      Sync_state.with_graph_access (fun () ->
+          if confirmed && is_current ()
+             && Option.equal ( == ) ops (Sync_state.client_ops_conn_opt repo)
+             && Option.equal ( == ) base_conn (Sync_state.confirmed_conn repo)
+             && Option.for_all
+                  (fun db -> Sync_journal_store.checkpoint db ~graph_id ~generation:receipt = Some 0)
+                  (Worker_state.sqlite_conn repo) then begin
+            Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt;
+            Db_worker_effect.pure (Sync_client_op.snapshot_publication repo = None)
+          end
+          else Db_worker_effect.pure false)
+  | _ -> Db_worker_effect.pure false
 
 (* <upload-snapshot-rows-batches! *)
-let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
+let upload_snapshot_rows_batches ?(before_final = fun _ -> ()) (rows_batches : Wire.t list list)
     ~base ~graph_id ~first_batch ~finished ~checksum
     ~(auth_fetch : string -> (string * string) list -> string ->
         unit Db_worker_effect.t) : unit Db_worker_effect.t =
@@ -188,11 +209,15 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
                  | Some e -> [ ("content-encoding", e) ]
                  | None -> [])
            in
+           Option.iter before_final receipt;
            Db_worker_effect.catch
              (auth_fetch upload_url headers body)
              (fun error ->
                 match receipt with
-                | Some id -> recover_snapshot_upload endpoint id error
+                | Some id ->
+                    confirms_snapshot_publication endpoint id >>= fun confirmed ->
+                    if confirmed then Db_worker_effect.pure ()
+                    else Db_worker_effect.error error
                 | None -> Db_worker_effect.error error))
           (fun () ->
              remaining := rest;
@@ -587,6 +612,22 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
          temp_db_ref := Some temp_db;
          let snapshot = Conn.db snapshot_conn in
          let snapshot_checksum = Db_sync_checksum.recompute_checksum snapshot in
+         let ops = Sync_state.client_ops_conn repo in
+         let final_receipt = ref None in
+         let before_final receipt =
+           Sync_state.with_graph_access (fun () ->
+               if not (Option.equal ( == ) (Sync_state.confirmed_conn repo) (Some source_conn))
+                  || not (Option.equal ( == ) (Some ops) (Sync_state.client_ops_conn_opt repo)) then
+                 failwith "Graph changed while preparing its snapshot";
+               remember_snapshot_title_objects source_conn snapshot;
+               Option.iter
+                 (fun db -> Sync_journal_store.write_durable_checkpoint db
+                     ~graph_id ~generation:receipt ~t:0)
+                 (Worker_state.sqlite_conn repo);
+               Sync_client_op.begin_snapshot_publication repo ~graph_id ~receipt
+                 ~checksum:snapshot_checksum ~covered_tx:(Conn.db source_conn).max_tx snapshot_tx_ids;
+               final_receipt := Some receipt)
+         in
          let total_rows = count_kvs_rows temp_db in
          let last_addr = ref (-1) in
          let first_batch = ref true in
@@ -599,13 +640,11 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
            in
            match rows with
            | [] ->
-               Sync_client_op.clear_checksum_exempted repo;
-               remember_snapshot_title_objects source_conn snapshot;
-               Sync_client_op.update_local_checksum repo snapshot_checksum
-                 (Conn.db source_conn).max_tx;
-               ignore (Sync_apply.mark_pending_txs_false repo snapshot_tx_ids);
-               Sync_client_op.reset_local_tx repo;
-               Sync_client_op.add_all_exists_asset_as_ops repo;
+               Sync_state.with_graph_access (fun () ->
+                   if Option.equal ( == ) (Some ops) (Sync_state.client_ops_conn_opt repo) then
+                     Option.iter (fun receipt ->
+                         Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt)
+                       !final_receipt);
                update_upload_progress
                  (Wire.Map
                     [ Wire.Keyword "sub-type", Wire.Keyword "upload-completed"
@@ -627,7 +666,7 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
                    snapshot_upload_max_bytes
                in
                Db_worker_effect.on_any
-                 (upload_snapshot_rows_batches row_batches ~base ~graph_id
+                 (upload_snapshot_rows_batches ~before_final row_batches ~base ~graph_id
                     ~first_batch:!first_batch ~finished
                     ~checksum:snapshot_checksum
                     ~auth_fetch:

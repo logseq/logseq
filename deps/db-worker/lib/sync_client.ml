@@ -186,7 +186,7 @@ let ensure_client_graph_uuid repo (graph_id : string) : unit =
 
 let client_op_ready repo : bool =
   Sync_state.has_client_ops_conn repo
-  && Sync_client_op.get_local_tx repo <> None
+  && (Sync_client_op.get_local_tx repo <> None || Sync_client_op.snapshot_publication repo <> None)
 
 let reconnect_delay_ms attempt : int =
   Sync_transport.reconnect_delay_ms attempt ~base_delay_ms:reconnect_base_delay_ms
@@ -450,8 +450,15 @@ and connect repo (client : Sync_state.client) (url : string)
                  schedule_reconnect repo client url "close")
       in
       Db_worker_effect.pure () >>= fun () ->
+      Sync_upload.resume_snapshot_publication repo
+        ~graph_id:(Option.value client.graph_id ~default:"") ~is_current
+      >>= fun snapshot_ready ->
       Sync_state.with_graph_access (fun () ->
           if not (is_current ()) then Db_worker_effect.pure client
+          else if not snapshot_ready then begin
+            schedule_reconnect repo client url "snapshot-publication";
+            Db_worker_effect.pure client
+          end
           else begin
             (* Resolve durable coverage before the socket can request a pull. *)
             Sync_replay.recover_journal_cursor repo client;
