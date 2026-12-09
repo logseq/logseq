@@ -597,6 +597,7 @@ let upload_graph repo =
       Db_worker_effect.error error)
 let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
   Sync_upload.create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
+  >>= fun (graph, _) -> Db_worker_effect.pure graph
 
 let stop_upload repo = Sync_apply.set_upload_stopped repo true
 let resume_upload repo = Sync_apply.set_upload_stopped repo false

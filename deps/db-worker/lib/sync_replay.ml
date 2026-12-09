@@ -2193,9 +2193,8 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
    storage-less display projection replaying the pending queue forward.
    The commit listener moves to the display conn — server-conn transacts
    drive checksum and the synthesized jump report explicitly.
-   ~unapply_pending:false is for the initial-upload split: there the
-   snapshot must carry the pending content (clear_pending_txs confirms
-   it into the server conn afterwards), so the forward datoms stay. *)
+   ~unapply_pending:false is for the initial-upload split: the snapshot
+   includes the current pending content, so those forward datoms stay. *)
 let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
   match Worker_state.datascript_conn repo with
   | None -> ()
@@ -2238,15 +2237,6 @@ let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
            if had_pipeline then Outliner_db_pipeline.add_listener conn;
            raise exn)
       end
-
-
-let clear_pending_txs repo : int =
-  let ids = Sync_client_op.get_pending_local_tx_ids repo () in
-  (* snapshot upload already carried this content to the server, and the
-     server conn is the snapshot's own image — split_off kept the
-     forward datoms for it — so un-pending is pure queue bookkeeping,
-     no locally-derived confirm write *)
-  mark_pending_txs_false repo ids
 
 
 (* ---- conflicts ---- *)

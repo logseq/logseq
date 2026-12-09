@@ -114,6 +114,19 @@ theorem completed_upload_admits_batch :
     submit ([.beginUpload, .resetOrAppend, .resetOrAppend, .finishImport, .publish].foldl
       step readyGraph) = .admitted := by decide
 
+def confirmSnapshot (included pending : List Nat) : List Nat :=
+  pending.filter fun id => !included.contains id
+
+theorem legacy_confirmation_loses_edit_after_cut :
+    let snapshot := [10]
+    let pendingAtReply := snapshot ++ [11]
+    11 ∉ confirmSnapshot pendingAtReply pendingAtReply := by decide
+
+theorem confirmation_preserves_edit_absent_from_snapshot (included pending : List Nat)
+    (id : Nat) (queued : id ∈ pending) (notIncluded : id ∉ included) :
+    id ∈ confirmSnapshot included pending := by
+  simp [confirmSnapshot, queued, notIncluded]
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

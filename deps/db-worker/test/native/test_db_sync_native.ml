@@ -3829,7 +3829,8 @@ let test_graph_becoming_remote_starts_from_full_checksum () =
    stale stored one left by local edits. cljs stubs the temp-sqlite +
    network fns; the native port runs the real temp-sqlite path and stubs
    the http layer via Sync_deps.fetch_json. *)
-let test_upload_after_local_edits_stores_and_sends_full_checksum ~title () =
+let test_upload_after_local_edits_stores_and_sends_full_checksum
+    ?(edit_during_upload = false) ~title () =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
       let graph_id = fresh_uuid () in
@@ -3857,11 +3858,22 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum ~title () =
           Sync_util.auth_token_fn := (fun () -> Some "token");
           Sync_deps.preflight_upload_e2ee :=
             Some (fun _repo _e2ee -> Db_worker_effect.pure ());
+          let late_pending = ref [] in
           Sync_deps.fetch_json :=
             Some
               (fun url ?(meth = "GET") ?headers:_ ?body:_ ?response_schema:_
                    ?error_schema:_ () ->
                  urls := url :: !urls;
+                 (if edit_during_upload && contains_sub url "finished=true" then begin
+                    let display = Option.get (Worker_state.datascript_conn test_repo) in
+                    let already_pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+                    ignore (Db_transact.transact display
+                      [ db_add (Wire.Int parent.id) "block/title" (Wire.String "Edit during upload") ]
+                      [ "outliner-op", Keyword "save-block" ]);
+                    late_pending := Sync_client_op.get_pending_local_tx_ids test_repo ()
+                      |> List.filter (fun id -> not (List.mem id already_pending));
+                    check "one new pending edit is queued during upload" (List.length !late_pending = 1)
+                  end);
                  Db_worker_effect.pure
                    (if Sync_transport.ends_with url "/graphs" then
                       if meth = "GET" then
@@ -3885,6 +3897,14 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum ~title () =
                 (Db_sync_checksum.first_datom_v (Conn.db conn) parent.id
                    Sync_large_title.large_title_object_attr))
           end else upload ();
+          if edit_during_upload then begin
+            check "edit made after the snapshot remains pending"
+              (Sync_client_op.get_pending_local_tx_ids test_repo () = !late_pending);
+            let display = Option.get (Worker_state.datascript_conn test_repo) in
+            let block = Option.get (Ldb.ent_of_id (Conn.db display) parent.id) in
+            check "post-snapshot local edit stays visible"
+              (Ldb.string_value block "block/title" = Some "Edit during upload")
+          end;
           let recomputed =
             Db_sync_checksum.recompute_checksum (Datascript.db conn)
           in
@@ -16170,6 +16190,10 @@ let () =
         ; Alcotest.test_case "snapshot-checksum-matches-offloaded-title" `Quick
             (test_upload_after_local_edits_stores_and_sends_full_checksum
                ~title:(String.make 4101 'a')) ] )
+    ; ( "snapshot-outbox"
+      , [ Alcotest.test_case "edits-after-snapshot-stay-pending" `Quick
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~edit_during_upload:true ~title:"Original snapshot title") ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits

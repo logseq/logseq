@@ -356,19 +356,21 @@ let persist_upload_graph_identity repo graph_id graph_e2ee =
          [ Wire.Keyword "repo", Wire.String repo
          ; Wire.Keyword "field", Wire.Keyword "graph-id" ]);
   set_graph_sync_metadata repo graph_id graph_e2ee;
+  let snapshot_tx_ids = Sync_client_op.get_pending_local_tx_ids repo () in
   (* the graph just became remote — split off the server conn now so
      remote txs never interleave with pending ops on one conn *)
   (* the snapshot below serializes the pre-split conn's datoms — keep
      pending forward data in place so the upload carries it *)
   Sync_replay.split_off_server_if_remote ~unapply_pending:false repo;
   ensure_client_graph_uuid repo graph_id;
-  Wire.Map
-    [ Wire.Keyword "graph-id", Wire.String graph_id
-    ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]
+  ( Wire.Map
+      [ Wire.Keyword "graph-id", Wire.String graph_id
+      ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]
+  , snapshot_tx_ids )
 
 (* <create-remote-graph-aux! *)
 let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
-    : Wire.t Db_worker_effect.t =
+    : (Wire.t * string list) Db_worker_effect.t =
   match (http_base (), strip_db_version_prefix repo) with
   | Some base, graph_name when base <> "" && graph_name <> "" ->
       Sync_util.require_auth_token
@@ -440,12 +442,9 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
            | Some v -> v
            | None -> Wire.Bool graph_e2ee)
       in
-      Sync_state.with_graph_access (fun () ->
-          ignore (persist_upload_graph_identity repo graph_id graph_e2ee'));
       Db_worker_effect.pure
-        (Wire.Map
-           [ Wire.Keyword "graph-id", Wire.String graph_id
-           ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee' ])
+        (Sync_state.with_graph_access (fun () ->
+             persist_upload_graph_identity repo graph_id graph_e2ee'))
   | _ ->
       Sync_util.fail_fast "db-sync/missing-field"
         (Wire.Map
@@ -471,7 +470,7 @@ let graph_name_of (g : Wire.t) : string option =
   | _ -> None
 
 let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
-    : Wire.t Db_worker_effect.t =
+    : (Wire.t * string list) Db_worker_effect.t =
   let target_graph_name = strip_db_version_prefix repo in
   if target_graph_name = "" then
     Sync_util.fail_fast "db-sync/missing-field"
@@ -542,7 +541,7 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
         | None -> true
       in
       create_remote_graph repo ~graph_e2ee ~graph_ready_for_use:false
-      >>= fun created ->
+      >>= fun (created, snapshot_tx_ids) ->
       let graph_id =
         match Wire.get "graph-id" created with
         | Some (Wire.String s) -> s
@@ -590,7 +589,7 @@ let upload_graph repo : Wire.t Db_worker_effect.t =
                remember_snapshot_title_objects source_conn snapshot;
                Sync_client_op.update_local_checksum repo snapshot_checksum
                  (Conn.db source_conn).max_tx;
-               ignore (Sync_replay.clear_pending_txs repo);
+               ignore (Sync_apply.mark_pending_txs_false repo snapshot_tx_ids);
                Sync_client_op.reset_local_tx repo;
                Sync_client_op.add_all_exists_asset_as_ops repo;
                update_upload_progress
