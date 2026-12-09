@@ -23,6 +23,14 @@ def minus (left right : Digest) : Digest :=
 theorem contribution_order_independent (x y : Digest) : plus x y = plus y x := by
   simp [plus, BitVec.add_comm]
 
+theorem fold_entity_buckets_preserves_checksum (seed : Digest) (buckets : List (List Digest)) :
+    buckets.foldl (fun acc bucket => bucket.foldl plus acc) seed =
+      buckets.flatten.foldl plus seed := by
+  induction buckets generalizing seed with
+  | nil => rfl
+  | cons bucket rest ih =>
+    simp [List.foldl_append, ih]
+
 structure Delta where
   retained : Digest
   removed : Digest

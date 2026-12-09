@@ -284,14 +284,6 @@ let add_digest (sum_fnv, sum_djb) (fnv, djb) =
 let subtract_digest (sum_fnv, sum_djb) (fnv, djb) =
   (sub_step sum_fnv fnv, sub_step sum_djb djb)
 
-let db_checksum_tuples db e2ee : Tuple.t list =
-  let tag_eids = page_tag_eids db in
-  List.of_seq (datoms db Avet ~a:"block/uuid" ())
-  |> List.concat_map (fun (d : datom) ->
-         if checksum_eligible_entity ~tag_eids db d.e then
-           Tuple_set.elements (entity_checksum_tuples db d.e e2ee)
-         else [])
-
 (* tx-data items: datoms from a tx-report, or raw tx-op vectors. *)
 type tx_item =
   | Tx_datom of datom
@@ -534,19 +526,25 @@ let get_graph_rtc_e2ee db : bool =
 
 let recompute_checksum db : string =
   let e2ee = get_graph_rtc_e2ee db in
-  let tuples = db_checksum_tuples db e2ee in
-  List.fold_left
-    (fun st tuple -> add_digest st (tuple_digest tuple))
-    (0, 0) tuples
+  let tag_eids = page_tag_eids db in
+  datoms db Avet ~a:"block/uuid" ()
+  |> Seq.fold_left
+       (fun sum (d : datom) ->
+          if checksum_eligible_entity ~tag_eids db d.e then
+            Tuple_set.fold
+              (fun tuple acc -> add_digest acc (tuple_digest tuple))
+              (entity_checksum_tuples db d.e e2ee) sum
+          else sum)
+       (0, 0)
   |> checksum_of_state
 
 let recompute_checksum_diagnostics db : Wire.t =
   let e2ee = get_graph_rtc_e2ee db in
   let attrs = relevant_attrs e2ee in
   let eids =
-    List.of_seq (datoms db Eavt ())
-    |> List.filter_map (fun (d : datom) ->
-           if List.mem d.a attrs then Some d.e else None)
+    datoms db Aevt ~a:"block/uuid" ()
+    |> Seq.map (fun (d : datom) -> d.e)
+    |> List.of_seq
     |> List.sort_uniq compare
   in
   let block_map eid =
