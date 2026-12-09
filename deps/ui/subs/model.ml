@@ -41,6 +41,7 @@ type block =
   ; block_display_type : string option (* logseq.property.node/display-type *)
   ; block_order_list : string option (* logseq.property/order-list-type *)
   ; block_order_index : int option (* 1-based position among list siblings *)
+  ; block_order_marker : string option (* alphabetic or Roman marker from the worker *)
   ; block_order : string option
     (* :block/order fractional key — child-list membership patches from
        worker deltas sort on it (cljs patch-items sort-by (str order)) *)
@@ -371,6 +372,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_display_type = None
   ; block_order_list = None
   ; block_order_index = None
+  ; block_order_marker = None
   ; block_order = None
   ; block_code_lang = None
   ; block_tag_uuids = []

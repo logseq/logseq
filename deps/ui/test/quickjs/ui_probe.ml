@@ -126,7 +126,7 @@ let wheel_registration_probe application scheduler =
     | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
   let root =
@@ -151,7 +151,7 @@ let wheel_delivery_probe application scheduler =
         Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas } in
+  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -224,6 +224,7 @@ let wheel_delivery_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+
 let math_render_probe application scheduler =
   let scope = Signal.scope "math-render-probe" in
   let context = Lui_ui.context application scope in
@@ -250,6 +251,10 @@ let math_render_probe application scheduler =
                          ; border_width = 0
                          ; corner_radius = 0
                          ; shadow = false
+                         ; width = None
+                         ; max_width = None
+                         ; height = None
+                         ; shrink = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
                               ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
@@ -317,6 +322,157 @@ let canvas_reconcile_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let write_all fd text =
+  let payload = Bytes.of_string text in
+  let rec loop offset =
+    if offset < Bytes.length payload then
+      loop (offset + Unix.write fd payload offset (Bytes.length payload - offset))
+  in
+  loop 0
+
+let progressive_stream_probe () =
+  if not (Plugin_stream_transport.available ()) then
+    print_endline "progressive stream transport unavailable; probe skipped"
+  else begin
+    let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Unix.setsockopt listener Unix.SO_REUSEADDR true;
+    Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+    Unix.listen listener 1;
+    let port =
+      match Unix.getsockname listener with
+      | Unix.ADDR_INET (_, port) -> port
+      | _ -> assert false
+    in
+    let lock = Mutex.create () in
+    let changed = Condition.create () in
+    let events = ref [] in
+    let first_chunk_seen = ref false in
+    let second_write_after_first_chunk = ref false in
+    let server_error = ref None in
+    let record _plugin payload =
+      Mutex.lock lock;
+      events := payload :: !events;
+      (match payload with
+       | Json.Object fields ->
+           if Json.get "type" payload = Some (Json.String "chunk") then begin
+             ignore fields;
+             first_chunk_seen := true;
+             Condition.broadcast changed
+           end
+       | _ -> ());
+      Mutex.unlock lock
+    in
+    let server = Thread.create (fun () ->
+      try
+        let client, _ = Unix.accept listener in
+        let buffer = Bytes.create 4096 in
+        let request = Buffer.create 256 in
+        let rec read_headers () =
+          if not (String.length (Buffer.contents request) >= 4
+                  && String.sub (Buffer.contents request) (String.length (Buffer.contents request) - 4) 4 = "\r\n\r\n")
+          then begin
+            let count = Unix.read client buffer 0 (Bytes.length buffer) in
+            if count = 0 then failwith "client closed before request headers";
+            Buffer.add_substring request (Bytes.unsafe_to_string buffer) 0 count;
+            read_headers ()
+          end
+        in
+        read_headers ();
+        write_all client
+          ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Policy: "
+           ^ String.make 3000 'a'
+           ^ "\r\nConnection: close\r\n\r\n");
+        write_all client "alpha";
+        Mutex.lock lock;
+        while not !first_chunk_seen do Condition.wait changed lock done;
+        Mutex.unlock lock;
+        second_write_after_first_chunk := true;
+        write_all client "beta";
+        Unix.close client
+      with error ->
+        server_error := Some (Printexc.to_string error)) () in
+    let previous_emit = !Plugin_network.emit_event in
+    Plugin_network.emit_event := record;
+    let plugin = success (plugin_id "network-probe") in
+    let request =
+      { network_url = "http://127.0.0.1:" ^ string_of_int port ^ "/stream"
+      ; network_method = "GET"
+      ; network_headers = []
+      ; network_body = None
+      ; network_host = "127.0.0.1"
+      }
+    in
+    let stream_id, start = success (task (Plugin_network.fetch_stream plugin ~allow_private:true request)) in
+    ignore stream_id;
+    start ();
+    let done_seen () =
+      Mutex.lock lock;
+      let seen =
+        List.exists
+          (function
+            | Json.Object _ as payload -> Json.get "type" payload = Some (Json.String "done")
+            | _ -> false)
+          !events
+      in
+      Mutex.unlock lock;
+      seen
+    in
+    spin done_seen;
+    Thread.join server;
+    Unix.close listener;
+    Plugin_network.emit_event := previous_emit;
+    (match !server_error with
+     | None -> ()
+     | Some error -> failwith ("stream server: " ^ error));
+    Mutex.lock lock;
+    let ordered = List.rev !events in
+    Mutex.unlock lock;
+    let types =
+      List.filter_map
+        (function
+          | Json.Object _ as payload -> (
+              match Json.get "type" payload with
+              | Some (Json.String kind) -> Some kind
+              | _ -> None)
+          | _ -> None)
+        ordered
+    in
+    let chunks =
+      List.filter_map
+        (function
+          | Json.Object _ as payload -> (
+              match Json.get "chunk" payload with
+              | Some (Json.String chunk) -> Some chunk
+              | _ -> None)
+          | _ -> None)
+        ordered
+    in
+    check "progressive stream wrote second part only after first chunk event"
+      !second_write_after_first_chunk;
+    check "progressive stream event order"
+      (match types with
+       | "response" :: rest ->
+           let chunk_count = List.length (List.filter (( = ) "chunk") rest) in
+           chunk_count >= 2 && List.exists (( = ) "done") rest
+       | _ -> false);
+    check "progressive stream preserves chunk order" (String.concat "" chunks = "alphabeta");
+    let response_headers =
+      List.find_map
+        (function
+          | Json.Object _ as payload ->
+              if Json.get "type" payload = Some (Json.String "response") then Json.get "headers" payload
+              else None
+          | _ -> None)
+        ordered
+    in
+    check "oversized response headers are omitted without failing the stream"
+      (match response_headers with
+       | Some headers ->
+           Json.get "content-type" headers = Some (Json.String "text/plain")
+           && Json.get "x-policy" headers = None
+       | None -> false)
+  end
+
 let run path =
   check "owned graph root" (Sys.file_exists
     (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
@@ -357,9 +513,9 @@ let run path =
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
      can materialize the target page — the broker gates it as a write. *)
-  let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query] in
+  let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query; Plugin_protocol.Network { network_domains = ["*"]; network_private = true }] in
   Plugin_broker.chrome_wired := true;
-  let runner = task (Plugin_host.load_command_plugin ~id ~grants ~source) |> success in
+  let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
   check "one surface registered" (List.length surfaces = 1);
@@ -379,7 +535,7 @@ let run path =
     (List.exists (fun descriptor ->
        Plugin_protocol.chrome_key descriptor = "probe-shortcut"
        && Plugin_protocol.chrome_kind_of descriptor = Plugin_protocol.Chrome_shortcut
-       && Plugin_protocol.chrome_binding_of descriptor = Some "mod+shift+k") chrome_items);
+       && Plugin_protocol.chrome_binding_of descriptor = Some "ctrl+alt+a") chrome_items);
 
   let tree_of () =
     match (List.hd (Plugin_host.portable_surfaces ())).Plugin_host.surface_tree with
@@ -411,6 +567,10 @@ let run path =
     | Some actual -> strip_event actual = expected
     | None -> false
   in
+  check "input echo reconciliation keeps newest-first pending order"
+    (Plugin_surface_view.keep_newer_input_echo "a" ["c"; "b"; "a"] = Some ["c"; "b"]);
+  check "input echo mismatch is an authoritative reset"
+    (Plugin_surface_view.keep_newer_input_echo "x" ["c"; "b"; "a"] = None);
   let initial = tree_of () in
   check "initial tree renders count zero" (text_is "count:0 text: enabled:true label:def" initial);
   let children = children_of initial in
@@ -606,8 +766,10 @@ let run path =
         | Aligned node -> contains_canvas node.child
         | Hoverable node -> contains_canvas node.child
         | Scroll node -> contains_canvas node.child
-        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
-        | Slider _ | Divider | Spacer _ | Progress _ | Block _ -> false
+        | Drop_target node -> contains_canvas node.target_child
+        | Drag_source node -> contains_canvas node.source_child
+        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
+        | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
       let plugin = Plugin_protocol.plugin_id_value plugin in
@@ -626,8 +788,93 @@ let run path =
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
 
+  (* ctrl+alt+a is a three-modifier chord. The host keymap folds ctrl into
+     mod off macOS (fold_ctrl_to_mod in editor_keys), so the stroke a real
+     keydown of this physical chord produces is platform-dependent: macOS
+     keeps Control distinct from Command and reports alt+ctrl+a, while
+     Linux and Windows report the same chord as alt+mod+a. The plugin
+     binding canonicalizes through the same folding, so fire the stroke
+     the host keymap would actually emit here. *)
+  let chord_stroke =
+    if Ui_services.env_is_mac () then "alt+ctrl+a" else "alt+mod+a" in
+  check "ctrl+alt+a plugin shortcut chord dispatches"
+    (Plugin_host.fire_shortcut_chord chord_stroke);
+  spin (fun () -> text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
+  check "ctrl+alt+a plugin shortcut invokes contribution"
+    (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+
+
+  (* portable link-preview primitives: renderer ownership, asynchronous
+     macro occurrence delivery/tree storage, debounced link-hover event
+     delivery, and network-policy-approved remote images inside macro trees. *)
+  check "manifest renderer owns prefixed macro"
+    (match Plugin_broker.renderer_owner "renderer" [":linkpreview"; "https://example.com"] with
+     | Some owner -> Plugin_protocol.plugin_id_value owner = "ui-probe"
+     | None -> false);
+  (* The probe drives the renderer hook directly, so it explicitly owns the
+     slot lease that mounted editor occurrences normally own. *)
+  Plugin_broker.retain_macro_slot id "macro-probe";
+  !Plugin_renderer_hooks.fire_macro_hook id ~slot:"macro-probe" ~name:"renderer"
+    ~arguments:[":linkpreview"; "https://example.com"] ~block_uuid:"block-probe";
+  spin (fun () -> Plugin_broker.macro_tree_for id "macro-probe" <> None);
+  check "macro renderer occurrence stores remote-image tree"
+    (match Plugin_broker.macro_tree_for id "macro-probe" with
+     | Some (Plugin_ui.Row row) ->
+         row.width = Some 400 && row.height = Some 80
+         && Array.exists (function Plugin_ui.Image image -> image.image_source = "https://example.com/cover.png" | _ -> false) row.children
+     | _ -> false);
+
+  let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.setsockopt listener Unix.SO_REUSEADDR true;
+  Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 1;
+  let port =
+    match Unix.getsockname listener with
+    | Unix.ADDR_INET (_, port) -> port
+    | _ -> assert false
+  in
+  let server_error = ref None in
+  let server = Thread.create (fun () ->
+    try
+      let client, _ = Unix.accept listener in
+      let buffer = Bytes.create 4096 in
+      ignore (Unix.read client buffer 0 (Bytes.length buffer));
+      let body = "<html><head><title>probe</title></head><body>ok</body></html>" in
+      write_all client
+        (Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+           (String.length body) body);
+      Unix.close client
+    with error -> server_error := Some (Printexc.to_string error)) () in
+  let hover_url = "http://127.0.0.1:" ^ string_of_int port ^ "/page" in
+  !Plugin_renderer_hooks.fire_link_hover_hook
+    (Json.Object
+       [ "phase", Json.String "enter"
+       ; "url", Json.String hover_url
+       ; "text", Json.String "example"
+       ; "rect", Json.Object ["x", Json.Number 10.; "y", Json.Number 20.; "width", Json.Number 100.; "height", Json.Number 20.] ]);
+  let contains needle text =
+    let n = String.length needle and len = String.length text in
+    let rec scan i =
+      i + n <= len
+      && (String.sub text i n = needle || scan (i + 1))
+    in
+    scan 0
+  in
+  spin (fun () ->
+    match find_text (tree_of ()) with
+    | Some text -> contains (":status:200:text/html") text
+    | None -> false);
+  check "non-streaming network fetch resolves into the hover invocation" true;
+  Thread.join server;
+  Unix.close listener;
+  (match !server_error with
+   | None -> ()
+   | Some error -> failwith ("network probe server: " ^ error));
+
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
+  progressive_stream_probe ();
   print_endline "ui probe ok"
 
 let () = run Sys.argv.(1)

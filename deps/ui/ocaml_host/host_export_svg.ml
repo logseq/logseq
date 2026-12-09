@@ -141,6 +141,14 @@ let rec measure node =
       let width = dimension image.width image.min_width image.max_width 100. in
       let height = dimension image.height image.min_height image.max_height width in
       { w = width; h = height }
+  | Media media ->
+      let fallback_width, fallback_height =
+        match media.media_kind with
+        | Audio_media -> 320., 40.
+        | Video_media -> 400., 225.
+      in
+      { w = Option.value media.width ~default:(int_of_float fallback_width) |> float_of_int
+      ; h = Option.value media.height ~default:(int_of_float fallback_height) |> float_of_int }
   | Math { tex; font_size; display; _ } ->
       let size = Option.value font_size ~default:15. in
       { w = Float.max 24. (text_width tex (size *. 0.72));
@@ -187,6 +195,9 @@ let rec measure node =
   | Progress _ -> { w = 120.; h = 6. }
   | Block _ -> { w = 320.; h = 80. }
   | Canvas _ -> { w = 0.; h = 0. }
+  | Rich_text _ -> { w = 240.; h = 20. }
+  | Drop_target target -> measure target.target_child
+  | Drag_source source -> measure source.source_child
 
 and measure_row_children gap children =
   let rec loop width height count = function
@@ -343,6 +354,12 @@ let rec render_node b x y node =
       Buffer.add_string b (attr "preserveAspectRatio" "xMidYMid meet");
       if image.alt <> "" then Buffer.add_string b (attr "aria-label" image.alt);
       Buffer.add_string b "/>"
+  | Media media ->
+      let d = measure node in
+      rect_element x y d ~rx:4. (Some "muted") (Some "border") 1. 1. b;
+      let label = (match media.media_kind with Audio_media -> "audio" | Video_media -> "video") ^ " playback" in
+      let style = { size = Some 12.; weight = Some 500; line_height = Some 16.; color = Some "foreground"; mono = false; align = None } in
+      render_text b (x +. 10.) (y +. ((d.h -. 16.) /. 2.)) label style
   | Math { tex; color; font_size; _ } ->
       let style = { size = font_size; weight = None; line_height = Option.map (fun s -> s *. 1.4) font_size; color; mono = false; align = None } in
       render_text b x y tex style
@@ -401,6 +418,11 @@ let rec render_node b x y node =
       let style = { size = Some 12.; weight = None; line_height = Some 16.; color = Some "foreground"; mono = true; align = None } in
       render_text b (x +. 8.) (y +. 8.) ("block " ^ uuid) style
   | Canvas _ -> ()
+  | Rich_text { runs } ->
+      let plain = Array.fold_left (fun acc -> function Plugin_ui.Inline_text r -> acc ^ r.text | Plugin_ui.Inline_link r -> acc ^ r.text | Plugin_ui.Inline_image r -> acc ^ r.alt) "" runs in
+      render_text b x y plain { size = Some 13.; weight = None; line_height = Some 18.; color = Some "foreground"; mono = false; align = None }
+  | Drop_target target -> render_node b x y target.target_child
+  | Drag_source source -> render_node b x y source.source_child
 
 and render_row_items b x y gap children =
   let cursor = ref x in
@@ -468,8 +490,10 @@ let rec find_canvas node =
   | Aligned aligned -> find_canvas aligned.child
   | Hoverable hoverable -> find_canvas hoverable.child
   | Scroll scroll -> find_canvas scroll.child
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
-  | Slider _ | Divider | Spacer _ | Progress _ | Block _ -> None
+  | Drop_target target -> find_canvas target.target_child
+  | Drag_source source -> find_canvas source.source_child
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
+  | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
 let render ~width ~height tree =
   match find_canvas tree with

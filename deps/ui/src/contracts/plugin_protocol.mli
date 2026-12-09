@@ -1,7 +1,7 @@
 type plugin_id
 type callback_id
 type command_descriptor
-type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette
+type chrome_kind = Chrome_toolbar | Chrome_shortcut | Chrome_command_palette | Chrome_block_context_menu
 type chrome_descriptor
 type command_handle
 type editing_context
@@ -42,9 +42,31 @@ type settings_entry
 type surface_kind = Panel | Popup
 type surface_chrome = Framed | Frameless
 type surface_descriptor
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets
+type network_capability =
+  { network_domains : string list
+  ; network_private : bool
+  }
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
 type asset_encoding = Asset_utf8 | Asset_base64
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key
+type network_request =
+  { network_url : string
+  ; network_method : string
+  ; network_headers : (string * string) list
+  ; network_body : string option
+  ; network_host : string
+  }
+type network_response =
+  { network_status : int
+  ; network_response_headers : (string * string) list
+  ; network_response_body : string
+  }
+type popup_anchor =
+  { anchor_x : float
+  ; anchor_y : float
+  ; anchor_width : float
+  ; anchor_height : float
+  }
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -77,6 +99,7 @@ type request =
   | Get_block_children of identity
   | Mutate of mutation
   | Datascript_query of query
+  | Simple_query of query
   | Log of log_level * string
   | Register_editor_command of command_descriptor * callback_id
   | Allocate_callback of callback_id
@@ -100,6 +123,12 @@ type request =
   | Read_asset of string
   | List_assets of string
   | Delete_asset of string
+  | Network_fetch of network_request
+  | Network_fetch_stream of network_request
+  | Network_cancel_stream of int
+  | Set_surface_anchor of string * popup_anchor option
+  | Write_clipboard_text of string
+  | Show_toast of string * string
 type reply =
   | Editing_context of editing_context
   | Plugin_info of plugin_id * capability list
@@ -135,7 +164,9 @@ type reply =
   | Asset_data of Json.t
   | Asset_entries of Json.t
   | Asset_deleted
-type action = Insert_text of string | Show_date_picker | Exit_editing
+  | Network_response of network_response
+  | Network_stream_started of int
+type action = Insert_text of string | Replace_block of string | Show_date_picker | Exit_editing
 type error =
   | Invalid_request
   | Unsupported
@@ -151,7 +182,27 @@ val max_nodes : int
 val max_depth : int
 val max_calls : int
 val max_activation_calls : int
+val max_network_url_bytes : int
+val max_network_header_count : int
+val max_network_header_name_bytes : int
+val max_network_header_value_bytes : int
+val max_network_response_headers_bytes : int
+val max_network_body_bytes : int
+val max_network_response_body_bytes : int
+val max_network_stream_chunk_bytes : int
+val max_network_stream_bytes : int
+val network_fetch_timeout_ms : int
+val network_stream_timeout_ms : int
 val valid_utf8 : string -> bool
+val utf8_byte_length : string -> int
+val network_url_host : string -> string option
+val valid_network_domain : string -> bool
+val network_domain_matches : string -> string -> bool
+val network_private_host : string -> bool
+val validate_network_request : network_request -> (unit, error) result
+val decode_network_request : Json.t -> (network_request, error) result
+val network_headers_value : (string * string) list -> Json.t
+val network_response_value : network_response -> Json.t
 val validate_value : Json.t -> (unit, error) result
 val plugin_id : string -> (plugin_id, error) result
 val plugin_id_value : plugin_id -> string
@@ -166,6 +217,8 @@ val chrome_kind_of : chrome_descriptor -> chrome_kind
 val chrome_label_of : chrome_descriptor -> string
 val chrome_binding_of : chrome_descriptor -> string option
 val chrome_icon_of : chrome_descriptor -> string option
+val chrome_text_of : chrome_descriptor -> string option
+val chrome_flip_of : chrome_descriptor -> bool
 val command_key : command_descriptor -> string
 val command_label : command_descriptor -> string
 val command_handle : id:plugin_id -> generation:int -> command_descriptor -> command_handle
@@ -202,6 +255,7 @@ val decode_request : operation:int -> Json.t -> (request, error) result
 val insert_options : Json.t -> (insert_options, error) result
 val insertion_position : insert_options -> insertion_position
 val custom_uuid : insert_options -> string option
+val auto_ordered_list : insert_options -> bool
 val property_key : string -> (property_key, error) result
 val property_key_value : property_key -> string
 val property_set : Json.t -> (property_set, error) result

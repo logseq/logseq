@@ -629,6 +629,24 @@ let restore_sqlite ?default_value database files =
         if failed > 0 then Toast.warning (T.import_assets_skipped failed);
         Js.Promise.resolve imported)
 
+(* Directory picks: file_parent_name is the immediate parent folder
+   (pages/assets/...), not the selected root. Deriving the root from
+   fs-path minus relative-path yields the folder the user actually
+   picked, which is the name they expect for the graph. *)
+let directory_root_name (file : Ui_services.file) =
+  match file.file_fs_path, file.file_relative_path with
+  | Some fs_path, Some rel when rel <> "" ->
+      let normalize = String.map (function '\\' -> '/' | c -> c) in
+      let fs = normalize fs_path in
+      let suffix = "/" ^ rel in
+      let len_fs = String.length fs and len_s = String.length suffix in
+      if len_fs > len_s && String.sub fs (len_fs - len_s) len_s = suffix then
+        let root = String.sub fs 0 (len_fs - len_s) in
+        let base = Filename.basename root in
+        if base = "" || base = "/" || base = "." then None else Some base
+      else file.file_parent_name
+  | _ -> file.file_parent_name
+
 let suggested_graph_name raw =
   let prefix = Graph.db_version_prefix in
   let usable_name name =
@@ -728,7 +746,7 @@ let preview_file_graph (first : Ui_services.file) files =
                   [T.t1 "import/scan-org-notice" (string_of_int org_count)]
                 else []))
         in
-        let default_value = Option.bind first.file_parent_name suggested_graph_name in
+        let default_value = Option.bind (directory_root_name first) suggested_graph_name in
         stop_scanning ();
         Dialogs_state.ask ~title:(T.t "import/scan-title") ~desc
           ~details:(directory_preview_details report ignored) ~autofocus_confirm:false

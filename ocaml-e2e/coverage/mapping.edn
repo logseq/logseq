@@ -23,7 +23,11 @@
   "logseq.e2e.settings-basic-test/preferred-date-format-survives-reload-test"
   "test_lui_parity/preferred-date-format-survives-reload-test"}
  :merges {}
- :not-applicable {}
+ :not-applicable
+ {"logseq.e2e.graph-navigation-basic-test/graph-time-travel-playback-test"
+  "Graph view is intentionally removed from the LUI surface."
+  "logseq.e2e.graph-navigation-basic-test/graph-view-mode-settings-test"
+  "Graph view is intentionally removed from the LUI surface."}
  :lanes
  {:rtc ["logseq.e2e.rtc-basic-test"
         "logseq.e2e.rtc-extra-test"

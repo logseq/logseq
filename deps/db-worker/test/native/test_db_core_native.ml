@@ -428,7 +428,7 @@ let test_db_core_registers_all_db_core_thread_apis () =
     ; "thread-api/get-property-closed-values"; "thread-api/get-route-title"; "thread-api/get-first-url-property-value"
     ; "thread-api/get-display-properties"; "thread-api/reorder-display-property"
     ; "thread-api/get-all-properties"; "thread-api/get-property-values"; "thread-api/get-bidirectional-properties"
-    ; "thread-api/build-graph"; "thread-api/get-all-page-titles"; "thread-api/gc-graph"
+    ; "thread-api/get-all-page-titles"; "thread-api/gc-graph"
     ; "thread-api/mobile-logs"; "thread-api/get-graph-uuid"; "thread-api/get-rtc-graph-uuid"
     ; "thread-api/ensure-local-graph-uuid"; "thread-api/cli-list-properties"; "thread-api/cli-list-tags"
     ; "thread-api/cli-list-pages"; "thread-api/cli-list-tasks"; "thread-api/cli-list-nodes"

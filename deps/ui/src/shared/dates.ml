@@ -179,8 +179,7 @@ let journal_title_parts (s : string) =
 
 let is_journal_title s = journal_title_parts s <> None
 
-(* "Sep 27, 2026" — matches cljs format-time-travel-date's
-   toLocaleDateString {month: "short", day: "numeric", year: "numeric"} *)
+(* "Sep 27, 2026" — short month, numeric day, and numeric year. *)
 let short_date_of_ts (t : t) =
   let f = fields t in
   let month =

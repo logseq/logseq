@@ -179,6 +179,11 @@ type cm =
                     available height *)
   ; flip : bool (* menu opens above the anchor *)
   ; block_id : string (* owner block/page entity of the menu target *)
+  ; occurrence_id : string option
+  ; occurrence_type : string option
+    (* portable macro occurrence containing the invocation point, when the
+       right-click landed inside one — block_id alone cannot distinguish
+       multiple renderer macros in that same block *)
   ; scope : string
   ; multi : bool
   ; entries : cm_item list
@@ -1699,10 +1704,27 @@ let on_buffer_change ?before t ~deleted uuid =
                 let p = S.get v (pos - 2) in
                 p = ' ' || p = '\t'
             in
+            let url_before =
+              (* A slash command immediately after a pasted or typed bare URL
+                 must remain reachable; treating "/" as literal text there
+                 makes conversion commands impossible without a space. *)
+              let stop = pos - 1 in
+              let rec start i =
+                if i <= 0 then 0
+                else
+                  let ch = S.get v (i - 1) in
+                  if ch = ' ' || ch = '\t' || ch = '\n' then i else start (i - 1)
+              in
+              let first = start stop in
+              let len = stop - first in
+              len > 7
+              && (S.sub v first (min len 7) = "http://"
+                  || (len > 8 && S.sub v first 8 = "https://"))
+            in
             let ref_before =
               pos >= 3 && S.get v (pos - 2) = ']' && S.get v (pos - 3) = ']'
             in
-            if c = '/' && (line_starts_with '/' || word_before) then
+            if c = '/' && (line_starts_with '/' || word_before || url_before) then
               open_for_change Slash
             else if c = '[' && two then open_for_change Page_ref
             else if
@@ -2244,6 +2266,10 @@ let configured_steps ?(at_block_start = false) output =
         Some (configured_input text)
     | Wire.Array [Wire.Keyword "editor/input"; Wire.String text; Wire.Map fields] ->
         input text fields
+    | Wire.Array [Wire.Keyword "editor/replace-block"; Wire.String text] ->
+        Some (fun (model : Edit_model.t) ->
+          Edit_model.select (Edit_model.splice model 0 (S.length model.source) text)
+            ~anchor:(S.length text) ~focus:(S.length text))
     | Wire.Array [Wire.Keyword "editor/cursor-back"; Wire.Int count] when count >= 0 ->
         Some (move Edit_model.Left count)
     | Wire.Array [Wire.Keyword "editor/cursor-forward"; Wire.Int count] when count >= 0 ->
@@ -2469,7 +2495,7 @@ let configured_effect_ops ~current ~repo uuid action =
       let children = match wire with
         | Wire.Array children | Wire.List children -> children
         | _ -> invalid_arg "Invalid configured child list response" in
-      let ordered = List.exists (fun child ->
+      let ordered = List.for_all (fun child ->
         Decode.order_list_type_of_wire child = Some "number") children in
       let ops = List.map (fun child ->
         let target = match Wire.map_get_uuid child "block/uuid" with
@@ -2656,7 +2682,19 @@ let prepare_command t ac handle =
       (match prepare_configured ~lease t ac with
       | None -> Error Plugin_protocol.Stale_context
       | Some (current, execute) ->
-          let services, reads, writes = Plugin_read_services.capture_editor ~id:(Plugin_protocol.command_plugin handle) in
+          (* Reserve the physical trigger in place until a validated program
+             applies. Reads expose the logical document with that menu input
+             removed, while the configured editor transaction still replaces
+             the physical trigger atomically after validation. *)
+          let editing_transform text =
+            let n = S.length text in
+            let tpos = max 0 (min ac.tpos n) in
+            let pos = max tpos (min editor.model.caret n) in
+            if pos <= n then Some (S.sub text 0 tpos ^ S.sub text pos (n - pos))
+            else None
+          in
+          let services, reads, writes = Plugin_read_services.capture_editor_with_editing_transform ~editing_transform
+            ~id:(Plugin_protocol.command_plugin handle) in
           let services = {services with Plugin_broker.current =
             (fun () -> current () && services.current ())} in
           Ok {ticket_current=current; ticket_execute=execute;
@@ -2982,6 +3020,28 @@ let block_entries () =
                   , None
                   , "plugin-ctx:" ^ pid ^ "/" ^ key ))
               cmds)
+  (* Portable block-context chrome contributions are plugin-owned labels,
+     so they intentionally bypass host i18n. The action carries only the
+     owning plugin/key; invocation injects the context block UUID. *)
+  @ (match
+       List.filter
+         (fun item ->
+           Plugin_protocol.chrome_kind_of item.Plugin_host.chrome_descriptor
+           = Plugin_protocol.Chrome_block_context_menu)
+         (Plugin_host.portable_chrome_items ())
+     with
+     | [] -> []
+     | items ->
+         Ci_sep
+         :: List.map
+              (fun item ->
+                let descriptor = item.Plugin_host.chrome_descriptor in
+                Ci_item
+                  ( Plugin_protocol.chrome_label_of descriptor
+                  , None
+                  , "plugin-portable-ctx:" ^ item.Plugin_host.chrome_plugin_id ^ "/"
+                    ^ Plugin_protocol.chrome_key descriptor ))
+              items)
 ;;
 
 (* mirrors content.cljs custom-context-menu-content (multi-select) *)
@@ -3100,7 +3160,7 @@ let selection_can_comment ~scope =
       any_target ~parent:None (Editor_state.blocks_in_scope scope))
 ;;
 
-let open_cm ?allow_cut ?allow_delete t ~scope ~ax ~atop ~abot ~block_id ~multi =
+let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
   capture_cm_focus ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
@@ -3131,7 +3191,7 @@ let open_cm ?allow_cut ?allow_delete t ~scope ~ax ~atop ~abot ~block_id ~multi =
   let cm =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
+    ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
     ; sub_focus_first = false; highlighted = None; tag = None; math_tex = None }
   in
   set_cm t (Some cm)
@@ -3144,7 +3204,7 @@ let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~hig
   set_cm t (Some
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi = false; entries
+    ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
     ; highlighted; math_tex })
 ;;
@@ -3189,7 +3249,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
   set_cm t (Some
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
-    ; block_id; scope; multi = false
+    ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
     ; tag = Some (tag_uuid, tag_id, priv); math_tex = None
@@ -3268,7 +3328,13 @@ let run_cm_item t label =
              | _ -> label
            in
            emit_cmd command
-             [ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]
+             ([ "block", Json.String cm.block_id; "scope", Json.String cm.scope ]
+              @ (match cm.occurrence_id with
+                 | Some occurrence -> [ "occurrenceId", Json.String occurrence ]
+                 | None -> [])
+              @ (match cm.occurrence_type with
+                 | Some kind -> [ "occurrenceType", Json.String kind ]
+                 | None -> []))
        | None, Some _, _ -> ());
       (match cm.tag, label with
        | None, ("copy-ref" | "toggle-numbered-list" | "expand-children" | "collapse-children") ->

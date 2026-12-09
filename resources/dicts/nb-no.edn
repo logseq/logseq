@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Hopp til forrige"
  :command.go/flashcards "Flashkort"
  :command.go/forward "Fremover"
- :command.go/graph-view "Gå til graf visning"
  :command.go/home "Gå hjem"
  :command.go/journals "Gå til dagbok"
  :command.go/keyboard-shortcuts "Gå til tastatursnarveier"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Er du sikker på at du vil forlate denne grafen?"
  :graph/leave-error "Kunne ikke forlate graf"
  :graph/left "Forlot graf"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "lenke" "lenker")))
  :graph/local-graphs "Lokale grafer"
  :graph/name-placeholder "navnet på grafen din"
  :graph/preparing "forbereder"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite eksportert: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "Fant ingen graf."
 
- :graph.page/title "Sidegraf"
 
  :graph.switch/add-graph-action "Ja, legg til en ny graf"
  :graph.switch/empty-desc "Ingen grafer matcher. Vil du legge til en ny?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "Kan ikke gå til intern side"
  :nav/flashcards "Flashkort"
  :nav/graph "Graf"
- :nav/graph-view "Grafvisning"
  :nav/help "Hjelp"
  :nav/home "Hjem"
  :nav/invalid-jump-error "Ugyldig hopp"

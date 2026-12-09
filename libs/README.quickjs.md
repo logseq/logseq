@@ -21,7 +21,7 @@ interface PortablePluginInfo {
 }
 
 type QuickjsCapability =
-  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write'
+  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'network'
 ```
 
 For example, in a plugin using the QuickJS SDK entry:
@@ -153,8 +153,11 @@ accept a repository argument or return a truncated success when limits are
 exceeded: oversized complete results reject with `Resource_limit`. Today-page
 lookup uses the application date captured at invocation, not a JS/browser clock.
 
-Registered command handlers return `insertText`, `showDatePicker`, or
-`exitEditing` actions. Separately granted graph writes are described below. They use a fresh invocation host
+Registered command handlers return `insertText`, `replaceBlock`,
+`showDatePicker`, or `exitEditing` actions. `replaceBlock` replaces the whole
+active editing block through the configured editor transaction; inside a slash
+command, editing-content reads expose the document with the reserved typed
+slash input removed. Separately granted graph writes are described below. They use a fresh invocation host
 and the existing configured editor executor. Read/query calls inside a handler
 still need their separate grants. The command slice requires a noncomposing,
 collapsed editor selection; delayed UI commits retain the plugin/editor lease.
@@ -185,8 +188,10 @@ properties. Use `getPage` with `graph_read` for the full page entity.
   `end: true` is an explicit last child. `sibling: true` inserts after the target;
   `before: true` inserts before it. Start/end cannot combine with sibling/before,
   and start/end cannot both be true. `customUUID` must be a valid unused UUID.
-- Insert `properties`, `schema` and `autoOrderedList` are `Unsupported`. Unknown
-  fields, wrong value types and contradictory positioning are `Invalid_request`.
+- `insertBlock` and `createBlock` inherit the target's ordered-list style by
+  default. Pass `autoOrderedList: false` to insert a regular bullet instead.
+  The `insertBlock` options `properties` and `schema` are `Unsupported`.
+  Unknown fields, wrong value types and contradictory positioning are `Invalid_request`.
 - Update accepts `properties`, a patch of at most 32 plugin-owned scalar keys.
   Omitted keys are preserved, `null` removes an own value, and strings/numbers/booleans
   set values using the same namespace/type restrictions as property upsert.
@@ -216,6 +221,30 @@ properties. Use `getPage` with `graph_read` for the full page entity.
   number/checkbox/default properties. Existing incompatible types or cardinality
   are `Unsupported`; this slice does not change schemas. Upsert options
   `reset`/`entityId` may be omitted or false; true is `Unsupported`.
+
+## Network
+
+`Network.fetch(request)` performs a bounded host-mediated HTTP(S) request inside
+the current invocation and resolves `{ status, headers, body }`. The request is
+`{ url, method?, headers?, body? }`; methods are `GET`, `POST`, `PUT`, `PATCH`,
+`DELETE`, and `HEAD`. URLs, headers, and bodies are validated locally and again
+by the broker. The manifest must grant `network` and declare matching domains;
+redirects are returned rather than followed across the allowlist. Loopback,
+LAN/private, link-local, unspecified, and obviously local destinations are
+denied by default even under a wildcard domain grant; reaching them requires
+`"privateNetwork": true` in the manifest's `network` object. The v1
+non-streaming response body is capped at 24 KiB and the timeout at 8 seconds.
+
+`Network.fetchStream(request, handlers)` registers a longer-lived stream and
+resolves only `{ streamId }`; it is not a completion promise. `onResponse`,
+`onChunk`, `onDone`, and `onError` run in later `network` event invocations
+after the initiating invocation retires. Stream chunks are at most 8 KiB, the
+stream body at most 1 MiB, and the transport timeout is 120 seconds. Hosts
+with the progressive libcurl transport emit chunks as wire bytes arrive; other
+hosts buffer the response first and then emit the same ordered protocol chunks.
+The private-network policy is identical for streaming and non-streaming calls.
+See
+`docs/agent-guide/proposed/architecture/2026-12-05-plugin-network-capability.md`.
 
 All calls use the existing runtime/value budgets. The broker validates grants
 before entering the service. Application services capture the graph and editor
@@ -279,7 +308,7 @@ for these reads without renumbering existing operations.
 
 Not implemented by this target: batch insertion and unlisted block/page options,
 settings, subscriptions, plugin installation/discovery,
-toolbar/panel/custom renderers, network/timers/files/Git, and browser or OS
+toolbar/panel/custom renderers, timers/files/Git, and browser or OS
 window APIs. DOM, CSS injection, WebView, iframe, and ReactDOM fallbacks are not
 part of the portable target. Unsupported calls must not be interpreted as
 successful no-ops. DB evaluator CPU budgets and true query cancellation remain

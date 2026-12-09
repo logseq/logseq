@@ -1784,7 +1784,26 @@ let () =
   let host_req_repaint = ref false in
   let image_visible = ref (fun _ -> false) in
   let images_cell = ref None in
-  let images=Host_images.create ~visible:(fun id -> !image_visible id) ~on_change:(fun id ->
+  let plugin_image_source store id url =
+    let plugin_private =
+      match Lui_store.string_prop store id "data-attrs" with
+      | Some raw -> List.assoc_opt "data-plugin-image-private" (Lui_protocol.data_attrs_decode raw)
+      | None -> None
+    in
+    match plugin_private with
+    | Some value ->
+        (* Plugin image policy is host metadata attached by the validated
+           tree renderer. Redirects stay disabled: following them would
+           re-enter hosts the broker never validated against the manifest. *)
+        Lui_resource_loaders.Fetch
+          { (Lui_plugin_fetch.request url) with
+            allow_private = value = "true"
+          ; follow_redirects = false
+          ; max_redirects = 0
+          }
+    | None -> Host_images.source_of_url url
+  in
+  let images=Host_images.create ~source:plugin_image_source ~visible:(fun id -> !image_visible id) ~on_change:(fun id ->
     (match !images_cell with
      | Some images -> (
        match Host_images.image_of images id with
@@ -2021,6 +2040,11 @@ let () =
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
+  (* Scroll offsets are host input state rather than layout/store edits.
+     Entries must follow scrollable node lifetime: a detached node can be
+     replaced by a fresh scrollable with the same id, and a stale offset
+     snapshot would suppress or misdirect the first repaint after remount. *)
+  let painted_scroll_offsets = Hashtbl.create 32 in
   let windowed_nodes store =
     match Lui_store.find_identifier store "all-pages-window",
           Lui_store.find_identifier store "main-content-container" with
@@ -2590,7 +2614,9 @@ let () =
       | Some event -> Host_interaction.apply_event_batch host event b
       | None -> Lui_host.apply_batch host b in
     if applied then begin
-      Host_interaction.update_geometry_nodes geometry_nodes store b;
+      Host_interaction.update_geometry_nodes
+        ~dropped_scrollable:(Hashtbl.remove painted_scroll_offsets)
+        geometry_nodes store b;
       Host_interaction.rearm_viewport_rows lazy_fired b;
       Host_images.sync_batch images store b;
       Host_requests.claim_autofocus geometry_nodes.autofocus_fields b
@@ -3366,6 +3392,16 @@ let () =
             PointerUp (node, local_canvas_detail node detail)
         | PointerCancel (node, detail) ->
             PointerCancel (node, local_canvas_detail node detail)
+        | FrameChanged (node, _, _, width, height)
+          when Lui_store.string_prop store node "style-class" = Some "external-link" ->
+            (* LUI frame notifications are parent-relative for canvas child
+               measurement. External links are host semantic anchors, not
+               canvas children: their popup placement contract is viewport
+               geometry. Translate at the native dispatch boundary rather
+               than making every consumer reimplement host layout walking. *)
+            let rect = Rects.get rects node in
+            let scale = !scale_cell in
+            FrameChanged (node, rect.Lui_scene.x /. scale, rect.Lui_scene.y /. scale, width, height)
         | _ -> ev
       in
       (* Capture bookkeeping must keep the host's original window-space
@@ -3574,7 +3610,26 @@ let () =
     dbg "dom %s node=%d %s" name node body;
     Native_embed.platform_event (name ^ "\n" ^ body)
   in
+  let editing_editor_node () =
+    match Editor_state.editing () with
+    | None -> 0
+    | Some editing -> (
+        match
+          List.find_opt
+            (fun id ->
+              Lui_store.kind store id = "extension:logseq-editor"
+              && Lui_store.string_prop store id "block-id" = Some editing.uuid)
+            (Lui_store.preorder store)
+        with
+        | Some id -> id
+        | None -> 0)
+  in
   let emit_clipboard_paste node clipboard_data =
+    (* Focus publication can lag the editing model by a frame after a row
+       is created. Clipboard paste is editor semantics, not hit-testing:
+       keep the semantic editing target instead of degrading that chord
+       into a targetless document paste. *)
+    let node = if node <> 0 then node else editing_editor_node () in
     let fields = [ "clipboardData", clipboard_data ] in
     let fields =
       if node > 0 then ("nodeId", Js.Json.JNumber (float_of_int node)) :: fields
@@ -6518,6 +6573,10 @@ let () =
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
   let frame = ref 0 in
   let test_last_activity = ref (0, 0.) in
+  (* In-flight scripted drag: press-and-hold, then one move step per host
+     tick so activation timers and hit-testing see the same event cadence
+     as hardware input. Wall-clock only paces the injection itself. *)
+  let test_drag = ref None in
   let run_test_command ~idle =
     let open Host_test_control in
     let enqueue kind =
@@ -6533,7 +6592,7 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
           Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame))
-    | Click target ->
+    | Click (target, mouse_button) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
             Option.map (fun rect -> id, rect) (visible_rect_in_viewport id)
@@ -6547,7 +6606,7 @@ let () =
         if not (List.mem id path) then
           fail "target_obscured" "Target center is outside its current hit path";
         let x = x /. !backing_scale and y = y /. !backing_scale in
-        let button : Sdl.Event.button = { x; y; button = 1; clicks = 1 } in
+        let button : Sdl.Event.button = { x; y; button = mouse_button; clicks = 1 } in
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         enqueue (Mouse_button_down button);
         enqueue (Mouse_button_up button);
@@ -6573,10 +6632,38 @@ let () =
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
         Some input_reply
-    | Scroll (x, y, dy, count) ->
+    | Scroll (x, y, dx, dy, count) ->
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
-        for _ = 1 to count do enqueue (Mouse_wheel (0., dy)) done;
+        for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
         Some input_reply
+    | Drag (x1, y1, x2, y2, steps, hold_ms) ->
+        let backing = !backing_scale in
+        let sx x = x /. backing and sy y = y /. backing in
+        (match !test_drag with
+         | None ->
+             let x = sx x1 and y = sy y1 in
+             enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+             enqueue (Mouse_button_down { x; y; button = 1; clicks = 1 });
+             test_drag := Some (perf_s (), 1);
+             None
+         | Some (pressed, step) ->
+             let held_ms = (perf_s () -. pressed) *. 1000. in
+             if held_ms < float_of_int hold_ms then None
+             else if step <= steps then begin
+               let t = float_of_int step /. float_of_int steps in
+               let x = sx (x1 +. ((x2 -. x1) *. t))
+               and y = sy (y1 +. ((y2 -. y1) *. t)) in
+               enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               test_drag := Some (pressed, step + 1);
+               None
+             end
+             else begin
+               let x = sx x2 and y = sy y2 in
+               enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
+               test_drag := None;
+               Some input_reply
+             end)
     | Navigate path ->
         Native_embed.with_entry_lock (fun () ->
           Ui_services.nav_set_hash (Runtime.nav_hash path));
@@ -6617,6 +6704,30 @@ let () =
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
   let trace_frames = Sys.getenv_opt "LOGSEQ_NATIVE_FRAME_TRACE" = Some "1" in
+  (* Without an explicit geometry mark the retained painter keeps the
+     fragment pieces it culled at the previous offset, so horizontally
+     scrolling a non-virtualized plugin surface can reveal blank holes.
+     The scrollport itself repaints for its scrollbar; descendants use
+     geometry-only marks, preserving the retained painter's translation
+     fast path. *)
+  let note_scroll_geometry_moves () =
+    Host_interaction.Node_ids.iter
+      (fun id ->
+        if Lui_store.mem store id && Ui.scrollable store id then begin
+          let current = (Ui.scroll_offset_x ui id, Ui.scroll_offset ui id) in
+          let previous =
+            Option.value ~default:(0., 0.)
+              (Hashtbl.find_opt painted_scroll_offsets id)
+          in
+          if previous <> current then begin
+            Lui_host.note_paint host id;
+            Lui_store.iter_preorder ~root:id store (fun child ->
+              if child <> id then Lui_host.note_moved host child)
+          end;
+          Hashtbl.replace painted_scroll_offsets id current
+        end)
+      geometry_nodes.scrollables
+  in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -6625,6 +6736,7 @@ let () =
     let layout_before = metrics.layout_count in
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
+    note_scroll_geometry_moves ();
     incr webview_overlay_epoch;
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;

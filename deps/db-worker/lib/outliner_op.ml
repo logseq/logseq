@@ -88,6 +88,7 @@ let insert_opts_of (opts : Wire.t) : Outliner_core.insert_opts =
   ; up = opt_bool opts "up?"
   ; keep_uuid = opt_bool opts "keep-uuid?"
   ; keep_block_order = opt_bool opts "keep-block-order?"
+  ; inherit_list_type = Cljs_map.get opts "ordered-list?" <> Some (Wire.Bool false)
   ; outliner_op = Option.bind (Cljs_map.get opts "outliner-op") kw_value
   ; outliner_real_op = Option.bind (Cljs_map.get opts "outliner-real-op") kw_value
   ; replace_empty_target = opt_bool opts "replace-empty-target?"

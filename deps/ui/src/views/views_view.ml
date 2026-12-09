@@ -627,8 +627,15 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
             load_view_data ~reset_table_window:true ~after ?on_ready inst
         | Some data ->
         let decoded = Wr.row_count data in
-        let items_count = max decoded
-            (Option.value (W.map_get_int v "count") ~default:0) in
+        let result_count = Wr.row_count_distinct data in
+        let wire_count = Option.value (W.map_get_int v "count") ~default:0 in
+        let items_count =
+          match data with
+          | Wr.VGrouped _ | Wr.VGroupedList _ when ref_kind inst ->
+              max result_count wire_count
+          | Wr.VGrouped _ | Wr.VGroupedList _ -> result_count
+          | Wr.VFlat _ | Wr.VEmpty -> max result_count wire_count
+        in
         let query_idents =
           match Wr.query_property_idents v with
           | Some idents -> idents
@@ -917,6 +924,12 @@ let configured_query ~(page : Model.page) query : t =
   V.update inst (fun s -> {s with V.qsrc=Edn.to_string query;is_advanced=true;
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
+  (* configured journal queries execute eagerly, collapsed or not, like
+     Master: the header carries the live result count and empty queries
+     hide entirely, both of which require the query to have run. The
+     folded-must-not-query rule applies to outliner query blocks inside
+     the windowed native list — these config queries live in the journal
+     footer outside that window. *)
   let refresh () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then
       Views_query.run ~page_title:page.page_title ~built_in:true inst
@@ -1009,17 +1022,13 @@ let configured_query ~(page : Model.page) query : t =
                           | _ -> query_content inst s)
                         (sig_of inst) ]) ] ])
   in
-  (* journal configured queries hide entirely while empty — they exist to
-     surface matching tasks, so a zero-result one is pure noise. The query
-     still executes and re-appears the moment rows land; expansion state is
-     instance state, independent of visibility *)
-  reactive
-    (fun s ->
-      if s.V.query_rows = [] && s.V.query_scalar_rows = [] then Logseq_el.nothing
-      else
-        column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
-          [ header; results ])
-    (sig_of inst))
+  (* the shell waits for a first answer like Master: an empty query
+     disappears instead of offering a caret to nothing, and primed or
+     eagerly-fetched queries carry their rows in the first frame *)
+  (if_ ~test:(reactive (fun s -> s.V.query_error<>None || s.V.query_rows<>[]
+          || s.V.query_scalar_rows<>[]) (sig_of inst))
+     (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
+        [ header; results ])))
 
 let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let pending = !(inst.V.pending_query_source) in
@@ -1653,18 +1662,19 @@ let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
    instead of a spinner. Bounded — a query that cannot finish (worker
    error paths never invoke the refresh continuation) must not hold the
    page load hostage; it degrades to the old pop-in. *)
-let prime_query ?page_title ~sched block_uuid : bool Js.Promise.t =
+let prime_query ?page_title ~sched block_uuid : unit Js.Promise.t =
   let kind = V.KQuery { block_uuid } in
   let owner = W.Uuid block_uuid in
   let inst, _ = query_inst ?page_title ~sched ~kind ~owner block_uuid in
-  if (V.get inst).V.query_rows <> [] then Js.Promise.resolve true
+  if (V.get inst).V.query_rows <> [] then Js.Promise.resolve ()
   else
     Js.Promise.make (fun ~resolve ~reject:_ ->
       let settled = ref false in
       let settle () =
         if not !settled then begin
           settled := true;
-          resolve true [@u]
+          let unit_value = () in
+          resolve unit_value [@u]
         end
       in
       ignore (Ui_services.timers_timeout settle 800);

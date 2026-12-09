@@ -172,8 +172,11 @@ let node_icon ~(library : bool) (b : Model.block) : Model.icon option =
       ~fallback:(if has_default then Some (Node_icon.tabler "file") else None)
   else None
 
+let number_width = 32
+let list_icon_width = 18
+
 let bullet_size ~library (b : Model.block) =
-  if b.block_order_list = Some "number" then 20
+  if b.block_order_list = Some "number" then number_width + list_icon_width
   else if node_icon ~library b = None then 16
   else match block_heading_lvl b with
     | Some 1 -> 28 | Some 2 -> 24 | Some 3 -> 20
@@ -521,18 +524,18 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
                              while remaining available to AppKit. *)
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
                         editing)
-                   [ (match node_icon ~library b with
+                   (if order_list then
+                      let marker = match b.Model.block_order_marker, b.Model.block_order_index with
+                        | Some marker, _ -> marker
+                        | None, Some index -> string_of_int index
+                        | None, None -> "" in
+                      [ row ~width:list_icon_width ~main:`center
+                          (match node_icon ~library b with
+                           | Some icon -> [icon_el uuid icon] | None -> []);
+                        row ~width:number_width ~main:`end_
+                          [label ~key:("ol-" ^ uuid) ~value:(if marker = "" then "" else marker ^ ".") []] ]
+                    else [ (match node_icon ~library b with
                       | Some icon -> icon_el uuid icon
-                      | None when order_list ->
-                          (* cljs .bullet-container.as-order-list.typed-list:
-                             the .bullet dot is hidden (unset bg/size) and the
-                             1.4em box centers the number alone with pl-[3px]
-                             pushing it 3px toward the title *)
-                          (match b.Model.block_order_index with
-                           | Some idx ->
-                               label ~key:("ol-" ^ uuid) ~margin_left:3
-                                 ~value:(string_of_int idx ^ ".") []
-                           | None -> box [])
                       | None
                         when b.Model.block_ls_type = Some "annotation"
                              || List.mem "logseq.class/Pdf-annotation"
@@ -606,7 +609,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
                                        threading active_chain)
                                      bullet_el)
                            | _ -> bullet_el))
-                ]))
+                ])))
   in
   (* Native ignores the browser's relative top offset. Paired margins
      shift the heading controls and their hit targets within the same row space. *)
@@ -618,6 +621,44 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
       | _ -> None
     else None
   in
+  (* threading elbow: the original plugin's curved connector
+     (border-left + border-bottom + bottom-left-radius on the control
+     row's ::before) linking the parent's vertical thread into this
+     block's bullet. Nested rows only — root rows have no parent thread.
+     The vertical segment starts at the row top, where the children
+     container's continuous guide already passes ~1px left of the row
+     edge, and the curve turns right at bullet mid-height. *)
+  let threading_elbow =
+    match threading, active_chain with
+    | Some threading, Some active_chain
+      when (not b.Model.block_is_page) && b.Model.block_level > 0 ->
+        reactive
+          (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+            if not config.Plugin_protocol.threading_enabled then Logseq_el.nothing
+            else
+              let width =
+                Float.max 1. (Option.value config.Plugin_protocol.threading_width ~default:1.) in
+              let color =
+                if List.mem uuid chain then
+                  Option.value config.Plugin_protocol.threading_color
+                    ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                else "var(--lx-gray-04-alpha, var(--ls-guideline-color))" in
+              Ui_components.with_props
+                [ Ui_components.Prop.position `absolute
+                ; Ui_components.Prop.inset_left (-1.)
+                ; Ui_components.Prop.inset_top 0.
+                ; Ui_components.Prop.pointer_enabled false ]
+                (Lui_elements.paint ~key:("elbow-" ^ uuid) ~width:28 ~height:14
+                   ~ops:[ Lui_elements.stroke_path
+                            ~commands:[ Move_to (1., 0.); Line_to (1., 6.)
+                                      ; Cubic_to (1., 9.3, 3.7, 12., 7., 12.)
+                                      ; Line_to (26., 12.) ]
+                            ~color ~width ~cap:`round ~join:`round ]
+                   []))
+          threading active_chain
+    | _ -> Logseq_el.nothing
+  in
+  Ui_components.with_props [ Ui_components.Prop.position `relative ]
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
@@ -631,7 +672,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ~
             | Some 2 -> ";top:0.625rem"
             | _ -> "" )
         ])
-    [ (if b.Model.block_is_page then Logseq_el.nothing
+    [ threading_elbow
+    ; (if b.Model.block_is_page then Logseq_el.nothing
        else
          reactive
            (function

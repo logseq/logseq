@@ -1545,6 +1545,16 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           Editor_actions.selected_uuids ()
         else []
       in
+      let macro_occurrence () =
+        match el.Ui_services.closest "[data-plugin-macro-slot]" with
+        | Some slot -> slot.Ui_services.attr "data-plugin-macro-slot"
+        | None -> None
+      in
+      let macro_occurrence_type () =
+        match el.Ui_services.closest "[data-plugin-macro-slot]" with
+        | Some slot -> slot.Ui_services.attr "data-plugin-macro-type"
+        | None -> None
+      in
       match Logseq_katex.source_of_element el with
       | Some (tex, _) ->
           ev.Ui_services.prevent_default ();
@@ -1634,6 +1644,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                 S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
               in
               S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id
+                ~occurrence_id:(macro_occurrence ()) ~occurrence_type:(macro_occurrence_type ())
                 ~multi:(List.length (selected ()) >= 2)
           | None -> ())
       | None -> (
@@ -1687,6 +1698,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                     S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
                   in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:first
+                    ~occurrence_id:(macro_occurrence ()) ~occurrence_type:(macro_occurrence_type ())
                     ~multi:(List.length sel >= 2)
               | Some id, _
                 when Ui_services.env_native_block_controls ()
@@ -1717,6 +1729,7 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                     S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
                   in
                   S.open_cm st ~scope ~ax ~atop ~abot ~block_id:id ~multi:false
+                    ~occurrence_id:(macro_occurrence ()) ~occurrence_type:(macro_occurrence_type ())
               | _ -> ())
           | None -> ()))
 ;;

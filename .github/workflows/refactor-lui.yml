@@ -291,6 +291,12 @@ jobs:
         working-directory: ocaml-e2e
         run: node --test _build/default/test/test_node/test/test_shared_editor_basic.js
 
+      - name: Run numbered-list browser regression
+        working-directory: ocaml-e2e
+        run: >-
+          node --test --test-name-pattern fast-enter-creates-and-continues-numbered-lists
+          _build/default/test/test_node/test/test_editor_basic.js
+
       - name: Set up Java for db-sync
         uses: actions/setup-java@v4
         with:

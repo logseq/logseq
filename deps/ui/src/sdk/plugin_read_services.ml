@@ -51,22 +51,48 @@ let checked_json convert value =
   | Ok () -> json
   | Error error -> raise (Rejected error)
 
-let capture_editor ~id =
+let capture_editor_impl ?selected_override ?editing_transform ~id () =
   let snapshot = Runtime.model () in
   let generation = !(Runtime.load_gen) in
   let editing = Option.map (fun editor ->
-    editor, Editor_actions.live_buffer editor.Editor_state.uuid) (Editor_state.editing ()) in
-  let selected = Editor_actions.selected_uuids () in
+    let physical = Editor_actions.live_buffer editor.Editor_state.uuid in
+    editor, physical, Option.value ~default:physical
+      (Option.bind editing_transform (fun transform -> transform physical)))
+    (Editor_state.editing ()) in
+  (* Command invocation can capture the user's selection before the host
+     opens chrome whose focus side effects collapse it. The live selection
+     still guards write coherence; the override is only the point-in-time
+     selection exposed to reads. *)
+  let live_selected = Editor_actions.selected_uuids () in
+  let selected = Option.value ~default:live_selected selected_override in
   let selection_scope = Editor_state.selection_scope () in
   let today = Dates.today () in
   let editing_current () =
     match editing, Editor_state.editing () with
     | None, None -> true
-    | Some (before, text), Some after ->
+    | Some (before, physical, _), Some after ->
         before.epoch == after.epoch && before.uuid = after.uuid
         && before.scope = after.scope && before.model == after.model
-        && Editor_actions.live_buffer after.uuid = text
+        && Editor_actions.live_buffer after.uuid = physical
     | _ -> false
+  in
+  (* Plugin "current page" reads follow the host's page-menu semantics:
+     the journals home routes mean today's journal, not whichever page
+     happened to be loaded before navigation. last_route_page remains the
+     fallback for non-page routes reached from a page (notably surfaces
+     opened while route state is settling), but using it on Home/Journals
+     would report a stale page while the visible journal is right there. *)
+  let context_page () =
+    match snapshot.Model.route_page with
+    | Some _ as page -> page
+    | None ->
+        (match snapshot.Model.route with
+         | Model.Home | Model.Journals ->
+             List.find_opt
+               (fun (page : Model.page) ->
+                 page.Model.page_journal_day = Some (Dates.today_journal_day ()))
+               snapshot.Model.journals
+         | _ -> !(Subs_state.last_route_page))
   in
   (* Two coherence levels. `coherent` is the strict invocation snapshot:
      route, editing state and selection all unchanged — required for
@@ -86,7 +112,7 @@ let capture_editor ~id =
     && !(Runtime.load_gen) = generation
     && editing_current ()
     && Editor_state.selection_scope () = selection_scope
-    && Editor_actions.selected_uuids () = selected
+    && Editor_actions.selected_uuids () = live_selected
   in
   let current () =
     let model = Runtime.model () in
@@ -116,9 +142,9 @@ let capture_editor ~id =
   let context () =
     match editing with
     | None -> Ok None
-    | Some (editor, text) ->
+    | Some (editor, _, exposed) ->
         Result.map Option.some
-          (editing_context ~block_uuid:editor.uuid ~text)
+          (editing_context ~block_uuid:editor.uuid ~text:exposed)
   in
   let entity_result convert wire =
     match wire with
@@ -262,7 +288,7 @@ let capture_editor ~id =
         then stop Unsupported;
         match editing with
         | None -> Js.Promise.resolve ()
-        | Some (editor, _) ->
+        | Some (editor, _, _) ->
             if editor.Editor_state.uuid = uuid then stop Unsupported;
             let* chain = parents editor.uuid in
             if List.mem uuid chain then stop Unsupported;
@@ -377,17 +403,18 @@ let capture_editor ~id =
           (match parent with None -> [] | Some parent ->
             [Wire.kw "block/parent", Wire.Array [Wire.kw "block/uuid"; Wire.Uuid parent]]) @
           Title_refs.kvs_of_parsed parsed)) in
-      let insert_op target sibling blocks = Wire.Array [Wire.kw "insert-blocks";
+      let insert_op ?(ordered = true) target sibling blocks = Wire.Array [Wire.kw "insert-blocks";
         Wire.Array [Wire.Array blocks; Wire.Uuid target; Wire.Map [
           Wire.kw "sibling?", Wire.Bool sibling; Wire.kw "keep-uuid?", Wire.Bool true;
           Wire.kw "replace-empty-target?", Wire.Bool false;
+          Wire.kw "ordered-list?", Wire.Bool ordered;
           Wire.kw "outliner-op", Wire.kw "insert-blocks"]]] in
       let single_insert ?(plain = false) identity text options =
         let* target, sibling = insertion_target identity (insertion_position options) in
         let* () = if plain then plain_insertion_target target sibling else Js.Promise.resolve () in
         let* uuid = fresh_uuid (custom_uuid options) in
         let* block = parse_block uuid None text in
-        Js.Promise.resolve (uuid, insert_op target sibling [block]) in
+        Js.Promise.resolve (uuid, insert_op ~ordered:(auto_ordered_list options) target sibling [block]) in
       let created_plan target sibling nodes =
         let* definitions, assignments = property_plan (List.map (fun (uuid, _, properties) ->
           uuid, List.map (fun (key, value) -> key, Some value) (property_set_entries properties)) nodes) in
@@ -692,17 +719,12 @@ let capture_editor ~id =
   in
   let current_block () =
     match editing, selected with
-    | Some (editor, _), _ -> lookup Sdk_convert.json_of_wire (Uuid editor.uuid)
+    | Some (editor, _, _), _ -> lookup Sdk_convert.json_of_wire (Uuid editor.uuid)
     | None, uuid :: _ -> lookup Sdk_convert.json_of_wire (Uuid uuid)
     | None, [] -> immediate (fun () -> Ok None)
   in
   let current_page () =
-    let route_page =
-      match snapshot.Model.route_page with
-      | Some _ as page -> page
-      | None -> !(Subs_state.last_route_page)
-    in
-    match snapshot.Model.repo, route_page with
+    match snapshot.Model.repo, context_page () with
     | Some repo, Some page ->
         (match page.Model.page_uuid with
          | Some uuid ->
@@ -725,18 +747,7 @@ let capture_editor ~id =
     | _ -> Error Runtime_failure
   in
   let current_page_blocks_tree () =
-    (* same fallback as current_page: popup interactions capture the model
-       after navigation has replaced or cleared route_page (route settling,
-       non-page routes), while the user still means the page they opened
-       the surface from. last_route_page is exactly that page; without the
-       fallback the read resolved to an empty tree on a page with visible
-       blocks. *)
-    let route_page =
-      match snapshot.Model.route_page with
-      | Some _ as page -> page
-      | None -> !(Subs_state.last_route_page)
-    in
-    match snapshot.Model.repo, route_page with
+    match snapshot.Model.repo, context_page () with
     | Some repo, Some { Model.page_uuid = Some uuid; _ } ->
         await (fun () -> Runtime.invoke3 "thread-api/get-page-blocks-tree"
           (Wire.String repo)
@@ -845,7 +856,7 @@ let capture_editor ~id =
           |> List.map (fun value -> Sdk_convert.wire_of_json value) in
         let options = Wire.Map (
           (Wire.kw "today-title", Wire.String (Dates.today ())) ::
-          (match Option.bind snapshot.Model.route_page (fun page -> page.Model.page_uuid) with
+          (match Option.bind (context_page ()) (fun page -> page.Model.page_uuid) with
            | None -> []
            | Some uuid -> [Wire.kw "current-page", Wire.String uuid])) in
         let resolved = await (fun () ->
@@ -862,6 +873,46 @@ let capture_editor ~id =
               await (fun () -> Runtime.invoke2 "thread-api/q" (Wire.String repo)
                 (Wire.Array (Wire.String (query_text request) :: inputs)))
                 (fun value -> Ok (checked_json (Sdk_convert.json_of_wire ~camel:false) value)))
+  in
+  let simple_query request =
+    match snapshot.Model.repo with
+    | None -> immediate (fun () -> Error Invalid_request)
+    | Some repo ->
+        (* The legacy simple-query language is a graph database service, not
+           something a sandboxed plugin can reproduce from entity reads without
+           copying the whole graph. Reuse the existing worker DSL endpoint and
+           project the same legacy block attributes; the host adds only this
+           capability boundary, not a kanban-specific evaluator. *)
+        (* query-dsl returns rows as tuple arrays; simple queries have one
+           pulled block in each tuple. Unwrap only that envelope rather
+           than recursively flattening arbitrary arrays. *)
+        let rec flatten rows acc =
+          match rows with
+          | [] -> List.rev acc
+          | row :: rest ->
+              let values = match row with
+                | Wire.Array values | Wire.List values -> values
+                | value -> [value]
+              in
+              flatten rest (List.fold_left (fun acc value -> value :: acc) acc values)
+        in
+        (* cljs db-block-attrs: `*` is required for user and built-in
+           properties such as logseq.property/status and priority. Keep
+           each result to the matched entity itself; pulling reverse
+           parents would embed unbounded descendant outlines in the row. *)
+        let opts =
+          Wire.Map
+            [ ( Wire.kw "block-attrs"
+              , Wire.String
+                  "[* {:block/page [:db/id :block/name :block/title :block/journal-day]} {:logseq.property/status [:db/id :db/ident :block/name :block/title]} {:logseq.property/priority [:db/id :db/ident :block/name :block/title]}]" )
+            ]
+        in
+        await
+          (fun () -> Runtime.invoke3 "thread-api/query-dsl-query" (Wire.String repo) (Wire.String (query_text request)) opts)
+          (fun value ->
+            check_wire value;
+            let rows = match value with Wire.Array rows | Wire.List rows -> rows | _ -> [] in
+            Ok (Sdk_convert.json_of_wire (Wire.List (flatten rows []))))
   in
   let services : Plugin_broker.services = {
     current;
@@ -890,6 +941,7 @@ let capture_editor ~id =
     page_blocks_tree;
     block_children;
     query;
+    simple_query;
     log = (fun level text -> immediate (fun () ->
       let message = "[plugin:" ^ plugin_id_value id ^ "] " ^ text in
       (match level with
@@ -899,6 +951,30 @@ let capture_editor ~id =
   } in
   services, reads, ({apply} : Plugin_broker.write_services)
 
+let capture_editor ~id = capture_editor_impl ~id ()
+
+let capture_editor_with_editing_transform ~editing_transform ~id =
+  capture_editor_impl ~editing_transform ~id ()
+
+let capture_editor_with_selection ~id selected_override =
+  capture_editor_impl ~selected_override ~id ()
+
 let capture ~id =
   let services, reads, _ = capture_editor ~id in
   services, reads
+
+
+(* Generic clipboard and notification actions are platform shell services.
+   They are exposed through the broker hook once this host service module is
+   linked; neither service carries any kanban/plugin-domain knowledge. *)
+let () =
+  Plugin_broker.ui_action_services_hook := (fun () ->
+    Some {
+      Plugin_broker.clipboard_write_text = (fun text ->
+        Ui_task.bind (Ui_services.clipboard_write_text text) (fun () -> Ui_task.resolve (Ok ())));
+      show_toast = (fun message severity ->
+        let key = Ui_services.env_random_uuid () in
+        Ui_services.dom_dispatch_json "ls:toast"
+          (Json.Object ["msg", Json.String message; "cls", Json.String severity; "key", Json.String key]);
+        Ui_task.resolve (Ok key));
+    })

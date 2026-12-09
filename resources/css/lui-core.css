@@ -1412,10 +1412,10 @@ a.page-title {
   justify-content: flex-start;
 }
 
-/* cljs common.css .external-link — border-bottom underline, no
-   text-decoration */
+/* cljs common.css .external-link — the underline affordance now arrives
+   through the typed text-decoration channel in render_inline (the same
+   channel native paints), so only the breaking behavior lives here */
 .external-link {
-  border-bottom: 1px solid;
   word-break: break-all;
 }
 
@@ -1694,10 +1694,8 @@ a.page-title {
   vertical-align: middle;
 
   &.as-order-list {
-    width: 1.4em;
-    min-width: 1.4em;
     white-space: nowrap;
-    padding-left: 3px;
+    font-variant-numeric: tabular-nums;
   }
 
   .bullet {
@@ -1968,11 +1966,6 @@ a.page-title {
   &.is-order-list {
     margin-right: 0;
     padding-right: 0;
-
-    .bullet-link-wrap {
-      position: relative;
-      left: -3px;
-    }
   }
 
   &.is-with-icon {

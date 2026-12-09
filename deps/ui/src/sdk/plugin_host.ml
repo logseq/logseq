@@ -26,6 +26,9 @@ let portable_plugin_infos () = []
 let write_portable_setting ~id:_ _key _value = false
 let invoke_chrome_toolbar ~id:(_ : string) ~key:(_ : string) = ()
 let invoke_chrome_toolbar_click ~id:(_ : string) ~key:(_ : string) = ()
+let invoke_chrome_block_context ~id:(_ : string) ~key:(_ : string) ?(occurrence_id = None) ?(occurrence_type = None) (_ : string) =
+  ignore occurrence_id; ignore occurrence_type;
+  ()
 let fire_shortcut_chord (_ : string) = false
 
 let portable_commands () : Plugin_protocol.command_handle list = []
@@ -158,6 +161,7 @@ let bullet_threading_value owner =
   Signal.constant owner
     { Plugin_protocol.threading_enabled = false; threading_width = None; threading_color = None }
 let popup_anchor_target (_ : string) (_ : string option) = None
+let popup_anchor_rect (_ : string) (_ : string) = None
 
 let dirty_signal owner = Dirty.get_or_init owner 0
 

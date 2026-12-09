@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Spring na vorige"
  :command.go/flashcards "Flitskaarte"
  :command.go/forward "Vorentoe"
- :command.go/graph-view "Grafiekaansig"
  :command.go/home "Tuis"
  :command.go/journals "Spring na joernale"
  :command.go/keyboard-shortcuts "Sleutelbordsnelsleutels"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Is u seker dat u hierdie grafiek wil verlaat?"
  :graph/leave-error "Grafiek verlaten mislukt"
  :graph/left "Grafiek verlaten"
- :graph/link-count (fn [n] (str n " " (if (= 1 n) "skakel" "skakels")))
  :graph/local-graphs "Plaaslike grafieke"
  :graph/name-placeholder "jou grafieknaam"
  :graph/preparing "berei voor"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite uitgevoer: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "Geen grafiek gevind nie."
 
- :graph.page/title "Bladsygrafiek"
 
  :graph.switch/add-graph-action "Voeg grafiek by"
  :graph.switch/empty-desc "Geen items beskikbaar nie"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "Kan nie na interne bladsy gaan nie"
  :nav/flashcards "Flitskaarte"
  :nav/graph "Grafiek"
- :nav/graph-view "Grafiekaansig"
  :nav/help "Hulp"
  :nav/home "Tuis"
  :nav/invalid-jump-error "Ongeldige sprong"

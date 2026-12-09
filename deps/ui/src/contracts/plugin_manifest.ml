@@ -48,6 +48,7 @@ type t = {
   settings_schema : Json.t option;
   min_host_version : string option;
   asset_types : asset_type list;
+  renderers : string list;
   raw : Json.t;
 }
 
@@ -64,7 +65,7 @@ let error_name = function
 
 let known_keys =
   [ "id"; "name"; "version"; "main"; "capabilities"; "description"
-  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "assetTypes" ]
+  ; "author"; "settings"; "minHostVersion"; "kind"; "entry"; "assetTypes"; "network"; "renderers" ]
 
 (* Ids are lowercase reverse-dns-ish tokens: letters, digits, '-', '_',
    '.', 1-128 chars, no leading/trailing separator. They become
@@ -98,6 +99,7 @@ let capability_of_string = function
   | "db-query" -> Some Plugin_protocol.Db_query
   | "graph-write" -> Some Plugin_protocol.Graph_write
   | "assets" -> Some Plugin_protocol.Assets
+  | "network" -> Some (Plugin_protocol.Network { Plugin_protocol.network_domains = []; network_private = false })
   | _ -> None
 
 let capability_to_string = function
@@ -107,6 +109,7 @@ let capability_to_string = function
   | Plugin_protocol.Db_query -> "db-query"
   | Plugin_protocol.Graph_write -> "graph-write"
   | Plugin_protocol.Assets -> "assets"
+  | Plugin_protocol.Network _ -> "network"
 
 let required_string json key =
   match Json.get key json with
@@ -199,6 +202,25 @@ let parse_asset_types json =
       loop [] 0
   | Some _ -> Error (Invalid_field "assetTypes")
 
+let valid_renderer_token token =
+  let body = if String.length token > 0 && token.[0] = ':' then String.sub token 1 (String.length token - 1) else token in
+  String.length body >= 1 && String.length body <= 64
+  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' || c = '_') body
+
+let parse_renderers json =
+  match Json.get "renderers" json with
+  | None | Some Json.Null -> Ok []
+  | Some (Json.Array entries) when Array.length entries <= 16 ->
+      let rec loop acc i =
+        if i >= Array.length entries then Ok (List.rev acc)
+        else match entries.(i) with
+        | Json.String token when valid_renderer_token token -> loop (token :: acc) (i + 1)
+        | _ -> Error (Invalid_field "renderers")
+      in
+      loop [] 0
+  | Some _ -> Error (Invalid_field "renderers")
+
+
 let validate json =
   match Json.as_object json with
   | None -> Error Not_an_object
@@ -240,6 +262,42 @@ let validate json =
               | Some _ -> Error (Invalid_field "kind")
             in
             let* capabilities = parse_capabilities json in
+            let* capabilities =
+              let wants_network = List.exists (function Plugin_protocol.Network _ -> true | _ -> false) capabilities in
+              let parse_network () =
+                match Json.get "network" json with
+                | Some (Json.Object fields)
+                  when List.for_all (fun (key, _) -> key = "domains" || key = "privateNetwork") fields -> (
+                    let object_value = Json.Object fields in
+                    let private_network =
+                      match Json.get "privateNetwork" object_value with
+                      | None -> Some false
+                      | Some (Json.Bool value) -> Some value
+                      | Some _ -> None
+                    in
+                    match Json.get "domains" object_value, private_network with
+                    | Some (Json.Array domains), Some network_private
+                      when Array.length domains >= 1 && Array.length domains <= 32
+                           && Array.for_all (function Json.String domain -> Plugin_protocol.valid_network_domain domain | _ -> false) domains ->
+                        Ok
+                          { Plugin_protocol.network_domains =
+                              List.map (function Json.String domain -> String.lowercase_ascii domain | _ -> assert false)
+                                (Array.to_list domains)
+                          ; network_private
+                          }
+                    | _ -> Error (Invalid_field "network"))
+                | _ -> Error (Invalid_field "network")
+              in
+              match wants_network, Json.get "network" json with
+              | true, _ ->
+                  Result.map
+                    (fun network ->
+                      List.map (function Plugin_protocol.Network _ -> Plugin_protocol.Network network | capability -> capability)
+                        capabilities)
+                    (parse_network ())
+              | false, None -> Ok capabilities
+              | false, Some _ -> Error (Invalid_field "network")
+            in
             let* main =
               match kind with
               | Theme _ ->
@@ -258,12 +316,13 @@ let validate json =
               let* description = optional_string json "description" in
               let* author = optional_string json "author" in
               let* min_host_version = optional_string json "minHostVersion" in
+              let* renderers = parse_renderers json in
               let settings_schema = Json.get "settings" json in
               let* asset_types = parse_asset_types json in
               Ok {
                 id; name; version; main; kind; capabilities;
                 description; author; settings_schema; min_host_version;
-                asset_types; raw = json;
+                asset_types; renderers; raw = json;
               }
 
 (* editor_command implies command-mode loading; graph_write without it
@@ -273,3 +332,5 @@ let validate json =
 let load_mode t =
   if List.mem Plugin_protocol.Editor_command t.capabilities then `commands
   else `read_only
+
+let renderers t = t.renderers

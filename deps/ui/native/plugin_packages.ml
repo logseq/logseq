@@ -320,12 +320,13 @@ let load_package pkg =
                 Ui_task.resolve (Ok ())
             | Error error ->
                 pkg.load_error <- Some error;
+                Printf.eprintf "[plugin:%s] load error: %s\n%!" manifest.id error;
                 Ui_task.resolve (Error error)
           in
           match load_mode manifest with
           | `commands ->
               Ui_task.bind
-                (Plugin_host.load_command_plugin ~id:pid ~grants:(grants pkg) ~source)
+                (Plugin_host.load_command_plugin ~renderers:(Plugin_manifest.renderers manifest) ~id:pid ~grants:(grants pkg) ~source)
                 (fun result ->
                   finish
                     (match result with
@@ -392,7 +393,8 @@ let scan () =
                          { manifest; dir; loaded = None; load_error = None; attempted_stamp = None }
                  end
              | Error error ->
-                 scan_errors := { scan_dir = entry; scan_error = error } :: !scan_errors)
+                 (Printf.eprintf "[plugin:%s] scan error: %s\n%!" entry error;
+                  scan_errors := { scan_dir = entry; scan_error = error } :: !scan_errors))
   end;
   (* Packages whose directories disappeared are dropped here; their
      runtimes are unloaded by the caller path that removed them

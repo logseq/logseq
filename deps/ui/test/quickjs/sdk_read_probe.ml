@@ -93,13 +93,23 @@ let run path =
     Wire.kw "block/created-at", Wire.Int 1;
     Wire.kw "block/updated-at", Wire.Int 1;
     Wire.kw "block/tags", Wire.Set [Wire.kw kind]] @ extra) in
-  ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
+  let today_page_wire =
     page_row "00000000-0000-0000-0000-000000000120" today
-      [Wire.kw "block/journal-day", Wire.Int (Dates.today_journal_day ())];
+      [Wire.kw "block/journal-day", Wire.Int (Dates.today_journal_day ())]
+  in
+  let today_page_model =
+    match Decode.page_of_summary today_page_wire with
+    | Some page -> page
+    | None -> failwith "today page model"
+  in
+  ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
+    today_page_wire;
     page_row "00000000-0000-0000-0000-000000000111" "Hidden SDK page"
       [Wire.kw "logseq.property/hide?", Wire.Bool true];
     block ~page_uuid:"00000000-0000-0000-0000-000000000111" "00000000-0000-0000-0000-000000000112"
-      "00000000-0000-0000-0000-000000000111" "a0" (String.make 32769 'x')];
+      "00000000-0000-0000-0000-000000000111" "a0" (String.make 32769 'x');
+    block ~page_uuid:"00000000-0000-0000-0000-000000000120" "00000000-0000-0000-0000-000000000121"
+      "00000000-0000-0000-0000-000000000120" "a0" "journal home block"];
     Wire.Nil; Wire.Nil]);
   let score = Wire.kw "plugin.property.sdk-probe/score" in
   let op name args = Wire.Array [Wire.kw name; Wire.Array args] in
@@ -137,11 +147,16 @@ let run path =
     Wire.kw "block/tags", Wire.Set [Wire.kw "logseq.class/Page"];
     Wire.kw "block/created-at", Wire.Int 1; Wire.kw "block/updated-at", Wire.Int 1] in
   let other_page = "00000000-0000-0000-0000-000000000106" in
+  let unmatched_outline suffix order =
+    block ~page_uuid:source_page ("00000000-0000-0000-0000-000000000" ^ suffix)
+      "00000000-0000-0000-0000-000000000104" order (String.make 24000 'x') in
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
     source_page_map source_page "quickjs source page";
     source_page_map other_page "quickjs other source page";
     reference source_page "104" "a0"; reference other_page "107" "a0";
-    reference source_page "105" "a1"]; Wire.Nil; Wire.Nil]);
+    reference source_page "105" "a1";
+    unmatched_outline "130" "a0"; unmatched_outline "131" "a1";
+    unmatched_outline "132" "a2"]; Wire.Nil; Wire.Nil]);
   let property = Wire.kw "plugin.property.sdk-probe/tree-score" in
   ignore (invoke "thread-api/apply-outliner-ops" [Wire.String repo; Wire.Array [
     Wire.Array [Wire.kw "upsert-property"; Wire.Array [property;
@@ -186,6 +201,19 @@ let run path =
   let selection_id = success (plugin_id selection_scope) in
   let runner = task (Plugin_host.load_read_plugin ~id:selection_id ~grants ~source) |> success in
   Plugin_host.unload_read_plugin runner;
+  (* Command invocation selection is point-in-time context: if host chrome
+     collapses the live selection before the drained invocation snapshot is
+     taken, reads still see the selection captured when the command fired. *)
+  let invocation_selection = Editor_actions.selected_uuids () in
+  Editor_state.set_silent (fun state -> {state with selected = Editor_state.String_set.empty});
+  let _, override_reads, _ =
+    Plugin_read_services.capture_editor_with_selection ~id:selection_id invocation_selection
+  in
+  let override_selected = task (override_reads.selected_blocks ()) |> success in
+  check "invocation selection survives host chrome selection collapse"
+    (List.length override_selected = 2);
+  Editor_state.set_silent (fun state -> {state with
+    selected = Editor_state.String_set.of_list [first_uuid; last_uuid]});
   let services, reads = Plugin_read_services.capture ~id in
   let broker = Plugin_broker.create () in
   let session = Plugin_broker.open_session broker id [Editor_read; Graph_read] in
@@ -221,6 +249,16 @@ let run path =
     check "late batch reply survives revision noise" (not_stale (task pending))) pending_batch;
   check "late tree reply survives revision noise" (not_stale (task pending_tree));
   check "late reference reply survives revision noise" (not_stale (task pending_refs));
+  (* Journal Home/Journals routes carry no route_page. The plugin-facing
+     current page is today's visible journal, not a stale last-route page. *)
+  model := {!model with route = Model.Home; route_page = None; journals = [today_page_model]};
+  let home_services, home_reads = Plugin_read_services.capture ~id in
+  ignore home_services;
+  let journal_home_tree = task (home_reads.current_page_blocks_tree ()) |> success in
+  check "journal home route resolves current page blocks"
+    (List.length journal_home_tree = 1);
+  model := {!model with route = Model.Page page.Model.page_title; route_page = Some page; journals = []};
+
   (* Graph reload DOES invalidate: a read started before a load_gen bump
      resolves stale, and fresh reads fail immediately. *)
   let reload_pending = reads.get_block (Uuid uuid) in

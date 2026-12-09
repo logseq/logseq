@@ -1,5 +1,70 @@
 # Plugin API Migrations
 
+## Graph view removal
+
+The unimplemented graph-view surface has been removed from the LUI application:
+the `go/graph-view` command and its `g g` default binding are no longer
+registered, and the db-worker no longer exposes the `thread-api/build-graph`
+endpoint. Consumers must stop calling `thread-api/build-graph`; there is no
+replacement endpoint because graph visualization is not part of the current LUI
+surface. Existing graph data remains unchanged.
+
+## Plugin hover and rendered-image capabilities
+
+`linkHover` subscriptions no longer require any capability beyond the event
+subscription itself. Hover payloads carry only the gesture phase, the anchor
+URL and rendered label text, and viewport geometry — no graph data beyond what
+the reader already sees on screen, the same exposure class as macro-render
+occurrences. Plugins do not need to declare `graph_read` for hover UI.
+
+Remote images emitted by plugin render trees are fetched with the same domain
+and private-network policy validated by the host. A private-address image is
+loaded only when the matching manifest network grant includes private-network
+access. Plugin image redirects are not followed, because a redirect target was
+not validated against the manifest; treat 3xx image responses as unavailable
+or use a final allowlisted URL.
+
+Stream chunk batching is time-bounded as well as size-bounded. Low-volume or
+SSE-style streams can observe small chunks while the response remains open,
+and complete UTF-8 bytes buffered before a timeout or transport error are
+delivered before the terminal error event.
+
+## Chrome contribution invocation payloads
+
+Chrome contribution handlers registered through
+`Editor.registerBlockContextMenuItem` (and the other chrome kinds) now receive
+the invocation event payload the host passes to the registered callback.
+Block-context-menu invocations carry `{blockUuid}` for the context block;
+payload-free kinds (toolbar, shortcut, command palette) pass `undefined`.
+Previously the portable QuickJS SDK dropped the second callback argument, so
+handlers always observed `undefined`. No plugin changes are required: handlers
+that ignored the argument are unaffected, and handlers that expected the
+documented event now receive it.
+
+## Portable plugin network capability
+
+Portable QuickJS plugins can declare the `network` capability together with a
+`network.domains` manifest allowlist. Such plugins can use
+`logseq.Network.fetch(request)` for a bounded buffered HTTP(S) response and
+`logseq.Network.fetchStream(request, handlers)` for stream lifecycle events.
+Requests are host-mediated; plugins do not receive raw sockets or ambient fetch
+access. Redirects are returned as 3xx responses rather than followed across the
+domain allowlist.
+
+The wire protocol adds host operations 56 and 57 and a `network` event kind.
+Stream registration resolves with `streamId`; response, chunk, done, and error
+notifications arrive as later event invocations. Older hosts do not implement
+the operations, and older plugins are unaffected because the capability and SDK
+calls are additive and opt-in.
+
+Stream handles now expose `cancel()`. The wire protocol adds host operation
+59 (`networkCancelStream`); cancellation is additive and optional for older
+plugins. Hosts batch socket reads into protocol-sized chunk events after the
+first progressive bytes, so plugins must not treat socket segmentation as a
+semantic chunk boundary. Renderer-shaped macros (`{{renderer :name,...}}`)
+may mount before plugin activation and resolve when the owning plugin finishes
+activating rather than permanently falling back to raw macro text.
+
 ## Demo graph removal
 
 The All Graphs menu updates its Delete local graph action for Demo as the
@@ -787,14 +852,25 @@ Keys are unique per plugin, use ASCII letters/digits/`-_.`, and are limited to
 64 bytes. Labels are nonempty, control-free UTF-8, limited to 128 bytes.
 Registration/callback storage is bounded by the existing 32-call budget;
 initialization and reads consume that budget too. Registration after activation
-is unsupported. Unload, cancellation, runtime failure or stale invocation
-retires the runtime and withdraws its commands.
+is unsupported. Typed invocation failures (`Invalid_request`, `Unsupported`,
+`Permission_denied`, `Stale_context` and ordinary `Runtime_failure` rejections)
+retire only that invocation: the command remains registered and later
+invocations receive a fresh editing snapshot. Unload, explicit cancellation and
+`Resource_limit` remain terminal because the host cannot prove pending
+microtasks or interrupted execution are quiescent; those paths retire the
+runtime and withdraw its commands.
 
 Each handler must return an explicit array (`[]` is valid; `undefined` is not).
-Actions are `insertText`, `showDatePicker` and `exitEditing`; the latter two must
-be last. Results use the existing configured editor executor, replacing the
-captured slash trigger only after validation. A one-use application ticket
-protects the original editor/popup context, including delayed configured UI.
+Actions are `insertText`, `replaceBlock`, `showDatePicker` and `exitEditing`;
+the latter two must be last. `insertText` uses the configured editor input
+rules; `replaceBlock` replaces the whole editing block and is the coherent way
+to rewrite that active buffer. While a slash command is reserved, the typed
+slash trigger remains physically in the editor for coherence and validation,
+but `Editor.getEditingBlockContent()` exposes the logical document with that
+menu input removed. Results use the existing configured editor executor,
+replacing the captured slash trigger only after validation. A one-use
+application ticket protects the original editor/popup context, including
+delayed configured UI.
 The initial slice requires a noncomposing, collapsed editor selection.
 Programs are not atomic DB transactions; cancellation cannot undo dispatched
 saves. Existing read/query APIs remain available inside each invocation.
@@ -1055,3 +1131,250 @@ is retired. Plugins should therefore treat both methods as fire-and-forget
 export requests rather than completion notifications. A plugin that must know
 whether export is available should still catch `Unsupported` or
 `Invalid_request`; there is no user-cancellation or write-completion event.
+
+## Incremental plugin stream chunks and input event coalescing
+
+On hosts with the progressive libcurl transport, `logseq.Network.fetchStream`
+now emits `chunk` events as response bytes arrive instead of waiting for the
+complete body. The event names, ordering, chunk-size limit, total stream
+budget, cancellation semantics, and fallback behavior on hosts without the
+progressive transport are unchanged. Plugins that already handle `response`,
+`chunk`, `done`, and `error` independently need no migration; plugins must not
+assume that the first `chunk` implies the transport has reached the end of the
+response.
+
+Plugin text-input change events now synchronize the newest input value rather
+than guaranteeing one invocation for every intermediate keystroke. Undelivered
+queued changes for the same input callback may be superseded by a newer value,
+while discrete events remain ordered. This matches controlled-input state
+semantics: `onChange` handlers must treat `{value}` as authoritative state, not
+as a key-level delta stream. No plugin migration is required for handlers that
+already store the whole value.
+
+## Plugin private-network manifest opt-in
+
+Portable plugin manifests now accept optional `"privateNetwork": true` inside
+the top-level `network` object. The default is false: loopback, LAN/private,
+link-local, unspecified, and obviously local destinations are denied even when
+the domain allowlist matches (including `"*"`). For example:
+
+```json
+{
+  "capabilities": ["network"],
+  "network": {"domains": ["*"], "privateNetwork": true}
+}
+```
+
+Plugins that only call public HTTPS API hosts need no migration. Plugins that
+intentionally test against or integrate with loopback/LAN services must add the
+explicit boolean; there is no inferred compatibility grant. The domain
+allowlist remains mandatory and is still enforced independently. Both
+`logseq.Network.fetch` and `logseq.Network.fetchStream` reject disallowed
+private destinations with `Permission_denied`.
+
+In the OCaml contract, `Plugin_protocol.Network` now carries a
+`network_capability` record (`network_domains`, `network_private`) rather than
+only a domain string list. Host-side constructors such as `Network domains`
+must migrate to `Network {network_domains = domains; network_private = false}`
+unless the manifest explicitly granted private-network access.
+
+## Plugin link hover, inline renderer slots, popup anchors, and container dimensions
+
+Portable manifests may declare up to 16 renderer tokens in a top-level
+`renderers` array. A bare token owns an exact macro name; a colon-prefixed
+token such as `:linkpreview` owns `{{renderer :linkpreview,...}}` invocations
+whose first renderer argument starts with that token. The host emits the new
+`macro-render` event with `{slot,name,arguments,blockUuid}` when an owned
+macro occurrence mounts. The plugin replies asynchronously by pushing a
+declarative tree to the supplied `macro-*` slot key with `logseq.UI.setTree`.
+Trees in macro slots use the same callback and validation rules as surface
+trees.
+
+The host emits debounced `link-hover` events for external HTTP(S) links:
+`{phase,url,text,rect}`, where `rect` is viewport geometry. QuickJS plugins
+subscribe with `logseq.App.onLinkHover`. The 200 ms dwell/cancel behavior is
+part of the host input primitive because QuickJS has no timer facility.
+
+`logseq.UI.setPopupAnchor(key, rectOrNull)` uses wire operation 58 to associate
+a popup surface with viewport anchor geometry. When visible, an anchored popup
+prefers placement above that rect with an 8 px offset; passing `null` restores
+normal toolbar/cover placement. The operation requires `editor-command` and a
+registered surface. Older hosts reject it as `Unsupported`.
+
+`ui.column` and `ui.row` accept optional integer `width` and `height` in the
+range 1 through 4096 logical pixels. Remote `ui.image` URLs are additionally
+checked against the plugin's manifest network domains before a tree is stored;
+`asset:` images remain governed by asset confinement rather than network
+domains. Older hosts reject the dimension keys as unknown fields.
+
+## Bounded plugin response headers
+
+`logseq.Network.fetch` and `logseq.Network.fetchStream` now omit individual
+response headers that cannot fit the plugin wire contract instead of failing
+the entire response, and they bound the forwarded header list deterministically
+to the existing count and byte budgets. This is required for real-world HTML
+pages whose multi-kilobyte policy headers (for example a Content-Security-Policy)
+exceed the per-header budget while `content-type` remains small and usable.
+Plugins must already treat response headers as optional metadata; no migration
+is required. The status line, body streaming order, truncation behavior, and
+error handling for malformed bodies or missing response metadata are unchanged.
+
+## Native ordinary paste has a single structured event path
+
+The native host synthesizes a clipboard `paste` event for the ordinary
+platform paste chord. The editor keydown handler does not perform a second
+asynchronous one-block paste for that same chord; the native Paste menu uses
+the same structured paste pipeline as the event path. Block-shaped markdown
+and internal Logseq clipboard payloads paste as outliner structure once,
+while plain text still splices at the caret. Shift+platform-modifier+V
+remains the explicit one-block text paste command. Downstream keymap code
+must not reintroduce a keydown paste fallback for the ordinary chord on the
+native host; doing so races the synthesized paste event and can overwrite or
+duplicate structured inserts.
+
+## Plugin popup fallback placement and Escape evacuation
+
+Plugin popup surfaces no longer fall back to the fullscreen `Cover` placement
+when neither an explicit rect anchor nor a toolbar anchor target exists. A
+surface whose anchor target cannot resolve remains absent (the retained
+anchor has empty geometry) until that target mounts; it is never replaced by
+an invisible fullscreen layer. This prevents a missing anchor from stretching
+plugin UI across the window or intercepting input outside the surface.
+
+Escape is now host-owned dismissal for plugin popups: the host closes the
+popup before delivering the same key event to the plugin. Plugins must not
+rely on being able to veto Escape, and they already could not synchronously
+return a consume flag through the serialized QuickJS event path. Visibility
+alone no longer captures other key strokes. Capture requires a live plugin
+instance with an explicit portable key-event subscription; focused popup
+inputs continue to receive ordinary focused input without that subscription.
+Plugins that only render inputs need no migration. Plugins that implement
+global popup shortcuts must subscribe to the portable key event.
+
+Persisted right-sidebar snapshots restore only core document chrome kinds
+(`page`, `block`, `block-ref`, `contents`, and `search`). Plugin-owned or
+otherwise non-core overlay entries are runtime surfaces and are not restored
+or re-persisted; a crashed session therefore cannot resurrect an orphaned
+plugin surface before plugin activation. Core sidebar entries are unchanged.
+
+## Coalesced plugin stream chunks
+
+Progressive `logseq.Network.fetchStream` chunk events remain limited to
+8 KiB. When network delivery outruns the serialized plugin runtime, the
+host may concatenate adjacent undelivered `chunk` events for the same
+stream callback before invocation, but only while the concatenated event
+stays within that same 8 KiB event budget. Event ordering and the
+concatenated byte sequence are unchanged; only transport segmentation
+changes. Network chunks have never guaranteed socket-read boundaries, so
+consumers must already append `chunk` strings in order and must not treat
+an individual event as a semantic frame. `response` still precedes all
+chunks, `done` or `error` still terminates the stream, and cancellation
+and total stream budgets are unchanged. Older hosts simply deliver smaller
+or more numerous chunks; no plugin migration is required.
+
+## Terminal plugin network stream cancellation
+
+Cancelling a `logseq.Network.fetchStream` stream is now terminal for both
+sides of the stream boundary: the host aborts the underlying transfer instead
+of merely suppressing future callback dispatch, and undelivered queued chunk
+notifications for that stream are discarded. A cancelled stream does not
+guarantee a trailing `done` or `error` event. Plugins must therefore treat
+`cancel()` as fire-and-forget cleanup and must not wait for a terminal event
+after calling it. Event ordering and byte concatenation for chunks delivered
+before cancellation are unchanged. Consumers that cancel only after they have
+already produced a result need no migration; consumers that need an explicit
+end of data must wait for `done` or `error` without cancelling.
+
+## Generic plugin rich text, drag elements, and layout control
+
+Portable plugin UI trees now include three generic primitives. `rich-text`
+expresses inline text/link/image runs without parsed markup or outliner chrome;
+plugins supply structured runs and the host owns wrapping, navigation and image
+policy. `drag-source` and `drop-target` wrap arbitrary declarative elements in a
+same-group pointer drag lifecycle. Their callbacks carry only element keys,
+group identity, pointer coordinates and hit-target geometry; plugins implement
+their own domain-specific reorder or reparent semantics. `ui.scroll` accepts
+`orientation: "horizontal"`, and `ui.row`/`ui.column` accept numeric `shrink`
+from 0 through 16 so fixed-width content can participate correctly in flex and
+horizontal scrolling layout. These keys are additive: older hosts reject trees
+using them as unknown fields, and trees that do not use them are unchanged.
+
+The portable host never names or interprets kanban concepts. The earlier WIP
+`kanban-standard-board`, `kanban-dnd-board` and `kanban-rich-text` wire types
+were removed before release and must not be reintroduced by downstream plugins;
+compose boards from containers plus the generic rich-text and drag primitives
+instead.
+
+Portable plugins can contribute block context menu items through operation 57
+chrome registration kind `block-context-menu`; invocation supplies the context
+block UUID. `DB.querySimple` uses operation 60 as a capability-gated bridge to
+the legacy simple-query DSL because that DSL is host graph semantics rather
+than raw DataScript. Both APIs follow the existing invocation, validation and
+capability rules; older hosts report `Unsupported`.
+
+## Portable plugin UI actions: clipboard text and toast notifications
+
+The portable QuickJS host protocol now includes generic UI action operations:
+`writeClipboardText` (operation 61) and `showToast` (operation 62). They are
+host-owned shell services rather than plugin-domain semantics: clipboard policy
+and notification presentation remain with the platform shell. Both require the
+`editor-command` capability. `showToast` accepts the closed severity vocabulary
+`success`, `warning`, or `error` and resolves with a host notification key.
+These operations are intended for interaction completions such as copy/export
+feedback; they are not a general imperative DOM channel.
+
+## Native paste targets the semantic editor during focus publication
+
+On native desktop, a paste chord that arrives in the same input frame that opens
+a block editor now targets that editing block even if native focus publication
+has not caught up yet. This affects only event routing; clipboard formats,
+structured paste semantics, and non-editing paste behavior are unchanged.
+Downstream clients must continue to treat paste as an editing operation rather
+than relying on the transient focus/frame ordering of the native host.
+
+## Tab-indented outline text paste
+
+Plain-text paste now recognizes the outline serialization shape produced when
+indentation is represented only by leading tabs: an unindented first line with
+one or more tab-indented continuation lines. The host restores markdown bullet
+markers before worker extraction, so the paste creates the encoded block
+hierarchy instead of one block containing literal newline and tab characters.
+This recognition applies only to that outline shape; ordinary multiline text
+without leading-tab structure still splices into the current block, markdown
+lists and blank-line paragraph paste are unchanged, and clipboard payload
+formats are unchanged.
+
+## Portable macro context-menu occurrence identity
+
+Block context-menu invocation events for portable renderer macros now include
+`occurrenceId` (the stable inline macro occurrence key) and `occurrenceType`
+(the first renderer macro argument) when the invocation originates inside a
+macro-rendered surface. Older hosts omit both fields; plugins must keep the
+block-uuid fallback. Hosts that render portable macros should expose the same
+occurrence identity for any interaction whose behavior depends on which of
+several renderer macros in one block was invoked.
+
+## Row and column maximum width
+
+The portable declarative UI wire contract for `row` and `column` nodes now
+accepts optional integer `maxWidth` alongside `width`, `height`, and `shrink`.
+`width` remains an exact horizontal size; `maxWidth` only caps the layout
+width and does not force expansion. Older hosts reject nodes containing
+`maxWidth`, so plugins that must support them should omit the field or provide
+a fallback tree.
+
+## Portable plugin media playback and highlighted inline text
+
+The portable declarative UI wire contract now accepts a `media` node with
+`kind: "audio" | "video"`, an http(s) `url`, and optional integer `width` and
+`height`. The node uses the same network-capability authorization as remote
+images. The host owns the platform media element, playback controls, codec
+support and failure presentation; plugins cannot supply markup, scripts, or
+imperative player controls. Older hosts reject `media` as an unknown node type,
+so plugins that must support them need a click-through fallback tree.
+
+Inline `rich-text` text runs also accept optional `background` using the same
+color validation as container backgrounds. It represents host-rendered inline
+highlighting (for example a matched search term) rather than a general HTML
+style channel. Older hosts reject runs containing `background`; omit the field
+when targeting them.

@@ -1338,8 +1338,9 @@ let test_master_boundary_parity (h : host) =
   stage [numbered] ~uuid:"ordered-current" ~buffer:"item" ~caret:0;
   key "ordered-current" "Backspace";
   let* () = settle h 40 in
-  check "Backspace at the first nonempty item preserves its numbering"
-    (op_names () = [] && (editing_now ()).S.uuid = "ordered-current");
+  check "Backspace at the first nonempty item clears the marker and preserves its content"
+    (op_names () = ["save-block"; "remove-block-property"]
+     && current_titles () = ["item"] && (editing_now ()).S.uuid = "ordered-current");
   stage [{numbered with Model.block_title = ""}] ~uuid:"ordered-current" ~buffer:"" ~caret:0;
   key "ordered-current" "Backspace";
   let* () = settle h 40 in

@@ -42,6 +42,8 @@ type callback_ref = int
 
 type button_variant = Default | Primary | Outline | Ghost | Destructive
 
+type media_kind = Audio_media | Video_media
+
 (* Path geometry is typed data. Plugins never supply SVG path strings:
    the host owns both the coordinate semantics and the concrete paint
    primitive on each platform. *)
@@ -76,6 +78,10 @@ type node =
   | Link of { label : string; url_target : string }
   | Image of {
       image_source : string;
+      (* host-private loading policy filled in by the broker after it
+         validates the source against the plugin's network capability;
+         never part of the plugin wire form *)
+      image_allow_private : bool;
       alt : string;
       width : int option;
       height : int option;
@@ -87,6 +93,17 @@ type node =
     (* raster/vector image content. [image_source] is either an http(s)
        URL or asset:<path>, where path is confined to the open graph's
        asset store by the same validation as plugin asset reads. *)
+  | Media of {
+      media_kind : media_kind;
+      media_source : string;
+      (* host-private network policy filled in by the broker, same ownership
+         and wire-contract rules as image_allow_private *)
+      media_allow_private : bool;
+      width : int option;
+      height : int option;
+    }
+    (* embedded audio/video playback for remote media. The host owns the
+       platform player, transport chrome and codec fallback behavior. *)
   | Math of { tex : string; display : bool; color : color option; font_size : float option }
     (* host-typeset KaTeX math; the host owns the platform rendering
        pipeline and falls back to source text when typesetting fails *)
@@ -119,6 +136,10 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      width : int option;
+      max_width : int option;
+      height : int option;
+      shrink : float option;
       children : node array;
     }
   | Row of {
@@ -130,10 +151,14 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      width : int option;
+      max_width : int option;
+      height : int option;
+      shrink : float option;
       children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
-  | Scroll of { child : node }
+  | Scroll of { child : node; orientation : scroll_orientation }
   | Divider
   | Spacer of { size : length }
   | Progress of { value : float } (* 0..1 *)
@@ -141,6 +166,9 @@ type node =
     (* host-rendered outliner block embed: the plugin names a block by
        uuid, the host renders and edits it with the same machinery the
        sidebar uses — plugins never reimplement block rendering *)
+  | Rich_text of { runs : inline_run array }
+  | Drop_target of drag_target
+  | Drag_source of drag_source
   | Canvas of {
       children : canvas_child array;
       background : color option;
@@ -168,9 +196,34 @@ and canvas_child =
       stroke_width : float;
     }
 
-(* Later vocabulary, added with the reference plugins that need it:
-   list/table selection models and images for calendars, mind maps and
-   heatmaps. *)
+and scroll_orientation = Scroll_vertical | Scroll_horizontal
+
+and drag_target = { target_key : string; target_group : string; target_child : node }
+
+and drag_source = {
+  source_key : string;
+  source_group : string;
+  activation_delay_ms : int;
+  activation_tolerance_px : int;
+  source_child : node;
+  on_drag_start : callback_ref option;
+  on_drag_over : callback_ref option;
+  on_drop : callback_ref option;
+  on_drag_cancel : callback_ref option;
+}
+
+(* Inline card content is data, not parsed markup: plugins cannot implement
+   platform text measurement, hit-testing or internal navigation themselves.
+   The host maps these runs onto its ordinary text/link/image primitives. *)
+and inline_target =
+  | Inline_external of string
+  | Inline_page of string
+  | Inline_block of string
+
+and inline_run =
+  | Inline_text of { text : string; bold : bool; italic : bool; background : color option }
+  | Inline_link of { text : string; badge : bool; target : inline_target }
+  | Inline_image of { url : string; alt : string; width : int option; height : int option; allow_private : bool }
 
 type error =
   | Not_an_object
@@ -497,6 +550,98 @@ and decode_canvas_children budget depth obj =
         loop 0 [] []
   | _ -> Error (Invalid_field "children")
 
+and decode_inline_run json =
+  let required key obj =
+    match get_string key obj with
+    | Some value when value <> "" -> Ok value
+    | _ -> Error (Invalid_field key)
+  in
+  let optional_dimension key obj =
+    match List.assoc_opt key obj with
+    | None -> Ok None
+    | Some value -> (
+        match valid_dimension value with
+        | Some value -> Ok (Some value)
+        | None -> Error (Invalid_field key))
+  in
+  match json with
+  | Json.Object obj -> (
+      match Json.get "kind" json with
+      | Some (Json.String "text") -> (
+          match unknown_keys [ "kind"; "text"; "bold"; "italic"; "background" ] obj with
+          | [] -> (
+              let background =
+                match List.assoc_opt "background" obj with
+                | None -> Ok None
+                | Some (Json.String value) when valid_color value -> Ok (Some value)
+                | Some (Json.String value) -> Error (Invalid_color value)
+                | Some _ -> Error (Invalid_field "background")
+              in
+              match get_string "text" obj, background with
+              | Some text, Ok background ->
+                  Ok (Inline_text {
+                    text;
+                    bold = (match List.assoc_opt "bold" obj with Some (Json.Bool value) -> value | _ -> false);
+                    italic = (match List.assoc_opt "italic" obj with Some (Json.Bool value) -> value | _ -> false);
+                    background;
+                  })
+              | None, _ -> Error (Invalid_field "text")
+              | _, Error error -> Error error)
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "link") -> (
+          match unknown_keys [ "kind"; "text"; "badge"; "target" ] obj with
+          | [] -> (
+              match required "text" obj, List.assoc_opt "target" obj with
+              | Error error, _ -> Error error
+              | _, None -> Error (Invalid_field "target")
+              | Ok text, Some (Json.Object target_obj) -> (
+                  let badge = match List.assoc_opt "badge" obj with Some (Json.Bool value) -> value | _ -> false in
+                  match Json.get "kind" (Json.Object target_obj) with
+                  | Some (Json.String "external") -> (
+                      match unknown_keys [ "kind"; "url" ] target_obj, get_string "url" target_obj with
+                      | [], Some url when valid_url url -> Ok (Inline_link { text; badge; target = Inline_external url })
+                      | [], Some _ -> Error Invalid_url
+                      | [], None -> Error (Invalid_field "url")
+                      | extra, _ -> Error (Unknown_keys extra))
+                  | Some (Json.String "page") -> (
+                      match unknown_keys [ "kind"; "name" ] target_obj, get_string "name" target_obj with
+                      | [], Some name when name <> "" -> Ok (Inline_link { text; badge; target = Inline_page name })
+                      | [], _ -> Error (Invalid_field "name")
+                      | extra, _ -> Error (Unknown_keys extra))
+                  | Some (Json.String "block") -> (
+                      match unknown_keys [ "kind"; "uuid" ] target_obj, get_string "uuid" target_obj with
+                      | [], Some uuid when uuid <> "" -> Ok (Inline_link { text; badge; target = Inline_block uuid })
+                      | [], _ -> Error (Invalid_field "uuid")
+                      | extra, _ -> Error (Unknown_keys extra))
+                  | _ -> Error (Invalid_field "target"))
+              | Ok _, Some _ -> Error (Invalid_field "target"))
+          | extra -> Error (Unknown_keys extra))
+      | Some (Json.String "image") -> (
+          match unknown_keys [ "kind"; "url"; "alt"; "width"; "height" ] obj with
+          | [] -> (
+              match get_string "url" obj, optional_dimension "width" obj, optional_dimension "height" obj with
+              | Some url, Ok width, Ok height when valid_image_source url ->
+                  Ok (Inline_image { url; alt = (match get_string "alt" obj with Some alt -> alt | None -> ""); width; height; allow_private = false })
+              | Some _, Error error, _ | Some _, _, Error error -> Error error
+              | Some _, _, _ -> Error Invalid_url
+              | None, _, _ -> Error (Invalid_field "url"))
+          | extra -> Error (Unknown_keys extra))
+      | _ -> Error (Invalid_field "kind"))
+  | _ -> Error Not_an_object
+
+and decode_inline_runs json =
+  match json with
+  | Json.Array items when Array.length items <= max_children ->
+      let rec loop index acc =
+        if index = Array.length items then Ok (Array.of_list (List.rev acc))
+        else match decode_inline_run items.(index) with
+          | Ok run -> loop (index + 1) (run :: acc)
+          | Error error -> Error error
+      in
+      loop 0 []
+  | Json.Array _ -> Error Resource_limit
+  | _ -> Error (Invalid_field "runs")
+
 and decode_kind budget depth kind obj =
   let bounded_int key maximum default =
     match List.assoc_opt key obj with
@@ -578,7 +723,7 @@ and decode_kind budget depth kind obj =
                | _ -> 0) in
              if columns < 1 || columns > 24 then Error (Invalid_field "columns")
              else
-               let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+             let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
                Ok (Grid { columns; gap; padding; children }))
   | "circle" ->
@@ -651,28 +796,45 @@ and decode_kind budget depth kind obj =
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "children" ]
-        (match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
-               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj with
-         | Error error, _, _, _, _ | _, Error error, _, _, _ | _, _, Error error, _, _
-         | _, _, _, Error error, _ | _, _, _, _, Error error -> Error error
-         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow ->
-             let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-             let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-             let cross = (match List.assoc_opt "cross" obj with
-               | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
-               | _ -> None) in
-             let border_color =
-               match List.assoc_opt "borderColor" obj with
-               | None -> None
-               | Some (Json.String color) when valid_color color -> Some color
-               | _ -> None in
-             (match List.assoc_opt "borderColor" obj with
-              | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
-              | Some _ when border_color = None -> Error (Invalid_field "borderColor")
-              | _ ->
-                  if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })
-                  else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; children })))
+      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "width"; "maxWidth"; "height"; "shrink"; "children" ]
+        (let shrink_result =
+           match List.assoc_opt "shrink" obj with
+           | None -> Ok None
+           | Some (Json.Number n) when n >= 0. && n <= 16. -> Ok (Some n)
+           | Some _ -> Error (Invalid_field "shrink")
+         in
+         match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
+               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, shrink_result with
+         | Error error, _, _, _, _, _ | _, Error error, _, _, _, _ | _, _, Error error, _, _, _
+         | _, _, _, Error error, _, _ | _, _, _, _, Error error, _ | _, _, _, _, _, Error error -> Error error
+         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow, Ok shrink ->
+             let dimension key =
+               match List.assoc_opt key obj with
+               | None -> Ok None
+               | Some value -> (
+                   match valid_dimension value with
+                   | Some value -> Ok (Some value)
+                   | None -> Error (Invalid_field key))
+             in
+             (match dimension "width", dimension "maxWidth", dimension "height" with
+              | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error
+              | Ok width, Ok max_width, Ok height ->
+                  let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+                  let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+                  let cross = (match List.assoc_opt "cross" obj with
+                    | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
+                    | _ -> None) in
+                  let border_color =
+                    match List.assoc_opt "borderColor" obj with
+                    | None -> None
+                    | Some (Json.String color) when valid_color color -> Some color
+                    | _ -> None in
+                  (match List.assoc_opt "borderColor" obj with
+                   | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
+                   | Some _ when border_color = None -> Error (Invalid_field "borderColor")
+                   | _ ->
+                       if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children })
+                       else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children }))))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -683,11 +845,15 @@ and decode_kind budget depth kind obj =
              | Error error -> Error error)
          | None -> Ok (Spacer { size = Hug }))
   | "scroll" ->
-      finish [ "child" ]
+      finish [ "child"; "orientation" ]
         (match List.assoc_opt "child" obj with
          | Some child -> (
              match decode_node budget (depth + 1) child with
-             | Ok node -> Ok (Scroll { child = node })
+             | Ok node -> (
+                 match List.assoc_opt "orientation" obj with
+                 | None | Some (Json.String "vertical") -> Ok (Scroll { child = node; orientation = Scroll_vertical })
+                 | Some (Json.String "horizontal") -> Ok (Scroll { child = node; orientation = Scroll_horizontal })
+                 | Some _ -> Error (Invalid_field "orientation"))
              | Error error -> Error error)
          | None -> Error (Invalid_field "child"))
   | "text-input" ->
@@ -733,13 +899,34 @@ and decode_kind budget depth kind obj =
          | Some image_source, Ok width, Ok height, Ok min_width, Ok min_height, Ok max_width, Ok max_height
            when valid_image_source image_source ->
              let alt = match get_string "alt" obj with Some alt -> alt | None -> "" in
-             Ok (Image { image_source; alt; width; height; min_width; min_height; max_width; max_height })
+             Ok (Image { image_source; image_allow_private = false; alt; width; height; min_width; min_height; max_width; max_height })
          | Some _, Error error, _, _, _, _, _ | Some _, _, Error error, _, _, _, _
          | Some _, _, _, Error error, _, _, _ | Some _, _, _, _, Error error, _, _
          | Some _, _, _, _, _, Error error, _ | Some _, _, _, _, _, _, Error error -> Error error
          | Some source, _, _, _, _, _, _ when not (valid_image_source source) -> Error Invalid_url
          | None, _, _, _, _, _, _ -> Error (Invalid_field "url")
          | _ -> Error (Invalid_field "image"))
+  | "media" ->
+      let dimension key =
+        match List.assoc_opt key obj with
+        | None -> Ok None
+        | Some value -> (
+            match valid_dimension value with
+            | Some value -> Ok (Some value)
+            | None -> Error (Invalid_field key))
+      in
+      finish [ "kind"; "url"; "width"; "height" ]
+        (match get_string "kind" obj, get_string "url" obj, dimension "width", dimension "height" with
+         | Some kind, Some media_source, Ok width, Ok height
+           when (kind = "audio" || kind = "video") && valid_url media_source ->
+             Ok (Media {
+               media_kind = (if kind = "audio" then Audio_media else Video_media);
+               media_source; media_allow_private = false; width; height })
+         | Some ("audio" | "video"), Some _, Error error, _ | Some ("audio" | "video"), Some _, _, Error error -> Error error
+         | Some ("audio" | "video"), Some source, _, _ when not (valid_url source) -> Error Invalid_url
+         | Some ("audio" | "video"), None, _, _ -> Error (Invalid_field "url")
+         | Some _, _, _, _ -> Error (Invalid_field "kind")
+         | None, _, _, _ -> Error (Invalid_field "kind"))
   | "math" ->
       finish [ "tex"; "display"; "color"; "fontSize" ]
         (match get_string "tex" obj with
@@ -773,6 +960,51 @@ and decode_kind budget depth kind obj =
                  | Some (Json.Bool b) -> b | None -> true | _ -> false) })
          | Some _ -> Error (Invalid_field "uuid")
          | None -> Error (Invalid_field "uuid"))
+  | "rich-text" ->
+      finish [ "runs" ]
+        (match List.assoc_opt "runs" obj with
+         | Some runs_json -> (
+             match decode_inline_runs runs_json with
+             | Ok runs -> Ok (Rich_text { runs })
+             | Error error -> Error error)
+         | None -> Error (Invalid_field "runs"))
+  | "drop-target" ->
+      finish [ "key"; "group"; "child" ]
+        (match get_string "key" obj, get_string "group" obj, List.assoc_opt "child" obj with
+         | Some target_key, Some target_group, Some child_json
+           when valid_canvas_key target_key && valid_canvas_key target_group -> (
+             match decode_node budget (depth + 1) child_json with
+             | Ok child -> Ok (Drop_target { target_key; target_group; target_child = child })
+             | Error error -> Error error)
+         | Some _, Some _, Some _ -> Error (Invalid_field "key")
+         | None, _, _ -> Error (Invalid_field "key")
+         | _, None, _ -> Error (Invalid_field "group")
+         | _, _, None -> Error (Invalid_field "child"))
+  | "drag-source" ->
+      finish [ "key"; "group"; "activationDelayMs"; "activationTolerancePx"; "child";
+               "onDragStart"; "onDragOver"; "onDrop"; "onDragCancel" ]
+        (let ( >>= ) result next = match result with Ok value -> next value | Error error -> Error error in
+         let required_key key =
+           match get_string key obj with
+           | Some value when valid_canvas_key value -> Ok value
+           | Some _ | None -> Error (Invalid_field key)
+         in
+         required_key "key" >>= fun source_key ->
+         required_key "group" >>= fun source_group ->
+         bounded_int "activationDelayMs" 1000 0 >>= fun activation_delay_ms ->
+         bounded_int "activationTolerancePx" 128 0 >>= fun activation_tolerance_px ->
+         get_callback "onDragStart" obj >>= fun on_drag_start ->
+         get_callback "onDragOver" obj >>= fun on_drag_over ->
+         get_callback "onDrop" obj >>= fun on_drop ->
+         get_callback "onDragCancel" obj >>= fun on_drag_cancel ->
+         match List.assoc_opt "child" obj with
+         | None -> Error (Invalid_field "child")
+         | Some child_json -> (
+             match decode_node budget (depth + 1) child_json with
+             | Ok child ->
+                 Ok (Drag_source { source_key; source_group; activation_delay_ms; activation_tolerance_px;
+                                   source_child = child; on_drag_start; on_drag_over; on_drop; on_drag_cancel })
+             | Error error -> Error error))
   | "canvas" ->
       let viewport_number key default validate =
         match List.assoc_opt key obj with
@@ -803,8 +1035,16 @@ let decode json = decode_node (ref max_nodes) 0 json
 (* every callback slot referenced anywhere in the tree — the broker uses
    this to validate slots and the host to dispatch events *)
 let rec callbacks node =
+  let option_callbacks = function Some slot -> [ slot ] | None -> [] in
   match node with
-  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ | Circle _ -> []
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Media _ | Math _ | Block _ | Circle _ | Rich_text _ -> []
+  | Drop_target target -> callbacks target.target_child
+  | Drag_source source ->
+      option_callbacks source.on_drag_start
+      @ option_callbacks source.on_drag_over
+      @ option_callbacks source.on_drop
+      @ option_callbacks source.on_drag_cancel
+      @ callbacks source.source_child
   | Button button -> [ button.on_press ]
   | Slider slider -> [ slider.on_change ]
   | Text_input input ->

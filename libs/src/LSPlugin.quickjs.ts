@@ -27,6 +27,7 @@ export interface InsertBlockOptions {
   sibling?: boolean
   start?: boolean
   end?: boolean
+  autoOrderedList?: boolean
   customUUID?: string
 }
 export type PropertyValue = string | number | boolean
@@ -67,18 +68,52 @@ export interface UpdateBlockOptions {
   properties?: Record<string, PropertyValue | null>
 }
 
+export interface NetworkRequest {
+  readonly url: string
+  readonly method?:
+    | 'GET'
+    | 'POST'
+    | 'PUT'
+    | 'PATCH'
+    | 'DELETE'
+    | 'HEAD'
+    | string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly body?: string
+}
+export interface NetworkResponse {
+  readonly status: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: string
+}
+export interface NetworkStreamHandlers {
+  readonly onResponse?: (response: {
+    status: number
+    headers: Readonly<Record<string, string>>
+  }) => unknown
+  readonly onChunk?: (chunk: string) => unknown
+  readonly onDone?: (result: { truncated: boolean }) => unknown
+  readonly onError?: (error: { error: string }) => unknown
+}
+export interface NetworkStreamHandle {
+  readonly streamId: number
+  cancel(): Promise<void>
+}
+
 const capabilityNames = [
   'editor_read',
   'editor_command',
   'graph_read',
   'db_query',
   'graph_write',
+  'network',
 ] as const
 
 export type QuickjsCapability = (typeof capabilityNames)[number]
 
 export type EditorCommandAction =
   | { readonly kind: 'insertText'; readonly text: string }
+  | { readonly kind: 'replaceBlock'; readonly text: string }
   | { readonly kind: 'showDatePicker' }
   | { readonly kind: 'exitEditing' }
 export type EditorCommandProgram = readonly EditorCommandAction[]
@@ -173,6 +208,7 @@ export interface QuickjsHost {
     identity: Identity
   ): Promise<BlockEntity | null>
   datascriptQuery(query: string, inputs: Data[]): Promise<Data>
+  querySimple(request: Data): Promise<Data>
   log(level: LogLevel, text: string): Promise<void>
   registerEditorCommand(
     descriptor: EditorCommandDescriptor,
@@ -184,6 +220,7 @@ export interface QuickjsHost {
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
+  setSurfaceAnchor(key: string, anchor: Data): Promise<void>
   exportSurfacePng(key: string, filename: string): Promise<void>
   exportSurfaceSvg(key: string, filename: string): Promise<void>
   setBulletThreading(config: Data): Promise<void>
@@ -197,6 +234,11 @@ export interface QuickjsHost {
   getHostInfo(): Promise<Data>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  networkFetch(request: Data): Promise<Data>
+  networkFetchStream(request: Data): Promise<Data>
+  networkCancelStream(streamId: number): Promise<Data>
+  writeClipboardText(text: string): Promise<void>
+  showToast(message: string, severity: string): Promise<Data>
 }
 
 export interface SettingSchemaEntry {
@@ -271,6 +313,24 @@ export interface UiMeasureEvent {
   readonly measurements: Readonly<Record<string, UiMeasuredNode>>
 }
 export type UiMeasureHandler = (event: UiMeasureEvent) => unknown
+export interface UiInlineRun {
+  readonly kind: 'text' | 'link' | 'image'
+  readonly [key: string]: unknown
+}
+export interface UiDragEvent {
+  /* element identity supplied by the plugin, plus pointer coordinates in
+     host logical pixels. target* describe the innermost drop target under
+     the pointer when one exists; their meaning is deliberately plugin-owned. */
+  readonly key: string
+  readonly group: string
+  readonly x: number
+  readonly y: number
+  readonly targetKey?: string | null
+  readonly targetX?: number | null
+  readonly targetY?: number | null
+  readonly targetWidth?: number | null
+  readonly targetHeight?: number | null
+}
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
   readonly type: 'node' | 'path'
@@ -447,12 +507,18 @@ function surface<T extends object>(value: T): Readonly<T> {
   })
 }
 
+function headerSurface(
+  headers: Record<string, string>
+): Readonly<Record<string, string>> {
+  return Object.freeze(Object.assign(Object.create(null), headers))
+}
+
 function insertionOptions(value: unknown): InsertBlockOptions {
   const copy = data(value === undefined ? {} : value)
   if (!copy || typeof copy !== 'object' || Array.isArray(copy))
     failure('Invalid_request')
   for (const [key, entry] of Object.entries(copy)) {
-    if (['properties', 'schema', 'autoOrderedList'].includes(key))
+    if (['properties', 'schema'].includes(key))
       failure('Unsupported')
     if (key === 'customUUID') {
       if (
@@ -463,7 +529,7 @@ function insertionOptions(value: unknown): InsertBlockOptions {
       )
         failure('Invalid_request')
     } else if (
-      !['before', 'sibling', 'start', 'end'].includes(key) ||
+      !['before', 'sibling', 'start', 'end', 'autoOrderedList'].includes(key) ||
       typeof entry !== 'boolean'
     ) {
       failure('Invalid_request')
@@ -699,6 +765,21 @@ function datascriptQuery<T = Data>(
   ) as Promise<T>
 }
 
+/* Legacy simple queries (the {{query ...}} language) are evaluated by the
+   graph worker. Portable DB.q deliberately means raw DataScript, so this is
+   the narrow compatibility capability for plugins whose source format is the
+   simple-query DSL; it is not a general query expansion. */
+function querySimple<T = Data>(request: {
+  text: string
+  sourceBlockUuid?: string
+  cursor?: string
+  limit?: number
+}): Promise<T | null> {
+  const copy = data(request) as Record<string, unknown>
+  if (!copy || typeof copy.text !== 'string' || !copy.text.length) failure('Invalid_request')
+  return call((host) => host.querySimple(copy as Data)) as Promise<T | null>
+}
+
 /* Event handler slots are keyed by tree path + prop name rather than
    closure identity: reactive view functions produce fresh closures on
    every run, so identity-keyed allocation would churn slots and defeat
@@ -766,10 +847,10 @@ async function serializeUiTree(
     typeof node === 'object' &&
     stateRefs.has(node as object)
   )
-    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
+    return await serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
   if (typeof node === 'function')
     return { slot: await slotFor(path.join('/'), node as UiEventHandler, pending) }
-  if (node === null || typeof node === 'boolean') return node
+  if (node === null || typeof node === 'boolean') return node as Data
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
     return node
@@ -931,14 +1012,14 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'shrink', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'shrink', 'children'], 'row')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -995,8 +1076,9 @@ export const ui = surface({
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
   },
-  scroll(child: unknown): UiTree {
-    return frozenNode('scroll', { child })
+  scroll(child: unknown, orientation?: unknown): UiTree {
+    if (orientation !== undefined && orientation !== 'vertical' && orientation !== 'horizontal') failure('Invalid_request')
+    return frozenNode('scroll', orientation === undefined ? { child } : { child, orientation })
   },
   divider(): UiTree {
     return frozenNode('divider', {})
@@ -1084,11 +1166,62 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'], 'image')
     return frozenNode('image', props as UiProps)
   },
+  /* embedded remote audio/video playback. The host owns the platform
+     player, controls and codec fallback; plugins supply only the media
+     kind, URL and logical dimensions. */
+  media(props: {
+    kind: unknown
+    url: unknown
+    width?: unknown
+    height?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['kind', 'url', 'width', 'height'], 'media')
+    if (props.kind !== 'audio' && props.kind !== 'video') failure('Invalid_request')
+    return frozenNode('media', props as UiProps)
+  },
   /* host-typeset KaTeX math. display=true uses displayMode; the host
      owns platform rendering and may fall back to source text. */
   math(props: { tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {
     checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'], 'math')
     return frozenNode('math', props as UiProps)
+  },
+  /* Inline rich-text flow: mixed emphasis, internal/external links and
+     inline images wrap as one paragraph-like flow. This is generic content
+     vocabulary, unlike adjacent text/link nodes which are discrete blocks. */
+  richText(props: { runs: readonly UiInlineRun[] } | readonly UiInlineRun[]): UiTree {
+    if (Array.isArray(props)) return frozenNode('rich-text', { runs: props })
+    checkedKeys(props as UiProps, ['runs'], 'rich-text')
+    return frozenNode('rich-text', props as UiProps)
+  },
+  /* Generic drag vocabulary. dropTarget only registers geometry/identity;
+     dragSource owns pointer capture and emits lifecycle edges carrying the
+     source key, pointer coordinates, and the innermost target identity.
+     Plugins compose these primitives for kanban reorder, palettes, resize
+     handles, or any other drag interaction — the host has no domain model. */
+  dropTarget(props: { key: unknown; group: unknown; child: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['key', 'group', 'child'], 'drop-target')
+    return frozenNode('drop-target', props as UiProps)
+  },
+  dragSource(props: {
+    key: unknown
+    group: unknown
+    activationDelayMs?: unknown
+    activationTolerancePx?: unknown
+    child: unknown
+    onDragStart?: (event: UiDragEvent) => unknown
+    onDragOver?: (event: UiDragEvent) => unknown
+    onDrop?: (event: UiDragEvent) => unknown
+    onDragCancel?: (event: UiDragEvent) => unknown
+  }): UiTree {
+    checkedKeys(
+      props as UiProps,
+      ['key', 'group', 'activationDelayMs', 'activationTolerancePx', 'child', 'onDragStart', 'onDragOver', 'onDrop', 'onDragCancel'],
+      'drag-source'
+    )
+    for (const callback of [props.onDragStart, props.onDragOver, props.onDrop, props.onDragCancel]) {
+      if (callback !== undefined && typeof callback !== 'function') failure('Invalid_request')
+    }
+    return frozenNode('drag-source', props as UiProps)
   },
   /* host-rendered outliner block embed: the host renders and edits the
      block with the sidebar machinery — plugins never reimplement block
@@ -1100,8 +1233,8 @@ export const ui = surface({
 })
 
 function registerChromeContribution(
-  kind: 'toolbar' | 'shortcut' | 'command-palette',
-  descriptor: { key: string; label: string; icon?: string; binding?: string },
+  kind: 'toolbar' | 'shortcut' | 'command-palette' | 'block-context-menu',
+  descriptor: { key: string; label: string; icon?: string; text?: string; flip?: boolean; binding?: string },
   handler: () => unknown
 ): Promise<void> {
   if (!activating) return Promise.reject(new PluginError('Unsupported'))
@@ -1126,11 +1259,17 @@ function registerChromeContribution(
     label: copy.label,
   }
   if (typeof copy.icon === 'string') wire.icon = copy.icon
+  if (typeof copy.text === 'string' && copy.text.length > 0 && copy.text.length <= 8)
+    wire.text = copy.text
+  if (copy.flip === true) wire.flip = true
   if (typeof copy.binding === 'string') wire.binding = copy.binding
   return call((host) =>
-    host.registerChrome(data(wire) as Data, (current: QuickjsHost) =>
+    host.registerChrome(data(wire) as Data, (current: QuickjsHost, event?: unknown) =>
       withHost(current, async () => {
-        await handler()
+        /* Invocations that carry a payload (the block-context menu's
+           context block UUID) hand it to the handler as the second
+           callback argument; payload-free kinds leave it undefined. */
+        await (handler as (event?: unknown) => unknown)(event)
         return []
       })
     )
@@ -1177,14 +1316,25 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'settings' | 'theme' | 'graph' | 'key'
+type EventKind = 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
   settings: [],
   theme: [],
   graph: [],
   key: [],
+  network: [],
+  'link-hover': [],
+  'macro-render': [],
 }
-const eventSubscribed: Record<EventKind, boolean> = { settings: false, theme: false, graph: false, key: false }
+const eventSubscribed: Record<EventKind, boolean> = {
+  settings: false,
+  theme: false,
+  graph: false,
+  key: false,
+  network: false,
+  'link-hover': false,
+  'macro-render': false,
+}
 
 function onHostEvent(
   kind: EventKind,
@@ -1206,6 +1356,187 @@ function onHostEvent(
   })
 }
 
+
+const networkMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']
+const forbiddenNetworkHeaders = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'proxy-authorization',
+])
+
+function omitUndefinedNetworkOptions(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const copy = Object.create(Object.getPrototypeOf(value))
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (!descriptor) continue
+    if (
+      typeof key === 'string' &&
+      (key === 'method' || key === 'headers' || key === 'body') &&
+      'value' in descriptor &&
+      descriptor.value === undefined
+    )
+      continue
+    Object.defineProperty(copy, key, descriptor)
+  }
+  return copy
+}
+
+function networkRequest(value: unknown): Data {
+  const copy = data(omitUndefinedNetworkOptions(value))
+  if (!copy || typeof copy !== 'object' || Array.isArray(copy))
+    failure('Invalid_request')
+  const input = copy as Record<string, unknown>
+  for (const key of Object.keys(input)) {
+    if (!['url', 'method', 'headers', 'body'].includes(key))
+      failure('Invalid_request')
+  }
+  const authority =
+    typeof input.url === 'string'
+      ? /^https?:\/\/([^/?#]*)/i.exec(input.url)?.[1]
+      : undefined
+  if (
+    typeof input.url !== 'string' ||
+    authority === undefined ||
+    authority.length === 0 ||
+    !/^[A-Za-z0-9._:[\]-]+$/.test(authority)
+  )
+    failure('Invalid_request')
+  if (bytes(input.url) > 2048) failure('Resource_limit')
+  const method =
+    input.method === undefined ? 'GET' : String(input.method).toUpperCase()
+  if (!networkMethods.includes(method)) failure('Invalid_request')
+  const headers: Record<string, string> = Object.create(null)
+  if (input.headers !== undefined) {
+    if (
+      !input.headers ||
+      typeof input.headers !== 'object' ||
+      Array.isArray(input.headers)
+    )
+      failure('Invalid_request')
+    const entries = Object.entries(input.headers as Record<string, unknown>)
+    if (entries.length > 32) failure('Resource_limit')
+    const seen = new Set<string>()
+    for (const [name, headerValue] of entries) {
+      if (
+        !/^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$/.test(name) ||
+        bytes(name) > 64 ||
+        typeof headerValue !== 'string' ||
+        /[\u0000-\u001f\u007f]/.test(headerValue)
+      )
+        failure('Invalid_request')
+      if (bytes(headerValue) > 2048) failure('Resource_limit')
+      const lower = name.toLowerCase()
+      if (forbiddenNetworkHeaders.has(lower) || seen.has(lower))
+        failure('Invalid_request')
+      seen.add(lower)
+      headers[name] = headerValue
+    }
+  }
+  if (input.body !== undefined) {
+    if (typeof input.body !== 'string') failure('Invalid_request')
+    if (bytes(input.body) > 24 * 1024) failure('Resource_limit')
+  }
+  const wire: Record<string, unknown> = { url: input.url, method, headers }
+  if (typeof input.body === 'string') wire.body = input.body
+  return data(wire)
+}
+
+function networkResponse(value: unknown): NetworkResponse {
+  const copy = data(value)
+  if (!copy || typeof copy !== 'object' || Array.isArray(copy))
+    failure('Invalid_request')
+  const input = copy as Record<string, unknown>
+  if (
+    typeof input.status !== 'number' ||
+    !Number.isInteger(input.status) ||
+    !input.headers ||
+    typeof input.headers !== 'object' ||
+    Array.isArray(input.headers) ||
+    typeof input.body !== 'string'
+  )
+    failure('Invalid_request')
+  return surface({
+    status: input.status,
+    headers: headerSurface(input.headers as Record<string, string>),
+    body: input.body,
+  })
+}
+
+type NetworkStreamHandlerCopy = {
+  onResponse?: NetworkStreamHandlers['onResponse']
+  onChunk?: NetworkStreamHandlers['onChunk']
+  onDone?: NetworkStreamHandlers['onDone']
+  onError?: NetworkStreamHandlers['onError']
+}
+const networkStreams = new Map<number, NetworkStreamHandlerCopy>()
+let networkEventsReady: Promise<void> | null = null
+
+function networkStreamHandlers(value: unknown): NetworkStreamHandlerCopy {
+  if (value === undefined) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    failure('Invalid_request')
+  const input = value as Record<string, unknown>
+  const copy: NetworkStreamHandlerCopy = {}
+  for (const key of Object.keys(input)) {
+    if (!['onResponse', 'onChunk', 'onDone', 'onError'].includes(key))
+      failure('Invalid_request')
+    const handler = input[key]
+    if (typeof handler !== 'function') failure('Invalid_request')
+    if (key === 'onResponse')
+      copy.onResponse = handler as NetworkStreamHandlers['onResponse']
+    else if (key === 'onChunk')
+      copy.onChunk = handler as NetworkStreamHandlers['onChunk']
+    else if (key === 'onDone')
+      copy.onDone = handler as NetworkStreamHandlers['onDone']
+    else copy.onError = handler as NetworkStreamHandlers['onError']
+  }
+  return copy
+}
+
+async function dispatchNetworkStreamEvent(
+  payload: Record<string, unknown>
+): Promise<void> {
+  const streamId = payload.streamId
+  if (typeof streamId !== 'number' || !Number.isInteger(streamId)) return
+  const handlers = networkStreams.get(streamId)
+  if (!handlers) return
+  const type = payload.type
+  if (type === 'response' && handlers.onResponse) {
+    await handlers.onResponse({
+      status: typeof payload.status === 'number' ? payload.status : 0,
+      headers: headerSurface(
+        (payload.headers || {}) as Record<string, string>
+      ),
+    })
+  } else if (type === 'chunk' && handlers.onChunk) {
+    await handlers.onChunk(typeof payload.chunk === 'string' ? payload.chunk : '')
+  } else if (type === 'done') {
+    networkStreams.delete(streamId)
+    if (handlers.onDone) await handlers.onDone({ truncated: payload.truncated === true })
+  } else if (type === 'error') {
+    networkStreams.delete(streamId)
+    if (handlers.onError) {
+      await handlers.onError({
+        error:
+          typeof payload.error === 'string'
+            ? payload.error
+            : 'network request failed',
+      })
+    }
+  }
+}
+
+function ensureNetworkEvents(): Promise<void> {
+  if (!networkEventsReady) {
+    networkEventsReady = onHostEvent('network', (payload) =>
+      dispatchNetworkStreamEvent(payload)
+    )
+  }
+  return networkEventsReady
+}
 
 async function registerSurfaceWithKind(
   kind: 'panel' | 'popup',
@@ -1260,6 +1591,12 @@ export const logseq = surface({
     return info
   },
   Editor: surface({
+    /* Inline macro renderer occurrence input. Payload: slot, name,
+       arguments, blockUuid. The plugin responds by pushing a declarative
+       tree to the supplied slot key. */
+    onMacroRenderer(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('macro-render', handler)
+    },
     /* semantic editor decoration: bullet threading visuals are rendered
        by the host outliner; the plugin only supplies configuration.
        Width in px, color any CSS color — both optional, host theme
@@ -1517,10 +1854,19 @@ export const logseq = surface({
       const key = identity(value)
       return call((host) => host.getPageLinkedReferences(key))
     },
+    /* Activation-time block context-menu contribution. The host supplies
+       the menu item label; invocation receives the context block UUID. */
+    registerBlockContextMenuItem(
+      descriptor: { key: string; label: string },
+      handler: (event: { blockUuid: string; occurrenceId?: string }) => unknown
+    ): Promise<void> {
+      return registerChromeContribution('block-context-menu', descriptor, handler as () => unknown)
+    },
   }),
   DB: surface({
     q: datascriptQuery,
     datascriptQuery,
+    querySimple,
   }),
   state,
   ui,
@@ -1571,7 +1917,71 @@ export const logseq = surface({
       return call((host) => host.updateSetting(key, copy))
     },
   }),
+  Network: surface({
+    /* Host-mediated non-streaming fetch. The request is performed inside the
+       current invocation and is therefore intentionally short-timeout and
+       small-response; use fetchStream for LLM-length or incremental output. */
+    async fetch(request: NetworkRequest): Promise<NetworkResponse> {
+      const wire = networkRequest(request)
+      return networkResponse(await call((host) => host.networkFetch(wire)))
+    },
+    /* Start a host-owned streaming request. The returned promise resolves
+       when the host accepts and registers the stream, not when the response
+       finishes. Response/chunk/done/error notifications arrive as later
+       network event invocations after the initiating invocation retires. */
+    async fetchStream(
+      request: NetworkRequest,
+      handlers: NetworkStreamHandlers = {}
+    ): Promise<NetworkStreamHandle> {
+      const wire = networkRequest(request)
+      const callbacks = networkStreamHandlers(handlers)
+      await ensureNetworkEvents()
+      const reply = data(await call((host) => host.networkFetchStream(wire)))
+      if (
+        !reply ||
+        typeof reply !== 'object' ||
+        Array.isArray(reply) ||
+        typeof (reply as Record<string, unknown>).streamId !== 'number' ||
+        !Number.isInteger(
+          (reply as Record<string, unknown>).streamId as number
+        )
+      )
+        failure('Invalid_request')
+      const streamId = (reply as Record<string, unknown>).streamId as number
+      networkStreams.set(streamId, callbacks)
+      return surface({
+        streamId,
+        async cancel() {
+          networkStreams.delete(streamId)
+          await call((host) => host.networkCancelStream(streamId))
+        },
+      })
+    },
+  }),
   UI: surface({
+    /* Write plain text to the host clipboard. The host owns clipboard
+       permission/policy; the plugin only supplies text. */
+    async writeClipboardText(text: string): Promise<void> {
+      if (typeof text !== 'string') failure('Invalid_request')
+      await call((host) => host.writeClipboardText(text))
+    },
+    /* Show a host notification and resolve with its notification key.
+       Severity is closed host vocabulary rather than arbitrary styling. */
+    async showMsg(
+      message: string,
+      status?: 'success' | 'warning' | 'error',
+      _opts?: { key?: string; timeout?: number }
+    ): Promise<string> {
+      const severity = status === undefined ? 'success' : status
+      if (
+        typeof message !== 'string' ||
+        !['success', 'warning', 'error'].includes(severity)
+      )
+        failure('Invalid_request')
+      const value = await call((host) => host.showToast(message, severity))
+      const copy = data(value) as Record<string, unknown>
+      return typeof copy.key === 'string' ? copy.key : ''
+    },
     registerPanel(descriptor: UiSurfaceDescriptor): Promise<void> {
       if (!activating) return Promise.reject(new PluginError('Unsupported'))
       const copy = data(descriptor)
@@ -1619,6 +2029,23 @@ export const logseq = surface({
     async setPopupVisible(key: string, visible: boolean): Promise<void> {
       if (typeof key !== 'string' || typeof visible !== 'boolean') failure('Invalid_request')
       await call((host) => host.setSurfaceVisible(key, visible))
+    },
+    /* Anchor a popup surface to a viewport rect. Passing null clears the
+       explicit anchor and restores the surface's normal toolbar/cover
+       placement. The rect is input geometry, not a layout channel. */
+    async setPopupAnchor(
+      key: string,
+      anchor: { x: number; y: number; width: number; height: number } | null
+    ): Promise<void> {
+      if (typeof key !== 'string') failure('Invalid_request')
+      if (anchor !== null) {
+        if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) failure('Invalid_request')
+        for (const field of ['x', 'y', 'width', 'height'] as const) {
+          if (typeof anchor[field] !== 'number' || !Number.isFinite(anchor[field])) failure('Invalid_request')
+        }
+        if (anchor.width < 0 || anchor.height < 0) failure('Invalid_request')
+      }
+      await call((host) => host.setSurfaceAnchor(key, anchor as unknown as Data))
     },
     /* Ask the host to rasterize the live canvas inside one of this
        plugin's declarative surfaces and offer the PNG through the host's
@@ -1678,10 +2105,13 @@ export const logseq = surface({
        lifecycle as editor commands: the callback slot is stashed by the
        host and fired when the toolbar item is clicked or the shortcut
        is pressed. Icons are semantic names from the host icon set, not
-       arbitrary assets; shortcut bindings follow the modifiers+key
+       arbitrary assets; `text` substitutes a short text glyph for the
+       vector icon (mutually exclusive with `icon`), and `flip` mirrors
+       the icon horizontally for contributions whose original asset was
+       CSS-flipped. Shortcut bindings follow the modifiers+key
        grammar and lose to host-reserved bindings. */
     registerToolbarItem(
-      descriptor: { key: string; label: string; icon?: string },
+      descriptor: { key: string; label: string; icon?: string; text?: string; flip?: boolean },
       handler: () => unknown
     ): Promise<void> {
       return registerChromeContribution('toolbar', descriptor, handler)
@@ -1713,6 +2143,11 @@ export const logseq = surface({
     },
     onGraphChanged(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
       return onHostEvent('graph', handler)
+    },
+    /* Debounced external-link hover input. Payload: phase, url, text,
+       and viewport rect. Host timing is part of the input primitive. */
+    onLinkHover(handler: (payload: Record<string, unknown>) => unknown): Promise<void> {
+      return onHostEvent('link-hover', handler)
     },
     /* Host projection: graph identity and user preferences the host
        chooses to expose. `preferences.themeMode` is 'light' or 'dark'
@@ -1776,6 +2211,35 @@ Object.defineProperty(globalThis, 'console', {
   }),
 })
 
+async function drainHostContinuations(): Promise<void> {
+  for (;;) {
+    /* Pending tracks the lifetime of host round-trips, never their
+       fulfillment value: a plugin may deliberately catch a typed host
+       rejection (for example a network stream concurrency limit) and
+       continue. Awaiting the raw promises here would rethrow that already
+       handled rejection in the invocation itself and needlessly close the
+       runtime as Resource_limit. */
+    while (pending.size) await Promise.allSettled([...pending])
+    /* A fire-and-forget async handler can cross already-resolved or plain
+       JavaScript promises before its next host call (fetchStream does this
+       once its network subscription already exists). Those intermediate
+       microtasks are invisible to `pending`. Yield a bounded number of
+       microtask turns after the host set drains so such a continuation can
+       reopen the invocation; the cap keeps a host-free endless chain from
+       pinning the activation. */
+    let reopened = false
+    for (let turn = 0; turn < 8; turn++) {
+      await Promise.resolve()
+      if (pending.size) {
+        reopened = true
+        break
+      }
+    }
+    if (!reopened) return
+  }
+}
+
+
 async function withHost<T>(
   host: QuickjsHost,
   action: () => Promise<T>
@@ -1784,7 +2248,7 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
-    while (pending.size) await Promise.all([...pending])
+    await drainHostContinuations()
     return result
   } finally {
     try {
@@ -1826,7 +2290,7 @@ export async function activate(host: QuickjsHost): Promise<[]> {
         )
       }
       await Promise.all(initializers)
-      while (pending.size) await Promise.all([...pending])
+      await drainHostContinuations()
       return []
     })
   } catch (error) {

@@ -1497,7 +1497,7 @@ let cycle_todo uuid =
 let toggle_own_list uuid caret =
   let has =
     match S.find uuid with
-    | Some b -> b.Model.block_order_list <> None
+    | Some b -> A.ordered_block b
     | None -> false
   in
   prop_batch ~caret uuid
@@ -1506,27 +1506,21 @@ let toggle_own_list uuid caret =
        else Ops.set_block_property uuid "logseq.property/order-list-type"
               (W.String "number")) ]
 
-(* cljs toggle-blocks-as-own-order-list!: any child ordered -> remove all,
-   else set all children. Children are read fresh from the worker — the
-   model tree can lag a just-applied indent. *)
+(* Read children fresh because the rendered tree can lag a structural edit. *)
 let toggle_children_list uuid caret =
   match (Runtime.model ()).Model.repo with
   | None -> ()
   | Some repo ->
       ignore
         (let* kids = Sdk_write.children_of repo uuid in
-        let ordered u =
-          match W.get u "logseq.property/order-list-type" with
-          | Some (W.Nil | W.Bool false) | None -> false
-          | Some _ -> true
-        in
-        let has_ordered = List.exists ordered kids in
+        let ordered u = Decode.order_list_type_of_wire u = Some "number" in
+        let all_ordered = List.for_all ordered kids in
         let ops =
           List.filter_map
             (fun k ->
               Option.map
                 (fun u ->
-                  if has_ordered
+                  if all_ordered
                   then
                     Ops.remove_block_property u
                       "logseq.property/order-list-type"
@@ -1571,7 +1565,7 @@ let run_editor_cmd uuid command from to_ =
          splice above regardless of whether a file gets chosen *)
       ignore
         (Editor_cmds.run ~scope:(S.interaction_scope ()) ~command
-           ~block:(Some uuid) ~value:None)
+           ~block:(Some uuid) ~value:None ~occurrence_id:None ~occurrence_type:None)
   | "scheduled" ->
       open_cal (Cal_prop ("logseq.property/scheduled", "")) uuid caret
   | "deadline" ->
@@ -1613,7 +1607,7 @@ let run_editor_cmd uuid command from to_ =
             (W.Keyword "logseq.property/empty-placeholder")
         else
           set_closed_prop ~caret uuid "logseq.property/priority" s)
-      else ignore (Editor_cmds.run ~scope:(S.interaction_scope ()) ~command ~block:None ~value:None)
+      else ignore (Editor_cmds.run ~scope:(S.interaction_scope ()) ~command ~block:None ~value:None ~occurrence_id:None ~occurrence_type:None)
 
 let on_command (ev : Ui_services.ev) =
   if S.ready () then
@@ -1670,11 +1664,13 @@ let on_command (ev : Ui_services.ev) =
             | _ ->
                 ignore
                   (Editor_cmds.run ~scope ~command ~block:(Some uuid)
-                     ~value:(detail_str ev "value")))
+                     ~value:(detail_str ev "value")
+                     ~occurrence_id:(detail_str ev "occurrenceId")
+                     ~occurrence_type:(detail_str ev "occurrenceType")))
         | _, _, None ->
             ignore
               (Editor_cmds.run ~scope ~command ~block:None
-                 ~value:(detail_str ev "value")))
+                 ~value:(detail_str ev "value") ~occurrence_id:None ~occurrence_type:None))
 
 let run_configured_ui (checkpoint : Popups_state.configured_checkpoint) ~current action =
   let uuid = checkpoint.configured_uuid and caret = checkpoint.configured_caret in

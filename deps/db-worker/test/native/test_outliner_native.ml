@@ -4471,6 +4471,33 @@ let test_copy_paste_links_nested_asset () =
          && outline_child_titles (entity_by_uuid_exn conn (uuid_of asset)) = [ "Caption" ])
   | _ -> Alcotest.fail "expected two asset links under the copied parent"
 
+let test_copied_asset_list_style_is_independent_of_source () =
+  let attr = "logseq.property/order-list-type" in
+  List.iter (fun numbered ->
+    let conn, find, asset = copy_paste_asset_fixture [] in
+    let target = find "Target" in
+    let number block =
+      Outliner_property.set_block_property conn
+        (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid (uuid_of block) ])
+        attr (Wire.String "number") in
+    number target;
+    if not numbered then number asset;
+    let source = entity_by_uuid_exn conn (uuid_of asset) in
+    let snapshot = List.hd (copied_blocks_for (db_of conn) source true) |> fun block ->
+      if numbered then Block_map.put block attr (String "number")
+      else Block_map.dissoc block [attr] in
+    insert_blocks_bang conn [snapshot] (target_bm target)
+      ~opts:{ Outliner_core.default_insert_opts with sibling = true; inherit_list_type = false;
+              outliner_op = Some "paste" } ();
+    let dest = Option.get (find_page conn "Destination") in
+    let copy = List.find (fun b -> Ldb.value b "block/link" <> None) (Ldb.get_children dest) in
+    check "paste uses the asset's copied list type" (Plain_value.order_list_type copy =
+      if numbered then Some "number" else None);
+    if numbered then
+      check "the pasted asset takes its destination ordinal"
+        (Plain_value.order_list_index copy "number" = Some (Wire.Int 2)))
+    [true; false]
+
 let test_copy_paste_skips_unavailable_asset () =
   List.iter (fun permanently_delete ->
       let url = "https://example.com/image.png" in
@@ -4616,6 +4643,8 @@ let copy_paste_cases : unit Alcotest.test_case list =
     Alcotest.test_case "undo-restore-keeps-live-child-uuid" `Quick test_undo_restore_keeps_live_child_uuid;
     Alcotest.test_case "paste-page-entity-links-to-existing-page" `Quick test_paste_page_entity_links_to_existing_page;
     Alcotest.test_case "paste-copied-blocks-consumes-empty-target" `Quick test_paste_copied_blocks_consumes_empty_target;
+    Alcotest.test_case "copied-asset-list-style-is-independent-of-source" `Quick
+      test_copied_asset_list_style_is_independent_of_source;
     Alcotest.test_case "copy-paste-links-nested-asset" `Quick test_copy_paste_links_nested_asset
   ; Alcotest.test_case "copy-paste-skips-unavailable-asset" `Quick
       test_copy_paste_skips_unavailable_asset
@@ -6521,8 +6550,28 @@ let test_delete_inverse_includes_property_value_children () =
   check "restore payload includes the property-value child"
     (List.mem value_uuid insert_uuids)
 
+let test_undo_restores_a_bullet_between_numbered_lists () =
+  let attr = "logseq.property/order-list-type" in
+  let conn = create_conn_with_blocks
+      ~pages_and_blocks:[{page = {default_page with pg_title = Some "Ordered"};
+        blocks = List.map (fun title -> {default_block with b_title = Some title})
+          ["First"; "Separator"; "Second"]}] () in
+  List.iter (fun title ->
+    let block = find_block conn title in
+    Outliner_property.set_block_property conn
+      (Wire.Array [Wire.Keyword "block/uuid"; Wire.Uuid (uuid_of block)])
+      attr (Wire.String "number")) ["First"; "Second"];
+  let separator = find_block conn "Separator" in
+  ignore (undo_delete_blocks_bang conn separator);
+  check "undo restores the bullet without inheriting list style"
+    (Plain_value.order_list_type (entity_by_uuid_exn conn (uuid_of separator)) = None);
+  check "the ordered list after the restored bullet starts at one"
+    (Plain_value.order_list_index (find_block conn "Second") "number" = Some (Wire.Int 1))
+
 let cut_paste_undo_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "undo-delete-restores-all-property-types" `Quick test_undo_delete_restores_all_property_types;
+    Alcotest.test_case "undo-restores-a-bullet-between-numbered-lists" `Quick
+      test_undo_restores_a_bullet_between_numbered_lists;
     Alcotest.test_case "delete-inverse-includes-property-value-children" `Quick test_delete_inverse_includes_property_value_children ]
 
 (* ========== src/test/logseq/outliner/page_updated_at_test.cljs ==========

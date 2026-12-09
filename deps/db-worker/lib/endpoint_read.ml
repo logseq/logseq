@@ -204,8 +204,12 @@ let get_block_immediate_children args =
                 entity db (Lookup_ref ("block/uuid", Uuid uuid))
               with
               | Some parent ->
-                  Wire.Array
-                    (List.map Ds_wire.entity_map_wire (Ldb.get_children parent))
+                  let child_wire child =
+                    let wire = Ds_wire.entity_map_wire child in
+                    match Plain_value.order_list_type child with
+                    | Some label -> Cljs_map.assoc wire "block.temp/order-list-type" (Wire.String label)
+                    | None -> wire in
+                  Wire.Array (List.map child_wire (Ldb.get_children parent))
               | None -> Wire.Array [])
          | None -> Wire.Array []))
 
@@ -888,6 +892,7 @@ let get_page_block_index db (ref_t : Wire.t) (initial_limit : Wire.t) : Wire.t =
         ; gb_root_render_data = false
         ; gb_include_collapsed_children = false
         ; gb_include_property_block = false
+        ; gb_show_empty_and_hidden_properties = false
         }
       in
       let block_of eid =

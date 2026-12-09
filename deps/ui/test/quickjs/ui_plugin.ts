@@ -24,8 +24,10 @@ void logseq.ready(async () => {
     }
   )
   await logseq.App.registerShortcut(
-    { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'mod+shift+k' },
-    () => []
+    { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'ctrl+alt+a' },
+    () => {
+      text.value = 'shortcut'
+    }
   )
   const events = logseq.state('none')
   /* a repeating kind must still re-render: append a sequence number so
@@ -48,6 +50,29 @@ void logseq.ready(async () => {
   await logseq.App.onGraphChanged(() => {
     sequence += 1
     events.value = 'graph' + String(sequence)
+  })
+  await logseq.App.onLinkHover(async (payload) => {
+    sequence += 1
+    const prefix = 'hover:' + String(payload.phase ?? '') + ':' + String(payload.url ?? '')
+    if (payload.phase !== 'enter') {
+      events.value = prefix
+      return
+    }
+    try {
+      const response = await logseq.Network.fetch({ url: String(payload.url ?? ''), method: 'GET' })
+      events.value = prefix + ':status:' + String(response.status) + ':' + response.headers['content-type']
+    } catch (error) {
+      events.value = prefix + ':error:' + String((error as { message?: unknown }).message ?? error)
+    }
+  })
+  await logseq.Editor.onMacroRenderer(async (payload) => {
+    const slot = String(payload.slot ?? '')
+    const args = Array.isArray(payload.arguments) ? payload.arguments.map(String) : []
+    if (!slot || !args[0]?.startsWith(':linkpreview')) return
+    await logseq.UI.setTree(slot, ui.row({ width: 400, height: 80 }, [
+      ui.image({ url: 'https://example.com/cover.png', alt: 'cover', width: 16, height: 16 }),
+      ui.text('macro:' + String(args[1] ?? '')),
+    ]) as never)
   })
   const count = logseq.state(0)
   const text = logseq.state('')

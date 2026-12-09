@@ -4063,7 +4063,9 @@ let () = with_test_entry (fun () ->
   let listeners = Hashtbl.copy Platform.window_listeners
   and captures = Hashtbl.copy Platform.capture_listeners in
   let viewport = ref (1280.,720.) in
+  let saved_performance = (Option.get (Ui_services.native_performance ())).current () in
   Fun.protect ~finally:(fun () ->
+    Platform.update_native_performance saved_performance;
     Editor_state.st:=previous_editor;Editor_state.field_sigs_opt:=previous_fields;
     Sidebar_state.st_ref:=previous_sidebar;
     Sidebar_state.model_signal:=previous_model_signal;Runtime.read_model:=previous_read;
@@ -4073,9 +4075,11 @@ let () = with_test_entry (fun () ->
     Hashtbl.clear Platform.capture_listeners;Hashtbl.iter (Hashtbl.replace Platform.capture_listeners) captures;
     List.iter (fun (key,value) -> match value with
       | Some value -> Ui_services.storage_set key value | None -> Ui_services.storage_remove key) saved_storage) (fun () ->
+    Platform.update_native_performance {Ui_services.fps=Measured 60.;panel_open=false};
     List.iter (fun scale -> List.iter (fun width ->
       List.iter Ui_services.storage_remove keys;
       let mount width =
+        Platform.update_native_performance {Ui_services.fps=Measured 60.;panel_open=false};
         viewport:=width,720.;Host.set_window_size width 720.;
         reset_view_state ();
         Sidebar_state.st_ref:=None;Sidebar_state.model_signal:=None;
@@ -4196,9 +4200,10 @@ let () = with_test_entry (fun () ->
              apply (A.handle surface (W.Input.Button_up (fst !viewport-.20.,600.,W.Input.Left,W.Input.mods_none)));
              expect "Dragging off the native metrics button must cancel its press" (!requests=[]));
            publish Unavailable false;
-           expect "A missing presentation sample must remain explicitly unavailable"
-             (List.exists (fun id -> Lui_store.string_prop store id "text"=Some "n/a FPS")
-                (Lui_store.preorder store))
+           expect "A missing presentation sample must hide the native performance control"
+             (not (List.exists (fun id ->
+                    Lui_store.string_prop store id "accessibility-identifier"=Some "native-performance-toggle")
+                    (Lui_store.preorder store)))
          | _ -> ());
         Lui_host.set_reduced_motion (A.host surface) false;
         Lui_host.tick (A.host surface) ~now:0.;
@@ -15059,17 +15064,26 @@ let () = with_test_entry (fun () ->
   and old_width=Host.inner_width () and old_height=Host.inner_height () in
   let keys=["ls-left-sidebar-width-px";"ls-left-sidebar-width";"ls-right-sidebar-width"] in
   let storage=List.map (fun key -> key,Ui_services.storage_get key) keys in
-  let listeners=Hashtbl.copy Platform.window_listeners and captures=Hashtbl.copy Platform.capture_listeners in
+  let listeners=Hashtbl.copy Platform.window_listeners and captures=Hashtbl.copy Platform.capture_listeners
+  and old_performance=(Option.get (Ui_services.native_performance ())).current () in
   let failures=ref [] in
   let expect message condition=if not condition then failures:=message::!failures in
+  let saved_performance=(Option.get (Ui_services.native_performance ())).current () in
   Fun.protect ~finally:(fun () ->
+    Platform.update_native_performance saved_performance;
     Runtime.read_model:=old_read;Runtime.app_send:=old_send;Runtime.app_flush:=old_flush;
     Sidebar_state.st_ref:=old_sidebar;Sidebar_state.model_signal:=old_signal;
     Host.set_window_size old_width old_height;
     Hashtbl.clear Platform.window_listeners;Hashtbl.iter (Hashtbl.replace Platform.window_listeners) listeners;
     Hashtbl.clear Platform.capture_listeners;Hashtbl.iter (Hashtbl.replace Platform.capture_listeners) captures;
+    Platform.update_native_performance old_performance;
     List.iter (fun (key,value) -> match value with Some value -> Ui_services.storage_set key value
       | None -> Ui_services.storage_remove key) storage) (fun () ->
+    (* The harness drives no render loop, so the presentation sample would
+       stay Unavailable and the diagnostics strip would hide itself. Publish
+       the idle sample a Metal host rests in: this suite profiles macOS, and
+       the shell geometry contract under test is the visible status row. *)
+    Platform.update_native_performance {Ui_services.fps=Ui_services.Idle;panel_open=false};
     List.iter (fun scale -> List.iter (fun route ->
       List.iter Ui_services.storage_remove keys;
       reset_view_state ();

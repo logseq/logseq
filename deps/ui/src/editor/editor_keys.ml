@@ -648,6 +648,20 @@ let visual_line_key (key : Edit_model.key_event) =
    produces: buffer ops build it with pure Edit_model transforms, ops
    outside the buffer run their side effect and return [m]; keys the
    layer doesn't own fall through to Edit_input.handle *)
+(* the hardcoded editing-mode zoom default survives only while the
+   customizable zoom-in binding still carries a mod+. chord — binding
+   table entries are already canonical *)
+let zoom_in_binding_live () =
+  match Keymap_data.effective_shortcut "editor/zoom-in" with
+  | Commands_data.Binds bindings ->
+      List.exists
+        (fun binding ->
+          List.exists
+            (fun chord -> chord = "mod+." || chord = "mod+shift+.")
+            (String.split_on_char ' ' binding))
+        bindings
+  | _ -> false
+
 let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
     (kev : Edit_model.key_event) (m : Edit_model.t) =
   let key = kev.Edit_model.key in
@@ -812,8 +826,13 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             Popups_state.emit_cmd "add-property"
               [ "block", Json.String uuid ];
             m
-        | "." when meta ->
-            (* editor/zoom-in: meta+. and meta+shift+. both zoom *)
+        | "." when (meta || ctrl) && zoom_in_binding_live () ->
+            (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
+               non-mac ctrl is the primary modifier and does not fold
+               into meta inside the editing keymap. The case is a
+               hardcoded default: it must die when the user customizes
+               the binding away, same as the chord layer's
+               blocked_default. *)
             A.zoom_to uuid;
             m
         | "a" when meta && shift ->
@@ -1474,6 +1493,20 @@ let is_other_block_editor uuid target =
 (* Keep editing the mounted buffer during an optimistic splice. Only
    structural operations that join the same commit queue can bypass its
    ordered replay path. *)
+let number_prefix = "1. "
+
+let starts_numbered_list uuid (model : Edit_model.t) inserted =
+  let lo, _ = A.sel_span_of model in
+  let size = String.length number_prefix in
+  lo < size && String.length inserted >= size - lo
+  && not (String.starts_with ~prefix:number_prefix model.source)
+  && String.sub model.source 0 lo ^ String.sub inserted 0 (size - lo) = number_prefix
+  && match S.editing (), S.find uuid with
+     | Some editing, Some block ->
+         not (S.is_draft editing || Edit_model.composing model
+              || A.ordered_block block || Outliner_ops.is_source_block block)
+     | _ -> false
+
 let local_input_during_split uuid ev =
   match S.editing () with
   | Some e when e.S.uuid = uuid ->
@@ -1481,7 +1514,8 @@ let local_input_during_split uuid ev =
       let lo, hi = A.sel_span_of m in
       let len = String.length m.Edit_model.source in
       (match ev with
-       | Edit_input.Insert _ | Edit_input.Delete _ | Edit_input.Composition _
+       | Edit_input.Insert text -> not (starts_numbered_list uuid m text)
+       | Edit_input.Delete _ | Edit_input.Composition _
        | Edit_input.Pointer _ | Edit_input.Dblclick _ -> true
        | Edit_input.Key (k, _) ->
            (match k.Edit_model.key with
@@ -1870,6 +1904,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     if local then false else
     match ev with
     | Edit_input.Focus | Edit_input.Blur -> false
+    | Edit_input.Insert text when Option.fold ~none:false
+        ~some:(fun e -> starts_numbered_list uuid e.S.model text) before -> true
     | (Edit_input.Insert _ | Edit_input.Composition _
       | Edit_input.Pointer _ | Edit_input.Dblclick _) as ev' -> (
         match S.editing () with
@@ -1976,6 +2012,16 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             if paired != m0 then paired else Edit_input.handle ~route ~conduit m0 ev
         | _ -> Edit_input.handle ~route ~conduit m0 ev
       in
+      let numbered = match ev with
+        | Edit_input.Insert text -> starts_numbered_list uuid m0 text
+        | _ -> false in
+      let m' =
+        if not numbered then m'
+        else
+          let width = String.length number_prefix in
+          let source = String.sub m'.source width (String.length m'.source - width) in
+          let caret = max 0 (m'.caret - width) in
+          Edit_model.select ~anchor:caret ~focus:caret (Edit_model.set_source m' source) in
       (match !vertical_outcome, vertical_retry, !pending_vertical with
        | Vertical_noop, true, Some p when p.vr_active ->
            p.vr_phase <- Vnoop
@@ -2012,29 +2058,13 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          model — republishing m' here would push the stale buffer back
          over the committed merge *)
       A.update_model uuid (fun m_cur -> if m_cur == e.S.model then m' else m_cur);
-      (* cljs handle-last-input: typing the complete markdown ordered-list
-         opener converts the block instead of keeping the literal marker.
-         Clear the buffer optimistically and save the empty title together
-         with the list property so the worker never commits "1. ". *)
-      (match ev with
-       | Edit_input.Insert inserted
-         when m'.Edit_model.source = "1. "
-              && String.length inserted > 0
-              && inserted.[String.length inserted - 1] = ' ' -> (
-           match S.find uuid with
-           | Some block when not (A.ordered_block block || Outliner_ops.is_source_block block) ->
-               A.update_model uuid (fun m ->
-                 Edit_model.select ~anchor:0 ~focus:0
-                   (Edit_model.set_source m ""));
-               ignore
-                 (Outliner_ops.apply_parsed_and_refresh
-                    ~rest:
-                      [ Outliner_ops.set_block_property uuid
-                          "logseq.property/order-list-type"
-                          (Wire.String "number") ]
-                    [ uuid, "" ])
-           | _ -> ())
-       | _ -> ());
+      if numbered then begin
+        Option.iter Outliner_ops.release_save (Outliner_ops.take_pending_save_for uuid);
+        A.with_focus_after ~restore:(Some e) uuid m'.caret
+          (Outliner_ops.apply_parsed_and_refresh
+             ~rest:[Outliner_ops.set_block_property uuid "logseq.property/order-list-type" (Wire.String "number")]
+             [uuid, m'.source])
+      end;
       (match ev, S.editing () with
        | Edit_input.Key
            ({ Edit_model.key = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
@@ -2065,7 +2095,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
            start_vertical uuid e.S.scope e.S.epoch ev m0.Edit_model.caret
        | _ -> ());
       if m'.Edit_model.source <> m0.source then begin
-        if not (S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
+        if not (numbered || S.is_draft e) then Outliner_ops.schedule_save uuid m'.Edit_model.source;
         Popups_state.on_model_input ~before:m0 ~deleted:
           (match ev with
            | Edit_input.Delete _
@@ -3070,7 +3100,9 @@ let on_mousedown (ev : Ui_services.ev) =
             else if not (A.draft_contains_target ev.Ui_services.target) then begin
               (* A native press can open an editor before its queued
                  mousedown reaches this handler. Keep the editor opened by
-                 that same control, including the matching field occurrence. *)
+                 that same control, including the add-block row whose whole
+                 purpose is to stage the new editing surface and the matching
+                 field occurrence. *)
               let activating_editor =
                 match S.editing () with
                 | None -> false
@@ -3080,8 +3112,9 @@ let on_mousedown (ev : Ui_services.ev) =
                       | Some el -> el.Ui_services.attr attr = Some value
                       | None -> false
                     in
-                    (matches ".block-content" "data-blockid" e.S.uuid
-                       && matches ".block-content" "data-edit-scope" e.S.scope)
+                    closest ".block-add-button" ev.Ui_services.target <> None
+                    || (matches ".block-content" "data-blockid" e.S.uuid
+                        && matches ".block-content" "data-edit-scope" e.S.scope)
                     || matches ".ls-comments-label" "data-area-uuid" e.S.uuid
                     || matches "[data-field-editor-scope]" "data-field-editor-scope" e.S.scope
               in

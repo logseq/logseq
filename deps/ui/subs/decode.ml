@@ -96,9 +96,9 @@ let nest_get_blocks (pair : Wire.t) : Wire.t option =
 ;;
 
 let order_list_type_of_wire (w : Wire.t) : string option =
-  match prop_label w "logseq.property/order-list-type" with
-  | Some s -> Some (String.lowercase_ascii s)
-  | None -> None
+  match Wire.map_get_string w "block.temp/order-list-type" with
+  | Some _ as label -> label
+  | None -> Option.map String.lowercase_ascii (prop_label w "logseq.property/order-list-type")
 ;;
 
 (* block.temp/reactions — raw {emoji-id} entity maps grouped by emoji
@@ -379,6 +379,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   ; block_order_list = order_list
   ; block_order_index =
       (match order_list with Some _ -> Some order_index | None -> None)
+  ; block_order_marker = Wire.map_get_string w "block.temp/order-list-index"
   ; block_order =
       Option.bind (Wire.get w "block/order") order_str_of_wire
   ; block_code_lang = prop_label w "logseq.property.code/lang"

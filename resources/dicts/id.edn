@@ -325,7 +325,6 @@
  :command.go/electron-jump-to-the-previous "Lompat ke pencocokan sebelumnya dengan pencarian di bilah Temukan Anda"
  :command.go/flashcards "Alihkan kartu flash"
  :command.go/forward "Maju"
- :command.go/graph-view "Buka tampilan grafik"
  :command.go/home "Buka beranda"
  :command.go/journals "Buka jurnal"
  :command.go/keyboard-shortcuts "Buka pintasan keyboard"
@@ -682,7 +681,6 @@
  :graph/leave-confirm-desc "Apakah Anda yakin ingin meninggalkan graf ini?"
  :graph/leave-error "Gagal meninggalkan grafik"
  :graph/left "Ditinggalkan"
- :graph/link-count "{1} tautan"
  :graph/local-graphs "Grafik lokal:"
  :graph/name-placeholder "nama graf Anda"
  :graph/preparing "menyiapkan"
@@ -704,7 +702,6 @@
  :graph.diagnostics/client-ops-export-success "Client ops SQLite diekspor: {1}.sqlite"
  :graph.diagnostics/no-graph-warning "Grafik tidak ditemukan."
 
- :graph.page/title "Grafik halaman"
 
  :graph.switch/add-graph-action "Ya, tambahkan grafik lain"
  :graph.switch/empty-desc "Tidak ada grafik yang cocok. Apakah Anda ingin menambahkan yang lain?"
@@ -966,7 +963,6 @@
  :nav/cannot-go-to-internal-page "Tidak dapat membuka halaman internal"
  :nav/flashcards "Kartu flash"
  :nav/graph "Grafik"
- :nav/graph-view "Tampilan grafik"
  :nav/help "Bantuan"
  :nav/home "Beranda"
  :nav/invalid-jump-error "Lompatan tidak valid"

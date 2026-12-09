@@ -176,7 +176,7 @@ let test_editor_cmds () =
   Shared_scenarios_editor_cmds.run
     { Shared_scenarios_editor_cmds.check = check
     ; run = (fun ~command ~block ~value ->
-          outcome_tag (Editor_cmds.run ~scope:(Editor_state.interaction_scope ()) ~command ~block ~value))
+          outcome_tag (Editor_cmds.run ~scope:(Editor_state.interaction_scope ()) ~command ~block ~value ~occurrence_id:None ~occurrence_type:None))
     ; (* deferred worker-fed ops ride deeper promise chains (title parse,
          op resolve, apply) — give the drain enough microtask ticks, then
          restore the swapped model reader + worker and report *)
@@ -2131,10 +2131,11 @@ let test_cmdk_groups () =
     (match fresh with
      | c :: _ -> c.Cmdk_services.id = "ui/toggle-wide-mode"
      | [] -> false);
-  check "palette lists go/graph-view"
-    (List.exists
-       (fun (c : Cmdk_services.cmd) -> c.id = "go/graph-view")
-       fresh);
+  check "palette omits removed go/graph-view"
+    (not
+       (List.exists
+          (fun (c : Cmdk_services.cmd) -> c.id = "go/graph-view")
+          fresh));
   Cmdk_state.dispatch_id "go/search-themes";
   Cmdk_state.dispatch_id "go/search-in-page";
   let after_shortcuts = Cmdk_state.command_table () in
@@ -3915,14 +3916,18 @@ let test_editor_actions () =
   let ordered = Option.get (Editor_state.find "top") in
   let unordered = Option.get (Editor_state.find "p1") in
   let top_level = lazy (Some (None, 0)) in
+  let numbered_parent = {ordered with Model.block_children = [ordered; ordered]} in
+  let nested index = lazy (Some (Some numbered_parent, index)) in
   check "drop_own_order_list ok"
-    (Editor_actions.drop_own_order_list ordered "  " top_level);
-  check "drop_own_order_list parent ordered"
-    (not (Editor_actions.drop_own_order_list ordered "  " (lazy (Some (Some ordered, 0)))));
+    (Editor_actions.drop_own_order_list "top" ordered "  " top_level);
+  check "a trailing empty numbered child can outdent"
+    (not (Editor_actions.drop_own_order_list "top" ordered "  " (nested 1)));
+  check "an empty numbered child before another item exits the list in place"
+    (Editor_actions.drop_own_order_list "top" ordered "  " (nested 0));
   check "drop_own_order_list nonempty"
-    (not (Editor_actions.drop_own_order_list ordered "text" top_level));
+    (not (Editor_actions.drop_own_order_list "top" ordered "text" top_level));
   check "drop_own_order_list no prop"
-    (not (Editor_actions.drop_own_order_list unordered "  " top_level));
+    (not (Editor_actions.drop_own_order_list "p1" unordered "  " top_level));
   check "library_context false" (not (Editor_actions.library_context ()));
   set_page
     (Some { (page []) with Model.page_is_library = true });

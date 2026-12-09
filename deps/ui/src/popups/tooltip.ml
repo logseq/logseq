@@ -291,7 +291,13 @@ let el : t =
    the extra per-move calls no-ops — moving off the trigger hits the
    `None -> hide` arm the same way mouseout would. *)
 let on_mousemove (ev : Ui_services.ev) =
-  if !layer_blocks_tip () then hide () else
+  if ev.Ui_services.buttons <> 0 then
+    (* Pressed motion is a drag or text-selection gesture, not hover. The
+       pointerdown that precedes it fires before the delayed tooltip can
+       appear, so armed timers must not survive merely because the pointer
+       keeps moving. *)
+    hide ()
+  else if !layer_blocks_tip () then hide () else
   match ev.Ui_services.target with
   | None -> hide ()
   | Some el -> (

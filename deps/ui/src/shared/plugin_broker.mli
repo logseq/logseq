@@ -27,6 +27,7 @@ type read_services = {
   page_blocks_tree : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   block_children : Plugin_protocol.identity -> (Plugin_protocol.entity list, Plugin_protocol.error) result Ui_task.t;
   query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
+  simple_query : Plugin_protocol.query -> (Json.t, Plugin_protocol.error) result Ui_task.t;
   log : Plugin_protocol.log_level -> string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
 type write_services = {
@@ -39,9 +40,21 @@ type asset_services = {
   asset_list : string -> (string list, Plugin_protocol.error) result Ui_task.t;
   asset_delete : string -> (unit, Plugin_protocol.error) result Ui_task.t;
 }
+type ui_action_services = {
+  clipboard_write_text : string -> (unit, Plugin_protocol.error) result Ui_task.t;
+  show_toast : string -> string -> (string, Plugin_protocol.error) result Ui_task.t;
+}
+
+type network_services = {
+  network_fetch : allow_private:bool -> Plugin_protocol.network_request ->
+    (Plugin_protocol.network_response, Plugin_protocol.error) result Ui_task.t;
+  network_fetch_stream : Plugin_protocol.plugin_id -> allow_private:bool -> Plugin_protocol.network_request ->
+    ((int * (unit -> unit)), Plugin_protocol.error) result Ui_task.t;
+  network_cancel_stream : Plugin_protocol.plugin_id -> int -> bool;
+}
 
 val create : unit -> t
-val open_session : t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability list -> session
+val open_session : ?renderers:string list -> t -> Plugin_protocol.plugin_id -> Plugin_protocol.capability list -> session
 val session_current : t -> session -> bool
 val activate_commands : t -> session -> (unit, Plugin_protocol.error) result
 val commands : t -> session -> Plugin_protocol.command_descriptor list
@@ -81,6 +94,8 @@ val accept_program : t -> session -> invocation -> Plugin_protocol.program ->
 val surface_change_hook : (unit -> unit) ref
 val bullet_threading_hook : (Plugin_protocol.bullet_threading_config -> unit) ref
 val surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> unit) ref
+val surface_anchor_hook : (Plugin_protocol.plugin_id -> string -> Plugin_protocol.popup_anchor option -> unit) ref
+val macro_change_hook : (unit -> unit) ref
 val surface_export_png_hook : (Plugin_protocol.plugin_id -> string -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
 val surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.node -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
 val settings_event_hook : (Plugin_protocol.plugin_id -> unit) ref
@@ -88,9 +103,20 @@ val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) r
 val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
+val network_services_hook : (unit -> network_services option) ref
+val ui_action_services_hook : (unit -> ui_action_services option) ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
+val session_renderers : t -> session -> string list
+val macro_tree : t -> session -> key:string -> Plugin_ui.node option
+val renderer_token_valid : string -> bool
+val renderer_matches : string -> string -> string list -> bool
+val renderer_owner : string -> string list -> Plugin_protocol.plugin_id option
+val renderer_owner_session : string -> string list -> (Plugin_protocol.plugin_id * session) option
+val macro_tree_for : Plugin_protocol.plugin_id -> string -> Plugin_ui.node option
+val retain_macro_slot : Plugin_protocol.plugin_id -> string -> unit
+val release_macro_slot : Plugin_protocol.plugin_id -> string -> unit
 val cancel : t -> invocation -> unit
 val close_session : t -> session -> unit
