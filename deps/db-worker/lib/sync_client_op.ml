@@ -891,20 +891,48 @@ let get_unpushed_asset_ops_count repo : int =
   | Some r -> col_int r 0
   | None -> 0
 
-let get_all_asset_ops repo : Wire.t list =
-  rows (store repo)
-    "select asset_op, asset_t, asset_value from client_ops where kind = 'asset' order by id asc"
+type asset_op_kind = Update_asset | Remove_asset
+
+type queued_asset_op =
+  { id : int64
+  ; uuid : string
+  ; kind : asset_op_kind
+  ; t : int
+  ; value : Wire.t
+  }
+
+let queued_asset_ops db : queued_asset_op list =
+  rows db
+    "select asset_op, asset_t, asset_value, id from client_ops where kind = 'asset' order by id asc"
     []
   |> List.filter_map (fun r ->
-         let op_type = col_text_opt r 0 in
-         let t = col_int r 1 in
-         match (op_type, col_text_opt r 2) with
-         | Some op_type, Some s ->
-             let value = read_transit s in
+         let kind =
+           match col_text_opt r 0 with
+           | Some "update-asset" -> Some Update_asset
+           | Some "remove-asset" -> Some Remove_asset
+           | _ -> None
+         in
+         match kind, col_text_opt r 2 with
+         | Some kind, Some payload ->
+             let value = read_transit payload in
              (match Wire.get "block-uuid" value with
-              | Some _ -> Some (local_asset_op_map op_type t value)
-              | None -> None)
+              | Some (Wire.Uuid uuid | Wire.String uuid) ->
+                  Some { id = col_int64 r 3; uuid; kind; t = col_int r 1; value }
+              | _ -> None)
          | _ -> None)
+
+let get_all_asset_ops repo : Wire.t list =
+  queued_asset_ops (store repo)
+  |> List.map (fun op ->
+         let kind = match op.kind with Update_asset -> "update-asset" | Remove_asset -> "remove-asset" in
+         local_asset_op_map kind op.t op.value)
+
+let asset_op_is_pending db op =
+  Option.is_some
+    (row db "select 1 from client_ops where kind = 'asset' and id = ?" [ Sqlite.Integer op.id ])
+
+let complete_asset_op db op =
+  run db "delete from client_ops where kind = 'asset' and id = ?" [ Sqlite.Integer op.id ]
 
 let remove_asset_op repo (asset_uuid : string) =
   run (store repo)

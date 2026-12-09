@@ -4530,16 +4530,15 @@ let process_pending_asset_op (asset_uuid : string) : bool * int * int =
         ; wire_map [ "block-uuid", Wire.Uuid asset_uuid ] ] ];
   let fail_fast_called = ref false in
   let broadcast_count = ref 0 in
-  let asset_op = List.hd (Sync_client_op.get_all_asset_ops test_repo) in
+  let client = mk_client () in
   Sync_util.fail_fast_fn :=
     (fun tag _data ->
        fail_fast_called := true;
        Sync_util.ex_info tag []);
   (try
      await_unit
-       (Sync_assets.process_asset_op test_repo "graph-id" asset_op
-          ~current_client:(fun _ ->
-             Some (Sync_state.new_client test_repo))
+       (Sync_assets.process_asset_ops test_repo client
+          ~current_client:(fun _ -> Some client)
           ~broadcast_rtc_state:(fun _ -> incr broadcast_count))
    with _ -> ());
   ( !fail_fast_called, !broadcast_count
@@ -4732,6 +4731,72 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
                   | None -> false)
               | None -> false);
            check "broadcasts" (!broadcast_count = 3)))
+
+let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let asset_uuid = fresh_uuid () in
+      let asset_ref = Lookup_ref ("block/uuid", Uuid asset_uuid) in
+      let asset_checksum = "logseq.property.asset/checksum" in
+      let create_asset conn checksum =
+        Datascript.transact_conn conn
+          [ Datascript.Entity
+              { db_id = None
+              ; attrs =
+                  [ "block/uuid", One_value (Uuid asset_uuid)
+                  ; "block/title", One_value (String "asset.png")
+                  ; "logseq.property.asset/type", One_value (String "png")
+                  ; asset_checksum, One_value (String checksum)
+                  ; "block/tags", One_value (Ref_to (Ident "logseq.class/Asset")) ] } ]
+      in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let queue report =
+            Sync_asset_db_listener.generate_asset_ops test_repo ~db_after:report.db_after ~tx_data:report.tx_data
+          in
+          queue (create_asset conn "old-checksum");
+          let client = mk_client () in
+          let completion, uploaded = Db_worker_effect.wait () in
+          let checksums = ref [] in
+          Sync_assets.upload_remote_asset_fn :=
+            (fun _ _ _ _ checksum ->
+               checksums := Option.get checksum :: !checksums;
+               if checksum = Some "old-checksum" then completion else Db_worker_effect.pure ());
+          Db_transact.transact_fn := (fun conn tx_data _ ->
+              Some (Datascript.transact_conn_string conn
+                      ("[" ^ String.concat " " (List.map Ds_wire.edn_of_transit tx_data) ^ "]")));
+          let process () =
+            Sync_assets.process_asset_ops test_repo client
+              ~current_client:(fun _ -> Some client) ~broadcast_rtc_state:ignore
+          in
+          let old_upload = process () in
+          check "old upload is in flight"
+            (Db_worker_effect.is_pending old_upload && !checksums = [ "old-checksum" ]);
+          let finish_with live_conn =
+            let asset_metadata () =
+              let asset = Option.get (entity (Conn.db live_conn) asset_ref) in
+              Option.bind (Ldb.value asset "logseq.property.asset/remote-metadata")
+                (fun metadata -> Wire.get "checksum" (Ds_wire.transit_of_value metadata))
+            in
+            Db_worker_effect.wakeup uploaded ();
+            await_unit old_upload;
+            check "the completed upload leaves the newer operation pending"
+              (Sync_client_op.get_unpushed_asset_ops_count test_repo = 1);
+            check "the old checksum was never published" (asset_metadata () = None);
+            await_unit (process ());
+            check "the next upload confirms the new checksum"
+              (!checksums = [ "new-checksum"; "old-checksum" ]
+               && asset_metadata () = Some (Wire.String "new-checksum")
+               && Sync_client_op.get_unpushed_asset_ops_count test_repo = 0)
+          in
+          if replace_graph then begin
+            let replacement, replacement_ops, _, _, _, _ = setup_parent_child () in
+            with_datascript_conns replacement (Some replacement_ops) (fun () ->
+                queue (create_asset replacement "new-checksum");
+                finish_with replacement)
+          end else begin
+            queue (Datascript.transact_conn conn [ Add (asset_ref, asset_checksum, String "new-checksum") ]);
+            finish_with conn
+          end))
 
 (* cljs (:forward-outliner-ops e) [0] [1] [0] :block/title *)
 let op_entry_first_block_title (ops : Wire.t list) : string option =
@@ -17082,6 +17147,10 @@ let () =
             "process-asset-ops-retries-missing-file-without-blocking-later-ops"
             `Quick
             test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+        ; Alcotest.test_case "asset-upload-keeps-newer-operation" `Quick
+            (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:false)
+        ; Alcotest.test_case "asset-upload-keeps-replacement-graph-operation" `Quick
+            (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:true)
         ; Alcotest.test_case
             "apply-history-action-does-not-reuse-original-tx-id" `Quick
             test_apply_history_action_does_not_reuse_original_tx_id
