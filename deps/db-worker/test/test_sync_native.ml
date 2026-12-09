@@ -124,6 +124,30 @@ let frame_bytes data =
   Bytes.blit_string data 0 out 4 len;
   Bytes.unsafe_to_string out
 
+let read_blank_snapshot () =
+  let db = Sqlite.open_db ~path:"" in
+  let chunk =
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+        Graph_store.create_kvs_table db;
+        let conn = create_conn ~schema:(Db_schema.schema ()) () in
+        ignore (store ~storage:(Graph_store.storage db) (Conn.db conn));
+        let rows =
+          Sqlite.query db ~sql:"select addr, content, addresses from kvs order by addr" ~bind:[||]
+          |> List.map (fun row ->
+              match row with
+              | [| Sqlite.Integer addr; Sqlite.Text content; addresses |] ->
+                  let addresses = match addresses with Sqlite.Text s -> Wire.String s | _ -> Wire.Nil in
+                  Wire.Array [ Wire.Int64 addr; Wire.String content; addresses ]
+              | _ -> failwith "unexpected snapshot row")
+        in
+        frame_bytes (Db_sync_snapshot.encode_rows (Wire.Array rows)))
+  in
+  let unread = ref (Some chunk) in
+  fun () ->
+    let chunk = !unread in
+    unread := None;
+    Db_worker_effect.pure chunk
+
 let asset_schema_edn =
   "{:db/ident {:db/unique :db.unique/identity}
     :block/uuid {:db/unique :db.unique/identity}
@@ -675,7 +699,7 @@ let () =
     Some
       (fun _req on_response ->
          calls := "snapshot-stream" :: !calls;
-         on_response 200 [] (fun () -> Db_worker_effect.pure None));
+         on_response 200 [] (read_blank_snapshot ()));
   Fun.protect
     (fun () ->
       set_sync_config "https://sync.example.test";
@@ -767,7 +791,7 @@ let () =
                    ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
        Sync_deps.http_send_stream :=
          Some (fun _req on_response ->
-           on_response 200 [] (fun () -> Db_worker_effect.pure None));
+           on_response 200 [] (read_blank_snapshot ()));
        Fun.protect
          (fun () ->
             set_sync_config "https://sync.example.test";
@@ -814,7 +838,7 @@ let () =
     Sync_deps.http_send_stream :=
       Some (fun req on_response ->
         stream_url := Some req.Http_bytes.url;
-        on_response 200 [] (fun () -> Db_worker_effect.pure None));
+        on_response 200 [] (read_blank_snapshot ()));
     Fun.protect
       (fun () ->
          set_sync_config "https://sync.example.test/proxy";

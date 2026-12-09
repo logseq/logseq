@@ -274,10 +274,15 @@ let log_import_progress graph_id total_datoms imported_datoms =
 
 let snapshot_import_batch_size = 10000
 
+let missing_snapshot_root = Failure "snapshot is missing its DataScript root"
+
 let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms rows_db
     : unit Db_worker_effect.t =
-  let storage = Graph_store.storage rows_db in
-  let source_conn = Common_sqlite.get_storage_conn storage (Db_schema.schema ()) in
+  let source_conn =
+    match Common_sqlite.restore_storage_conn (Graph_store.storage rows_db) with
+    | Some source -> source
+    | None -> raise missing_snapshot_root
+  in
   let remaining = ref (snapshot_datoms_in_import_order source_conn) in
   let done_task, done_resolver = Db_worker_effect.wait () in
   let rec step imported_datoms =
@@ -848,14 +853,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               >>= fun _ ->
               opening_fresh_db := false;
               complete_datoms_import ~save_cursor:false repo graph_id !remote_tx
-          | None when fresh ->
-              Db_worker_effect.error (Failure "Graph snapshot contains no rows")
-          | None ->
-              Sync_client_op.clear_checksum_exempted repo;
-              Option.iter (fun conn -> set_graph_sync_metadata conn graph_id graph_e2ee)
-                (Sync_state.confirmed_conn repo);
-              Sync_replay.split_off_server_if_remote repo;
-              Db_worker_effect.pure ())
+          | None -> Db_worker_effect.error missing_snapshot_root)
          >>= fun () ->
          rtc_download_log
            (Wire.Map

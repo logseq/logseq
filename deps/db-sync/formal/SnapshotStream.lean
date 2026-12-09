@@ -83,8 +83,8 @@ def receive (download : Download) (rows : Nat) : Download :=
 def discard (download : Download) : Download :=
   { download with stagedRows := 0 }
 
-def publish (download : Download) (expected : Nat) (replacement : LocalGraph) : Download :=
-  if download.stagedRows = expected then ⟨replacement, 0⟩ else discard download
+def publish (download : Download) (expected : Nat) (hasRoot : Bool) (replacement : LocalGraph) : Download :=
+  if download.stagedRows = expected ∧ hasRoot = true then ⟨replacement, 0⟩ else discard download
 
 theorem interrupted_transfer_preserves_local_state (initial : LocalGraph) (batches : List Nat) :
     discard (batches.foldl receive ⟨initial, 0⟩) = ⟨initial, 0⟩ := by
@@ -96,10 +96,14 @@ theorem interrupted_transfer_preserves_local_state (initial : LocalGraph) (batch
   simp [discard, local_unchanged]
 
 theorem short_transfer_does_not_replace_local_graph (initial replacement : LocalGraph)
-    (received expected : Nat) (short : received < expected) :
-    publish ⟨initial, received⟩ expected replacement = ⟨initial, 0⟩ := by
+    (received expected : Nat) (hasRoot : Bool) (short : received < expected) :
+    publish ⟨initial, received⟩ expected hasRoot replacement = ⟨initial, 0⟩ := by
   have different : received ≠ expected := by omega
   simp [publish, discard, different]
+
+theorem exact_row_count_cannot_replace_graph_without_root (initial replacement : LocalGraph) (rows : Nat) :
+    publish ⟨initial, rows⟩ rows false replacement = ⟨initial, 0⟩ := by
+  simp [publish, discard]
 
 /- After the final frame, the client still has to decode, decrypt and build
    the replacement. These steps can fail independently of the stream. -/

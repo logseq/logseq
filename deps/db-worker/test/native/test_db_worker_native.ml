@@ -502,10 +502,9 @@ let test_import_finalize_cleans_temp_state () =
       let rows_db =
         Sqlite.open_db ~path:(Sync_download.import_rows_path repo)
       in
-      ignore
-        (Sqlite.exec rows_db
-           ~sql:"create table kvs (addr integer, content text, addresses text)"
-           ~bind:[||]);
+      Graph_store.create_kvs_table rows_db;
+      ignore (Datascript.store ~storage:(Graph_store.storage rows_db)
+                (Datascript.Conn.db (Db_test_util.create_conn_bare ())));
       Sync_download.import_state :=
         Some
           { Sync_download.aes_key = Wire.Nil
@@ -649,7 +648,7 @@ let test_redownload_preserves_existing_graph failure () =
       let received = ref 0 and eof = ref false in
       let replacement_checksum = ref None in
       let snapshot_rows =
-        if interrupted then []
+        if interrupted || failure = `Zero_rows then []
         else begin
           let snapshot = Db_test_util.create_conn_bare () in
           ignore (transact_conn snapshot
@@ -666,9 +665,10 @@ let test_redownload_preserves_existing_graph failure () =
           in
           ignore (transact_conn snapshot datoms);
           replacement_checksum := Some (Db_sync_checksum.recompute_checksum (Conn.db snapshot));
-          List.map (function
-              | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
-              | row -> row) (kvs_wire_rows_of_conn snapshot)
+          List.filter_map (function
+              | Wire.Array (Wire.Int 0 :: _) when failure = `Missing_root -> None
+              | Wire.Array [ addr; content ] -> Some (Wire.Array [ addr; content; Wire.Nil ])
+              | row -> Some row) (kvs_wire_rows_of_conn snapshot)
         end
       in
       let expected_rows = if interrupted then 25001 else List.length snapshot_rows in
@@ -733,6 +733,10 @@ let test_redownload_preserves_existing_graph failure () =
            check "decryption failed after the first batch was materialized"
              (!decrypted_batches = 2 && !received = expected_rows
               && message = Some (Wire.String "snapshot decryption failed"))
+       | `Missing_root | `Zero_rows ->
+           check "a complete response still needs a DataScript root"
+             (!received = expected_rows
+              && message = Some (Wire.String "snapshot is missing its DataScript root"))
        | `Install ->
            check "SQLite rejected the graph replacement"
              (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "install-snapshot")
@@ -1338,6 +1342,10 @@ let cases : unit Alcotest.test_case list =
       (test_redownload_preserves_existing_graph `Interrupted)
   ; Alcotest.test_case "failed-snapshot-decryption-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Decrypt)
+  ; Alcotest.test_case "snapshot-without-root-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Missing_root)
+  ; Alcotest.test_case "empty-snapshot-stream-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Zero_rows)
   ; Alcotest.test_case "failed-snapshot-install-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Install)
   ; Alcotest.test_case "snapshot-reopen-resumes-interrupted-outbox-reset" `Quick
