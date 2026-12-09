@@ -122,7 +122,22 @@ let test_view_filter_data () =
   let data = Endpoint_view.view_filter_data db option in
   let kvs = kvs_of data in
   check "value-after-operator-change keeps instant"
-    (wire_get "value-after-operator-change" kvs = Some (Wire.Date_ms 123L))
+    (wire_get "value-after-operator-change" kvs = Some (Wire.Date_ms 123L));
+  List.iter
+    (fun (label, value) ->
+       let data =
+         Endpoint_view.view_filter_data db
+           (Wire.Map
+              [ kw "operator", kw "before"
+              ; kw "value", value ])
+       in
+       check ("value-after-operator-change keeps " ^ label)
+         (wire_get "value-after-operator-change" (kvs_of data) = Some value))
+    [ "relative timestamp preset", Wire.String "1 day ago"
+    ; "large numeric timestamp", Wire.Int64 123L
+    ; "journal uuid", Wire.Uuid "33333333-3333-3333-3333-333333333333"
+    ; ( "journal entity map"
+      , Wire.Map [ kw "block/uuid", Wire.Uuid "33333333-3333-3333-3333-333333333333" ] ) ]
 
 let () =
   Alcotest.run "view-test"

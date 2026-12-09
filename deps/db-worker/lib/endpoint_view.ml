@@ -73,7 +73,13 @@ let filter_many (prop_type : string option) (operator : string) : bool =
 
 (* view-filter-value-after-operator-change *)
 let value_after_operator_change (operator : string) (value : Wire.t) : Wire.t =
-  let is_number = function Wire.Int _ | Wire.Float _ -> true | _ -> false in
+  let is_number = function Wire.Int _ | Wire.Int64 _ | Wire.Float _ -> true | _ -> false in
+  let temporal_filter_value = function
+    | v when is_number v -> true
+    | Wire.String _ | Wire.Uuid _ | Wire.Date_ms _ -> true
+    | Wire.Map pairs -> Option.is_some (map_get "block/uuid" pairs)
+    | _ -> false
+  in
   match operator with
   | "is" | "is-not" ->
       (match value with Wire.Set _ | Wire.Keyword "empty" -> value | _ -> Wire.Nil)
@@ -88,8 +94,7 @@ let value_after_operator_change (operator : string) (value : Wire.t) : Wire.t =
        | _ -> Wire.Nil)
   | "date-before" | "date-after" | "before" | "after" ->
       (match value with
-       | v when is_number v -> v
-       | Wire.Date_ms _ -> value
+       | v when temporal_filter_value v -> v
        | _ -> Wire.Nil)
   | _ -> Wire.Nil
 
