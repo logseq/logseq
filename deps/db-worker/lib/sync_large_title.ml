@@ -286,7 +286,7 @@ let rehydrate_large_titles repo ~(graph_id : string option)
           Db_worker_effect.all
             (List.map
                (fun (e, obj_wire) ->
-                  let obj_value = Ds_wire.value_of_transit obj_wire in
+                  let obj_value = Util.normalize_value (Ds_wire.value_of_transit obj_wire) in
                   (* eids must resolve on the conn the title lands on: a
                      pending-created entity's display eid is unallocated
                      on the server conn — writing there would
@@ -321,37 +321,45 @@ let rehydrate_large_titles repo ~(graph_id : string option)
                            [ Wire.Keyword "repo", Wire.String repo
                            ; Wire.Keyword "e", e
                            ; Wire.Keyword "obj", obj_wire ])
-                  | Some eid ->
-                      download_fn ~repo ~graph_id ~obj:obj_wire ~aes_key
-                      >>= fun title -> (
-                      let tx_data =
-                        [ Wire.Array
-                            [ Wire.Keyword "db/add"; Wire.Int eid
-                            ; Wire.Keyword "block/title"
-                            ; Wire.String title ] ]
-                      and tx_meta =
-                        [ "rtc-tx?", Bool true
-                        ; "persist-op?", Bool false
-                        ; "op", Keyword "large-title-rehydrate" ]
+                  | Some _ ->
+                      let targets =
+                        match server_writes, Sync_state.server_conn repo with
+                        | true, Some confirmed -> [ confirmed; conn ]
+                        | _ -> [ conn ]
                       in
-                      if server_writes then
-                        ignore
-                          (Db_transact.transact
-                             (Option.value (Sync_state.confirmed_conn repo)
-                                ~default:conn)
-                             tx_data tx_meta);
-                      (* confirmed data must also land on the display
-                         conn — the server conn's only listener is
-                         checksum, so without this the UI keeps showing
-                         the offloaded placeholder until the next remote
-                         tx rebuilds the projection *)
-                      (match Sync_state.server_conn repo with
-                       | Some _ ->
-                           ignore (Db_transact.transact conn tx_data tx_meta)
-                       | None when not server_writes ->
-                           ignore (Db_transact.transact conn tx_data tx_meta)
-                       | None -> ());
-                      Db_worker_effect.pure ()))
+                      let placeholder target =
+                        let db = Conn.db target in
+                        Option.bind (resolve_on db) (fun eid ->
+                            if Option.exists
+                                 (fun current -> Util.value_equal (Util.normalize_value current) obj_value)
+                                 (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
+                               && List.mem (Db_sync_checksum.first_datom_v db eid "block/title")
+                                    [ None; Some (String "") ]
+                            then Some eid
+                            else None)
+                      in
+                      if not (List.exists (fun target -> Option.is_some (placeholder target)) targets)
+                      then Db_worker_effect.pure ()
+                      else
+                        download_fn ~repo ~graph_id ~obj:obj_wire ~aes_key
+                        >>= fun title ->
+                        (match value_attr obj_value "title-checksum" with
+                         | Some (String expected) when Db_sync_checksum.title_checksum title <> expected ->
+                             Sync_util.fail_fast "db-sync/large-title-checksum-mismatch"
+                               (Wire.kw_map [ "repo", Wire.String repo; "obj", obj_wire ])
+                         | _ -> ());
+                        (* A newer journal row or an optimistic edit can replace the
+                           placeholder while the object is downloading. *)
+                        List.iter (fun target ->
+                            Option.iter (fun eid ->
+                                ignore (Db_transact.transact target
+                                  [ Wire.Array [ Wire.Keyword "db/add"; Wire.Int eid
+                                               ; Wire.Keyword "block/title"; Wire.String title ] ]
+                                  [ "rtc-tx?", Bool true; "persist-op?", Bool false
+                                  ; "op", Keyword "large-title-rehydrate" ]))
+                              (placeholder target))
+                          targets;
+                        Db_worker_effect.pure ())
                items)
           >>= fun _ -> Db_worker_effect.pure ())
 

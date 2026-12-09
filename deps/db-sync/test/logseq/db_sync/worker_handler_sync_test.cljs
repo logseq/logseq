@@ -2847,6 +2847,24 @@
           (is (= (sync-checksum/recompute-checksum @conn)
                  (storage/get-checksum sql))))))))
 
+(deftest inline-title-replacement-removes-the-superseded-object-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true
+                      :state #js {:getWebSockets (fn [] #js [])}}
+            u (random-uuid)
+            ref [:block/uuid u]]
+        (d/transact! conn [{:block/uuid u :block/name "page" :block/title ""
+                            :logseq.property.sync/large-title-object
+                            {:asset-uuid "previous-title" :asset-type "txt"}}])
+        (let [response (sync-handler/handle-tx-batch! self nil
+                         [{:tx-id (random-uuid) :tx (protocol/tx->transit [[:db/add ref :block/title ""]])}]
+                         (storage/get-t sql))]
+          (is (= "tx/batch/ok" (:type response)))
+          (is (nil? (:logseq.property.sync/large-title-object (d/entity @conn ref))))
+          (is (= "" (:block/title (d/entity @conn ref)))))))))
+
 (deftest finished-snapshot-upload-persists-provided-checksum-test
   (async done
          (let [sql (test-sql/make-sql)

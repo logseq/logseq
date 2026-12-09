@@ -11935,6 +11935,30 @@ let test_rehydrate_large_title () =
                  (Ldb.value block' "block/title"
                   = Some (String "rehydrated-title"))))
 
+let test_large_title_download_keeps_newer_inline_edit () =
+  preserve_state (fun () ->
+      let conn, ops, _parent, child, _c2, _c3 = setup_parent_child () in
+      let e = Wire.Int child.id in
+      let attr = Sync_large_title.large_title_object_attr in
+      let obj = Sync_large_title.large_title_object_wire "title-1" "txt" in
+      let items = [ db_add e "block/title" (Wire.String ""); db_add e attr obj ] in
+      let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+        raw_transact_string conn
+          [ db_add e "block/title" (Wire.String "new inline edit") ];
+        Db_worker_effect.pure (String.make 5000 'x')
+      in
+      with_datascript_conns conn (Some ops) (fun () ->
+          raw_transact_string conn items;
+          await_unit
+            (Sync_large_title.rehydrate_large_titles test_repo
+               ~graph_id:(Some "graph-1") ~tx_data:(Some items) ~download_fn
+               ~graph_e2ee:(fun () -> false)
+               ~ensure_graph_aes_key:(fun _ -> Db_worker_effect.pure Wire.Nil)
+               ~conn:(Some conn));
+          let updated = Option.get (Ldb.ent_of_id (Conn.db conn) child.id) in
+          Alcotest.(check (option string)) "late asset does not overwrite inline edit"
+            (Some "new inline edit") (Ldb.string_value updated "block/title")))
+
 let test_offloaded_title_checksum_survives_hydration () =
   let title = String.make 4101 'a' in
   let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
@@ -12071,12 +12095,13 @@ let test_rehydrate_dual_conn_remote_graph () =
           in
           check "conn split into server + display" (server_conn == conn);
           check "display is a separate conn" (not (display == conn));
-          (* offload the confirmed block's title on the server conn *)
-          raw_transact_string conn
-            [ db_add (Wire.Int confirmed_id) "block/title"
-                (Wire.String "")
-            ; db_add (Wire.Int confirmed_id)
-                "logseq.property.sync/large-title-object" confirmed_obj ];
+          (* Journal replay has established the same placeholder in both views. *)
+          List.iter (fun target ->
+              raw_transact_string target
+                [ db_add (Wire.Int confirmed_id) "block/title" (Wire.String "")
+                ; db_add (Wire.Int confirmed_id)
+                    "logseq.property.sync/large-title-object" confirmed_obj ])
+            [ conn; display ];
           (* a pending-created block only exists on the display conn *)
           let page =
             Option.get
@@ -16138,7 +16163,9 @@ let () =
         ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
             test_checksum_follows_tag_eligibility_after_ident_change ] )
     ; ( "large-title-invariants"
-      , [ Alcotest.test_case "offloaded-title-checksum-survives-hydration" `Quick
+      , [ Alcotest.test_case "late-download-keeps-newer-inline-title" `Quick
+            test_large_title_download_keeps_newer_inline_edit
+        ; Alcotest.test_case "offloaded-title-checksum-survives-hydration" `Quick
             test_offloaded_title_checksum_survives_hydration
         ; Alcotest.test_case "snapshot-checksum-matches-offloaded-title" `Quick
             (test_upload_after_local_edits_stores_and_sends_full_checksum

@@ -258,6 +258,28 @@
                             [:db/add (entity-ref eid) :block/page (entity-ref page)]))))
                 (sort affected)))))))
 
+(def ^:private large-title-object-attr :logseq.property.sync/large-title-object)
+
+(defn- remove-replaced-title-objects [db tx-data]
+  (let [asserts-attr? (fn [attr item]
+                        (if (map? item)
+                          (contains? item attr)
+                          (and (vector? item) (= :db/add (first item))
+                               (= attr (nth item 2 nil)))))
+        title-updates (filter (partial asserts-attr? :block/title) tx-data)]
+    (if (seq title-updates)
+      (let [offloaded (into #{} (comp (filter (partial asserts-attr? large-title-object-attr))
+                                      (keep (partial touched-entity-eid db))) tx-data)]
+        (into tx-data
+              (comp (keep (partial touched-entity-eid db))
+                    (remove offloaded)
+                    (distinct)
+                    (keep (fn [eid]
+                            (when-let [old (:v (first (d/datoms db :eavt eid large-title-object-attr)))]
+                              [:db/retract eid large-title-object-attr old]))))
+              title-updates))
+      tx-data)))
+
 (defn sanitize-tx
   ([db tx-data]
    (sanitize-tx db tx-data nil))
@@ -279,7 +301,7 @@
                     drop-ops-targeting-retracted-entities?
                     (drop-ops-targeting-retracted-entities db))
          tx-data* (drop-conflicted-encrypted-retracts tx-data*)
-         tx-data* (vec tx-data*)
+         tx-data* (remove-replaced-title-objects db (vec tx-data*))
          retract-eids (->> tx-data*
                            (keep (fn [item]
                                    (when (retract-entity-op? item)
