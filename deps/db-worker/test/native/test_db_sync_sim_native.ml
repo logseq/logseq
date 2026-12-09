@@ -1423,13 +1423,13 @@ let sync_loop_bang (server : server) (clients : sim_client list) : unit =
    end)
 
 (* cljs sync-until-idle! *)
-let sync_until_idle_bang (server : server) (clients : sim_client list)
+let sync_until_idle_bang ?upload (server : server) (clients : sim_client list)
     (max_rounds : int) : int =
   let rec loop i =
     if i < max_rounds then begin
       let progress = ref false in
       List.iter
-        (fun c -> if sync_client_bang server c then progress := true)
+        (fun c -> if sync_client_bang ?upload server c then progress := true)
         clients;
       if !progress then loop (i + 1) else i
     end else i
@@ -3640,6 +3640,10 @@ let norm_datom_value (db : db) (v : value) : string =
           | Some u -> "R:" ^ u
           | None -> "R:e" ^ string_of_int id)
       | None -> "R:gone" ^ string_of_int id)
+  | Float number
+    when Float.is_integer number && Float.abs number < 9_007_199_254_740_992. ->
+      (* DataScript and JavaScript compare these values as the same number. *)
+      "V:" ^ Int64.to_string (Int64.of_float number)
   | _ -> "V:" ^ Ds_wire.edn_of_transit (Ds_wire.transit_of_value v)
 
 let full_attr_map (db : db) : (string * string list) list UuidMap.t =
@@ -3934,7 +3938,11 @@ let chaos_upload_bang (rng : unit -> float) (server : server)
                (match id with
                 | Some s -> applied := s :: !applied
                 | None -> ())
-             with _ ->
+             with
+             | Invalid_argument message as error
+               when find_sub message "Nothing found for entity id [:block/uuid" <> None ->
+                 raise error
+             | _ ->
                (* a bad apply is also a reject: the server reports
                   failed-tx-id and stops, never touching the tail *)
                failed := id;
@@ -4298,7 +4306,7 @@ let test_three_clients_chaos_property_sim () =
   done
 
 let test_three_clients_missing_reference_seeds () =
-  List.iter (chaos_run_seed [ repo_a; repo_b; repo_c ]) [ 159717; 175555 ]
+  List.iter (chaos_run_seed [ repo_a; repo_b; repo_c ]) [ 159717; 175555; 191393; 246826; 270583 ]
 
 (* ---------- tests (cljs deftest order) ---------- *)
 
@@ -4412,6 +4420,55 @@ let test_two_clients_initial_sync_keeps_shared_base_page () =
           check "client-b base page not deleted"
             (Ldb.value base_b "logseq.property/deleted-at" = None)
       | None -> check "client-b shares base page uuid" false)
+
+let test_offline_delete_with_concurrent_move_sends_its_own_prefix () =
+  let page = Uuid_gen.uuid ()
+  and parent = Uuid_gen.uuid ()
+  and moved = Uuid_gen.uuid ()
+  and inserted = Uuid_gen.uuid ()
+  and independent = Uuid_gen.uuid () in
+  let conn_a = create_remote_conn ()
+  and conn_b = create_remote_conn () in
+  let a =
+    { repo = repo_a; conn = conn_a; client = make_client repo_a; online = true
+    ; gen_uuid = None }
+  and b =
+    { repo = repo_b; conn = conn_b; client = make_client repo_b; online = true
+    ; gen_uuid = None }
+  in
+  let server = make_server () in
+  with_test_repos
+    [ repo_a, { conn = conn_a; ops_conn = Some (new_client_ops_db ()) }
+    ; repo_b, { conn = conn_b; ops_conn = Some (new_client_ops_db ()) } ]
+    (fun () ->
+      List.iter (fun repo -> Sync_client_op.update_local_tx repo 0) [repo_a; repo_b];
+      let block conn uuid = Option.get (ent_at_uuid (db_of_conn conn) uuid) in
+      ensure_base_page_bang conn_a page;
+      create_block_bang conn_a (block conn_a page) "delete me" parent;
+      create_block_bang conn_a (block conn_a page) "move me" moved;
+      sync_loop_bang server [ a; b ];
+
+      delete_block_bang conn_a parent;
+      create_block_bang conn_a (block conn_a moved) "offline insert" inserted;
+      create_block_bang conn_a (block conn_a page) "independent insert" independent;
+      move_block_bang conn_b moved parent;
+      sync_loop_bang server [ b ];
+      check "the authoritative graph has the concurrent move"
+        (Option.bind (Ldb.ref_ent (block server.srv_conn moved) "block/parent")
+           ent_uuid = Some parent);
+
+      ignore (sync_client_bang server a);
+      check "the server applied the cascade"
+        (ent_at_uuid (db_of_conn server.srv_conn) moved = None);
+      check "later inserts were neither uploaded nor dropped"
+        (List.length (Sync_apply.pending_tx_rows repo_a ()) = 2);
+
+      sync_loop_bang server [ a; b ];
+      List.iter
+        (fun conn ->
+          check "the independent insert reaches every replica"
+            (ent_at_uuid (db_of_conn conn) independent <> None))
+        [ server.srv_conn; conn_a; conn_b ])
 
 (* deftest recycled-entities-are-excluded-from-sim-comparison-test *)
 let test_recycled_entities_are_excluded_from_sim_comparison () =
@@ -4528,8 +4585,9 @@ let test_two_clients_online_offline_sim () =
                     Some (wire_map [ "phase", kw "phase-b-offline" ]) };
               sync_loop_bang server clients_a)
             (List.init 500 Fun.id);
-          (* Phase C: reconnect *)
-          sync_loop_bang server clients;
+          (* Phase C: reconnect. Each hard delete can end an upload. *)
+          let pending = List.length (Sync_apply.pending_tx_rows repo_a ()) in
+          ignore (sync_until_idle_bang server clients (pending + 1));
           (* Final sync *)
           sync_loop_bang server clients;
           let issues_a = db_issues (db_of_conn conn_a) in
@@ -5481,7 +5539,9 @@ let test_every_core_outliner_op_uploads_with_and_without_rebase () =
                          (db_of_conn srv.srv_conn));
                   result
                 in
-                ignore (sync_client_bang ~upload:shadow_upload server client);
+                let pending = List.length (Sync_apply.pending_tx_rows repo_a ()) in
+                ignore (sync_until_idle_bang ~upload:shadow_upload server
+                          [ client ] (pending + 1));
                 check (tag ^ " pending empty after upload")
                   (Sync_apply.pending_txs repo_a () = []);
                 check (tag ^ " client/server checksums converge")
@@ -7181,4 +7241,6 @@ let () =
         ; Alcotest.test_case "three-clients-chaos-property-sim-test" `Quick
             test_three_clients_chaos_property_sim
         ; Alcotest.test_case "three-clients-missing-reference-seeds" `Quick
-            test_three_clients_missing_reference_seeds ] ) ]
+            test_three_clients_missing_reference_seeds
+        ; Alcotest.test_case "offline-delete-and-concurrent-move" `Quick
+            test_offline_delete_with_concurrent_move_sends_its_own_prefix ] ) ]

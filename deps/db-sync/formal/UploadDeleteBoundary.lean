@@ -1,0 +1,111 @@
+/- Run with Lean 4.19.0: lean UploadDeleteBoundary.lean
+
+   Models UUID availability between upload entries. The server expands a
+   deletion against its current graph. The client's normalized transaction
+   can name fewer deletions than the server's journal will report.
+   "requires" describes successful lookup refs within an entry; ordering
+   inside a DataScript transaction is outside this model.
+-/
+set_option autoImplicit false
+
+namespace Logseq.UploadDeleteBoundary
+
+abbrev Blocks := List Nat
+
+structure Entry where
+  requires : Blocks
+  creates : Blocks := []
+  deleteRoots : Blocks := []
+  deriving DecidableEq
+
+def hasRefs (live : Blocks) (entry : Entry) : Bool :=
+  entry.requires.all live.contains
+
+def predicted (live : Blocks) (entry : Entry) : Blocks :=
+  entry.creates ++ live.filter (fun uuid => !entry.deleteRoots.contains uuid)
+
+/-- The authoritative graph carries the descendants of the roots on this version. -/
+def applied (descendants : Nat → Blocks) (live : Blocks) (entry : Entry) : Blocks :=
+  entry.creates ++ live.filter (fun uuid =>
+    !(entry.deleteRoots.any (fun root => root == uuid || (descendants root).contains uuid)))
+
+def applyBatch (descendants : Nat → Blocks) (live : Blocks) : List Entry → Option Blocks
+  | [] => some live
+  | entry :: rest =>
+    if hasRefs live entry then applyBatch descendants (applied descendants live entry) rest
+    else none
+
+def legacyCheck (live : Blocks) : List Entry → Bool
+  | [] => true
+  | entry :: rest => hasRefs live entry && legacyCheck (predicted live entry) rest
+
+def preparePrefix (live : Blocks) : List Entry → List Entry
+  | [] => []
+  | entry :: rest =>
+    if hasRefs live entry then
+      entry :: (if entry.deleteRoots.isEmpty then preparePrefix (predicted live entry) rest else [])
+    else []
+
+def checkPrefix (live : Blocks) : List Entry → Bool
+  | [] => true
+  | entry :: rest =>
+    hasRefs live entry &&
+    (if entry.deleteRoots.isEmpty then checkPrefix (predicted live entry) rest else rest.isEmpty)
+
+theorem prepare_checks (live : Blocks) (pending : List Entry) :
+    checkPrefix live (preparePrefix live pending) = true := by
+  induction pending generalizing live with
+  | nil => rfl
+  | cons entry rest ih =>
+    simp only [preparePrefix]
+    split
+    · rename_i refs
+      cases h : entry.deleteRoots <;>
+        simp [checkPrefix, refs, h, ih]
+    · rfl
+
+theorem check_implies_applies (descendants : Nat → Blocks) (live : Blocks)
+    (batch : List Entry) (h : checkPrefix live batch = true) :
+    ∃ after, applyBatch descendants live batch = some after := by
+  induction batch generalizing live with
+  | nil => exact ⟨live, rfl⟩
+  | cons entry rest ih =>
+    have refs : hasRefs live entry = true := by
+      simp only [checkPrefix, Bool.and_eq_true] at h
+      exact h.1
+    cases roots : entry.deleteRoots with
+    | nil =>
+      have next : checkPrefix (predicted live entry) rest = true := by
+        simpa [checkPrefix, refs, roots] using h
+      have effect : applied descendants live entry = predicted live entry := by
+        simp [applied, predicted, roots]
+      simpa [applyBatch, refs, effect] using ih (predicted live entry) next
+    | cons root roots' =>
+      have empty : rest = [] := by
+        simpa [checkPrefix, refs, roots, List.isEmpty_iff] using h
+      exact ⟨applied descendants live entry, by simp [applyBatch, refs, empty]⟩
+
+theorem prepared_prefix_does_not_fail_lookup (descendants : Nat → Blocks)
+    (confirmed : Blocks) (pending : List Entry) :
+    ∃ after, applyBatch descendants confirmed (preparePrefix confirmed pending) = some after :=
+  check_implies_applies descendants confirmed _ (prepare_checks confirmed pending)
+
+def deleteParent : Entry := { requires := [], deleteRoots := [1] }
+def insertUnderMovedBlock : Entry := { requires := [2], creates := [3] }
+def moved : Nat → Blocks := fun root => if root == 1 then [2] else []
+
+theorem old_batch_fails_after_move_at_the_accepted_version :
+    let confirmed := [1, 2]
+    let queue := [deleteParent, insertUnderMovedBlock]
+    legacyCheck confirmed queue = true ∧ applyBatch moved confirmed queue = none := by decide
+
+theorem acknowledging_delete_reveals_the_missing_parent :
+    let confirmed := [1, 2]
+    let queue := [deleteParent, insertUnderMovedBlock]
+    preparePrefix confirmed queue = [deleteParent] ∧
+    applyBatch moved confirmed [deleteParent] = some [] ∧
+    hasRefs [] insertUnderMovedBlock = false := by decide
+
+#print axioms prepared_prefix_does_not_fail_lookup
+
+end Logseq.UploadDeleteBoundary

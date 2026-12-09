@@ -745,18 +745,25 @@ let server_apply_entry (server_conn : conn) (entry : Wire.t) : unit =
 (* cljs upload-pending-and-assert-converged! *)
 let upload_pending_and_assert_converged (conn : conn)
     (server_conn : conn) : unit =
-  let tx_entries, drop_tx_ids, _drop_txs =
-    Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some conn)
-      (Sync_apply.pending_tx_rows test_repo ())
+  let rec upload = function
+    | [] -> ()
+    | pending ->
+        let tx_entries, drop_tx_ids, _ =
+          Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some conn) pending
+        in
+        List.iter (server_apply_entry server_conn) tx_entries;
+        let tx_ids =
+          drop_tx_ids @ List.filter_map (wire_get_str "tx-id") tx_entries
+        in
+        check "upload confirms a prefix"
+          (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo tx_ids > 0);
+        upload (Sync_apply.pending_tx_rows test_repo ())
   in
-  List.iter (server_apply_entry server_conn) tx_entries;
+  upload (Sync_apply.pending_tx_rows test_repo ());
   check "client/server checksums converge"
     (Db_sync_checksum.recompute_checksum (Datascript.db conn)
      = Db_sync_checksum.recompute_checksum (Datascript.db server_conn));
-  let tx_ids =
-    drop_tx_ids @ List.filter_map (wire_get_str "tx-id") tx_entries
-  in
-  ignore (Sync_apply.mark_pending_txs_false test_repo tx_ids);
+  !Sync_apply.rebuild_display_fn test_repo;
   check "pending empty after upload"
     (Sync_apply.pending_txs test_repo () = [])
 

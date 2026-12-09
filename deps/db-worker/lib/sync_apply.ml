@@ -1066,32 +1066,23 @@ let cap_upload_request_tx_entries repo (db : db)
    wins on the entity). A missing ref in *value* position drops just that
    datom: the ref is meaningless once its target is deleted, but the rest
    of the tx still applies. *)
-(* uuids created or retracted by a tx's own items — used to thread the
-   server-visible uuid set across an ordered pending queue. *)
-let pending_tx_uuid_delta (items : Wire.t list) : SSet.t * SSet.t =
+let pending_tx_created_uuids (items : Wire.t list) : SSet.t =
   List.fold_left
-    (fun (created, retracted) item ->
+    (fun created item ->
        match item with
-       | (Wire.Array l | Wire.List l)
-         when List.length l >= 4 && List.nth l 0 = Wire.keyword "db/add" -> (
-           match List.nth l 2 = Wire.keyword "block/uuid", List.nth l 3 with
-           | true, Wire.Uuid u -> (SSet.add u created, retracted)
-           | _ -> (created, retracted))
-       | (Wire.Array l | Wire.List l)
-         when List.length l >= 4 && List.nth l 0 = Wire.keyword "db/retract" -> (
-           match List.nth l 2 = Wire.keyword "block/uuid", List.nth l 3 with
-           | true, Wire.Uuid u -> (created, SSet.add u retracted)
-           | _ -> (created, retracted))
-       | (Wire.Array [ op; e ] | Wire.List [ op; e ])
-         when op = Wire.keyword "db/retractEntity"
-              || op = Wire.keyword "db.fn/retractEntity" -> (
-           match e with
-           | Wire.Array [ a; Wire.Uuid u ] | Wire.List [ a; Wire.Uuid u ]
-             when a = Wire.keyword "block/uuid" -> (created, SSet.add u retracted)
-           | _ -> (created, retracted))
-       | _ -> (created, retracted))
-    (SSet.empty, SSet.empty)
-    items
+       | Wire.Array (op :: _ :: attr :: Wire.Uuid uuid :: _)
+       | Wire.List (op :: _ :: attr :: Wire.Uuid uuid :: _)
+         when op = Wire.keyword "db/add" && attr = Wire.keyword "block/uuid" ->
+           SSet.add uuid created
+       | _ -> created)
+    SSet.empty items
+
+let retracts_block_identity = function
+  | Wire.Array [ op; _ ] | Wire.List [ op; _ ] ->
+      op = Wire.keyword "db/retractEntity" || op = Wire.keyword "db.fn/retractEntity"
+  | Wire.Array (op :: _ :: attr :: _) | Wire.List (op :: _ :: attr :: _) ->
+      op = Wire.keyword "db/retract" && attr = Wire.keyword "block/uuid"
+  | _ -> false
 
 (* an attr ident is "live" on a db when it resolves to an entity — an
    attr deleted on the new server base resolves nowhere. *)
@@ -1121,7 +1112,7 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
      filter drops turns missing on the next pass. Drops are monotonic
      (items never re-enter), so the set always converges *)
   let rec pass (items : Wire.t list) : Wire.t list =
-  let created = fst (pending_tx_uuid_delta items) in
+  let created = pending_tx_created_uuids items in
   let missing uuid_str =
     (not (SSet.mem uuid_str created)) && not (entity_exists uuid_str)
   in
@@ -1690,7 +1681,7 @@ let materialize_server_managed_entities (db : db)
           | _ -> None)
     | _ -> None
   in
-  let in_tx_created = fst (pending_tx_uuid_delta items) in
+  let in_tx_created = pending_tx_created_uuids items in
   let wanted =
     List.fold_left
       (fun s u ->
@@ -1769,20 +1760,11 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
             | None -> None)
         | None -> None)
   in
-  (* the server sees entries applied in queue order, so a pending ref is
-     uploadable exactly when its uuid is visible on the server conn or
-     will be created (and not retracted) by an earlier pending entry —
-     never by display-only state. *)
-  (* uuid availability accumulates as entries survive sanitizing: a ref
-     is uploadable when its uuid is on the server conn, or will be
-     created (and not retracted) by an earlier surviving entry. Resolve
-     lazily — only the uuids the batch actually references get a storage
-     seek; never seed from a whole-index walk. *)
+  (* Resolve only referenced UUIDs on the confirmed graph or in an
+     earlier upload entry. An entry that can delete entities ends the
+     batch: the server may also delete descendants absent from its input.
+     Its journal echo gives the next batch the actual surviving blocks. *)
   let created_delta = ref SSet.empty in
-  let retracted_delta = ref SSet.empty in
-  (* surviving parent edges accumulate across the batch — a later entry
-     sees the parent an earlier entry will land, so a cross-entry mutual
-     move is caught the same as an in-tx cycle *)
   let cycle_kept = Hashtbl.create 16 in
   let srv_uuid_memo = Hashtbl.create 64 in
   let uuid_available =
@@ -1790,14 +1772,13 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     | Some d ->
         fun u ->
           SSet.mem u !created_delta
-          || ((not (SSet.mem u !retracted_delta))
-              &&
-              match Hashtbl.find_opt srv_uuid_memo u with
-              | Some b -> b
-              | None ->
-                  let b = Outliner_op.entity_of_uuid d u <> None in
-                  Hashtbl.replace srv_uuid_memo u b;
-                  b)
+          ||
+          (match Hashtbl.find_opt srv_uuid_memo u with
+           | Some exists -> exists
+           | None ->
+               let exists = Outliner_op.entity_of_uuid d u <> None in
+               Hashtbl.replace srv_uuid_memo u exists;
+               exists)
     | None -> fun _ -> true
   in
   let attr_live =
@@ -1814,18 +1795,16 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     | None, Some c -> fun a -> ref_attr (Conn.db c) a
     | _, None -> fun _ -> true
   in
-  (* each pass recomputes the batch-level deltas from scratch — a
-     rebase rewrites the stored .tx, so a second pass must not inherit
-     the first pass's created/retracted/cycle state *)
+  (* A rebase can rewrite the pending transactions. Each pass computes
+     UUID additions and parent edges from the current payloads. *)
   let run_pass
       ~(strict : bool)
       (pending : Sync_client_op.pending_tx_row list) =
     created_delta := SSet.empty;
-    retracted_delta := SSet.empty;
     Hashtbl.reset cycle_kept;
     missing_entity_tx_ids := [];
-    List.filter_map
-      (fun (e : Sync_client_op.pending_tx_row) ->
+    let prepare_entry =
+      fun (e : Sync_client_op.pending_tx_row) ->
          let tx_data =
            match conn with
            | Some c -> (
@@ -1913,28 +1892,35 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                                String.sub s 0 160 ^ "…"
                              else s)
                         |> String.concat " | " ) ]);
-             (match srv_db with
-              | Some _ when items <> [] ->
-                  (* availability must track what actually uploads — the
-                     sanitized items, and only while the entry survives;
-                     a uuid whose creation was sanitized out of an
-                     emptied entry never reaches the server *)
-                  let created', retracted' = pending_tx_uuid_delta items in
-                  created_delta := SSet.union created' !created_delta;
-                  retracted_delta := SSet.union retracted' !retracted_delta
-              | _ -> ());
-             Some
-               (Wire.Map
-                  [ Wire.keyword "tx-id", Wire.String e.tx_id
-                  ; Wire.keyword "outliner-op"
-                  , (match e.outliner_op with
-                     | Some op -> Wire.keyword op
-                     | None -> Wire.Nil)
-                  ; Wire.keyword "tx-data", Wire.Array items ])
+             Some items
          | None ->
              missing_entity_tx_ids := e.tx_id :: !missing_entity_tx_ids;
-             None)
-      pending
+             None
+    in
+    let rec prepare_prefix prepared = function
+      | [] -> List.rev prepared
+      | entry :: rest -> (
+          match prepare_entry entry with
+          | None -> prepare_prefix prepared rest
+          | Some items ->
+              let wire =
+                Wire.Map
+                  [ Wire.keyword "tx-id", Wire.String entry.tx_id
+                  ; Wire.keyword "outliner-op"
+                  , (match entry.outliner_op with
+                     | Some op -> Wire.keyword op
+                     | None -> Wire.Nil)
+                  ; Wire.keyword "tx-data", Wire.Array items ]
+              in
+              let prepared = wire :: prepared in
+              if List.exists retracts_block_identity items then List.rev prepared
+              else begin
+                created_delta :=
+                  SSet.union (pending_tx_created_uuids items) !created_delta;
+                prepare_prefix prepared rest
+              end)
+    in
+    prepare_prefix [] pending
   in
   (* pass 1 runs strict on ops-bearing entries so a stale target
      reference surfaces as a rebase candidate instead of being

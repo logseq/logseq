@@ -3618,6 +3618,48 @@
       (is (nil? (d/entity @conn [:block/uuid child-a-uuid])))
       (is (nil? (d/entity @conn [:block/uuid child-b-uuid]))))))
 
+(deftest tx-batch-cascade-invalidates-a-later-lookup-at-the-current-version-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            {:keys [page-uuid parent-uuid child-a-uuid]} (seed-page-with-block-tree! conn)
+            t-before (storage/get-t sql)
+            delete-id (random-uuid)
+            insert-id (random-uuid)
+            inserted-uuid (random-uuid)
+            insert (fn [parent]
+                     {:tx-id insert-id
+                      :outliner-op :insert-blocks
+                      :tx (protocol/tx->transit
+                           [{:block/uuid inserted-uuid
+                             :block/title "offline insert"
+                             :block/parent [:block/uuid parent]
+                             :block/page [:block/uuid page-uuid]
+                             :block/order "a3"
+                             :block/created-at 1775549093572
+                             :block/updated-at 1775549093572}])})
+            delete-entry {:tx-id delete-id
+                          :outliner-op :delete-blocks
+                          :tx (protocol/tx->transit [[:db/retractEntity [:block/uuid parent-uuid]]])}]
+        (with-redefs [ws/broadcast! (fn [& _] nil)]
+          ;; The child was moved under the parent while the deleting client was offline.
+          (let [response (sync-handler/handle-tx-batch! self nil
+                                                       [delete-entry (insert child-a-uuid)] t-before)
+                after-delete (storage/get-t sql)]
+            (is (= "tx/reject" (:type response)))
+            (is (= "db transact failed" (:reason response)))
+            (is (= [delete-id] (:success-tx-ids response)))
+            (is (= insert-id (:failed-tx-id response)))
+            (is (= [child-a-uuid] (:missing-block-uuids response)))
+            (is (= (inc t-before) after-delete))
+            (is (nil? (d/entity @conn [:block/uuid child-a-uuid])))
+            (is (= "tx/batch/ok"
+                   (:type (sync-handler/handle-tx-batch! self nil
+                                                         [(insert page-uuid)] after-delete))))
+            (is (= page-uuid (-> (d/entity @conn [:block/uuid inserted-uuid]) :block/parent :block/uuid)))
+            (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql)))))))))
+
 (deftest tx-batch-stale-retract-page-includes-current-page-tree-test
   (testing "stale page retract should still delete page tree to avoid orphan blocks"
     (let [sql (test-sql/make-sql)
