@@ -217,6 +217,23 @@ let rewind_local_tx repo ~applied =
 let journal_generation repo =
   Option.value (get_meta (store repo) "journal-generation") ~default:""
 
+let install_snapshot_checkpoint repo ~graph_id ~generation ~t =
+  let db = store repo in
+  (* Keep the successful replacement's outbox reset recoverable. If the
+     graph's install marker survives this commit, reopening must not wipe
+     the new generation's client ops again. *)
+  if get_meta db "journal-generation" <> Some generation then
+    Sync_journal_store.with_durable_write db (fun () ->
+        Sqlite.transaction db (fun () ->
+            run db "delete from client_ops" [];
+            run db "delete from sync_upload_fragments" [];
+            run db "delete from sync_conflicts" [];
+            run db "delete from sync_meta" [];
+            set_meta db "graph-uuid" graph_id;
+            set_meta db "journal-generation" generation;
+            set_meta db "local-tx" (string_of_int t)));
+  Worker_state.drop_pending_local_tx_count repo
+
 let reset_local_tx repo =
   (* Replies from before an upload reset cannot prove coverage of the
      replacement journal, even when the graph keeps its UUID. *)

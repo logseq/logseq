@@ -597,8 +597,10 @@ let test_download_graph_by_id_cleans_on_failure () =
       check "rows file removed on failure"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
 
-let test_redownload_preserves_existing_graph ~interrupted () =
+let test_redownload_preserves_existing_graph failure () =
   with_repo_env (fun () ->
+      let interrupted = failure = `Interrupted in
+      let encrypted = failure = `Decrypt in
       let repo = "interrupted-redownload" in
       let graph_id = "719a5d15-a215-4d20-a012-f932a02e7e1b" in
       let page_uuid = "0180a55d-0000-7000-0000-000000000001" in
@@ -616,11 +618,20 @@ let test_redownload_preserves_existing_graph ~interrupted () =
           [ Wire.Array [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid page_uuid ]
                        ; kw "block/title"; Wire.String "Offline title" ] ]
       in
-      ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id
-        ~outliner_op:None ~undo_redo:None ~forward_outliner_ops:[]
-        ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
-        ~normalized_tx_data:offline_edit
-        ~reversed_tx_data:(Wire.Array []) ());
+      let enqueue_edit tx_id tx_data =
+        ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id
+          ~outliner_op:None ~undo_redo:None ~forward_outliner_ops:[]
+          ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+          ~normalized_tx_data:tx_data
+          ~reversed_tx_data:(Wire.Array []) ())
+      in
+      enqueue_edit tx_id offline_edit;
+      let check_offline_edit () =
+        check "reopen preserves the offline outbox"
+          (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids repo ())
+           && Option.map (fun (entry : Sync_client_op.local_tx_entry) -> entry.tx)
+                (Sync_client_op.get_local_tx_entry repo tx_id) = Some offline_edit)
+      in
       let checksum = Db_sync_checksum.recompute_checksum (Conn.db conn) in
       Sync_client_op.update_local_checksum repo checksum (Conn.db conn).max_tx;
       Worker_state.set_db_sync_config
@@ -636,12 +647,17 @@ let test_redownload_preserves_existing_graph ~interrupted () =
         Db_worker_effect.pure (Some (Bytes.to_string header ^ payload))
       in
       let received = ref 0 and eof = ref false in
+      let replacement_checksum = ref None in
       let snapshot_rows =
         if interrupted then []
         else begin
-          let snapshot = Db_test_util.create_conn () in
+          let snapshot = Db_test_util.create_conn_bare () in
+          ignore (transact_conn snapshot
+            (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot)
+               ~config_content:Templates.config_edn ()));
+          let blocks = if encrypted then 3500 else 1 in
           let datoms =
-            List.init 3500 (fun i ->
+            List.init blocks (fun i ->
                 let block = Temp_id (string_of_int i) in
                 [ Add (block, "block/uuid", Uuid (Printf.sprintf "0180a55d-0000-7000-0001-%012x" i))
                 ; Add (block, "block/title", String "Snapshot block")
@@ -649,10 +665,10 @@ let test_redownload_preserves_existing_graph ~interrupted () =
             |> List.concat
           in
           ignore (transact_conn snapshot datoms);
-          kvs_wire_rows_of_conn snapshot
-          |> List.map (function
-            | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
-            | row -> row)
+          replacement_checksum := Some (Db_sync_checksum.recompute_checksum (Conn.db snapshot));
+          List.map (function
+              | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+              | row -> row) (kvs_wire_rows_of_conn snapshot)
         end
       in
       let expected_rows = if interrupted then 25001 else List.length snapshot_rows in
@@ -685,35 +701,89 @@ let test_redownload_preserves_existing_graph ~interrupted () =
           incr decrypted_batches;
           if !decrypted_batches = 1 then Db_worker_effect.pure datoms
           else Db_worker_effect.error (Failure "snapshot decryption failed"));
+      let _, graph_path = Common_sqlite.get_db_full_path (Sync_state.db_dir ()) repo in
+      let with_graph_db write =
+        let db = Sqlite.open_db ~path:graph_path in
+        Fun.protect (fun () -> write db) ~finally:(fun () -> Sqlite.close db)
+      in
+      (if failure = `Install then begin
+         let db = Option.get (Worker_state.sqlite_conn repo) in
+         Sqlite.exec db ~bind:[||]
+           ~sql:{|create trigger reject_snapshot_replace before insert on kvs
+                 begin select raise(abort, 'snapshot replacement failed'); end|}
+       end);
+      (if failure = `Client_ops then
+         Sqlite.exec (Sync_state.client_ops_conn repo) ~bind:[||]
+           ~sql:{|create trigger reject_snapshot_cursor before delete on sync_meta
+                 begin select raise(abort, 'snapshot cursor reset failed'); end|});
       let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
       Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
       let error =
         Fun.protect
-          (fun () -> await_error (Sync_download.download_graph_by_id repo graph_id (not interrupted)))
+          (fun () -> await_error (Sync_download.download_graph_by_id repo graph_id encrypted))
           ~finally:(fun () -> Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
       in
       check "stream reached EOF" !eof;
       let message = Wire.get "error-message" (Sync_util.ex_data error) in
-      if interrupted then
-        check "one full staging batch arrived before EOF"
-          (!received = 25000 && message = Some (Wire.String "snapshot stream row count mismatch"))
-      else
-        check "decryption failed after the first batch was materialized"
-          (!decrypted_batches = 2 && !received = expected_rows
-           && message = Some (Wire.String "snapshot decryption failed"));
-      ignore (invoke "thread-api/close-db" [ Wire.String repo ]);
-      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
-      let db = Conn.db (Option.get (Worker_state.datascript_conn repo)) in
-      check "reopen preserves the existing graph"
-        (Db_sync_checksum.recompute_checksum db = checksum);
-      check "the snapshot never advances the existing cursor"
-        (Sync_client_op.get_local_tx repo = Some 9);
-      check "reopen preserves the offline outbox"
-        (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids repo ())
-         && Option.map (fun (entry : Sync_client_op.local_tx_entry) -> entry.tx)
-              (Sync_client_op.get_local_tx_entry repo tx_id) = Some offline_edit);
-      check "reopen preserves the checksum checkpoint"
-        (Sync_client_op.get_local_checksum repo = Some checksum))
+      (match failure with
+       | `Interrupted ->
+           check "one full staging batch arrived before EOF"
+             (!received = 25000 && message = Some (Wire.String "snapshot stream row count mismatch"))
+       | `Decrypt ->
+           check "decryption failed after the first batch was materialized"
+             (!decrypted_batches = 2 && !received = expected_rows
+              && message = Some (Wire.String "snapshot decryption failed"))
+       | `Install ->
+           check "SQLite rejected the graph replacement"
+             (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "install-snapshot")
+              && match message with
+              | Some (Wire.String s) -> Graph_dir.contains_substring s "CONSTRAINT"
+              | _ -> false);
+           with_graph_db (fun db ->
+               Sqlite.exec db ~sql:"drop trigger reject_snapshot_replace" ~bind:[||])
+       | `Client_ops ->
+           check "failed recovery never exposes the new graph with the old cursor"
+             (Worker_state.datascript_conn repo = None);
+           check "failed recovery rolls back the outbox and cursor reset"
+             (Sync_client_op.get_local_tx repo = Some 9);
+           check_offline_edit ());
+      let reopen () =
+        ignore (invoke "thread-api/close-db" [ Wire.String repo ]);
+        ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ])
+      in
+      if failure = `Client_ops then begin
+        Sqlite.exec (Sync_state.client_ops_conn repo) ~sql:"drop trigger reject_snapshot_cursor" ~bind:[||];
+        reopen ();
+        let db = Conn.db (Option.get (Sync_state.confirmed_conn repo)) in
+        check "recovery opens the complete replacement at its snapshot cursor"
+          (Some (Db_sync_checksum.recompute_checksum db) = !replacement_checksum
+           && Sync_client_op.get_local_tx repo = Some 11);
+        check "recovery completes the old outbox reset"
+          (Sync_client_op.get_local_tx_entry repo tx_id = None);
+        let graph_sqlite = Option.get (Worker_state.sqlite_conn repo) in
+        let generation = Sync_client_op.journal_generation repo in
+        check "recovery anchors the cursor to the installed SQLite graph"
+          (Sync_journal_store.checkpoint graph_sqlite ~graph_id ~generation = Some 11);
+        let new_tx_id = "0180a55d-0000-7000-0000-000000000003" in
+        enqueue_edit new_tx_id
+          (Wire.Array [ Wire.Array [ kw "db/add"
+                        ; Wire.Array [ kw "block/uuid"; Wire.Uuid "0180a55d-0000-7000-0001-000000000000" ]
+                        ; kw "block/title"; Wire.String "New offline edit" ] ]);
+        Sync_journal_store.mark_snapshot_install graph_sqlite ~graph_id ~generation ~t:11;
+        reopen ();
+        check "replaying the install marker keeps the new outbox"
+          (List.mem new_tx_id (Sync_client_op.get_pending_local_tx_ids repo ()))
+      end else begin
+        reopen ();
+        let db = Conn.db (Option.get (Worker_state.datascript_conn repo)) in
+        check "reopen preserves the existing graph"
+          (Db_sync_checksum.recompute_checksum db = checksum);
+        check "the snapshot never advances the existing cursor"
+          (Sync_client_op.get_local_tx repo = Some 9);
+        check_offline_edit ();
+        check "reopen preserves the checksum checkpoint"
+          (Sync_client_op.get_local_checksum repo = Some checksum)
+      end)
 
 (* ---------- snapshot / datom batching ---------- *)
 
@@ -1265,9 +1335,13 @@ let cases : unit Alcotest.test_case list =
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure
   ; Alcotest.test_case "interrupted-redownload-keeps-existing-graph" `Quick
-      (test_redownload_preserves_existing_graph ~interrupted:true)
+      (test_redownload_preserves_existing_graph `Interrupted)
   ; Alcotest.test_case "failed-snapshot-decryption-keeps-existing-graph" `Quick
-      (test_redownload_preserves_existing_graph ~interrupted:false)
+      (test_redownload_preserves_existing_graph `Decrypt)
+  ; Alcotest.test_case "failed-snapshot-install-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Install)
+  ; Alcotest.test_case "snapshot-reopen-resumes-interrupted-outbox-reset" `Quick
+      (test_redownload_preserves_existing_graph `Client_ops)
   ; Alcotest.test_case
       "snapshot-datoms-in-import-order-puts-schema-before-data-test"
       `Quick test_snapshot_datoms_import_order

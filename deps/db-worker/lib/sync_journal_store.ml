@@ -59,6 +59,28 @@ let write_durable_checkpoint db ~graph_id ~generation ~t =
   with_durable_write db (fun () ->
       write_journal_checkpoint db ~graph_id ~generation:(anchored_generation generation) ~t)
 
+(* A pending install is recorded in the journal checkpoint row alongside
+   the replacement KVS. Graph open changes it to an anchored checkpoint
+   once the separate client-ops database has durably switched generation. *)
+let snapshot_generation_prefix = "snapshot/"
+
+let mark_snapshot_install db ~graph_id ~generation ~t =
+  write_journal_checkpoint db ~graph_id ~generation:(snapshot_generation_prefix ^ generation) ~t
+
+let pending_snapshot_install db =
+  let prefix_length = String.length snapshot_generation_prefix in
+  match Sqlite.query db
+          ~sql:{|select graph_id, generation, t from sync_journal_checkpoint
+                 where id = 1 and substr(generation, 1, ?) = ?|}
+          ~bind:[| Sqlite.Integer (Int64.of_int prefix_length); Sqlite.Text snapshot_generation_prefix |]
+  with
+  | [ [| Sqlite.Text graph_id; Sqlite.Text stored_generation; Sqlite.Integer t |] ] ->
+      let generation = String.sub stored_generation prefix_length
+          (String.length stored_generation - prefix_length) in
+      Some (graph_id, generation, Datascript.Util.int64_to_int_exn "snapshot checkpoint" t)
+  | [] -> None
+  | _ -> failwith "Invalid snapshot checkpoint row"
+
 let ensure_durable_checkpoint db ~graph_id ~generation ~baseline =
   match read_checkpoint db ~graph_id ~generation with
   | Some (t, true) -> t

@@ -309,7 +309,7 @@ type open_state =
 
 let open_states : (string, open_state) Hashtbl.t = Hashtbl.create 7
 
-let initialize_db ~ensure_open args =
+let initialize_db ~ensure_open ~before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
@@ -359,6 +359,15 @@ let initialize_db ~ensure_open args =
            ignore (Endpoint_search.get_search_db repo);
            let finish () : Wire.t Db_worker_effect.t =
              Graph_store.create_kvs_table db;
+             Option.iter (fun install -> install db) before_restore;
+             (match Sync_journal_store.pending_snapshot_install db with
+              | Some (graph_id, generation, t) ->
+                  Sync_client_op.install_snapshot_checkpoint repo ~graph_id ~generation ~t;
+                  Option.iter Search_index.truncate_table
+                    (Worker_state.sqlite_conn_of repo Worker_state.Search);
+                  Search_index.truncate_vector_index (Worker_state.vector_index repo);
+                  Sync_journal_store.write_durable_checkpoint db ~graph_id ~generation ~t
+              | None -> ());
              let storage = Graph_store.storage db in
              (* cljs get-storage-conn always uses db-schema/schema *)
              let conn =
@@ -636,7 +645,7 @@ let schema_result conn =
     [ Wire.Keyword "schema",
       Ds_wire.transit_of_schema (Datascript.schema (Datascript.db conn)) ]
 
-let create_or_open_db args =
+let create_or_open_db ?before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
@@ -655,6 +664,8 @@ let create_or_open_db args =
          && Sync_client_op.get_local_tx repo = None
        then Sync_client_op.update_local_tx repo 0);
       (match Hashtbl.find_opt open_states repo, Worker_state.datascript_conn repo with
+       | Some (Opening _), _ when Option.is_some before_restore ->
+           Db_worker_effect.error (Failure "Graph is already opening")
        | Some (Opening (task, _)), _ -> task
        | Some Ready, Some conn -> Db_worker_effect.pure (schema_result conn)
        | Some Failed, _ ->
@@ -678,7 +689,7 @@ let create_or_open_db args =
                         if Graph_dir.same_repo repo other then acc else other :: acc)
                      open_states []
                    |> List.iter close_db_aux;
-                 initialize_db ~ensure_open args)
+                 initialize_db ~ensure_open ~before_restore args)
            in
            Db_worker_effect.on_any initialization
              (fun value ->
@@ -701,7 +712,7 @@ let create_or_open_db args =
            task)
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
-let () = Dispatcher.register "thread-api/create-or-open-db" create_or_open_db
+let () = Dispatcher.register "thread-api/create-or-open-db" (fun args -> create_or_open_db args)
 
 (* cljs sync-crypt/cancel-ui-requests! {:reason <r> :repo repo} *)
 let cancel_ui_requests reason repo =
@@ -733,6 +744,18 @@ let () =
 let () =
   Dispatcher.register "thread-api/db-sync-close-db"
     (close_db_handler "db-sync-close-db")
+
+let () =
+  Sync_deps.open_snapshot := Some (fun repo install ->
+      (* Reserve the normal open lifecycle before yielding to SQLite/OPFS.
+         Other opens share this initialization, including recovery. *)
+      cancel_ui_requests "db-sync-close-db" repo;
+      close_db_aux repo;
+      create_or_open_db ~before_restore:install
+        [ Wire.String repo
+        ; Wire.Map
+            [ Wire.Keyword "close-other-db?", Wire.Bool true
+            ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ])
 
 (* :thread-api/unsafe-unlink-db [repo options?] — cancel requests, close,
    then delete the graph's storage file (node storage root). Internal

@@ -316,7 +316,7 @@ let require_thread_fn (r : 'a option ref) name : 'a =
         (Wire.Map [ (Wire.Keyword "field", Wire.Keyword name) ])
 
 (* complete-datoms-import! *)
-let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
+let complete_datoms_import ?(save_cursor = true) repo graph_id remote_tx : unit Db_worker_effect.t =
   Db_worker_effect.catch
     ((match Worker_state.sqlite_conn_of repo Search with
       | Some search_db ->
@@ -340,7 +340,7 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
       | Some db ->
           Sqlite.exec db ~sql:"PRAGMA wal_checkpoint(TRUNCATE)" ~bind:[||]
       | None -> ());
-     Sync_client_op.update_local_tx repo remote_tx;
+     if save_cursor then Sync_client_op.update_local_tx repo remote_tx;
      Sync_log_and_state.add_rtc_log "rtc.log/download"
        (Wire.Map
           [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
@@ -487,14 +487,7 @@ let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t 
        >>= fun () ->
        Db_worker_effect.error e)
 
-let build_downloaded_graph graph_id graph_e2ee aes_key rows_db target_db =
-  let conn = Datascript.create_conn ~schema:(Db_schema.schema ())
-      ~storage:(Graph_store.storage target_db) () in
-  replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
-  Worker_db_fix.heal_instant_values conn;
-  Db_worker_effect.pure ()
-
-let replace_kvs ~source ~target =
+let install_snapshot ~source ~graph_id ~generation ~t target =
   let rec copy_after lower_bound =
     let where, bind =
       match lower_bound with
@@ -520,23 +513,11 @@ let replace_kvs ~source ~target =
         in
         copy_after (Some last_addr)
   in
-  Sqlite.transaction target (fun () ->
-      Sqlite.exec target ~sql:"delete from kvs" ~bind:[||];
-      copy_after None)
-
-let copy_into_import_repo repo source =
-  let name = Graph_dir.pool_name repo in
-  (if Sqlite.pooled_runtime () then
-     Sqlite.prepare_pool ~name >>= fun () -> Db_worker_effect.pure "/db.sqlite"
-   else
-     let _, path = Common_sqlite.get_db_full_path (Sync_state.db_dir ()) repo in
-     File_sys.mkdir_p (Filename.dirname path) >>= fun () -> Db_worker_effect.pure path)
-  >>= fun path ->
-  let target = Sqlite.open_db_pool ~name ~path in
-  Fun.protect ~finally:(fun () -> Sqlite.close target) (fun () ->
-      Graph_store.create_kvs_table target;
-      replace_kvs ~source ~target);
-  Db_worker_effect.pure ()
+  Sync_journal_store.with_durable_write target (fun () ->
+      Sqlite.transaction target (fun () ->
+          Sqlite.exec target ~sql:"delete from kvs" ~bind:[||];
+          copy_after None;
+          Sync_journal_store.mark_snapshot_install target ~graph_id ~generation ~t))
 
 (* ---------- snapshot download ---------- *)
 
@@ -566,6 +547,14 @@ let set_graph_sync_metadata conn graph_id graph_e2ee =
        ; kv_row "logseq.kv/graph-remote?" (Bool true)
        ; kv_row "logseq.kv/graph-rtc-e2ee?" (Bool graph_e2ee) ]
        [ ("persist-op?", Bool false) ])
+
+let build_downloaded_graph graph_id graph_e2ee aes_key rows_db target_db =
+  let conn = Datascript.create_conn ~schema:(Db_schema.schema ())
+      ~storage:(Graph_store.storage target_db) () in
+  replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
+  Worker_db_fix.heal_instant_values conn;
+  set_graph_sync_metadata conn graph_id graph_e2ee;
+  Db_worker_effect.pure ()
 
 let rtc_download_log payload =
   Sync_log_and_state.add_rtc_log "rtc.log/download" payload
@@ -681,7 +670,8 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
   | Some base when repo <> "" && graph_id <> "" && base <> "" ->
       let stage = ref "init" in
       let opening_fresh_db = ref false in
-      let staging_repo = repo ^ "-" ^ Uuid_gen.uuid () in
+      let generation = Uuid_gen.uuid () in
+      let staging_repo = repo ^ "-" ^ generation in
       let staged_rows = ref None in
       let stage_rows rows =
         (match !staged_rows with
@@ -849,30 +839,24 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                  build_downloaded_graph graph_id graph_e2ee aes_key db candidate
                  >>= fun () ->
                  stage := "install-snapshot";
-                 (if fresh then check_target () else reset_import_repo repo) >>= fun () ->
+                 check_target () >>= fun () ->
                  opening_fresh_db := fresh;
-                 copy_into_import_repo repo candidate)
+                 let open_snapshot = Sync_deps.require "open_snapshot" Sync_deps.open_snapshot in
+                 open_snapshot repo
+                   (install_snapshot ~source:candidate ~graph_id ~generation ~t:!remote_tx))
                 (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
-              >>= fun () ->
-              open_import_repo repo >>= fun _ ->
-              complete_datoms_import repo graph_id !remote_tx
+              >>= fun _ ->
+              opening_fresh_db := false;
+              complete_datoms_import ~save_cursor:false repo graph_id !remote_tx
           | None when fresh ->
               Db_worker_effect.error (Failure "Graph snapshot contains no rows")
-          | None -> Db_worker_effect.pure ())
-         >>= fun () ->
-         (* clear before the fresh-image anchor lands: dying in between
-            leaves flag=0 + the old checksum, which reconcile-on-open
-            recomputes into the right value — clearing after would pin
-            flag=1 to a fresh image and silence heal/drift forever *)
-         Sync_client_op.clear_checksum_exempted repo;
-         (match Sync_state.confirmed_conn repo with
-          | Some conn -> set_graph_sync_metadata conn graph_id graph_e2ee
           | None ->
-              Worker_log.error "db-sync/set-kvs-skipped-no-confirmed-conn"
-                [ "repo", repo ]);
-         (* the graph-remote marker just landed: split server/display
-            conns now so subsequent remote writes go to the base *)
-         Sync_replay.split_off_server_if_remote repo;
+              Sync_client_op.clear_checksum_exempted repo;
+              Option.iter (fun conn -> set_graph_sync_metadata conn graph_id graph_e2ee)
+                (Sync_state.confirmed_conn repo);
+              Sync_replay.split_off_server_if_remote repo;
+              Db_worker_effect.pure ())
+         >>= fun () ->
          rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"

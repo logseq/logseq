@@ -130,6 +130,82 @@ theorem detached_build_preserves_committed_graph (initial : Materialization) (ev
     have tail := ih (buildStep false initial event)
     cases event <;> simpa [List.foldl, buildStep] using tail
 
+/- The graph transaction commits its new rows and a recovery marker together.
+   The client-ops transaction installs the marker's generation and cursor.
+   Reopening completes the marker before making the graph available. -/
+structure Publication where
+  graphGeneration : Nat
+  graphCursor : Nat
+  graphChecksum : Nat
+  clientGeneration : Nat
+  clientCursor : Nat
+  outbox : Nat
+  pending : Bool
+deriving DecidableEq
+
+inductive InstallEvent where
+  | rollback
+  | commitGraph (generation cursor checksum : Nat)
+  | resetClientOps
+  | clearMarker
+
+def installStep (s : Publication) : InstallEvent → Publication
+  | .rollback => s
+  | .commitGraph generation cursor checksum =>
+      if generation = s.clientGeneration then s
+      else
+        { s with
+          graphGeneration := generation
+          graphCursor := cursor
+          graphChecksum := checksum
+          pending := true }
+  | .resetClientOps =>
+      if s.clientGeneration = s.graphGeneration then s
+      else { s with clientGeneration := s.graphGeneration, clientCursor := s.graphCursor, outbox := 0 }
+  | .clearMarker =>
+      if s.clientGeneration = s.graphGeneration then { s with pending := false } else s
+
+def safeInstallation (s : Publication) : Prop :=
+  (s.clientGeneration = s.graphGeneration → s.clientCursor = s.graphCursor) ∧
+  (s.pending = false → s.clientGeneration = s.graphGeneration)
+
+theorem install_step_preserves_safety (s : Publication) (event : InstallEvent)
+    (safe : safeInstallation s) : safeInstallation (installStep s event) := by
+  cases event with
+  | rollback => exact safe
+  | commitGraph generation cursor checksum =>
+    by_cases same : generation = s.clientGeneration
+    · simpa [installStep, same] using safe
+    · simp [installStep, same, safeInstallation, Ne.symm same]
+  | resetClientOps =>
+    by_cases same : s.clientGeneration = s.graphGeneration
+    · simpa [installStep, same] using safe
+    · simp [installStep, same, safeInstallation]
+  | clearMarker =>
+    by_cases same : s.clientGeneration = s.graphGeneration
+    · simp [installStep, same, safeInstallation, safe.1 same]
+    · simpa [installStep, same] using safe
+
+theorem open_after_any_install_trace_has_matching_cursor (generation cursor checksum outbox : Nat)
+    (events : List InstallEvent)
+    (ready : (events.foldl installStep
+      ⟨generation, cursor, checksum, generation, cursor, outbox, false⟩).pending = false) :
+    let result := events.foldl installStep
+      ⟨generation, cursor, checksum, generation, cursor, outbox, false⟩
+    result.clientCursor = result.graphCursor := by
+  have traceSafe (initial : Publication) (steps : List InstallEvent) (safe : safeInstallation initial) :
+      safeInstallation (steps.foldl installStep initial) := by
+    induction steps generalizing initial with
+    | nil => exact safe
+    | cons event rest ih => exact ih (installStep initial event) (install_step_preserves_safety _ _ safe)
+  have invariant := traceSafe ⟨generation, cursor, checksum, generation, cursor, outbox, false⟩
+    events (by simp [safeInstallation])
+  exact invariant.1 (invariant.2 ready)
+
+theorem repeated_recovery_keeps_current_outbox (s : Publication)
+    (same : s.clientGeneration = s.graphGeneration) : installStep s .resetClientOps = s := by
+  simp [installStep, same]
+
 def importReady (graphSaved cursorSaved : Bool) : Bool := graphSaved && cursorSaved
 
 theorem readiness_requires_both_durable_writes (graphSaved cursorSaved : Bool)
