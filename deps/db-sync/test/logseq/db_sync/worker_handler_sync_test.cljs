@@ -3181,25 +3181,43 @@
 
 (deftest import-snapshot-stream-reads-the-visible-bytes-of-each-chunk-test
   (async done
-         (let [rows [[42 "payload" nil]]
-               frame (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
+         (let [rows [[42 "payload" nil] [43 "fragmented" nil]]
+               frame (#'sync-handler/frame-bytes (snapshot/encode-rows [(first rows)]))
+               second-frame (#'sync-handler/frame-bytes (snapshot/encode-rows [(second rows)]))
                backing (js/Uint8Array. (+ 11 (.-byteLength frame)))
                _ (.setUint32 (js/DataView. (.-buffer backing)) 0 1 false)
                _ (.set backing frame 11)
-               chunk (.subarray backing 11)
-               read? (volatile! false)
+               chunks (volatile! [(.subarray backing 11)
+                                  (.subarray second-frame 0 2)
+                                  (.subarray second-frame 2 8)
+                                  (.subarray second-frame 8)])
                reader #js {:read (fn []
-                                   (p/resolved (if @read?
-                                                 #js {:done true}
-                                                 (do (vreset! read? true)
-                                                     #js {:done false :value chunk}))))
+                                   (p/resolved (if-let [chunk (first @chunks)]
+                                                 (do (vswap! chunks next)
+                                                     #js {:done false :value chunk})
+                                                 #js {:done true})))
                            :releaseLock (fn [])}
                stream #js {:getReader (constantly reader)}]
            (-> (with-memory-sql-async
                  (fn [sql]
                    (p/let [count (#'sync-handler/import-snapshot-stream! #js {:sql sql} stream true)]
-                     (is (= 1 count))
-                     (is (= rows (storage/snapshot-node-page sql [42] 1024))))))
+                     (is (= 2 count))
+                     (is (= rows (storage/snapshot-node-page sql [42 43] 1024))))))
+               (p/catch (fn [error] (is false (str error))))
+               (p/finally done)))))
+
+(deftest snapshot-upload-rejects-oversized-frame-with-only-its-header-test
+  (async done
+         (let [header (js/Uint8Array. 4)
+               _ (.setUint32 (js/DataView. (.-buffer header)) 0 1000000 false)
+               request (js/Request. "http://localhost/snapshot/upload?graph-id=fixture&reset=false"
+                                    #js {:method "POST" :body header})]
+           (-> (with-memory-sql-async
+                 (fn [sql]
+                   (p/let [response (sync-handler/handle-http #js {:sql sql} request)
+                           result (.json response)]
+                     (is (= 413 (.-status response)))
+                     (is (= "snapshot frame too large" (aget result "error"))))))
                (p/catch (fn [error] (is false (str error))))
                (p/finally done)))))
 

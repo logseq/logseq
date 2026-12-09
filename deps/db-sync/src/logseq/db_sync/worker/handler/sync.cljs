@@ -23,6 +23,7 @@
 
 (def ^:private snapshot-download-batch-size 512)
 (def ^:private snapshot-download-batch-bytes (* 1024 1024))
+(def ^:private snapshot-upload-max-frame-bytes 1000000)
 (def ^:private kvs-collection-interval 256)
 ;; (def ^:private snapshot-cache-control "private, max-age=300")
 (def ^:private snapshot-content-type "application/transit+json")
@@ -303,31 +304,26 @@
 (defn- import-snapshot-stream! [^js self stream reset?]
   (let [reader (.getReader stream)
         reset-pending? (volatile! reset?)
-        total-count (volatile! 0)]
-    (p/let [buffer nil]
-      (p/catch
-       (p/loop [buffer buffer]
-         (p/let [chunk (.read reader)]
-           (if (.-done chunk)
-             (let [rows (snapshot/finalize-framed-buffer buffer)
-                   rows-count (count rows)
-                   reset? (and @reset-pending? true)]
-               (when (or reset? (seq rows))
-                 (import-snapshot! self rows reset?)
-                 (vreset! reset-pending? false))
-               (vswap! total-count + rows-count)
-               @total-count)
-             (let [value (.-value chunk)
-                   {:keys [rows buffer]} (snapshot/parse-framed-chunk buffer value)
-                   rows-count (count rows)
-                   reset? (boolean (and @reset-pending? (seq rows)))]
-               (when (seq rows)
-                 (import-snapshot! self rows reset?)
-                 (vreset! reset-pending? false))
-               (vswap! total-count + rows-count)
-               (p/recur buffer)))))
-       (fn [error]
-         (throw error))))))
+        total-count (volatile! 0)
+        {:keys [feed! finish!]}
+        (snapshot/framed-reader snapshot-upload-max-frame-bytes
+                                (fn [rows]
+                                  (when (seq rows)
+                                    (import-snapshot! self rows @reset-pending?)
+                                    (vreset! reset-pending? false)
+                                    (vswap! total-count + (count rows)))))]
+    (-> (p/loop []
+          (p/let [chunk (.read reader)]
+            (if (.-done chunk)
+              (do
+                (finish!)
+                (when @reset-pending?
+                  (import-snapshot! self [] true))
+                @total-count)
+              (do
+                (feed! (.-value chunk))
+                (p/recur)))))
+        (p/finally #(.releaseLock reader)))))
 
 (defn pull-response [^js self since]
   (let [head-t (t-now self)
@@ -1009,8 +1005,14 @@
              (http/json-response :sync/snapshot-upload {:ok true
                                                         :count count}))
            (fn [error]
-             (if (sqlite-too-big-error? error)
+             (cond
+               (= ::snapshot/frame-too-large (:type (ex-data error)))
+               (http/error-response "snapshot frame too large" 413)
+
+               (sqlite-too-big-error? error)
                (http/error-response "snapshot row too large" 413)
+
+               :else
                (throw error)))))))))
 
 (defn handle [{:keys [^js self request url route]}]
