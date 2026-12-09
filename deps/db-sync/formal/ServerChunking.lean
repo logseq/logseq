@@ -45,4 +45,17 @@ theorem static_schema_adds_the_required_span :
       ¬ clears 497 (merge parentDependency ⟨0, 6⟩) := by
   simp [recognizedRef, clears, merge, parentDependency] <;> omega
 
+-- A declaration can land in an earlier chunk of the same entry.
+-- The planner must recognize the ref before that chunk executes.
+def refDuringEntry (inSchema onEntity declaredHere : Bool) : Bool :=
+  recognizedRef inSchema onEntity || declaredHere
+
+theorem same_entry_reference_is_recognized (inSchema onEntity : Bool) :
+    refDuringEntry inSchema onEntity true = true := by
+  simp [refDuringEntry]
+
+theorem newly_declared_reference_has_no_internal_cut {c : Nat}
+    (valid : clears c ⟨1, 512⟩) : (1 < c ↔ 506 < c) :=
+  same_side valid (by decide) (by decide)
+
 end ServerChunking

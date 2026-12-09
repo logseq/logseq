@@ -387,6 +387,33 @@
   (or (= :db.type/ref (get-in (d/schema db) [attr :db/valueType]))
       (= :db.type/ref (:db/valueType (d/entity db attr)))))
 
+(defn- declared-ref-attrs
+  "Ref properties whose declaration can become visible before a later chunk."
+  [db tx-data]
+  (let [declarations
+        (reduce (fn [acc item]
+                  (cond
+                    (and (map? item)
+                         (or (contains? item :db/ident) (contains? item :db/valueType)))
+                    (if-let [entity (or (:db/id item) (:db/ident item))]
+                      (update acc entity merge (select-keys item [:db/ident :db/valueType]))
+                      acc)
+
+                    (and (vector? item) (= :db/add (first item))
+                         (contains? #{:db/ident :db/valueType} (nth item 2 nil)))
+                    (let [[_ entity attr value] item]
+                      (assoc-in acc [entity attr] value))
+
+                    :else acc))
+                {} tx-data)]
+    (into #{}
+          (keep (fn [[entity declaration]]
+                  (when (= :db.type/ref (:db/valueType declaration))
+                    (or (:db/ident declaration)
+                        (when-not (tempid? entity)
+                          (:db/ident (d/entity db entity)))))))
+          declarations)))
+
 (defn- cardinality-many-attr?
   [db attr]
   (= :db.cardinality/many
@@ -414,7 +441,7 @@
   "Keys of the groups a tx item belongs to. Items sharing a key stay in one
   chunk: those of a tempid, which resolves within a transaction, and the
   retract and adds of a value in `replaced`."
-  [db replaced item]
+  [ref? replaced item]
   (cond
     (and (map? item) (tempid? (:db/id item)))
     #{(:db/id item)}
@@ -426,8 +453,8 @@
       (cond-> #{}
         (tempid? entity)
         (conj entity)
-        (and (ref-attr? db attr)
-             (tempid? value))
+        (and (tempid? value)
+             (ref? attr))
         (conj value)
         (and (contains? #{:db/add :db/retract} op)
              (contains? replaced [entity attr]))
@@ -465,6 +492,8 @@
 (defn- group-range-by-start
   [db tx-data outliner-op]
   (let [replaced (replaced-value-attrs db tx-data)
+        declared-refs (declared-ref-attrs db tx-data)
+        ref? (fn [attr] (or (contains? declared-refs attr) (ref-attr? db attr)))
         ranges-by-key
         (reduce-kv
          (fn [acc idx item]
@@ -474,7 +503,7 @@
                                [(if (some? start) (min start idx) idx)
                                 (if (some? end) (max end idx) idx)])))
                    acc
-                   (tx-item-group-keys db replaced item)))
+                   (tx-item-group-keys ref? replaced item)))
          {}
          tx-data)
         delete-range (when (contains? delete-outliner-ops outliner-op)

@@ -17,6 +17,7 @@
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
             [logseq.db.frontend.schema :as db-schema]
+            [logseq.db.sqlite.create-graph :as create-graph]
             [logseq.db.sqlite.export :as sqlite-export]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.page :as outliner-page]
@@ -2508,6 +2509,54 @@
         (is (= parent (-> (d/entity @conn [:block/uuid child]) :block/parent :block/uuid)))
         (is (= 72 (block-title-prefix-count @conn "large-op-block-")))
         (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql)))))))
+
+(deftest tx-batch-keeps-dependency-for-a-property-created-in-the-same-entry-test
+  (doseq [schema-ops
+          [(fn [id schema] [(assoc schema :db/id id)])
+           (fn [id schema] (mapv (fn [[attr value]] [:db/add id attr value]) schema))]]
+    (with-memory-sql
+      (fn [sql]
+        (let [conn (storage/open-conn sql)
+              page (random-uuid)
+              subject (random-uuid)
+              target (random-uuid)
+              property (random-uuid)
+              attr :user.property/related-block
+              page-ref [:block/uuid page]
+              subject-ref [:block/uuid subject]
+              _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
+              _ (d/transact! conn [{:block/uuid page :block/name "batch-created property"
+                                    :block/title "Batch-created property"}
+                                   {:block/uuid subject :block/title "Property owner"
+                                    :block/parent page-ref :block/page page-ref :block/order "a0"
+                                    :block/created-at 1 :block/updated-at 1}])
+              schema (schema-ops (str property)
+                                 {:db/ident attr :block/uuid property
+                                  :block/name "related block" :block/title "Related block"
+                                  :block/tags :logseq.class/Property :logseq.property/type :node
+                                  :db/valueType :db.type/ref :db/cardinality :db.cardinality/one
+                                  :block/created-at 1 :block/updated-at 1})
+              items (vec (concat schema
+                                 [[:db/add subject-ref attr (str target)]]
+                                 (large-block-insert-tx page 72)
+                                 [[:db/add (str target) :block/uuid target]
+                                  [:db/add (str target) :block/title "Related target"]
+                                  [:db/add (str target) :block/parent page-ref]
+                                  [:db/add (str target) :block/page page-ref]
+                                  [:db/add (str target) :block/order "z0"]
+                                  [:db/add (str target) :block/created-at 1]
+                                  [:db/add (str target) :block/updated-at 1]]))
+              expected (:db-after (d/with @conn items))
+              before (storage/get-t sql)
+              entry {:tx-id (random-uuid) :outliner-op :batch-import-edn
+                     :tx (protocol/tx->transit items)}
+              self #js {:sql sql :conn conn :schema-ready true}
+              response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                         (sync-handler/handle-tx-batch! self nil [entry] before))]
+          (is (= target (-> (d/entity expected subject-ref) attr :block/uuid)))
+          (is (= "tx/batch/ok" (:type response)) (pr-str (dissoc response :txs)))
+          (is (= target (-> (d/entity @conn subject-ref) attr :block/uuid)))
+          (is (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql))))))))
 
 (deftest tx-batch-applies-large-entry-with-negative-tempids-in-ordered-chunks-test
   (testing "large tx entries with tempids are still accepted and chunked safely"
