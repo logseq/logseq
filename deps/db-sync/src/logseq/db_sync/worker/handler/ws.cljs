@@ -9,8 +9,15 @@
 
 (defn handle-ws-message! [^js self ^js ws raw]
   (let [message (-> raw protocol/parse-message ws/coerce-ws-client-message)]
-    (if-not (map? message)
+    (cond
+      (not (map? message))
       (ws/send! ws {:type "error" :message "invalid request"})
+
+      (and (contains? #{"hello" "pull"} (:type message))
+           (not (sync-handler/snapshot-upload-finished? self)))
+      (.close ws 1013 "snapshot upload in progress")
+
+      :else
       (case (:type message)
         "hello"
         (let [checksum (sync-handler/current-checksum self)]

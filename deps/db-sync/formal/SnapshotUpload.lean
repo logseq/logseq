@@ -1,0 +1,120 @@
+/- Run with Lean 4.19.0: lean SnapshotUpload.lean
+
+   This model covers a single snapshot upload, including its first reset,
+   subsequent chunks, and publication. It treats each handler step as atomic
+   and its guard as the persisted SQLite flag. It abstracts transaction
+   payloads, process scheduling, and database contents.
+-/
+set_option autoImplicit false
+
+namespace Logseq.Sync
+
+structure Graph where
+  uploading : Bool
+  published : Bool
+  finalized : Bool
+  deriving DecidableEq
+
+def readyGraph : Graph := ⟨false, true, true⟩
+
+inductive UploadStep where
+  | beginUpload
+  | resetOrAppend
+  | finishImport
+  | publish
+  deriving DecidableEq, Repr
+
+/-- A failed finalization leaves the guard set. Successful finalization
+    includes validation of any supplied checksum and the graph index write. -/
+def step (g : Graph) : UploadStep → Graph
+  | .beginUpload => ⟨true, false, false⟩
+  | .resetOrAppend => g
+  | .finishImport => { g with finalized := g.uploading || g.finalized }
+  | .publish =>
+      if g.finalized then { g with uploading := false, published := true } else g
+
+def allowsWrite (g : Graph) : Bool := !g.uploading
+
+def legacyReset (g : Graph) : Graph := { g with uploading := false }
+
+def legacyStep (g : Graph) : UploadStep → Graph
+  | .resetOrAppend => legacyReset g
+  | action => step g action
+
+inductive BatchReply where
+  | admitted
+  | blocked (retryable : Bool)
+  deriving DecidableEq
+
+def submit (g : Graph) : BatchReply :=
+  if allowsWrite g then .admitted else .blocked true
+
+/-- The reject has neither accepted nor failed transaction IDs, so the
+    client keeps the entire batch pending exactly when it can retry. -/
+def pendingAfterReject {α : Type} (retryable : Bool) (pending : List α) : List α :=
+  if retryable then pending else []
+
+theorem legacy_reset_admits_write_to_unpublished_graph :
+    let g := legacyReset (step readyGraph .beginUpload)
+    g.published = false ∧ allowsWrite g = true := by decide
+
+theorem legacy_rejection_removes_edit_from_outbox :
+    pendingAfterReject false [1] = [] := by decide
+
+def Safe (g : Graph) : Prop :=
+  g.uploading = false → g.published = true ∧ g.finalized = true
+
+/- Following Veil's FloodSet tutorial, first check small concrete
+   executions and require a successful publication as a sanity check.
+   The inductive proof below then covers traces of arbitrary length. -/
+def traces : Nat → List (List UploadStep)
+  | 0 => [[]]
+  | n + 1 => [] :: [.beginUpload, .resetOrAppend, .finishImport, .publish].flatMap
+      (fun action => (traces n).map (action :: ·))
+
+def findUnsafe (transition : Graph → UploadStep → Graph) (bound : Nat) :
+    Option (List UploadStep) :=
+  (traces bound).find? fun actions =>
+    let g := actions.foldl transition readyGraph
+    allowsWrite g && !(g.published && g.finalized)
+
+#guard findUnsafe legacyStep 2 == some [.beginUpload, .resetOrAppend]
+#guard findUnsafe step 5 == none
+
+theorem step_preserves_safety (g : Graph) (s : UploadStep) (h : Safe g) :
+    Safe (step g s) := by
+  cases g with
+  | mk uploading published finalized =>
+    cases s <;> cases uploading <;> cases published <;> cases finalized <;>
+      simp_all [Safe, step]
+
+theorem trace_preserves_safety (steps : List UploadStep) (g : Graph)
+    (h : Safe g) : Safe (steps.foldl step g) := by
+  induction steps generalizing g with
+  | nil => exact h
+  | cons s steps ih => exact ih (step g s) (step_preserves_safety g s h)
+
+theorem writes_require_publication (steps : List UploadStep) :
+    Safe (steps.foldl step readyGraph) :=
+  trace_preserves_safety steps readyGraph (by simp [Safe, readyGraph])
+
+theorem unfinished_upload_retries_all_pending
+    {α : Type} (steps : List UploadStep) (pending : List α)
+    (h : (steps.foldl step readyGraph).published = false) :
+    submit (steps.foldl step readyGraph) = .blocked true ∧
+      pendingAfterReject true pending = pending := by
+  have guarded : (steps.foldl step readyGraph).uploading = true := by
+    cases hu : (steps.foldl step readyGraph).uploading
+    · have hp := (writes_require_publication steps hu).1
+      simp [h] at hp
+    · rfl
+  simp [submit, allowsWrite, guarded, pendingAfterReject]
+
+theorem completed_upload_admits_batch :
+    submit ([.beginUpload, .resetOrAppend, .resetOrAppend, .finishImport, .publish].foldl
+      step readyGraph) = .admitted := by decide
+
+#print axioms writes_require_publication
+#print axioms unfinished_upload_retries_all_pending
+
+end Logseq.Sync

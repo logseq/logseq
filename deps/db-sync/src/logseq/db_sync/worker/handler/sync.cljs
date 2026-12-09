@@ -149,7 +149,7 @@
   [sql]
   (common/sql-exec sql "delete from kvs")
   (common/sql-exec sql "delete from tx_log")
-  (common/sql-exec sql "delete from sync_meta")
+  (common/sql-exec sql "delete from sync_meta where key <> ?" (name snapshot-uploading-meta-key))
   (storage/set-t! sql 0))
 
 (defn- graph-id-from-sync-path
@@ -723,6 +723,7 @@
        (not (snapshot-upload-finished? self))
        {:type "tx/reject"
         :reason "snapshot upload in progress"
+        :retryable true
         :t current-t}
 
        (or (not (number? t-before)) (neg? t-before))
@@ -777,9 +778,9 @@
     (if (or (and (some? raw-since) (not (number? since))) (neg? since))
       (http/bad-request "invalid since")
       (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
-        (if-not ready-for-sync?
-          (http/error-response "graph not ready" 409)
-          (http/json-response :sync/pull (pull-response self since)))))))
+        (if (and ready-for-sync? (snapshot-upload-finished? self))
+          (http/json-response :sync/pull (pull-response self since))
+          (http/error-response "graph not ready" 409))))))
 
 (defn- normalize-diagnostic-block
   [{:keys [block/uuid block/parent block/page block/order] :as block}]
@@ -810,8 +811,14 @@
 (defn- handle-sync-snapshot-stream
   [^js self request]
   (let [graph-id (graph-id-from-request request)]
-    (if (not (seq graph-id))
+    (cond
+      (not (seq graph-id))
       (http/bad-request "missing graph id")
+
+      (not (snapshot-upload-finished? self))
+      (http/error-response "graph not ready" 409)
+
+      :else
       (let [t (t-now self)
             _ (maybe-collect-index-rows! self t)
             {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
@@ -954,13 +961,12 @@
                        (<set-graph-ready-for-use! self graph-id false))
                    stream (maybe-decompress-stream stream encoding)
                    count (import-snapshot-stream! self stream reset?)
-                   _ (when finished?
-                       (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false))
-                   _ (when finished?
-                       (when (seq checksum-param)
-                         (storage/set-initial-checksum! (.-sql self) checksum-param)))
+                   _ (when (and finished? (seq checksum-param))
+                       (storage/set-initial-checksum! (.-sql self) checksum-param))
                    _ (when finished?
                        (<set-graph-ready-for-use! self graph-id true))]
+             (when finished?
+               (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false))
              (http/json-response :sync/snapshot-upload {:ok true
                                                         :count count}))
            (fn [error]

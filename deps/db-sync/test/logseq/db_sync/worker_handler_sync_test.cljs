@@ -2291,7 +2291,59 @@
                                                     "true"))]
                    (sync-handler/handle-tx-batch! self nil [tx-entry] 0))]
     (is (= "tx/reject" (:type response)))
-    (is (= "snapshot upload in progress" (:reason response)))))
+    (is (= "snapshot upload in progress" (:reason response)))
+    (is (true? (:retryable response)))))
+
+(deftest multipart-snapshot-blocks-sync-writes-until-finalized-test
+  (async done
+         (-> (with-memory-sql-async
+               (fn [sql]
+                 (let [self #js {:sql sql
+                                 :state #js {:getWebSockets (fn [] #js [])}}
+                       block-uuid (random-uuid)
+                       entry {:tx-id (random-uuid)
+                              :tx (protocol/tx->transit [{:block/uuid block-uuid
+                                                          :block/title "Pending edit"}])}
+                       checksum "1be70518babe8784"
+                       upload! (fn [params body]
+                                 (let [url (js/URL. (str "http://localhost/sync/graph-1/snapshot/upload?" params))
+                                       request (js/Request. url #js {:method "POST" :body body})]
+                                   (sync-handler/handle {:self self
+                                                         :request request
+                                                         :url url
+                                                         :route {:handler :sync/snapshot-upload}})))]
+                   (p/with-redefs [sync-handler/<set-graph-ready-for-use!
+                                   (fn [_self _graph-id ready?]
+                                     (when ready?
+                                       (is (= checksum (storage/get-checksum sql)))
+                                       (is (false? (sync-handler/snapshot-upload-finished? self))))
+                                     (p/resolved true))]
+                     (p/let [first-response (upload! "reset=true&finished=false"
+                                                    (#'sync-handler/frame-bytes
+                                                     (snapshot/encode-rows [[42 "snapshot-row" nil]])))
+                             blocked (sync-handler/handle-tx-batch! self nil [entry] 0)
+                             _ (is (= 200 (.-status first-response)))
+                             _ (is (= {:type "tx/reject" :reason "snapshot upload in progress"
+                                       :retryable true :t 0}
+                                      blocked))
+                             _ (is (empty? (storage/fetch-tx-since sql 0)))
+                             stream-request (js/Request. "http://localhost/sync/graph-1/snapshot/stream")
+                             stream-response (sync-handler/handle-http self stream-request)
+                             _ (is (= 409 (.-status stream-response)))
+                             final-response (upload! (str "reset=false&finished=true&checksum=" checksum)
+                                                     (js/Uint8Array. 0))]
+                       (is (= 200 (.-status final-response)))
+                       (is (= checksum (storage/get-checksum sql)))
+                       (let [accepted (sync-handler/handle-tx-batch! self nil [entry] 0)]
+                         (is (= "tx/batch/ok" (:type accepted)))
+                         (is (= (:tx-id entry) (:tx-id (first (:txs accepted)))))
+                         (is (= "Pending edit"
+                                (:block/title (d/entity @(storage/open-conn sql)
+                                                        [:block/uuid block-uuid]))))))))))
+             (p/then (fn [] (done)))
+             (p/catch (fn [error]
+                        (is false (str error))
+                        (done))))))
 
 (deftest tx-batch-applies-db-migration-entry-test
   (testing "db migration entries apply with migration transact semantics"
