@@ -1960,7 +1960,8 @@ let rec view ?(jump_target = true) ?(positioned = false) ?(table_view = false)
   else if D.row_closed_values row' <> [] then closed_value_view ~jump_target
     ~icon_size:positioned_icon_size ~positioned ~table_view ctx row'
   else if D.row_many row' && List.mem ty ["default";"url"] then
-    many_text_values_view ~jump_target ~panel_indent ctx row
+    if table_view then table_many_text_values_view ctx row
+    else many_text_values_view ~jump_target ~panel_indent ctx row
   else
     match ty with
     | "checkbox" -> checkbox_view ~jump_target ctx row'
@@ -1999,6 +2000,44 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
        (D.value_elems (D.row_value row))
      @ [block_value_wrap ~panel_indent
           (scalar_edit_cell ~jump_target ctx (D.row_with_value row W.Nil))])
+
+(* Master renders many-valued text properties as one inline, comma-separated
+   table cell. The full vertical block editors live in the cell editor popup;
+   mounting them directly in the fixed-height row overflows and overlaps. *)
+and table_many_text_values_view ctx row : t =
+ Lui_elements.scoped (fun _ ->
+  let ident = D.row_ident row |> Option.value ~default:"" in
+  let anchor_id =
+    "property-table-text-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident
+  in
+  let values =
+    List.filter
+      (fun value -> not (D.empty_placeholder_p value))
+      (D.value_elems (D.row_value row))
+  in
+  let title = String.concat ", " (List.map D.ref_title values) in
+  let activate () =
+    (match List.find_map D.ref_uuid values with
+     | Some value_uuid ->
+         set_pending_edit ~owner_key:ctx.owner_key ~block_uuid:ctx.block_uuid
+           ~ident ~value_uuid ()
+     | None -> ());
+    match Ui_services.dom_by_id anchor_id with
+    | Some anchor ->
+        let (_, _, anchor_width, _) = anchor.Ui_services.rect () in
+        let width = max 160 (int_of_float anchor_width - 18) in
+        ignore
+          (Properties_popup.open_anchored ~padding:4 ~width:(width + 16) anchor
+             (column ~width ~max_width:width ~min_width:0 ~padding_vertical:2
+                ~style_class:"ls-table-block"
+                [ view ~table_view:false ~hover:None ctx row ]))
+    | None -> ()
+  in
+  Ui_parts.pressable ~on_press:(fun _ -> activate ())
+    (Lui_elements.row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
+       ~accessibility_identifier:anchor_id
+       [ paragraph ~as_:`Span ~truncate:true ~grow:1.
+           (Render_inline.parse ~table:true title) ]))
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
    text/closed-value editor — the {:type :id} map value can't be
