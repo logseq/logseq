@@ -45,12 +45,21 @@
   (p/let [favorites (page-handler/<get-favorites)]
     (sdk-utils/result->js favorites)))
 
+(defn- batch-block-uuid
+  "JSON callers can only send a block uuid as a string."
+  [id]
+  (cond
+    (nil? id) (random-uuid)
+    (uuid? id) id
+    (and (string? id) (common-util/uuid-string? id)) (uuid id)
+    :else (throw (ex-info (str "Invalid block uuid: " (pr-str id)) {:uuid id}))))
+
 (defn insert-batch-blocks
   [this target blocks opts]
   (let [blocks' (walk/prewalk
                  (fn [f]
-                   (if (and (map? f) (:content f) (nil? (:uuid f)))
-                     (assoc f :uuid (random-uuid))
+                   (if (and (map? f) (:content f))
+                     (assoc f :uuid (batch-block-uuid (:uuid f)))
                      f))
                  blocks)
         {:keys [sibling before schema]} opts

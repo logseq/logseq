@@ -2388,7 +2388,10 @@
         blocks (block-tree->blocks tree-vec format keep-uuid? page-name)
         blocks (gp-block/with-parent-and-order page-id blocks)]
 
+    ;; The tree is parsed text, so its :block/refs must be kept and resolved
+    ;; against the db like pasted text, not dropped like a clipboard copy.
     (paste-blocks blocks (merge opts {:ops-only? true
+                                      :outliner-real-op :insert-block-tree
                                       :ui/page-id page-id}))))
 
 (defn insert-block-tree-after-target

@@ -1232,7 +1232,7 @@
                                       b)
                                  dissoc-keys (concat [:block/tx-id]
                                                      (when (and (contains? #{:insert-template-blocks :paste} outliner-op)
-                                                                (not (contains? #{:paste-text} outliner-real-op)))
+                                                                (not (contains? #{:paste-text :insert-block-tree} outliner-real-op)))
                                                        [:block/refs]))]
                              (apply dissoc b' dissoc-keys))
                            b))
