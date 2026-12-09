@@ -204,12 +204,20 @@ let activate_tab st leaf_id tab_id =
       else l)
   |> fun st -> { st with focus = leaf_id }
 
-(* Append a fresh tab and activate it. *)
+(* Append a fresh tab and activate it. A payload already open in the
+   target leaf activates its existing tab instead of duplicating — the
+   same page never needs two tabs in one pane *)
 let open_tab st leaf_id payload =
-  let tab, next_id = mk_tab ~next_id:st.next_id payload in
-  let st = { st with next_id } in
-  update_leaf st leaf_id (fun l -> { l with tabs = l.tabs @ [ tab ]; active = tab.tab_id })
-  |> fun st -> { st with focus = leaf_id }
+  match find_leaf_in st leaf_id with
+  | Some l when List.exists (fun t -> t.payload = payload) l.tabs -> (
+      match List.find_opt (fun t -> t.payload = payload) l.tabs with
+      | Some existing -> activate_tab st leaf_id existing.tab_id
+      | None -> st)
+  | _ ->
+      let tab, next_id = mk_tab ~next_id:st.next_id payload in
+      let st = { st with next_id } in
+      update_leaf st leaf_id (fun l -> { l with tabs = l.tabs @ [ tab ]; active = tab.tab_id })
+      |> fun st -> { st with focus = leaf_id }
 
 (* Split a leaf: the existing leaf keeps position [a]-or-parent, the new
    leaf carries [payload] in a fresh tab. [dir] decides column forking

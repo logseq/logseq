@@ -1003,6 +1003,7 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
           box ~key:"native-extras" ~display:`none []
         else Logseq_el.nothing)
     ; overlays ms
+    ; Layout_view.render_floating (Layout_state.ensure ms)
     ; Lui_elements.scoped (fun popup_ctx -> Right_sidebar_view.plugin_popup_overlay popup_ctx)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else help_area ms)
     ; reactive

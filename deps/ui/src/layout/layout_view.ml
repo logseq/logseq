@@ -284,7 +284,8 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
              tab_drag st leaf tab
              (Ui_components.with_props
                ([ Ui_components.Prop.hover_background
-                    "var(--lx-gray-05, var(--ls-tertiary-background-color))" ]
+                    "var(--lx-gray-05, var(--ls-tertiary-background-color))"
+                ; Ui_components.Prop.overflow `hidden ]
                 @ (if active then
                      [ Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.12), 0 1px 2px rgb(0 0 0 / 0.06)" ]
                    else []))
@@ -308,6 +309,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                        (Signal.value st.Layout_state.layout))
                   [ text ~key:"t" ~value:(truncate_title title)
                       ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
+                      ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
                       ~transition:"color 150ms ease-out"
                       ~foreground:
                         (reactive
@@ -318,12 +320,13 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                            (Signal.value st.Layout_state.layout))
                       []
                   ; box ~key:"tspc" ~grow:1. ~width:2 ~height:0 []
-                  ; Ui_components.icon_button ~key:"tc" ~variant:`ghost ~size:`icon
-                      ~width:14 ~height:14 ~padding:1 ~corner_radius:3
-                      ~label:"Close tab" ~icon:(`app "x")
-                      ~foreground:"hsl(var(--muted-foreground))"
-                      ~on_press:(fun _ ->
-                        Layout_state.close_tab st leaf.leaf_id tab.tab_id) []
+                  ; box ~key:"tcx" ~shrink:0. ~width:14 ~height:14
+                      [ Ui_components.icon_button ~key:"tc" ~variant:`ghost ~size:`icon
+                          ~width:14 ~height:14 ~padding:1 ~corner_radius:3
+                          ~label:"Close tab" ~icon:(`app "x")
+                          ~foreground:"hsl(var(--muted-foreground))"
+                          ~on_press:(fun _ ->
+                            Layout_state.close_tab st leaf.leaf_id tab.tab_id) [] ]
                   ]));
            ])
          leaf.tabs
@@ -704,16 +707,24 @@ let render st ~main_content : t =
       Ui_components.with_props [ Ui_components.Prop.position `relative ]
         (column ~key:"tiling-root" ~grow:1. ~min_height:0 ~padding:8
            ~background:"var(--lx-gray-03, var(--ls-secondary-background-color))"
-           [ render_node st ~main_leaf_id ~main_content root
-           ; Ui_components.with_props
-              [ Ui_components.Prop.position `absolute
-              ; Ui_components.Prop.inset 0.
-              ; Ui_components.Prop.pointer_enabled false ]
-              (box ~key:"flo-layer"
-               (floating_overlay st layout)) ] ))
+           [ render_node st ~main_leaf_id ~main_content root ] ))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
     (Signal.value st.Layout_state.zoomed)
+
+(* chrome-level floating overlay: mounted on the app wrapper above the
+   tiling area AND the right dock, so a floating card can travel over
+   the strip instead of clipping at the tiling boundary *)
+let render_floating st : t =
+  reactive
+    (fun (layout : L.t) _gen ->
+      Ui_components.with_props
+        [ Ui_components.Prop.position `absolute
+        ; Ui_components.Prop.inset 0.
+        ; Ui_components.Prop.pointer_enabled false ]
+        (box ~key:"flo-layer" (floating_overlay st layout)))
+    (Signal.value st.Layout_state.layout)
+    (Signal.value st.Layout_state.gen)
 
 (* the strip dock content — chrome mounts this inside the right dock.
    Leaves render newest-first, matching the legacy right sidebar's
