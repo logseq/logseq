@@ -33,12 +33,37 @@ let model_signal : Model.t Signal.signal option ref = ref None
 
 (* ---------- persistence ---------- *)
 
-let persist st =
+let persist_now st =
   match st.repo with
   | Some repo when st.restore_pending = false ->
       Ui_services.storage_set (storage_key repo)
         (L.serialize (Runtime.signal_get st.layout))
   | _ -> ()
+
+(* mutations can arrive per-pointer-move (live reorder, floating drags,
+   divider resizes) — serializing the whole tree into localStorage on
+   every one of them would dominate the gesture, so writes coalesce:
+   the first mutation schedules the flush, later ones only dirty it *)
+let persist_dirty = ref false
+let persist_scheduled = ref false
+
+let rec persist st =
+  match st.repo with
+  | Some _ when st.restore_pending = false ->
+      persist_dirty := true;
+      if not !persist_scheduled then begin
+        persist_scheduled := true;
+        ignore
+          (Ui_services.timers_timeout
+             (fun () ->
+               persist_scheduled := false;
+               if !persist_dirty then begin
+                 persist_dirty := false;
+                 persist_now st
+               end)
+             250)
+      end
+  | _ -> persist_now st
 
 (* read each live pane scroller's offset into the model, so tab switches,
    structural mutations and the persist that follows keep per-pane scroll *)
@@ -48,7 +73,7 @@ let capture_scrolls st =
     match Ui_services.dom_by_id (Printf.sprintf "pscroll-%d-%d" leaf_id tab_id) with
     | Some el when el.Ui_services.connected () ->
         let px = el.Ui_services.scroll_top () in
-        if Float.abs (px -. 0.) > 0.5 then L.set_scroll l leaf_id tab_id px else l
+        L.set_scroll l leaf_id tab_id px
     | _ -> l
   in
   let walk_leaf l (leaf : L.leaf) =

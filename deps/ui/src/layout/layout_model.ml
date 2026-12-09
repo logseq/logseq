@@ -304,15 +304,6 @@ let close_tab st leaf_id tab_id =
             in
             { st with root; focus })
 
-let close_leaf st leaf_id =
-  match find_leaf_in st leaf_id with
-  | None -> st
-  | Some l -> (
-      match l.tabs with
-      | [] -> st
-      | t :: _ -> close_tab st leaf_id t.tab_id
-      | exception _ -> st)
-
 (* Move a tab from one leaf to another (append at the target, activate).
    No-op when source and target coincide. *)
 let move_tab st ~from ~to_ tab_id =

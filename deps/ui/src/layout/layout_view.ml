@@ -235,8 +235,6 @@ let tab_drag st (leaf : L.leaf) (tab : L.tab) inner : t =
 (* tab titles clip to a fixed budget: weighted length with CJK
    counting double — fixed-width clipping rather than measurement *)
 let truncate_title title =
-  let weight u = if Uchar.is_valid u then 1 else 1 in
-  ignore weight;
   let len = String.length title in
   if len <= 40 then title
   else begin
@@ -303,10 +301,8 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                      else "transparent")
                   ~background:
                     (reactive
-                       (fun l ->
-                         if active && l.L.focus = leaf.leaf_id then
-                           "var(--ls-primary-background-color, hsl(var(--background)))"
-                         else if active then
+                       (fun _l ->
+                         if active then
                            "var(--ls-primary-background-color, hsl(var(--background)))"
                          else "transparent")
                        (Signal.value st.Layout_state.layout))
