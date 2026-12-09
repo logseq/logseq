@@ -224,7 +224,32 @@ and value_display w =
       else string_of_float f
   | W.String s -> s
   | W.Keyword s -> s
-  | W.Map _ -> ref_title w
+  | W.Map _ ->
+      let title = ref_title w in
+      if title <> "" then title
+      else
+        let rec literal = function
+          | W.Nil -> "nil"
+          | W.Bool b -> if b then "true" else "false"
+          | W.Int n -> string_of_int n
+          | W.Int64 n -> Int64.to_string n
+          | W.Float f ->
+              if Float.is_integer f then string_of_int (int_of_float f)
+              else string_of_float f
+          | W.String s -> s
+          | W.Keyword s -> ":" ^ s
+          | W.Map entries ->
+              "{"
+              ^ String.concat ", "
+                  (List.map
+                     (fun (key, value) -> literal key ^ " " ^ literal value)
+                     entries)
+              ^ "}"
+          | W.Set values | W.List values | W.Array values ->
+              "[" ^ String.concat ", " (List.map literal values) ^ "]"
+          | other -> value_display other
+        in
+        literal w
   | W.Set l | W.List l | W.Array l ->
       List.map value_display l |> String.concat ", "
   | W.Tagged (_, inner) -> value_display inner

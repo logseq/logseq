@@ -632,7 +632,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
       (Ui_components.button ~variant:`secondary ~size:`sm ~height:24 ~min_height:24
         ~gap:4 ~padding_horizontal:8 ~padding_vertical:0 ~corner_radius:9999
         ~background:"var(--ls-secondary-background-color)" ~foreground:"var(--ls-primary-text-color)"
-        ~style_class:"bottom-property-control-btn bottom-property-expand-btn"
+        ~style_class:"bottom-property-control-btn bottom-property-expand-btn pdf-export-exclude"
         ~accessibility_identifier:control_id
         ~label:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
         ~text:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
@@ -705,7 +705,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
 (* cljs new-property: .ls-new-property > secondary sm button with a
    plus icon *)
 let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
-  row ~gap:0 ~style_class:"ls-new-property"
+  row ~gap:0 ~style_class:"ls-new-property pdf-export-exclude"
     ~margin_top:(if for_class then 0 else 8)
     [ (Lui_elements.custom (fun context parent ->
         (* The trigger key is the popover's identity. Deriving it from

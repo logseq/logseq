@@ -1001,12 +1001,18 @@ let unlinked_references_view (m : Model.t) : t =
 
 (* cljs page-inner: data-page-tags="[\"a\", \"b\"]" on the wrap *)
 let page_wrap_attrs (page : Model.page) : (string * string) list =
-  match page.page_tags with
-  | [] -> []
-  | tags ->
-      [ ( "data-page-tags"
-        , "[" ^ String.concat ", " (List.map (fun t -> "\"" ^ t ^ "\"") tags)
-          ^ "]" ) ]
+  let uuid_attrs =
+    match page.page_uuid with
+    | Some uuid -> [ "data-page-uuid", uuid ]
+    | None -> []
+  in
+  uuid_attrs
+  @ (match page.page_tags with
+     | [] -> []
+     | tags ->
+         [ ( "data-page-tags"
+           , "[" ^ String.concat ", " (List.map (fun t -> "\"" ^ t ^ "\"") tags)
+             ^ "]" ) ])
 
 let is_today_journal (page : Model.page) : bool =
   match page.page_journal_day with

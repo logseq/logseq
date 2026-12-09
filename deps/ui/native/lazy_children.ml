@@ -202,7 +202,9 @@ type window_bounds =
 
 type window_view =
   { update : rect_of:(int -> (float * float * float) option)
-      -> height:float -> pinned:(int -> bool) -> reveal:(int -> unit) -> bool }
+      -> height:float -> pinned:(int -> bool) -> reveal:(int -> unit) -> bool
+  ; export_begin : unit -> unit
+  ; export_end : unit -> unit }
 
 let windows : window_view list ref = ref []
 let windowed_rows_enabled = ref false
@@ -239,14 +241,22 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let requested = Signal.state ctx.ui_scheduler None in
   let bounds = Signal.state ctx.ui_scheduler
     {start=0.; stop=500.; visible_stop=500.; width=0.; revision=0; pinned=[]} in
+  (* Export is a deliberate whole-document materialization, not viewport
+     scrolling. The normal path caps fresh mounts per frame so fast scrolls
+     stay responsive; export must not inherit that cap or rows beyond the
+     preload band remain permanent gaps in the retained store. *)
+  let exporting = ref false in
+  let saved_bounds = ref None in
   let own signal = Signal.own_signal ctx.ui_scope signal in
   let layout ((projection : Outliner_projection.t), bounds) (active, target) =
-    mount_budget := 60;
+    mount_budget := (if !exporting then max_int else 60);
     mount_debt := false;
     (* A deletion can pull a fresh block into the trailing preload band.
        Let the next viewport update fill that gap. Keep one estimated row
        beyond the visible edge to absorb height corrections in this frame. *)
-    let defer_preload = active <> None && projection.row_count < !previous_row_count in
+    let defer_preload =
+      (not !exporting) && active <> None && projection.row_count < !previous_row_count
+    in
     previous_row_count := projection.row_count;
     let required_stop = bounds.visible_stop +. estimate_block_height in
     (* Measured height corrections and pinned rows are sparse. Bucket
@@ -455,11 +465,37 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
           bounds_changed
       | Some _ -> false in
     request_finished || bounds_changed in
-  let view = {update} in
+  let export_begin () =
+    if not !exporting then begin
+      exporting := true;
+      saved_bounds := Some (Signal.get_state bounds);
+      let previous = Signal.get_state bounds in
+      Signal.set bounds
+        { previous with start = 0.; stop = 1e12; visible_stop = 1e12
+        ; revision = previous.revision + 1 }
+    end
+  in
+  let export_end () =
+    if !exporting then begin
+      exporting := false;
+      match !saved_bounds with
+      | Some previous ->
+          saved_bounds := None;
+          Signal.set bounds { previous with revision = previous.revision + 1 }
+      | None -> ()
+    end
+  in
+  let view = {update; export_begin; export_end} in
   windows := view :: !windows;
   Signal.on_dispose ctx.ui_scope (fun () ->
     windows := List.filter (fun registered -> registered != view) !windows);
   node)
+
+let export_windows_begin () =
+  List.iter (fun view -> view.export_begin ()) !windows
+
+let export_windows_end () =
+  List.iter (fun view -> view.export_end ()) !windows
 
 let main_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
     ~on_window_target ~on_end source : t =
