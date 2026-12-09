@@ -18,7 +18,8 @@
 
 (defn make-sql []
   (let [state (atom {:tx-log {}
-                     :meta {}})]
+                     :meta {}
+                     :kvs {}})]
     #js {:transaction (fn [f]
                         (let [before @state]
                           (try (f)
@@ -27,6 +28,16 @@
                                  (throw error)))))
          :exec (fn [sql & args]
                  (cond
+                   (string/includes? sql "insert into kvs")
+                   (let [[addr content addresses] args]
+                     (swap! state assoc-in [:kvs addr] {:content content :addresses addresses})
+                     nil)
+
+                   (string/includes? sql "select content, addresses from kvs")
+                   (if-let [row (get-in @state [:kvs (first args)])]
+                     (js-rows [row])
+                     (js-rows []))
+
                    (string/includes? sql "insert into tx_log")
                    (let [[t tx created-at outliner-op tx-id] args]
                      (swap! state update :tx-log assoc t {:t t

@@ -1796,15 +1796,19 @@
                            :local-tx-ids (pending-tx-ids local-txs)
                            :current-local-tx-ids (pending-tx-ids (pending-txs repo))}))))
 
+(defn- remote-batch-tx-meta
+  [db-migrate?]
+  (cond-> {:rtc-tx? true}
+    db-migrate?
+    ;; Keep the migration datoms as received, but stamp block revisions for
+    ;; the whole committed pull so that active clients receive its changes.
+    (assoc :db-migrate? true
+           :outliner-op :db-migrate
+           :transact-remote? true)))
+
 (defn- apply-remote-tx-with-local-changes!
-  [{:keys [repo conn local-txs remote-txs db-migrate? skip-final-validate?]}]
-  (let [tx-meta (cond-> {:rtc-tx? true
-                         :with-local-changes? true}
-                  db-migrate?
-                  (assoc :db-migrate? true
-                         :outliner-op :db-migrate)
-                  skip-final-validate?
-                  (assoc :skip-validate-db? true))
+  [{:keys [repo conn local-txs remote-txs db-migrate?]}]
+  (let [tx-meta (assoc (remote-batch-tx-meta db-migrate?) :with-local-changes? true)
         *rebase-tx-reports (atom [])
         *rebase-results (atom [])
         *remote-tx-results (atom [])
@@ -1849,17 +1853,11 @@
         (worker-undo-redo/clear-history! repo)))))
 
 (defn- apply-remote-tx-without-local-changes!
-  [{:keys [repo conn local-txs remote-txs db-migrate? skip-final-validate?]}]
+  [{:keys [repo conn local-txs remote-txs db-migrate?]}]
   (let [remote-tx-results (atom [])
         tx-report (ldb/batch-transact-with-temp-conn!
                    conn
-                   (cond-> {:rtc-tx? true
-                            :without-local-changes? true}
-                     db-migrate?
-                     (assoc :db-migrate? true
-                            :outliner-op :db-migrate)
-                     skip-final-validate?
-                     (assoc :skip-validate-db? true))
+                   (assoc (remote-batch-tx-meta db-migrate?) :without-local-changes? true)
                    (fn [conn]
                      (reset! remote-tx-results
                              (transact-remote-txs! conn remote-txs)))
@@ -1986,8 +1984,7 @@
                           :remote-txs remote-txs
                           :temp-tx-meta {:rtc-tx? true
                                          :gen-undo-ops? false}
-                          :db-migrate? db-migrate?
-                          :skip-final-validate? db-migrate?}
+                          :db-migrate? db-migrate?}
            apply-args {:repo repo
                        :client client
                        :has-local-changes? has-local-changes?

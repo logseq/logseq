@@ -2659,6 +2659,88 @@
                                   (reset! db-sync/*repo->latest-remote-tx latest-prev)
                                   (done))))))))))
 
+(deftest pull-with-migration-publishes-new-journal-block-test
+  (async done
+    (let [base-conn (db-test/create-conn-with-blocks [{:page {:build/journal 20241216}}])
+          receiver-sql (make-storage-sql)
+          receiver-storage (sync-storage/new-sqlite-storage receiver-sql)
+          conn (d/conn-from-datoms (d/datoms @base-conn :eavt) (d/schema @base-conn)
+                                  {:storage receiver-storage})
+          journal (ldb/get-journal-page-by-day @conn 20241216)
+          journal-ref [:block/uuid (:block/uuid journal)]
+          block-uuid (random-uuid)
+          title "Written while the receiving client was offline"
+          server-sql (make-storage-sql)
+          client-ops-conn (new-client-ops-db)
+          client (assoc (test-sync-client)
+                        :inflight (atom [])
+                        :online-users (atom [])
+                        :ws-state (atom :open))
+          deltas (atom [])
+          broadcast-before shared-service/broadcast-to-clients!
+          remote-tx-before @db-sync/*repo->latest-remote-tx
+          remote-checksum-before @sync-apply/*repo->latest-remote-checksum
+          now 1734393600000]
+      (-> (p/do!
+           (d/conn-from-datoms (d/datoms @conn :eavt) (d/schema @conn)
+                               {:storage (sync-storage/new-sqlite-storage server-sql)})
+           (let [server-conn (sync-storage/open-conn server-sql)
+                 server #js {:sql server-sql :conn server-conn :schema-ready true}
+                 entries (mapv (fn [[op tx-data]]
+                                 {:tx (sqlite-util/write-transit-str tx-data)
+                                  :outliner-op op
+                                  :tx-id (str (random-uuid))})
+                               [[:db-migrate [[:db/add journal-ref :block/created-at now]]]
+                                [:insert-blocks [[:db/add -1 :block/uuid block-uuid]
+                                                 [:db/add -1 :block/title title]
+                                                 [:db/add -1 :block/parent journal-ref]
+                                                 [:db/add -1 :block/page journal-ref]
+                                                 [:db/add -1 :block/order "a0"]
+                                                 [:db/add -1 :block/created-at now]
+                                                 [:db/add -1 :block/updated-at now]]]])
+                 response (with-redefs [ws/broadcast! (fn [& _] nil)]
+                            (sync-handler/handle-tx-batch! server nil entries 0))
+                 pull (sync-handler/pull-response server 0)
+                 raw-message (atom nil)]
+             (is (= "tx/batch/ok" (:type response)) (:error-detail response))
+             (is (= [:db-migrate :insert-blocks] (mapv :outliner-op (:txs pull))))
+             (ws/send! #js {:readyState 1 :send #(reset! raw-message %)} pull)
+             (is (nil? (d/entity @conn [:block/uuid block-uuid])))
+             (swap! db-sync/*repo->latest-remote-tx dissoc test-repo)
+             (swap! sync-apply/*repo->latest-remote-checksum dissoc test-repo)
+             (reset! ldb/*transact-pipeline-fn worker-pipeline/transact-pipeline)
+             (set! shared-service/broadcast-to-clients!
+                   (fn [event payload]
+                     (when (= :sync-db-changes event)
+                       (swap! deltas conj (:delta payload)))))
+             (db-listener/listen-db-changes! test-repo conn :handler-keys [:sync-db-to-main-thread])
+             (with-datascript-conns conn client-ops-conn
+               (fn []
+                 (p/let [_ (sync-handle-message/handle-message! test-repo client @raw-message)]
+                   (is (= 2 (client-op/get-local-tx test-repo)
+                          (get @db-sync/*repo->latest-remote-tx test-repo)))
+                   (is (empty? (sync-apply/pending-txs test-repo)))
+                   (is (= title (:block/title (d/entity @conn [:block/uuid block-uuid]))
+                          (:block/title (d/entity @server-conn [:block/uuid block-uuid]))))
+                   (let [delta (first @deltas)
+                         block-title (get-in delta [:blocks block-uuid :block/title])
+                         journal-upserts (get-in delta [:children (:block/uuid journal) :upsert])
+                         reopened (common-sqlite/get-storage-conn receiver-storage db-schema/schema)]
+                     (is (= title block-title)
+                         "The already-open client must receive the inserted journal block.")
+                     (is (some #(= block-uuid (first %)) journal-upserts)
+                         "The journal's child list must include the new block.")
+                     (is (= title (:block/title (d/entity @reopened [:block/uuid block-uuid]))))))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (set! shared-service/broadcast-to-clients! broadcast-before)
+                       (reset! db-sync/*repo->latest-remote-tx remote-tx-before)
+                       (reset! sync-apply/*repo->latest-remote-checksum remote-checksum-before)
+                       (.close client-ops-conn)
+                       (.close receiver-sql)
+                       (.close server-sql)
+                       (done)))))))
+
 (deftest pull-ok-batched-txs-preserve-tempid-boundaries-test
   (testing "pull/ok applies tx batches without cross-tx tempid collisions"
     (let [{:keys [conn client-ops-conn parent]} (setup-parent-child)
@@ -2743,7 +2825,7 @@
               (d/unlisten! conn ::capture-remote-db-migrate-tx-meta)))
           (is (some (fn [tx-meta]
                       (and (:db-migrate? tx-meta)
-                           (:skip-validate-db? tx-meta)))
+                           (:transact-remote? tx-meta)))
                     @tx-metas))
           (is (= "remote-migration-only"
                  (:block/title (first (d/q '[:find [(pull ?e [:block/title]) ...]
