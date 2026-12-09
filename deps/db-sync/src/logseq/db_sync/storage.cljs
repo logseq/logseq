@@ -58,11 +58,19 @@
        " join json_each(kvs.addresses) as child"
        ") select addr from reachable"))
 
+(defn- index-address [value]
+  ;; OCaml DataScript writes decimal strings. CLJS DataScript writes integers.
+  (let [addr (if (and (string? value) (re-matches #"[1-9][0-9]*" value))
+               (js/Number value)
+               value)]
+    (when (and (js/Number.isSafeInteger addr) (pos? addr))
+      addr)))
+
 (defn- index-roots [metadata-content]
   (when metadata-content
     (let [{:keys [eavt aevt avet]} (common/read-transit metadata-content)
-          roots [eavt aevt avet]]
-      (when (every? pos-int? roots)
+          roots (mapv index-address [eavt aevt avet])]
+      (when (every? some? roots)
         (js/JSON.stringify (to-array roots))))))
 
 (defn snapshot-index-complete?

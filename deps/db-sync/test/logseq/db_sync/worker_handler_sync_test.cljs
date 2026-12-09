@@ -2378,6 +2378,7 @@
          (-> (with-memory-sql-async
                (fn [sql]
                  (let [self #js {:sql sql
+                                 :env #js {"DB_SYNC_SNAPSHOT_STREAM_GZIP" false}
                                  :state #js {:getWebSockets (fn [] #js [])}}
                        block-uuid (random-uuid)
                        entry {:tx-id (random-uuid)
@@ -2392,7 +2393,11 @@
                                              (d/store @conn)
                                              [(stored-snapshot-rows source)
                                               (sync-checksum/recompute-checksum @conn)])))
-                       root (first rows)
+                       [addr content addresses] (first rows)
+                       metadata (reduce (fn [data k] (update data k str))
+                                        (common/read-transit content)
+                                        [:eavt :aevt :avet])
+                       root [addr (common/write-transit metadata) addresses]
                        leaf (last rows)
                        frame (fn [rows] (#'sync-handler/frame-bytes (snapshot/encode-rows rows)))
                        upload! (fn [params body]
@@ -2427,9 +2432,13 @@
                              _ (is (= 400 (.-status missing-leaf-response)))
                              _ (is (false? (sync-handler/snapshot-upload-finished? self)))
                              _ (is (nil? (storage/get-checksum sql)))
-                             final-response (upload! final-params (frame [leaf]))]
+                             final-response (upload! final-params (frame [leaf]))
+                             downloaded (sync-handler/handle-http self stream-request)
+                             payload (.arrayBuffer downloaded)
+                             downloaded-rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))]
                        (is (= 200 (.-status final-response)))
                        (is (= checksum (storage/get-checksum sql)))
+                       (is (= (into [root] (rest rows)) downloaded-rows))
                        (let [accepted (sync-handler/handle-tx-batch! self nil [entry] 0)]
                          (is (= "tx/batch/ok" (:type accepted)))
                          (is (= (:tx-id entry) (:tx-id (first (:txs accepted)))))
