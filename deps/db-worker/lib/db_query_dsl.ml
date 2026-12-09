@@ -1397,9 +1397,27 @@ let build_page_ref_or_self_ref (db : db) (e : query_form) (self : bool) : built 
   let name = Ldb.page_name_sanity_lc name in
   match Ldb.get_page db (String name) with
   | Some page ->
-      Some
-        { bquery = list_ [ sym (if self then "self-ref" else "page-ref"); sym "?b"; int page.id ];
-          brules = [ (if self then "self-ref" else "page-ref") ] }
+      let rule = if self then "self-ref" else "page-ref" in
+      (* Blocks may reference any of several same-named entities — pastes
+         and imports can duplicate a page or tag object under one
+         :block/name — so the ref rule disjoins over every entity carrying
+         the name, not only the canonical lookup winner. *)
+      let ids =
+        Ldb.pages_by_name db name
+        |> List.filter_map (fun d ->
+               match Ldb.ent_of_id db d.e with
+               | Some ent when Ldb.is_page ent -> Some ent.id
+               | _ -> None)
+        |> List.sort_uniq compare
+      in
+      let ids = if ids = [] then [ page.id ] else ids in
+      let bquery =
+        match ids with
+        | [ id ] -> list_ [ sym rule; sym "?b"; int id ]
+        | ids ->
+            list_ (sym "or" :: List.map (fun id -> list_ [ sym rule; sym "?b"; int id ]) ids)
+      in
+      Some { bquery; brules = [ rule ] }
   | None -> None
 
 let build_block_content (e : query_form) : built =
