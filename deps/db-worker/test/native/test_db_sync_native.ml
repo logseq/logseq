@@ -137,7 +137,6 @@ let preserve_state (f : unit -> 'a) : 'a =
   let remote_tx_prev = Hashtbl.copy Sync_apply.repo_latest_remote_tx in
   let remote_ck_prev = Hashtbl.copy Sync_apply.repo_latest_remote_checksum in
   let stopped_prev = Hashtbl.copy Sync_apply.repo_upload_stopped in
-  let large_up_prev = Hashtbl.copy Sync_apply.repo_large_upload_progress in
   let remote_asserted_prev =
     Hashtbl.copy Sync_state.remote_asserted_keys
   in
@@ -227,10 +226,6 @@ let preserve_state (f : unit -> 'a) : 'a =
       Hashtbl.reset Sync_apply.repo_upload_stopped;
       Hashtbl.iter
         (Hashtbl.replace Sync_apply.repo_upload_stopped) stopped_prev;
-      Hashtbl.reset Sync_apply.repo_large_upload_progress;
-      Hashtbl.iter
-        (Hashtbl.replace Sync_apply.repo_large_upload_progress)
-        large_up_prev;
       Hashtbl.reset Sync_state.remote_asserted_keys;
       Hashtbl.iter
         (Hashtbl.replace Sync_state.remote_asserted_keys)
@@ -1030,12 +1025,30 @@ let payload_tx_entry (payload : Wire.t) : Wire.t =
 let uploaded_tx_of (tx_entry : Wire.t) : Wire.t list =
   wire_tx_items (read_transit_str (str_field "tx" tx_entry))
 
-(* cljs ack-upload-response! + bump remote/local t + flush again *)
-let ack_and_reflush (client : Sync_state.client) (remote_tx : int) : unit =
-  Sync_apply.ack_upload_response test_repo client;
+let ack_and_reflush (client : Sync_state.client) tx_entry (remote_tx : int) : unit =
+  ignore (Sync_apply.clear_upload_response_timeout client);
+  Sync_client_op.confirm_upload_fragments test_repo ~through:remote_tx
+    [ str_field "tx-id" tx_entry, remote_tx ];
   Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo remote_tx;
   Sync_client_op.update_local_tx test_repo remote_tx;
   await_unit (Sync_apply.flush_pending test_repo client)
+
+let confirm_prepared_fragments tx_entries =
+  let sent_after = Option.value (Sync_client_op.get_local_tx test_repo) ~default:0 in
+  let receipts = List.filter_map
+      (fun entry ->
+         Option.map
+           (fun parent_id ->
+              let id = Sync_client_op.register_upload_fragment test_repo ~parent_id ~sent_after
+                  (Wire.as_seq (Option.get (Wire.get "tx-data" entry))) in
+              id, sent_after + 1)
+           (wire_get_str "large-upload-original-tx-id" entry))
+      tx_entries in
+  if receipts <> [] then begin
+    let through = sent_after + 1 in
+    Sync_client_op.confirm_upload_fragments test_repo ~through receipts;
+    Sync_client_op.update_local_tx test_repo through
+  end
 
 (* ---------- tests ---------- *)
 
@@ -1344,11 +1357,11 @@ let test_flush_pending_splits_large_upload_request () =
       let uploaded_tx = uploaded_tx_of tx_entry in
       check "type tx/batch"
         (Wire.get "type" payload = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       check "first chunk 4999" (List.length uploaded_tx = 4999);
       check "inflight empty" (!(client.inflight) = []);
-      ack_and_reflush client 1;
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let uploaded2 = uploaded_tx_of tx_entry2 in
@@ -1383,8 +1396,8 @@ let test_flush_pending_waits_for_large_upload_chunk_ack () =
            let uploaded_tx = uploaded_tx_of tx_entry in
            check "type tx/batch"
              (Wire.get "type" payload = Some (Wire.String "tx/batch"));
-           check "nil tx-id"
-             (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+           check "first chunk has its own ID"
+             (str_field "tx-id" tx_entry <> tx_id);
            check "5000 chunk" (List.length uploaded_tx = 5000))
         !sent)
 
@@ -1442,15 +1455,15 @@ let test_flush_pending_splits_large_upload_request_with_dependent_blocks () =
       let tx_entry = payload_tx_entry payload in
       check "type tx/batch"
         (Wire.get "type" payload = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       let first_uploaded_tx = uploaded_tx_of tx_entry in
       check "first chunk 5000" (List.length first_uploaded_tx = 5000);
       check "parent-tx tail"
         (List.for_all2 wire_equal
            (list_sub first_uploaded_tx 4993 7)
            parent_tx);
-      ack_and_reflush client 1;
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let second_uploaded_tx = uploaded_tx_of tx_entry2 in
@@ -1483,10 +1496,10 @@ let test_flush_pending_does_not_overgroup_existing_lookup_refs () =
       let first_uploaded_tx = uploaded_tx_of tx_entry in
       check "type tx/batch"
         (Wire.get "type" (List.hd !sent) = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       check "first chunk 5000" (List.length first_uploaded_tx = 5000);
-      ack_and_reflush client 1;
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let second_uploaded_tx = uploaded_tx_of tx_entry2 in
@@ -1516,10 +1529,10 @@ let test_flush_pending_splits_large_delete_upload_request () =
       let first_uploaded_tx = uploaded_tx_of tx_entry in
       check "type tx/batch"
         (Wire.get "type" (List.hd !sent) = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       check "first chunk 5000" (List.length first_uploaded_tx = 5000);
-      ack_and_reflush client 1;
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let second_uploaded_tx = uploaded_tx_of tx_entry2 in
@@ -1605,8 +1618,7 @@ let test_large_upload_chunks_keep_value_replacement_in_one_request () =
                               requests (Printexc.to_string exn))
                            false)
                     tx_entries;
-                  Sync_apply.commit_large_upload_progress test_repo
-                    tx_entries;
+                  confirm_prepared_fragments tx_entries;
                   ignore
                     (Sync_apply.mark_pending_txs_false test_repo
                        (List.filter_map (wire_get_str "tx-id") tx_entries));
@@ -1733,7 +1745,6 @@ let test_flush_pending_reports_upload_response_timeout () =
               Sync_apply.start_upload_response_timeout client
                 { Sync_state.tx_ids = [ tx_id ]
                 ; outliner_ops = [ "save-block" ]
-                ; large_upload_progress = []
                 ; t_before = Some 0
                 ; tx_datas = []
                 ; sent_at = Time.monotonic_now ()
@@ -8293,7 +8304,7 @@ let test_batch_ack_confirms_chunk_without_pull () =
       Sync_client_op.update_local_tx_resolved test_repo tx_id (Wire.Array items);
       await_unit (Sync_apply.flush_pending test_repo client);
       let entry = payload_tx_entry (List.hd !sent) in
-      check "intermediate chunk has no id" (Wire.get "tx-id" entry = None);
+      check "intermediate chunk has its own ID" (str_field "tx-id" entry <> tx_id);
       let sent_count = List.length !sent in
       await_unit (Sync_apply.flush_pending test_repo client);
       check "intermediate chunk waits for its ACK" (List.length !sent = sent_count);
@@ -8374,6 +8385,99 @@ let test_large_grouped_title_edit_keeps_rows_after_author_ack () =
           Alcotest.(check (option string)) ("server title for " ^ uuid)
             (Some title) (title_of (Conn.db server) uuid))
         blocks)
+
+type lost_fragment_outcome = Committed_then_edited | Committed_then_deleted | Not_committed
+
+let test_reopen_after_lost_fragment_ack outcome () =
+  with_remote_upload (fun display _confirmed server client sent _p c1 c2 c3 ->
+      let saved =
+        [ ent_block_uuid c1, "Author A first"; ent_block_uuid c2, "Author A second" ]
+      in
+      let title_of conn uuid =
+        Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+          (fun e -> Ldb.string_value e "block/title")
+      in
+      let save_title uuid title =
+        db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title)
+      in
+      let change op item =
+        wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", kw op
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ item ])) ]
+      in
+      let edit uuid title = change "save-block" (save_title uuid title) in
+      ignore (Db_transact.transact display
+        (List.map (fun (uuid, title) -> save_title uuid title) saved)
+        [ "outliner-op", Keyword "save-block" ]);
+      check "one logical user edit" (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+      let cap = !Sync_apply.max_upload_request_datoms in
+      let path = Filename.temp_file "lost-upload-fragment-" ".sqlite" in
+      Sys.remove path;
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_apply.max_upload_request_datoms := cap;
+          if Sys.file_exists path then Sys.remove path)
+        (fun () ->
+           Sync_apply.max_upload_request_datoms := 1;
+           await_unit (Sync_apply.flush_pending test_repo client);
+           let entry = payload_tx_entry (List.hd !sent) in
+           let first, tail =
+             let chunk = uploaded_tx_of entry in
+             match List.partition (fun (uuid, title) ->
+                 List.exists (fun item ->
+                     match Wire.as_seq item with
+                     | op :: e :: a :: v :: _ ->
+                         op = kw "db/add" && a = kw "block/title"
+                         && e = block_uuid_lookup (Wire.Uuid uuid) && v = Wire.String title
+                     | _ -> false)
+                   chunk) saved with
+             | [ first ], [ tail ] -> first, tail
+             | _ -> Alcotest.fail "first upload contains one of the saved titles"
+           in
+           let later = "Author B edited after the first upload" in
+           let rows, expected =
+             match outcome with
+             | Committed_then_edited ->
+                 let fragment = journal_uploaded_entry server 1 entry in
+                 [ fragment; journal_uploaded_entry server 2 (edit (fst first) later) ], Some later
+             | Committed_then_deleted ->
+                 let fragment = journal_uploaded_entry server 1 entry in
+                 let delete = db_retract_entity (block_uuid_lookup (Wire.Uuid (fst first))) in
+                 [ fragment; journal_uploaded_entry server 2 (change "delete-blocks" delete) ], None
+             | Not_committed ->
+                 (* Advancing the journal without the fragment's ID
+                    leaves the attempted edit due for retry. *)
+                 [ journal_uploaded_entry server 1 (edit (ent_block_uuid c3) later) ], Some (snd first)
+           in
+           Sqlite.backup (Sync_state.client_ops_conn test_repo) ~dst_path:path;
+           let reopened = Sqlite.open_db ~path in
+           Fun.protect ~finally:(fun () -> Sqlite.close reopened) (fun () ->
+               with_client_ops_db reopened (fun () ->
+                   let client, sent = sent_client () in
+                   let through = List.length rows in
+                   pull_journal client through rows;
+                   await_task !(client.send_queue);
+                   Alcotest.(check (option string)) "projection reflects the confirmed prefix"
+                     expected (title_of display (fst first));
+                   let rec drain t i =
+                     if Sync_apply.pending_tx_rows test_repo () <> [] then begin
+                       check "upload completes within ten requests" (i < 10);
+                       await_unit (Sync_apply.flush_pending test_repo client);
+                       let entry = payload_tx_entry (List.nth !sent i) in
+                       ack_journal client t (t + 1) [ journal_uploaded_entry server (t + 1) entry ];
+                       await_task !(client.send_queue);
+                       drain (t + 1) (i + 1)
+                     end
+                   in
+                   drain through 0;
+                   Alcotest.(check (option string)) "unsent second edit reaches the server"
+                     (Some (snd tail)) (title_of server (fst tail));
+                   Alcotest.(check (option string)) "server keeps the correct order of title edits"
+                     expected (title_of server (fst first));
+                   Alcotest.(check string) "client and server checksums converge"
+                     (Db_sync_checksum.recompute_checksum (Conn.db server))
+                     (Db_sync_checksum.recompute_checksum (Conn.db display))))))
 
 let test_batch_ack_preserves_upload_cycle_drop () =
   with_remote_upload (fun _display confirmed server client sent _parent child1 child2 _c3 ->
@@ -13055,8 +13159,7 @@ let test_outliner_upload_chunks_preserve_entities_and_acknowledgment () =
                                 advancing the cursor *)
                              server_apply_entry server_conn entry)
                           tx_entries;
-                        Sync_apply.commit_large_upload_progress test_repo
-                          tx_entries;
+                        confirm_prepared_fragments tx_entries;
                         ignore
                           (Sync_apply.mark_pending_txs_false test_repo
                              (List.filter_map
@@ -16601,6 +16704,12 @@ let () =
                ~durable_prefix:1 ~legacy_checkpoint:true)
         ; Alcotest.test_case "large-title-edit-after-author-ack" `Quick
             test_large_grouped_title_edit_keeps_rows_after_author_ack
+        ; Alcotest.test_case "lost-large-chunk-ack-keeps-later-edit" `Quick
+            (test_reopen_after_lost_fragment_ack Committed_then_edited)
+        ; Alcotest.test_case "uncommitted-fragment-is-retried-after-reopen" `Quick
+            (test_reopen_after_lost_fragment_ack Not_committed)
+        ; Alcotest.test_case "deleted-confirmed-fragment-keeps-unsent-tail" `Quick
+            (test_reopen_after_lost_fragment_ack Committed_then_deleted)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo ] )
     ; ( "journal-truth-regressions"

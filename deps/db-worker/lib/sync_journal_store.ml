@@ -37,7 +37,7 @@ let write_journal_checkpoint db ~graph_id ~generation ~t =
                generation = excluded.generation, t = excluded.t|}
     ~bind:[| Sqlite.Text graph_id; Sqlite.Text generation; Sqlite.Integer (Int64.of_int t) |]
 
-let write_durable_checkpoint db ~graph_id ~generation ~t =
+let with_durable_write db write =
   let synchronous =
     match Sqlite.query db ~sql:"pragma main.synchronous" ~bind:[||] with
     | [ [| Sqlite.Integer level |] ] -> level
@@ -46,17 +46,18 @@ let write_durable_checkpoint db ~graph_id ~generation ~t =
   let set_synchronous level =
     Sqlite.exec db ~sql:("pragma main.synchronous = " ^ Int64.to_string level) ~bind:[||]
   in
-  (* Make at least one graph position survive a power loss, even if the
-     whole suffix of ordinary WAL commits disappears. EXTRA also covers
-     the rollback journal mode. Restore the normal per-window setting. *)
-  let write () =
-    write_journal_checkpoint db ~graph_id ~generation:(anchored_generation generation) ~t
-  in
   if synchronous = 3L then write ()
   else begin
     set_synchronous 3L;
     Fun.protect write ~finally:(fun () -> set_synchronous synchronous)
   end
+
+let write_durable_checkpoint db ~graph_id ~generation ~t =
+  (* Make at least one graph position survive a power loss, even if the
+     whole suffix of ordinary WAL commits disappears. EXTRA also covers
+     the rollback journal mode. Restore the normal per-window setting. *)
+  with_durable_write db (fun () ->
+      write_journal_checkpoint db ~graph_id ~generation:(anchored_generation generation) ~t)
 
 let ensure_durable_checkpoint db ~graph_id ~generation ~baseline =
   match read_checkpoint db ~graph_id ~generation with

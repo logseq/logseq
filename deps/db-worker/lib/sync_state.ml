@@ -21,7 +21,6 @@ module SSet = Set.Make (String)
 type upload_request =
   { tx_ids : string list
   ; outliner_ops : string list
-  ; large_upload_progress : Wire.t list
   ; t_before : int option
   ; tx_datas : (string * Wire.t) list
   ; mutable sent_at : Time.monotonic_ms

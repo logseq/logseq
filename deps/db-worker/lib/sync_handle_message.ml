@@ -615,9 +615,9 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
       remote_checksum
       message
   else (
-    Sync_apply.ack_upload_response repo client;
+    ignore (Sync_apply.clear_upload_response_timeout client);
     (* Acceptance removes this upload's overlay. The ACK's journal, including
-     idless chunks and server corrections, is the only confirmed graph data. *)
+     fragments and server corrections, is the only confirmed graph data. *)
     client.discarded_overlay_tx_ids
     := List.rev_append !(client.inflight) !(client.discarded_overlay_tx_ids);
     ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo !(client.inflight));

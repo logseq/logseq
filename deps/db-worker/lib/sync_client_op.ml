@@ -27,6 +27,23 @@ let client_ops_sql =
   ^ "asset_value text"
   ^ ")"
 
+let upload_fragments_sql =
+  {|create table if not exists sync_upload_fragments (
+       id text primary key,
+       parent_id text not null,
+       items text not null,
+       sent_after integer not null,
+       confirmed_at integer
+     )|}
+
+let upload_fragment_index_sql =
+  "create index if not exists idx_upload_fragments_parent on sync_upload_fragments(parent_id)"
+
+let upload_fragment_cleanup_sql =
+  {|create trigger if not exists sync_upload_fragment_cleanup
+    after update of pending on client_ops when new.pending = 0
+    begin delete from sync_upload_fragments where parent_id = new.tx_id; end|}
+
 let pending_index_sql =
   "create index if not exists idx_client_ops_pending_created on client_ops(kind, pending, created_at, id)"
 
@@ -61,6 +78,9 @@ let ensure_schema (db : Sqlite.db) =
     Sqlite.transaction db (fun () ->
         Sqlite.exec db ~sql:sync_meta_sql ~bind:[||];
         Sqlite.exec db ~sql:client_ops_sql ~bind:[||];
+        Sqlite.exec db ~sql:upload_fragments_sql ~bind:[||];
+        Sqlite.exec db ~sql:upload_fragment_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:upload_fragment_cleanup_sql ~bind:[||];
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
@@ -203,7 +223,8 @@ let reset_local_tx repo =
   let db = store repo in
   Sqlite.transaction db (fun () ->
       set_meta db "journal-generation" (Uuid_gen.uuid ());
-      set_meta db "local-tx" "0")
+      set_meta db "local-tx" "0";
+      run db "delete from sync_upload_fragments" [])
 
 (* cljs update-local-checksum — stores the checksum together with the
    graph commit (:max-tx) it covers. The checksum is written post-commit
@@ -224,6 +245,75 @@ let update_local_checksum repo checksum covered_tx =
     ; text "db-sync/checksum-format"; text checksum_format ]
 
 let get_local_checksum repo = get_meta (store repo) "db-sync/checksum"
+
+(* The wire fragment carries its own UUID. Persist its association with
+   the logical edit before sending, so a journal pull can confirm it
+   even when the socket response or the whole client is lost. *)
+let register_upload_fragment repo ~parent_id ~sent_after items =
+  let db = store repo in
+  let payload = Transit_codec.to_string (Wire.Array items) in
+  match row db
+          {|select id from sync_upload_fragments
+            where parent_id = ? and sent_after = ? and confirmed_at is null and items = ?|}
+          [ text parent_id; int sent_after; text payload ]
+  with
+  | Some r -> col_text r 0
+  | None ->
+      let id = Uuid_gen.uuid () in
+      Sync_journal_store.with_durable_write db (fun () ->
+          run db
+            "insert into sync_upload_fragments(id, parent_id, items, sent_after) values (?, ?, ?, ?)"
+            [ text id; text parent_id; text payload; int sent_after ]);
+      id
+
+let confirm_upload_fragments repo ~through receipts =
+  let db = store repo in
+  match row db "select 1 from sync_upload_fragments where confirmed_at is null limit 1" [] with
+  | None -> ()
+  | Some _ ->
+      Sqlite.transaction db (fun () ->
+          List.iter
+            (fun (id, t) ->
+               run db
+                 {|update sync_upload_fragments set confirmed_at = ?
+                   where id = ? and sent_after < ? and confirmed_at is null|}
+                 [ int t; text id; int t ])
+            receipts;
+          (* Every accepted fragment has a journal row, including no-ops.
+             A complete prefix beyond its send position settles the attempt. *)
+          run db "delete from sync_upload_fragments where confirmed_at is null and sent_after < ?"
+            [ int through ])
+
+let fragment_checkpoint repo =
+  let processed = Option.value (get_local_tx repo) ~default:0 in
+  match Worker_state.sqlite_conn repo, get_graph_uuid repo, Sync_state.confirmed_conn repo with
+  | Some graph, Some graph_id, Some conn when Option.is_some (Conn.db conn).storage_ref ->
+      (match Sync_journal_store.checkpoint graph ~graph_id ~generation:(journal_generation repo) with
+       | Some applied -> min applied processed
+       | None -> processed)
+  | _ -> processed
+
+let acknowledged_upload_fragments ?through repo =
+  let by_parent = Hashtbl.create 1 in
+  if Sync_state.has_client_ops_conn repo then begin
+    match rows (store repo)
+            "select parent_id, items, confirmed_at from sync_upload_fragments where confirmed_at is not null"
+            []
+    with
+    | [] -> ()
+    | fragments ->
+        let through = match through with Some t -> t | None -> fragment_checkpoint repo in
+        List.iter
+          (fun r ->
+             if col_int r 2 <= through then begin
+               let parent_id = col_text r 0 in
+               let items = Wire.as_seq (read_transit (col_text r 1)) in
+               let chunks = Option.value (Hashtbl.find_opt by_parent parent_id) ~default:[] in
+               Hashtbl.replace by_parent parent_id (items :: chunks)
+             end)
+          fragments
+  end;
+  by_parent
 
 (* cljs get-local-checksum-covered-tx — the graph commit the stored
    checksum covers, None when never recorded. *)

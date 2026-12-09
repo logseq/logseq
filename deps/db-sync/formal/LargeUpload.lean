@@ -38,4 +38,77 @@ theorem old_offset_skips_unacknowledged_edits :
 theorem exact_acknowledgements_keep_every_edit :
     remaining edits firstRequest = edits := by decide
 
+-- One fragment with a recorded UUID and one later write to the same field.
+-- "Caught up" means the cursor covers the complete server journal, so a
+-- pull cannot miss the fragment's row, even when the ACK is lost.
+structure Recovery where
+  applied : Bool
+  caughtUp : Bool
+  receipt : Bool
+  laterEdit : Bool
+  title : Nat
+  deriving DecidableEq
+
+def initial : Recovery := ⟨false, true, false, false, 0⟩
+
+def upload (s : Recovery) : Recovery :=
+  { s with applied := true, caughtUp := false, title := 1 }
+
+def editLater (s : Recovery) : Recovery :=
+  { s with laterEdit := true, caughtUp := false, title := 2 }
+
+def pull (s : Recovery) : Recovery :=
+  { s with caughtUp := true, receipt := s.applied }
+
+def canUpload (s : Recovery) : Prop := s.caughtUp = true ∧ s.receipt = false
+
+inductive Step : Recovery → Recovery → Prop where
+  | upload (s : Recovery) (h : canUpload s) : Step s (upload s)
+  | editLater (s : Recovery) (h : s.applied = true) : Step s (editLater s)
+  | disconnect (s : Recovery) : Step s s
+  | pull (s : Recovery) : Step s (pull s)
+
+def safe (s : Recovery) : Prop :=
+  (s.applied = true → s.caughtUp = true → s.receipt = true) ∧
+  (s.laterEdit = true → s.applied = true ∧ s.title = 2)
+
+theorem initial_safe : safe initial := by simp [safe, initial]
+
+theorem step_safe {s next : Recovery} (step : Step s next) (h : safe s) :
+    safe next := by
+  cases step with
+  | upload enabled =>
+    rcases h with ⟨hasReceipt, later⟩
+    rcases enabled with ⟨caughtUp, noReceipt⟩
+    refine ⟨by simp [upload], ?_⟩
+    intro laterEdit
+    have applied := (later laterEdit).1
+    simp [hasReceipt applied caughtUp] at noReceipt
+  | editLater applied => simp [safe, editLater, applied]
+  | disconnect => exact h
+  | pull => exact ⟨fun applied _ => applied, h.2⟩
+
+inductive Reachable : Recovery → Prop where
+  | initial : Reachable initial
+  | step {s next : Recovery} : Reachable s → Step s next → Reachable next
+
+theorem reachable_safe {s : Recovery} (run : Reachable s) : safe s := by
+  induction run with
+  | initial => exact initial_safe
+  | step _ transition ih => exact step_safe transition ih
+
+theorem later_edit_preserved {s : Recovery} (run : Reachable s) (later : s.laterEdit = true) :
+    s.title = 2 :=
+  ((reachable_safe run).2 later).2
+
+-- An idless fragment does not produce a match in the local outbox.
+-- Retrying the full edit afterward overwrites the already later title.
+def oldPull (s : Recovery) : Recovery :=
+  { s with caughtUp := true }
+
+def oldAfterReconnect : Recovery := oldPull (editLater (upload initial))
+
+theorem old_reconnect_can_overwrite_later_edit :
+    canUpload oldAfterReconnect ∧ (upload oldAfterReconnect).title = 1 := by unfold canUpload; decide
+
 end LargeUpload

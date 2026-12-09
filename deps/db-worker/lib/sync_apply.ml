@@ -30,9 +30,6 @@ let latest_remote_checksum repo : string option =
   Hashtbl.find_opt repo_latest_remote_checksum repo
 
 let repo_upload_stopped : (string, bool) Hashtbl.t = Hashtbl.create 7
-let repo_large_upload_progress : ((string * string), Wire.t list list) Hashtbl.t =
-  Hashtbl.create 17
-
 let upload_response_timeout_ms = 120_000
 
 (* cljs def max-upload-request-datoms — a var so tests can rebind it
@@ -211,7 +208,6 @@ let clear_upload_response_timeout (client : Sync_state.client)
 let request_equal a (b : Sync_state.upload_request) : bool =
   a.Sync_state.tx_ids = b.tx_ids
   && a.outliner_ops = b.outliner_ops
-  && a.large_upload_progress = b.large_upload_progress
   && a.t_before = b.t_before && a.sent_at = b.sent_at
 
 let start_upload_response_timeout (client : Sync_state.client)
@@ -239,25 +235,6 @@ let start_upload_response_timeout (client : Sync_state.client)
     request.timer <- Some timer;
     client.upload_request := Some request
   end
-
-let commit_large_upload_progress repo tx_entries : unit =
-  List.iter
-    (fun entry ->
-       match Wire.get "large-upload-original-tx-id" entry, Wire.get "tx-data" entry with
-       | Some (Wire.String tx_id), Some (Wire.Array sent) ->
-           let key = repo, tx_id in
-           let acknowledged =
-             Option.value (Hashtbl.find_opt repo_large_upload_progress key) ~default:[]
-           in
-           Hashtbl.replace repo_large_upload_progress key (sent :: acknowledged)
-       | _ -> ())
-    tx_entries
-
-let ack_upload_response repo (client : Sync_state.client) : unit =
-  match clear_upload_response_timeout client with
-  | Some request ->
-      commit_large_upload_progress repo request.large_upload_progress
-  | None -> ()
 
 (* ---- large title wrappers ---- *)
 
@@ -1706,8 +1683,8 @@ let server_managed_entity_items (db : db)
 (* Preparation can add author data or rewrite references differently
    after an echo. Count the exact acknowledged items, never positions in
    the latest prepared list. Keep multiplicity for repeated items. *)
-let unacknowledged_items repo tx_id =
-  match Option.bind repo (fun r -> Hashtbl.find_opt repo_large_upload_progress (r, tx_id)) with
+let unacknowledged_items receipts tx_id =
+  match Hashtbl.find_opt (Lazy.force receipts) tx_id with
   | None -> fun ~required:_ items -> items
   | Some chunks ->
       let counts = Hashtbl.create 64 in
@@ -1786,9 +1763,12 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     created_delta := SSet.empty;
     Hashtbl.reset cycle_kept;
     missing_entity_tx_ids := [];
+    let receipts = lazy (match repo with
+        | None -> Hashtbl.create 0
+        | Some repo -> Sync_client_op.acknowledged_upload_fragments repo) in
     let prepare_entry =
       fun (e : Sync_client_op.pending_tx_row) ->
-         let unacknowledged = unacknowledged_items repo e.tx_id in
+         let unacknowledged = unacknowledged_items receipts e.tx_id in
          let original = tx_items_of e.tx in
          let original =
            (* Without a confirmed database, keep the full row for
@@ -2019,14 +1999,6 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
   , empty_tx_ids @ List.rev !missing_entity_tx_ids
   , drop_txs @ missing_entity_drops )
 
-let clear_large_upload_progress repo (tx_ids : string list) : unit =
-  List.iter
-    (fun tx_id -> Hashtbl.remove repo_large_upload_progress (repo, tx_id))
-    tx_ids
-
-let large_upload_progress (tx_entries : Wire.t list) : Wire.t list =
-  List.filter (fun entry -> Wire.get "large-upload-original-tx-id" entry <> None) tx_entries
-
 (* test hook — cljs tests rebind prepare-upload-tx-entries (the
    upload-side counterpart of download_remote_asset_fn). *)
 let prepare_upload_tx_entries_fn = ref prepare_upload_tx_entries
@@ -2052,7 +2024,6 @@ let mark_failed_txs ?(rebuild = true) repo (tx_ids : string list) : int =
   match tx_ids with
   | [] -> 0
   | _ ->
-      clear_large_upload_progress repo tx_ids;
       let removed = Sync_client_op.mark_failed_txs repo tx_ids in
       if removed > 0 then begin
         Sync_client_op.adjust_pending_local_tx_count repo (-removed);
@@ -2072,7 +2043,6 @@ let mark_pending_txs_false ?(rebuild = true) repo (tx_ids : string list)
   match tx_ids with
   | [] -> 0
   | _ ->
-      clear_large_upload_progress repo tx_ids;
       let removed = Sync_client_op.mark_pending_txs_false repo tx_ids in
       if removed > 0 then begin
         Sync_client_op.adjust_pending_local_tx_count repo (-removed);
@@ -2183,7 +2153,22 @@ let send_tx_batch (client : Sync_state.client)
     (ws : Sync_state.ws_endpoint) (local_tx : int option)
     (tx_entries : Wire.t list) (tx_entries' : Wire.t list)
     : unit Db_worker_effect.t =
-  let payload = List.map tx_entry_to_upload_message tx_entries' in
+  let payload =
+    List.map2
+      (fun plain encoded ->
+         let message = tx_entry_to_upload_message encoded in
+         match Wire.get "large-upload-original-tx-id" plain with
+         | Some (Wire.String parent_id) ->
+             let items = tx_items_of (Option.get (Wire.get "tx-data" plain)) in
+             let sent_after = Option.get local_tx in
+             let id =
+               Sync_state.with_graph_access (fun () ->
+                   Sync_client_op.register_upload_fragment client.repo ~parent_id ~sent_after items)
+             in
+             Wire.Map ((Wire.keyword "tx-id", Wire.String id) :: Wire.as_map message)
+         | _ -> message)
+      tx_entries tx_entries'
+  in
   let tx_ids =
     List.filter_map
       (fun e ->
@@ -2224,7 +2209,6 @@ let send_tx_batch (client : Sync_state.client)
   start_upload_response_timeout client
     { Sync_state.tx_ids
     ; outliner_ops
-    ; large_upload_progress = large_upload_progress tx_entries
     ; t_before = local_tx
     ; tx_datas
     ; sent_at = Time.monotonic_now ()

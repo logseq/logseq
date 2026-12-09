@@ -1399,10 +1399,12 @@ let pending_tx_unresolvable db ~created (items : Wire.t list) : bool =
        | _ -> false)
     items
 
-let replay_pending_entry repo (conn : conn)
+let replay_pending_entry receipts repo (conn : conn)
     (local_tx : Sync_client_op.pending_tx_row) : unit =
   let db = Conn.db conn in
-  match normalize_tx_data_for_rebase local_tx.tx with
+  let unacknowledged = Sync_apply.unacknowledged_items receipts local_tx.tx_id in
+  let items = unacknowledged ~required:[] (tx_items_of local_tx.tx) in
+  match normalize_tx_data_for_rebase (Wire.Array items) with
   | _ :: _ as tx_data ->
       let replay_created = tx_self_created tx_data in
       if pending_tx_unresolvable db ~created:replay_created tx_data then
@@ -1430,19 +1432,20 @@ let replay_pending_entry repo (conn : conn)
    land whole on the current base defers — it stays pending and the
    upload-time rebase pass decides whether its ops still produce a tx.
    Nothing here marks entries failed, so a single pass suffices. *)
-let replay_pending_txs repo (conn : conn) : unit =
+let replay_pending_txs ?through repo (conn : conn) : unit =
   let pending = pending_tx_rows repo () in
   Sync_state.replayed_pending_count :=
     !Sync_state.replayed_pending_count + List.length pending;
   if pending <> [] then begin
     (* replayed txs must not re-enter the client-ops queue — the flag
        suppresses enqueue for this pass *)
+    let receipts = lazy (Sync_client_op.acknowledged_upload_fragments ?through repo) in
     let prev_replay = !Sync_state.pending_replay in
     Sync_state.pending_replay := true;
     (try
        List.iter
          (fun (local_tx : Sync_client_op.pending_tx_row) ->
-            try replay_pending_entry repo conn local_tx
+            try replay_pending_entry receipts repo conn local_tx
             with e ->
               Worker_log.warn "db-sync/pending-replay-deferred"
                 [ "repo", repo
@@ -1670,7 +1673,7 @@ let projection_changes (display : db) (projection : db)
 
 (* Build the confirmed base plus pending overlay off-screen. Journal echoes
    that already match the display must not rebind eids or publish stale titles. *)
-let rebuild_display ?changed_items repo ~(jump_tx_data : datom list) : unit =
+let rebuild_display ?changed_items ?through repo ~(jump_tx_data : datom list) : unit =
   match Sync_state.server_conn repo, Worker_state.datascript_conn repo with
   | Some server_conn, Some display_conn ->
       let db_before = Conn.db display_conn in
@@ -1679,7 +1682,7 @@ let rebuild_display ?changed_items repo ~(jump_tx_data : datom list) : unit =
       let lid = Datascript.listen projection "pending-replay-collect"
           (fun r -> replay_reports := r :: !replay_reports) in
       Db_tx.with_temp_conn_cleanup projection lid
-        (fun () -> replay_pending_txs repo projection);
+        (fun () -> replay_pending_txs ?through repo projection);
       let db_after = Conn.db projection in
       let unchanged, projection_delta = match changed_items with
         | Some items -> projection_changes db_before db_after items
@@ -2809,6 +2812,22 @@ let apply_remote_txs_once ?journal repo (client : Sync_state.client)
           | Some { store; graph_id; generation; last; _ } ->
               Sync_journal_store.commit_window store ~graph_id ~generation ~t:last apply_graph_rows
         in
+        let through, receipts =
+          List.fold_left
+            (fun (through, receipts) row ->
+               match Wire.get "t" row with
+               | Some (Wire.Int t) ->
+                   let receipts =
+                     match Wire.get "tx-id" row with
+                     | Some (Wire.Uuid id | Wire.String id) -> (id, t) :: receipts
+                     | _ -> receipts
+                   in
+                   (max through t, receipts)
+               | _ -> through, receipts)
+            (0, []) remote_txs
+        in
+        if local_txs <> [] && through > 0 then
+          Sync_client_op.confirm_upload_fragments repo ~through receipts;
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
         ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo confirmed_ids);
@@ -2855,7 +2874,8 @@ let apply_remote_txs_once ?journal repo (client : Sync_state.client)
                  (fun acc (row : Sync_client_op.pending_tx_row) ->
                     List.rev_append (tx_items_of row.tx) acc) items local_txs
              in
-             rebuild_display ~changed_items repo ~jump_tx_data;
+             let through = if through > 0 then Some through else None in
+             rebuild_display ~changed_items ?through repo ~jump_tx_data;
              client.discarded_overlay_tx_ids := []);
         !remote_tx_results, recovered
       with e ->
