@@ -2490,6 +2490,17 @@ let () =
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
           ~target:(target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+  Dom_ext.export_pdf_hook :=
+    (fun target ~page_size ->
+      Host_webviews.with_passive_paints webviews (fun () ->
+        Host_export_pdf.render
+          { Host_export_pdf.store = store_of
+          ; scale = (fun () -> !scale_cell)
+          ; images
+          ; live_rect = (fun id -> Lui_host.layout_rect host id) }
+          ~target
+          ~page_size:(match page_size with Dom_ext.A4_pdf -> Host_export_pdf.A4 | Dom_ext.Letter_pdf -> Host_export_pdf.Letter)
+          ()));
   let plugin_surface_target_available plugin_id surface_key =
     match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
     | None -> false

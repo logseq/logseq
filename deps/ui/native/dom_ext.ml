@@ -450,6 +450,12 @@ let export_png_hook
     : (export_target -> transparent:bool -> (string * int * int) option) ref =
   ref (fun _ ~transparent:_ -> None)
 
+type export_pdf_page_size = A4_pdf | Letter_pdf
+
+let export_pdf_hook
+    : (export_target -> page_size:export_pdf_page_size -> string option) ref =
+  ref (fun _ ~page_size:_ -> None)
+
 let doc_elements_provider : (unit -> Js.Json.t list) ref =
   ref (fun () -> [])
 let subtree_elements_provider : (int -> Js.Json.t list) ref =

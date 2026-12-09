@@ -162,6 +162,24 @@ let export_png (st : S.t Signal.state) =
   | None ->
       Toast.error (I18n.t1 "file/format-not-supported" "PNG")
 
+let pdf_export_supported = true
+
+let export_pdf (st : S.t Signal.state) =
+  S.mutate st (fun s -> { s with pdf_bytes = None });
+  Runtime.flush ();
+  let cur = S.cur st in
+  let target : Dom_ext.export_target =
+    match cur.S.block_uuids with
+    | u :: _ -> `Block u
+    | [] -> `Page
+  in
+  match !Dom_ext.export_pdf_hook target ~page_size:Dom_ext.A4_pdf with
+  | Some bytes ->
+      S.mutate st (fun s -> { s with pdf_bytes = Some bytes });
+      Runtime.flush ()
+  | None ->
+      Toast.error (I18n.t1 "file/format-not-supported" "PDF")
+
 let set_png_transparent (st : S.t Signal.state) =
   S.mutate st (fun s ->
       { s with png_transparent = not s.png_transparent });
@@ -179,13 +197,14 @@ let regen (st : S.t Signal.state) =
   S.mutate st (fun s -> { s with copied = false; content = None });
   match cur.fmt with
   | S.Png -> export_png st
+  | S.Pdf -> (match cur.fmt with S.Pdf -> export_pdf st | _ -> ())
   | _ ->
       let p =
         match cur.fmt with
         | S.Text -> export_text cur
         | S.Opml | S.Html -> export_structured cur
         | S.Edn -> export_edn cur
-        | S.Png -> Js.Promise.resolve ""
+        | S.Png | S.Pdf -> Js.Promise.resolve ""
       in
       (let* content = p in
       if current () then (
@@ -200,7 +219,7 @@ let regen (st : S.t Signal.state) =
       |> ignore
 
 let set_fmt (st : S.t Signal.state) fmt =
-  S.mutate st (fun s -> { s with fmt; copied = false });
+  S.mutate st (fun s -> { s with fmt; copied = false; pdf_bytes = None });
   Runtime.flush ();
   regen st
 
@@ -246,6 +265,12 @@ let copy_png (st : S.t Signal.state) =
 let save_to_file (st : S.t Signal.state) =
   let cur = S.cur st in
   match cur.fmt, cur.content with
+  | S.Pdf, _ -> (
+      match cur.S.pdf_bytes with
+      | Some bytes ->
+          let filename = F.filename (Ui_services.time_now ()) "pdf" in
+          Ui_services.files_download_binary ~filename ~mime:"application/pdf" bytes
+      | None -> ())
   | S.Png, _ -> (
       match cur.S.png_bytes with
       | Some bytes ->
@@ -260,7 +285,7 @@ let save_to_file (st : S.t Signal.state) =
         | S.Opml -> "opml", "text/xml"
         | S.Html -> "html", "text/html"
         | S.Edn -> "edn", "application/edn"
-        | S.Png -> assert false
+        | S.Png | S.Pdf -> assert false
       in
       let filename = F.filename (Ui_services.time_now ()) ext in
       Ui_services.files_download_text ~filename ~mime content
