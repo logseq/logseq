@@ -2046,7 +2046,7 @@ and table_many_text_values_view ctx row : t =
       (List.mapi
          (fun index value ->
             let rendered =
-              Lui_elements.row ~flex_wrap:`nowrap ~shrink:0. ~cross:`center
+              paragraph ~as_:`Span ~truncate:true
                 (Render_inline.parse ~table:true (D.ref_title value))
             in
             if index = 0 then [ rendered ] else [ comma (); rendered ])
