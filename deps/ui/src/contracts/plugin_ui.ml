@@ -44,6 +44,11 @@ type button_variant = Default | Primary | Outline | Ghost | Destructive
 
 type media_kind = Audio_media | Video_media
 
+(* Named cursors are semantic host affordances, not CSS strings. Pencil is
+   the drawing cursor used by pen surfaces; the host owns its concrete
+   platform image and hotspot. *)
+type canvas_cursor = Pencil_cursor
+
 (* Path geometry is typed data. Plugins never supply SVG path strings:
    the host owns both the coordinate semantics and the concrete paint
    primitive on each platform. *)
@@ -130,6 +135,9 @@ type node =
   | Column of {
       gap : int;
       padding : int;
+      padding_horizontal : int option;
+      padding_vertical : int option;
+      main : string option;
       cross : string option;
       background : color option;
       border_color : color option;
@@ -139,12 +147,17 @@ type node =
       width : int option;
       max_width : int option;
       height : int option;
+      width_viewport : float option;
+      height_viewport : float option;
       shrink : float option;
       children : node array;
     }
   | Row of {
       gap : int;
       padding : int;
+      padding_horizontal : int option;
+      padding_vertical : int option;
+      main : string option;
       cross : string option;
       background : color option;
       border_color : color option;
@@ -154,7 +167,10 @@ type node =
       width : int option;
       max_width : int option;
       height : int option;
+      width_viewport : float option;
+      height_viewport : float option;
       shrink : float option;
+      flex_wrap : bool;
       children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
@@ -176,6 +192,7 @@ type node =
       offset_y : float;
       scale : float;
       pan_enabled : bool;
+      cursor : canvas_cursor option;
       on_pointer : callback_ref option;
       on_wheel : callback_ref option;
       on_viewport : callback_ref option;
@@ -796,18 +813,57 @@ and decode_kind budget depth kind obj =
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "child"))
   | "column" | "row" ->
-      finish [ "gap"; "padding"; "cross"; "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow"; "width"; "maxWidth"; "height"; "shrink"; "children" ]
-        (let shrink_result =
+      let allowed =
+        [ "gap"; "padding"; "paddingHorizontal"; "paddingVertical"; "main"; "cross";
+          "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow";
+          "width"; "maxWidth"; "height"; "widthViewport"; "heightViewport"; "shrink"; "children" ]
+        @ if kind = "row" then [ "flexWrap" ] else []
+      in
+      finish allowed
+        (let optional_bounded_int key maximum =
+           match List.assoc_opt key obj with
+           | None -> Ok None
+           | Some (Json.Number value)
+             when Float.is_finite value && Float.floor value = value && value >= 0. && value <= float_of_int maximum ->
+               Ok (Some (int_of_float value))
+           | Some _ -> Error (Invalid_field key)
+         in
+         let optional_viewport key =
+           match List.assoc_opt key obj with
+           | None -> Ok None
+           | Some (Json.Number value) when Float.is_finite value && value > 0. && value <= 1. ->
+               Ok (Some value)
+           | Some _ -> Error (Invalid_field key)
+         in
+         let shrink_result =
            match List.assoc_opt "shrink" obj with
            | None -> Ok None
            | Some (Json.Number n) when n >= 0. && n <= 16. -> Ok (Some n)
            | Some _ -> Error (Invalid_field "shrink")
          in
+         let main_result =
+           match List.assoc_opt "main" obj with
+           | None -> Ok None
+           | Some (Json.String ("start" | "center" | "end" | "space-between" as value)) -> Ok (Some value)
+           | Some _ -> Error (Invalid_field "main")
+         in
+         let flex_wrap_result =
+           if kind = "row" then get_bool "flexWrap" false obj else Ok false
+         in
          match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
-               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, shrink_result with
-         | Error error, _, _, _, _, _ | _, Error error, _, _, _, _ | _, _, Error error, _, _, _
-         | _, _, _, Error error, _, _ | _, _, _, _, Error error, _ | _, _, _, _, _, Error error -> Error error
-         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow, Ok shrink ->
+               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, shrink_result,
+               optional_bounded_int "paddingHorizontal" 512, optional_bounded_int "paddingVertical" 512,
+               main_result, optional_viewport "widthViewport", optional_viewport "heightViewport",
+               flex_wrap_result with
+         | Error error, _, _, _, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _, _, _, _
+         | _, _, Error error, _, _, _, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _, _, _, _
+         | _, _, _, _, Error error, _, _, _, _, _, _, _ | _, _, _, _, _, Error error, _, _, _, _, _, _
+         | _, _, _, _, _, _, Error error, _, _, _, _, _ | _, _, _, _, _, _, _, Error error, _, _, _, _
+         | _, _, _, _, _, _, _, _, Error error, _, _, _ | _, _, _, _, _, _, _, _, _, Error error, _, _
+         | _, _, _, _, _, _, _, _, _, _, Error error, _ | _, _, _, _, _, _, _, _, _, _, _, Error error -> Error error
+         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow, Ok shrink,
+           Ok padding_horizontal, Ok padding_vertical, Ok main, Ok width_viewport, Ok height_viewport,
+           Ok flex_wrap ->
              let dimension key =
                match List.assoc_opt key obj with
                | None -> Ok None
@@ -833,8 +889,14 @@ and decode_kind budget depth kind obj =
                    | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
                    | Some _ when border_color = None -> Error (Invalid_field "borderColor")
                    | _ ->
-                       if kind = "column" then Ok (Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children })
-                       else Ok (Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children }))))
+                       if kind = "column" then
+                         Ok (Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
+                                      border_color; border_width; corner_radius; shadow; width; max_width; height;
+                                      width_viewport; height_viewport; shrink; children })
+                       else
+                         Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
+                                   border_color; border_width; corner_radius; shadow; width; max_width; height;
+                                   width_viewport; height_viewport; shrink; flex_wrap; children }))))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -1012,22 +1074,26 @@ and decode_kind budget depth kind obj =
         | Some (Json.Number value) when validate value -> Ok value
         | Some _ -> Error (Invalid_field key)
       in
-      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "onPointer"; "onWheel"; "onViewport"; "onMeasure" ]
-        (match get_callback "onViewport" obj, get_callback "onPointer" obj,
-               get_callback "onWheel" obj, get_callback "onMeasure" obj,
-               decode_canvas_children budget depth obj, background_of (),
-               viewport_number "offsetX" 0. valid_canvas_coordinate,
-               viewport_number "offsetY" 0. valid_canvas_coordinate,
-               viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.),
-               get_bool "panEnabled" true obj with
-         | Ok on_viewport, Ok on_pointer, Ok on_wheel, Ok on_measure, Ok children, Ok background,
-           Ok offset_x, Ok offset_y, Ok scale, Ok pan_enabled ->
-             Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_wheel; on_viewport; on_measure })
-         | Error error, _, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _, _
-         | _, _, Error error, _, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _, _
-         | _, _, _, _, Error error, _, _, _, _, _ | _, _, _, _, _, Error error, _, _, _, _
-         | _, _, _, _, _, _, Error error, _, _, _ | _, _, _, _, _, _, _, Error error, _, _
-         | _, _, _, _, _, _, _, _, Error error, _ | _, _, _, _, _, _, _, _, _, Error error -> Error error)
+      let cursor_result =
+        match List.assoc_opt "cursor" obj with
+        | None -> Ok None
+        | Some (Json.String "pencil") -> Ok (Some Pencil_cursor)
+        | Some _ -> Error (Invalid_field "cursor")
+      in
+      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "cursor"; "onPointer"; "onWheel"; "onViewport"; "onMeasure" ]
+        (let ( >>= ) result next = match result with Ok value -> next value | Error error -> Error error in
+         get_callback "onViewport" obj >>= fun on_viewport ->
+         get_callback "onPointer" obj >>= fun on_pointer ->
+         get_callback "onWheel" obj >>= fun on_wheel ->
+         get_callback "onMeasure" obj >>= fun on_measure ->
+         decode_canvas_children budget depth obj >>= fun children ->
+         background_of () >>= fun background ->
+         viewport_number "offsetX" 0. valid_canvas_coordinate >>= fun offset_x ->
+         viewport_number "offsetY" 0. valid_canvas_coordinate >>= fun offset_y ->
+         viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.) >>= fun scale ->
+         get_bool "panEnabled" true obj >>= fun pan_enabled ->
+         cursor_result >>= fun cursor ->
+         Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; cursor; on_pointer; on_wheel; on_viewport; on_measure }))
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json

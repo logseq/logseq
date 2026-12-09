@@ -465,9 +465,12 @@ let pointer_cursor ui store rects node =
     if id <= 0 || depth > 64 then "default"
     else
       let kind = Lui_store.kind store id in
-      match Lui_store.string_prop store id "cursor" with
-      | Some c when c <> "" && c <> "auto" && c <> "inherit" -> c
-      | _ ->
+      match Lui_query.data_attr store id "data-plugin-cursor" with
+      | Some c when c <> "" -> c
+      | _ -> (
+        match Lui_store.string_prop store id "cursor" with
+        | Some c when c <> "" && c <> "auto" && c <> "inherit" -> c
+        | _ ->
         if kind = "extension:logseq-editor" || kind = "text-field"
            || kind = "textarea" || kind = "input"
            || kind = "search-field" || kind = "secure-field"
@@ -482,6 +485,6 @@ let pointer_cursor ui store rects node =
         else
           match Lui_store.parent store id with
           | Some p -> up p (depth + 1)
-          | None -> "default"
+          | None -> "default")
   in
   if Lui_window.Ui.resizing_split ui then "col-resize" else up node 0

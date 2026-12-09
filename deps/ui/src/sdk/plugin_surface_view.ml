@@ -86,6 +86,22 @@ let cross_align_of = function
   | Some "start" -> Some `start
   | _ -> None
 
+let main_align_of = function
+  | Some "center" -> Some `center
+  | Some "end" -> Some `end_
+  | Some "space-between" -> Some `space_between
+  | Some "start" -> Some `start
+  | _ -> None
+
+let canvas_cursor_name (cursor : Plugin_ui.canvas_cursor) =
+  match cursor with Plugin_ui.Pencil_cursor -> "pencil"
+
+(* The reference mark-map pencil cursor, percent-encoded for the web inline
+   style channel. Native hosts key off data-plugin-cursor instead and own
+   the SDL cursor image. *)
+let pencil_cursor_css =
+  "cursor:url('data:image/svg+xml,%3Csvg%20t%3D%271664251073231%27%20class%3D%27icon%27%20viewBox%3D%270%200%201024%201024%27%20version%3D%271.1%27%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20p-id%3D%279380%27%20width%3D%2716%27%20height%3D%2716%27%3E%3Cpath%20d%3D%27M508.202667%20270.08l245.76%20245.76-337.066667%20337.493333a107.562667%20107.562667%200%200%201-57.6%2029.866667l-202.24%2033.706667a41.386667%2041.386667%200%200%201-7.253333%200.426666%2043.392%2043.392%200%200%201-30.293334-12.8%2043.861333%2043.861333%200%200%201-12.373333-37.546666l33.706667-202.24A107.562667%20107.562667%200%200%201%20170.666667%20607.146667zM866.133333%20157.866667a173.056%20173.056%200%200%200-245.76%200l-51.626666%2051.626666%20245.76%20245.76%2051.626666-51.626666a173.056%20173.056%200%200%200%200-245.76z%27%20fill%3D%27%2341416E%27%20p-id%3D%279381%27%3E%3C%2Fpath%3E%3C%2Fsvg%3E') 0 12,pointer"
+
 let overlay_align_of (alignment : Plugin_ui.overlay_alignment) =
   match alignment with
   | Plugin_ui.Top_leading -> `top_leading
@@ -195,18 +211,23 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
+  | Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
       chr 'M'; num gap; chr ','; num padding; chr ',';
-      opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
+      opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
+      opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ','; opt flt shrink; chr ',';
+      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
+      opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
-      opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
+      opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
+      opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ','; opt flt shrink; chr ',';
+      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
+      opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
+      str (if flex_wrap then "1" else "0"); chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
   | Grid { columns; gap; padding; children } ->
@@ -237,7 +258,7 @@ let rec fingerprint node buffer =
       num (String.length source_group); chr ':'; str source_group; chr ',';
       num activation_delay_ms; chr ','; num activation_tolerance_px; chr ',';
       fingerprint source_child buffer
-  | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; on_pointer; on_wheel; on_viewport; on_measure } ->
+  | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; cursor; on_pointer; on_wheel; on_viewport; on_measure } ->
       (* canvas children are deliberately EXCLUDED: they reconcile through
          the keyed collection inside the canvas renderer, so a child
          update (a pen stroke gaining points mid-gesture) never remounts
@@ -249,6 +270,7 @@ let rec fingerprint node buffer =
       chr 'N';
       opt color background; chr ','; flt offset_x; chr ','; flt offset_y; chr ','; flt scale; chr ',';
       str (if pan_enabled then "1" else "0"); chr ',';
+      opt (fun value -> str (canvas_cursor_name value)) cursor; chr ',';
       str (match on_pointer with Some _ -> "1" | None -> "0");
       str (match on_wheel with Some _ -> "1" | None -> "0");
       str (match on_viewport with Some _ -> "1" | None -> "0");
@@ -589,11 +611,18 @@ let path_paint_element_viewport ctx viewport_s origin_x origin_y commands stroke
              [ Ui_components.Prop.pointer_enabled false ]
              (Lui_elements.paint ~width ~height ~ops [])) ]
 
-let canvas_container ?key ?background ?wheel_key ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
+let canvas_container ?key ?background ?wheel_key ?plugin_cursor ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
   let data_attrs =
     match wheel_key with
     | Some key -> [ "data-plugin-canvas-wheel", key ]
     | None -> []
+  in
+  let data_attrs =
+    match plugin_cursor with
+    | Some "pencil" ->
+        data_attrs @ [ "data-plugin-cursor", "pencil"; "style", pencil_cursor_css ]
+    | Some cursor -> data_attrs @ [ "data-plugin-cursor", cursor ]
+    | None -> data_attrs
   in
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
@@ -745,6 +774,8 @@ let rec scale_node zoom node =
           { column with
             gap = scaled_px zoom column.gap
           ; padding = scaled_px zoom column.padding
+          ; padding_horizontal = Option.map (scaled_px zoom) column.padding_horizontal
+          ; padding_vertical = Option.map (scaled_px zoom) column.padding_vertical
           ; border_width = scaled_px zoom column.border_width
           ; corner_radius = scaled_px zoom column.corner_radius
           ; children = children column.children }
@@ -753,6 +784,8 @@ let rec scale_node zoom node =
           { row with
             gap = scaled_px zoom row.gap
           ; padding = scaled_px zoom row.padding
+          ; padding_horizontal = Option.map (scaled_px zoom) row.padding_horizontal
+          ; padding_vertical = Option.map (scaled_px zoom) row.padding_vertical
           ; border_width = scaled_px zoom row.border_width
           ; corner_radius = scaled_px zoom row.corner_radius
           ; children = children row.children }
@@ -804,15 +837,25 @@ let with_panel_shadow shadow elem =
 
 let optional_positive n = if n > 0 then Some n else None
 
+let viewport_size_props width_viewport height_viewport =
+  (match width_viewport with
+   | None -> []
+   | Some value -> [ Ui_components.Prop.width_viewport value ])
+  @ (match height_viewport with
+     | None -> []
+     | Some value -> [ Ui_components.Prop.height_viewport value ])
+
 (* Composite plugin buttons are clickable containers, not fixed-height
    native text controls. The design-system recipe correctly gives plain
    buttons a 40px control height, but applying that fixed height to a
    composed subtree compresses tall content (notably fraction math) into
-   the remaining row space. Composed content must instead establish the
-   button height. *)
+   the remaining row space. Composed content must instead establish both
+   dimensions; label-button padding is not part of the composed content. *)
 let content_sized_button children elem =
   if Array.length children > 0 then
-    Ui_components.with_props [ Ui_components.Prop.height_auto ] elem
+    Ui_components.with_props
+      [ Ui_components.Prop.height_auto; Ui_components.Prop.padding 0 ]
+      elem
   else elem
 
 
@@ -1107,6 +1150,7 @@ let rec render_signaled dispatch tree_s path node =
           ~label
           ?icon:(Option.map (fun name -> `app name) icon)
           ~text_alignment:`center
+          ?padding:(if Array.length children > 0 then Some 0 else None)
           ~on_press:(fun () ->
             fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
           (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
@@ -1168,6 +1212,8 @@ let rec render_signaled dispatch tree_s path node =
       circle_element diameter fill stroke stroke_width
   | Slider { value; label; _ } ->
       slider
+        ~width:120
+        ~height:20
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Slider slider) -> slider.value | _ -> value) tree_s)
         ~label
@@ -1200,22 +1246,25 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
+  | Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
-        (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
-           ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
-           (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
-              (Array.to_list children)))
-  | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
+        (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+           (column ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+              ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
+              (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+                 (Array.to_list children))))
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
-        (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
-           ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
-           (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
-              (Array.to_list children)))
+        (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+           (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+              ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
+              ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
+              (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+                 (Array.to_list children))))
   | Grid { columns; gap; padding; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
@@ -1236,7 +1285,7 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Progress progress) -> progress.value | _ -> value) tree_s)
         []
-  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; on_wheel; _ } ->
+  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; cursor; on_wheel; _ } ->
       Lui_elements.scoped (fun ctx ->
         let scheduler = ctx.Lui_ui.ui_scheduler in
         let viewport_st = Signal.state scheduler (offset_x, offset_y, scale) in
@@ -1431,14 +1480,15 @@ let rec render_signaled dispatch tree_s path node =
                       | element :: _ -> element
                       | [] -> spacer [])) ]
         in
+        let plugin_cursor = Option.map canvas_cursor_name cursor in
         match background, wheel_key with
         | Some background, Some key ->
-            canvas_container ~key ~wheel_key:key ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+            canvas_container ?plugin_cursor ~key ~wheel_key:key ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | Some background, None ->
-            canvas_container ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+            canvas_container ?plugin_cursor ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, Some key ->
-            canvas_container ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
-        | None, None -> canvas_container ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
+            canvas_container ?plugin_cursor ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
+        | None, None -> canvas_container ?plugin_cursor ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Rich_text { runs } ->
       render_inline_runs (render_signaled dispatch tree_s path) runs
   | Drop_target target ->
@@ -1470,6 +1520,7 @@ let render dispatch node =
             ~label
             ?icon:(Option.map (fun name -> `app name) icon)
             ~text_alignment:`center
+            ?padding:(if Array.length children > 0 then Some 0 else None)
             ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
             (List.map static (Array.to_list children)))
     | Text_input { value; placeholder; on_change; on_submit } ->
@@ -1493,7 +1544,7 @@ let render dispatch node =
     | Circle { diameter; fill; stroke; stroke_width } ->
         circle_element diameter fill stroke stroke_width
     | Slider { value; label; on_change } ->
-        slider ~value ~label
+        slider ~width:120 ~height:20 ~value ~label
           ~on_change:(fun next -> dispatch ~slot:on_change ~args:(Json.Object ["value", Json.Number next]))
           []
     | Overlay { alignment; children } ->
@@ -1513,18 +1564,21 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
+    | Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
         with_panel_shadow shadow
-          (column ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
-             ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-             ?width ?max_width ?height ?shrink
-             (List.map static (Array.to_list children)))
-    | Row { gap; padding; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; shrink; children } ->
+          (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+             (column ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+                ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+                ?width ?max_width ?height ?shrink
+                (List.map static (Array.to_list children))))
+    | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
         with_panel_shadow shadow
-          (row ~gap ~padding ?cross:(cross_align_of cross) ?background ?border_color
-             ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-             ?width ?max_width ?height ?shrink
-             (List.map static (Array.to_list children)))
+          (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
+             (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+                ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+                ?width ?max_width ?height ?shrink
+                ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
+                (List.map static (Array.to_list children))))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
     | Scroll { child; orientation } -> scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) [static child]
@@ -1535,7 +1589,7 @@ let render dispatch node =
         | Fraction f -> spacer ~grow:f []
         | Hug -> spacer [])
     | Progress { value } -> progress ~value []
-    | Canvas { children; background; offset_x; offset_y; scale; _ } ->
+    | Canvas { children; background; offset_x; offset_y; scale; cursor; _ } ->
         let rendered =
           Array.to_list children
           |> List.map (fun child ->
@@ -1549,9 +1603,10 @@ let render dispatch node =
                      (scaled_commands scale commands) stroke (stroke_width *. scale))
           |> List.concat
         in
+        let plugin_cursor = Option.map canvas_cursor_name cursor in
         (match background with
-         | Some background -> canvas_container ~background rendered
-         | None -> canvas_container rendered)
+         | Some background -> canvas_container ?plugin_cursor ~background rendered
+         | None -> canvas_container ?plugin_cursor rendered)
     | Rich_text { runs } -> render_inline_runs static runs
     | Drop_target target -> render_drop_target static target
     | Drag_source source -> render_drag_source dispatch static source
