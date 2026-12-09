@@ -2,7 +2,7 @@
   (:require ["fs" :as fs-node]
             ["fs/promises" :as fsp]
             ["path" :as node-path]
-            [cljs.test :refer [async deftest is]]
+            [cljs.test :refer [async deftest is testing]]
             [electron.ipc :as ipc]
             [frontend.db.async :as db-async]
             [frontend.handler.code :as code-handler]
@@ -54,16 +54,19 @@
              (state/replace-state! previous-state)
              (done)))))))
 
-(deftest save-code-editor-saves-code-snippet-after-worker-block-lookup-test
-  (async done
-    (let [repo "logseq_db_code_block_handler"
-          block-uuid (random-uuid)
-          block {:db/id 42
-                 :block/uuid block-uuid
-                 :block/raw-title "aaOLDzz"}
-          edit-content (atom nil)
-          saved-block (atom nil)
-          textarea #js {:dataset #js {:v "OLD"}
+(defn- <save-code-snippet!
+  "Saves a code snippet edited from \"OLD\" to \"NEW\" in block \"aaOLDzz\" while
+  `edit-block-f` (given the code block) is the block whose editor is open.
+  Resolves to {:block :edit-content :saved-block}."
+  [edit-block-f]
+  (let [repo "logseq_db_code_block_handler"
+        block-uuid (random-uuid)
+        block {:db/id 42
+               :block/uuid block-uuid
+               :block/raw-title "aaOLDzz"}
+        edit-content (atom nil)
+        saved-block (atom nil)
+        textarea #js {:dataset #js {:v "OLD"}
                         :defaultValue "OLD"
                         :value "NEW"}
           editor #js {:save (fn [])
@@ -83,6 +86,8 @@
                             (p/resolved block))
                           state/get-edit-input-id
                           (constantly "edit-input")
+                          state/get-edit-block
+                          (constantly (edit-block-f block))
                           state/set-edit-content!
                           (fn [input-id content]
                             (reset! edit-content [input-id content]))
@@ -93,15 +98,35 @@
             (code-handler/save-code-editor!))
           (p/then
            (fn [_]
-             (is (= ["edit-input" "aaNEW\nzz"] @edit-content))
-             (is (= [block "aaNEW\nzz"] @saved-block))))
+             {:block block :edit-content @edit-content :saved-block @saved-block}))
+          (p/finally
+           (fn []
+             (state/replace-state! previous-state))))))
+
+(deftest save-code-editor-saves-code-snippet-after-worker-block-lookup-test
+  (async done
+    (-> (<save-code-snippet! identity)
+        (p/then
+         (fn [{:keys [block edit-content saved-block]}]
+           (is (= ["edit-input" "aaNEW\nzz"] edit-content))
+           (is (= [block "aaNEW\nzz"] saved-block))))
+        (p/catch
+         (fn [error]
+           (is false (str error))))
+        (p/finally done))))
+
+(deftest save-code-editor-leaves-another-blocks-editor-alone-test
+  (testing "leaving a code block by clicking another block opens that block's editor before the save resolves"
+    (async done
+      (-> (<save-code-snippet! (fn [_] {:db/id 43 :block/uuid (random-uuid) :block/title "other block"}))
+          (p/then
+           (fn [{:keys [block edit-content saved-block]}]
+             (is (nil? edit-content) "the other block's editor keeps its text")
+             (is (= [block "aaNEW\nzz"] saved-block))))
           (p/catch
            (fn [error]
              (is false (str error))))
-          (p/finally
-           (fn []
-             (state/replace-state! previous-state)
-             (done)))))))
+          (p/finally done)))))
 
 (deftest save-code-editor-creates-missing-export-css-test
   (async done
