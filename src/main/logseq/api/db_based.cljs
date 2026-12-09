@@ -4,7 +4,6 @@
             [cljs-bean.core :as bean]
             [cljs.reader]
             [clojure.string :as string]
-            [clojure.walk :as walk]
             [frontend.db.async :as db-async]
             [frontend.handler.common.page :as page-common-handler]
             [frontend.handler.db-based.page :as db-page-handler]
@@ -54,14 +53,17 @@
     (and (string? id) (common-util/uuid-string? id)) (uuid id)
     :else (throw (ex-info (str "Invalid block uuid: " (pr-str id)) {:uuid id}))))
 
+(defn- assign-batch-block-uuids
+  [blocks]
+  (mapv (fn [block]
+          (cond-> (update block :uuid batch-block-uuid)
+            (seq (:children block))
+            (update :children assign-batch-block-uuids)))
+        blocks))
+
 (defn insert-batch-blocks
   [this target blocks opts]
-  (let [blocks' (walk/prewalk
-                 (fn [f]
-                   (if (and (map? f) (:content f))
-                     (assoc f :uuid (batch-block-uuid (:uuid f)))
-                     f))
-                 blocks)
+  (let [blocks' (assign-batch-block-uuids blocks)
         {:keys [sibling before schema]} opts
         flat-blocks (outliner-core/tree-vec-flatten blocks' :children)
         block-uuids (mapv :uuid flat-blocks)

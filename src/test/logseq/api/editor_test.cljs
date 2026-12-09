@@ -269,6 +269,26 @@
                    (is false (str error))))
         (p/finally done))))
 
+(deftest insert-batch-block-rejects-uuid-conflicts-without-inserting
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (let [alpha-id (str (:block/uuid (test-helper/find-block-by-content "alpha")))
+                  duplicate-id (str (random-uuid))]
+              (p/doseq [[id batch] [[alpha-id #js {:content "conflict" :uuid alpha-id}]
+                                    [duplicate-id #js {:content "parent" :uuid duplicate-id
+                                                       :children #js [#js {:content "child" :uuid duplicate-id}]}]]]
+                (p/let [conflict-id (-> (api-editor/insert_batch_block alpha-id batch #js {:sibling true})
+                                        (p/then (constantly nil))
+                                        (p/catch #(-> % ex-data :block/uuid str)))
+                        titles (<top-level-titles "Editor API Page")]
+                  (is (= id conflict-id))
+                  (is (= ["alpha" "bravo" "charlie"] titles)))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest block-properties-round-trip
   (async done
     (load-editor-page!)

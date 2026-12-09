@@ -2365,7 +2365,9 @@
                     content* (str (if (= :markdown format) "- " "* ") content)
                     ast (mldoc/->edn content* format)
                     blocks (->> (block/extract-blocks ast content* format {:page-name page-name})
-                                (map wrap-parse-block))
+                                ;; These refs came from parsing without a DB. Treating
+                                ;; them as cached refs drops their new-page metadata.
+                                (map #(wrap-parse-block (dissoc % :block/refs))))
                     fst-block (first blocks)
                     fst-block (if (and keep-uuid? (uuid? (:uuid block)))
                                 (assoc fst-block :block/uuid (:uuid block))
