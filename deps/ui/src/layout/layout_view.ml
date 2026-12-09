@@ -579,7 +579,7 @@ let render st ~main_content : t =
       in
       Ui_components.with_props [ Ui_components.Prop.position `relative ]
         (column ~key:"tiling-root" ~grow:1. ~min_height:0 ~padding:8
-           ~background:"var(--lx-gray-03, var(--ls-secondary-background-color))"
+           ~background:"var(--lx-tiling-canvas, var(--lx-gray-03, var(--ls-secondary-background-color)))"
            [ render_node st ~main_leaf_id ~main_content root ] ))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
