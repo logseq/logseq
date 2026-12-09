@@ -43,7 +43,8 @@
 
 (defn- large-block-insert-tx
   [page-uuid block-count]
-  (let [block-uuids (mapv (fn [_idx] (random-uuid)) (range block-count))]
+  (let [block-uuids (mapv (fn [_idx] (random-uuid)) (range block-count))
+        title-prefix (apply str (repeat 600 "x"))]
     {:block-uuids block-uuids
      :tx-data
      (vec
@@ -51,7 +52,7 @@
                 (let [block-uuid (nth block-uuids idx)
                       eid (str block-uuid)]
                   [[:db/add eid :block/uuid block-uuid idx]
-                   [:db/add eid :block/title (str "large-memory-block-" idx) idx]
+                   [:db/add eid :block/title (str title-prefix idx) idx]
                    [:db/add eid :block/page [:block/uuid page-uuid] idx]
                    [:db/add eid :block/parent [:block/uuid page-uuid] idx]
                    [:db/add eid :block/order "a0" idx]
@@ -110,6 +111,10 @@
                  (str "expected more than one chunk, got " @tx-report-count))
         (assert! (= (+ t-before @tx-report-count) (:t response))
                  (str "expected response t to advance by visible chunks, got " (:t response)))
+        (let [page (sync-handler/pull-response self t-before)]
+          (assert! (= (:head-t page) (:t response)) "expected the upload to span multiple journal pages")
+          (assert! (empty? (:txs response)) "upload acknowledgement buffered a multi-page journal")
+          (js/console.log (str "upload ack bytes=" (count (protocol/encode-message response)))))
         (assert! (= @tx-report-count (count (storage/fetch-tx-since sql t-before)))
                  "expected large tx chunks to be persisted as visible tx log entries")
         (assert! (sample-blocks-present? @conn block-uuids)

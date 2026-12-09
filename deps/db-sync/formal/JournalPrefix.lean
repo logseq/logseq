@@ -146,6 +146,12 @@ theorem old_receipt_pruning_discards_an_accepted_split_upload :
     (decide (0 < 1) && !pageHasReceipt 0 1 2) = true ∧
       discardAttempt 0 1 2 (pageHasReceipt 0 1 2) = false := by decide
 
+theorem acceptance_without_journal_does_not_advance_cursor (cursor head : Nat) :
+    cursorAfterReplay cursor head [] true = cursor := by
+  by_cases same : cursor = head
+  · simp [cursorAfterReplay, complete, same]
+  · simp [cursorAfterReplay, complete, same]
+
 #print axioms complete_window_is_exact
 #print axioms cursor_advance_requires_exact_replayed_suffix
 #print axioms checked_position_preserves_value

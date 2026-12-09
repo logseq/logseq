@@ -616,6 +616,9 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
       (context ~repo ~typ:"tx/batch/ok" ~field:"t-before" ());
   let local_tx = Sync_client_op.get_local_tx repo in
   let local_n = Option.get local_tx in
+  let needs_journal =
+    local_n < remote_n && Wire.get "txs" message = Some (Wire.Array [])
+  in
   let stale_request =
     match !(client.upload_request) with
     | Some request -> remote_n <= local_n && request.t_before <> Some before_n
@@ -640,7 +643,7 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
     ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo !(client.inflight));
     client.inflight := [];
     broadcast_rtc_state client;
-    if local_n < before_n
+    if local_n < before_n || needs_journal
     then (
       request_pull client local_n;
       Db_worker_effect.pure ())

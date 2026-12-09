@@ -8657,6 +8657,32 @@ let test_batch_ack_missing_prefix_pulls_without_applying () =
         (List.exists (fun message -> Wire.get "type" message = Some (Wire.String "pull")
             && Wire.get "since" message = Some (Wire.Int 0)) !sent))
 
+let test_batch_ack_without_inline_journal_requests_pull () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let confirmed_before = Conn.db confirmed in
+      raw_transact_string display [ db_add (Wire.Int child.id) "block/title" (Wire.String "accepted upload") ];
+      await_unit (Sync_apply.flush_pending test_repo client);
+      let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
+      ack_journal client 0 2 [];
+      await_task !(client.send_queue);
+      check "acceptance alone leaves the cursor and confirmed graph unchanged"
+        (Sync_client_op.get_local_tx test_repo = Some 0 && Conn.db confirmed == confirmed_before);
+      check "accepted upload clears the request without recording an invalid window"
+        (!(client.inflight) = [] && !(client.last_sync_error) = None);
+      check "the deferred journal is requested from the applied cursor"
+        (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
+                               && Wire.get "since" msg = Some (Wire.Int 0)) !sent);
+      pull_journal ~head:2 client 1 [ row ];
+      await_task !(client.send_queue);
+      check "the prefix advances only to the first page" (Sync_client_op.get_local_tx test_repo = Some 1);
+      pull_journal client 2 [ empty_journal_row 2 ];
+      await_task !(client.send_queue);
+      check "the terminal page brings the cursor to the accepted position"
+        (Sync_client_op.get_local_tx test_repo = Some 2);
+      check "client and server graph checksums agree"
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+         = Db_sync_checksum.recompute_checksum (Conn.db server)))
+
 let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
   with_remote_upload (fun _display confirmed _server client _sent _parent _c1 _c2 _c3 ->
       let before = Datascript.db confirmed in
@@ -17263,6 +17289,8 @@ let () =
         ; Alcotest.test_case "batch-ack-skips-overlapping-pull-rows" `Quick test_batch_ack_skips_overlapping_pull_rows
         ; Alcotest.test_case "batch-ack-duplicate-keeps-display" `Quick test_batch_ack_duplicate_keeps_display
         ; Alcotest.test_case "batch-ack-missing-prefix-pulls-without-applying" `Quick test_batch_ack_missing_prefix_pulls_without_applying
+        ; Alcotest.test_case "batch-ack-without-inline-journal-requests-pull" `Quick
+            test_batch_ack_without_inline_journal_requests_pull
         ; Alcotest.test_case "batch-ack-failed-apply-keeps-cursor-and-pulls" `Quick test_batch_ack_failed_apply_keeps_cursor_and_pulls
         ; Alcotest.test_case "batch-ack-awaits-decryption-and-preserves-later-edit" `Quick test_batch_ack_awaits_decryption_and_preserves_later_edit
         ; Alcotest.test_case "batch-ack-confirms-chunk-without-pull" `Quick test_batch_ack_confirms_chunk_without_pull

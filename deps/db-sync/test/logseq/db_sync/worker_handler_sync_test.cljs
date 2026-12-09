@@ -1987,7 +1987,6 @@
                                common/sql-exec (fn [_ sql-str & _args]
                                                  (swap! schema-probes conj sql-str)
                                                  #js [])
-                               storage/fetch-tx-since (fn [_ _] [])
                                storage/get-t (fn [_] 7)
                                sync-handler/current-checksum (fn [_] "checksum-ok")]
                  (p/let [resp (sync-handler/handle {:self self

@@ -802,14 +802,17 @@
          (try
            (maybe-collect-index-rows! self current-t)
            (let [{:keys [t applied?]} (apply-tx! self txs request-context)
-                 checksum (current-checksum self)]
+                 checksum (current-checksum self)
+                 page (storage/fetch-tx-page (.-sql self) t-before t)]
              (when applied?
                ;; Broadcast once per processed batch after tx-log/checksum settle.
                (ws/broadcast! self sender {:type "changed" :t t}))
              (cond-> {:type "tx/batch/ok"
                       :t-before t-before
                       :t t
-                      :txs (storage/fetch-tx-since (.-sql self) t-before)}
+                      ;; Keep the acceptance position on the ACK. A client that
+                      ;; needs more than one page fetches the journal separately.
+                      :txs (if (= t (:t (peek page))) page [])}
                (string? checksum) (assoc :checksum checksum)))
            (catch :default e
              (let [new-t (t-now self)
