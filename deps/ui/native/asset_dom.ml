@@ -572,7 +572,7 @@ let whiteboard_plugin ext = !whiteboard_plugin_lookup ext
 let media_width (b : Model.block) video =
   Option.value b.Model.block_asset_resize ~default:(if video then 480 else 320)
 
-let media_props (b : Model.block) video =
+let media_dimensions (b : Model.block) video =
   let width = media_width b video in
   let height =
     if video then
@@ -582,8 +582,15 @@ let media_props (b : Model.block) video =
       | _ -> width * 9 / 16
     else 40
   in
+  (width, height)
+
+let media_size_props ~width ~height =
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
+
+let media_props (b : Model.block) video =
+  let width, height = media_dimensions b video in
+  media_size_props ~width ~height
 
 (* The native host positions modal surfaces. Width and height viewport
    properties size a dialog while preserving that placement. *)
@@ -728,7 +735,7 @@ let open_video_fullscreen ~id ~source ~label ~controls ~has_speed ~adjust_volume
   ignore (Properties_state.push_view_overlay_ctxfree ~key:video_fullscreen_key
             ~view ~on_escape:(fun () -> ()))
 
-let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_fallback
+let render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~height ~plugin_media mode using_fallback
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let local_webm = Option.is_some (local_webm_path source) in
@@ -754,7 +761,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
   in
   let has_video_speed = has_fullscreen && (is_macos || Sys.win32) in
   let volume_in_bar =
-    has_fullscreen && Media_bar.volume_fits ~has_speed:has_video_speed (media_width b is_video)
+    has_fullscreen && Media_bar.volume_fits ~has_speed:has_video_speed width
   in
   let local_webview = using_local_webview || local_webm in
   let webkit_controls = webkit_audio || webkit_video in
@@ -776,16 +783,19 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
         [ prop, Lui_protocol.StringValue (if using_fallback then "active" else "available") ]
       | None -> []
     in
+    let plugin_props =
+      if plugin_media then [ "plugin-media", Lui_protocol.BoolValue true ] else []
+    in
     let id =
       Lui_elements.mount view_context ?parent:view_parent (Logseq_el.el ~key:(key ^ uuid) ~tag ~style_class
-        ~ext_props:(("src", Lui_protocol.StringValue source)
-                    :: ("http-webm-audio", Lui_protocol.BoolValue http_webm_audio)
-                    :: ("mute-control", Lui_protocol.BoolValue has_native_controls)
-                    :: ("fullscreen-control", Lui_protocol.BoolValue has_fullscreen)
-                    :: ("speed-control", Lui_protocol.BoolValue has_video_speed)
-                    :: ("volume-slider", Lui_protocol.BoolValue has_fullscreen)
-                    :: ("volume-slider-in-bar", Lui_protocol.BoolValue volume_in_bar)
-                    :: (fallback @ media_props b is_video))
+        ~ext_props:([ "src", Lui_protocol.StringValue source
+                    ; "http-webm-audio", Lui_protocol.BoolValue http_webm_audio
+                    ; "mute-control", Lui_protocol.BoolValue has_native_controls
+                    ; "fullscreen-control", Lui_protocol.BoolValue has_fullscreen
+                    ; "speed-control", Lui_protocol.BoolValue has_video_speed
+                    ; "volume-slider", Lui_protocol.BoolValue has_fullscreen
+                    ; "volume-slider-in-bar", Lui_protocol.BoolValue volume_in_bar
+                    ] @ plugin_props @ fallback @ media_size_props ~width ~height)
         [])
     in
     media_node := id;
@@ -934,7 +944,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm b mode using_
           Lui_elements.row ~gap:Media_bar.controls_gap
             (inline_controls @ [fullscreen])
         in
-        native_media_controls ~width:(media_width b is_video)
+        native_media_controls ~width
           (base ~toggle_fullscreen:enter_fullscreen ~adjust_volume ()) (match raised_volume with
             | Some slider -> Lui_elements.column ~cross:`end_ [slider; controls_row]
             | None -> controls_row)
@@ -965,23 +975,84 @@ let media_playback_source source =
         else scheme ^ "://" ^ String.sub url start (length - start)
       | _ -> source
 
-let media_player ~uuid ~source ~label ~is_video ~audio_webm b : Lui_elements.t =
+(* Media playback chrome is media-shaped, not asset-shaped: asset blocks and
+   plugin declarative media share the one host player so transport keyboard
+   access, mute control and the cleartext WebKit fallback behave identically
+   regardless of which surface declared the media. *)
+let media_player_sized ~uuid ~source ~label ~is_video ~audio_webm ~ext ~width ~height
+    ?(plugin_media = false) () : Lui_elements.t =
   let fallback_prop =
     if not is_video then None
     else if Option.is_some (local_mp4_path source) then Some "local-video-fallback"
     else if macos_http_media source
             && Option.exists
               (fun ext -> List.mem (String.lowercase_ascii ext) [ "mp4"; "mov" ])
-              b.Model.block_asset_type then Some "http-video-fallback"
+              ext then Some "http-video-fallback"
     else None
   in
-  let render = render_media_player ~uuid ~source ~label ~is_video ~audio_webm b in
+  let render = render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~height ~plugin_media in
   match fallback_prop with
   | Some prop ->
     Lui_elements.scoped (fun context ->
       let mode = Signal.state context.Lui_ui.ui_scheduler false in
       (reactive (render (Some (prop, mode))) (Signal.value mode)))
   | None -> render None false
+
+let media_player ~uuid ~source ~label ~is_video ~audio_webm b : Lui_elements.t =
+  let width, height = media_dimensions b is_video in
+  media_player_sized ~uuid ~source ~label ~is_video ~audio_webm
+    ~ext:b.Model.block_asset_type ~width ~height ()
+
+(* File extension of a remote media URL path, without the dot. Query and
+   fragment never reach the player as part of the extension. *)
+let media_url_extension source =
+  let path_end =
+    match String.index_opt source '?', String.index_opt source '#' with
+    | Some q, Some f -> min q f
+    | Some q, None -> q
+    | None, Some f -> f
+    | None, None -> String.length source
+  in
+  let path = String.sub source 0 path_end in
+  match String.rindex_opt path '/' with
+  | Some slash -> (
+      let name_start = slash + 1 in
+      match String.rindex_opt path '.' with
+      | Some dot when dot > name_start && dot + 1 < path_end ->
+          Some (String.sub path (dot + 1) (path_end - dot - 1))
+      | Some _ | None -> None)
+  | None -> None
+
+(* Accessibility label for plugin-declared media: the file name when the URL
+   carries one, the bare kind otherwise. *)
+let media_url_label ~is_video source =
+  let path_end =
+    match String.index_opt source '?', String.index_opt source '#' with
+    | Some q, Some f -> min q f
+    | Some q, None -> q
+    | None, Some f -> f
+    | None, None -> String.length source
+  in
+  let name =
+    match String.rindex_opt source '/' with
+    | Some slash when slash + 1 < path_end ->
+        String.sub source (slash + 1) (path_end - slash - 1)
+    | Some _ | None -> ""
+  in
+  if name <> "" then name
+  else if is_video then "video"
+  else "audio"
+
+let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
+  let source = media_playback_source source in
+  let ext = media_url_extension source in
+  let audio_webm =
+    (not is_video) && ext = Some "webm" && Platform.is_mac ()
+    && (http_media_url source || Option.is_some (local_webm_path source))
+  in
+  media_player_sized ~uuid:("plugin-" ^ source) ~source
+    ~label:(media_url_label ~is_video source) ~is_video ~audio_webm ~ext ~width ~height
+    ~plugin_media:true ()
 
 let file_cell_el (w : Wire.t) : Lui_elements.t =
   let uuid = Option.value (Wire.map_get_uuid w "block/uuid") ~default:"" in

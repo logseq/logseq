@@ -1166,6 +1166,19 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'], 'image')
     return frozenNode('image', props as UiProps)
   },
+  /* embedded remote audio/video playback. The host owns the platform
+     player, controls and codec fallback; plugins supply only the media
+     kind, URL and logical dimensions. */
+  media(props: {
+    kind: unknown
+    url: unknown
+    width?: unknown
+    height?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['kind', 'url', 'width', 'height'], 'media')
+    if (props.kind !== 'audio' && props.kind !== 'video') failure('Invalid_request')
+    return frozenNode('media', props as UiProps)
+  },
   /* host-typeset KaTeX math. display=true uses displayMode; the host
      owns platform rendering and may fall back to source text. */
   math(props: { tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {

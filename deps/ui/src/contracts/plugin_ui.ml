@@ -42,6 +42,8 @@ type callback_ref = int
 
 type button_variant = Default | Primary | Outline | Ghost | Destructive
 
+type media_kind = Audio_media | Video_media
+
 (* Path geometry is typed data. Plugins never supply SVG path strings:
    the host owns both the coordinate semantics and the concrete paint
    primitive on each platform. *)
@@ -91,6 +93,17 @@ type node =
     (* raster/vector image content. [image_source] is either an http(s)
        URL or asset:<path>, where path is confined to the open graph's
        asset store by the same validation as plugin asset reads. *)
+  | Media of {
+      media_kind : media_kind;
+      media_source : string;
+      (* host-private network policy filled in by the broker, same ownership
+         and wire-contract rules as image_allow_private *)
+      media_allow_private : bool;
+      width : int option;
+      height : int option;
+    }
+    (* embedded audio/video playback for remote media. The host owns the
+       platform player, transport chrome and codec fallback behavior. *)
   | Math of { tex : string; display : bool; color : color option; font_size : float option }
     (* host-typeset KaTeX math; the host owns the platform rendering
        pipeline and falls back to source text when typesetting fails *)
@@ -208,7 +221,7 @@ and inline_target =
   | Inline_block of string
 
 and inline_run =
-  | Inline_text of { text : string; bold : bool; italic : bool }
+  | Inline_text of { text : string; bold : bool; italic : bool; background : color option }
   | Inline_link of { text : string; badge : bool; target : inline_target }
   | Inline_image of { url : string; alt : string; width : int option; height : int option; allow_private : bool }
 
@@ -555,16 +568,25 @@ and decode_inline_run json =
   | Json.Object obj -> (
       match Json.get "kind" json with
       | Some (Json.String "text") -> (
-          match unknown_keys [ "kind"; "text"; "bold"; "italic" ] obj with
+          match unknown_keys [ "kind"; "text"; "bold"; "italic"; "background" ] obj with
           | [] -> (
-              match get_string "text" obj with
-              | Some text ->
+              let background =
+                match List.assoc_opt "background" obj with
+                | None -> Ok None
+                | Some (Json.String value) when valid_color value -> Ok (Some value)
+                | Some (Json.String value) -> Error (Invalid_color value)
+                | Some _ -> Error (Invalid_field "background")
+              in
+              match get_string "text" obj, background with
+              | Some text, Ok background ->
                   Ok (Inline_text {
                     text;
                     bold = (match List.assoc_opt "bold" obj with Some (Json.Bool value) -> value | _ -> false);
                     italic = (match List.assoc_opt "italic" obj with Some (Json.Bool value) -> value | _ -> false);
+                    background;
                   })
-              | None -> Error (Invalid_field "text"))
+              | None, _ -> Error (Invalid_field "text")
+              | _, Error error -> Error error)
           | extra -> Error (Unknown_keys extra))
       | Some (Json.String "link") -> (
           match unknown_keys [ "kind"; "text"; "badge"; "target" ] obj with
@@ -884,6 +906,27 @@ and decode_kind budget depth kind obj =
          | Some source, _, _, _, _, _, _ when not (valid_image_source source) -> Error Invalid_url
          | None, _, _, _, _, _, _ -> Error (Invalid_field "url")
          | _ -> Error (Invalid_field "image"))
+  | "media" ->
+      let dimension key =
+        match List.assoc_opt key obj with
+        | None -> Ok None
+        | Some value -> (
+            match valid_dimension value with
+            | Some value -> Ok (Some value)
+            | None -> Error (Invalid_field key))
+      in
+      finish [ "kind"; "url"; "width"; "height" ]
+        (match get_string "kind" obj, get_string "url" obj, dimension "width", dimension "height" with
+         | Some kind, Some media_source, Ok width, Ok height
+           when (kind = "audio" || kind = "video") && valid_url media_source ->
+             Ok (Media {
+               media_kind = (if kind = "audio" then Audio_media else Video_media);
+               media_source; media_allow_private = false; width; height })
+         | Some ("audio" | "video"), Some _, Error error, _ | Some ("audio" | "video"), Some _, _, Error error -> Error error
+         | Some ("audio" | "video"), Some source, _, _ when not (valid_url source) -> Error Invalid_url
+         | Some ("audio" | "video"), None, _, _ -> Error (Invalid_field "url")
+         | Some _, _, _, _ -> Error (Invalid_field "kind")
+         | None, _, _, _ -> Error (Invalid_field "kind"))
   | "math" ->
       finish [ "tex"; "display"; "color"; "fontSize" ]
         (match get_string "tex" obj with
@@ -994,7 +1037,7 @@ let decode json = decode_node (ref max_nodes) 0 json
 let rec callbacks node =
   let option_callbacks = function Some slot -> [ slot ] | None -> [] in
   match node with
-  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Math _ | Block _ | Circle _ | Rich_text _ -> []
+  | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Media _ | Math _ | Block _ | Circle _ | Rich_text _ -> []
   | Drop_target target -> callbacks target.target_child
   | Drag_source source ->
       option_callbacks source.on_drag_start

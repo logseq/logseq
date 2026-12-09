@@ -1362,3 +1362,19 @@ accepts optional integer `maxWidth` alongside `width`, `height`, and `shrink`.
 width and does not force expansion. Older hosts reject nodes containing
 `maxWidth`, so plugins that must support them should omit the field or provide
 a fallback tree.
+
+## Portable plugin media playback and highlighted inline text
+
+The portable declarative UI wire contract now accepts a `media` node with
+`kind: "audio" | "video"`, an http(s) `url`, and optional integer `width` and
+`height`. The node uses the same network-capability authorization as remote
+images. The host owns the platform media element, playback controls, codec
+support and failure presentation; plugins cannot supply markup, scripts, or
+imperative player controls. Older hosts reject `media` as an unknown node type,
+so plugins that must support them need a click-through fallback tree.
+
+Inline `rich-text` text runs also accept optional `background` using the same
+color validation as container backgrounds. It represents host-rendered inline
+highlighting (for example a matched search term) rather than a general HTML
+style channel. Older hosts reject runs containing `background`; omit the field
+when targeting them.

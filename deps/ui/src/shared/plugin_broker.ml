@@ -429,6 +429,11 @@ let rec authorize_images session node =
        | None -> raise Invalid_image
        | Some allow_private ->
            Image { image with image_allow_private = allow_private })
+  | Media media ->
+      (match remote_image_grant session media.media_source with
+       | None -> raise Invalid_image
+       | Some allow_private ->
+           Media { media with media_allow_private = allow_private })
   | Button record -> Button { record with children = children record.children }
   | Overlay record -> Overlay { record with children = children record.children }
   | Grid record -> Grid { record with children = children record.children }
@@ -466,6 +471,469 @@ let rec authorize_images session node =
   | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
+(* Media redirect resolution. Images never follow redirects (the platform
+   loader disables them), but media players stream directly: a granted host
+   could redirect the player — or its range/segment subrequests — onto hosts
+   outside the manifest network grant, including private and loopback
+   services the plugin never opted into. The broker therefore resolves the
+   redirect chain itself through the brokered network service before the
+   tree enters the host, validating every hop against the same grant and
+   private-network rules the initial URL passed, and hands the player the
+   validated final URL. HEAD carries no response body, so a hostile endpoint
+   cannot hide a redirect behind the wire body cap; endpoints refusing HEAD
+   are retried once with a zero-length range GET, the method players use. *)
+let max_media_redirect_hops = 8
+
+let redirect_status status = List.mem status [ 301; 302; 303; 307; 308 ]
+
+let response_location headers =
+  List.find_map
+    (fun (name, value) ->
+      if String.lowercase_ascii name = "location" then Some value else None)
+    headers
+
+(* Resolve a redirect Location as an RFC 3986 URI-reference. Authority
+   confusion is impossible to smuggle through the percent/relative forms
+   because the result is re-validated through network_url_host and the grant
+   check before any use. *)
+type redirect_uri_parts = {
+  redirect_scheme : string option;
+  redirect_authority : string option;
+  redirect_path : string;
+  redirect_query : string option;
+  redirect_fragment : string option;
+}
+
+let split_uri_component input delimiter =
+  match String.index_opt input delimiter with
+  | None -> input, None
+  | Some index ->
+      ( String.sub input 0 index
+      , Some (String.sub input (index + 1) (String.length input - index - 1)) )
+
+let uri_scheme_end input =
+  let length = String.length input in
+  let alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
+  let scheme_char c =
+    alpha c || (c >= '0' && c <= '9') || c = '+' || c = '-' || c = '.'
+  in
+  if length = 0 || not (alpha input.[0]) then None
+  else
+    let rec scan index =
+      if index >= length then None
+      else if input.[index] = ':' then Some index
+      else if scheme_char input.[index] then scan (index + 1)
+      else None
+    in
+    scan 1
+
+let parse_redirect_reference input =
+  let without_fragment, fragment = split_uri_component input '#' in
+  let path_query, query = split_uri_component without_fragment '?' in
+  let scheme, rest =
+    match uri_scheme_end path_query with
+    | Some colon ->
+        ( Some (String.sub path_query 0 colon)
+        , String.sub path_query (colon + 1) (String.length path_query - colon - 1) )
+    | None -> None, path_query
+  in
+  let authority, path =
+    if String.length rest >= 2 && String.sub rest 0 2 = "//" then
+      let after_slashes = String.sub rest 2 (String.length rest - 2) in
+      let path_start =
+        match String.index_opt after_slashes '/' with
+        | Some index -> index
+        | None -> String.length after_slashes
+      in
+      ( Some (String.sub after_slashes 0 path_start)
+      , String.sub after_slashes path_start (String.length after_slashes - path_start) )
+    else None, rest
+  in
+  { redirect_scheme = scheme
+  ; redirect_authority = authority
+  ; redirect_path = path
+  ; redirect_query = query
+  ; redirect_fragment = fragment
+  }
+
+let serialize_redirect_uri parts =
+  let buffer = Buffer.create 128 in
+  Option.iter
+    (fun scheme ->
+      Buffer.add_string buffer scheme;
+      Buffer.add_char buffer ':')
+    parts.redirect_scheme;
+  Option.iter
+    (fun authority ->
+      Buffer.add_string buffer "//";
+      Buffer.add_string buffer authority)
+    parts.redirect_authority;
+  Buffer.add_string buffer parts.redirect_path;
+  Option.iter
+    (fun query ->
+      Buffer.add_char buffer '?';
+      Buffer.add_string buffer query)
+    parts.redirect_query;
+  Option.iter
+    (fun fragment ->
+      Buffer.add_char buffer '#';
+      Buffer.add_string buffer fragment)
+    parts.redirect_fragment;
+  Buffer.contents buffer
+
+let remove_last_uri_segment output output_length =
+  let rec scan index =
+    if index < 0 then 0
+    else if Bytes.get output index = '/' then index
+    else scan (index - 1)
+  in
+  scan (output_length - 1)
+
+(* RFC 3986 section 5.2.4. The output never exceeds the input path because
+   dot-segment rewrites only consume input or remove emitted segments. *)
+let remove_dot_segments path =
+  let output = Bytes.create (String.length path) in
+  let output_length = ref 0 in
+  let input = ref path in
+  let starts_with prefix =
+    String.length !input >= String.length prefix
+    && String.sub !input 0 (String.length prefix) = prefix
+  in
+  let drop count =
+    input := String.sub !input count (String.length !input - count)
+  in
+  let replace_prefix count replacement =
+    input := replacement ^ String.sub !input count (String.length !input - count)
+  in
+  let append_input count =
+    Bytes.blit_string !input 0 output !output_length count;
+    output_length := !output_length + count;
+    drop count
+  in
+  while String.length !input > 0 do
+    if starts_with "../" then drop 3
+    else if starts_with "./" then drop 2
+    else if starts_with "/./" then replace_prefix 3 "/"
+    else if !input = "/." then input := "/"
+    else if starts_with "/../" then begin
+      replace_prefix 4 "/";
+      output_length := remove_last_uri_segment output !output_length
+    end
+    else if !input = "/.." then begin
+      input := "/";
+      output_length := remove_last_uri_segment output !output_length
+    end
+    else if !input = "." || !input = ".." then input := ""
+    else
+      let length = String.length !input in
+      let segment_length =
+        if !input.[0] = '/' then
+          if length = 1 then 1
+          else
+            match String.index_from_opt !input 1 '/' with
+            | Some index -> index
+            | None -> length
+        else
+          match String.index_opt !input '/' with
+          | Some index -> index
+          | None -> length
+      in
+      append_input segment_length
+  done;
+  Bytes.sub_string output 0 !output_length
+
+let merge_redirect_path base path =
+  if base.redirect_authority <> None && base.redirect_path = "" then "/" ^ path
+  else
+    match String.rindex_opt base.redirect_path '/' with
+    | Some slash ->
+        String.sub base.redirect_path 0 (slash + 1) ^ path
+    | None -> path
+
+let resolve_redirect_location base location =
+  let location = String.trim location in
+  if location = "" then None
+  else
+    let base = parse_redirect_reference base in
+    let reference = parse_redirect_reference location in
+    match base.redirect_scheme, base.redirect_authority with
+    | Some _, Some _ ->
+        let target =
+          match reference.redirect_scheme with
+          | Some _ ->
+              { reference with redirect_path = remove_dot_segments reference.redirect_path }
+          | None -> (
+              match reference.redirect_authority with
+              | Some _ ->
+                  { reference with
+                    redirect_scheme = base.redirect_scheme
+                  ; redirect_path = remove_dot_segments reference.redirect_path
+                  }
+              | None ->
+                  let path, query =
+                    if reference.redirect_path = "" then
+                      ( base.redirect_path
+                      , match reference.redirect_query with
+                        | Some _ -> reference.redirect_query
+                        | None -> base.redirect_query )
+                    else
+                      let merged =
+                        if String.length reference.redirect_path > 0
+                           && reference.redirect_path.[0] = '/'
+                        then reference.redirect_path
+                        else merge_redirect_path base reference.redirect_path
+                      in
+                      remove_dot_segments merged, reference.redirect_query
+                  in
+                  { redirect_scheme = base.redirect_scheme
+                  ; redirect_authority = base.redirect_authority
+                  ; redirect_path = path
+                  ; redirect_query = query
+                  ; redirect_fragment = reference.redirect_fragment
+                  })
+        in
+        Some (serialize_redirect_uri target)
+    | _, _ -> None
+
+let media_probe_request url meth =
+  match Plugin_protocol.network_url_host url with
+  | None -> None
+  | Some network_host ->
+      let request =
+        { Plugin_protocol.network_url = url
+        ; network_method = meth
+        ; network_headers = (if meth = "GET" then [ "range", "bytes=0-0" ] else [])
+        ; network_body = None
+        ; network_host
+        }
+      in
+      (match Plugin_protocol.validate_network_request request with
+       | Ok () -> Some request
+       | Error _ -> None)
+
+(* One redirect-resolution step. Ok `Final url ends the chain; Ok `Redirect
+   target continues it; Error rejects the media. Transport failures and
+   non-redirect responses end the chain at the last validated URL because
+   the player could not progress past them either — the security invariant
+   only constrains where the chain can lead, not whether the media exists. *)
+let rec media_probe network ~allow_private request =
+  Ui_task.bind (network.network_fetch ~allow_private request) (fun result ->
+    match result with
+    | Error Plugin_protocol.Resource_limit when request.Plugin_protocol.network_method = "GET" ->
+        (* A range GET answered with a full large body is a final media
+           response, not a redirect: redirect responses carry no large
+           bodies. HEAD probes never reach this case because they have no
+           body at all. *)
+        Ui_task.resolve (Ok `Final)
+    | Error _ -> Ui_task.resolve (Ok `Final)
+    | Ok response ->
+        if redirect_status response.Plugin_protocol.network_status then
+          match response_location response.Plugin_protocol.network_response_headers with
+          | Some location -> (
+              match resolve_redirect_location request.Plugin_protocol.network_url location with
+              | Some target -> Ui_task.resolve (Ok (`Redirect target))
+              | None -> Ui_task.resolve (Error Plugin_protocol.Invalid_request))
+          | None -> Ui_task.resolve (Ok `Final)
+        else if List.mem response.Plugin_protocol.network_status [ 405; 501 ]
+                && request.Plugin_protocol.network_method = "HEAD" then
+          match media_probe_request request.Plugin_protocol.network_url "GET" with
+          | Some get_request -> media_probe network ~allow_private get_request
+          | None -> Ui_task.resolve (Error Plugin_protocol.Invalid_request)
+        else Ui_task.resolve (Ok `Final))
+
+(* Plugins re-render trees holding media on every state echo, and
+   re-resolving a redirect chain per render would multiply control traffic
+   into the media path. Resolution depends on the plugin's exact network
+   grant, so the key carries the plugin identity and a canonical rendering of
+   that grant. Expiry is counted in resolutions rather than wall time: the
+   cache exists to collapse the burst of identical probes a chatty plugin
+   re-render produces, and staleness only ever costs availability of a signed
+   final URL — never policy, since validation is deterministic for a given
+   chain. A shared clock dependency would couple the broker to platform
+   services it does not otherwise need. *)
+let media_resolution_cache : (string, string * int) Hashtbl.t = Hashtbl.create 16
+let media_resolution_clock = ref 0
+let media_resolution_cache_window = 64
+
+let length_prefixed value =
+  string_of_int (String.length value) ^ ":" ^ value
+
+let add_length_prefixed buffer value =
+  Buffer.add_string buffer (length_prefixed value)
+
+let network_grant_scope session =
+  let render_grant grant =
+    let buffer = Buffer.create 64 in
+    Buffer.add_char buffer (if grant.Plugin_protocol.network_private then 'p' else 'u');
+    List.iter
+      (add_length_prefixed buffer)
+      (List.sort_uniq String.compare grant.Plugin_protocol.network_domains);
+    Buffer.contents buffer
+  in
+  let grants =
+    List.filter_map
+      (function Plugin_protocol.Network grant -> Some grant | _ -> None)
+      session.capabilities
+  in
+  match List.sort_uniq String.compare (List.map render_grant grants) with
+  | [] -> "-"
+  | rendered -> String.concat "" (List.map length_prefixed rendered)
+
+let media_resolution_cache_key session url =
+  length_prefixed (Plugin_protocol.plugin_id_value session.plugin)
+  ^ "|" ^ length_prefixed (network_grant_scope session)
+  ^ "|" ^ url
+
+let cached_media_resolution session url =
+  let key = media_resolution_cache_key session url in
+  match Hashtbl.find_opt media_resolution_cache key with
+  | Some (final, stamp) when stamp + media_resolution_cache_window > !media_resolution_clock ->
+      (* Grants are part of the key, but the playback URL is still authorized
+         on every hit: a cache entry must never become a capability token
+         detached from the session's current policy. *)
+      (match remote_image_grant session final with
+       | Some _ -> Some (Ok final)
+       | None ->
+           Hashtbl.remove media_resolution_cache key;
+           Some (Error Plugin_protocol.Permission_denied))
+  | Some _ ->
+      Hashtbl.remove media_resolution_cache key;
+      None
+  | None -> None
+
+let store_media_resolution session url final =
+  if Hashtbl.length media_resolution_cache >= 64 then Hashtbl.reset media_resolution_cache;
+  Hashtbl.replace media_resolution_cache (media_resolution_cache_key session url)
+    (final, !media_resolution_clock)
+
+let rec resolve_media_source network session url hops =
+  if hops <= 0 then Ui_task.resolve (Error Plugin_protocol.Permission_denied)
+  else
+    match media_probe_request url "HEAD" with
+    | None -> Ui_task.resolve (Error Plugin_protocol.Invalid_request)
+    | Some request ->
+        let allow_private =
+          match remote_image_grant session url with
+          | Some allow_private -> allow_private
+          | None -> false
+        in
+        Ui_task.bind (media_probe network ~allow_private request) (fun step ->
+          match step with
+          | Error error -> Ui_task.resolve (Error error)
+          | Ok `Final -> Ui_task.resolve (Ok url)
+          | Ok (`Redirect target) ->
+              (match remote_image_grant session target with
+               | None -> Ui_task.resolve (Error Plugin_protocol.Permission_denied)
+               | Some _ -> resolve_media_source network session target (hops - 1)))
+
+let resolve_media_source_cached network session url =
+  match cached_media_resolution session url with
+  | Some result -> Ui_task.resolve result
+  | None ->
+      Ui_task.bind (resolve_media_source network session url max_media_redirect_hops)
+        (fun result ->
+          match result with
+          | Ok final ->
+              incr media_resolution_clock;
+              store_media_resolution session url final;
+              Ui_task.resolve (Ok final)
+          | Error error -> Ui_task.resolve (Error error))
+
+let remote_media_url url =
+  not (String.starts_with ~prefix:"asset:" url)
+  && Plugin_protocol.network_url_host url <> None
+
+(* Tree media walks. The first collects the distinct remote sources the
+   player would stream; the second rewrites them to their validated final
+   redirect targets after brokered resolution. Both mirror the recursion of
+   authorize_images exactly — every container carrying children appears in
+   all three or a media node nested there would escape the policy. *)
+let rec collect_media_sources acc node =
+  let open Plugin_ui in
+  let children acc values = Array.fold_left collect_media_sources acc values in
+  match node with
+  | Media media ->
+      if remote_media_url media.media_source && not (List.mem media.media_source acc)
+      then media.media_source :: acc
+      else acc
+  | Button record -> children acc record.children
+  | Overlay record -> children acc record.children
+  | Grid record -> children acc record.children
+  | Column record -> children acc record.children
+  | Row record -> children acc record.children
+  | Aligned record -> collect_media_sources acc record.child
+  | Hoverable record -> collect_media_sources acc record.child
+  | Scroll record -> collect_media_sources acc record.child
+  | Canvas record ->
+      Array.fold_left
+        (fun acc item ->
+          match item with
+          | Canvas_node child -> collect_media_sources acc child.child
+          | Canvas_path _ -> acc)
+        acc record.children
+  | Drop_target target -> collect_media_sources acc target.target_child
+  | Drag_source source -> collect_media_sources acc source.source_child
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> acc
+
+let rec rewrite_media_sources mapping node =
+  let open Plugin_ui in
+  let children values = Array.map (rewrite_media_sources mapping) values in
+  let rewrite url =
+    match List.assoc_opt url mapping with
+    | Some final -> final
+    | None -> url
+  in
+  match node with
+  | Media media -> Media { media with media_source = rewrite media.media_source }
+  | Button record -> Button { record with children = children record.children }
+  | Overlay record -> Overlay { record with children = children record.children }
+  | Grid record -> Grid { record with children = children record.children }
+  | Column record -> Column { record with children = children record.children }
+  | Row record -> Row { record with children = children record.children }
+  | Aligned record -> Aligned { record with child = rewrite_media_sources mapping record.child }
+  | Hoverable record -> Hoverable { record with child = rewrite_media_sources mapping record.child }
+  | Scroll record -> Scroll { record with child = rewrite_media_sources mapping record.child }
+  | Canvas record ->
+      Canvas
+        { record with
+          children =
+            Array.map
+              (function
+                | Canvas_node child ->
+                    Canvas_node { child with child = rewrite_media_sources mapping child.child }
+                | Canvas_path _ as path -> path)
+              record.children }
+  | Drop_target target ->
+      Drop_target { target with target_child = rewrite_media_sources mapping target.target_child }
+  | Drag_source source ->
+      Drag_source { source with source_child = rewrite_media_sources mapping source.source_child }
+  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> node
+
+(* Resolution is asynchronous, so tree updates for one surface can overlap.
+   A per-surface generation keeps ordering exactly as if application were
+   synchronous: only the latest issued update may store its resolved tree. *)
+let ui_tree_generations : (string * string, int) Hashtbl.t = Hashtbl.create 32
+(* Generations must never be reused for a key after the entry is dropped:
+   macro slots can be released and retained again while an older redirect
+   resolution is still in flight. A process-wide clock keeps every issued
+   generation unique, so removing a released slot's entry cannot resurrect
+   that older resolution under the same generation number. *)
+let ui_tree_generation_clock = ref 0
+
+let bump_ui_tree_generation session key =
+  let lease = Plugin_protocol.plugin_id_value session.plugin, key in
+  incr ui_tree_generation_clock;
+  let generation = !ui_tree_generation_clock in
+  Hashtbl.replace ui_tree_generations lease generation;
+  generation
+
+let current_ui_tree_generation session key =
+  match Hashtbl.find_opt ui_tree_generations (Plugin_protocol.plugin_id_value session.plugin, key) with
+  | Some generation -> generation
+  | None -> 0
+
 (* Mounted inline macro occurrences lease their generated slot key. A
    tree that arrives after the last occurrence unmounted is dropped rather
    than spending the bounded per-session tree quota on unreachable UI. *)
@@ -490,6 +958,7 @@ let release_macro_slot plugin key =
   | Some count when count > 1 -> Hashtbl.replace macro_leases lease (count - 1)
   | Some _ ->
       Hashtbl.remove macro_leases lease;
+      Hashtbl.remove ui_tree_generations lease;
       let plugin_id = fst lease in
       List.iter
         (fun session ->
@@ -569,36 +1038,64 @@ let service t invocation request =
             try Ok (authorize_images session node)
             with Invalid_image -> Error Plugin_ui.Invalid_url)
       in
-      let store_surface () =
-        match decode_node () with
-        | Error _ -> Error Invalid_request
-        | Ok node ->
-            session.surfaces <-
-              List.map (fun (d, current) ->
-                if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
-            !surface_change_hook ();
-            Ok Ui_tree_updated
-      in
-      let store_macro () =
-        if session.renderers = [] then Error Invalid_request
+      let store node =
+        if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+        then begin
+          session.surfaces <-
+            List.map (fun (d, current) ->
+              if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
+          !surface_change_hook ();
+          Ok Ui_tree_updated
+        end
+        else if session.renderers = [] then Error Invalid_request
         else if not (String.starts_with ~prefix:"macro-" key) then Error Invalid_request
         else if not (macro_slot_leased session.plugin key) then Error Invalid_request
         else if List.length session.macro_trees >= 256
                 && not (List.exists (fun (stored, _) -> stored = key) session.macro_trees)
         then Error Resource_limit
-        else
-          match decode_node () with
-          | Error _ -> Error Invalid_request
-          | Ok node ->
-              session.macro_trees <-
-                (key, node) :: List.filter (fun (stored, _) -> stored <> key) session.macro_trees;
-              !macro_change_hook ();
-              Ok Ui_tree_updated
+        else begin
+          session.macro_trees <-
+            (key, node) :: List.filter (fun (stored, _) -> stored <> key) session.macro_trees;
+          !macro_change_hook ();
+          Ok Ui_tree_updated
+        end
       in
-      Ui_task.resolve
-        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
-         then store_surface ()
-         else store_macro ())
+      (match decode_node () with
+       | Error _ -> Ui_task.resolve (Error Invalid_request)
+       | Ok node ->
+           (* Media redirect resolution is asynchronous, so every update —
+              including ones that need no resolution — carries a generation:
+              an in-flight resolution must never overwrite a newer tree. *)
+           let generation = bump_ui_tree_generation session key in
+           let sources = collect_media_sources [] node in
+           (match !network_services_hook (), sources with
+            | Some network, _ :: _ ->
+                let resolutions =
+                  List.map
+                    (fun url ->
+                      Ui_task.bind (resolve_media_source_cached network session url)
+                        (fun result -> Ui_task.resolve (url, result)))
+                    sources
+                in
+                Ui_task.bind (Ui_task.all (Array.of_list resolutions)) (fun results ->
+                  let failure, mapping =
+                    Array.fold_left
+                      (fun (failure, mapping) (url, result) ->
+                        match result with
+                        | Ok final -> failure, (url, final) :: mapping
+                        | Error error -> Some error, mapping)
+                      (None, []) results
+                  in
+                  match failure with
+                  | Some _ -> Ui_task.resolve (Error Invalid_request)
+                  | None ->
+                      (* A superseded or closed update is consumed but not
+                         stored: the newer update carries the tree the
+                         plugin last asked for. *)
+                      if session.closed || current_ui_tree_generation session key <> generation
+                      then Ui_task.resolve (Ok Ui_tree_updated)
+                      else Ui_task.resolve (store (rewrite_media_sources mapping node)))
+            | _, [] | None, _ -> Ui_task.resolve (store node)))
   | Set_surface_visible (key, visible) ->
       let session = invocation.session in
       Ui_task.resolve

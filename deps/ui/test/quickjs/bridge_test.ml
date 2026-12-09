@@ -413,9 +413,195 @@ let invocation_survival_probe () =
          | Error error -> failwith ("permission rejection poisoned the runtime: " ^ error_name error));
         Printf.printf "PASS typed invocation failure leaves runtime usable\n%!")
 
+let media_url_of node =
+  let open Plugin_ui in
+  match node with
+  | Media media -> media.media_source
+  | _ -> failwith "expected media node"
+
+let media_redirect_probe () =
+  let broker = Plugin_broker.create () in
+  let plugin = get (plugin_id "media-redirect-probe") in
+  let services : Plugin_broker.services =
+    { get_editing_context = (fun () -> Ui_task.resolve (Ok context)); current = (fun () -> true) }
+  in
+  let network_grant domains = Network { network_domains = domains; network_private = false } in
+  let scripted = Hashtbl.create 8 in
+  let script url status headers = Hashtbl.replace scripted url (status, headers) in
+  script "https://cdn.example.com/video.mp4" 302 [ "location", "https://cdn2.example.com/final.mp4" ];
+  script "https://cdn2.example.com/final.mp4" 200 [];
+  script "https://cdn.example.com/relative.mp4" 302 [ "location", "/media/final.mp4" ];
+  script "https://cdn.example.com/media/final.mp4" 200 [];
+  script "https://cdn.example.com/query.mp4?x=1" 302 [ "location", "?v=2" ];
+  script "https://cdn.example.com/query.mp4?v=2" 200 [];
+  script "https://cdn.example.com/a/b/media.mp4" 302 [ "location", "../final.mp4" ];
+  script "https://cdn.example.com/a/final.mp4" 200 [];
+  script "https://cdn.example.com/private.mp4" 302 [ "location", "http://192.168.1.10/x.mp4" ];
+  script "https://cdn.example.com/offgrant.mp4" 302 [ "location", "https://evil.example.net/x.mp4" ];
+  script "https://cdn.example.com/direct.mp4" 200 [];
+  let services_hook = !Plugin_broker.network_services_hook in
+  Plugin_broker.network_services_hook :=
+    (fun () ->
+      Some
+        { Plugin_broker.network_fetch =
+            (fun ~allow_private:_ request ->
+              match Hashtbl.find_opt scripted request.network_url with
+              | Some (network_status, network_response_headers) ->
+                  Ui_task.resolve
+                    (Ok { network_status; network_response_headers; network_response_body = "" })
+              | None -> Ui_task.resolve (Error Runtime_failure))
+        ; network_fetch_stream = (fun _plugin ~allow_private:_ _request -> Ui_task.resolve (Error Unsupported))
+        ; network_cancel_stream = (fun _plugin _stream -> false)
+        });
+  Fun.protect
+    ~finally:(fun () -> Plugin_broker.network_services_hook := services_hook)
+    (fun () ->
+      let session = Plugin_broker.open_session broker plugin [Editor_command; network_grant [ "*.example.com" ]] in
+      let invocation = Plugin_broker.begin_invocation broker session services in
+      let settle task =
+        let observed = observe task in
+        flush ();
+        Option.get !observed
+      in
+      let descriptor = get (surface_descriptor (Json.Object [ "key", Json.String "main"; "title", Json.String "Main" ])) in
+      (match settle (Plugin_broker.dispatch broker session invocation (Register_surface descriptor)) with
+       | Ok Surface_registered -> ()
+       | Error error -> failwith ("surface registration failed: " ^ error_name error)
+       | Ok _ -> failwith "surface registration unexpected reply");
+      if Plugin_broker.activate_commands broker session <> Ok () then failwith "activation failed";
+      let media_tree url =
+        Json.Object
+          [ "type", Json.String "media"; "kind", Json.String "video"; "url", Json.String url ]
+      in
+      let set_tree url =
+        settle (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("main", media_tree url)))
+      in
+      (match set_tree "https://cdn.example.com/video.mp4" with
+       | Ok Ui_tree_updated -> ()
+       | Error error -> failwith ("granted redirect chain rejected: " ^ error_name error)
+       | Ok _ -> failwith "granted redirect chain unexpected reply");
+      (match Plugin_broker.surface_tree broker session ~key:"main" with
+       | Some node when media_url_of node = "https://cdn2.example.com/final.mp4" -> ()
+       | Some _ -> failwith "media source not rewritten to validated final url"
+       | None -> failwith "media tree missing after update");
+      (match set_tree "https://cdn.example.com/relative.mp4" with
+       | Ok Ui_tree_updated -> ()
+       | _ -> failwith "relative redirect chain rejected");
+      (match Plugin_broker.surface_tree broker session ~key:"main" with
+       | Some node when media_url_of node = "https://cdn.example.com/media/final.mp4" -> ()
+       | _ -> failwith "relative redirect not resolved against the media url");
+      (match set_tree "https://cdn.example.com/query.mp4?x=1" with
+       | Ok Ui_tree_updated -> ()
+       | _ -> failwith "query-only redirect chain rejected");
+      (match Plugin_broker.surface_tree broker session ~key:"main" with
+       | Some node when media_url_of node = "https://cdn.example.com/query.mp4?v=2" -> ()
+       | _ -> failwith "query-only redirect did not preserve the media path");
+      (match set_tree "https://cdn.example.com/a/b/media.mp4" with
+       | Ok Ui_tree_updated -> ()
+       | _ -> failwith "dot-segment redirect chain rejected");
+      (match Plugin_broker.surface_tree broker session ~key:"main" with
+       | Some node when media_url_of node = "https://cdn.example.com/a/final.mp4" -> ()
+       | _ -> failwith "dot-segment redirect not resolved by RFC 3986 rules");
+      if set_tree "https://cdn.example.com/private.mp4" <> Error Invalid_request then
+        failwith "redirect onto a private host accepted";
+      if set_tree "https://cdn.example.com/offgrant.mp4" <> Error Invalid_request then
+        failwith "redirect off the network grant accepted";
+      (match set_tree "https://cdn.example.com/direct.mp4" with
+       | Ok Ui_tree_updated -> ()
+       | _ -> failwith "direct media rejected");
+      (match Plugin_broker.surface_tree broker session ~key:"main" with
+       | Some node when media_url_of node = "https://cdn.example.com/direct.mp4" -> ()
+       | _ -> failwith "direct media source rewritten");
+      Plugin_broker.close_session broker session;
+
+      (* A reloaded plugin with a narrower grant must not inherit the earlier
+         session's cached redirect target. The original URL remains granted,
+         but its playback target no longer is. *)
+      let narrowed_session =
+        Plugin_broker.open_session broker plugin [Editor_command; network_grant [ "cdn.example.com" ]]
+      in
+      let narrowed_invocation = Plugin_broker.begin_invocation broker narrowed_session services in
+      (match settle (Plugin_broker.dispatch broker narrowed_session narrowed_invocation (Register_surface descriptor)) with
+       | Ok Surface_registered -> ()
+       | _ -> failwith "narrowed surface registration failed");
+      if Plugin_broker.activate_commands broker narrowed_session <> Ok () then
+        failwith "narrowed activation failed";
+      if settle (Plugin_broker.dispatch broker narrowed_session narrowed_invocation
+                   (Set_ui_tree ("main", media_tree "https://cdn.example.com/video.mp4")))
+         <> Error Invalid_request then
+        failwith "narrowed network grant reused a cached off-grant playback url";
+      Plugin_broker.close_session broker narrowed_session);
+  Printf.printf "PASS media redirect resolution broker probe\n%!"
+
+let macro_generation_lifecycle_probe () =
+  let broker = Plugin_broker.create () in
+  let plugin = get (plugin_id "macro-generation-probe") in
+  let key = "macro-stale" in
+  let media_url = "https://cdn.example.com/pending.mp4" in
+  let services : Plugin_broker.services =
+    { get_editing_context = (fun () -> Ui_task.resolve (Ok context)); current = (fun () -> true) }
+  in
+  let session =
+    Plugin_broker.open_session ~renderers:[ "macro-probe" ] broker plugin
+      [ Editor_command; Network { network_domains = [ "cdn.example.com" ]; network_private = false } ]
+  in
+  let invocation = Plugin_broker.begin_invocation broker session services in
+  let settle task =
+    let observed = observe task in
+    flush ();
+    Option.get !observed
+  in
+  if Plugin_broker.activate_commands broker session <> Ok () then failwith "macro activation failed";
+  let pending_fetch, resolve_fetch, _ = Ui_task.pending () in
+  let services_hook = !Plugin_broker.network_services_hook in
+  Plugin_broker.network_services_hook :=
+    (fun () ->
+      Some
+        { Plugin_broker.network_fetch =
+            (fun ~allow_private:_ request ->
+              if request.network_url <> media_url then failwith "unexpected macro media probe";
+              pending_fetch)
+        ; network_fetch_stream = (fun _plugin ~allow_private:_ _request -> Ui_task.resolve (Error Unsupported))
+        ; network_cancel_stream = (fun _plugin _stream -> false)
+        });
+  Fun.protect
+    ~finally:(fun () ->
+      Plugin_broker.network_services_hook := services_hook;
+      Plugin_broker.close_session broker session)
+    (fun () ->
+      Plugin_broker.retain_macro_slot plugin key;
+      let media_tree =
+        Json.Object
+          [ "type", Json.String "media"; "kind", Json.String "video"; "url", Json.String media_url ]
+      in
+      let stale_result = observe (Plugin_broker.dispatch broker session invocation (Set_ui_tree (key, media_tree))) in
+      flush ();
+      if !stale_result <> None then failwith "pending media resolution settled early";
+      Plugin_broker.release_macro_slot plugin key;
+      Plugin_broker.retain_macro_slot plugin key;
+      let text_tree = Json.Object [ "type", Json.String "text"; "content", Json.String "newer" ] in
+      (match settle (Plugin_broker.dispatch broker session invocation (Set_ui_tree (key, text_tree))) with
+       | Ok Ui_tree_updated -> ()
+       | _ -> failwith "replacement macro tree rejected");
+      resolve_fetch
+        (Ok
+           { network_status = 200
+           ; network_response_headers = []
+           ; network_response_body = ""
+           });
+      flush ();
+      (match Plugin_broker.macro_tree_for plugin key with
+       | Some (Plugin_ui.Text _) -> ()
+       | Some _ -> failwith "stale media resolution overwrote the replacement macro tree"
+       | None -> failwith "replacement macro tree missing");
+      Plugin_broker.release_macro_slot plugin key);
+  Printf.printf "PASS macro generation lifecycle broker probe\n%!"
+
 let () =
   invocation_survival_probe ();
   network_probe ();
+  media_redirect_probe ();
+  macro_generation_lifecycle_probe ();
   Plugin_broker.network_services_hook :=
     (fun () ->
       Some
