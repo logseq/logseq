@@ -2369,9 +2369,17 @@
     (is (= "snapshot upload in progress" (:reason response)))
     (is (true? (:retryable response)))))
 
-(defn- stored-snapshot-rows [sql]
-  (let [{:keys [metadata-rows node-addresses]} (storage/snapshot-index sql)]
-    (into metadata-rows (mapcat #(storage/snapshot-node-page sql [%] 1024)) node-addresses)))
+(defn- test-snapshot []
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)]
+        (d/transact! conn [{:block/uuid (random-uuid)
+                            :block/name "source"
+                            :block/title "Source"}])
+        (d/store @conn)
+        (let [{:keys [metadata-rows node-addresses]} (storage/snapshot-index sql)]
+          [(into metadata-rows (mapcat #(storage/snapshot-node-page sql [%] 1024)) node-addresses)
+           (sync-checksum/recompute-checksum @conn)])))))
 
 (deftest multipart-snapshot-blocks-sync-writes-until-finalized-test
   (async done
@@ -2384,15 +2392,7 @@
                        entry {:tx-id (random-uuid)
                               :tx (protocol/tx->transit [{:block/uuid block-uuid
                                                           :block/title "Pending edit"}])}
-                       [rows checksum] (with-memory-sql
-                                         (fn [source]
-                                           (let [conn (storage/open-conn source)]
-                                             (d/transact! conn [{:block/uuid (random-uuid)
-                                                                 :block/name "source"
-                                                                 :block/title "Source"}])
-                                             (d/store @conn)
-                                             [(stored-snapshot-rows source)
-                                              (sync-checksum/recompute-checksum @conn)])))
+                       [rows checksum] (test-snapshot)
                        [addr content addresses] (first rows)
                        metadata (reduce (fn [data k] (update data k str))
                                         (common/read-transit content)
@@ -2449,6 +2449,41 @@
              (p/catch (fn [error]
                         (is false (str error))
                         (done))))))
+
+(deftest concurrent-snapshot-reset-cannot-change-an-index-being-published-test
+  (async done
+    (-> (with-memory-sql-async
+         (fn [sql]
+           (let [self #js {:sql sql}
+                 [rows checksum] (test-snapshot)
+                 reached-d1 (volatile! nil)
+                 resume-d1 (volatile! nil)
+                 reached (js/Promise. (fn [resolve _] (vreset! reached-d1 resolve)))
+                 resumed (js/Promise. (fn [resolve _] (vreset! resume-d1 resolve)))
+                 upload (fn [params batch]
+                          (let [request (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?" params)
+                                                     #js {:method "POST"
+                                                          :body (#'sync-handler/frame-bytes
+                                                                 (snapshot/encode-rows batch))})]
+                            (sync-handler/handle-http self request)))]
+             (p/with-redefs [sync-handler/<set-graph-ready-for-use!
+                             (fn [_self _graph-id ready?]
+                               (if ready?
+                                 (do (@reached-d1 nil) resumed)
+                                 (p/resolved true)))]
+               (let [primary (upload (str "reset=true&finished=true&checksum=" checksum) rows)]
+                 (p/let [_ reached
+                         blocked (p/finally
+                                  (upload "reset=true&finished=false" [[42 "racing reset" nil]])
+                                  #(@resume-d1 true))
+                         result primary]
+                   (is (= 409 (.-status blocked)))
+                   (is (= 200 (.-status result)))
+                   (is (sync-handler/snapshot-upload-finished? self))
+                   (is (= checksum (storage/get-checksum sql)
+                          (sync-checksum/recompute-checksum @(storage/open-conn sql))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
 
 (deftest tx-batch-applies-db-migration-entry-test
   (testing "db migration entries apply with migration transact semantics"
