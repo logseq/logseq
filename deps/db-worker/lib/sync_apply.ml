@@ -830,7 +830,7 @@ let upload_replaced_values (db : db) (tx_data : Wire.t list)
    belongs to. Items sharing a key are sent in one request: those of a
    tempid, which the server resolves within a request, and the retract and
    adds of a value in [replaced]. *)
-let upload_tx_item_group_keys (db : db) (linked : Wire.t list)
+let upload_tx_item_group_keys (db : db) (linked : (Wire.t, unit) Hashtbl.t)
     (replaced : (string, unit) Hashtbl.t) (item : Wire.t) : Wire.t list =
   match item with
   | Wire.Map _ -> (
@@ -852,12 +852,9 @@ let upload_tx_item_group_keys (db : db) (linked : Wire.t list)
           (* a plain non-ref add on a linked entity is leaf data and may
              split; a retract/cas or a ref edge on it is a dependency *)
           if upload_tempid entity
-             || (List.mem entity linked && (op <> Wire.keyword "db/add" || is_ref))
+             || ((op <> Wire.keyword "db/add" || is_ref) && Hashtbl.mem linked entity)
           then acc := entity :: !acc;
-          (match attr with
-           | Wire.Keyword a when ref_attr db a ->
-               if upload_tempid value then acc := value :: !acc
-           | _ -> ());
+          if is_ref && upload_tempid value then acc := value :: !acc;
           if (op = Wire.keyword "db/add" || op = Wire.keyword "db/retract")
              && Hashtbl.mem replaced
                   (Transit_codec.to_string (Wire.Array [ entity; attr ]))
@@ -868,7 +865,7 @@ let upload_tx_item_group_keys (db : db) (linked : Wire.t list)
           !acc
       | [ op; e ]
         when (op = Wire.keyword "db/retractEntity" || op = Wire.keyword "db.fn/retractEntity")
-             && (upload_tempid e || List.mem e linked) ->
+             && (upload_tempid e || Hashtbl.mem linked e) ->
           [ e ]
       | _ -> [])
   | _ -> []
@@ -889,18 +886,15 @@ let merge_upload_tx_ranges (ranges : (int * int) list) : (int * int) list =
 let upload_group_range_by_start (db : db) (tx_data : Wire.t list)
     : (int, int) Hashtbl.t =
   let replaced = upload_replaced_values db tx_data in
-  (* fold instead of List.concat_map: melange concat_map recurses per
-     element and RangeErrors on bootstrap-size txs (>= ~8k items) *)
-  let linked =
-    List.fold_left
-      (fun acc item ->
-         match item with
-         | Wire.Array (_ :: _ :: Wire.Keyword a :: v :: _)
-         | Wire.List (_ :: _ :: Wire.Keyword a :: v :: _)
-           when ref_attr db a && lookup_ref_wire v -> v :: acc
-         | _ -> acc)
-      [] tx_data
-  in
+  let linked = Hashtbl.create 17 in
+  List.iter
+    (function
+      | Wire.Array (_ :: _ :: Wire.Keyword a :: v :: _)
+      | Wire.List (_ :: _ :: Wire.Keyword a :: v :: _)
+        when lookup_ref_wire v && ref_attr db a ->
+          Hashtbl.replace linked v ()
+      | _ -> ())
+    tx_data;
   let by_key : (string, int * int) Hashtbl.t = Hashtbl.create 17 in
   List.iteri
     (fun idx item ->

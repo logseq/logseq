@@ -111,4 +111,14 @@ def oldAfterReconnect : Recovery := oldPull (editLater (upload initial))
 theorem old_reconnect_can_overwrite_later_edit :
     canUpload oldAfterReconnect ∧ (upload oldAfterReconnect).title = 1 := by unfold canUpload; decide
 
+-- Recording linked lookup refs in a set preserves group membership.
+-- A tempid always belongs to its group. An existing entity joins only
+-- when the item has a dependency and its lookup is linked.
+theorem lookup_index_preserves_group_membership
+    {α : Type} [BEq α] [EquivBEq α] [Hashable α] [LawfulHashable α]
+    (linked : List α) (entity : α) (tempid needsExisting : Bool) :
+    (tempid || (needsExisting && (Std.HashSet.ofList linked).contains entity)) =
+    (tempid || (linked.contains entity && needsExisting)) := by
+  rw [Std.HashSet.contains_ofList, Bool.and_comm]
+
 end LargeUpload
