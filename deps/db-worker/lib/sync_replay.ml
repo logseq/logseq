@@ -2642,61 +2642,47 @@ let apply_remote_txs_once repo (client : Sync_state.client)
           broadcast_sync_conflicts repo conflicts
         end;
 
-        (* the pre-apply view still carries ancestors a pending op's
-           target pointed at before this batch's remote deletes land —
-           the upload-time rebase climbs it (and the per-uuid parent
-           chain recorded alongside) *)
-        Sync_state.set_rebase_base_db repo (Conn.db display_conn);
+        let display_before = Conn.db display_conn in
+        let confirmed_before = Conn.db conn in
+        Sync_state.set_rebase_base_db repo display_before;
+        let parent_uuid db uuid =
+          Option.bind (Outliner_op.entity_of_uuid db uuid) (fun block ->
+              Option.bind (Ldb.ref_ent block "block/parent") (fun parent ->
+                  match Ldb.value parent "block/uuid" with
+                  | Some (Uuid parent_uuid) -> Some parent_uuid
+                  | _ -> None))
+        in
+        let deleted_uuid = function
+          | Wire.Array [ op; eid ] | Wire.List [ op; eid ]
+            when op = Wire.keyword "db/retractEntity"
+                 || op = Wire.keyword "db.fn/retractEntity" ->
+              tx_item_block_uuid confirmed_before eid
+          | item -> tx_item_retract_entity_block_uuid item
+        in
+        (* The pending overlay can already hide a block that the server
+           only deletes in this echo. Keep its confirmed parent in that
+           case so a later pending insert can still climb the chain. *)
         List.iter
           (fun remote_tx ->
-             (match Wire.get "tx-data" remote_tx with
-              | Some xs ->
-                  List.iter
-                    (fun item ->
-                       match item with
-                       | Wire.Array (op :: e :: _)
-                       | Wire.List (op :: e :: _)
-                         when op = Wire.keyword "db/retractEntity"
-                              || op = Wire.keyword "db.fn/retractEntity" ->
-                           (match tx_item_block_uuid (Conn.db display_conn) e with
-                            | Some u -> (
-                                match
-                                  Datascript.entity (Conn.db display_conn)
-                                    (Datascript.Lookup_ref
-                                       ("block/uuid", Datascript.Uuid u))
-                                with
-                                | Some ent -> (
-                                    match
-                                      Datascript.entity_attr ent
-                                        "block/parent"
-                                    with
-                                    | Some (Datascript.One_entity pe) -> (
-                                        match
-                                          Option.bind pe.db_id (fun r ->
-                                               try
-                                                 Datascript.entity
-                                                   (Conn.db display_conn) r
-                                               with _ -> None)
-                                        with
-                                        | Some parent -> (
-                                            match
-                                              Datascript.entity_attr parent
-                                                "block/uuid"
-                                            with
-                                            | Some (Datascript.One_value
-                                                      (Datascript.Uuid pu)) ->
-                                                Sync_state
-                                                .add_remote_deleted_parent
-                                                  repo ~uuid:u
-                                                  ~parent_uuid:pu
-                                            | _ -> ())
-                                        | None -> ())
-                                    | _ -> ())
-                                | None -> ())
-                            | None -> ())
-                       | _ -> ())
-                    (tx_items_of xs)
-              | None -> ()))
+             match Wire.get "tx-data" remote_tx with
+             | None -> ()
+             | Some items ->
+                 List.iter
+                   (fun item ->
+                      match deleted_uuid item with
+                      | None -> ()
+                      | Some uuid ->
+                          let parent =
+                            match parent_uuid display_before uuid with
+                            | Some _ as parent -> parent
+                            | None -> parent_uuid confirmed_before uuid
+                          in
+                          Option.iter
+                            (fun parent_uuid ->
+                               Sync_state.add_remote_deleted_parent repo
+                                 ~uuid ~parent_uuid)
+                            parent)
+                   (tx_items_of items))
           remote_txs;
 
         let tx_report =

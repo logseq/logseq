@@ -4467,7 +4467,17 @@ let test_offline_delete_with_concurrent_move_sends_its_own_prefix () =
       List.iter
         (fun conn ->
           check "the independent insert reaches every replica"
-            (ent_at_uuid (db_of_conn conn) independent <> None))
+            (ent_at_uuid (db_of_conn conn) independent <> None);
+          let insert = ent_at_uuid (db_of_conn conn) inserted in
+          let parent_uuid =
+            Option.bind insert (fun entity ->
+              Option.bind (Ldb.ref_ent entity "block/parent") ent_uuid)
+          in
+          Alcotest.(check (option string)) "the offline insert lands at the page root"
+            (Some page) parent_uuid;
+          Alcotest.(check (option string)) "the offline insert keeps its title"
+            (Some "offline insert")
+            (Option.bind insert (fun entity -> Ldb.string_value entity "block/title")))
         [ server.srv_conn; conn_a; conn_b ])
 
 (* deftest recycled-entities-are-excluded-from-sim-comparison-test *)

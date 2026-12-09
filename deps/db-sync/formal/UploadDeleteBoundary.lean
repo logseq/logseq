@@ -106,6 +106,41 @@ theorem acknowledging_delete_reveals_the_missing_parent :
     applyBatch moved confirmed [deleteParent] = some [] ∧
     hasRefs [] insertUnderMovedBlock = false := by decide
 
+def rememberedParent (display confirmed : Nat → Option Nat) (uuid : Nat) : Option Nat :=
+  (display uuid).orElse (fun _ => confirmed uuid)
+
+def resolveAncestor (live : Blocks) (parent : Nat → Option Nat) :
+    Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel + 1, uuid =>
+    if live.contains uuid then some uuid
+    else (parent uuid).bind (resolveAncestor live parent fuel)
+
+theorem resolved_ancestor_is_live (live : Blocks) (parent : Nat → Option Nat)
+    (fuel uuid anchor : Nat) (h : resolveAncestor live parent fuel uuid = some anchor) :
+    live.contains anchor = true := by
+  induction fuel generalizing uuid with
+  | zero => simp [resolveAncestor] at h
+  | succ fuel ih =>
+    cases liveHere : live.contains uuid with
+    | false =>
+      rw [resolveAncestor, liveHere] at h
+      cases found : parent uuid with
+      | none => simp [found] at h
+      | some next => exact ih next (by simpa [found] using h)
+    | true =>
+      rw [resolveAncestor, liveHere] at h
+      have same : uuid = anchor := by simpa using h
+      subst anchor
+      exact liveHere
+
+theorem confirmed_chain_recovers_the_insert_anchor :
+    let display := fun (_ : Nat) => (none : Option Nat)
+    let confirmed := fun uuid => if uuid == 2 then some 1 else if uuid == 1 then some 0 else none
+    resolveAncestor [0] display 3 2 = none ∧
+    resolveAncestor [0] (rememberedParent display confirmed) 3 2 = some 0 := by decide
+
 #print axioms prepared_prefix_does_not_fail_lookup
+#print axioms resolved_ancestor_is_live
 
 end Logseq.UploadDeleteBoundary
