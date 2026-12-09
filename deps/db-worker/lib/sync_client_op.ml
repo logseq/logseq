@@ -186,7 +186,16 @@ let update_local_tx repo (t : int) =
    | _ -> ());
   set_meta st "local-tx" (string_of_int t)
 
-let reset_local_tx repo = set_meta (store repo) "local-tx" "0"
+let journal_generation repo =
+  Option.value (get_meta (store repo) "journal-generation") ~default:""
+
+let reset_local_tx repo =
+  (* Replies from before an upload reset cannot prove coverage of the
+     replacement journal, even when the graph keeps its UUID. *)
+  let db = store repo in
+  Sqlite.transaction db (fun () ->
+      set_meta db "journal-generation" (Uuid_gen.uuid ());
+      set_meta db "local-tx" "0")
 
 (* cljs update-local-checksum — stores the checksum together with the
    graph commit (:max-tx) it covers. The checksum is written post-commit

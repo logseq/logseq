@@ -743,24 +743,25 @@ let download_remote_assets_if_missing_impl repo graph_id candidates :
        ; Wire.Keyword "skipped-existing", Wire.Int !skipped_existing
        ; Wire.Keyword "failed", Wire.Int !failed ])
 
+let remote_asset_download_candidates_for_eids db eids =
+  List.filter_map
+    (fun eid ->
+       Option.bind (entity db (Entity_id eid)) (fun asset ->
+           match Ldb.value asset "block/uuid", Ldb.value asset "logseq.property.asset/type" with
+           | Some (Uuid uuid), Some (String typ) -> Some (uuid, typ)
+           | _ -> None))
+    eids
+  |> distinct
+
 (* remote-asset-download-candidates-in-tx *)
 let remote_asset_download_candidates_in_tx db (tx_data : datom list)
     : (string * string) list =
   List.filter_map
     (fun (d : datom) ->
-       if d.a = "logseq.property.asset/remote-metadata" && d.added then
-         match entity db (Entity_id d.e) with
-         | Some asset ->
-             (match
-                ( Ldb.value asset "block/uuid"
-                , Ldb.value asset "logseq.property.asset/type" )
-              with
-              | Some (Uuid u), Some (String t) -> Some (u, t)
-              | _ -> None)
-         | None -> None
+       if d.a = "logseq.property.asset/remote-metadata" && d.added then Some d.e
        else None)
     tx_data
-  |> distinct
+  |> remote_asset_download_candidates_for_eids db
 
 (* download-remote-assets-if-missing! — rebindable like
    download_remote_asset_fn so tests can stub the download path. *)

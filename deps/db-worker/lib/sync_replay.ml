@@ -2395,16 +2395,37 @@ let report_apply_remote_txs_error (_error : exn) has_local_changes remote_count
 let eager_remote_asset_download_owner () : bool =
   Sync_util.cli_node_owner () || Runtime_env.electron_owner ()
 
+(* resolve a tx-item subject to a display eid: bare uuid strings and
+   [:block/uuid u] lookup-refs seek :block/uuid; int eids pass through *)
+let subject_eid_of_item (db : db) (e : Wire.t) : int option =
+  match e with
+  | Wire.Int i when i > 0 -> Some i
+  | Wire.Int64 i -> Some (Datascript.Util.int64_to_int_exn "eid" i)
+  | _ -> Option.bind (entity_pos_uuid e) (Db_view.uuid_to_eid db)
+
 let download_missing_remote_assets_for_owner repo
     (client : Sync_state.client) (remote_tx_data : datom list)
-    : unit Db_worker_effect.t =
+    (recovered : Wire.t list) : unit Db_worker_effect.t =
   match client.graph_id with
   | Some graph_id when eager_remote_asset_download_owner () -> (
       match Worker_state.datascript_conn repo with
       | Some conn ->
+          let db = Conn.db conn in
+          let recovered_eids =
+            List.concat_map
+              (fun row ->
+                 tx_items_of (Option.get (Wire.get "tx-data" row))
+                 |> List.filter_map (fun item ->
+                     if tx_item_add item
+                        && tx_item_attr item = Wire.keyword "logseq.property.asset/remote-metadata"
+                     then subject_eid_of_item db (tx_item_entity item)
+                     else None))
+              recovered
+          in
           let candidates =
-            Sync_assets.remote_asset_download_candidates_in_tx
-              (Conn.db conn) remote_tx_data
+            Sync_assets.remote_asset_download_candidates_in_tx db remote_tx_data
+            @ Sync_assets.remote_asset_download_candidates_for_eids db recovered_eids
+            |> Sync_assets.distinct
           in
           (match candidates with
            | [] -> Db_worker_effect.pure ()
@@ -2418,7 +2439,7 @@ let download_missing_remote_assets_for_owner repo
 
 let finish_apply_remote_txs repo (client : Sync_state.client)
     (remote_tx_data : Wire.t list) (remote_asset_tx_data : datom list)
-    : unit Db_worker_effect.t =
+    (recovered : Wire.t list) : unit Db_worker_effect.t =
   client.inflight := [];
   Db_worker_effect.catch
     (rehydrate_large_titles repo ~tx_data:(Some remote_tx_data)
@@ -2428,7 +2449,7 @@ let finish_apply_remote_txs repo (client : Sync_state.client)
          [ "repo", repo; "error", Printexc.to_string error ];
        Db_worker_effect.pure ())
   >>= fun () ->
-  download_missing_remote_assets_for_owner repo client remote_asset_tx_data
+  download_missing_remote_assets_for_owner repo client remote_asset_tx_data recovered
 
 (* A journal batch whose rows are all own echoes carrying exactly the
    stored pending facts leaves the display projection already equal to
@@ -2475,14 +2496,6 @@ let fact_key_set (db : db) (items : Wire.t list) : Sync_state.SSet.t option =
       | Some s, Some k -> Some (Sync_state.SSet.add k s)
       | _ -> None)
     (Some Sync_state.SSet.empty) items
-
-(* resolve a tx-item subject to a display eid: bare uuid strings and
-   [:block/uuid u] lookup-refs seek :block/uuid; int eids pass through *)
-let subject_eid_of_item (db : db) (e : Wire.t) : int option =
-  match e with
-  | Wire.Int i when i > 0 -> Some i
-  | Wire.Int64 i -> Some (Datascript.Util.int64_to_int_exn "eid" i)
-  | _ -> Option.bind (entity_pos_uuid e) (Db_view.uuid_to_eid db)
 
 (* the journaled facts must already sit on the display: a pending entry
    deferred during an earlier replay stays queued while its facts are
@@ -2594,12 +2607,47 @@ let verbatim_confirm_batch repo ~(server_db : db) ~(display_db : db)
            | None -> false)
          journaled true
 
+type journal_window =
+  { store : Sqlite.db
+  ; graph_id : string
+  ; generation : string
+  ; applied : int
+  ; last : int
+  }
+
+let journal_window repo (client : Sync_state.client) ~first ~last =
+  let conn =
+    match Sync_state.server_conn repo with
+    | Some _ as confirmed -> confirmed
+    | None -> Worker_state.datascript_conn repo
+  in
+  match Worker_state.sqlite_conn repo, client.graph_id, conn with
+  | Some store, Some graph_id, Some conn when Option.is_some (Conn.db conn).storage_ref ->
+      let generation = Sync_client_op.journal_generation repo in
+      let applied =
+        Option.value (Sync_journal_store.checkpoint store ~graph_id ~generation) ~default:first
+      in
+      Some { store; graph_id; generation; applied; last }
+  | _ -> None
+
+let split_applied_journal journal remote_txs =
+  match journal with
+  | Some window ->
+      let rec split recovered = function
+        | row :: rest as rows -> (
+            match Wire.get "t" row with
+            | Some (Wire.Int t) when t <= window.applied -> split (row :: recovered) rest
+            | _ -> List.rev recovered, rows)
+        | [] -> List.rev recovered, []
+      in
+      split [] remote_txs
+  | None -> [], remote_txs
+
 (* Remote txs land on the server conn only; the display projection is
    then rebuilt from confirmed state with the pending queue replayed
    forward. No reverse step — nothing local ever enters the base. *)
-let apply_remote_txs_once repo (client : Sync_state.client)
-    (remote_txs : Wire.t list)
-    : (Wire.t list * tx_report option) list =
+let apply_remote_txs_once ?journal repo (client : Sync_state.client)
+    (remote_txs : Wire.t list) =
   match Worker_state.datascript_conn repo with
   | None ->
       Sync_util.fail_fast "db-sync/missing-db"
@@ -2620,7 +2668,8 @@ let apply_remote_txs_once repo (client : Sync_state.client)
             | _ -> None) remote_txs
         |> List.sort_uniq String.compare
       in
-      let db_migrate = remote_txs_db_migrate remote_txs in
+      let recovered, graph_rows = split_applied_journal journal remote_txs in
+      let db_migrate = remote_txs_db_migrate graph_rows in
       let tx_meta =
         [ "rtc-tx?", Bool true ]
         @ (if local_txs <> []
@@ -2685,12 +2734,19 @@ let apply_remote_txs_once repo (client : Sync_state.client)
                    (tx_items_of items))
           remote_txs;
 
-        let tx_report =
+        let apply_graph_rows () =
           batch_transact_with_temp_conn conn tx_meta
             (fun c ->
                remote_tx_results :=
-                 transact_remote_txs ~repo c remote_txs ())
+                 transact_remote_txs ~repo c graph_rows ())
             ()
+        in
+        let tx_report =
+          match journal with
+          | None -> apply_graph_rows ()
+          | Some _ when graph_rows = [] -> None
+          | Some { store; graph_id; generation; last; _ } ->
+              Sync_journal_store.commit_window store ~graph_id ~generation ~t:last apply_graph_rows
         in
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
@@ -2740,7 +2796,7 @@ let apply_remote_txs_once repo (client : Sync_state.client)
              in
              rebuild_display ~changed_items repo ~jump_tx_data;
              client.discarded_overlay_tx_ids := []);
-        !remote_tx_results
+        !remote_tx_results, recovered
       with e ->
         Worker_log.error "db-sync/apply-remote-txs-inner-error"
           [ "repo", repo; "error", Printexc.to_string e ];
@@ -2750,7 +2806,7 @@ let apply_remote_txs_once repo (client : Sync_state.client)
         raise e)
 
 
-let apply_remote_txs repo (client : Sync_state.client)
+let apply_remote_txs ?journal repo (client : Sync_state.client)
     (remote_txs : Wire.t list) : unit Db_worker_effect.t =
   let remote_tx_data =
     List.concat_map
@@ -2767,7 +2823,7 @@ let apply_remote_txs repo (client : Sync_state.client)
     (Db_worker_effect.bind (Db_worker_effect.pure ()) (fun () ->
          Db_worker_effect.pure
            (Sync_state.with_graph_access (fun () ->
-                apply_remote_txs_once repo client remote_txs))))
+                apply_remote_txs_once ?journal repo client remote_txs))))
     (fun error ->
        let local_txs = pending_tx_rows repo () in
        Worker_log.error "db-sync/apply-remote-txs-failed"
@@ -2779,14 +2835,14 @@ let apply_remote_txs repo (client : Sync_state.client)
        report_apply_remote_txs_error error (local_txs <> [])
          (List.length remote_txs) (List.length local_txs);
        Db_worker_effect.error error)
-  >>= fun remote_tx_results ->
+  >>= fun (remote_tx_results, recovered) ->
   let remote_asset_tx_data =
     List.concat_map
       (fun (_, report) ->
          match report with Some r -> r.tx_data | None -> [])
       remote_tx_results
   in
-  finish_apply_remote_txs repo client remote_tx_data remote_asset_tx_data
+  finish_apply_remote_txs repo client remote_tx_data remote_asset_tx_data recovered
 
 let apply_remote_tx repo client (tx_data : Wire.t list) =
   apply_remote_txs repo client

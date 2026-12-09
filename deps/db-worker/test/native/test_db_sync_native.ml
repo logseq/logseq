@@ -16137,6 +16137,112 @@ let test_pull_requires_complete_journal_prefix () =
       check "overlapping pull with complete suffix advances cursor"
         (Sync_client_op.get_local_tx test_repo = Some 11))
 
+type journal_commit_fault = Graph_checkpoint | Outbox | Processed_cursor
+
+let test_reopen_journal_at_commit_boundary fault () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      let child_ref = block_uuid_lookup (Wire.Uuid uuid) in
+      let parent_uuid = ent_block_uuid parent in
+      let parent_ref = block_uuid_lookup (Wire.Uuid parent_uuid) in
+      let title_update = db_add child_ref "block/title" (Wire.String "Before hard delete") in
+      let tx_id = fresh_uuid () in
+      let journal ?tx_id t items =
+        wire_map ([ "t", Wire.Int t
+                  ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]
+                  @ (match tx_id with Some id -> [ "tx-id", Wire.String id ] | None -> []))
+      in
+      let rows =
+        [ journal ~tx_id 1 [ title_update ]
+        ; journal 2 [ Wire.Array [ kw "db/retractEntity"; child_ref ] ] ]
+      in
+      let graph_path = Filename.temp_file "sync-replay-graph-" ".sqlite" in
+      let ops_path = Filename.temp_file "sync-replay-ops-" ".sqlite" in
+      let with_dbs f =
+        let sql = Sqlite.open_db ~path:graph_path in
+        let ops = Sqlite.open_db ~path:ops_path in
+        Worker_state.set_sqlite_conn test_repo sql;
+        Fun.protect (fun () -> f sql ops) ~finally:(fun () ->
+            Worker_state.drop_sqlite_conn test_repo;
+            Sqlite.close sql;
+            Sqlite.close ops)
+      in
+      let graph_committed = fault <> Graph_checkpoint in
+      let get_checkpoint sql =
+        Sync_journal_store.checkpoint sql ~graph_id:"graph-1"
+          ~generation:(Sync_client_op.journal_generation test_repo)
+      in
+      let deliver t rows =
+        let client = mk_client () in
+        pull_journal client t rows;
+        await_task !(client.send_queue)
+      in
+      Fun.protect (fun () ->
+          with_dbs (fun sql ops ->
+              Graph_store.create_kvs_table sql;
+              let db = Conn.db source in
+              let conn = Datascript.conn_from_datoms
+                  ~schema:(Datascript.schema db) ~storage:(Graph_store.storage sql)
+                  (List.of_seq (Datascript.datoms db Eavt ())) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  seed_client_op_txs test_repo
+                    [ seed_tx ~created_at:1 ~tx_data_v:(Wire.Array [ title_update ]) tx_id ];
+                  let target, trigger =
+                    match fault with
+                    | Graph_checkpoint -> sql, "insert on sync_journal_checkpoint"
+                    | Outbox -> ops, "update on client_ops when old.pending = 1 and new.pending = 0"
+                    | Processed_cursor -> ops, "update on sync_meta when new.key = 'local-tx'"
+                  in
+                  Sqlite.exec target ~bind:[||]
+                    ~sql:("create trigger interrupt_commit before " ^ trigger
+                          ^ " begin select raise(abort, 'interrupted journal'); end");
+                  deliver 2 rows;
+                  check "processed cursor is behind the response"
+                    (Sync_client_op.get_local_tx test_repo = Some 0);
+                  check "graph and graph checkpoint committed together"
+                    (get_checkpoint sql = (if graph_committed then Some 2 else None))));
+          with_dbs (fun sql ops ->
+              let target = if fault = Graph_checkpoint then sql else ops in
+              Sqlite.exec target ~sql:"drop trigger interrupt_commit" ~bind:[||];
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "disk graph matches the checkpoint"
+                    ((ent_by_block_uuid (Conn.db conn) uuid = None) = graph_committed);
+                  check "outbox reflects whether retirement reached disk"
+                    ((Sync_apply.pending_tx_rows test_repo () = []) = (fault = Processed_cursor));
+                  deliver 2 [ List.nth rows 1 ];
+                  check "checkpoint still requires the whole journal for confirmation"
+                    (Sync_client_op.get_local_tx test_repo = Some 0);
+                  let tail =
+                    if fault = Processed_cursor then
+                      [ journal 3 [ db_add parent_ref "block/title" (Wire.String "Unapplied suffix") ] ]
+                    else [ journal 3 [] ]
+                  in
+                  deliver 4 (rows @ tail @ [ journal 4 [] ]);
+                  check "recovery advances through the empty journal row"
+                    (Sync_client_op.get_local_tx test_repo = Some 4 && get_checkpoint sql = Some 4);
+                  if fault = Processed_cursor then
+                    check "recovery applies the suffix beyond the graph checkpoint"
+                      (Option.bind (ent_by_block_uuid (Conn.db conn) parent_uuid)
+                         (fun entity -> Ldb.string_value entity "block/title") = Some "Unapplied suffix");
+                  check "recovery preserves the deletion"
+                    (ent_by_block_uuid (Conn.db conn) uuid = None);
+                  check "recovery retires the journaled upload"
+                    (Sync_apply.pending_tx_rows test_repo () = []);
+                  Sync_client_op.reset_local_tx test_repo;
+                  check "reset invalidates the previous journal checkpoint" (get_checkpoint sql = None);
+                  deliver 1
+                    [ journal 1 [ db_add parent_ref "block/title" (Wire.String "New journal") ] ];
+                  check "the new journal can start at one with the same graph ID"
+                    (get_checkpoint sql = Some 1
+                     && Sync_client_op.get_local_tx test_repo = Some 1
+                     && Option.bind (ent_by_block_uuid (Conn.db conn) parent_uuid)
+                          (fun entity -> Ldb.string_value entity "block/title") = Some "New journal"))))
+        ~finally:(fun () -> List.iter Sys.remove [ graph_path; ops_path ]))
+
 let test_failed_pull_does_not_confirm_journal_echo () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -16220,6 +16326,12 @@ let () =
             test_repeated_rejections_preserve_reconnect_backoff
         ; Alcotest.test_case "lost-ack-keeps-later-remote-edit" `Quick
             test_lost_ack_journal_confirms_before_pending_overlay
+        ; Alcotest.test_case "restart-before-graph-checkpoint" `Quick
+            (test_reopen_journal_at_commit_boundary Graph_checkpoint)
+        ; Alcotest.test_case "restart-before-outbox-retirement" `Quick
+            (test_reopen_journal_at_commit_boundary Outbox)
+        ; Alcotest.test_case "restart-before-processed-cursor" `Quick
+            (test_reopen_journal_at_commit_boundary Processed_cursor)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo ] )
     ; ( "journal-truth-regressions"

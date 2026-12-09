@@ -505,8 +505,8 @@ let handle_journal_ok
            Wire.Map
              (List.filter_map
                 Fun.id
-                [ (match Wire.get "t" data with
-                   | Some t -> Some (Wire.keyword "t", t)
+                [ (match Option.bind (Wire.get "t" data) wire_to_int with
+                   | Some t -> Some (Wire.keyword "t", Wire.Int t)
                    | None -> None)
                 ; (match Wire.get "outliner-op" data with
                    | Some o -> Some (Wire.keyword "outliner-op", o)
@@ -517,6 +517,14 @@ let handle_journal_ok
                 ; Some (Wire.keyword "tx-data", tx_data)
                 ]))
        in
+       let journal =
+         Sync_replay.journal_window repo client ~first:local_tx_n ~last:remote_tx_n
+       in
+       (* A response older than the saved graph cannot validate its checksum.
+          Pull again from the processed cursor to finish the saved window. *)
+       (match journal with
+        | Some window when window.applied > remote_tx_n -> invalid_window ()
+        | _ -> ());
        (match remote_txs with
         | [] -> Db_worker_effect.pure ()
         | _ ->
@@ -566,7 +574,7 @@ let handle_journal_ok
                   remote_txs))
           >>= fun remote_txs' ->
           Db_worker_effect.catch
-            (Sync_replay.apply_remote_txs repo client remote_txs')
+            (Sync_replay.apply_remote_txs ?journal repo client remote_txs')
             (fun e ->
                Worker_log.error
                  "apply-remote-tx"
