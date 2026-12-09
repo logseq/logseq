@@ -297,7 +297,7 @@ let tab_strip ?(actions = true) st (leaf : L.leaf) =
                   ~accessibility_identifier:(Printf.sprintf "tab-%d-%d" leaf.leaf_id tab.tab_id)
                   ~cross:`center ~height:24 ~padding_horizontal:9 ~corner_radius:7
                   ~max_width:150 ~border_width:1
-                  ~transition:"background-color 150ms ease-out, transform 150ms ease-out"
+                  ~transition:"background-color 150ms ease-out, layout 150ms ease-out"
                   ~border_color:
                     (if active then "var(--ls-border-color, hsl(var(--border)))"
                      else "transparent")
