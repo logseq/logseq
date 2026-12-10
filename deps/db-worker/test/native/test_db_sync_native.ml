@@ -8552,7 +8552,7 @@ let test_fragment_reject_preserves_committed_prefix ~retryable () =
 
 type lost_fragment_outcome = Committed_then_edited | Committed_then_deleted | Not_committed
 
-let test_reopen_after_lost_fragment_ack outcome () =
+let test_reopen_after_lost_fragment_ack ?(paged = false) outcome () =
   with_remote_upload (fun display _confirmed server client sent _p c1 c2 c3 ->
       let saved =
         [ ent_block_uuid c1, "Author A first"; ent_block_uuid c2, "Author A second" ]
@@ -8604,7 +8604,14 @@ let test_reopen_after_lost_fragment_ack outcome () =
              match outcome with
              | Committed_then_edited ->
                  let fragment = journal_uploaded_entry server 1 entry in
-                 [ fragment; journal_uploaded_entry server 2 (edit (fst first) later) ], Some later
+                 let remote =
+                   wire_map
+                     [ "tx-id", Wire.String (fresh_uuid ())
+                     ; "outliner-op", kw "save-block"
+                     ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                         [ save_title (fst first) later
+                         ; save_title (fst tail) "Author B concurrent title" ])) ] in
+                 [ fragment; journal_uploaded_entry server 2 remote ], Some later
              | Committed_then_deleted ->
                  let fragment = journal_uploaded_entry server 1 entry in
                  let delete = db_retract_entity (block_uuid_lookup (Wire.Uuid (fst first))) in
@@ -8618,12 +8625,27 @@ let test_reopen_after_lost_fragment_ack outcome () =
            let reopened = Sqlite.open_db ~path in
            Fun.protect ~finally:(fun () -> Sqlite.close reopened) (fun () ->
                with_client_ops_db reopened (fun () ->
-                   let client, sent = sent_client () in
                    let through = List.length rows in
-                   pull_journal client through rows;
+                   let client, sent = sent_client () in
+                   if paged then begin
+                     pull_journal ~head:through client 1 [ List.hd rows ];
+                     await_task !(client.send_queue);
+                     sent := []
+                   end;
+                   pull_journal client through (if paged then List.tl rows else rows);
                    await_task !(client.send_queue);
                    Alcotest.(check (option string)) "projection reflects the confirmed prefix"
                      expected (title_of display (fst first));
+                   (match outcome with
+                    | Committed_then_edited ->
+                        let conflicts uuid =
+                          Sync_client_op.get_sync_conflicts test_repo uuid
+                          |> List.map (fun (row : Sync_client_op.sync_conflict) -> row.value) in
+                        Alcotest.(check (list string)) "a receipted title has no conflict"
+                          [] (conflicts (fst first));
+                        Alcotest.(check (list string)) "an unsent title still conflicts"
+                          [ "Author B concurrent title" ] (conflicts (fst tail))
+                    | _ -> ());
                    let rec drain t i =
                      if Sync_apply.pending_tx_rows test_repo () <> [] then begin
                        check "upload completes within ten requests" (i < 10);
@@ -8642,6 +8664,35 @@ let test_reopen_after_lost_fragment_ack outcome () =
                    Alcotest.(check string) "client and server checksums converge"
                      (Db_sync_checksum.recompute_checksum (Conn.db server))
                      (Db_sync_checksum.recompute_checksum (Conn.db display))))))
+
+let test_own_fragment_does_not_conflict_with_newer_edit () =
+  with_remote_upload (fun display _confirmed server client sent _p first second _c3 ->
+      let title uuid value =
+        db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String value) in
+      let save items =
+        ignore (Db_transact.transact display items [ "outliner-op", Keyword "save-block" ]) in
+      save [ title (ent_block_uuid first) "Earlier left"; title (ent_block_uuid second) "Earlier right" ];
+      let logical_id = List.hd (Sync_client_op.get_pending_local_tx_ids test_repo ()) in
+      let cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap) (fun () ->
+          Sync_apply.max_upload_request_datoms := 1;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let entry = payload_tx_entry (List.hd !sent) in
+          check "the first request carries a fragment ID" (str_field "tx-id" entry <> logical_id);
+          let touched = List.find_map (fun item ->
+              if Sync_apply.tx_item_attr item = kw "block/title" && Sync_apply.tx_item_add item then
+                Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.tx_item_entity item)
+              else None) (uploaded_tx_of entry) |> Option.get in
+          let fragment = journal_uploaded_entry server 1 entry in
+          save [ title touched "Newer local title" ];
+          let reconnected, _ = sent_client () in
+          pull_journal reconnected 1 [ fragment ];
+          await_task !(reconnected.send_queue);
+          check "the newer unsent title is still displayed"
+            (Option.bind (ent_by_block_uuid (Conn.db display) touched)
+               (fun e -> Ldb.string_value e "block/title") = Some "Newer local title");
+          check "the earlier title from this client does not create a conflict"
+            (Sync_client_op.get_sync_conflicts test_repo touched = [])))
 
 let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_first = true) outcome () =
   with_remote_upload (fun display confirmed server client sent parent edited target _ ->
@@ -17614,7 +17665,7 @@ let test_paged_pull_preserves_upload_receipt () =
       await_task !(client.send_queue);
       check "only the first journal row is durable" (Sync_client_op.get_local_tx test_repo = Some 1);
       check "unconfirmed fragment remains pending"
-        (not (Hashtbl.mem (Sync_client_op.acknowledged_upload_fragments test_repo) parent_id));
+        (not (Hashtbl.mem (Sync_client_op.acknowledged_upload_fragments test_repo).by_parent parent_id));
       check "the client continues from its applied cursor on learning the server head"
         (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "pull")
                               && Wire.get "since" m = Some (Wire.Int 1)) !sent);
@@ -17626,7 +17677,7 @@ let test_paged_pull_preserves_upload_receipt () =
       await_task !(reconnect.send_queue);
       check "terminal page advances over the empty row" (Sync_client_op.get_local_tx test_repo = Some 3);
       check "the original fragment is recognized after reconnect"
-        (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments test_repo) parent_id
+        (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments test_repo).by_parent parent_id
          = Some [ [ first; last ] ]);
       check "confirmed graph carries the final mutation"
         (Option.bind (ent_by_block_uuid (Conn.db confirmed) uuid)
@@ -19213,6 +19264,10 @@ let () =
             (test_reopen_after_lost_fragment_ack Not_committed)
         ; Alcotest.test_case "deleted-confirmed-fragment-keeps-unsent-tail" `Quick
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
+        ; Alcotest.test_case "paged-receipt-keeps-conflicts-for-unsent-titles" `Quick
+            (test_reopen_after_lost_fragment_ack ~paged:true Committed_then_edited)
+        ; Alcotest.test_case "own-fragment-does-not-conflict-with-newer-edit" `Quick
+            test_own_fragment_does_not_conflict_with_newer_edit
         ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Committed_then_edited)
         ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick

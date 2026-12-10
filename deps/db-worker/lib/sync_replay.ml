@@ -1401,14 +1401,16 @@ let replay_pending_entry receipts repo (conn : conn)
    land whole on the current base defers — it stays pending and the
    upload-time rebase pass decides whether its ops still produce a tx.
    Nothing here marks entries failed, so a single pass suffices. *)
-let replay_pending_txs ?through repo (conn : conn) : unit =
+let replay_pending_txs ?receipts repo (conn : conn) : unit =
   let pending = pending_tx_rows repo () in
   Sync_state.replayed_pending_count :=
     !Sync_state.replayed_pending_count + List.length pending;
   if pending <> [] then begin
     (* replayed txs must not re-enter the client-ops queue — the flag
        suppresses enqueue for this pass *)
-    let receipts = lazy (Sync_client_op.acknowledged_upload_fragments ?through repo) in
+    let receipts = match receipts with
+      | Some receipts -> receipts
+      | None -> lazy (Sync_client_op.acknowledged_upload_fragments repo) in
     let prev_replay = !Sync_state.pending_replay in
     Sync_state.pending_replay := true;
     (try
@@ -1508,7 +1510,7 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
         lazy (Option.map
             (fun chunks ->
                chunks, unacknowledged_items receipts local_tx.tx_id ~required:[] original)
-            (Hashtbl.find_opt (Lazy.force receipts) local_tx.tx_id)) in
+            (Hashtbl.find_opt (Lazy.force receipts).Sync_client_op.by_parent local_tx.tx_id)) in
       let subject item = entity_pos_uuid (tx_item_entity item) in
       let confirmed = Option.map Conn.db (Sync_state.server_conn repo) in
       (* Confirmed state rules out a live target. Earlier operations in
@@ -1699,7 +1701,7 @@ let projection_changes (display : db) (projection : db)
 
 (* Build the confirmed base plus pending overlay off-screen. Journal echoes
    that already match the display must not rebind eids or publish stale titles. *)
-let rebuild_display ?changed_items ?through repo ~(jump_tx_data : datom list) : unit =
+let rebuild_display ?changed_items ?receipts repo ~(jump_tx_data : datom list) : unit =
   match Sync_state.server_conn repo, Worker_state.datascript_conn repo with
   | Some server_conn, Some display_conn ->
       let db_before = Conn.db display_conn in
@@ -1708,7 +1710,7 @@ let rebuild_display ?changed_items ?through repo ~(jump_tx_data : datom list) : 
       let lid = Datascript.listen projection "pending-replay-collect"
           (fun r -> replay_reports := r :: !replay_reports) in
       Db_tx.with_temp_conn_cleanup projection lid
-        (fun () -> replay_pending_txs ?through repo projection);
+        (fun () -> replay_pending_txs ?receipts repo projection);
       let db_after = Conn.db projection in
       let unchanged, projection_delta = match changed_items with
         | Some items -> projection_changes db_before db_after items
@@ -2348,29 +2350,40 @@ let tx_entity_uuid (db : db) (temp_id_uuid : (string, string) Hashtbl.t)
       | None -> tx_item_block_uuid db e)
   | _ -> tx_item_block_uuid db e
 
-let local_conflict_block_uuids (db : db)
+let local_conflict_block_uuids receipts (db : db)
     (local_txs : Sync_client_op.pending_tx_row list) : SSet.t =
+  let temp_ids = Hashtbl.create 0 in
   List.fold_left
     (fun acc (t : Sync_client_op.pending_tx_row) ->
        tx_items_of t.tx
+       |> Sync_apply.unacknowledged_items receipts t.tx_id ~required:[]
        |> List.fold_left
             (fun acc2 item ->
                match tx_item_components item with
                | Some (_, e, _, _) -> (
-                   match tx_entity_uuid db (Hashtbl.create 0) e with
+                   match tx_entity_uuid db temp_ids e with
                    | Some u -> SSet.add u acc2
                    | None -> acc2)
                | None -> acc2)
             acc)
     SSet.empty local_txs
 
-let remote_sync_conflicts (db : db)
+let remote_sync_conflicts receipts ~confirmed_ids (db : db)
     (local_txs : Sync_client_op.pending_tx_row list) (remote_txs : Wire.t list)
     : (string * string * string * int) list =
-  let local_uuids = local_conflict_block_uuids db local_txs in
+  let unconfirmed = List.filter
+      (fun (row : Sync_client_op.pending_tx_row) -> not (SSet.mem row.tx_id confirmed_ids))
+      local_txs in
+  let local_uuids = local_conflict_block_uuids receipts db unconfirmed in
   if SSet.is_empty local_uuids then []
   else
+    let fragment_ids = (Lazy.force receipts).Sync_client_op.fragment_ids in
     remote_txs
+    |> List.filter (fun row ->
+           match Wire.get "tx-id" row with
+           | Some (Wire.Uuid id | Wire.String id) ->
+               not (SSet.mem id confirmed_ids || SSet.mem id fragment_ids)
+           | _ -> true)
     |> List.concat_map (fun remote_tx ->
            let t =
              match Wire.get "t" remote_tx with
@@ -2796,19 +2809,6 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
       in
       let remote_tx_results = ref [] in
       try
-        let conflicts =
-          let unconfirmed =
-            if Sync_state.SSet.is_empty confirmed_ids then local_txs
-            else List.filter (fun (tx : Sync_client_op.pending_tx_row) ->
-                not (Sync_state.SSet.mem tx.tx_id confirmed_ids)) local_txs
-          in
-          remote_sync_conflicts (Conn.db display_conn) unconfirmed remote_txs
-        in
-        if conflicts <> [] then begin
-          Sync_client_op.add_sync_conflicts repo conflicts;
-          broadcast_sync_conflicts repo conflicts
-        end;
-
         let display_before = Conn.db display_conn in
         let confirmed_before = Conn.db conn in
         Sync_state.set_rebase_base_db repo display_before;
@@ -2866,7 +2866,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
           | Some { store; graph_id; generation; last; _ } ->
               Sync_journal_store.commit_window store ~graph_id ~generation ~t:last apply_graph_rows
         in
-        let through, receipts =
+        let through, journal_receipts =
           List.fold_left
             (fun (through, receipts) row ->
                match Wire.get "t" row with
@@ -2881,7 +2881,17 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
             (0, []) remote_txs
         in
         if local_txs <> [] && through > 0 then
-          Sync_client_op.confirm_upload_fragments ~prune:prune_receipts repo ~through receipts;
+          Sync_client_op.confirm_upload_fragments ~prune:prune_receipts repo ~through journal_receipts;
+        let receipts = lazy (
+            let through = if through > 0 then Some through else None in
+            Sync_client_op.acknowledged_upload_fragments ?through repo) in
+        (* Conflict detection and replay use the same covered fragments.
+           Detect before settlement removes the IDs of our fragment echoes. *)
+        let conflicts = remote_sync_conflicts receipts ~confirmed_ids display_before local_txs remote_txs in
+        if conflicts <> [] then begin
+          Sync_client_op.add_sync_conflicts repo conflicts;
+          broadcast_sync_conflicts repo conflicts
+        end;
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
         ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo (Sync_state.SSet.elements confirmed_ids));
@@ -2917,8 +2927,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
                  (fun acc (row : Sync_client_op.pending_tx_row) ->
                     List.rev_append (tx_items_of row.tx) acc) items local_txs
              in
-             let through = if through > 0 then Some through else None in
-             rebuild_display ~changed_items ?through repo ~jump_tx_data);
+             rebuild_display ~changed_items ~receipts repo ~jump_tx_data);
         !remote_tx_results, recovered
       with e ->
         Worker_log.error "db-sync/apply-remote-txs-inner-error"

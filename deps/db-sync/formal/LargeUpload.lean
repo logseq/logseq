@@ -25,6 +25,20 @@ theorem remaining_count {α : Type} [BEq α] [LawfulBEq α]
     · have h' : first ≠ item := Ne.symm h
       simp [List.count_erase_of_ne h, h', h]
 
+-- A conflict candidate needs a remaining datom for its title. Coverage
+-- on another title, or of fewer identical datoms, cannot settle it.
+theorem a_receipted_title_has_no_pending_conflict_items
+    {Edit : Type} [BEq Edit] [LawfulBEq Edit]
+    (touchesTitle : Edit → Bool) (prepared receipts : List Edit)
+    (covered : ∀ edit, touchesTitle edit = true → prepared.count edit ≤ receipts.count edit) :
+    ((remaining prepared receipts).filter touchesTitle) = [] := by
+  apply List.eq_nil_iff_forall_not_mem.mpr
+  intro edit present
+  obtain ⟨pending, titleEdit⟩ := List.mem_filter.mp present
+  have outstanding := List.count_pos_iff.mpr pending
+  rw [remaining_count, Nat.sub_eq_zero_of_le (covered edit titleEdit)] at outstanding
+  exact (Nat.lt_irrefl 0) outstanding
+
 def author : List Nat := [0, 1, 2, 3, 4, 5]
 def edits : List Nat := [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
 

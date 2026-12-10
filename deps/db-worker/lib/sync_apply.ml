@@ -1684,7 +1684,7 @@ let server_managed_entity_items (db : db)
    after an echo. Count the exact acknowledged items, never positions in
    the latest prepared list. Keep multiplicity for repeated items. *)
 let unacknowledged_items receipts tx_id =
-  match Hashtbl.find_opt (Lazy.force receipts) tx_id with
+  match Hashtbl.find_opt (Lazy.force receipts).Sync_client_op.by_parent tx_id with
   | None -> fun ~required:_ items -> items
   | Some chunks ->
       let counts = Hashtbl.create 64 in
@@ -1758,7 +1758,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
   (* Rebase can replace the outbox payload without changing journal
      coverage. Use the same receipt snapshot for both passes. *)
   let receipts = lazy (match repo with
-      | None -> Hashtbl.create 0
+      | None -> Sync_client_op.empty_upload_receipts ()
       | Some repo -> Sync_client_op.acknowledged_upload_fragments repo) in
   (* A rebase can rewrite the pending transactions. Each pass computes
      UUID additions and parent edges from the current payloads. *)

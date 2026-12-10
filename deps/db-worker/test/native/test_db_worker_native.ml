@@ -989,7 +989,8 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
                (List.sort String.compare (Sync_client_op.get_pending_local_tx_ids repo ())
                 = List.sort String.compare [ queued_id; split_id ]);
              check "the accepted chunk stays confirmed across repair"
-               (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments repo) split_id = Some [ [ fragment ] ]);
+               (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments repo).by_parent split_id
+                = Some [ [ fragment ] ]);
              check "the snapshot cursor and checksum agree with the confirmed graph"
                (Sync_client_op.get_local_tx repo = Some 3
                 && Sync_client_op.get_local_checksum repo = Some digest

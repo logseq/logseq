@@ -360,29 +360,36 @@ let fragment_checkpoint repo =
        | None -> processed)
   | _ -> processed
 
-type upload_receipts = (string, Wire.t list list) Hashtbl.t
+type upload_receipts =
+  { by_parent : (string, Wire.t list list) Hashtbl.t
+  ; fragment_ids : Sync_state.SSet.t }
+
+let empty_upload_receipts () =
+  { by_parent = Hashtbl.create 1; fragment_ids = Sync_state.SSet.empty }
 
 let acknowledged_upload_fragments ?through repo : upload_receipts =
-  let by_parent = Hashtbl.create 1 in
-  if Sync_state.has_client_ops_conn repo then begin
+  let receipts = empty_upload_receipts () in
+  if Sync_state.has_client_ops_conn repo then
     match rows (store repo)
-            "select parent_id, items, confirmed_at from sync_upload_fragments where confirmed_at is not null"
+            "select parent_id, items, confirmed_at, id from sync_upload_fragments where confirmed_at is not null"
             []
     with
-    | [] -> ()
+    | [] -> receipts
     | fragments ->
         let through = match through with Some t -> t | None -> fragment_checkpoint repo in
-        List.iter
-          (fun r ->
-             if col_int r 2 <= through then begin
-               let parent_id = col_text r 0 in
-               let items = Wire.as_seq (read_transit (col_text r 1)) in
-               let chunks = Option.value (Hashtbl.find_opt by_parent parent_id) ~default:[] in
-               Hashtbl.replace by_parent parent_id (items :: chunks)
-             end)
-          fragments
-  end;
-  by_parent
+        let fragment_ids = List.fold_left
+            (fun ids r ->
+               if col_int r 2 > through then ids
+               else begin
+                 let parent_id = col_text r 0 in
+                 let items = Wire.as_seq (read_transit (col_text r 1)) in
+                 let chunks = Option.value (Hashtbl.find_opt receipts.by_parent parent_id) ~default:[] in
+                 Hashtbl.replace receipts.by_parent parent_id (items :: chunks);
+                 Sync_state.SSet.add (col_text r 3) ids
+               end)
+            Sync_state.SSet.empty fragments in
+        { receipts with fragment_ids }
+  else receipts
 
 (* cljs get-local-checksum-covered-tx — the graph commit the stored
    checksum covers, None when never recorded. *)
