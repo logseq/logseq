@@ -1535,13 +1535,13 @@ let local_input_during_split uuid ev =
        | Edit_input.Focus | Edit_input.Blur | Edit_input.Menu _ -> false)
   | _ -> false
 
-let ignore_pending_insert_key _uuid = function
+let ignore_pending_insert_key uuid = function
   | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _)
     when A.split_input_pending () ->
       (match S.editing () with
        | Some editing ->
            let lo, hi = A.sel_span_of editing.S.model in
-           editing.S.buffer = editing.S.base && lo = 0 && hi = 0
+           editing.S.uuid <> uuid && editing.S.buffer = editing.S.base && lo = 0 && hi = 0
        | None -> false)
   | _ -> false
 
