@@ -234,11 +234,16 @@ let response_json_string (response : response) =
   | Node_http.Text body -> body
   | Node_http.Binary _ -> ""
 
-let broadcast_changed registry graph =
+(* upstream excludes the ws sender of the committing tx from the changed
+   broadcast; http commits have no sender and broadcast to everyone *)
+let broadcast_changed registry graph ?sender () =
   let t = Graph_store.get_t graph.store in
   let payload = "{\"type\":\"changed\",\"t\":" ^ string_of_int t ^ "}" in
   registry.sockets
-  |> List.iter (fun (graph_id, socket) -> if graph_id = graph.graph_id then Node_ws.send socket payload)
+  |> List.iter (fun (graph_id, socket) ->
+       if graph_id = graph.graph_id
+          && (match sender with Some sender -> socket != sender | None -> true)
+       then Node_ws.send socket payload)
 
 let tx_batch_response graph t_before committed_count =
   let new_t = Graph_store.get_t graph.store in
@@ -268,7 +273,7 @@ let step_order graph event =
   graph.order_state <- transition.next;
   transition
 
-let handle_tx_batch graph registry request =
+let handle_tx_batch graph registry ?sender request =
   match Tx_payload.parse_batch (Node_buffer.to_utf8_string request.Node_http.body) with
   | None -> bad_request "invalid tx"
   | Some batch ->
@@ -300,7 +305,7 @@ let handle_tx_batch graph registry request =
           ignore
             (step_order graph
                (Machine.Batch_finished { request_id; committed_entries = committed_count }));
-          broadcast_changed registry graph;
+          broadcast_changed registry graph ?sender ();
           tx_batch_response graph batch.t_before committed_count
         with
         | Tx_pipeline.Tx_apply_failed error ->
@@ -508,9 +513,65 @@ let json_optional_string_field object_ key =
 
 let json_error message = "{\"type\":\"error\",\"message\":" ^ json_string message ^ "}"
 
+(* upstream validates every ws client message against a malli multi schema
+   before dispatch: an unknown type or a schema-invalid message both fail
+   coercion and answer "invalid request", so the handler's unknown-type
+   fallthrough is unreachable. hello requires a client string, pull an
+   integer since, tx/batch an integer t-before with valid tx entries. *)
+let ws_json_int object_ key =
+  match Js.Dict.get object_ key with
+  | Some value ->
+    (match Js.Json.decodeNumber value with
+     | Some number when Float.of_int (int_of_float number) = number -> Some (Some (int_of_float number))
+     | Some _ -> Some None
+     | None -> Some None)
+  | None -> None
+
+let ws_message_valid object_ type_ =
+  match type_ with
+  | "hello" ->
+    (match Js.Dict.get object_ "client" with
+     | Some value -> Js.Json.decodeString value <> None
+     | None -> false)
+  | "presence" ->
+    (match Js.Dict.get object_ "editing-block-uuid" with
+     | Some value ->
+       Js.Json.decodeString value <> None
+       || (match Js.Json.decodeNull value with Some _ -> true | None -> false)
+     | None -> true)
+  | "pull" ->
+    (match ws_json_int object_ "since" with
+     | None | Some (Some _) -> true
+     | Some None -> false)
+  | "tx/batch" ->
+    (match ws_json_int object_ "t-before" with
+     | Some (Some _) ->
+       (match Js.Dict.get object_ "txs" with
+        | Some value ->
+          (match Js.Json.decodeArray value with
+           | Some entries ->
+             Array.for_all (fun entry -> Tx_payload.tx_entry_of_json entry <> None) entries
+           | None -> false)
+        | None -> false)
+     | _ -> false)
+  | _ -> true
+
 let handle_ws_message registry graph socket raw =
   let text = Node_buffer.to_utf8_string raw in
-  let type_field = Tx_payload.json_string_field text "type" in
+  let object_ = json_object_text text in
+  let type_field =
+    match object_ with
+    | Some object_ -> json_optional_string_field object_ "type"
+    | None -> None
+  in
+  let valid =
+    match object_, type_field with
+    | Some object_, Some type_ ->
+      List.mem type_ [ "hello"; "ping"; "presence"; "pull"; "tx/batch" ] && ws_message_valid object_ type_
+    | _ -> false
+  in
+  if not valid then Node_ws.send socket (json_error "invalid request")
+  else
   match type_field with
   | Some "hello" ->
     let fields =
@@ -527,7 +588,7 @@ let handle_ws_message registry graph socket raw =
   | Some "ping" -> Node_ws.send socket "{\"type\":\"pong\"}"
   | Some "presence" ->
     let editing =
-      match json_object_text text with
+      match object_ with
       | Some object_ -> json_optional_string_field object_ "editing-block-uuid"
       | None -> None
     in
@@ -557,11 +618,10 @@ let handle_ws_message registry graph socket raw =
     if since < 0 then Node_ws.send socket (json_error "invalid since")
     else Node_ws.send socket (response_json_string (pull_response graph since))
   | Some "tx/batch" ->
-    let response = handle_tx_batch graph registry { http_method = "POST"; target = "/tx/batch"; headers = Js.Dict.empty (); body = Node_buffer.from_string text } in
+    let response = handle_tx_batch graph registry ~sender:socket { http_method = "POST"; target = "/tx/batch"; headers = Js.Dict.empty (); body = Node_buffer.from_string text } in
     let body = response_json_string response in
     Node_ws.send socket body
-  | Some _ -> Node_ws.send socket (json_error "unknown type")
-  | None -> Node_ws.send socket (json_error "invalid request")
+  | _ -> Node_ws.send socket (json_error "invalid request")
 
 
 let ws_claims registry upgrade_request =
@@ -1205,7 +1265,7 @@ let handle_semantic_surface registry request =
            | _ ->
            let graph = get_or_create registry graph_id in
            let conn = Graph_store.conn graph.store in
-           let broadcast () = broadcast_changed registry graph in
+           let broadcast () = broadcast_changed registry graph () in
            Semantic.handle registry.asset_store graph.store conn broadcast claims graph_id (Index_store.graph_e2ee registry.index_store graph_id) request.Node_http.target request
          end
        | _ -> Some not_found)

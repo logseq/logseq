@@ -13,6 +13,10 @@ type apply_error =
 
 exception Tx_apply_failed of apply_error
 exception Entry_apply_failed of exn * string list
+(* upstream marks tx errors non-retryable when the failure is a data error
+   (invalid payload parse, invalid field); unexpected failures stay
+   retryable so the client keeps them in the outbox *)
+exception Payload_decode_failed of exn
 
 let now_ms () = date_now ()
 
@@ -178,7 +182,10 @@ let apply_tx_ops ?(map_orders=[]) store conn (entry : Tx_payload.tx_entry) db_be
 
 let apply_entry store conn (entry : Tx_payload.tx_entry) =
   let db_before = Datascript.conn_db conn in
-  let input_tx_ops = Tx_payload.tx_ops_of_transit entry.tx in
+  let input_tx_ops =
+    try Tx_payload.tx_ops_of_transit entry.tx with
+    | error -> raise (Payload_decode_failed error)
+  in
   apply_tx_ops ~map_orders:(Tx_payload.map_orders_of_transit entry.tx) store conn entry db_before input_tx_ops
 
 let apply_entries store entries =
@@ -198,10 +205,16 @@ let apply_entries store entries =
        with
        | Entry_apply_failed (error, missing_block_uuids) ->
          let message = Printexc.to_string error in
+         let retryable =
+           (match error with
+            | Payload_decode_failed _ -> false
+            | _ -> true)
+           && not (missing_entity_error message)
+         in
          raise
            (Tx_apply_failed
               { message
-              ; retryable = not (missing_entity_error message)
+              ; retryable
               ; failed_tx_id = entry.tx_id
               ; successful_tx_ids = List.rev successful
               ; missing_block_uuids
