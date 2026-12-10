@@ -170,7 +170,6 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
   let success_tx_ids = Wire.get "success-tx-ids" message in
   let failed_tx_id = Wire.get "failed-tx-id" message in
   let missing_block_uuids = Wire.get "missing-block-uuids" message in
-  let retryable = Wire.get "retryable" message = Some (Wire.Bool true) in
   (match reason with
    | None -> fail_fast "db-sync/missing-field"
                (context ~repo ~typ:"tx/reject" ~field:"reason" ())
@@ -202,6 +201,12 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
               (context ~repo ~typ:"tx/reject" ~field:"missing-block-uuids" ()))
          (seq_items uuids)
    | None -> ());
+  (* Keep the rejected edit available for repair if the graphs disagree. *)
+  let retryable = Wire.get "retryable" message = Some (Wire.Bool true)
+    || (Option.exists (fun ids -> seq_items ids <> []) missing_block_uuids
+        && Option.bind remote_t Db_sync_coerce.journal_position_opt = local_tx
+        && Sync_apply.confirmed_base_mismatch repo)
+  in
   (match reason with
    | Some (Wire.String "stale") ->
        request_pull client (Option.value local_tx ~default:0)

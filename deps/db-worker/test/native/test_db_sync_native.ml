@@ -8373,6 +8373,27 @@ let with_remote_upload f =
           Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
           f display confirmed server client sent parent child1 child2 child3))
 
+let test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges () =
+  with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      raw_transact_string display
+        [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String "Offline title") ];
+      let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      await_unit (Sync_apply.flush_pending test_repo client);
+      check "the normal save was sent" (!(client.inflight) = pending && pending <> []);
+      ignore (Datascript.transact_conn server [ RetractEntity (Entity_id child.id) ]);
+      let remote = Db_sync_checksum.recompute_checksum (Conn.db server) in
+      check "the rejection describes a different graph at the same cursor"
+        (Sync_client_op.get_local_tx test_repo = Some 0
+         && remote <> Db_sync_checksum.recompute_checksum (Conn.db confirmed));
+      let raw = msg_json
+        [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"
+        ; "t", Wire.Int 0; "checksum", Wire.String remote; "failed-tx-id", Wire.String (List.hd pending)
+        ; "missing-block-uuids", Wire.Array [ Wire.String uuid ] ] in
+      ignore (handle_message_error test_repo client raw);
+      check "the rejection does not discard the edit before repair"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = pending))
+
 let ack_journal client before t rows =
   await_unit (Sync_handle_message.handle_message_effect test_repo client
     (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int before
@@ -18347,6 +18368,8 @@ let () =
         ; Alcotest.test_case
             "tx-reject-missing-blocks-marks-failed-tx-failed"
             `Quick test_tx_reject_missing_blocks_marks_failed_tx_failed
+        ; Alcotest.test_case "missing-block-rejection-keeps-edit-on-divergent-base" `Quick
+            test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges
         ; Alcotest.test_case
             "tx-reject-stale-keeps-inflight-op-pending"
             `Quick test_tx_reject_stale_keeps_inflight_op_pending
