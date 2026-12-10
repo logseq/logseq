@@ -354,16 +354,15 @@ let fragment_checkpoint repo =
        | None -> processed)
   | _ -> processed
 
-let acknowledged_upload_fragments ?through ?parent_id repo =
+type upload_receipts = (string, Wire.t list list) Hashtbl.t
+
+let acknowledged_upload_fragments ?through repo : upload_receipts =
   let by_parent = Hashtbl.create 1 in
   if Sync_state.has_client_ops_conn repo then begin
-    let query = "select parent_id, items, confirmed_at from sync_upload_fragments where confirmed_at is not null" in
-    let query, params =
-      match parent_id with
-      | Some id -> query ^ " and parent_id = ?", [ text id ]
-      | None -> query, []
-    in
-    match rows (store repo) query params with
+    match rows (store repo)
+            "select parent_id, items, confirmed_at from sync_upload_fragments where confirmed_at is not null"
+            []
+    with
     | [] -> ()
     | fragments ->
         let through = match through with Some t -> t | None -> fragment_checkpoint repo in

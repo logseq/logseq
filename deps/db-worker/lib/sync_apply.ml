@@ -1587,8 +1587,8 @@ let drop_cycle_parent_edges
     |> List.filter_map Fun.id
 
 let rebase_pending_entry_fn
-    : (string -> conn -> Sync_client_op.pending_tx_row -> bool) ref =
-  ref (fun _ _ _ -> false)
+    : (Sync_client_op.upload_receipts Lazy.t -> string -> conn -> Sync_client_op.pending_tx_row -> bool) ref =
+  ref (fun _ _ _ _ -> false)
 
 (* server-managed entities: the display db can hold entities — the login
    user's entity behind created-by-ref/deleted-by-ref — that were
@@ -1755,6 +1755,11 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     | None, Some c -> fun a -> ref_attr (Conn.db c) a
     | _, None -> fun _ -> true
   in
+  (* Rebase can replace the outbox payload without changing journal
+     coverage. Use the same receipt snapshot for both passes. *)
+  let receipts = lazy (match repo with
+      | None -> Hashtbl.create 0
+      | Some repo -> Sync_client_op.acknowledged_upload_fragments repo) in
   (* A rebase can rewrite the pending transactions. Each pass computes
      UUID additions and parent edges from the current payloads. *)
   let run_pass
@@ -1763,9 +1768,6 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     created_delta := SSet.empty;
     Hashtbl.reset cycle_kept;
     missing_entity_tx_ids := [];
-    let receipts = lazy (match repo with
-        | None -> Hashtbl.create 0
-        | Some repo -> Sync_client_op.acknowledged_upload_fragments repo) in
     let prepare_entry =
       fun (e : Sync_client_op.pending_tx_row) ->
          let unacknowledged = unacknowledged_items receipts e.tx_id in
@@ -1930,7 +1932,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                       e.tx_id = id && Lazy.force e.forward_outliner_ops <> [])
                    pending
                with
-               | Some entry -> ignore (!rebase_pending_entry_fn r c entry)
+               | Some entry -> ignore (!rebase_pending_entry_fn receipts r c entry)
                | None -> ())
             !missing_entity_tx_ids
       | _ -> ());

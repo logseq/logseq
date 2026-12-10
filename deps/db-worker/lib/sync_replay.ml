@@ -1502,7 +1502,7 @@ let exclude_settled_rebase_items db original remaining resolved =
    and write the resolved tx back. The display keeps showing the stored
    resolution until the echo lands; this only decides whether the entry
    still produces a tx at all. *)
-let rebase_pending_entry (repo : string) (conn : conn)
+let rebase_pending_entry receipts (repo : string) (conn : conn)
     (local_tx : Sync_client_op.pending_tx_row) : bool =
   match Lazy.force local_tx.forward_outliner_ops with
   | [] -> false
@@ -1510,10 +1510,7 @@ let rebase_pending_entry (repo : string) (conn : conn)
       let db = Conn.db conn in
       let original = tx_items_of local_tx.tx in
       let remaining =
-        lazy (
-          let receipts = lazy (Sync_client_op.acknowledged_upload_fragments
-              ~parent_id:local_tx.tx_id repo) in
-          if Hashtbl.mem (Lazy.force receipts) local_tx.tx_id then
+        lazy (if Hashtbl.mem (Lazy.force receipts) local_tx.tx_id then
             Some (unacknowledged_items receipts local_tx.tx_id ~required:[] original)
           else None) in
       let settled_blocks =
@@ -1593,9 +1590,7 @@ let rebase_pending_entry (repo : string) (conn : conn)
             [ "repo", repo; "tx-id", local_tx.tx_id; "error", Printexc.to_string e ];
           false)
 
-let () =
-  Sync_apply.rebase_pending_entry_fn :=
-    (fun repo conn entry -> rebase_pending_entry repo conn entry)
+let () = Sync_apply.rebase_pending_entry_fn := rebase_pending_entry
 
 (* Display conns read shared index pages through each PSet's own
    set_storage (a read path independent of db.storage_ref), so the db's

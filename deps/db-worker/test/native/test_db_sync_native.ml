@@ -16964,7 +16964,8 @@ let test_upload_rebase_releases_temporary_db outcome () =
               if outcome = `Exception && !rewrites = 2 then failwith "rebase interrupted";
               rewrite db block);
           let result =
-            try Ok (Sync_replay.rebase_pending_entry test_repo conn entry)
+            let receipts = lazy (Sync_client_op.acknowledged_upload_fragments test_repo) in
+            try Ok (Sync_replay.rebase_pending_entry receipts test_repo conn entry)
             with e -> Error e in
           Db_tx.transact_pipeline_fn := Some pipeline;
           Sync_deps.rewrite_block_title_with_retracted_refs := Some rewrite;
@@ -18361,8 +18362,9 @@ let test_deleted_sibling_keeps_its_recorded_order () =
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) (fun () ->
                   let pending = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
+                  let receipts = lazy (Sync_client_op.acknowledged_upload_fragments test_repo) in
                   check "the move resolves after its target disappeared and the replica reopened"
-                    (Sync_replay.rebase_pending_entry test_repo conn pending);
+                    (Sync_replay.rebase_pending_entry receipts test_repo conn pending);
                   let display = Option.get (Worker_state.datascript_conn test_repo) in
                   let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo
                     (Some display) (Sync_apply.pending_tx_rows test_repo ()) in
