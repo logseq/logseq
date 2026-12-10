@@ -127,6 +127,13 @@ theorem noop_receipt_anchors_exact_graph (state : ReceiptPrefix)
 theorem noop_receipt_preserves_the_graph (state : ReceiptPrefix) :
     (confirmNoop true state).graphDigest = state.graphDigest := rfl
 
+theorem absent_digest_and_equal_cursor_do_not_identify_the_snapshot :
+    ∃ emptyGraph publishedGraph : ReceiptPrefix,
+      emptyGraph.cursor = publishedGraph.cursor ∧
+      emptyGraph.checksum = publishedGraph.checksum ∧
+      emptyGraph.graphDigest ≠ publishedGraph.graphDigest := by
+  exact ⟨⟨0, (0, 0), none⟩, ⟨0, (1, 0), none⟩, rfl, rfl, by decide⟩
+
 def publishDigest (current : Nat) (cached : Option Digest) (observed : Nat)
     (incoming : Option Digest) : Option Digest :=
   match incoming with

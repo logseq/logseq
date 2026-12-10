@@ -68,16 +68,33 @@
   (ensure-schema! self)
   (storage/get-t (.-sql self)))
 
-(defn current-checksum [^js self]
-  (ensure-conn! self)
-  (storage/get-checksum (.-sql self)))
-
 (defn- snapshot-upload-phase [^js self]
   (ensure-schema! self)
   (storage/get-meta (.-sql self) snapshot-uploading-meta-key))
 
 (defn snapshot-upload-finished? [^js self]
   (not (contains? #{"true" "publishing"} (snapshot-upload-phase self))))
+
+(defn- anchor-snapshot-checksum! [^js self checksum]
+  (let [sql (.-sql self)
+        checksum (or (not-empty checksum)
+                     (storage/get-checksum sql)
+                     (do
+                       (ensure-conn! self)
+                       (sync-checksum/recompute-checksum @(.-conn self))))]
+    (storage/set-initial-checksum! sql checksum)
+    checksum))
+
+(defn current-checksum [^js self]
+  (ensure-conn! self)
+  (let [sql (.-sql self)]
+    (or (storage/get-checksum sql)
+        ;; An older publication could omit its checksum. The publication
+        ;; phase distinguishes it from a pristine graph at the same head.
+        (when (and (= "false" (snapshot-upload-phase self))
+                   (zero? (storage/get-t sql))
+                   (storage/snapshot-index-complete? sql))
+          (anchor-snapshot-checksum! self nil)))))
 
 (defn- maybe-collect-index-rows! [^js self t]
   (let [previous-t (or (.-last-kvs-collection-t self) 0)
@@ -1027,8 +1044,7 @@
                                  (storage/with-sql-transaction!
                                    sql
                                    (fn []
-                                     (when (seq checksum)
-                                       (storage/set-initial-checksum! sql checksum))
+                                     (anchor-snapshot-checksum! self checksum)
                                      (when receipt
                                        (storage/set-meta! sql snapshot-upload-receipt-key receipt))
                                      (storage/set-meta! sql snapshot-uploading-meta-key "publishing")))

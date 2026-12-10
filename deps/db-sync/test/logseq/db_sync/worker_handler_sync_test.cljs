@@ -2404,6 +2404,38 @@
           [(into metadata-rows (mapcat #(storage/snapshot-node-page sql [%] 1024)) node-addresses)
            (sync-checksum/recompute-checksum @conn)])))))
 
+(deftest published-snapshot-without-checksum-is-anchored-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [[rows checksum] (test-snapshot)
+                  self #js {:sql sql}
+                  url (js/URL. "http://localhost/sync/graph-1/snapshot/upload?reset=true&finished=true")
+                  body (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
+                  request (js/Request. url #js {:method "POST" :body body})]
+              (p/with-redefs [sync-handler/<set-graph-ready-for-use!
+                              (fn [_self _graph-id ready?]
+                                (when ready?
+                                  (is (= checksum (storage/get-checksum sql))))
+                                (p/resolved true))]
+                (p/let [response (sync-handler/handle {:self self
+                                                       :request request
+                                                       :url url
+                                                       :route {:handler :sync/snapshot-upload}})]
+                  (is (= 200 (.-status response)))
+                  (let [pull (sync-handler/pull-response self 0)]
+                    (is (= 0 (:t pull)))
+                    (is (empty? (:txs pull)))
+                    (is (= checksum (:checksum pull))))
+                  ;; Also reopen an already published snapshot written by an old server.
+                  (common/sql-exec sql "delete from sync_meta where key = 'checksum'")
+                  (let [reopened #js {:sql sql}
+                        pull (sync-handler/pull-response reopened 0)]
+                    (is (= 0 (:t pull)))
+                    (is (= checksum (:checksum pull) (storage/get-checksum sql)))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
 (deftest multipart-snapshot-blocks-sync-writes-until-finalized-test
   (async done
          (-> (with-memory-sql-async
