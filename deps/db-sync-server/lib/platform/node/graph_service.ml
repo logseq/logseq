@@ -1206,6 +1206,8 @@ let handle_semantic_surface registry request =
 let handle registry request =
   if request.Node_http.target = "/health" && request.http_method = "GET" then
     json_response 200 {|{"ok":true}|}
+  else if path_of_target request.target = "/openapi.json" && request.http_method = "GET" then
+    json_response 200 (Openapi_spec.document (match Js.Dict.get process_env "COGNITO_ISSUER" with Some issuer -> issuer | None -> ""))
   else if request.http_method = "OPTIONS" then
     { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = cors_headers }
   else
