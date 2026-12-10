@@ -2490,8 +2490,23 @@ let () =
   Lui_host.set_scroll_offsets host ~sticky:sticky_enabled ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
   let fit_child_hidden = Lui_host.fit_child_hidden host in
+  (* Memoize the last hit walk: one input event consults the path at the
+     same point through several owners (pdf viewer, plugin canvas, scroll
+     dispatch), each a full tree walk. The spatial index identity captures
+     the store revision, scroll epoch and rect snapshot it was built
+     under, so a matching index means the inputs are unchanged. *)
+  let last_hit = ref None in
   let hit_path ?spatial store rects ~x ~y =
-    hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+    match spatial with
+    | Some idx ->
+      (match !last_hit with
+       | Some (prev_idx, prev_x, prev_y, path)
+         when prev_idx == idx && prev_x = x && prev_y = y -> path
+       | _ ->
+         let path = hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+         last_hit := Some (idx, x, y, path);
+         path)
+    | None -> hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
     ~fit_child_hidden
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
@@ -2942,6 +2957,27 @@ let () =
   in
   let spatial_index () = Host_interaction.hit_index hit_cache
     ~store ~rects ~epoch:!hit_epoch in
+  (* Presence precheck for the pdf/plugin-canvas input owners: both scan a
+     hit path per input event — a full tree walk — even on pages that have
+     neither. Scrolling never touches the store revision, so one scan
+     covers a whole scroll burst. *)
+  let pdf_canvas_presence = ref (-1, false, false) in
+  let pdf_canvas_present () =
+    let revision = Lui_store.revision store in
+    match !pdf_canvas_presence with
+    | cached_rev, pdf, canvas when cached_rev = revision -> pdf, canvas
+    | _ ->
+      let pdf = ref false and canvas = ref false in
+      (try
+         Lui_store.iter_preorder store (fun id ->
+           if Lui_store.kind store id = "extension:logseq-pdf" then pdf := true;
+           if Option.is_some (Lui_query.data_attr store id "data-plugin-canvas-wheel")
+           then canvas := true;
+           if !pdf && !canvas then raise Exit)
+       with Exit -> ());
+      pdf_canvas_presence := (revision, !pdf, !canvas);
+      !pdf, !canvas
+  in
   let component_input = ref false in
   let window_screen_epoch = ref 0 in
   let on_component_input () = component_input := true in
@@ -3118,12 +3154,16 @@ let () =
             input
         | _ -> None
       in
+      (match input with
+       | Input.Move (x, y) -> Host_pdf_viewer.note_pointer x y
+       | _ -> ());
       let pdf_owned =
         Option.is_none media_actions &&
         (match input with
          | Input.Move _ | Input.Button_down _ | Input.Button_up _
          | Input.Wheel _ | Input.Wheel_mods _ ->
-           Host_pdf_viewer.handle_input store ~scale:!scale_cell
+           fst (pdf_canvas_present ())
+           && Host_pdf_viewer.handle_input store ~scale:!scale_cell
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input
@@ -3141,6 +3181,13 @@ let () =
         | _ -> []
       end else
       let plugin_wheel_owned input =
+        let wheel_input =
+          match input with
+          | Input.Wheel _ | Input.Wheel_mods _ -> true
+          | _ -> false
+        in
+        if wheel_input && not (snd (pdf_canvas_present ())) then false
+        else
         let dispatch delta_x delta_y ctrl shift alt meta =
           let x, y = Ui.pointer ui in
           let scale = !scale_cell in
@@ -7298,8 +7345,16 @@ let () =
     let sync_acts = Ui.store_changed ui store in
     if sync_acts <> [] then last_busy := t0;
     apply_actions sync_acts;
+    (* The mouse-focus FFI allocates through ctypes on every call; with no
+       toasts mounted the hover answer is irrelevant, so skip the query. *)
+    let toasts_mounted =
+      let exception Some_toast in
+      try Lui_store.iter_toasts store (fun _ -> raise Some_toast); false
+      with Some_toast -> true
+    in
     apply_actions (Ui.tick_toasts ui store
-      ~pointer_in_window:(Sdl.has_mouse_focus !win) ~now_ms:(perf_s () *. 1000.));
+      ~pointer_in_window:(toasts_mounted && Sdl.has_mouse_focus !win)
+      ~now_ms:(perf_s () *. 1000.));
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
