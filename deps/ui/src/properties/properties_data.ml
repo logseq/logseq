@@ -515,7 +515,7 @@ let block_render_data ~show_hidden uuid =
    render-data call for a known uuid set, resolved as (uuid, wire)
    pairs. Unlike [block_render_data] this is awaited before publish —
    no timer deferral. *)
-let render_data_batch ~show_hidden uuids : (string * W.t) list Js.Promise.t =
+let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
@@ -538,7 +538,7 @@ let render_data_batch ~show_hidden uuids : (string * W.t) list Js.Promise.t =
                                [ (W.Keyword "render-data?", W.Bool true)
                                ; (W.Keyword "render-data-only?", W.Bool true)
                                ; ( W.Keyword "show-empty-and-hidden-properties?"
-                                 , W.Bool show_hidden ) ]
+                                 , W.Bool (show_hidden_for u) ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]
