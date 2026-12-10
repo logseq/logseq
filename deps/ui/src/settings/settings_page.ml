@@ -1121,31 +1121,40 @@ let keymap_row st editing ~key (r : Keymap_data.row) =
                 ~font_size:"15px" ~line_height:"1.4285714285714286"
                 ~value:(I18n.t (command_key_of r.title)) []
             ]
-        ; row ~key:(key ^ "a") ~cross:`center ~gap:6 ~min_width:0 ~flex_wrap:`wrap
-        (if r.unset then
-           [ text ~key:(key ^ "u")
-                ~value:(T.t "keymap/unset")
-               []
-           ]
-         else
-           let custom_label =
-             if Keymap_data.custom r then
-               [ text ~key:(key ^ "c")
-                   ~style_class:"shortcut-status-label"
-                   ~value:(T.t "keymap/custom" ^ ":")
-                   []
-               ]
-             else []
-           in
-           custom_label
-           @
-           if Keymap_data.disabled r then
-             [ text ~value:(T.t "keymap/disabled") [] ]
-           else
-             List.mapi
-               (fun i b ->
-                 keymap_binding ~key:(key ^ "b" ^ string_of_int i) b)
-               r.bindings)
+        ; reactive
+            ~equal:(fun before after -> before.km_revision = after.km_revision)
+            (fun _ ->
+              let id = command_id r.title in
+              let current =
+                row_with_shortcut ~mac:(Ui_services.env_is_mac ()) r
+                  (effective_shortcut id)
+              in
+              row ~key:(key ^ "a") ~cross:`center ~gap:6 ~min_width:0 ~flex_wrap:`wrap
+                (if current.unset then
+                   [ text ~key:(key ^ "u")
+                       ~value:(T.t "keymap/unset")
+                       []
+                   ]
+                 else
+                   let custom_label =
+                     if Keymap_data.custom current then
+                       [ text ~key:(key ^ "c")
+                           ~style_class:"shortcut-status-label"
+                           ~value:(T.t "keymap/custom" ^ ":")
+                           []
+                       ]
+                     else []
+                   in
+                   custom_label
+                   @
+                   if Keymap_data.disabled current then
+                     [ text ~value:(T.t "keymap/disabled") [] ]
+                   else
+                     List.mapi
+                       (fun i b ->
+                         keymap_binding ~key:(key ^ "b" ^ string_of_int i) b)
+                       current.bindings))
+            (Signal.value st)
         ]
     ; if_ ~test:(reactive (fun selected ->
         selected = Some (command_id r.title)) (Signal.value editing))
