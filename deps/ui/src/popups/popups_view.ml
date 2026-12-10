@@ -458,7 +458,7 @@ let ac_popover (st : S.t) : t =
                     | Some { Editor_state.scope = "quick-add"; _ } ->
                         At_target { x; y; owner = "quick-add" }
                     | Some editor ->
-                        At_target { x; y; owner = "edit-block-" ^ editor.Editor_state.uuid }
+                        At_target { x; y; owner = "editor-edit-block-" ^ editor.Editor_state.uuid }
                     | None -> At (x, y))
                | None -> At (0., 0.))
              vs)
