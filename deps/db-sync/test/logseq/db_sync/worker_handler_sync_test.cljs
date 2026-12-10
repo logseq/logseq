@@ -2962,6 +2962,10 @@
                  upload (js/Request. (str status-url receipt "&finished=true&checksum=" checksum)
                                      #js {:method "POST"
                                           :body (#'sync-handler/frame-bytes (snapshot/encode-rows rows))})
+                 retry (fn [receipt rows]
+                         (js/Request. (str status-url receipt "&reset=false&finished=true&checksum=" checksum)
+                                      #js {:method "POST"
+                                           :body (#'sync-handler/frame-bytes (snapshot/encode-rows rows))}))
                  pull (js/Request. "http://localhost/sync/graph-1/pull?graph-id=graph-1&since=0")
                  publication-attempts (volatile! 0)]
              (p/with-redefs [sync-handler/<set-graph-ready-for-use!
@@ -2976,17 +2980,34 @@
                        _ (is (false? (sync-handler/snapshot-upload-finished? reopened)))
                        wrong (sync-handler/handle-http reopened (js/Request. (str status-url (random-uuid))))
                        _ (is (= 404 (.-status wrong)))
+                       wrong-post (sync-handler/handle-http reopened (retry (random-uuid) []))
+                       _ (is (= 409 (.-status wrong-post)))
+                       with-rows (sync-handler/handle-http reopened (retry receipt rows))
+                       _ (is (= 409 (.-status with-rows)))
                        _ (is (= 1 @publication-attempts))
+                       finalized (sync-handler/handle-http reopened (retry receipt []))
+                       _ (is (= 200 (.-status finalized)))
+                       result-of-retry (json-body finalized)
+                       _ (is (= {:ok true :count 0} result-of-retry))
                        status (sync-handler/handle-http reopened (js/Request. (str status-url receipt)))
                        confirmation (json-body status)
                        recovered (sync-handler/handle-http reopened pull)
-                       result (json-body recovered)]
+                       result (json-body recovered)
+                       foreign (sync-handler/handle-tx-batch! reopened nil
+                                  [{:tx-id (random-uuid) :outliner-op :save-block
+                                    :tx (protocol/tx->transit [])}] 0)
+                       repeated (sync-handler/handle-http reopened (retry receipt []))
+                       with-rows-after (sync-handler/handle-http reopened (retry receipt [[42 "new row" nil]]))]
                  (is (= 200 (.-status status)))
                  (is (= {:receipt receipt} confirmation))
                  (is (= 200 (.-status recovered)))
                  (is (= 2 @publication-attempts))
                  (is (sync-handler/snapshot-upload-finished? reopened))
                  (is (= 0 (:t result)))
+                 (is (= 1 (:t foreign) (storage/get-t sql)))
+                 (is (= 200 (.-status repeated)))
+                 (is (= 409 (.-status with-rows-after)))
+                 (is (= 2 @publication-attempts))
                  (is (= checksum (:checksum result)
                         (sync-checksum/recompute-checksum @(storage/open-conn sql)))))))))
         (p/catch (fn [error] (is false (str error))))

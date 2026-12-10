@@ -194,14 +194,14 @@ let resume_snapshot_finalization repo ~graph_id ~is_current =
              (fun db -> Sync_journal_store.checkpoint db ~graph_id ~generation:receipt = Some 0)
              (Worker_state.sqlite_conn repo)
       in
-      (confirms_snapshot_publication endpoint receipt >>= fun confirmed ->
-       match confirmed, pending.checksum with
-       | false, Some checksum when Sync_state.with_graph_access current ->
+      (if not (Sync_state.with_graph_access current) then Db_worker_effect.pure false
+       else match pending.checksum with
+       | Some checksum ->
            Db_worker_effect.catch
              (finalize_snapshot_upload endpoint ~receipt ~checksum
               >>= fun () -> Db_worker_effect.pure true)
              (fun _ -> Db_worker_effect.pure false)
-       | _ -> Db_worker_effect.pure confirmed)
+       | None -> confirms_snapshot_publication endpoint receipt)
       >>= fun confirmed ->
       Sync_state.with_graph_access (fun () ->
           if confirmed && current () then begin

@@ -417,14 +417,14 @@
 ;;                      (.abort upload)
 ;;                      (throw error)))))))
 
-(defn- import-snapshot-stream! [sql stream]
+(defn- read-snapshot-stream! [stream on-rows!]
   (let [reader (.getReader stream)
         total-count (volatile! 0)
         {:keys [feed! finish!]}
         (snapshot/framed-reader snapshot-upload-max-frame-bytes
                                 (fn [rows]
                                   (when (seq rows)
-                                    (import-snapshot-rows! sql "kvs" rows)
+                                    (on-rows! rows)
                                     (vswap! total-count + (count rows)))))]
     (-> (p/loop []
           (p/let [chunk (.read reader)]
@@ -436,6 +436,9 @@
                 (feed! (.-value chunk))
                 (p/recur)))))
         (p/finally #(.releaseLock reader)))))
+
+(defn- import-snapshot-stream! [sql stream]
+  (read-snapshot-stream! stream #(import-snapshot-rows! sql "kvs" %)))
 
 (defn pull-response [^js self since]
   (let [head-t (t-now self)
@@ -1177,6 +1180,22 @@
                   (http/error-response "snapshot publication interrupted" 409))))))
         (p/finally #(set! (.-snapshot-checksum-validation self) nil)))))
 
+(defn- <retry-snapshot-publication!
+  [^js self graph-id receipt stream]
+  (p/let [_ (read-snapshot-stream! stream
+                                   (fn [_]
+                                     (throw (ex-info "snapshot publication retry contains rows"
+                                                     {:type ::publication-retry-with-rows}))))
+          published? (when (and (not (.-admin-reset-task self))
+                                (= receipt (storage/get-meta (.-sql self) snapshot-upload-receipt-key)))
+                       (case (snapshot-upload-phase self)
+                         "publishing" (<complete-snapshot-publication! self graph-id)
+                         "false" true
+                         false))]
+    (if published?
+      (http/json-response :sync/snapshot-upload {:ok true :count 0})
+      (http/error-response "snapshot publication interrupted" 409))))
+
 (defn- receive-snapshot-upload!
   [^js self graph-id stream {:keys [reset? finished? checksum encoding receipt attempt]}]
   (let [phase (snapshot-upload-phase self)
@@ -1186,6 +1205,13 @@
     (cond
       (.-admin-reset-task self)
       (http/error-response "graph reset in progress" 409)
+
+      (and (not reset?) finished? receipt
+           (contains? #{"publishing" "false"} phase)
+           (= receipt (storage/get-meta sql snapshot-upload-receipt-key)))
+      ;; This receipt already identifies a verified snapshot. The current
+      ;; checksum can belong to a newer journal position.
+      (<retry-snapshot-publication! self graph-id receipt (maybe-decompress-stream stream encoding))
 
       (or (= "false" phase) (pos? (storage/get-t sql)))
       (http/error-response "snapshot already published" 409)
@@ -1292,6 +1318,9 @@
                                          :receipt receipt :attempt attempt}))
            (fn [error]
              (cond
+               (= ::publication-retry-with-rows (:type (ex-data error)))
+               (http/error-response "snapshot publication retry contains rows" 409)
+
                (= ::snapshot/frame-too-large (:type (ex-data error)))
                (http/error-response "snapshot frame too large" 413)
 

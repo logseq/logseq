@@ -18246,6 +18246,7 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
       let captured_tx_ids = ref [] in
       let late_tx_ids = ref [] in
       let reopened = ref false in
+      let resumed_requests = ref [] in
       let save_title conn title =
         ignore (Db_transact.transact conn
           [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title) ]
@@ -18261,6 +18262,7 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
       Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
       Sync_deps.fetch_json :=
         Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+            if !reopened then resumed_requests := meth :: !resumed_requests;
             if Sync_transport.ends_with url "/graphs" then
               Db_worker_effect.pure
                 (if meth = "GET" then wire_map [ "graphs", Wire.Array [] ]
@@ -18335,6 +18337,8 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
                     (Sync_client_op.get_local_tx_entry test_repo (List.hd !captured_tx_ids) <> None);
                   reopened := true;
                   check "reopen resolves publication" (resume ());
+                  Alcotest.(check (list string)) "recovery finalizes in one request"
+                    [ "POST" ] (List.rev !resumed_requests);
                   check "only the post-capture edit is still pending"
                     (Sync_client_op.get_pending_local_tx_ids test_repo () = !late_tx_ids);
                   check "confirmed cursor starts at the durable published snapshot"

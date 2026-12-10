@@ -220,6 +220,32 @@ theorem receipt_confirmation_requires_the_committed_upload
     phase = .published ∧ stored = some id := by
   cases phase <;> simp_all [confirmsReceipt]
 
+def retryPublication (phase : PublicationPhase) (stored : Option Nat) (id : Nat)
+    (emptyBody indexUpdateSucceeded : Bool) : PublicationPhase × Bool :=
+  if emptyBody && stored == some id then
+    let recovered := resumePublication phase indexUpdateSucceeded
+    (recovered, confirmsReceipt recovered stored id)
+  else (phase, false)
+
+theorem exact_empty_retry_confirms_a_published_snapshot (id : Nat) (indexUpdate : Bool) :
+    retryPublication .published (some id) id true indexUpdate = (.published, true) := by
+  simp [retryPublication, resumePublication, confirmsReceipt]
+
+theorem exact_empty_retry_finishes_verified_publication (id : Nat) :
+    retryPublication .prepared (some id) id true true = (.published, true) := by
+  simp [retryPublication, resumePublication, confirmsReceipt]
+
+theorem retry_cannot_confirm_a_different_receipt
+    (phase : PublicationPhase) (stored : Option Nat) (id : Nat) (h : stored ≠ some id)
+    (emptyBody indexUpdate : Bool) :
+    retryPublication phase stored id emptyBody indexUpdate = (phase, false) := by
+  simp [retryPublication, h]
+
+theorem retry_with_rows_cannot_publish
+    (phase : PublicationPhase) (stored : Option Nat) (id : Nat) (indexUpdate : Bool) :
+    retryPublication phase stored id false indexUpdate = (phase, false) := by
+  simp [retryPublication]
+
 inductive OutboxState where
   | pending
   | heldForReceipt
