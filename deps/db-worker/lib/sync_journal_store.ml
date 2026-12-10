@@ -59,12 +59,60 @@ let write_durable_checkpoint db ~graph_id ~generation ~t =
   with_durable_write db (fun () ->
       write_journal_checkpoint db ~graph_id ~generation:(anchored_generation generation) ~t)
 
+(* The graph seed and this outbox intent share one SQLite commit. The
+   transaction ID remains stable until client-ops durably installs it. *)
+type bootstrap_outbox =
+  { tx_id : string
+  ; tx_data : Wire.t
+  ; reversed_tx_data : Wire.t
+  }
+
+let create_bootstrap_outbox_table db =
+  Sqlite.exec db ~bind:[||]
+    ~sql:{|create table if not exists sync_bootstrap_outbox (
+             id integer primary key check (id = 1),
+             tx_id text not null,
+             tx_data text not null,
+             reversed_tx_data text not null
+           )|}
+
+let write_bootstrap_outbox db { tx_id; tx_data; reversed_tx_data } =
+  create_bootstrap_outbox_table db;
+  Sqlite.exec db
+    ~sql:"insert into sync_bootstrap_outbox (id, tx_id, tx_data, reversed_tx_data) values (1, ?, ?, ?)"
+    ~bind:[| Sqlite.Text tx_id
+           ; Sqlite.Text (Transit_codec.to_string tx_data)
+           ; Sqlite.Text (Transit_codec.to_string reversed_tx_data) |]
+
+let has_bootstrap_outbox_table db =
+  Sqlite.query db ~bind:[||]
+    ~sql:"select 1 from sqlite_master where type = 'table' and name = 'sync_bootstrap_outbox'"
+  <> []
+
+let pending_bootstrap_outbox db =
+  if not (has_bootstrap_outbox_table db) then None
+  else
+    match Sqlite.query db ~bind:[||]
+            ~sql:"select tx_id, tx_data, reversed_tx_data from sync_bootstrap_outbox where id = 1"
+    with
+    | [ [| Sqlite.Text tx_id; Sqlite.Text tx_data; Sqlite.Text reversed_tx_data |] ] ->
+        Some { tx_id
+             ; tx_data = Transit_codec.of_string tx_data
+             ; reversed_tx_data = Transit_codec.of_string reversed_tx_data }
+    | [] -> None
+    | _ -> failwith "Invalid graph bootstrap outbox intent"
+
+let clear_bootstrap_outbox db =
+  if has_bootstrap_outbox_table db then
+    Sqlite.exec db ~sql:"delete from sync_bootstrap_outbox where id = 1" ~bind:[||]
+
 (* A pending install is recorded in the journal checkpoint row alongside
    the replacement KVS. Graph open changes it to an anchored checkpoint
    once the separate client-ops database has durably switched generation. *)
 let snapshot_generation_prefix = "snapshot/"
 
 let mark_snapshot_install db ~graph_id ~generation ~t =
+  clear_bootstrap_outbox db;
   write_journal_checkpoint db ~graph_id ~generation:(snapshot_generation_prefix ^ generation) ~t
 
 let pending_snapshot_install db =

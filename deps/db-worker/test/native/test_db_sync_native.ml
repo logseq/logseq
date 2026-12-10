@@ -16575,7 +16575,7 @@ let test_sync_start_ignores_a_remote_graph_with_the_same_name () =
           check "RTC stays unbound when the only match is the graph name"
             (await_task (Sync_client.resolve_start_graph_id test_repo) = None)))
 
-let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
+let with_cloud_bootstrap_repo f =
   preserve_state (fun () ->
       let original_dir = Sys.getenv "LOGSEQ_WORKER_DB_DIR" in
       let directory = Filename.temp_file "logseq-cloud-bootstrap-" "" in
@@ -16589,32 +16589,107 @@ let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
         end else Sys.remove path
       in
       let repo = "logseq_db_cloud-bootstrap-" ^ fresh_uuid () in
-      let with_open opts f =
-        ignore (await_task (Endpoint_lifecycle.create_or_open_db
-          [ Wire.String repo; Wire.kw_map (("close-other-db?", Wire.Bool false) :: opts) ]));
-        Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
-          ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
-      in
-      let page_id = fresh_uuid () in
-      let pending = ref [] in
-      Fun.protect (fun () ->
-          with_open [ "creating-remote-graph?", Wire.Bool true ] (fun display ->
-              check "the pending outbox contains the graph bootstrap"
-                (Sync_client_op.get_pending_local_tx_ids repo () <> []);
-              page_create display "Offline page in a new cloud graph" ~uuid:page_id ();
-              pending := Sync_client_op.get_pending_local_tx_ids repo ();
-              check "the bootstrap and the page are queued" (List.length !pending >= 2));
-          with_open [] (fun display ->
-              let reopened_ids = Sync_client_op.get_pending_local_tx_ids repo () in
-              check "reopen keeps the original bootstrap and the offline page queued"
-                (List.for_all (fun id -> List.mem id reopened_ids) !pending);
-              check "a current bootstrap does not queue the legacy repair ahead of its own schema"
-                (not (List.mem Endpoint_lifecycle.built_in_sync_repair_tx_id reopened_ids));
-              check "the offline page is visible after reopening"
-                (Option.is_some (ent_by_block_uuid (Conn.db display) page_id))))
-        ~finally:(fun () ->
+      Fun.protect (fun () -> f repo) ~finally:(fun () ->
+          Endpoint_lifecycle.close_db_aux repo;
           Unix.putenv "LOGSEQ_WORKER_DB_DIR" original_dir;
           remove_tree directory))
+
+let open_cloud_bootstrap_repo ?before_restore repo opts =
+  Endpoint_lifecycle.create_or_open_db ?before_restore
+    [ Wire.String repo; Wire.kw_map (("close-other-db?", Wire.Bool false) :: opts) ]
+
+let with_open_cloud_bootstrap_repo repo opts f =
+  ignore (await_task (open_cloud_bootstrap_repo repo opts));
+  Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
+    ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
+
+let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let with_open opts f = with_open_cloud_bootstrap_repo repo opts f in
+      let page_id = fresh_uuid () in
+      let pending = with_open [ "creating-remote-graph?", Wire.Bool true ] (fun display ->
+          check "the pending outbox contains the graph bootstrap"
+            (Sync_client_op.get_pending_local_tx_ids repo () <> []);
+          page_create display "Offline page in a new cloud graph" ~uuid:page_id ();
+          let pending = Sync_client_op.get_pending_local_tx_ids repo () in
+          check "the bootstrap and the page are queued" (List.length pending >= 2);
+          pending)
+      in
+      with_open [] (fun display ->
+          let reopened_ids = Sync_client_op.get_pending_local_tx_ids repo () in
+          check "reopen keeps the original bootstrap and the offline page queued"
+            (List.for_all (fun id -> List.mem id reopened_ids) pending);
+          check "a current bootstrap does not queue the legacy repair ahead of its own schema"
+            (not (List.mem Endpoint_lifecycle.built_in_sync_repair_tx_id reopened_ids));
+          check "the offline page is visible after reopening"
+            (Option.is_some (ent_by_block_uuid (Conn.db display) page_id))))
+
+let test_reopen_after_bootstrap_enqueue_fails () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let open_ops () = Sync_client_op.store repo in
+      Sqlite.exec (open_ops ()) ~bind:[||]
+        ~sql:{|create trigger fail_bootstrap_enqueue before insert on client_ops
+               when new.kind = 'tx' begin select raise(abort, 'injected bootstrap failure'); end|};
+      let error = await_error (open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool true ]) in
+      check ("the first open fails at the bootstrap outbox write (" ^ Printexc.to_string error ^ ")")
+        (Regexp.test (Regexp.compile "insert into client_ops.*CONSTRAINT") (Printexc.to_string error));
+      check "the failed write did not enqueue the bootstrap"
+        (Sync_client_op.get_pending_local_tx_ids repo () = []);
+      Sqlite.exec (open_ops ()) ~sql:"drop trigger fail_bootstrap_enqueue" ~bind:[||];
+      with_open_cloud_bootstrap_repo repo [] (fun _ ->
+          check "reopening a seeded graph recovers exactly one bootstrap transaction"
+            (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 1)))
+
+let test_reopen_after_bootstrap_intent_clear_fails () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let before_restore db =
+        Sync_journal_store.create_bootstrap_outbox_table db;
+        Sqlite.exec db ~bind:[||]
+          ~sql:{|create trigger fail_bootstrap_clear before delete on sync_bootstrap_outbox
+                 begin select raise(abort, 'injected bootstrap clear failure'); end|}
+      in
+      let error = await_error
+          (open_cloud_bootstrap_repo ~before_restore repo [ "creating-remote-graph?", Wire.Bool true ]) in
+      check ("the first open fails clearing the graph-side intent (" ^ Printexc.to_string error ^ ")")
+        (Regexp.test (Regexp.compile "delete from sync_bootstrap_outbox.*CONSTRAINT") (Printexc.to_string error));
+      let queued = Sync_client_op.get_pending_local_tx_ids repo () in
+      check "the outbox committed exactly one row before clearing the intent" (List.length queued = 1);
+      let graph = Sqlite.open_db ~path:(Endpoint_lifecycle.db_path repo) in
+      Fun.protect ~finally:(fun () -> Sqlite.close graph) (fun () ->
+          check "the intent records the same transaction ID as the outbox"
+            (Option.map (fun (intent : Sync_journal_store.bootstrap_outbox) -> intent.tx_id)
+               (Sync_journal_store.pending_bootstrap_outbox graph) = List.nth_opt queued 0);
+          Sqlite.exec graph ~sql:"drop trigger fail_bootstrap_clear" ~bind:[||]);
+      with_open_cloud_bootstrap_repo repo [] (fun _ ->
+          check "reopen keeps the original transaction without a duplicate"
+            (Sync_client_op.get_pending_local_tx_ids repo () = queued);
+          let graph = Option.get (Worker_state.sqlite_conn repo) in
+          check "the intent is cleared after recovery"
+            (Sync_journal_store.pending_bootstrap_outbox graph = None)))
+
+let test_bootstrap_seed_and_intent_commit_together () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let before_restore db =
+        Sync_journal_store.create_bootstrap_outbox_table db;
+        Sqlite.exec db ~bind:[||]
+          ~sql:{|create trigger fail_bootstrap_seed before insert on kvs
+                 when exists (select 1 from sync_bootstrap_outbox)
+                 begin select raise(abort, 'injected bootstrap seed failure'); end|}
+      in
+      let error = await_error
+          (open_cloud_bootstrap_repo ~before_restore repo [ "creating-remote-graph?", Wire.Bool true ]) in
+      check ("the first open fails during the graph seed write (" ^ Printexc.to_string error ^ ")")
+        (Regexp.test (Regexp.compile "into kvs.*CONSTRAINT") (Printexc.to_string error));
+      check "the failed graph commit did not enqueue a bootstrap"
+        (Sync_client_op.get_pending_local_tx_ids repo () = []);
+      let graph = Sqlite.open_db ~path:(Endpoint_lifecycle.db_path repo) in
+      Fun.protect ~finally:(fun () -> Sqlite.close graph) (fun () ->
+          check "the seed commit rolled back the graph-side intent"
+            (Sync_journal_store.pending_bootstrap_outbox graph = None);
+          Sqlite.exec graph ~sql:"drop trigger fail_bootstrap_seed" ~bind:[||]);
+      with_open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool true ] (fun _ ->
+          check "retrying graph creation enqueues exactly one bootstrap transaction"
+            (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 1)))
 
 let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
   preserve_state (fun () ->
@@ -17316,7 +17391,13 @@ let () =
         ; Alcotest.test_case "RTC retries lost empty graph creation before connecting" `Quick
             (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:true)
         ; Alcotest.test_case "reopen a new cloud graph with its bootstrap still queued" `Quick
-            test_reopen_a_new_cloud_graph_with_a_pending_bootstrap ] )
+            test_reopen_a_new_cloud_graph_with_a_pending_bootstrap
+        ; Alcotest.test_case "reopen restores a bootstrap after the outbox write failed" `Quick
+            test_reopen_after_bootstrap_enqueue_fails
+        ; Alcotest.test_case "reopen deduplicates bootstrap when clearing its intent failed" `Quick
+            test_reopen_after_bootstrap_intent_clear_fails
+        ; Alcotest.test_case "a failed graph seed rolls back its bootstrap intent" `Quick
+            test_bootstrap_seed_and_intent_commit_together ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits

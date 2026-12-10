@@ -322,6 +322,25 @@ type open_state =
 
 let open_states : (string, open_state) Hashtbl.t = Hashtbl.create 7
 
+let finish_bootstrap_outbox repo db ops intent =
+  Sync_client_op.install_bootstrap_outbox repo ops intent;
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sync_journal_store.clear_bootstrap_outbox db)
+
+let seed_remote_graph repo db ops conn ~tx_meta tx =
+  let report = Db_tx.with_report ~tx_meta (Datascript.db conn) tx in
+  let tx_data, reversed_tx_data = Sync_apply.normalized_local_tx_data report in
+  let intent : Sync_journal_store.bootstrap_outbox =
+    { tx_id = Uuid_gen.uuid ()
+    ; tx_data = Wire.Array tx_data
+    ; reversed_tx_data = Wire.Array reversed_tx_data }
+  in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          Sync_journal_store.write_bootstrap_outbox db intent;
+          ignore (Db_tx.commit_tx_report conn report)));
+  finish_bootstrap_outbox repo db ops intent
+
 let initialize_db ~ensure_open ~before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
@@ -381,6 +400,11 @@ let initialize_db ~ensure_open ~before_restore args =
                   Search_index.truncate_vector_index (Worker_state.vector_index repo);
                   Sync_journal_store.write_durable_checkpoint db ~graph_id ~generation ~t
               | None -> ());
+             let ops = Sync_state.client_ops_conn_opt repo in
+             Option.iter (fun ops ->
+                 Option.iter (finish_bootstrap_outbox repo db ops)
+                   (Sync_journal_store.pending_bootstrap_outbox db))
+               ops;
              let storage = Graph_store.storage db in
              (* cljs get-storage-conn always uses db-schema/schema *)
              let conn =
@@ -418,10 +442,6 @@ let initialize_db ~ensure_open ~before_restore args =
              (match datoms with
               | Some ds -> bootstrap_datoms conn ds
               | None -> ());
-             (* cljs: after client-op/ensure-sqlite-schema!, seed local-tx
-                when creating a remote graph. *)
-             (if creating_remote_graph && Sync_client_op.get_local_tx repo = None
-              then Sync_client_op.update_local_tx repo 0);
              (* cljs ensure-client-ops-cleanup-timer! runs on every open. *)
              ensure_client_ops_cleanup_timer repo;
              (* cljs <create-or-open-db!: on a fresh graph (no initial data,
@@ -468,26 +488,22 @@ let initialize_db ~ensure_open ~before_restore args =
                         | _ -> None)
                      ()
                  in
-                 let seed () =
-                   Datascript.transact_conn conn tx ~tx_meta:[ "initial-db?", Datascript.Bool true ]
-                 in
-                 Some (if creating_remote_graph then
-                         Sync_journal_store.with_durable_write db seed
-                       else seed ())
+                 let tx_meta = [ "initial-db?", Datascript.Bool true ] in
+                 match ops with
+                 | Some ops when creating_remote_graph ->
+                     seed_remote_graph repo db ops conn ~tx_meta tx;
+                     None
+                 | _ ->
+                     let seed () = Datascript.transact_conn conn tx ~tx_meta in
+                     Some (if creating_remote_graph then
+                             Sync_journal_store.with_durable_write db seed
+                           else seed ())
                else None
              in
-             let enqueued_bootstrap =
-               match initial_tx_report, Sync_state.client_ops_conn_opt repo with
-               | Some report, Some ops when creating_remote_graph ->
-                   (* The local seed is needed on reopen. Queue its first
-                      journal entry and the decision to retain the seed together. *)
-                   Sync_journal_store.with_durable_write ops (fun () ->
-                       Sqlite.transaction ops (fun () ->
-                           Sync_apply.handle_local_tx repo report;
-                           Sync_client_op.mark_pending_unapply_done repo));
-                   true
-               | _ -> false
-             in
+             (* The remote seed queues its initial cursor with the outbox.
+                Also support creating a remote graph from an existing or imported graph. *)
+             (if creating_remote_graph && Sync_client_op.get_local_tx repo = None
+              then Sync_client_op.update_local_tx repo 0);
              (* cljs (when-not sync-download-graph?
                 (let [migrate-result (db-migrate/migrate conn)] ...)
                 (transaction-handler/maybe-run-recycle-gc! conn)) — both
@@ -505,10 +521,7 @@ let initialize_db ~ensure_open ~before_restore args =
               end);
              (* cljs (when initial-tx-report (db-sync/handle-local-tx! repo
                 initial-tx-report)). *)
-             (match initial_tx_report with
-              | Some report when not enqueued_bootstrap -> Sync_apply.handle_local_tx repo report
-              | Some _ -> ()
-              | None -> ());
+             Option.iter (Sync_apply.handle_local_tx repo) initial_tx_report;
              (* cljs (db-sync/reconcile-local-checksum! repo conn) — conn
                 stays the server conn for remote graphs (checksums track
                 confirmed state) *)

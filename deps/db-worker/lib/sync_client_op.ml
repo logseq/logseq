@@ -634,6 +634,20 @@ let get_local_tx_entry repo (tx_id : string) : local_tx_entry option =
     | Some r -> Some (row_to_pending_local_tx r)
     | None -> None
 
+let install_bootstrap_outbox repo ops
+    ({ tx_id; tx_data; reversed_tx_data } : Sync_journal_store.bootstrap_outbox) =
+  Sync_journal_store.with_durable_write ops (fun () ->
+      Sqlite.transaction ops (fun () ->
+          if get_local_tx repo = None then update_local_tx repo 0;
+          if row ops "select 1 from client_ops where tx_id = ?" [ text tx_id ] = None then
+            ignore (upsert_local_tx_entry repo ~tx_id
+                      ~outliner_op:None ~undo_redo:(Some "none")
+                      ~forward_outliner_ops:[] ~inverse_outliner_ops:[]
+                      ~inferred_outliner_ops:true ~normalized_tx_data:tx_data
+                      ~reversed_tx_data ());
+          mark_pending_unapply_done repo));
+  Worker_state.drop_pending_local_tx_count repo
+
 let get_pending_local_txs repo ?(limit : int option) () : local_tx_entry list =
   let sql =
     pending_tx_select

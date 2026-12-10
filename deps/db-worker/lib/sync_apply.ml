@@ -2377,7 +2377,7 @@ let remember_insert_ancestors ~before ~after entry =
        | _ -> entry)
   | _ -> entry
 
-let rec enqueue_local_tx_aux repo (tx_report : tx_report) : string option =
+let normalized_local_tx_data (tx_report : tx_report) =
   let normalized =
     normalize_tx_data ~memo:(Db_normalize.create_memo ())
       tx_report.db_after tx_report.db_before tx_report.tx_data
@@ -2388,6 +2388,10 @@ let rec enqueue_local_tx_aux repo (tx_report : tx_report) : string option =
     reverse_tx_data ~memo:(Db_normalize.create_memo ())
       tx_report.db_before tx_report.db_after tx_report.tx_data
   in
+  normalized, reversed_datoms
+
+let rec enqueue_local_tx_aux repo (tx_report : tx_report) : string option =
+  let normalized, reversed_datoms = normalized_local_tx_data tx_report in
   match normalized with
   | [] -> None
   | _ -> (
