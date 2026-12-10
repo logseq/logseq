@@ -15055,6 +15055,29 @@ let test_tuple_digest_matches_cljs_str_format () =
     "keyword value keeps colon" "8abd67ddbbf807ef"
     (checksum_of (digest (u, "block/tags", Keyword "logseq.class/Page")))
 
+let test_normalized_local_tx_preserves_schema_references () =
+  let source = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+  let replica = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+  let page = fresh_uuid () and block = fresh_uuid () in
+  raw_transact_string replica [ wire_map [ "db/ident", kw "local-only/eid" ] ];
+  let report = Option.get (Db_transact.transact source
+      [ wire_map [ "db/id", Wire.Int (-1); "block/uuid", Wire.Uuid page
+                 ; "block/name", Wire.String "new-page"; "block/title", Wire.String "New page" ]
+      ; wire_map [ "block/uuid", Wire.Uuid block; "block/title", Wire.String "New block"
+                 ; "block/page", Wire.Int (-1); "block/parent", Wire.Int (-1)
+                 ; "block/order", Wire.String "a0"; "block/created-at", Wire.Int 1 ] ]
+      [ "outliner-op", Keyword "insert-blocks" ]) in
+  let tx_data, _ = Sync_apply.normalized_local_tx_data report in
+  ignore (Db_transact.transact replica tx_data [ "rtc-tx?", Bool true ]);
+  let replicated = Option.get (ent_by_block_uuid (Conn.db replica) block) in
+  List.iter (fun attr ->
+      let uuid = Option.bind (Ldb.ref_ent replicated attr) (fun entity -> Ldb.uuid_value entity "block/uuid") in
+      Alcotest.(check (option string)) attr (Some page) uuid)
+    [ "block/page"; "block/parent" ];
+  check "the portable transaction preserves checksum inputs"
+    (Db_sync_checksum.recompute_checksum (Conn.db source)
+     = Db_sync_checksum.recompute_checksum (Conn.db replica))
+
 let test_unicode_checksum_matches_cljs_replay () =
   let schema = Datascript.schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
   let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
@@ -17852,7 +17875,9 @@ let test_failed_pull_does_not_confirm_journal_echo () =
 let () =
   Alcotest.run "db-sync-native"
     [ ( "checksum-invariants"
-      , [ Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
+      , [ Alcotest.test_case "normalized-local-tx-preserves-schema-references" `Quick
+            test_normalized_local_tx_preserves_schema_references
+        ; Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
             test_unicode_checksum_matches_cljs_replay
         ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick
             test_checksum_counts_entity_with_two_uuid_datoms
