@@ -552,17 +552,17 @@ let apply_ops claims store broadcast ops outliner_op =
   | Tx_pipeline.Entry_apply_failed (error, _) -> Some (Printexc.to_string error)
   | error -> Some (Printexc.to_string error)
 
-let create_page claims store broadcast title =
+let create_page ?encrypted_name claims store broadcast title =
   let uuid = Index_store.random_uuid () in
   let now = now_ms () in
-  let lower = String.lowercase_ascii title in
+  let name = match encrypted_name with Some value -> value | None -> String.lowercase_ascii title in
   apply_ops claims store broadcast
     [ Entity
         { db_id = Some (Temp_id uuid)
         ; attrs =
             [ "block/uuid", One_value (Uuid uuid)
             ; "block/title", One_value (String title)
-            ; "block/name", One_value (String lower)
+            ; "block/name", One_value (String name)
             ; "block/created-at", One_value (Int64 now)
             ; "block/updated-at", One_value (Int64 now)
             ; "block/tags", One_value (Ref_to (Lookup_ref ("db/ident", Keyword "logseq.class/Page")))
@@ -608,10 +608,11 @@ let ident_ref ident = Ref_to (Ident ident)
 
 let class_tag_values ident = Many_values [ ident_ref ident ]
 
-let create_tag_tx db title =
+let create_tag_tx ?encrypted_name db title =
   let uuid = Index_store.random_uuid () in
   let ident = create_ident db "user.class" title in
   let now = now_ms () in
+  let name = match encrypted_name with Some value -> value | None -> String.lowercase_ascii title in
   uuid, ident,
   Entity
     { db_id = Some (Temp_id uuid)
@@ -619,7 +620,7 @@ let create_tag_tx db title =
         [ "db/ident", One_value (Keyword ident)
         ; "block/uuid", One_value (Uuid uuid)
         ; "block/title", One_value (String title)
-        ; "block/name", One_value (String (String.lowercase_ascii title))
+        ; "block/name", One_value (String name)
         ; "block/tags", class_tag_values "logseq.class/Tag"
         ; "logseq.property.class/extends", One_value (ident_ref "logseq.class/Root")
         ; "block/created-at", One_value (Int64 now)
@@ -665,12 +666,13 @@ let graph_max_order db =
   |> List.filter_map (fun eid -> string_attr db eid "block/order")
   |> List.fold_left (fun best value -> match best with Some current when compare current value >= 0 -> best | _ -> Some value) None
 
-let create_property_tx db title property_type cardinality =
+let create_property_tx ?encrypted_name db title property_type cardinality =
   let uuid = Index_store.random_uuid () in
   let ident = create_ident db "user.property" title in
   let now = now_ms () in
   let cardinality = normalized_cardinality cardinality in
   let order = gen_order_key () in
+  let name = match encrypted_name with Some value -> value | None -> String.lowercase_ascii title in
   uuid, ident,
   Entity
     { db_id = Some (Temp_id uuid)
@@ -678,7 +680,7 @@ let create_property_tx db title property_type cardinality =
         [ "db/ident", One_value (Keyword ident)
         ; "block/uuid", One_value (Uuid uuid)
         ; "block/title", One_value (String title)
-        ; "block/name", One_value (String (String.lowercase_ascii title))
+        ; "block/name", One_value (String name)
         ; "block/tags", class_tag_values "logseq.class/Property"
         ; "logseq.property/type", One_value (Keyword property_type)
         ; "db/index", One_value (Bool true)
@@ -705,6 +707,11 @@ let resolve_property db selector =
   | Some eid ->
     (match first_value db eid "db/ident" with Some (Keyword ident) -> Some ident | _ -> None)
   | None -> None
+
+let resolve_mutable_property db graph_e2ee selector =
+  match resolve_property db selector with
+  | Some ident when graph_e2ee && (ident = "block/title" || ident = "block/name") -> None
+  | result -> result
 
 let rec json_value_of_js db property_ident value =
   match Js.Json.classify value with
@@ -831,10 +838,10 @@ let prepare_property_values db block property_eid property_ident value =
       Some (List.map snd created, List.map (fun (uuid, _) -> Ref_to (Temp_id uuid)) created)
     else None
 
-let set_property_ops db block property_eid property_ident values =
+let set_property_ops ?(reset_existing=true) db block property_eid property_ident values =
   let retract_existing = [ RetractAttr (Entity_id block, property_ident) ] in
   let adds = List.map (fun value -> Add (Entity_id block, property_ident, value)) values in
-  if property_many db property_eid then retract_existing @ adds
+  if property_many db property_eid then (if reset_existing then retract_existing else []) @ adds
   else match values with
     | [ value ] -> retract_existing @ [ Add (Entity_id block, property_ident, value) ]
     | _ -> []
@@ -935,12 +942,24 @@ let rec subtree db root =
   let children = reverse_refs db "block/parent" root in
   root :: List.concat_map (subtree db) children
 
-let delete_ops_for db eid =
+let deletion_ids db eid =
   if page_entity db eid then
     let page_blocks = reverse_refs db "block/page" eid in
-    let all = unique (eid :: List.concat_map (subtree db) page_blocks) in
-    List.map (fun target -> RetractEntity (Entity_id target)) all
-  else [ RetractEntity (Entity_id eid) ]
+    unique (eid :: List.concat_map (subtree db) page_blocks)
+  else [ eid ]
+
+let delete_ops_for db eid =
+  List.map (fun target -> RetractEntity (Entity_id target)) (deletion_ids db eid)
+
+(* a deletion is externally referenced when a block/refs datom pointing at
+   any deleted entity lives on an entity outside the deletion set *)
+let externally_referenced_deletion db eid =
+  let ids = deletion_ids db eid in
+  List.exists
+    (fun id ->
+      reverse_refs db "block/refs" id
+      |> List.exists (fun referrer -> not (List.mem referrer ids)))
+    ids
 
 
 let sorted_children db parent = reverse_refs db "block/parent" parent |> sort_entities db
@@ -1168,6 +1187,43 @@ let valid_text_array object_ =
      | _ -> None)
   | None -> None
 
+
+let encrypted_asset_size size = 27 + 4 * ((size + 16 + 2) / 3)
+
+let valid_encrypted_asset_body text size =
+  let length = String.length text in
+  if length <> encrypted_asset_size size then false
+  else if length < 29 then false
+  else
+    let prefix = String.sub text 0 25 in
+    let valid_prefix =
+      String.sub prefix 0 5 = "[\"~b,"
+      || String.length prefix = 25
+         && String.sub prefix 0 4 = "[\"~b"
+         && (let iv = String.sub prefix 4 16 in
+             String.for_all (fun c ->
+               (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+               || (c >= '0' && c <= '9') || c = '+' || c = '/') iv)
+         && String.sub prefix 20 5 = "\",\"~b"
+    in
+    if not valid_prefix then false
+    else
+      let suffix = String.sub text (length - 2) 2 in
+      if suffix <> "\"]" then false
+      else
+        let cipher = String.sub text 25 (length - 27) in
+        let first_pad = try String.index cipher '=' with Not_found -> String.length cipher in
+        let data_valid =
+          String.for_all (fun c ->
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9') || c = '+' || c = '/' || c = '=') cipher
+        in
+        let padding = String.length cipher - first_pad in
+        data_valid
+        && padding <= 2
+        && String.length cipher mod 4 = 0
+        && 3 * (String.length cipher / 4) - padding = size + 16
+
 let encrypted_package_string value =
   try
     match Transit.of_string value with
@@ -1312,7 +1368,9 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
     (match object_of_body request with
      | Some object_ ->
        (match object_string object_ "title" with
-        | Some title when title <> "" -> create_page claims store broadcast title
+        | Some title when title <> "" ->
+          let encrypted_name = if graph_e2ee then object_string object_ "name" else None in
+          create_page ?encrypted_name claims store broadcast title
         | _ -> error_response 400 "missing title")
      | None -> error_response 400 "missing title")
   | "GET", [ "pages"; page_id ] ->
@@ -1325,8 +1383,16 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
      | Some eid, Some object_ ->
        (match object_string object_ "title" with
         | Some title when title <> "" && entity_exists db eid ->
+          let name_ops =
+            if not (page_entity db eid) then []
+            else if graph_e2ee then
+              (match object_string object_ "name" with
+               | Some name -> [ Add (Entity_id eid, "block/name", String name) ]
+               | None -> [])
+            else [ Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)) ]
+          in
           (match apply_ops claims store broadcast ([ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]
-           @ if page_entity db eid then [ Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)) ] else []) "semantic-update-block" with
+           @ name_ops) "semantic-update-block" with
            | None ->
              let order_field = if kind = "page" then ",\"order\":null" else "" in
              response 200 ("{\"uuid\":" ^ json_string page_id ^ ",\"kind\":" ^ json_string kind ^ ",\"title\":" ^ json_string title ^ order_field ^ "}")
@@ -1336,6 +1402,9 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
   | "DELETE", [ "pages"; page_id ] | "DELETE", [ "blocks"; page_id ] ->
     (match require_uuid page_id with
      | Some eid ->
+       if graph_e2ee && externally_referenced_deletion db eid then
+         error_response 409 "cannot delete a referenced entity from an E2EE graph"
+       else
        (match apply_ops claims store broadcast (delete_ops_for db eid) "delete-blocks" with
         | None -> Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = [] }
         | Some message -> error_response 400 message)
@@ -1427,7 +1496,7 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
      | _ -> error_response 400 "invalid body")
 
   | "PUT", [ "blocks"; block_id; "properties"; property_id ] ->
-    (match require_uuid block_id, resolve_property db property_id, object_of_body request with
+    (match require_uuid block_id, resolve_mutable_property db graph_e2ee property_id, object_of_body request with
      | Some block, Some property_ident, Some object_ ->
        (match Js.Dict.get object_ "value", resolve_entity_selector db property_id with
         | Some value, Some property_eid ->
@@ -1446,7 +1515,7 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
      | _, None, _ -> error_response 400 "property not found"
      | _ -> error_response 400 "invalid body")
   | "DELETE", [ "blocks"; block_id; "properties"; property_id ] ->
-    (match require_uuid block_id, resolve_property db property_id with
+    (match require_uuid block_id, resolve_mutable_property db graph_e2ee property_id with
      | Some block, Some property_ident ->
        (match apply_ops claims store broadcast [ RetractAttr (Entity_id block, property_ident) ] "save-block" with
         | None -> Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = [] }
@@ -1456,6 +1525,11 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
   | "POST", [ "block-properties"; "batch-set" ] ->
     (match object_of_body request with
      | Some object_ ->
+       let reset_existing =
+         match Js.Dict.get object_ "isResetExistingValues" with
+         | Some value -> (match Js.Json.decodeBoolean value with Some flag -> flag | None -> false)
+         | None -> false
+       in
        (match Js.Dict.get object_ "entries" with
         | Some entries_json ->
           (match Js.Json.decodeArray entries_json with
@@ -1469,11 +1543,11 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
                       let property_id = object_string entry_object "property-id" in
                       (match block_id, property_id, Js.Dict.get entry_object "value" with
                        | Some block_id, Some property_id, Some value ->
-                         (match require_uuid block_id, resolve_property db property_id, resolve_entity_selector db property_id with
+                         (match require_uuid block_id, resolve_mutable_property db graph_e2ee property_id, resolve_entity_selector db property_id with
                           | Some block, Some property_ident, Some property_eid ->
                             (match prepare_property_values db block property_eid property_ident value with
                              | Some (value_ops, values) when values <> [] ->
-                               let ops = value_ops @ set_property_ops db block property_eid property_ident values in
+                               let ops = value_ops @ set_property_ops ~reset_existing:reset_existing db block property_eid property_ident values in
                                if ops = [] then None else Some ops
                              | _ -> None)
                           | _ -> None)
@@ -1504,7 +1578,7 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
                     | Some entry_object ->
                       (match object_string entry_object "block-id", object_string entry_object "property-id" with
                        | Some block_id, Some property_id ->
-                         (match require_uuid block_id, resolve_property db property_id with
+                         (match require_uuid block_id, resolve_mutable_property db graph_e2ee property_id with
                           | Some block, Some property_ident -> Some (block, property_ident)
                           | _ -> None)
                        | _ -> None)
@@ -1630,7 +1704,8 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
      | Some object_ ->
        (match object_string object_ "title" with
         | Some title when title <> "" ->
-          let uuid, _, tx = create_tag_tx db title in
+          let encrypted_name = if graph_e2ee then object_string object_ "name" else None in
+          let uuid, _, tx = create_tag_tx ?encrypted_name db title in
           (match apply_ops claims store broadcast [ tx ] "semantic-create-tag" with
            | None -> response 201 ("{\"uuid\":" ^ json_string uuid ^ ",\"title\":" ^ json_string title ^ "}")
            | Some message -> error_response 400 message)
@@ -1675,7 +1750,8 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
           let cardinality = match object_string object_ "cardinality" with Some value -> value | None -> "db.cardinality/one" in
           if not (valid_property_type property_type && valid_cardinality cardinality) then error_response 400 "invalid property schema"
           else
-            let uuid, ident, tx = create_property_tx db title property_type cardinality in
+            let encrypted_name = if graph_e2ee then object_string object_ "name" else None in
+            let uuid, ident, tx = create_property_tx ?encrypted_name db title property_type cardinality in
             (match apply_ops claims store broadcast [ tx ] "upsert-property" with
              | None -> response 201 ("{\"uuid\":" ^ json_string uuid ^ ",\"ident\":" ^ json_string ident ^ ",\"title\":" ^ json_string title ^ ",\"type\":" ^ json_string property_type ^ ",\"cardinality\":" ^ json_string (keyword_name (normalized_cardinality cardinality)) ^ "}")
              | Some message -> error_response 400 message)
@@ -1762,18 +1838,24 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
              Node_buffer.from_base64_string (Buffer.contents compact)
            | _ -> request.body
          in
-         if Node_buffer.length body <> size then error_response 500 "asset upload failed"
-         else
-           let tx = asset_entity_tx db asset_uuid title page_uuid (Some page_uuid) asset_type size checksum in
-           (match apply_ops claims store broadcast (page_ops @ [ tx ]) "create-asset" with
-            | None ->
-              let content_type = match Js.Dict.get request.headers "content-type" with Some value -> value | None -> "application/octet-stream" in
-              Asset_store.put asset_store ~key:(graph_id ^ "/" ^ asset_uuid ^ "." ^ asset_type) ~body ~content_type ~checksum ~asset_type;
-              let fresh = Datascript.conn_db conn in
-              (match lookup_uuid fresh asset_uuid with
-               | Some asset -> response 201 (asset_json fresh asset)
-               | None -> error_response 500 "asset upload failed")
-            | Some message -> error_response 400 message))
+        let finish_upload () =
+          let tx = asset_entity_tx db asset_uuid title page_uuid (Some page_uuid) asset_type size checksum in
+          (match apply_ops claims store broadcast (page_ops @ [ tx ]) "create-asset" with
+           | None ->
+             let content_type = match Js.Dict.get request.headers "content-type" with Some value -> value | None -> "application/octet-stream" in
+             Asset_store.put asset_store ~key:(graph_id ^ "/" ^ asset_uuid ^ "." ^ asset_type) ~body ~content_type ~checksum ~asset_type;
+             let fresh = Datascript.conn_db conn in
+             (match lookup_uuid fresh asset_uuid with
+              | Some asset -> response 201 (asset_json fresh asset)
+              | None -> error_response 500 "asset upload failed")
+           | Some message -> error_response 400 message)
+        in
+        if graph_e2ee then
+          (if valid_encrypted_asset_body (Node_buffer.to_string body) size then
+            finish_upload ()
+          else error_response 400 "invalid encrypted asset body")
+        else if Node_buffer.length body <> size then error_response 500 "asset upload failed"
+        else finish_upload ())
   | "GET", [ "assets"; asset_block_id ] ->
     (match require_uuid asset_block_id with
      | Some asset when asset_entity db asset && not (hidden_entity db asset) ->
