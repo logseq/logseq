@@ -2350,39 +2350,18 @@ let flush_pending repo (client : Sync_state.client) : unit Db_worker_effect.t =
   let online = Sync_state.online () in
   let upload_stopped_state = upload_stopped repo in
   let ready =
-    conn <> None
-    && local_tx = remote_tx
+    local_tx = remote_tx
     && inflight = [] && !(client.upload_request) = None
     && ws_open_state && online
     && not upload_stopped_state
   in
-  if not ready then begin
-    (match conn with
-     | Some _ ->
-         (match pending_tx_rows repo ~limit:1 () with
-          | _ :: _ ->
-              Worker_log.warn "db-sync/flush-pending-skipped"
-                [ "repo", repo
-                ; "local-tx"
-                , (match local_tx with Some t -> string_of_int t | None -> "nil")
-                ; "remote-tx"
-                , (match remote_tx with Some t -> string_of_int t | None -> "nil")
-                ; "inflight", string_of_int (List.length inflight)
-                ; "ws-open", string_of_bool ws_open_state
-                ; "online", string_of_bool online
-                ; "upload-stopped", string_of_bool upload_stopped_state ]
-          | [] -> ())
-     | None ->
-         (match pending_tx_rows repo ~limit:1 () with
-          | _ :: _ ->
-              Worker_log.warn "db-sync/flush-pending-no-conn"
-                [ "repo", repo ]
-          | [] -> ()));
-    Db_worker_effect.pure ()
-  end else
-    match conn with
-    | None -> Db_worker_effect.pure ()
-    | Some conn -> upload_pending_batch repo client conn local_tx
+  match conn with
+  | Some conn when ready -> upload_pending_batch repo client conn local_tx
+  | Some _ -> Db_worker_effect.pure ()
+  | None ->
+      if pending_tx_rows repo ~limit:1 () <> [] then
+        Worker_log.warn "db-sync/flush-pending-no-conn" [ "repo", repo ];
+      Db_worker_effect.pure ()
 
 (* test hook — cljs tests rebind flush-pending! to a no-op to isolate
    message handlers (hello/pull-ok) from the upload path. *)
