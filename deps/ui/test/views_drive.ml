@@ -554,7 +554,7 @@ let grouped_entity_headers (h : (_, _) Shared_scenarios_views.host) ~finish =
       [ "Page"; "Journal"; "High" ];
     if missing_group then
       h.check (name ^ ": missing group placeholder")
-        (has_text (I18n.no_group_value "block/tags"))
+        (has_text (I18n.no_group_value "Tags"))
   in
   let request_flags uuid =
     List.filter_map

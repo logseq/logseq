@@ -136,7 +136,26 @@ let viewport_cold_scan_allocation () =
   check (Printf.sprintf "An unrelated viewport edit allocated %.0f bytes" allocated)
     (allocated < 4096.)
 
+let detached_scrollable_callback () =
+  let store = Lui_store.create () in
+  let nodes = Host_interaction.geometry_nodes () in
+  let dropped = ref [] in
+  let apply ops =
+    let batch = { generation=1; ops } in
+    Lui_store.apply_batch store batch;
+    Host_interaction.update_geometry_nodes
+      ~dropped_scrollable:(fun id -> dropped := id :: !dropped)
+      nodes store batch
+  in
+  apply [CreateNode (1, Scroll); CreateNode (2, Column); InsertChild (1, 2, 0)];
+  apply [DetachSubtree 1];
+  check "Detached scrollable did not report its lifetime drop" (!dropped = [1]);
+  apply [CreateNode (1, Scroll)];
+  apply [DropNode 1];
+  check "Dropped scrollable missed its lifetime drop" (!dropped = [1; 1])
+
 let () =
+  detached_scrollable_callback ();
   let store = Lui_store.create () in
   let nodes = Host_interaction.geometry_nodes () in
   let scan predicate = List.filter (predicate store) (Lui_store.preorder store)
@@ -278,14 +297,18 @@ let incremental_geometry_refresh () =
 let overlay_glyphs () =
   let atlas = Lui_scene.Atlas.create ~bpp:1 ~w:16 ~h:16 in
   let scene = Lui_scene.create ~mask_atlas:atlas ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:16 ~h:16) in
-  let glyph x = { Lui_scene.gx=x; gy=0.; gw=1.; gh=1.; gu=0; gv=0;
-    guw=1; gvh=1; gcolor=Lui_scene.color 0 0 0 255; gwide=0;
-    gcolored=false; gsubpixel=false; gthin=false } in
+  let glyph x =
+    { Lui_scene.gid = Lui_scene.new_glyph_id ()
+    ; gbox = { gx = x; gy = 0.; gw = 1.; gh = 1. }
+    ; gu = 0; gv = 0; guw = 1; gvh = 1
+    ; gcolor = Lui_scene.color 0 0 0 255; gwide = 0
+    ; gcolored = false; gsubpixel = false; gthin = false }
+  in
   scene.glyphs <- [glyph 3.; glyph 2.; glyph 1.];
   Host_interaction.seal_overlay scene;
   let rendered = Array.of_list scene.glyphs in
   check "Overlay glyphs shifted retained text indices"
-    (rendered.(0).gx = 1. && rendered.(1).gx = 2. && rendered.(2).gx = 3.)
+    (rendered.(0).gbox.gx = 1. && rendered.(1).gbox.gx = 2. && rendered.(2).gbox.gx = 3.)
 
 let unconstrained_measure () =
   let memo = Hashtbl.create 2 in
@@ -643,24 +666,30 @@ let () =
   let scene = Lui_scene.create
     ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:32 ~h:32)
     ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:32 ~h:32) in
-  let glyph = {Lui_scene.gx=1.;gy=2.;gw=3.;gh=4.;gu=0;gv=0;guw=3;gvh=4;
-    gcolor=Lui_scene.color 0 0 0 255;gwide=0;gcolored=false;gsubpixel=false;gthin=false} in
+  let glyph =
+    { Lui_scene.gid = Lui_scene.new_glyph_id ()
+    ; gbox = { gx = 1.; gy = 2.; gw = 3.; gh = 4. }
+    ; gu = 0; gv = 0; guw = 3; gvh = 4
+    ; gcolor = Lui_scene.color 0 0 0 255; gwide = 0; gcolored = false
+    ; gsubpixel = false; gthin = false }
+  in
+  let with_gx glyph gx = { glyph with Lui_scene.gbox = { glyph.Lui_scene.gbox with gx } } in
   let draws = ref 0 in
   let draw () =
     incr draws;
     let base = List.length scene.glyphs in
-    scene.glyphs <- {glyph with gx=99.} :: scene.glyphs;
+    scene.glyphs <- with_gx glyph 99. :: scene.glyphs;
     [Lui_scene.Glyphs {gstart=base;gend=base+1;gpaint=Lui_scene.Solid;
       gcolor=glyph.gcolor;gcolor2=glyph.gcolor;ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}] in
   let frame key body =
     scene.glyphs <- body;
     let ops = Host_interaction.overlay_cached cache ~key scene draw in
     check "Cached overlay must preserve the body's glyphs"
-      (List.length scene.glyphs=List.length body+1 && (List.hd scene.glyphs).gx=99.);
+      (List.length scene.glyphs=List.length body+1 && (List.hd scene.glyphs).gbox.gx=99.);
     ops in
   let first = frame 1 [glyph] in
   for _=1 to 100 do
-    check "Cached overlay changed glyph indices" (frame 1 [{glyph with gx=5.}]=first)
+    check "Cached overlay changed glyph indices" (frame 1 [with_gx glyph 5.]=first)
   done;
   check "Pointer repaint must not reshape unchanged metrics on every frame" (!draws=1);
   ignore (frame 2 [glyph]);
@@ -684,16 +713,22 @@ let () =
 
 
 let () =
-  let glyph = {Lui_scene.gx=1.;gy=2.;gw=3.;gh=4.;gu=0;gv=0;guw=3;gvh=4;
-    gcolor=Lui_scene.color 0 0 0 255;gwide=0;gcolored=false;gsubpixel=false;gthin=false} in
+  let glyph =
+    { Lui_scene.gid = Lui_scene.new_glyph_id ()
+    ; gbox = { gx = 1.; gy = 2.; gw = 3.; gh = 4. }
+    ; gu = 0; gv = 0; guw = 3; gvh = 4
+    ; gcolor = Lui_scene.color 0 0 0 255; gwide = 0; gcolored = false
+    ; gsubpixel = false; gthin = false }
+  in
+  let with_gx glyph gx = { glyph with Lui_scene.gbox = { glyph.Lui_scene.gbox with gx } } in
   let exercise body budget =
     let scene = Lui_scene.create
       ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:32 ~h:32)
       ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:32 ~h:32) in
     let cache = Host_interaction.overlay_cache () in
-    let stable = List.init 999 (fun index -> {glyph with gx=float index}) in
+    let stable = List.init 999 (fun index -> with_gx glyph (float index)) in
     let variants = Array.init 2 (fun index ->
-      ({glyph with gx=float (1000+index)} :: stable) @ body) in
+      (with_gx glyph (float (1000+index)) :: stable) @ body) in
     let frame sample =
       scene.glyphs <- body;
       ignore (Host_interaction.overlay_cached cache ~key:sample scene (fun () ->
@@ -708,7 +743,7 @@ let () =
       (allocated <= budget);
     check "Sampled overlay lost its body or reordered glyphs"
       (scene.glyphs = variants.(0));
-    let replacement = [{glyph with gx=(-5.)}; glyph] in
+    let replacement = [with_gx glyph (-5.); glyph] in
     scene.glyphs <- replacement;
     ignore (Host_interaction.overlay_cached cache ~key:100 scene (fun () ->
       failwith "A changed body reshaped an unchanged overlay"));

@@ -242,8 +242,49 @@ let () =
        obj ["kind", str "link"; "text", str "Page"; "target", obj ["kind", str "page"; "name", str "Page"]];
        obj ["kind", str "image"; "url", str "asset:one.png"; "alt", str "one"];
      |]]) true;
+  check_decode "rich text highlighted run"
+    (obj ["type", str "rich-text"; "runs", Json.Array [|
+       obj ["kind", str "text"; "text", str "tag"; "background", str "#fff8c5"];
+     |]]) true;
+  check_decode "rich text invalid highlight rejected"
+    (obj ["type", str "rich-text"; "runs", Json.Array [|
+       obj ["kind", str "text"; "text", str "tag"; "background", str "yellow;evil"];
+     |]]) false;
+  check_decode "video media valid"
+    (obj ["type", str "media"; "kind", str "video"; "url", str "https://example.com/a.mp4";
+       "width", num 376.; "height", num 196.]) true;
+  check_decode "audio media valid"
+    (obj ["type", str "media"; "kind", str "audio"; "url", str "https://example.com/a.mp3"]) true;
+  check_decode "media kind rejected"
+    (obj ["type", str "media"; "kind", str "iframe"; "url", str "https://example.com/a.mp4"]) false;
+  check_decode "media javascript url rejected"
+    (obj ["type", str "media"; "kind", str "video"; "url", str "javascript:alert(1)"]) false;
+  check_decode "media fractional dimension rejected"
+    (obj ["type", str "media"; "kind", str "video"; "url", str "https://example.com/a.mp4"; "width", num 1.5]) false;
   check_decode "kanban-specific rich text name rejected"
     (obj ["type", str "kanban-rich-text"; "runs", Json.Array [||]]) false;
+  check_decode "canvas pencil cursor valid"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "cursor", str "pencil"]) true;
+  check_decode "canvas rejects unknown cursor"
+    (obj ["type", str "canvas"; "children", Json.Array [||]; "cursor", str "crosshair"]) false;
+  check_decode "row layout props valid"
+    (obj ["type", str "row"; "paddingHorizontal", num 24.; "paddingVertical", num 8.;
+       "main", str "center"; "widthViewport", num 1.; "heightViewport", num 0.5;
+       "flexWrap", Json.Bool true; "children", Json.Array [||]]) true;
+  check_decode "column layout props valid"
+    (obj ["type", str "column"; "paddingHorizontal", num 24.; "paddingVertical", num 8.;
+       "main", str "space-between"; "widthViewport", num 0.5; "heightViewport", num 1.;
+       "children", Json.Array [||]]) true;
+  check_decode "row rejects invalid main alignment"
+    (obj ["type", str "row"; "main", str "middle"; "children", Json.Array [||]]) false;
+  check_decode "row rejects fractional horizontal padding"
+    (obj ["type", str "row"; "paddingHorizontal", num 1.5; "children", Json.Array [||]]) false;
+  check_decode "column rejects zero viewport width"
+    (obj ["type", str "column"; "widthViewport", num 0.; "children", Json.Array [||]]) false;
+  check_decode "row rejects non-boolean flexWrap"
+    (obj ["type", str "row"; "flexWrap", str "yes"; "children", Json.Array [||]]) false;
+  check_decode "column rejects row-only flexWrap"
+    (obj ["type", str "column"; "flexWrap", Json.Bool true; "children", Json.Array [||]]) false;
   check_decode "row shrink valid"
     (obj ["type", str "row"; "shrink", num 0.; "children", Json.Array [||]]) true;
   check_decode "row shrink negative rejected"

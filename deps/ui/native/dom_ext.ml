@@ -444,11 +444,21 @@ let query_selector_all_scoped ~(scope : element) ~(els : element list)
    selector engine works unchanged. *)
 (* Injected by the native host at startup: render a page/block subtree
    offscreen and return (png bytes, width, height). *)
-type export_target = [ `Page | `Block of string ]
+type export_target =
+  [ `Page
+  | `Page_uuid of string
+  | `Block of string
+  | `Blocks of string list ]
 
 let export_png_hook
     : (export_target -> transparent:bool -> (string * int * int) option) ref =
   ref (fun _ ~transparent:_ -> None)
+
+type export_pdf_page_size = A4_pdf | Letter_pdf
+
+let export_pdf_hook
+    : (export_target -> page_size:export_pdf_page_size -> string option) ref =
+  ref (fun _ ~page_size:_ -> None)
 
 let doc_elements_provider : (unit -> Js.Json.t list) ref =
   ref (fun () -> [])

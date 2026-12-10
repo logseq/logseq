@@ -902,7 +902,22 @@ let gallery_cover ~width ~height (value : W.t) : t =
                  (Signal.value ready)])))
   | _ -> spacer []
 
+
+(* Plugin declarative media on web hosts is the browser's own controls-bearing
+   media element. Native hosts substitute their host-owned player through the
+   same entry point. *)
+let plugin_media_element ~is_video ~source ~width ~height : t =
+  let tag = if is_video then "video" else "audio" in
+  dom ~tag ~attrs:[ "controls", ""; "src", source; "preload", "metadata" ]
+    ~ext_props:
+      [ "src", Lui_protocol.StringValue source
+      ; "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
+      ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height)
+      ; "mute-control", Lui_protocol.BoolValue true ]
+    []
+
 (* ---------- command hookup ---------- *)
+
 
 (* Inline references reuse the asset renderers through a boot-time hook. *)
 let install () =

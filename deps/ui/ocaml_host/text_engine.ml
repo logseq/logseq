@@ -78,6 +78,19 @@ type font_cache = {
   mutable font_stamp : (Lui_store.t * int * int) option;
 }
 
+(* Semantic text parallel to the raster glyph stream. Vector exporters
+   consume these events instead of trying to invert atlas bitmaps. The
+   font handle is the exact shaped platform font; coordinates are device
+   pixels in the scene's top-left coordinate space. *)
+type vector_text_event = {
+  vt_group : int;
+  vt_x : float;
+  vt_baseline : float;
+  vt_text : string;
+  vt_font : Lui_text.font;
+  vt_color : color;
+}
+
 type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
@@ -99,6 +112,9 @@ type t = {
   mutable input_visible : bool;
   mutable input_next : float option;
   mutable input_pan : float;
+  mutable vector_text_capture : bool;
+  mutable vector_text_group : int;
+  mutable vector_text_events : vector_text_event list;
 }
 
 let create_with_coverage ~coverage ~scene ~scale ~store =
@@ -109,9 +125,24 @@ let create_with_coverage ~coverage ~scene ~scale ~store =
     flow_bodies = Hashtbl.create 4; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
-    input_next = None; input_pan = 0. }
+    input_next = None; input_pan = 0.; vector_text_capture = false;
+    vector_text_group = 0; vector_text_events = [] }
 
 let create = create_with_coverage ~coverage:(fun () -> Host_platform.Grayscale)
+
+let start_vector_text_capture t =
+  t.vector_text_capture <- true;
+  t.vector_text_group <- 0;
+  t.vector_text_events <- []
+
+let vector_text_events t = List.rev t.vector_text_events
+
+let begin_vector_text_group t =
+  t.vector_text_group <- t.vector_text_group + 1;
+  t.vector_text_events
+
+let rollback_vector_text_group t checkpoint =
+  t.vector_text_events <- checkpoint
 
 let editable_text store id =
   match Lui_store.kind store id with
@@ -479,13 +510,15 @@ let emit_glyph t scene ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
      Clamping to this pixel's last slot shifts those glyphs left. *)
   let slot = int_of_float ((pen -. ix) *. float n +. 0.5) in
   let ix = ix +. float (slot / n) and sub = slot mod n in
-  match slot_of t font gid sub (shade_of fg) scale scene with
+  let found = slot_of t font gid sub (shade_of fg) scale scene in
+  match found with
   | None -> false
   | Some s ->
     let gl =
-      { gx = ix +. float s.sl_left;
-        gy = baseline +. g_y *. scale +. float s.sl_top;
-        gw = float s.sl_w; gh = float s.sl_h;
+      { gid = Lui_scene.new_glyph_id ();
+        gbox = { gx = ix +. float s.sl_left;
+          gy = baseline +. g_y *. scale +. float s.sl_top;
+          gw = float s.sl_w; gh = float s.sl_h };
         gu = s.sl_x; gv = s.sl_y;
         guw = s.sl_w; gvh = s.sl_h;
         gcolor = fg; gwide = 0;
@@ -802,7 +835,8 @@ let text_layout t id (r : Lui_scene.rect) s =
       text_fit_width w' /. scale
     | _ -> 0.
   in
-  let layout = Lui_text.Cache.layout (layout_cache t id) font s ~width:wrap_w
+  let cache = layout_cache t id in
+  let layout = Lui_text.Cache.layout cache font s ~width:wrap_w
     ?line_height:(cached_line_height t store id) in
   (* Vertical centering inside the node's rect, device pixels. *)
   let text_h = layout.lay_height *. scale in
@@ -886,12 +920,69 @@ let wrapped_title_final_row t id rect ~rect_of =
 let trailing_row_hit ~x ~y (row : Lui_scene.rect) =
   y >= row.y && y < row.y +. row.h && x >= row.x +. row.w
 
+let color_of_packed packed =
+  { r = (packed lsr 24) land 0xff
+  ; g = (packed lsr 16) land 0xff
+  ; b = (packed lsr 8) land 0xff
+  ; a = packed land 0xff }
+
+(* Emit one selectable run at the visual position of its first shaped
+   glyph. The PDF backend reshapes the run with the same CoreText font;
+   glyph-level PDF positioning is a possible refinement, not required for
+   the common unclustered Latin/CJK runs. *)
+let emit_vector_text_run t ~scale ~line_x ~baseline source (run : Lui_text.run) color_of_cluster =
+  if t.vector_text_capture && Array.length run.glyphs > 0 && not run.rinline then begin
+    let len = String.length source in
+    let start = max 0 (min len run.start) in
+    let stop = max start (min len run.stop) in
+    if stop > start then begin
+      let first = run.glyphs.(0) in
+      let color =
+        match run.rcolor with
+        | Some packed -> color_of_packed packed
+        | None -> color_of_cluster first.cluster
+      in
+      let event =
+        { vt_group = t.vector_text_group
+        ; vt_x = line_x +. first.x *. scale
+        ; vt_baseline = baseline
+        ; vt_text = String.sub source start (stop - start)
+        ; vt_font = run.font
+        ; vt_color = color }
+      in
+      t.vector_text_events <- event :: t.vector_text_events
+    end
+  end
+
 let wrapped_title_end_hit t id rect ~rect_of ~x ~y =
   Option.map (trailing_row_hit ~x ~y) (wrapped_title_final_row t id rect ~rect_of)
 
 let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
-  Option.map (fun (body,layout,(rect:Lui_scene.rect)) ->
+  let vector_checkpoint = begin_vector_text_group t in
+  match shaped_flow_in_rect t id rect with
+  | None -> None
+  | Some (body,layout,(rect:Lui_scene.rect)) ->
     let scene=t.scene () and scale=t.scale () and store=t.store () in
+    let fallback_fg = Lui_paint.text_fg ctx store id in
+    let foreground_memo = Hashtbl.create 8 in
+    let rec flow_foreground node =
+      if node = id then None
+      else match Hashtbl.find_opt foreground_memo node with
+      | Some result -> result
+      | None ->
+        let state = Lui_paint.effective_state ctx.Lui_paint.hooks store node in
+        let direct = Lui_paint.node_foreground ctx.Lui_paint.hooks store node state in
+        let result =
+          match direct with
+          | Some _ -> direct
+          | None ->
+            (match Lui_store.parent store node with
+             | Some parent when parent <> node -> flow_foreground parent
+             | _ -> None)
+        in
+        Hashtbl.replace foreground_memo node result;
+        result
+    in
     let piece_color cluster =
       let pieces=body.flow_pieces in
       let rec find lo hi =
@@ -900,13 +991,20 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
         let piece=pieces.(mid) in
         if cluster<piece.piece_lo then find lo (mid-1)
         else if cluster>=piece.piece_hi then find (mid+1) hi
-        else Some (Lui_paint.text_fg ctx store piece.piece_node) in
-      find 0 (Array.length pieces-1) in
+        else Some piece in
+      match find 0 (Array.length pieces-1) with
+      | None -> None
+      | Some piece ->
+        Some (match flow_foreground piece.piece_node with
+          | Some color -> color
+          | None -> fallback_fg) in
     let backgrounds=List.concat_map (fun range ->
       if not range.range_visible || range.range_object<>None
          || range.range_projection.flow_lo=range.range_projection.flow_hi then [] else
       let state=Lui_paint.effective_state ctx.Lui_paint.hooks store range.range_node in
       let style=Lui_paint.resolve_style store range.range_node state in
+      if style.Lui_paint.rs_background=None && style.Lui_paint.rs_border=None
+         && style.Lui_paint.rs_shadow=None then [] else
       List.concat_map (fun (r:Lui_text.rect) ->
         Lui_paint.box_ops ctx store range.range_node style
           {Lui_scene.x=rect.x+.r.rx*.scale;y=rect.y+.r.ry*.scale;
@@ -955,18 +1053,49 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
     let first=List.length scene.glyphs in
     Array.iter (fun (line:Lui_text.line_layout) ->
       let baseline = Float.round (rect.y +. line.ll_baseline *. scale) in
-      Array.iter (fun (run:Lui_text.run) -> if not run.rinline then
+      Array.iter (fun (run:Lui_text.run) -> if not run.rinline then begin
+        emit_vector_text_run t ~scale ~line_x:rect.x ~baseline
+          (Lui_text.span_text body.flow_spans) run
+          (fun cluster -> Option.value (piece_color cluster) ~default:fg);
         Array.iter (fun (glyph:Lui_text.glyph) ->
-          Option.iter (fun fg -> ignore (emit_glyph t scene ~scale ~pen:(rect.x+.glyph.x*.scale) ~baseline
-            ~font:run.font ~gid:glyph.id ~g_y:glyph.y ~fg)) (piece_color glyph.cluster)) run.glyphs)
+          (match piece_color glyph.cluster with
+          | None -> ()
+          | Some fg ->
+            let pen = rect.x +. glyph.x *. scale in
+            let ix = Float.floor pen in
+            let n = Lui_text.subpixel_positions ~scale run.font in
+            let subpixel = int_of_float ((pen -. ix) *. float n +. 0.5) in
+            let ix = ix +. float (subpixel / n) and sub = subpixel mod n in
+            (match slot_of t run.font glyph.id sub (shade_of fg) scale scene with
+             | None -> ()
+             | Some slot ->
+               let gl =
+                 { Lui_scene.gid = Lui_scene.new_glyph_id ();
+                   gbox = { gx = ix +. float slot.sl_left;
+                     gy = baseline +. glyph.y *. scale +. float slot.sl_top;
+                     gw = float slot.sl_w; gh = float slot.sl_h };
+                   gu = slot.sl_x; gv = slot.sl_y;
+                   guw = slot.sl_w; gvh = slot.sl_h;
+                   gcolor = fg; gwide = 0;
+                   gcolored = slot.sl_colored;
+                   gsubpixel = slot.sl_subpixel; gthin = false }
+               in
+               scene.glyphs <- gl :: scene.glyphs))) run.glyphs
+      end)
         line.ll_line.runs) layout.lay_lines;
     let last=List.length scene.glyphs in
-    if first=last then backgrounds @ objects else backgrounds @ objects @
-      [Glyphs {gstart=first;gend=last;gpaint=Solid;gcolor=fg;gcolor2=fg;
-        ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}] @ decorations)
-      (shaped_flow_in_rect t id rect)
+    let ops =
+      if first=last then begin
+        rollback_vector_text_group t vector_checkpoint;
+        backgrounds @ objects
+      end else backgrounds @ objects @
+        [Glyphs {gstart=first;gend=last;gpaint=Solid;gcolor=fg;gcolor2=fg;
+          ggradient=(0.,0.,0.,0.);gwide2=0;gopacity=1.}] @ decorations
+    in
+    Some ops
 
 let text_ops ?ink_at t id r fg s =
+  let vector_checkpoint = begin_vector_text_group t in
   let scene = t.scene () in
   let scale = t.scale () in
   let store = t.store () in
@@ -992,7 +1121,12 @@ let text_ops ?ink_at t id r fg s =
          | Ta_end -> x0 +. Float.max 0. (w' -. l.width *. scale)
        in
        Array.iter
-         (fun (run : Lui_text.run) -> if not run.rinline then
+         (fun (run : Lui_text.run) -> if not run.rinline then begin
+            emit_vector_text_run t ~scale ~line_x:lx ~baseline s run
+              (fun cluster ->
+                match ink_at with
+                | Some color -> color cluster
+                | None -> fg);
             Array.iter
               (fun (g : Lui_text.glyph) ->
                  let fg = match ink_at with
@@ -1003,12 +1137,15 @@ let text_ops ?ink_at t id r fg s =
                    (emit_glyph t scene ~scale
                       ~pen:(lx +. g.x *. scale)
                       ~baseline ~font:run.font ~gid:g.id ~g_y:g.y ~fg))
-              run.glyphs)
+              run.glyphs
+          end)
          l.runs)
     lines;
   let gend = List.length scene.glyphs in
-  if gend = gstart then []
-  else
+  if gend = gstart then begin
+    rollback_vector_text_group t vector_checkpoint;
+    []
+  end else
     [ Glyphs
         { gstart; gend; gpaint = Solid;
           gcolor = fg; gcolor2 = fg; ggradient = (0., 0., 0., 0.);

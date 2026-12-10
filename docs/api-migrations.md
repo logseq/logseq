@@ -1,5 +1,18 @@
 # Plugin API Migrations
 
+## Portable surface layout and pen cursor primitives
+
+Declarative plugin `row` and `column` nodes accept optional directional
+padding (`paddingHorizontal`, `paddingVertical`), main-axis alignment
+(`main: "start" | "center" | "end" | "space-between"`), and viewport-relative
+dimensions (`widthViewport`, `heightViewport`, fractions greater than 0 and at
+most 1). Rows additionally accept `flexWrap: true`. Canvas nodes accept
+`cursor: "pencil"` for host-owned drawing affordances. All properties are
+additive and optional; existing plugin trees need no migration. For example,
+a drawing toolbar can use
+`ui.row({ widthViewport: 1, main: "center", flexWrap: true }, children)` and a
+drawing surface can use `ui.canvas({ cursor: "pencil", children })`.
+
 ## Graph view removal
 
 The unimplemented graph-view surface has been removed from the LUI application:
@@ -11,12 +24,11 @@ surface. Existing graph data remains unchanged.
 
 ## Plugin hover and rendered-image capabilities
 
-`linkHover` subscriptions now require the plugin's `graph_read` capability in
-addition to subscribing to the event. Hover payloads contain link URLs and
-labels from graph content, so hosts reject subscriptions from plugins without
-that read capability. Plugins that already declare `graph_read` do not need
-migration; plugins that only displayed hover UI must add the capability to
-their manifest.
+`linkHover` subscriptions no longer require any capability beyond the event
+subscription itself. Hover payloads carry only the gesture phase, the anchor
+URL and rendered label text, and viewport geometry — no graph data beyond what
+the reader already sees on screen, the same exposure class as macro-render
+occurrences. Plugins do not need to declare `graph_read` for hover UI.
 
 Remote images emitted by plugin render trees are fetched with the same domain
 and private-network policy validated by the host. A private-address image is
@@ -1363,3 +1375,19 @@ accepts optional integer `maxWidth` alongside `width`, `height`, and `shrink`.
 width and does not force expansion. Older hosts reject nodes containing
 `maxWidth`, so plugins that must support them should omit the field or provide
 a fallback tree.
+
+## Portable plugin media playback and highlighted inline text
+
+The portable declarative UI wire contract now accepts a `media` node with
+`kind: "audio" | "video"`, an http(s) `url`, and optional integer `width` and
+`height`. The node uses the same network-capability authorization as remote
+images. The host owns the platform media element, playback controls, codec
+support and failure presentation; plugins cannot supply markup, scripts, or
+imperative player controls. Older hosts reject `media` as an unknown node type,
+so plugins that must support them need a click-through fallback tree.
+
+Inline `rich-text` text runs also accept optional `background` using the same
+color validation as container backgrounds. It represents host-rendered inline
+highlighting (for example a matched search term) rather than a general HTML
+style channel. Older hosts reject runs containing `background`; omit the field
+when targeting them.

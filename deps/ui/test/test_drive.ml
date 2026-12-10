@@ -1790,8 +1790,11 @@ let test_journal_splice_row_level () =
   (* Keyed ranges append the new root, then place it with one MoveChild. *)
   (* Typed block-shell padding adds one bounded row patch on web; keyed
      insertion still does not remount surrounding rows. *)
+  (* The bullet-threading elbow adds a bounded per-row cost: one
+     positioning prop on the control row plus the reactive connector
+     child, +4 patches for the inserted row (201 -> 205 measured). *)
   check "journal row-insert splice stays bounded"
-    (insert_ops > 0 && insert_ops <= 202);
+    (insert_ops > 0 && insert_ops <= 210);
   check "inserted row mounted" (find_block "j9" <> None);
   eq "surrounding rows survive insert splice"
     (block_row_ids [ "j1"; "j2"; "j2c"; "j4"; "j5"; "j6"; "j7"; "j8" ])

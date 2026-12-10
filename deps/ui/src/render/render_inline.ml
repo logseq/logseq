@@ -1896,9 +1896,26 @@ let rec hiccup_node ?(data_attrs = []) spec rest =
     Some
       (if tag = "img" then hiccup_img_el ~cls ~attrs
        else
+         let media_ext_props =
+           if tag <> "audio" && tag <> "video" then []
+           else begin
+             let style = Option.value (List.assoc_opt "style" attrs) ~default:"" in
+             (* Raw media elements are replaced elements in HTML. The native
+                host has no browser default object size, so without explicit
+                dimensions an audio element collapses to zero height and its
+                controls vanish both interactively and in export. *)
+             let fallback_width, fallback_height =
+               if tag = "audio" then 300, 32 else 300, 150 in
+             let width = Option.value (hiccup_dimension attrs style "width") ~default:fallback_width in
+             let height = Option.value (hiccup_dimension attrs style "height") ~default:fallback_height in
+             [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
+             ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
+           end
+         in
          let ext_props =
-           if data_attrs = [] then []
-           else [ "data-attrs", Lui_protocol.StringValue (Lui_protocol.data_attrs_encode data_attrs) ] in
+           (if data_attrs = [] then []
+            else [ "data-attrs", Lui_protocol.StringValue (Lui_protocol.data_attrs_encode data_attrs) ])
+           @ media_ext_props in
          D.el ~tag ~style_class:cls ~attrs ~ext_props
            (List.concat_map hiccup_child rest))
 

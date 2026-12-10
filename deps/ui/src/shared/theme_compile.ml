@@ -685,6 +685,17 @@ let compile_mode mode document tree =
     ; "--lx-text-page", t.page_text_size; "--lx-text-title", t.page_title_size
     ]
   in
+  (* Opt-in scalar tokens without a base-generation value: the variable
+     exists only when the theme document defines it, so consumers reference
+     it through a var() fallback chain that costs nothing for themes that
+     never set the token. *)
+  let opt_in_vars =
+    [ "typography.sidebarItem.size", "--lx-sidebar-item-size" ]
+    |> List.filter_map (fun (path, name) ->
+        match optional_length tree path with
+        | Some value -> Some (name, value)
+        | None -> None)
+  in
   Ok
     ( { base with
         colors = c
@@ -692,7 +703,7 @@ let compile_mode mode document tree =
       ; editor = e
       ; scene
       ; components = Ui_theme.components c
-      ; vars = base.vars @ canonical
+      ; vars = base.vars @ canonical @ opt_in_vars
       ; palette_overrides = List.rev !palette
       } )
 

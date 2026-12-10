@@ -165,12 +165,12 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
   | "block/left" | "block/refs" | "block/path-refs" | "block/link"
   | "block/format" | "block/properties" | "block/properties-order"
   | "block/properties-text-values" | "block/pre-block?" | "block/order"
-  | "block/collapsed?" | "block/created-at" | "block/updated-at" -> None
+  | "block/collapsed?" | "block/created-at" | "block/updated-at"
+  | "block/page" -> None
   | "block/tags" ->
       Some
         { (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
           V.c_many = true }
-  | "block/page" -> Some (page_column ())
   | "block/journal-day" ->
       let fallback = titleize_ident ident in
       Some
@@ -193,6 +193,22 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
             (builtin_column ident
                (I.built_in_display_title ~ident ~fallback ())
                "default" ()))
+
+let sort_query_columns cols =
+  let order (c : V.column) =
+    match c.V.c_prop with
+    | Some p -> W.get p "block/order"
+    | None -> None
+  in
+  List.stable_sort
+    (fun a b ->
+       match order a, order b with
+       | None, None -> 0
+       | None, Some _ -> -1
+       | Some _, None -> 1
+       | Some (W.String left), Some (W.String right) -> String.compare left right
+       | Some _, Some _ -> 0)
+    cols
 
 let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list =
   let s = match state with Some s -> s | None -> V.get inst in
@@ -228,7 +244,7 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   | V.KQuery _ ->
       (* cljs get-query-columns: build-columns over view-data :properties
          (idents); created/updated only when pulled for advanced queries *)
-      let qcols = List.filter_map (column_of_ident s) s.V.query_idents in
+      let qcols = sort_query_columns (List.filter_map (column_of_ident s) s.V.query_idents) in
       let tail =
         if s.V.is_advanced then []
         else [ (created_column ()); (updated_column ()) ]
@@ -1889,6 +1905,39 @@ let foldable inst ~key ~title ~(body : t) : t =
          (fun (s : V.vstate) -> V.Sset.mem key s.V.collapsed_groups)
          (Signal.value (inst.V.st)))
   in
+  let render_content =
+    Signal.state ctx.Lui_ui.ui_scheduler
+      (not (V.Sset.mem key (V.get inst).V.collapsed_groups))
+  in
+  let collapse_timer = ref None in
+  let clear_collapse_timer () =
+    match !collapse_timer with
+    | Some id ->
+        Ui_services.timers_clear_timeout id;
+        collapse_timer := None
+    | None -> ()
+  in
+  Signal.on_dispose ctx.Lui_ui.ui_scope clear_collapse_timer;
+  let sync_render_content collapsed =
+    clear_collapse_timer ();
+    if not collapsed then Signal.set render_content true
+    else if Ui_services.env_css_animations () then
+      collapse_timer :=
+        Some
+          (Ui_services.timers_timeout
+             (fun () ->
+               collapse_timer := None;
+               Signal.set render_content false;
+               Runtime.flush ())
+             200)
+    else begin
+      Signal.set render_content false;
+      Runtime.flush ()
+    end
+  in
+  ignore
+    (Signal.own ctx.Lui_ui.ui_scope
+       (Signal.subscribe ~emit_initial:false collapsed_sig sync_render_content));
   (column ~grow:1.
     [ row ~style_class:"ls-foldable-title content"
         ~on_pointer_enter:(fun _ -> Signal.set hovered true; Runtime.flush ())
@@ -1943,7 +1992,7 @@ let foldable inst ~key ~title ~(body : t) : t =
            [ box ~style_class:"ls-foldable-content-inner" ~grow:1.
                ~transition:
                  "opacity 0.2s ease-in-out, transform 0.2s ease-in-out"
-               [ body ] ]) ]))
+               [ if_ ~test:(Signal.value render_content) body ] ]) ]))
 
 (* the worker encodes a nil group value as {:kind :empty} *)
 let empty_group_value gv =
@@ -1954,7 +2003,13 @@ let empty_group_value gv =
 
 let group_title inst s gv =
   let missing_group () =
-    I.no_group_value (Option.value s.V.group_by ~default:"")
+    let ident = Option.value s.V.group_by ~default:"" in
+    let title =
+      match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
+      | Some c when c.V.c_name <> "" -> c.V.c_name
+      | _ -> ident
+    in
+    I.no_group_value title
   in
   let gv = if empty_group_value gv then W.Nil else gv in
   match Wr.group_value_uuid gv with
@@ -2213,49 +2268,47 @@ let render_list ?list_row_prefix inst s : t =
       ref_vlist inst ~paginate:more ~item_extent:44.
         (ref_grouped_list_lines inst s gs)
   | Wr.VGroupedList gs ->
-      (* cljs renders each partition as a foldable whose title carries
-         the page-ref link (caret + page name); the groups wrapper draws
-         master's .border-t.pt-2.gap-2 above the partition list *)
       let last_i = List.length gs - 1 in
       column ~gap:8
         ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
-        (List.concat
-           (List.mapi
-              (fun i g ->
-                let last_j = List.length g.Wr.glparts - 1 in
-                List.mapi
-                  (fun j (buuid, rows) ->
-                    (* partition header = breadcrumb of the first row
-                       block with show-page? false — the parent chain
-                       minus the block itself, i.e. its containing page
-                       name *)
-                    let pname =
-                      match rows with
-                      | u :: _ -> (
-                          match Hashtbl.find_opt s.V.blocks u with
-                          | Some blk ->
-                              Option.value
-                                (Decode.block_of_wire blk).Model.block_page_name
-                                ~default:(row_title s buuid)
-                          | None -> row_title s buuid)
-                      | [] -> row_title s buuid
-                    in
-                    foldable inst
-                      ~key:("g" ^ string_of_int i ^ "-" ^ string_of_int j)
-                      ~title:
-                        (link
-                           ~url:
-                             ("#/page/"
-                              ^ Ui_services.uri_encode_component pname)
-                           ~target:`self_ ~style_class:"page-ref"
-                           ~text:pname [])
-                      ~body:
-                        (box ~margin_left:(-8) ~margin_top:4
-                           [ list_stream ?list_row_prefix
-                               ~paginate:(more && i = last_i && j = last_j)
-                               inst rows ]))
-                  g.Wr.glparts)
-              gs))
+        (List.mapi
+           (fun i g ->
+             let last_j = List.length g.Wr.glparts - 1 in
+             foldable inst ~key:("g" ^ string_of_int i)
+               ~title:
+                 (box ~margin_top:8 ~margin_bottom:8
+                    [ table_group_heading inst s g.Wr.glv ])
+               ~body:
+                 (Logseq_el.fragment
+                    (List.mapi
+                       (fun j (buuid, rows) ->
+                         let pname =
+                           match rows with
+                           | u :: _ -> (
+                               match Hashtbl.find_opt s.V.blocks u with
+                               | Some blk ->
+                                   Option.value
+                                     (Decode.block_of_wire blk).Model.block_page_name
+                                     ~default:(row_title s buuid)
+                               | None -> row_title s buuid)
+                           | [] -> row_title s buuid
+                         in
+                         foldable inst
+                           ~key:("g" ^ string_of_int i ^ "-" ^ string_of_int j)
+                           ~title:
+                             (link
+                                ~url:
+                                  ("#/page/"
+                                   ^ Ui_services.uri_encode_component pname)
+                                ~target:`self_ ~style_class:"page-ref"
+                                ~text:pname [])
+                           ~body:
+                             (box ~margin_left:(-8) ~margin_top:4
+                                [ list_stream ?list_row_prefix
+                                    ~paginate:(more && i = last_i && j = last_j)
+                                    inst rows ]))
+                       g.Wr.glparts)))
+           gs)
   | _ when ref_view inst ->
       ref_vlist inst ~paginate:more ~item_extent:36.
         (List.map (block_line inst s) (all_row_uuids s))

@@ -73,9 +73,15 @@ let resolve_entity (db : db) (v : value option) : entity option =
 let block_children (e : entity) : entity list =
   Ldb.ref_ents e "block/_parent"
 
+(* the block plus its content descendants — the walk stops at nested
+   pages: a nested page is its own page (detached at recycle time, never
+   swallowed into the recycle cascade) and its content is not part of the
+   enclosing block's subtree *)
 let block_subtree db (block : entity) : entity list =
-  let ids = block.id :: Ldb.get_block_full_children_ids db block.id in
-  List.filter_map (Ldb.ent_of_id db) ids
+  let content_ids, _nested_page_ids =
+    Ldb.get_block_content_children_ids db block.id
+  in
+  List.filter_map (Ldb.ent_of_id db) (block.id :: content_ids)
 
 let page_descendants (page : entity) : entity list =
   (* FIFO queue — a (rest @ children) list queue copies the pending spine
@@ -169,6 +175,9 @@ let recycle_blocks_tx_data db (blocks : entity list)
     List.fold_left
       (fun (txs, previous_order) (block : entity) ->
         let subtree = block_subtree db block in
+        let _content_ids, nested_page_ids =
+          Ldb.get_block_content_children_ids db block.id
+        in
         let order = Db_order.gen_key previous_order None in
         let root_attrs =
           [ "block/parent", One_value (Ref_to page_id)
@@ -191,8 +200,19 @@ let recycle_blocks_tx_data db (blocks : entity list)
                 ; attrs = [ "block/page", One_value (Ref_to page_id) ] })
             (match subtree with _ :: rest -> rest | [] -> [])
         in
+        (* nested pages inside the recycled subtree are DETACHED (parent/
+           order/page retracted, the page entity survives with its own
+           content) instead of being reassigned to the recycle page *)
+        let detach_page_txs =
+          List.concat_map
+            (fun pid ->
+              [ RetractAttr (Entity_id pid, "block/parent")
+              ; RetractAttr (Entity_id pid, "block/order")
+              ; RetractAttr (Entity_id pid, "block/page") ])
+            nested_page_ids
+        in
         txs @ [ Entity { db_id = Some (Entity_id block.id); attrs = root_attrs } ]
-          @ subtree_page_tx, Some order)
+          @ subtree_page_tx @ detach_page_txs, Some order)
       ([], prev_order) blocks
   in
   tx_data @ recycle_tx

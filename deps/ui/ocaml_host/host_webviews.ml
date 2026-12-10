@@ -68,6 +68,8 @@ let with_passive_paints t f =
     ~finally:(fun () -> t.passive_paints <- t.passive_paints - 1)
     f
 
+let passive_painting t = t.passive_paints > 0
+
 let debug =
   lazy
     (match Sys.getenv_opt "LOGSEQ_NATIVE_WEBVIEW_DEBUG" with
@@ -309,9 +311,37 @@ let wrapper_html ?sandbox source =
      else "")
   ^ "</body></html>"
 
-let media_html ~tag ~attributes source =
+(* Plugin media sources are broker-validated final redirect targets. Pinning
+   the document's media-src to that exact host makes WebKit enforce the
+   policy on every play-time request as well: a re-directing endpoint can
+   only stay on the already validated host, never reach a host outside the
+   plugin's network grant. Hosts are URL-authority characters only, so the
+   interpolated value cannot escape the CSP directive. *)
+let media_url_authority source =
+  match String.index_opt source ':' with
+  | Some colon when colon + 2 < String.length source
+                    && source.[colon + 1] = '/' && source.[colon + 2] = '/' ->
+      let start = colon + 3 in
+      let stop = ref start in
+      let length = String.length source in
+      while !stop < length && not (String.contains "/?#" source.[!stop]) do
+        incr stop
+      done;
+      let authority = String.sub source start (!stop - start) in
+      if authority = "" then None else Some authority
+  | Some _ | None -> None
+
+let media_src_csp pin_host =
+  match pin_host with
+  | Some authority ->
+      "media-src http://" ^ authority ^ " https://" ^ authority ^ ";"
+  | None -> "media-src http: https:;"
+
+let media_html ~tag ~attributes ~pin_host source =
   "<!doctype html><html><head><meta charset=\"utf-8\">\
-   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; media-src http: https:; style-src 'unsafe-inline'\">\
+   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
+  ^ media_src_csp pin_host
+  ^ " style-src 'unsafe-inline'\">\
    <style>html,body{margin:0;height:100%;background:#000}\
    audio,video{display:block;width:100%;height:100%}</style></head><body><"
   ^ tag ^ " controls" ^ attributes ^ " preload=\"metadata\" src=\""
@@ -350,12 +380,13 @@ window.logseqRetryVideo = () => {
   media.load();
 };|}
 
-let windows_video_html source =
+let windows_video_html ~pin_host source =
   (* SHA-256 of [windows_video_error_script], the only script allowed here. *)
   let script_hash = "M5d1QHbninKVonUxQPBqPLhxoe4ZpyyxRZYxWa6KBmU=" in
   "<!doctype html><html><head><meta charset=\"utf-8\">\
-   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
-   media-src http: https:; style-src 'unsafe-inline'; script-src 'sha256-"
+   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
+  ^ media_src_csp pin_host
+  ^ " style-src 'unsafe-inline'; script-src 'sha256-"
   ^ script_hash
   ^ "'\"><style>html,body{margin:0;height:100%;background:#000;color:#fff}\
    video{display:block;width:100%;height:100%}\
@@ -437,14 +468,14 @@ let close_view state =
     (try Lui_webview.destroy view with _ -> ())
   | None -> ()
 
-let webview_source ~local_path source content =
+let webview_source ~local_path ~pin_host source content =
   match local_path, content with
   (* WebKit needs an explicit local read grant in a packaged macOS app.
      The file URL loads as WebKit's built-in media document. *)
   | Some path, (Audio | Video) -> Lui_webview.File path
-  | _, Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" source, "")
-  | _, Video when Sys.win32 -> Lui_webview.Html (windows_video_html source, "")
-  | _, Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" source, "")
+  | _, Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" ~pin_host source, "")
+  | _, Video when Sys.win32 -> Lui_webview.Html (windows_video_html ~pin_host source, "")
+  | _, Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" ~pin_host source, "")
   | _, Embed sandbox ->
     match hosted_youtube source sandbox with
     | Some (url, _) -> Lui_webview.Url url
@@ -531,7 +562,7 @@ let mute_media_control t id source action on_muted =
           | _ -> ())
   | _ -> ()
 
-let ensure t state source content ~local_path ~frame ~clipped =
+let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
   let element_fullscreen content = Platform.is_mac () && content = Video in
   (* Fullscreen permission is set when the WKWebView is created. *)
@@ -553,7 +584,7 @@ let ensure t state source content ~local_path ~frame ~clipped =
     Asset_dom.notify_local_media_failure state.id source
   | None, Some view ->
     if source_changed then begin
-      (match webview_source ~local_path source content with
+      (match webview_source ~local_path ~pin_host source content with
        | Lui_webview.Url url -> Lui_webview.load_url view url
        | Lui_webview.Html (html, base_url) -> Lui_webview.load_html view ~base_url html
        | Lui_webview.File path -> Lui_webview.load_file view path
@@ -583,7 +614,7 @@ let ensure t state source content ~local_path ~frame ~clipped =
          let view =
            Lui_webview.create ~composited:true ~element_fullscreen:(element_fullscreen content)
              host clipped
-             (Lui_webview.opts (webview_source ~local_path source content))
+             (Lui_webview.opts (webview_source ~local_path ~pin_host source content))
          in
          state.view <- Some view;
          if Sys.win32
@@ -718,6 +749,11 @@ let solid_black r =
     ~c2:(color 0 0 0 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
     ~bcolor:(color 0 0 0 0) ~dashed:false ~alpha:1.
 
+let solid_export_placeholder r =
+  Lui_paint.fill r (0., 0., 0., 0.) ~paint:Solid ~c1:(color 243 244 246 255)
+    ~c2:(color 243 244 246 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
+    ~bcolor:(color 0 0 0 0) ~dashed:false ~alpha:1.
+
 let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
   let id = Lui_store.node_id node in
   let local_path = local_path_for content store id source in
@@ -778,7 +814,13 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
       end;
       state.http_video_fallback <-
         content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
-      ensure t state source content ~local_path
+      let pin_host =
+        match content with
+        | Audio | Video when Lui_store.bool_prop store id "plugin-media" ->
+            media_url_authority source
+        | Audio | Video | Embed _ -> None
+      in
+      ensure t state source content ~local_path ~pin_host
         ~frame:(window_rect scale frame) ~clipped:visible;
       if Option.is_none state.view then hide t state
       else if state.composited then begin
@@ -790,8 +832,12 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
        hides that overlay, leave the page background visible instead. Input
        capture is different: the embed disappears only while the resize drag
        owns the pointer, so keep its backing rect visible. *)
+    let export_source_placeholder =
+      passive && source <> "" && (state.image = None || content = Audio)
+    in
     let base =
       if occluded && not t.input_capture && not passive then []
+      else if export_source_placeholder then [ solid_export_placeholder frame ]
       else
         let backing = solid_black (if state.composited then clipped else frame) in
         match state.image with
@@ -806,7 +852,21 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
                   ; isrc = source; igrayscale = false; iopacity = 1. } ]
         | _ -> [ backing ]
     in
-    if state.error = "" then base
+    if export_source_placeholder then begin
+      (* PDF/PNG export paints passively, so a composited webview often has
+         no portable frame pixels. Keep the media visible as its source URL on
+         the backing rectangle instead of exporting an unexplained black box
+         or an interactive-load error. The URL is document content, not chrome
+         text. *)
+      let inset = 8. *. ctx.scale in
+      let label = rect (frame.x +. inset) frame.y
+          (Float.max 0. (frame.w -. (2. *. inset))) frame.h in
+      base
+      @ Push_clip { crect = label; cradii = (0., 0., 0., 0.); ccontinuous = false }
+        :: (ctx.hooks.text_ops id label (color 55 65 81 255) source)
+      @ [ Pop_clip ]
+    end
+    else if state.error = "" then base
     else
       base
       @ ctx.hooks.text_ops id frame (color 252 165 165 255) state.error

@@ -157,7 +157,7 @@ let geometry_nodes () =
 (* The store already reflects the entire batch. Reclassify only nodes whose
    kind or relevant props were touched. A detach or replacement can remove
    descendants without listing each of them in the patch. *)
-let update_geometry_nodes nodes store (batch : Lui_protocol.patch_batch) =
+let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_protocol.patch_batch) =
   let classify_scroll id =
     nodes.scrollables <-
       if Lui_window.Ui.scrollable store id then Node_ids.add id nodes.scrollables
@@ -205,6 +205,8 @@ let update_geometry_nodes nodes store (batch : Lui_protocol.patch_batch) =
     | InsertChild _ | MoveChild _ | RemoveChild _ -> order_changed := true
     | _ -> ()) batch.ops;
   if !structural then begin
+    Node_ids.iter (fun id ->
+      if not (Lui_store.mem store id) then dropped_scrollable id) nodes.scrollables;
     nodes.scrollables <- Node_ids.filter (Lui_store.mem store) nodes.scrollables;
     nodes.drag_candidates <- Node_ids.filter (Lui_store.mem store) nodes.drag_candidates;
     nodes.autofocus_fields <- Node_ids.filter (Lui_store.mem store) nodes.autofocus_fields;
@@ -463,9 +465,12 @@ let pointer_cursor ui store rects node =
     if id <= 0 || depth > 64 then "default"
     else
       let kind = Lui_store.kind store id in
-      match Lui_store.string_prop store id "cursor" with
-      | Some c when c <> "" && c <> "auto" && c <> "inherit" -> c
-      | _ ->
+      match Lui_query.data_attr store id "data-plugin-cursor" with
+      | Some c when c <> "" -> c
+      | _ -> (
+        match Lui_store.string_prop store id "cursor" with
+        | Some c when c <> "" && c <> "auto" && c <> "inherit" -> c
+        | _ ->
         if kind = "extension:logseq-editor" || kind = "text-field"
            || kind = "textarea" || kind = "input"
            || kind = "search-field" || kind = "secure-field"
@@ -480,6 +485,6 @@ let pointer_cursor ui store rects node =
         else
           match Lui_store.parent store id with
           | Some p -> up p (depth + 1)
-          | None -> "default"
+          | None -> "default")
   in
   if Lui_window.Ui.resizing_split ui then "col-resize" else up node 0

@@ -813,6 +813,25 @@ module Host_media = struct
     let source = media_src store id in
     if audio_uses_webview store id source then
       Host_webviews.paint_audio webviews source ctx store node frame
+    else if Host_webviews.passive_painting webviews && source <> "" then begin
+      (* Native audio controls and output-device errors are interactive host
+         chrome. A PDF cannot play them, so export the media source as a
+         visible document placeholder instead. *)
+      let inset = 8. *. ctx.Lui_paint.scale in
+      let label = rect (frame.x +. inset) frame.y
+          (Float.max 0. (frame.w -. (2. *. inset))) frame.h in
+      let clip = Push_clip
+          { crect = label; cradii = (0., 0., 0., 0.); ccontinuous = false } in
+      let source_label =
+        match String.rindex_opt source '/' with
+        | Some slash when slash + 1 < String.length source ->
+            String.sub source (slash + 1) (String.length source - slash - 1)
+        | _ -> source
+      in
+      [ solid_fill (color 243 244 246 255) frame 1. ]
+      @ (clip :: (ctx.Lui_paint.hooks.text_ops id label (color 55 65 81 255) source_label
+        @ [ Pop_clip ]))
+    end
     else paint ~measure false ctx store node frame
 
   let seek state ratio =
@@ -1645,6 +1664,33 @@ let () =
   let input_present_retry = ref false in
   let pending_input_presentation () =
     !input_present_retry && presentation.pending && Option.is_some metrics.input_at in
+  let contains_substring haystack needle =
+    let hn = String.length needle in
+    let rec loop i =
+      i + hn <= String.length haystack
+      && (String.sub haystack i hn = needle || loop (i + 1))
+    in
+    loop 0
+  in
+  let software_gl_renderer () =
+    match Tgl3.Gl.get_string Tgl3.Gl.renderer with
+    | Some renderer ->
+      let renderer = String.lowercase_ascii renderer in
+      List.exists (contains_substring renderer)
+        [ "llvmpipe"; "softpipe"; "swrast"; "software" ]
+    | None -> false
+  in
+  let use_software_gl_fallback =
+    (* Mesa's software GL rasterizes the full scene on every small UI
+       mutation; the CPU renderer's damage path is substantially cheaper. *)
+    Option.is_some gctx && env <> "gl" && env <> "opengl" && software_gl_renderer ()
+  in
+  let create_cpu_renderer () =
+    match Lui_blit.create !win ~w:dw ~h:dh with
+    | Error m ->
+      unavailable_renderer ("lui_blit.create failed: " ^ m)
+    | Ok b -> (cpu_renderer b, false, Some b)
+  in
   let renderer, gl_live, blit =
     match metal with
     | Some m ->
@@ -1681,14 +1727,14 @@ let () =
         if use_cocoa then
           (cocoa_renderer (Option.get cocoa_tiles),false,None)
         else if use_cpu then
-          match Lui_blit.create !win ~w:dw ~h:dh with
-          | Error m ->
-            unavailable_renderer ("lui_blit.create failed: " ^ m)
-          | Ok b -> (cpu_renderer b, false, Some b)
+          create_cpu_renderer ()
         else
           match gctx with
           | None ->
             unavailable_renderer "No OpenGL context"
+          | Some _ when use_software_gl_fallback ->
+            log "renderer: lui_raster+blit (software OpenGL fallback)";
+            create_cpu_renderer ()
           | Some _ -> (
               match Lui_gl.init () with
               | Ok gl ->
@@ -1702,11 +1748,13 @@ let () =
               | Error m ->
                 unavailable_renderer ("lui_gl.init failed: " ^ m)))
   in
+  let frame_vsync = vsync && not use_software_gl_fallback in
   Daemon_client.boot_mark "renderer ready";
   let paint_metrics = ref (fun (_ : Lui_scene.t) -> []) in
   let renderer_cell = ref renderer and gl_live_cell = ref gl_live in
   let blit_cell = ref blit and gctx_cell = ref gctx in
   let cached_overlay = ref None in
+  let cached_theme_below = ref None in
   (* Caret blink — the idle loop toggles [caret_blink_on] at the shared
      overlay's 500 ms cadence; a changed caret key (move/input) resets
      the phase to visible and re-arms the deadline. *)
@@ -1758,21 +1806,37 @@ let () =
                          s.Lui_scene.glyphs <- glyphs;
                          s.Lui_scene.width <- width
                      | _ ->
-                         s.Lui_scene.glyphs <- List.rev retained_glyphs;
+                         (* Metrics labels are the only overlay glyphs. They are
+                            prepended while drawing, so only their frames need the
+                            paired reversal that keeps body ranges ahead of labels. *)
+                         let overlay_has_glyphs = metrics.panel_open in
+                         if overlay_has_glyphs then
+                           s.Lui_scene.glyphs <- List.rev retained_glyphs;
                          (* The theme scene (wallpaper/veil) paints below
                             every application op; the overlay cache key
                             carries the theme generation, so a generation
                             or mode swap recomputes it. *)
+                         let theme_key =
+                           (s.Lui_scene.width, s.Lui_scene.height,
+                            !Theme_vars.generation, Theme_vars.current_dark ())
+                         in
                          let below =
-                           Theme_scene.scene_ops
-                             ~width:(float_of_int s.Lui_scene.width)
-                             ~height:(float_of_int s.Lui_scene.height)
-                             (Ui_theme.snapshot
-                                (if Theme_vars.current_dark () then Ui_theme.Dark
-                                 else Ui_theme.Light)).scene
+                           match !cached_theme_below with
+                           | Some (previous, ops) when previous = theme_key -> ops
+                           | _ ->
+                               let ops =
+                                 Theme_scene.scene_ops
+                                   ~width:(float_of_int s.Lui_scene.width)
+                                   ~height:(float_of_int s.Lui_scene.height)
+                                   (Ui_theme.snapshot
+                                      (if Theme_vars.current_dark () then Ui_theme.Dark
+                                       else Ui_theme.Light)).scene
+                               in
+                               cached_theme_below := Some (theme_key, ops);
+                               ops
                          in
                          s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ !paint_metrics s;
-                         Host_interaction.seal_overlay s;
+                         if overlay_has_glyphs then Host_interaction.seal_overlay s;
                          Lui_scene.touch s;
                          cached_overlay := Some
                            (retained_ops, retained_glyphs, key, s.Lui_scene.ops,
@@ -2039,6 +2103,11 @@ let () =
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
+  (* Scroll offsets are host input state rather than layout/store edits.
+     Entries must follow scrollable node lifetime: a detached node can be
+     replaced by a fresh scrollable with the same id, and a stale offset
+     snapshot would suppress or misdirect the first repaint after remount. *)
+  let painted_scroll_offsets = Hashtbl.create 32 in
   let windowed_nodes store =
     match Lui_store.find_identifier store "all-pages-window",
           Lui_store.find_identifier store "main-content-container" with
@@ -2466,8 +2535,23 @@ let () =
   Lui_host.set_scroll_offsets host ~sticky:sticky_enabled ~epoch:(fun () -> Ui.scroll_epoch ui)
     ~x:(Ui.scroll_offset_x ui) ~y:(Ui.scroll_offset ui);
   let fit_child_hidden = Lui_host.fit_child_hidden host in
+  (* Memoize the last hit walk: one input event consults the path at the
+     same point through several owners (pdf viewer, plugin canvas, scroll
+     dispatch), each a full tree walk. The spatial index identity captures
+     the store revision, scroll epoch and rect snapshot it was built
+     under, so a matching index means the inputs are unchanged. *)
+  let last_hit = ref None in
   let hit_path ?spatial store rects ~x ~y =
-    hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+    match spatial with
+    | Some idx ->
+      (match !last_hit with
+       | Some (prev_idx, prev_x, prev_y, path)
+         when prev_idx == idx && prev_x = x && prev_y = y -> path
+       | _ ->
+         let path = hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
+         last_hit := Some (idx, x, y, path);
+         path)
+    | None -> hit_path ?spatial ~hidden:fit_child_hidden store rects ~x ~y in
   Ui.set_presented_rect ui ~frame:(Lui_host.presented_frame host)
     ~fit_child_hidden
     ~reveal_below_sticky:(Lui_host.reveal_below_sticky host)
@@ -2478,13 +2562,33 @@ let () =
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);
   Dom_ext.export_png_hook :=
     (fun target ~transparent ->
+      let png_target =
+        (* PDF gained page-uuid scoping and multi-root selection first. PNG
+           keeps its previous page/first-block behavior until its renderer
+           grows the same target algebra. *)
+        match target with
+        | `Page | `Page_uuid _ | `Blocks [] -> `Page
+        | `Block uuid -> `Block uuid
+        | `Blocks (uuid :: _) -> `Block uuid
+      in
       Host_webviews.with_passive_paints webviews (fun () ->
         Host_export_png.render
           { Host_export_png.store = store_of
           ; scale = (fun () -> !scale_cell)
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
-          ~target:(target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+          ~target:(png_target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
+  Dom_ext.export_pdf_hook :=
+    (fun target ~page_size ->
+      Host_webviews.with_passive_paints webviews (fun () ->
+        Host_export_pdf.render
+          { Host_export_pdf.store = store_of
+          ; scale = (fun () -> !scale_cell)
+          ; images
+          ; live_rect = (fun id -> Lui_host.layout_rect host id) }
+          ~target
+          ~page_size:(match page_size with Dom_ext.A4_pdf -> Host_export_pdf.A4 | Dom_ext.Letter_pdf -> Host_export_pdf.Letter)
+          ()));
   let plugin_surface_target_available plugin_id surface_key =
     match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
     | None -> false
@@ -2608,7 +2712,9 @@ let () =
       | Some event -> Host_interaction.apply_event_batch host event b
       | None -> Lui_host.apply_batch host b in
     if applied then begin
-      Host_interaction.update_geometry_nodes geometry_nodes store b;
+      Host_interaction.update_geometry_nodes
+        ~dropped_scrollable:(Hashtbl.remove painted_scroll_offsets)
+        geometry_nodes store b;
       Host_interaction.rearm_viewport_rows lazy_fired b;
       Host_images.sync_batch images store b;
       Host_requests.claim_autofocus geometry_nodes.autofocus_fields b
@@ -2642,6 +2748,7 @@ let () =
       Renderer_metrics.record_phase metrics Patch_apply ((perf_s () -. started) *. 1000.)
     end
   in
+  Host_export_pdf.apply_generated_patches := (fun batches -> apply_patches batches);
   let content_width () =
     Renderer_metrics.content_width metrics (float !win_w)
   in
@@ -2895,6 +3002,27 @@ let () =
   in
   let spatial_index () = Host_interaction.hit_index hit_cache
     ~store ~rects ~epoch:!hit_epoch in
+  (* Presence precheck for the pdf/plugin-canvas input owners: both scan a
+     hit path per input event — a full tree walk — even on pages that have
+     neither. Scrolling never touches the store revision, so one scan
+     covers a whole scroll burst. *)
+  let pdf_canvas_presence = ref (-1, false, false) in
+  let pdf_canvas_present () =
+    let revision = Lui_store.revision store in
+    match !pdf_canvas_presence with
+    | cached_rev, pdf, canvas when cached_rev = revision -> pdf, canvas
+    | _ ->
+      let pdf = ref false and canvas = ref false in
+      (try
+         Lui_store.iter_preorder store (fun id ->
+           if Lui_store.kind store id = "extension:logseq-pdf" then pdf := true;
+           if Option.is_some (Lui_query.data_attr store id "data-plugin-canvas-wheel")
+           then canvas := true;
+           if !pdf && !canvas then raise Exit)
+       with Exit -> ());
+      pdf_canvas_presence := (revision, !pdf, !canvas);
+      !pdf, !canvas
+  in
   let component_input = ref false in
   let window_screen_epoch = ref 0 in
   let on_component_input () = component_input := true in
@@ -3071,12 +3199,16 @@ let () =
             input
         | _ -> None
       in
+      (match input with
+       | Input.Move (x, y) -> Host_pdf_viewer.note_pointer x y
+       | _ -> ());
       let pdf_owned =
         Option.is_none media_actions &&
         (match input with
          | Input.Move _ | Input.Button_down _ | Input.Button_up _
          | Input.Wheel _ | Input.Wheel_mods _ ->
-           Host_pdf_viewer.handle_input store ~scale:!scale_cell
+           fst (pdf_canvas_present ())
+           && Host_pdf_viewer.handle_input store ~scale:!scale_cell
              ~rect_of:shifted_rect
              ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
              input
@@ -3094,6 +3226,13 @@ let () =
         | _ -> []
       end else
       let plugin_wheel_owned input =
+        let wheel_input =
+          match input with
+          | Input.Wheel _ | Input.Wheel_mods _ -> true
+          | _ -> false
+        in
+        if wheel_input && not (snd (pdf_canvas_present ())) then false
+        else
         let dispatch delta_x delta_y ctrl shift alt meta =
           let x, y = Ui.pointer ui in
           let scale = !scale_cell in
@@ -3830,8 +3969,53 @@ let () =
      up the hovered path (editor sinks and text inputs read as text). *)
   let cursor_cache = Hashtbl.create 8 in
   let current_cursor = ref "" in
+  (* The reference mark-map pen cursor. Lui_svg rasterizes the exact SVG;
+     SDL owns the platform color cursor. The surface stays cached with the
+     cursor because SDL does not specify copy semantics across backends. *)
+  let pencil_svg = {|<svg t='1664251073231' class='icon' viewBox='0 0 1024 1024' version='1.1' xmlns='http://www.w3.org/2000/svg' p-id='9380' width='16' height='16'><path d='M508.202667 270.08l245.76 245.76-337.066667 337.493333a107.562667 107.562667 0 0 1-57.6 29.866667l-202.24 33.706667a41.386667 41.386667 0 0 1-7.253333 0.426666 43.392 43.392 0 0 1-30.293334-12.8 43.861333 43.861333 0 0 1-12.373333-37.546666l33.706667-202.24A107.562667 107.562667 0 0 1 170.666667 607.146667zM866.133333 157.866667a173.056 173.056 0 0 0-245.76 0l-51.626666 51.626666 245.76 245.76 51.626666-51.626666a173.056 173.056 0 0 0 0-245.76z' fill='#41416E' p-id='9381'></path></svg>|} in
+  let pencil_cursor_cache = ref None in
+  let create_pencil_cursor () =
+    let size = 16 in
+    match Lui_svg.parse pencil_svg with
+    | Error _ -> None
+    | Ok doc -> (
+      let bgra = Lui_svg.rasterize doc ~w:size ~h:size in
+      let format = Sdl3.T.pixel_format_to_enum Sdl3.T.PIXELFORMAT_RGBA32 in
+      match Sdl3.Sdl.Surface.create size size format with
+      | Error _ -> None
+      | Ok surface -> (
+        let pixels = Sdl3.Sdl.Surface.get_pixels_ba surface in
+        for index = 0 to (size * size) - 1 do
+          let at = index * 4 in
+          let byte offset = Char.code (Bytes.get bgra (at + offset)) in
+          let blue = byte 0 and green = byte 1 and red = byte 2 and alpha = byte 3 in
+          let unpremultiply value =
+            if alpha = 0 then 0 else min 255 (((value * 255) + (alpha / 2)) / alpha)
+          in
+          Bigarray.Array1.set pixels at (unpremultiply red);
+          Bigarray.Array1.set pixels (at + 1) (unpremultiply green);
+          Bigarray.Array1.set pixels (at + 2) (unpremultiply blue);
+          Bigarray.Array1.set pixels (at + 3) alpha
+        done;
+        match Sdl3.Sdl.Cursor.create_color surface 0 12 with
+        | Ok cursor -> Some (cursor, surface)
+        | Error _ ->
+            Sdl3.Sdl.Surface.destroy surface;
+            None))
+  in
+  let pencil_cursor () =
+    match !pencil_cursor_cache with
+    | Some (cursor, _) -> Some cursor
+    | None -> (
+      match create_pencil_cursor () with
+      | Some (cursor, surface) ->
+          pencil_cursor_cache := Some (cursor, surface);
+          Some cursor
+      | None -> None)
+  in
   let sys_cursor name =
-    match Hashtbl.find_opt cursor_cache name with
+    if name = "pencil" then pencil_cursor ()
+    else match Hashtbl.find_opt cursor_cache name with
     | Some c -> Some c
     | None ->
       let kind =
@@ -6565,6 +6749,7 @@ let () =
      tick so activation timers and hit-testing see the same event cadence
      as hardware input. Wall-clock only paces the injection itself. *)
   let test_drag = ref None in
+  let test_invoke : Wire.t Js.Promise.t option ref = ref None in
   let run_test_command ~idle =
     let open Host_test_control in
     let enqueue kind =
@@ -6620,9 +6805,9 @@ let () =
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
         Some input_reply
-    | Scroll (x, y, dy, count) ->
+    | Scroll (x, y, dx, dy, count) ->
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
-        for _ = 1 to count do enqueue (Mouse_wheel (0., dy)) done;
+        for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
         Some input_reply
     | Drag (x1, y1, x2, y2, steps, hold_ms) ->
         let backing = !backing_scale in
@@ -6660,6 +6845,39 @@ let () =
         Native_embed.with_entry_lock (fun () ->
           if running then Rtc_ops.start (Runtime.repo ()) else Rtc_ops.stop ());
         Some input_reply
+    | Export_pdf (block_uuids, page_uuid) ->
+        let target : Dom_ext.export_target =
+          match block_uuids, page_uuid with
+          | [ uuid ], _ -> `Block uuid
+          | _ :: _ as uuids, _ -> `Blocks uuids
+          | [], Some uuid -> `Page_uuid uuid
+          | [], None -> `Page
+        in
+        (match !Dom_ext.export_pdf_hook target ~page_size:Dom_ext.A4_pdf with
+         | Some bytes ->
+             Some (`Assoc [
+               "bytes", `Int (String.length bytes);
+               "data-b64", `String (Platform_native.base64_encode bytes) ])
+         | None -> fail "export_failed" "PDF export produced no document")
+    | Invoke (name, args) ->
+        (match !test_invoke with
+         | None ->
+             let promise =
+               Native_embed.with_entry_lock (fun () -> Runtime.invoke name args)
+             in
+             test_invoke := Some promise;
+             None
+         | Some promise ->
+             (match promise.Js.Promise.state with
+              | Js.Promise.Pending -> None
+              | Js.Promise.Resolved wire ->
+                  test_invoke := None;
+                  Some (`Assoc [
+                    "wire", json_of_wire wire;
+                    "transit", `String (Transit.to_string wire) ])
+              | Js.Promise.Rejected error ->
+                  test_invoke := None;
+                  fail "invoke_failed" (Printexc.to_string error)))
     | Wait (after_frame, _) ->
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
         then Some input_reply
@@ -6692,6 +6910,30 @@ let () =
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
   let trace_frames = Sys.getenv_opt "LOGSEQ_NATIVE_FRAME_TRACE" = Some "1" in
+  (* Without an explicit geometry mark the retained painter keeps the
+     fragment pieces it culled at the previous offset, so horizontally
+     scrolling a non-virtualized plugin surface can reveal blank holes.
+     The scrollport itself repaints for its scrollbar; descendants use
+     geometry-only marks, preserving the retained painter's translation
+     fast path. *)
+  let note_scroll_geometry_moves () =
+    Host_interaction.Node_ids.iter
+      (fun id ->
+        if Lui_store.mem store id && Ui.scrollable store id then begin
+          let current = (Ui.scroll_offset_x ui id, Ui.scroll_offset ui id) in
+          let previous =
+            Option.value ~default:(0., 0.)
+              (Hashtbl.find_opt painted_scroll_offsets id)
+          in
+          if previous <> current then begin
+            Lui_host.note_paint host id;
+            Lui_store.iter_preorder ~root:id store (fun child ->
+              if child <> id then Lui_host.note_moved host child)
+          end;
+          Hashtbl.replace painted_scroll_offsets id current
+        end)
+      geometry_nodes.scrollables
+  in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -6700,6 +6942,7 @@ let () =
     let layout_before = metrics.layout_count in
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
+    note_scroll_geometry_moves ();
     incr webview_overlay_epoch;
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;
@@ -6722,6 +6965,10 @@ let () =
     let layout_ms = if metrics.layout_count > layout_before then metrics.layout_ms else 0. in
     Renderer_metrics.record_phase metrics Scene_build
       (max 0. (metrics.paint_ms -. layout_ms -. metrics.render_ms));
+    (* Hit geometry, viewport bookkeeping and cursor state do not feed the
+       pixels just rendered. Publish them after the swap so structural input
+       reaches the screen before paying this metadata cost. *)
+    if !gl_live_cell then Sdl.gl_swap_window !win;
     let populate_started = perf_s () in
     populate_rects ();
     (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
@@ -6747,7 +6994,6 @@ let () =
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
     Renderer_metrics.record_phase metrics Geometry metrics.populate_ms;
-    if !gl_live_cell then Sdl.gl_swap_window !win;
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
     push_titlebar_insets ();
     Ui.frame_done ui;
@@ -7147,8 +7393,16 @@ let () =
     let sync_acts = Ui.store_changed ui store in
     if sync_acts <> [] then last_busy := t0;
     apply_actions sync_acts;
+    (* The mouse-focus FFI allocates through ctypes on every call; with no
+       toasts mounted the hover answer is irrelevant, so skip the query. *)
+    let toasts_mounted =
+      let exception Some_toast in
+      try Lui_store.iter_toasts store (fun _ -> raise Some_toast); false
+      with Some_toast -> true
+    in
     apply_actions (Ui.tick_toasts ui store
-      ~pointer_in_window:(Sdl.has_mouse_focus !win) ~now_ms:(perf_s () *. 1000.));
+      ~pointer_in_window:(toasts_mounted && Sdl.has_mouse_focus !win)
+      ~now_ms:(perf_s () *. 1000.));
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
@@ -7298,7 +7552,7 @@ let () =
     if not dirty && not retry then metrics.input_at <- None;
     let retry_input = can_present && pending_input_presentation () in
     let render_at = perf_s () in
-    let frame_due = Renderer_metrics.frame_due ~vsync
+    let frame_due = Renderer_metrics.frame_due ~vsync:frame_vsync
       ~deadline:!frame_deadline ~now:render_at in
     let present_interaction = Option.is_some metal && can_present
       && render_at -. !last_presentation_input < 0.75 in
@@ -7508,7 +7762,7 @@ let () =
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
         ignore (wait_event_timeout timeout)
-    | None when not vsync ->
+    | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
         let remaining = !frame_deadline -. now in
         (* Process mailbox and input wakeups immediately, retaining the current

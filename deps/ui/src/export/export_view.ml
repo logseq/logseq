@@ -10,7 +10,7 @@ module P = Export_page
 let in_text st = st.S.fmt = S.Text
 
 let in_structured st =
-  match st.S.fmt with S.Text | S.Opml | S.Html -> true | S.Edn | S.Png -> false
+  match st.S.fmt with S.Text | S.Opml | S.Html -> true | S.Edn | S.Png | S.Pdf -> false
 
 let st_sig ctx = Signal.value (S.st ctx)
 
@@ -121,22 +121,27 @@ let copy_save_row ctx =
     ~test:
       (Logseq_el.own ctx
          (Signal.map
-            (fun (st : S.t) -> st.content <> None || st.png <> None || st.png_ready)
+            (fun (st : S.t) -> st.content <> None || st.png <> None || st.png_ready || st.pdf_bytes <> None)
             (st_sig ctx)))
     (row ~key:"export-btns" ~gap:24 ~style_class:"export-btns"
       ~margin_top:4
-    [ Ui_components.button ~key:"export-copy" ~variant:`primary ~size:`sm
-        ~style_class:"ui__button as-solid"
-        ~on_press:(fun _ ->
-          match (S.cur (S.st ctx)).S.fmt with
-          | S.Png -> P.copy_png (S.st ctx)
-          | _ -> P.copy (S.st ctx))
-        ~text:(reactive
-             (fun (st : S.t) ->
-               if st.copied then I18n.t "export/copied-to-clipboard"
-               else I18n.t "ui/copy-to-clipboard")
-             (st_sig ctx))
-        []
+    [ reactive
+        (fun (st : S.t) ->
+          if st.fmt = S.Pdf then spacer ~key:"export-copy-hidden" []
+          else
+            Ui_components.button ~key:"export-copy" ~variant:`primary ~size:`sm
+              ~style_class:"ui__button as-solid"
+              ~on_press:(fun _ ->
+                match (S.cur (S.st ctx)).S.fmt with
+                | S.Png -> P.copy_png (S.st ctx)
+                | _ -> P.copy (S.st ctx))
+              ~text:(reactive
+                   (fun (st : S.t) ->
+                     if st.copied then I18n.t "export/copied-to-clipboard"
+                     else I18n.t "ui/copy-to-clipboard")
+                   (st_sig ctx))
+              [])
+        (st_sig ctx)
     ; Ui_components.button ~key:"export-save" ~variant:`primary ~size:`sm
         ~style_class:"ui__button as-solid"
         ~text:(I18n.t "export/save-to-file")
@@ -227,6 +232,7 @@ let lower_options ctx =
                 ~show:(fun _ -> true)
                 ~on:(fun st -> st.S.png_transparent)
                 ~on_toggle:(fun () -> P.set_png_transparent (S.st ctx)) () ]
+      | S.Pdf -> spacer ~key:"pdf-opts" []
       | _ -> options_rows ctx)
     (Logseq_el.own ctx (Signal.map (fun (st : S.t) -> st.fmt) (st_sig ctx)))
 
@@ -250,11 +256,15 @@ let body (_ms : Model.t Signal.signal) : t =
                     | _ -> []
                   else if (S.cur (S.st ctx)).S.has_top_level then []
                   else [ fmt_btn ctx "ft-png" "PNG" S.Png ])
+               @ (if P.pdf_export_supported then [ fmt_btn ctx "ft-pdf" "PDF" S.Pdf ] else [])
                @ [ fmt_btn ctx "ft-edn" "EDN" S.Edn ])
           ; reactive
               (fun fmt ->
                 match fmt with
                 | S.Png -> png_preview ctx
+                | S.Pdf ->
+                    box ~key:"export-preview-pdf" ~height:384 ~main:`center ~cross:`center
+                      [ icon ~key:"pdf-ready" ~name:(`app "file-type-pdf") [] ]
                 | _ ->
                     (* readonly preview textarea — the kind has no
                        ~readonly prop; the displayed text is regenerated

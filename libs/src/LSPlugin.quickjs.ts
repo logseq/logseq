@@ -1012,14 +1012,15 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'], 'link')
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
+  column(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'shrink', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'children'], 'column')
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  row(props: { gap?: unknown; padding?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
+  row(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown; flexWrap?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'shrink', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'flexWrap', 'children'], 'row')
+    if (props && typeof props === 'object' && 'flexWrap' in props && typeof (props as UiProps).flexWrap !== 'boolean' && !(stateRefs.has((props as UiProps).flexWrap as object))) failure('Invalid_request')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
@@ -1100,6 +1101,7 @@ export const ui = surface({
       offsetY?: unknown
       scale?: unknown
       panEnabled?: boolean
+      cursor?: unknown
       onPointer?: UiEventHandler
       onWheel?: UiEventHandler
       onViewport?: UiEventHandler
@@ -1108,13 +1110,16 @@ export const ui = surface({
     children?: unknown[]
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
-    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'], 'canvas')
+    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'], 'canvas')
     if (
       (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
       (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
       (props.onWheel !== undefined && typeof props.onWheel !== 'function') ||
       (props.onMeasure !== undefined && typeof props.onMeasure !== 'function') ||
-      (props.panEnabled !== undefined && typeof props.panEnabled !== 'boolean')
+      (props.panEnabled !== undefined && typeof props.panEnabled !== 'boolean') ||
+      /* state refs unwrap at serialization time, so only validate plain
+         strings here; resolved values are still validated host-side */
+      (typeof props.cursor === 'string' && props.cursor !== 'pencil')
     )
       failure('Invalid_request')
     return frozenNode('canvas', {
@@ -1165,6 +1170,19 @@ export const ui = surface({
   }): UiTree {
     checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'], 'image')
     return frozenNode('image', props as UiProps)
+  },
+  /* embedded remote audio/video playback. The host owns the platform
+     player, controls and codec fallback; plugins supply only the media
+     kind, URL and logical dimensions. */
+  media(props: {
+    kind: unknown
+    url: unknown
+    width?: unknown
+    height?: unknown
+  }): UiTree {
+    checkedKeys(props as UiProps, ['kind', 'url', 'width', 'height'], 'media')
+    if (props.kind !== 'audio' && props.kind !== 'video') failure('Invalid_request')
+    return frozenNode('media', props as UiProps)
   },
   /* host-typeset KaTeX math. display=true uses displayMode; the host
      owns platform rendering and may fall back to source text. */

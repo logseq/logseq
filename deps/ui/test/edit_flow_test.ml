@@ -1181,6 +1181,27 @@ let test_enter_split (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_fast_enter_backspace_empty_new_block (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "abcd" ];
+  set_editing ~uuid:"b1" ~buffer:"abcd" ~caret:4 ~base:"abcd";
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
+  let inserted = editing_now () in
+  check "enter at end creates empty new block"
+    (inserted.S.uuid <> "b1" && inserted.S.buffer = "");
+  Editor_keys.apply_input inserted.S.uuid (EI.Key (EM.key_ev "Backspace", false));
+  let* () = settle h 80 in
+  h.sync_page ();
+  check "fast backspace removes the empty inserted block"
+    (current_titles () = [ "abcd" ]);
+  check "fast backspace returns editing to the source block"
+    ((editing_now ()).S.uuid = "b1");
+  check "fast backspace restores the source caret"
+    ((editing_now ()).S.model.EM.caret = 4);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_delete_merge_next (h : host) =
   let* () = settle h 40 in
   stage_page h
@@ -4276,6 +4297,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in
   let* () = test_continuous_delete_xfail h in

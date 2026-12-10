@@ -883,18 +883,30 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
            copying the whole graph. Reuse the existing worker DSL endpoint and
            project the same legacy block attributes; the host adds only this
            capability boundary, not a kanban-specific evaluator. *)
+        (* query-dsl returns rows as tuple arrays; simple queries have one
+           pulled block in each tuple. Unwrap only that envelope rather
+           than recursively flattening arbitrary arrays. *)
         let rec flatten rows acc =
           match rows with
           | [] -> List.rev acc
           | row :: rest ->
-              let rec one value acc =
-                match value with
-                | Wire.Array values | Wire.List values -> List.fold_left (fun acc value -> one value acc) acc values
-                | value -> value :: acc
+              let values = match row with
+                | Wire.Array values | Wire.List values -> values
+                | value -> [value]
               in
-              flatten rest (List.rev (one row [] ) @ acc)
+              flatten rest (List.fold_left (fun acc value -> value :: acc) acc values)
         in
-        let opts = Wire.Map [ Wire.kw "block-attrs", Wire.Array [ Wire.kw "db/id"; Wire.kw "block/uuid"; Wire.kw "block/title"; Wire.kw "block/raw-title" ] ] in
+        (* cljs db-block-attrs: `*` is required for user and built-in
+           properties such as logseq.property/status and priority. Keep
+           each result to the matched entity itself; pulling reverse
+           parents would embed unbounded descendant outlines in the row. *)
+        let opts =
+          Wire.Map
+            [ ( Wire.kw "block-attrs"
+              , Wire.String
+                  "[* {:block/page [:db/id :block/name :block/title :block/journal-day]} {:logseq.property/status [:db/id :db/ident :block/name :block/title]} {:logseq.property/priority [:db/id :db/ident :block/name :block/title]}]" )
+            ]
+        in
         await
           (fun () -> Runtime.invoke3 "thread-api/query-dsl-query" (Wire.String repo) (Wire.String (query_text request)) opts)
           (fun value ->

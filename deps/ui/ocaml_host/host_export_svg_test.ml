@@ -32,14 +32,14 @@ let () =
                      { label = "node"; on_press = 1; variant = Ghost; icon = None;
                        children =
                          [| Column
-                              { gap = 4; padding = 0; cross = None; background = None;
+                              { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false;
-                                width = None; max_width = None; height = None; shrink = None;
+                                width = None; max_width = None; height = None; width_viewport = None; height_viewport = None; shrink = None;
                                 children = [| text_style "A&B<node>" "#112233" |] } |] } }
            |];
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;
-        pan_enabled = false; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+        pan_enabled = false; cursor = None; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
   in
   let tree = Overlay { alignment = Center; children = [| Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } |] } in
   match Host_export_svg.render ~width:100. ~height:80. tree with

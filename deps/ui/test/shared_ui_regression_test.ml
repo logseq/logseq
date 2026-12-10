@@ -2560,7 +2560,7 @@ let run_views ~registry ~profile ~finish =
                    | [clause] -> clause.c_op=(if key="view.filter/is-empty" then "is" else "is-not")
                        && clause.c_val=Some (Wire.Keyword "empty")
                    | _ -> false);
-                check "empty-value footer closes its popup" (!Views_popup.open_popups=[])
+                check "empty-value footer keeps its popup open" (!Views_popup.open_popups<>[])
               | `Choose ->
                   S.submit selector input.M.id;
                   check "view filter value selection updates one clause"
@@ -2611,8 +2611,8 @@ let run_views ~registry ~profile ~finish =
                   let empty=List.find_opt (fun node -> node.M.kind="button"
                     && button_label node=Some (I18n.t "view.filter/is-empty")) (nodes selector) in
                   Option.iter (fun node -> S.press selector node.M.id) empty;
-                  check "empty footer replaces the live tag clause instead of appending another"
-                    (List.length (Views_state.get inst).filters=3 && !Views_popup.open_popups=[]));
+                  check "empty footer replaces the live tag clause and keeps the picker open"
+                    (List.length (Views_state.get inst).filters=3 && !Views_popup.open_popups<>[]));
               if column.Views_state.c_type="datetime" then
                 check "timestamp filter presets use the reference after operator"
                   (List.exists (fun f -> f.Views_state.c_op="after") (Views_state.get inst).filters)
@@ -3356,6 +3356,9 @@ let run_views ~registry ~profile ~finish =
             Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
               let value=match Wire.elems key with
                 | [Wire.Keyword "block-ref-count";_] -> incr count_reads; Wire.Int !count
+                | [Wire.Keyword "block-ref-counts"; Wire.Array uuids] ->
+                    incr count_reads;
+                    Wire.Map (List.map (fun uuid -> uuid, Wire.Int !count) uuids)
                 | _ -> Wire.Array [] in
               Wire.Array [Wire.kw "resource";key],Wire.Map [Wire.kw "value",value]) (Wire.elems resources))]
         | "thread-api/get-file-content", _ -> Wire.String "{}"

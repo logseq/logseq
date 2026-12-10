@@ -391,12 +391,78 @@ and property_value_block_content db (b : entity) (ctx : context) : string option
        | None -> None)
   | None -> None
 
+and markdown_link_label (title : string) : string =
+  title
+  |> fun s -> Common_util.str_replace_all s "\\" "\\\\"
+  |> fun s -> Common_util.str_replace_all s "]" "\\]"
+  |> fun s -> Common_util.str_replace_all s "\r\n" " "
+  |> fun s -> Common_util.str_replace_all s "\n" " "
+  |> Unicode.trim
+
+and markdown_link_url (url : string) : string =
+  url
+  |> fun s -> Common_util.str_replace_all s " " "%20"
+  |> fun s -> Common_util.str_replace_all s "(" "%28"
+  |> fun s -> Common_util.str_replace_all s ")" "%29"
+
+and image_asset_type (asset_type : value option) : bool =
+  let ext =
+    match asset_type with
+    | Some (Keyword s) | Some (String s) -> String.lowercase_ascii s
+    | _ -> ""
+  in
+  ext <> ""
+  && List.mem ext
+       [ "gif"; "svg"; "jpeg"; "ico"; "png"; "jpg"; "bmp"; "webp";
+         "avif"; "cr2"; "jxl" ]
+
+and asset_export_href (b : entity) : string option =
+  let external_url =
+    match Ldb.value b "logseq.property.asset/external-url" with
+    | Some (String s) when Unicode.trim s <> "" -> Some s
+    | _ -> None
+  in
+  match external_url with
+  | Some _ as url -> url
+  | None ->
+      let ext =
+        match Ldb.value b "logseq.property.asset/type" with
+        | Some (Keyword s) | Some (String s) when Unicode.trim s <> "" -> Some s
+        | _ -> None
+      in
+      (match ext, Ldb.value b "block/uuid" with
+       | Some ext, Some (Uuid uuid) ->
+           Some ("../" ^ Common_config.local_assets_dir ^ "/" ^ uuid ^ "." ^ ext)
+       | _ -> None)
+
+(* cljs asset-export-title: image assets keep their hidden file metadata out
+   of the property export, so the block title must carry the image reference. *)
+and asset_export_title (b : entity) (title : string) : string option =
+  if Ldb.asset b && image_asset_type (Ldb.value b "logseq.property.asset/type") then
+    match asset_export_href b with
+    | Some href ->
+        Some
+          ("![" ^ markdown_link_label title ^ "](" ^ markdown_link_url href ^ ")")
+    | None -> None
+  else None
+
 and block_title_content db (b : entity) (ctx : context) : string option =
   match property_value_block_content db b ctx with
   | Some s -> Some s
   | None ->
-      Db_content.recur_replace_uuid_in_block_title ~max_depth:10
-        ~replace_block_refs:(not ctx.preserve_block_refs) b
+      let title =
+        Db_content.recur_replace_uuid_in_block_title ~max_depth:10
+          ~replace_block_refs:(not ctx.preserve_block_refs) b
+      in
+      (match title with
+       | Some title ->
+           (match asset_export_title b title with
+            | Some _ as asset_title -> asset_title
+            | None -> Some title)
+       | None ->
+           (match asset_export_title b "" with
+            | Some _ as asset_title -> asset_title
+            | None -> None))
 
 (* ---------- formatting ---------- *)
 

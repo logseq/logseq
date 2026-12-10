@@ -446,16 +446,25 @@ let stale_page (p : Model.page) () =
   | None -> true
 
 let hydrate_page ~source_repo ~current ?publish_collapsed summary =
-  let* page = fetch_blocks ~source_repo ~current ?publish_collapsed summary in
-  Ui_services.perf_mark "nav:blocks";
-  let tags = Outliner_ops.resolve_page_tags source_repo page in
-  let parents = match page.Model.page_uuid with
+  let blocks = fetch_blocks ~source_repo ~current ?publish_collapsed summary in
+  let tags = Outliner_ops.resolve_page_tags source_repo summary in
+  let parents = match summary.Model.page_uuid with
     | Some uuid -> Outliner_ops.fetch_page_parents source_repo uuid
     | None -> Js.Promise.resolve [] in
-  let* page = tags in
+  let* page = blocks in
+  let* tagged = tags in
   let* page_parents = parents in
-  Ui_services.perf_mark "nav:tags";
-  Js.Promise.resolve { page with Model.page_parents }
+  Js.Promise.resolve
+    { page with
+      Model.page_icon = tagged.Model.page_icon
+    ; page_tags = tagged.Model.page_tags
+    ; page_tag_idents = tagged.Model.page_tag_idents
+    ; page_tag_uuids = tagged.Model.page_tag_uuids
+    ; page_tag_db_ids = tagged.Model.page_tag_db_ids
+    ; page_tag_icons = tagged.Model.page_tag_icons
+    ; page_internal = tagged.Model.page_internal
+    ; page_recycled = tagged.Model.page_recycled
+    ; page_parents }
 
 (* get-page-route-info resolves name/uuid/lookup-ref -> summary *)
 let rec load_page_ref ?(accept_missing = false) for_route ref_v =

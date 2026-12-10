@@ -546,7 +546,6 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
               Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~main:`start
                 ~label
                 ~on_press:(fun _ ->
-                  if initial=None then P.close_all ();
                   set_clause (Some {V.c_prop=ident;c_op=op;c_val=Some (W.Keyword "empty")}))
                 [Ui_components.with_props
                    [Ui_components.Prop.opacity 0.75;Ui_components.Prop.hover_opacity 1.]
@@ -708,10 +707,10 @@ let gallery_menu_items inst =
                 Views_db.set_gallery_asset_property s.V.view_uuid c.V.c_id
                   ~current:(request_current inst.V.gallery_asset_request) after)) cover_columns) ])
     @ [ P.MSub (I.t "view.gallery/card-size",
-        [ P.MCheck (I.t "view.gallery/default-size", size = None || size = Some "default",
+        [ P.MCheckGroup ("gallery-card-size", I.t "view.gallery/default-size", size = None || size = Some "default",
             fun checked -> if checked then
               Views_db.set_gallery_card_size s.V.view_uuid "default" after)
-        ; P.MCheck (I.t "view.gallery/compact-size", size = Some "compact",
+        ; P.MCheckGroup ("gallery-card-size", I.t "view.gallery/compact-size", size = Some "compact",
             fun checked -> if checked then
               Views_db.set_gallery_card_size s.V.view_uuid "compact" after)
         ; P.MCustom (gallery_custom_size inst s.V.view_ent) ]) ]
@@ -1136,6 +1135,14 @@ let filter_chip inst (entry : ((string * int) * V.filter_clause) Signal.signal) 
 
 let filters_row ?(margin_bottom=0) inst : t =
  Lui_elements.custom (fun ctx parent ->
+  let logic_open = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let close_logic () = Runtime.signal_set logic_open false in
+  let choose_logic any =
+    close_logic ();
+    V.update inst (fun s -> { s with V.filters_or = any });
+    V.persist_filters inst;
+    refresh inst
+  in
   if Ui_services.env_publishing () then Lui_elements.mount ctx ?parent Logseq_el.nothing else
   Lui_elements.mount ctx ?parent (if_ ~test:(reactive (fun state -> state.V.filters<>[]) (sig_of inst))
          (row ~style_class:"filters-row" ~cross:`center
@@ -1150,27 +1157,40 @@ let filters_row ?(margin_bottom=0) inst : t =
            ; if_ ~test:(reactive (fun state -> List.length state.V.filters>1) (sig_of inst))
                 (* ls-vf-logic keeps its class for the .75->1 opacity
                    hooks; the box chrome migrated to props *)
-                (Ui_components.with_props
-                  [ Ui_components.Prop.font_size "0.875rem" ]
-                  (select ~style_class:"ls-vf-logic"
-                     ~height:24 ~padding_horizontal:8
-                     ~background:"transparent" ~border_width:1
-                     ~border_color:"hsl(var(--border))"
-                     ~text:(reactive (fun state -> if state.V.filters_or then I.t "view.filter/match-any-filter" else I.t "view.filter/match-all-filters") (sig_of inst))
-                     [ menu_item ~text:(I.t "view.filter/match-all-filters") ~selected:(reactive (fun state -> not state.V.filters_or) (sig_of inst))
+                (box ~style_class:"ls-select-wrap"
+                  [ Ui_components.with_props
+                      [ Ui_components.Prop.font_size "0.875rem" ]
+                      (select ~style_class:"ls-vf-logic"
+                         ~height:24 ~padding_horizontal:8
+                         ~background:"transparent" ~border_width:1
+                         ~border_color:"hsl(var(--border))"
+                         ~text:(reactive (fun state -> if state.V.filters_or then I.t "view.filter/match-any-filter" else I.t "view.filter/match-all-filters") (sig_of inst))
                          ~on_press:(fun _ ->
-                           V.update inst (fun s ->
-                               { s with V.filters_or = false });
-                           V.persist_filters inst;
-                           refresh inst)
-                         []
-                     ; menu_item ~text:(I.t "view.filter/match-any-filter") ~selected:(reactive (fun state -> state.V.filters_or) (sig_of inst))
-                         ~on_press:(fun _ ->
-                           V.update inst (fun s ->
-                               { s with V.filters_or = true });
-                           V.persist_filters inst;
-                           refresh inst)
-                         [] ]))
+                           Runtime.signal_set logic_open
+                             (not (Runtime.signal_get logic_open)))
+                         [])
+                  ; if_ ~test:(Signal.value logic_open)
+                      (Ui_components.menu_card ~key:"vf-logic-options"
+                         ~cls:"ls-vf-logic-options" ~anchor:`below
+                         ~anchor_alignment:`start
+                         ~on_dismiss:(fun _ -> close_logic ())
+                         ([ Ui_components.dropdown_menu_item
+                             ~text:(I.t "view.filter/match-all-filters")
+                             ~selected:(reactive (fun state -> not state.V.filters_or) (sig_of inst))
+                             ~selection_placement:`leading
+                             ~padding_horizontal:8 ~padding_vertical:6
+                             ~min_height:32
+                             ~on_press:(fun _ -> choose_logic false)
+                             []
+                         ; Ui_components.dropdown_menu_item
+                             ~text:(I.t "view.filter/match-any-filter")
+                             ~selected:(reactive (fun state -> state.V.filters_or) (sig_of inst))
+                             ~selection_placement:`leading
+                             ~padding_horizontal:8 ~padding_vertical:6
+                             ~min_height:32
+                             ~on_press:(fun _ -> choose_logic true)
+                             [] ]))
+                  ])
            ])))
 
 (* ---------- linked-references include/exclude (cljs

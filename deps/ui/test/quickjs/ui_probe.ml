@@ -64,6 +64,7 @@ let probe_canvas children =
     ; offset_y = 0.
     ; scale = 1.
     ; pan_enabled = false
+    ; cursor = None
     ; on_pointer = None
     ; on_wheel = None
     ; on_viewport = None
@@ -245,6 +246,9 @@ let math_render_probe application scheduler =
                     [| Plugin_ui.Column
                          { gap = 4
                          ; padding = 0
+                         ; padding_horizontal = None
+                         ; padding_vertical = None
+                         ; main = None
                          ; cross = None
                          ; background = None
                          ; border_color = None
@@ -254,6 +258,8 @@ let math_render_probe application scheduler =
                          ; width = None
                          ; max_width = None
                          ; height = None
+                         ; width_viewport = None
+                         ; height_viewport = None
                          ; shrink = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
@@ -768,7 +774,7 @@ let run path =
         | Scroll node -> contains_canvas node.child
         | Drop_target node -> contains_canvas node.target_child
         | Drag_source node -> contains_canvas node.source_child
-        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _
+        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
         | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
