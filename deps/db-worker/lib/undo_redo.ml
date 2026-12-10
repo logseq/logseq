@@ -312,7 +312,10 @@ and apply_history_action_ repo ~undo (op : undo_op) (tx_meta : (Wire.t * Wire.t)
            Wire.Map
              ((Wire.keyword "undo?", Wire.Bool undo)
               :: (Wire.keyword "editor-cursors", Wire.List cursors)
-              :: (match block_content with
+              :: (List.filter_map (fun key ->
+                    Option.map (fun value -> Wire.keyword key, value)
+                      (List.assoc_opt key worker_result)) ["delta"]
+                  @ match block_content with
                   | Some c -> [ (Wire.keyword "block-content", Wire.String c) ]
                   | None -> []))
          else if skippable_worker_result ~undo worker_result then

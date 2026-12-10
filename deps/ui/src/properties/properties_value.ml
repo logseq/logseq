@@ -649,6 +649,17 @@ let value_button ?data_attrs ~text ~on_press () : t =
        ~foreground:"var(--ls-primary-text-color)" ?data_attrs
        ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
 
+(* Empty block-backed text properties are still click targets, but their
+   visible contents are blank outside the class-schema description
+   placeholder. Keep "Empty" as the accessibility label only. *)
+let blank_value_button ?data_attrs ~on_press () : t =
+  Ui_components.with_props [Ui_components.Prop.height_auto]
+    (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
+       ~label:(I18n.t "ui/empty")
+       ~style_class:"pv-scalar pdf-export-exclude" ~main:`start ~min_height:20 ~padding:0
+       ~foreground:"var(--ls-primary-text-color)" ?data_attrs
+       ~on_press [Lui_elements.text ~value:"" []])
+
 (* cljs property-empty-text-value shows only the property icon or
    line-dashed glyph; "Empty" is an accessibility label, not text. *)
 let empty_value_button ?data_attrs row ~on_press () : t =
@@ -833,16 +844,17 @@ let text_edit_cell ?(jump_target = true) ctx row : t =
              Editor_surface.mount uuid scope
          | _ ->
              let label =
-               if !latest_title = "" && ident = D.description_ident then
+               if !latest_title = "" && ident = D.description_ident
+                  && ctx.class_schema then
                  I18n.t "property/add-description"
                else !latest_title
              in
              Jump_state.target ~enabled:jump_target
                ~key:("value-" ^ ctx.owner_key ^ "-" ^ ident)
                ~owner:ctx.jump_owner ~activate
-               (if !latest_title = "" && ident <> D.description_ident then
-                  empty_value_button ~data_attrs:["data-field-editor-scope", scope]
-                    row ~on_press:(fun _ -> activate ()) ()
+               (if label = "" then
+                  blank_value_button ~data_attrs:["data-field-editor-scope", scope]
+                    ~on_press:(fun _ -> activate ()) ()
                 else
                   value_button ~data_attrs:["data-field-editor-scope", scope]
                     ~text:label ~on_press:(fun _ -> activate ()) ()))

@@ -303,29 +303,36 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
          ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
          ~checked_signal:(map (fun st -> checked_of st fidx) msig)
          ~on_press:(fun _ ->
-           let v = not (checked_of (Signal.get_state mst) fidx) in
-           let peers =
-             match group, v with
-             | Some group, true ->
-               List.filter_map
-                 (fun (idx, peer_group) ->
-                   if idx <> fidx && peer_group = group then Some idx else None)
-                 check_groups
-             | _ -> []
-           in
-           upd (fun st ->
-               let kept =
-                 List.filter
-                   (fun (idx, _) -> idx <> fidx && not (List.mem idx peers))
-                   st.mcheck
+           match group with
+           | Some group ->
+               let peers =
+                 List.filter_map
+                   (fun (idx, peer_group) ->
+                     if idx <> fidx && peer_group = group then Some idx else None)
+                   check_groups
                in
-               { st with
-                 mcheck =
-                   (fidx, v)
-                   :: List.map (fun idx -> (idx, false)) peers
-                   @ kept
-               });
-           on v)
+               upd (fun st ->
+                   let kept =
+                     List.filter
+                       (fun (idx, _) -> idx <> fidx && not (List.mem idx peers))
+                       st.mcheck
+                   in
+                   { st with
+                     mcheck =
+                       (fidx, true)
+                       :: List.map (fun idx -> (idx, false)) peers
+                       @ kept
+                   });
+               on true
+           | None ->
+               let v = not (checked_of (Signal.get_state mst) fidx) in
+               upd (fun st ->
+                   { st with
+                     mcheck =
+                       (fidx, v)
+                       :: List.filter (fun (idx, _) -> idx <> fidx) st.mcheck
+                   });
+               on v)
          ~on_pointer_enter:(fun _ -> upd (fun st -> { st with mf = fidx }))
          ~text:label [])
   in

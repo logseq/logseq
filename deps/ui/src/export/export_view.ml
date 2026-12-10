@@ -117,36 +117,30 @@ let fmt_btn ctx key label fmt =
     []
 
 let copy_save_row ctx =
-  if_
-    ~test:
-      (Logseq_el.own ctx
-         (Signal.map
-            (fun (st : S.t) -> st.content <> None || st.png <> None || st.png_ready || st.pdf_bytes <> None)
-            (st_sig ctx)))
-    (row ~key:"export-btns" ~gap:24 ~style_class:"export-btns"
-      ~margin_top:4
-    [ reactive
-        (fun (st : S.t) ->
-          if st.fmt = S.Pdf then spacer ~key:"export-copy-hidden" []
-          else
-            Ui_components.button ~key:"export-copy" ~variant:`primary ~size:`sm
-              ~style_class:"ui__button as-solid"
-              ~on_press:(fun _ ->
-                match (S.cur (S.st ctx)).S.fmt with
-                | S.Png -> P.copy_png (S.st ctx)
-                | _ -> P.copy (S.st ctx))
-              ~text:(reactive
-                   (fun (st : S.t) ->
-                     if st.copied then I18n.t "export/copied-to-clipboard"
-                     else I18n.t "ui/copy-to-clipboard")
-                   (st_sig ctx))
-              [])
-        (st_sig ctx)
+  let waiting (st : S.t) = match st.fmt with
+    | S.Png -> st.png = None && not st.png_ready
+    | S.Pdf -> st.pdf_bytes = None
+    | _ -> st.content = None in
+  row ~key:"export-btns" ~gap:24 ~style_class:"export-btns" ~margin_top:4
+    [ shown ctx (fun st -> st.S.fmt <> S.Pdf)
+        (Ui_components.button ~key:"export-copy" ~variant:`primary ~size:`sm
+           ~style_class:"ui__button as-solid"
+           ~disabled:(reactive waiting (st_sig ctx))
+           ~on_press:(fun _ ->
+             match (S.cur (S.st ctx)).S.fmt with
+             | S.Png -> P.copy_png (S.st ctx)
+             | _ -> P.copy (S.st ctx))
+           ~text:(reactive
+                (fun (st : S.t) ->
+                  if st.copied then I18n.t "export/copied-to-clipboard"
+                  else I18n.t "ui/copy-to-clipboard")
+                (st_sig ctx)) [])
     ; Ui_components.button ~key:"export-save" ~variant:`primary ~size:`sm
         ~style_class:"ui__button as-solid"
+        ~disabled:(reactive waiting (st_sig ctx))
         ~text:(I18n.t "export/save-to-file")
         ~on_press:(fun _ -> P.save_to_file (S.st ctx))
-        [] ])
+        [] ]
 
 let options_rows ctx =
   box ~key:"export-opts" ~style_class:"export-opts"
@@ -195,7 +189,7 @@ let options_rows ctx =
 (* cljs PNG preview: loading spinner until the blob lands, then
    img#export-preview shows it — overlay stacks the spinner on the img *)
 let png_preview ctx =
-  overlay ~key:"export-preview-png" ~alignment:`center
+  overlay ~key:"export-preview-png" ~height:384 ~alignment:`center
     [ (* the kind's pixels img hides while ~url is empty; export_page.ml
          still pokes src on the inner .lui-image-pixels through the
          #export-preview wrapper id, and the outer box fades until a
@@ -212,29 +206,25 @@ let png_preview ctx =
               (reactive
                  (fun (st : S.t) -> Option.value st.png_url ~default:"")
                  (st_sig ctx))
-            ~margin_vertical:16 [] ]
+            ~max_height:352 ~margin_vertical:16 [] ]
     ; if_
         ~test:
           (Logseq_el.own ctx
              (Signal.map (fun (st : S.t) -> not st.S.png_ready) (st_sig ctx)))
         (icon ~key:"png-loading" ~name:(`app "loader-2") []) ]
 
-(* cljs swaps the whole options block for the transparent-bg checkbox
-   when the PNG tab is active *)
 let lower_options ctx =
-  reactive
-    (fun fmt ->
-      match fmt with
-      | S.Png ->
-          row ~key:"png-opts" ~cross:`center ~gap:16
-            [ text ~key:"png-tb-l" ~value:(I18n.t "export/transparent-background") []
-            ; checkbox ctx ~key:"cb-tb"
-                ~show:(fun _ -> true)
-                ~on:(fun st -> st.S.png_transparent)
-                ~on_toggle:(fun () -> P.set_png_transparent (S.st ctx)) () ]
-      | S.Pdf -> spacer ~key:"pdf-opts" []
-      | _ -> options_rows ctx)
-    (Logseq_el.own ctx (Signal.map (fun (st : S.t) -> st.fmt) (st_sig ctx)))
+  (* The unavailable options retain their slots, keeping the centered
+     dialog and the format tabs in place while a preview is generated. *)
+  overlay ~alignment:`top_leading
+    [ options_rows ctx
+    ; if_ ~test:(reactive (fun st -> st.S.fmt = S.Png) (st_sig ctx))
+        (row ~key:"png-opts" ~cross:`center ~gap:16
+           [ text ~key:"png-tb-l" ~value:(I18n.t "export/transparent-background") []
+           ; checkbox ctx ~key:"cb-tb"
+               ~show:(fun _ -> true)
+               ~on:(fun st -> st.S.png_transparent)
+               ~on_toggle:(fun () -> P.set_png_transparent (S.st ctx)) () ]) ]
 
 let body (_ms : Model.t Signal.signal) : t =
   Lui_elements.scoped (fun ctx ->
@@ -269,12 +259,12 @@ let body (_ms : Model.t Signal.signal) : t =
                     (* readonly preview textarea — the kind has no
                        ~readonly prop; the displayed text is regenerated
                        from state on every change anyway *)
-                    textarea ~key:"export-preview" ~height:384
-                      ~text:(reactive
-                           (fun (st : S.t) ->
-                             Option.value ~default:"" st.content)
-                           (st_sig ctx))
-                      [])
+                    Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+                      (box ~height:384
+                         [ textarea ~key:"export-preview" ~height:384
+                             ~text:(reactive
+                               (fun (st : S.t) -> Option.value ~default:"" st.content)
+                               (st_sig ctx)) [] ]))
               (Logseq_el.own ctx
                  (Signal.map
                     (fun (st : S.t) -> st.fmt) (st_sig ctx)))

@@ -23,7 +23,8 @@ let num_prop name j = Js.Json.decodeNumber (prop name j)
 
 (* ---------- events ---------- *)
 
-let document_el : element = Js.Json.JObject []
+let document_el : element =
+  Js.Json.JObject [ ("#ref", Js.Json.JNumber 0.) ]
 
 let add_document_listener (name : string) (f : event -> unit)
     (capture : bool) : unit =
@@ -456,9 +457,10 @@ let export_png_hook
 
 type export_pdf_page_size = A4_pdf | Letter_pdf
 
-let export_pdf_hook
-    : (export_target -> page_size:export_pdf_page_size -> string option) ref =
-  ref (fun _ ~page_size:_ -> None)
+let request_pdf_export
+    : (export_target -> page_size:export_pdf_page_size -> current:(unit -> bool)
+        -> complete:((string option, exn) result -> unit) -> unit) ref =
+  ref (fun _ ~page_size:_ ~current:_ ~complete -> complete (Ok None))
 
 let doc_elements_provider : (unit -> Js.Json.t list) ref =
   ref (fun () -> [])

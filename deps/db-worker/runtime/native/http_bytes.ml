@@ -92,11 +92,15 @@ let decoded_read read first =
   next
 
 let send_stream (req : request) consume =
-  Http_transport.send_stream ~url:req.url ~method_:req.method_ ~headers:req.headers ~body:req.body
+  let has_header headers name value =
+    List.exists (fun (key, actual) ->
+      String.lowercase_ascii key = name && String.lowercase_ascii actual = value) headers in
+  let snapshot = has_header req.headers "accept" "application/transit+json" in
+  let request_headers =
+    if snapshot then ("accept-encoding", "gzip, identity") :: req.headers else req.headers in
+  Http_transport.send_stream ~url:req.url ~method_:req.method_ ~headers:request_headers ~body:req.body
     (fun status headers read ->
-      let gzip = List.exists (fun (name, value) ->
-        String.lowercase_ascii name = "content-encoding" && String.lowercase_ascii value = "gzip") headers in
-      if not gzip then consume status headers read
+      if not (snapshot || has_header headers "content-encoding" "gzip") then consume status headers read
       else
         let rec peek prefix =
           let length = String.length prefix in

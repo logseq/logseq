@@ -1487,7 +1487,8 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?(flat = false) ~
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2
-       ~transition:Ui_components.block_transition
+       ~transition:(if flat && Ui_services.env_native_block_controls () then
+         "transform 0.3s ease" else Ui_components.block_transition)
        ~corner_radius:4
        ~data_attrs:(reactive (fun (b : Model.block) collapse depth ->
            let attrs = row_attrs_of ~scope ~depth ~editable

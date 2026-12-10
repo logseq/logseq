@@ -914,7 +914,7 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
 let prime_queries_hook : (string list -> unit Js.Promise.t) ref =
   ref (fun _ -> Js.Promise.resolve ())
 
-let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p : Model.page) =
+let fetch_page_blocks_for ~current ?(plain = false) ?(prime = true) ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
@@ -953,6 +953,7 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
      rows. Prime them locally and reserve worker round-trips for blocks
      that can actually carry property chips. *)
   Properties_state.prime_empty_block_areas plain_uuids;
+  if not prime then Js.Promise.resolve blocks else
   (* Await the batch before publishing so first paint carries positioned
      property chips instead of mounting empty and repainting a frame later. *)
   let* () = Properties_state.prime_block_areas render_data_uuids in
@@ -2205,11 +2206,20 @@ let flush_pending_save () =
   | None -> Js.Promise.resolve ()
   | Some pending -> save_pending pending
 
-let restore_history ?owner result =
+let history_cursor result =
+  match Wire.get result "editor-cursors" with
+  | Some (Wire.List cursors | Wire.Array cursors) ->
+      let undo = Wire.get result "undo?" = Some (Wire.Bool true) in
+      List.nth_opt (if undo then cursors else List.rev cursors) 0
+  | _ -> None
+
+let restore_history ?owner ?(wait_for_properties = true) result =
   let context = Runtime.model () in
   (* Property value blocks live outside the page tree. Refresh their
      sources before rebuilding the editor from the history cursor. *)
-  let* () = Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ()) in
+  let* () = if wait_for_properties then
+      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ())
+    else Js.Promise.resolve () in
   if refresh_current ?owner context then !(S.restore_history) result
   else Js.Promise.resolve ()
 
@@ -2217,7 +2227,18 @@ let apply_history_result ?owner result =
   match Wire.get result "ui-state-str" with
   | Some (Wire.String _) -> !(S.restore_history) result
   | _ ->
-      let* () = refresh_page_then ?owner (fun () -> restore_history ?owner result) in
+      let* () =
+        match Wire.get result "delta" with
+        | Some _ ->
+            let* () = refresh_via_delta ?owner (Some result) in
+            let main_scope = match Runtime.route () with
+              | Model.Block_zoom uuid -> "zoom-" ^ uuid
+              | _ -> "main" in
+            let cursor_scope = Option.bind (history_cursor result) (fun cursor ->
+              Wire.map_get_string cursor "scope") in
+            restore_history ?owner ~wait_for_properties:(cursor_scope <> Some main_scope) result
+        | None -> refresh_page_then ?owner (fun () -> restore_history ?owner result)
+      in
       match owner with
       | Some owner -> require_refresh_success owner
       | None -> Js.Promise.resolve ()

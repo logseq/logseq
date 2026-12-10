@@ -570,13 +570,13 @@ let viewport_height_signal ~scheduler ~scope =
   Signal.value height
 let dom_query_all sel = (get ()).dom.query_all sel
 let dom_focus_body () =
-  Option.iter (fun body ->
-    let tabindex = body.attr "tabindex" in
-    body.set_attr "tabindex" "-1";
-    body.focus ();
-    match tabindex with
-    | Some value -> body.set_attr "tabindex" value
-    | None -> body.rm_attr "tabindex") ((get ()).dom.query "body")
+  let body = (get ()).dom.body () in
+  let tabindex = body.attr "tabindex" in
+  body.set_attr "tabindex" "-1";
+  body.focus ();
+  match tabindex with
+  | Some value -> body.set_attr "tabindex" value
+  | None -> body.rm_attr "tabindex"
 let dom_by_id id = (get ()).dom.by_id id
 let dom_measure_rect id = (get ()).dom.measure_rect id
 let dom_active_element () = (get ()).dom.active_element ()

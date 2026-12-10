@@ -102,9 +102,12 @@ let export_structured (st : S.t) =
   let content = map_str w "content" in
   let title = map_str w "title" in
   Js.Promise.resolve
-    (match st.fmt with
-     | S.Opml -> F.opml ~title ~indent_unit content
-     | S.Html -> F.html ~indent_unit content
+    (let removals = F.removals_of_list st.remove_options in
+     match st.fmt with
+     | S.Opml ->
+         F.opml ~title ~indent_unit ~removals ~level:st.level_lte content
+     | S.Html ->
+         F.html ~indent_unit ~removals ~level:st.level_lte content
      | _ -> content)
 
 let export_edn (st : S.t) =

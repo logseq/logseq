@@ -216,9 +216,11 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   let with_tags =
     if List.exists (fun c -> c.V.c_id = "block/tags") props then props
     else
-      props @
+      (* cljs build-columns conjs the synthetic tags property onto the seq
+         produced by remove, which prepends it before schema properties. *)
       [{ (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
         V.c_many = true }]
+      @ props
   in
   match inst.V.kind with
   | V.KAllPages ->

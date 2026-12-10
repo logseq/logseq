@@ -2286,41 +2286,19 @@ let flush_pending ?(repair = fun repo _ ->
   let online = Sync_state.online () in
   let upload_stopped_state = upload_stopped repo in
   let ready =
-    conn <> None
-    && not (Sync_state.awaiting_hello client)
+    not (Sync_state.awaiting_hello client)
     && local_tx = remote_tx
     && request = None
     && ws_open_state && online
     && not upload_stopped_state
   in
-  if not ready then begin
-    (match conn with
-     | Some _ ->
-         (match pending_tx_rows repo ~limit:1 () with
-          | _ :: _ ->
-              Worker_log.warn "db-sync/flush-pending-skipped"
-                [ "repo", repo
-                ; "local-tx"
-                , (match local_tx with Some t -> string_of_int t | None -> "nil")
-                ; "remote-tx"
-                , (match remote_tx with Some t -> string_of_int t | None -> "nil")
-                ; "inflight", string_of_int (Option.fold ~none:0
-                      ~some:(fun (request : Sync_state.upload_request) -> List.length request.entries) request)
-                ; "ws-open", string_of_bool ws_open_state
-                ; "online", string_of_bool online
-                ; "upload-stopped", string_of_bool upload_stopped_state ]
-          | [] -> ())
-     | None ->
-         (match pending_tx_rows repo ~limit:1 () with
-          | _ :: _ ->
-              Worker_log.warn "db-sync/flush-pending-no-conn"
-                [ "repo", repo ]
-          | [] -> ()));
-    Db_worker_effect.pure ()
-  end else
-    match conn, ws with
-    | Some conn, Some ws -> upload_pending_batch ~repair repo client conn ws local_tx
-    | _ -> Db_worker_effect.pure ()
+  match conn, ws with
+  | Some conn, Some ws when ready -> upload_pending_batch ~repair repo client conn ws local_tx
+  | Some _, _ -> Db_worker_effect.pure ()
+  | None, _ ->
+      if pending_tx_rows repo ~limit:1 () <> [] then
+        Worker_log.warn "db-sync/flush-pending-no-conn" [ "repo", repo ];
+      Db_worker_effect.pure ()
 
 (* test hook — cljs tests rebind flush-pending! to a no-op to isolate
    message handlers (hello/pull-ok) from the upload path. *)

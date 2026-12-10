@@ -623,8 +623,7 @@ let keymap_recorder st : t =
   let clear () =
     cancel ();
     Runtime.signal_set st
-      { (Runtime.signal_get st) with km_keys = []; km_committed = false };
-    keymap_focus_recorder ()
+      { (Runtime.signal_get st) with km_keys = []; km_committed = false }
   in
   let record ev =
     let model = Runtime.signal_get st in
@@ -651,7 +650,12 @@ let keymap_recorder st : t =
                        { (Runtime.signal_get st) with km_committed = true })
                  400)
   in
-  Keyboard_capture.acquire ~scope:ctx.ui_scope record;
+  Keyboard_capture.acquire
+    ~active_when:(fun ev ->
+      match ev.Ui_services.target with
+      | Some el -> el.Ui_services.closest ".shortcut-filter-popover" <> None
+      | None -> false)
+    ~scope:ctx.ui_scope record;
   (popover ~key:"key-recorder" ~style_class:"shortcut-filter-popover"
     ~target:(Anchor { side = `below; source = Parent;
       align = `end_; offset = 4.; align_offset = 0. }) ~width:288
@@ -666,6 +670,7 @@ let keymap_recorder st : t =
           text ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
             ~padding_horizontal:16 ~padding_vertical:8
             ~foreground:"var(--lx-gray-11)"
+            ~on_press_detail:(fun _ -> keymap_focus_recorder ())
             ~value:(I18n.t "keymap/keystroke-filter")
             [];
           row ~cross:`center ~gap:8 ~min_height:40 ~padding_horizontal:16
@@ -718,6 +723,19 @@ let keymap_recorder st : t =
                            ];
                        ]);
                 ];
+              if_
+                ~test:
+                  (reactive
+                     (fun model -> model.km_keys <> [])
+                     (Signal.value st))
+                (row ~key:"remove-filter-hint" ~cross:`center ~gap:4
+                   [
+                     text ~font_size:"0.75rem" ~line_height:"16px"
+                       ~foreground:"var(--lx-gray-11)"
+                       ~value:(I18n.t "keymap/hint-remove")
+                       [];
+                     keymap_recorded_keys ["backspace"];
+                   ]);
               text ~font_size:"0.75rem" ~line_height:"16px"
                 ~foreground:"var(--lx-gray-11)"
                 ~value:(I18n.t "keymap/hint-close")
@@ -822,6 +840,7 @@ let keymap_controls ?editing ?identifier ?on_appear ?search_identifier st =
                 ~clear_label:(I18n.t "keymap/clear-search")
                 ~on_clear:S.focus_keymap_search
                 ?input_identifier:search_identifier
+                ~input_data_attrs:[ "data-keymap-search", "true" ]
                 ~on_text:(fun query ->
                   Runtime.signal_set st
                     {
@@ -937,23 +956,27 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
     Keymap_data.row_with_shortcut ~mac:(Ui_services.env_is_mac ()) r
       (Keymap_data.effective_shortcut id)
   in
-  let persist message f =
+  let persist ?(undo=true) message f =
     cancel ();
     match f () with
     | snapshot ->
+        let revision = Keymap_data.revision () in
+        Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
         Runtime.signal_set draft ([], false);
-        Runtime.signal_set saved (Keymap_data.revision (), Some snapshot, message)
+        Runtime.signal_set saved
+          (revision, (if undo then Some snapshot else None), message)
     | exception _ -> Toast.error (T.t "ui/save-changes-error")
   in
   let accept () =
     let keys, _ = Runtime.signal_get draft in
     let value = String.concat " " keys in
     if keys <> [] && not (Keymap_data.already_bound id value) then
-      let peers = (Keymap_data.binding_conflicts id value).exact in
-      let message = if peers = [] then T.t "keymap/shortcut-added"
+      let conflicts = Keymap_data.binding_conflicts id value in
+      let message = if conflicts.exact = [] then T.t "keymap/shortcut-added"
         else T.t1 "keymap/reassigned-from"
-          (String.concat ", " (List.map keymap_label peers)) in
-      persist message (fun () -> Keymap_data.reassign_binding id value)
+          (String.concat ", " (List.map keymap_label conflicts.exact)) in
+      persist ~undo:(conflicts.exact <> [] || conflicts.prefix <> [])
+        message (fun () -> Keymap_data.reassign_binding id value)
   in
   let record ev =
     let strokes, evaluated = Runtime.signal_get draft in
@@ -1038,8 +1061,11 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
                      ~text:(T.t "keymap/undo") ~on_press:(fun _ ->
                        cancel ();
                        match Keymap_data.save_shortcuts snapshot with
-                       | () -> Runtime.signal_set draft ([], false);
-                           Runtime.signal_set saved (Keymap_data.revision (), None, "")
+                       | () ->
+                           let revision = Keymap_data.revision () in
+                           Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
+                           Runtime.signal_set draft ([], false);
+                           Runtime.signal_set saved (revision, None, "")
                        | exception _ -> Toast.error (T.t "ui/save-changes-error")) []]))
             (Signal.value saved)
         ; divider ~height:1 ~background:"hsl(var(--border))" []
@@ -1095,19 +1121,40 @@ let keymap_row st editing ~key (r : Keymap_data.row) =
                 ~font_size:"15px" ~line_height:"1.4285714285714286"
                 ~value:(I18n.t (command_key_of r.title)) []
             ]
-        ; row ~key:(key ^ "a") ~cross:`center ~gap:6 ~min_width:0 ~flex_wrap:`wrap
-        (if r.unset then
-           [ text ~key:(key ^ "u")
-                ~value:(T.t "keymap/unset")
-               []
-           ]
-         else if Keymap_data.disabled r then
-           [ text ~value:(T.t "keymap/disabled") [] ]
-         else
-           List.mapi
-             (fun i b ->
-               keymap_binding ~key:(key ^ "b" ^ string_of_int i) b)
-             r.bindings)
+        ; reactive
+            ~equal:(fun before after -> before.km_revision = after.km_revision)
+            (fun _ ->
+              let id = command_id r.title in
+              let current =
+                row_with_shortcut ~mac:(Ui_services.env_is_mac ()) r
+                  (effective_shortcut id)
+              in
+              row ~key:(key ^ "a") ~cross:`center ~gap:6 ~min_width:0 ~flex_wrap:`wrap
+                (if current.unset then
+                   [ text ~key:(key ^ "u")
+                       ~value:(T.t "keymap/unset")
+                       []
+                   ]
+                 else
+                   let custom_label =
+                     if Keymap_data.custom current then
+                       [ text ~key:(key ^ "c")
+                           ~style_class:"shortcut-status-label"
+                           ~value:(T.t "keymap/custom" ^ ":")
+                           []
+                       ]
+                     else []
+                   in
+                   custom_label
+                   @
+                   if Keymap_data.disabled current then
+                     [ text ~value:(T.t "keymap/disabled") [] ]
+                   else
+                     List.mapi
+                       (fun i b ->
+                         keymap_binding ~key:(key ^ "b" ^ string_of_int i) b)
+                       current.bindings))
+            (Signal.value st)
         ]
     ; if_ ~test:(reactive (fun selected ->
         selected = Some (command_id r.title)) (Signal.value editing))
@@ -1149,9 +1196,11 @@ let keymap_pane ?state ?(embedded=false) () : t =
       end);
   Signal.set st { (Runtime.signal_get st) with km_recording = false;
     km_revision = Keymap_data.revision () };
-  let rows model =
+  let rows model editing_id =
     let items =
-      Keymap_data.visible_items ~keystroke:(String.concat " " model.km_keys)
+      Keymap_data.visible_items
+        ~keep:(fun row -> editing_id = Some (Keymap_data.command_id row.title))
+        ~keystroke:(String.concat " " model.km_keys)
         ~query:model.km_query ~filter:model.km_filter
         ~label:keymap_label
     in
@@ -1223,13 +1272,14 @@ let keymap_pane ?state ?(embedded=false) () : t =
           results_container
             [
               reactive
-                ~equal:(fun previous current ->
-                  previous.km_query = current.km_query
+                ~equal:(fun (previous, previous_editing) (current, current_editing) ->
+                  previous_editing = current_editing
+                  && previous.km_query = current.km_query
                   && previous.km_filter = current.km_filter
                   && previous.km_collapsed = current.km_collapsed
                   && previous.km_keys = current.km_keys
                   && previous.km_revision = current.km_revision)
-                rows (Signal.value st);
+                rows (Signal.value st) (Signal.value editing);
             ];
         ])))
 

@@ -1438,16 +1438,81 @@ let parse_block args : Wire.t Db_worker_effect.t =
    :block/refs and titles rewrite to [[uuid]].
    --------------------------------------------------------------- *)
 
+(* Extraction runs in DB-graph mode, so a pasted hashtag initially becomes a
+   new class ref. cljs paste-text-parseable extracts without the graph db and
+   therefore demotes that new reference to an ordinary page; only a class that
+   already exists in the graph keeps its class identity. *)
+let demote_new_paste_class_ref db (v : value) : value =
+  match v with
+  | Map pairs ->
+      let value_of_key key =
+        match List.find_opt (fun (k, _) -> k = Keyword key) pairs with
+        | Some (_, v) -> Some v
+        | None -> None
+      in
+      let uuid =
+        match value_of_key "block/uuid" with Some (Uuid u) -> Some u | _ -> None
+      in
+      let is_user_class =
+        match value_of_key "db/ident" with
+        | Some (Keyword ident) -> String.starts_with ~prefix:"user.class/" ident
+        | _ -> false
+      in
+      let already_exists =
+        match uuid with
+        | Some u -> Option.is_some (entity db (Lookup_ref ("block/uuid", Uuid u)))
+        | None -> false
+      in
+      if is_user_class && not already_exists then
+        let existing_page =
+          match value_of_key "block/name" with
+          | Some (String name) -> Ldb.get_page db (String name)
+          | _ -> None
+        in
+        (match existing_page with
+         | Some page ->
+             (* cljs <ref-with-id resolves same-name pages to slim refs before
+                paste insertion. *)
+             let get_string attr = Option.value (Ldb.string_value page attr) ~default:"" in
+             (match Ldb.uuid_value page "block/uuid" with
+              | Some u ->
+                  Map
+                    [ Keyword "block/uuid", Uuid u
+                    ; Keyword "block/title", String (get_string "block/title")
+                    ; Keyword "block/name", String (get_string "block/name") ]
+              | None -> invalid_arg "paste page ref entity missing block/uuid")
+         | None ->
+             Map
+               (List.filter_map
+                  (fun (k, ref_value) ->
+                    match k with
+                    | Keyword "db/ident" | Keyword "logseq.property.class/extends" -> None
+                    | Keyword "block/tags" ->
+                        Some (k, Vector [ Keyword "logseq.class/Page" ])
+                    | _ -> Some (k, ref_value))
+                  pairs))
+      else v
+  | _ -> v
+
 (* per-block tail of paste-text-parseable: no tags on pasted blocks,
    a heading block's title loses its #s, and [[name]] refs rewrite to
    [[uuid]] against the extracted refs *)
-let paste_block_of (bm : Block_map.t) : Block_map.t =
+let paste_block_of db (bm : Block_map.t) : Block_map.t =
   let bm = Block_map.remove_attr (normalize_extracted_block bm) "block/tags" in
-  let refs =
+  let refs, refs_v =
     match Block_map.attr_value bm "block/refs" with
-    | Some v -> Clj_value.coll_items v
-    | None -> []
+    | Some (List xs) ->
+        let xs = List.map (demote_new_paste_class_ref db) xs in
+        (xs, List xs)
+    | Some (Vector xs) ->
+        let xs = List.map (demote_new_paste_class_ref db) xs in
+        (xs, Vector xs)
+    | Some (Set xs) ->
+        let xs = List.map (demote_new_paste_class_ref db) xs in
+        (xs, Set xs)
+    | _ -> ([], List [])
   in
+  let bm = if refs = [] then bm else Block_map.put bm "block/refs" refs_v in
   let bm =
     match Block_map.string_attr bm "block/title" with
     | Some t -> (
@@ -1457,6 +1522,10 @@ let paste_block_of (bm : Block_map.t) : Block_map.t =
               Common_util.clear_markdown_heading t
           | _ -> t
         in
+        let ref_pairs = List.filter_map Db_content.ref_pairs_of_value refs in
+        (* cljs paste-text-parseable first demotes pasted tags to ordinary
+           page-ref ids, then rewrites the remaining named refs. *)
+        let t = Db_content.replace_tags_with_id_refs t ref_pairs in
         Block_map.put bm "block/title"
           (String (Db_content.title_ref_to_id_ref t refs)))
     | None -> bm
@@ -1526,7 +1595,7 @@ let paste_extract_blocks args : Wire.t Db_worker_effect.t =
         Db_worker_effect.pure
           (Wire.Array
              (List.map
-                (fun bm -> Block_map.to_transit (paste_block_of bm))
+                (fun bm -> Block_map.to_transit (paste_block_of db bm))
                 blocks)))
 
 let parse_content_ast args =

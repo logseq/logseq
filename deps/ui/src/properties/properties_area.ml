@@ -325,7 +325,8 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
       let uuid = Option.get (D.entity_uuid_of property) in
       let ctx =
         { ctx with V.owner_key = ctx.V.owner_key ^ "-" ^ uuid
-        ; block_uuid = uuid; block_id = D.entity_id_of property }
+        ; block_uuid = uuid; block_id = D.entity_id_of property
+        ; class_schema = true }
       in
       let description =
         W.Map
@@ -737,7 +738,7 @@ let block_key uuid = "block:" ^ uuid
    Drop icon/query/class-properties from the panel — master shows the
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
-  let* block_w = D.block_render_data ~show_hidden:!S.show_hidden uuid in
+  let* block_w = D.block_render_data ~show_hidden:(S.show_empty_enabled uuid) uuid in
   publish (S.area_data_of_block_wire block_w);
   Js.Promise.resolve ()
 
@@ -1069,7 +1070,7 @@ let page_fetch ~uuid ~is_tag ~db_id (publish : S.area_data -> unit) :
     unit Js.Promise.t =
   let* wire =
     D.display_props ~page_title:true ~tag_dialog:false
-      ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
+      ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
   in
   let raw_rows, hidden = D.split_display wire in
   let panel_rows = List.filter S.is_panel_row raw_rows in
@@ -1225,8 +1226,8 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
         let* wire =
-          D.display_props ~tag_dialog
-            ~sidebar:(not tag_dialog) ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
+          D.display_props ~tag_dialog ~sidebar:(not tag_dialog)
+            ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
         in
         let rows, hidden = D.split_display wire in
         let panel_rows = List.filter S.is_panel_row rows in

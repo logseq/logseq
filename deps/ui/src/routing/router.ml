@@ -84,12 +84,12 @@ let route_anchor () = Ui_services.nav_hash_query_param "anchor"
    cljs wait-for-anchor-element! *)
 let jump_to_anchor = Navigation_reveal.jump
 
-let fetch_blocks ?(source_repo = repo ())
+let fetch_blocks ?(source_repo = repo ()) ?prime
     ?(current =
         let context = Runtime.model () in
         fun () -> Outliner_ops.context_current context)
     ?publish_collapsed (p : Model.page) =
-  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ?publish_collapsed source_repo p in
+  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ?prime ?publish_collapsed source_repo p in
   Js.Promise.resolve
     { p with
       Model.page_blocks = Model.merge_blocks p.Model.page_blocks blocks
@@ -445,8 +445,8 @@ let stale_page (p : Model.page) () =
   | Some c -> c.Model.page_uuid <> p.Model.page_uuid
   | None -> true
 
-let hydrate_page ~source_repo ~current ?publish_collapsed summary =
-  let blocks = fetch_blocks ~source_repo ~current ?publish_collapsed summary in
+let hydrate_page ~source_repo ~current ?prime ?publish_collapsed summary =
+  let blocks = fetch_blocks ~source_repo ~current ?prime ?publish_collapsed summary in
   let tags = Outliner_ops.resolve_page_tags source_repo summary in
   let parents = match summary.Model.page_uuid with
     | Some uuid -> Outliner_ops.fetch_page_parents source_repo uuid
@@ -647,8 +647,28 @@ let load_route route =
    also resolve to a zoomed block, and Home can resolve to a configured page. *)
 let pending_navigation = ref None
 let resolved_hash = ref None
+let initial_route_ready = ref (fun () -> ())
 
-let navigate requested =
+let notify_initial_route_ready () =
+  let ready = !initial_route_ready in
+  initial_route_ready := (fun () -> ());
+  ready ()
+
+(* Native hash listeners run synchronously. Carry an already validated page
+   lookup through that notification while keeping ordinary hash navigation. *)
+let sidebar_page_hint = ref None
+
+let open_sidebar_page target info =
+  let target = if Wire.is_uuid_string target then target
+    else Ui_services.uri_encode_component target in
+  let hash = Runtime.nav_hash ("#/page/" ^ target) in
+  sidebar_page_hint := Some (hash, info);
+  Fun.protect ~finally:(fun () -> sidebar_page_hint := None) (fun () ->
+    Runtime.mark_nav ();
+    Ui_services.nav_set_hash hash;
+    Ui_services.dom_dispatch "ls:navigate")
+
+let navigate ?boot_config ?sidebar_page requested =
   let source_repo = repo () and origin_route = Runtime.route () in
   let ticket = ref () in
   pending_navigation := Some (source_repo, requested, ticket);
@@ -695,6 +715,7 @@ let navigate requested =
            | _ -> ());
           publish_views ();
           Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result);
+        notify_initial_route_ready ();
         if requested <> origin_route || route <> origin_route then
           Plugin_host.fire_route_changed requested;
         if route <> Model.Settings then Settings_state.deactivate ();
@@ -720,8 +741,14 @@ let navigate requested =
     else commit route result (fun () -> ()) in
   let missing route = commit_static route (Some Action.Page_load_failed) in
   let page route summary =
-    let views = !prepare_views ~current route [summary] in
-    let* page = hydrate_page ~current ~source_repo ~publish_collapsed summary in
+    (* On a sidebar click, the mounted page can load secondary queries,
+       positioned properties and linked refs after the outline is ready. *)
+    let prime = sidebar_page = None in
+    let views =
+      if prime || summary.Model.page_is_tag || summary.Model.page_is_property then
+        !prepare_views ~current route [summary]
+      else Js.Promise.resolve (fun () -> ()) in
+    let* page = hydrate_page ~current ~source_repo ~prime ~publish_collapsed summary in
     let* publish_views = views in
     commit route (Some (Action.Page_loaded page)) publish_views
   in
@@ -731,8 +758,10 @@ let navigate requested =
     Ui_services.perf_mark "nav:route-info";
     Js.Promise.resolve info
   in
-  let rec load_page route ref_v =
-    let* info = page_info ref_v in
+  let rec load_page ?info route ref_v =
+    let* info = match info with
+      | Some info -> Js.Promise.resolve info
+      | None -> page_info ref_v in
     if not (current ()) then Js.Promise.resolve () else
     match Wire.map_get_uuid info "alias-source-uuid", Wire.as_uuid ref_v with
     | Some uuid, u when u <> Some uuid ->
@@ -787,6 +816,8 @@ let navigate requested =
            let* () = commit_static requested (Some (Action.Page_loaded page)) in
            if repo () = source_repo && Runtime.route () = requested then load_route requested;
            Js.Promise.resolve ()
+       | ref_v when sidebar_page <> None ->
+           load_page ?info:(Option.join sidebar_page) requested ref_v
        | Wire.Uuid uuid as ref_v ->
            let* info = Runtime.invoke2 "thread-api/get-block-page-info"
                         (Wire.String source_repo) ref_v in
@@ -799,7 +830,9 @@ let navigate requested =
    | Model.Block_zoom uuid -> zoom uuid
    | Model.Journals -> journals requested
    | Model.Home ->
-       let* config = Sdk_config.read_config source_repo in
+       let* config = match boot_config with
+         | Some config -> Js.Promise.resolve config
+         | None -> Sdk_config.read_config source_repo in
        if not (current ()) then Js.Promise.resolve () else
        (match Option.bind (Wire.get config "default-home") (fun home -> Wire.map_get_string home "page") with
         | None -> journals requested
@@ -814,9 +847,12 @@ let navigate requested =
       if current () then Ui_services.log_error ("Navigation load failed", error);
       missing requested)
 
-let rec resolve () =
+let rec resolve ?boot_config ?sidebar_page () =
   Ui_services.perf_mark "router:resolve";
   let route = parse_hash () and source_repo = repo () in
+  let sidebar_page = match !sidebar_page_hint with
+    | Some (hash, info) when Ui_services.nav_hash () = hash -> Some info
+    | _ -> sidebar_page in
   let displayed = Runtime.route () in
   if Option.fold ~none:false
       ~some:(fun (repo, requested, _) -> repo = source_repo && requested = route)
@@ -835,15 +871,19 @@ let rec resolve () =
     end
     else if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
       ignore (Editor_actions.after_pending_input (fun () ->
-          if route = parse_hash () then resolve ();
+          if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ();
           Js.Promise.resolve ()))
     else begin
       Editor_actions.flush_edit ();
       Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
       if Dialogs_state.ready () then Dialogs_state.close_all ();
-      ignore (navigate route)
+      ignore (navigate ?boot_config ?sidebar_page route)
     end
   end
+
+let resolve_initial ~config ~on_ready () =
+  initial_route_ready := on_ready;
+  resolve ~boot_config:config ()
 
 (* worker sync-db-changes broadcast: reload the current route's data
    without Navigate_to (keeps route_page until the fresh one lands, so
@@ -915,7 +955,7 @@ let init () =
               ignore (!Runtime.journals_load_more ())
           | _ -> ())
       | _ -> ());
-  Ui_services.nav_on_navigate resolve;
+  Ui_services.nav_on_navigate (fun () -> resolve ());
   Ui_services.dom_on_document_event "keydown" (fun ev ->
       if ev.Ui_services.key = Some "Escape" then (
         Runtime.send Action.Dismiss_all;

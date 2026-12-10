@@ -294,7 +294,11 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
         | [] -> ())
   ; toggle_hidden_props =
       (fun () ->
-        Properties_state.toggle_hidden ();
+        Properties_state.toggle_hidden
+          ~selected:
+            (Editor_state.String_set.elements (Editor_state.selected ()))
+          ?editing:(Editor_state.editing_uuid ())
+          ();
         Properties_state.refresh_all ())
   ; pick_emoji =
       (fun ~block_uuid ~on_chosen ->

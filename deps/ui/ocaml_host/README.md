@@ -92,6 +92,11 @@ no SDL2 or development-machine dependencies remain, and signs the bundle.
 End users do not need to install SDL3. Credential requests use the macOS Keychain; Linux
 currently reports credential storage as unsupported instead of leaving promises pending.
 
+On macOS, use `--identity` or set `LOGSEQ_MACOS_SIGNING_IDENTITY` to a local
+code signing identity. Use the same identity for each installed build so that
+Keychain can carry its authorization forward. The first launch after switching
+from an ad hoc signature may require granting the signed app Keychain access.
+
 Linux needs the tools and development packages listed in the workflow,
 including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
 Little CMS, libwebp-dev, libffi, and GMP. The bundle includes the Little CMS

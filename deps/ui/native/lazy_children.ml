@@ -201,7 +201,8 @@ type window_bounds =
 
 type window_view =
   { update : rect_of:(int -> (float * float * float) option)
-      -> height:float -> pinned:(int -> bool) -> reveal:(int -> unit) -> bool
+      -> height:float -> top:float -> pinned:(int -> bool) -> reveal:(int -> unit)
+      -> anchor:(int -> unit) -> bool
   ; export_begin : unit -> unit
   ; export_end : unit -> unit }
 
@@ -210,12 +211,13 @@ let windowed_rows_enabled = ref false
 
 let enable_windowed_rows () = windowed_rows_enabled := true
 
-let update_windows ~rect_of ~height ~pinned ~reveal =
+let update_windows ?(top = 0.) ?(anchor = ignore) ~rect_of ~height ~pinned ~reveal () =
   let changed = List.fold_left (fun changed view ->
-    view.update ~rect_of ~height ~pinned ~reveal || changed) false !windows in
+    view.update ~rect_of ~height ~top ~pinned ~reveal ~anchor || changed) false !windows in
   if changed then Runtime.flush ()
 
 type window_offsets = { mutable offset : float; mutable gap : float }
+type mounted_row = { node : int; mutable laid_out : bool }
 
 (* The full source stays available to editor operations. Only nearby rows
    and pinned controls have a native subtree. A gap preserves the measured
@@ -371,9 +373,12 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                  (Signal.map (function Window_row item -> item
                    | Window_gap _ -> invalid_arg "Outline row changed kind") entry) in
                let root = Lui_elements.mount row_ctx (mount content) in
-               Hashtbl.replace mounted id root;
+               let row = { node = root; laid_out = false } in
+               Hashtbl.replace mounted id row;
                Signal.on_dispose row_ctx.ui_scope (fun () ->
-                 if Hashtbl.find_opt mounted id = Some root then Hashtbl.remove mounted id);
+                 match Hashtbl.find_opt mounted id with
+                 | Some current when current == row -> Hashtbl.remove mounted id
+                 | _ -> ());
                root));
         node)) ]) in
   let contains id = Outliner_projection.contains (Signal.get source) id in
@@ -384,12 +389,18 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   in
   let measured_width = ref 0. in
   on_window_target ctx (fun id ->
-    if contains id then begin
-      Signal.set requested (Some id);
-      Runtime.flush ();
-      true
-    end else false);
-  let update ~rect_of ~height ~pinned ~reveal =
+    match Hashtbl.find_opt mounted id with
+    | Some row when row.laid_out ->
+        let node = canonical row.node in
+        Dom_ext.el_scroll_into_view
+          (Js.Json.JObject ["node-id", Js.Json.JNumber (float node)]);
+        true
+    | _ when contains id ->
+        Signal.set requested (Some id);
+        Runtime.flush ();
+        true
+    | _ -> false);
+  let update ~rect_of ~height ~top ~pinned ~reveal ~anchor =
     (* A scroll request can arrive while its row exists only as a gap.
        Finish the reveal after the pinned row has a real layout box. *)
     let request = Signal.get_state requested in
@@ -397,8 +408,8 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
       | None -> false
       | Some id ->
           (match Hashtbl.find_opt mounted id with
-           | Some node ->
-               let node = canonical node in
+           | Some row ->
+               let node = canonical row.node in
                (match rect_of node with
                 | Some (_,w,h) when w>0. && h>0. -> reveal node; true
                 | _ -> false)
@@ -414,11 +425,16 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
           if width_changed then measured_width := width;
           if invalidate_width then Hashtbl.clear measured;
           let changed = ref invalidate_width and pinned_keys = ref [] in
+          let first_visible = ref None in
           Hashtbl.iter (fun id row ->
-            let row = canonical row in
-            if pinned row then pinned_keys := id :: !pinned_keys;
-            match rect_of row with
-            | Some (_,w,h) when w>0. && Float.is_finite h && h>=0. ->
+            let node = canonical row.node in
+            if pinned node then pinned_keys := id :: !pinned_keys;
+            match rect_of node with
+            | Some (row_y,w,h) when w>0. && Float.is_finite h && h>=0. ->
+                row.laid_out <- h > 0.;
+                if h>0. && row_y +. h > top && row_y < height
+                   && Option.for_all (fun (y, _) -> row_y < y) !first_visible then
+                  first_visible := Some (row_y, node);
                 (* A resize first drops every offscreen measurement. Rows
                    still mounted have just been laid out at the current width,
                    so their fresh heights may be kept in the same pass. *)
@@ -435,7 +451,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                            | None -> false
                      in
                      if correction_changed then changed := true)
-            | _ -> ()) mounted;
+            | _ -> row.laid_out <- false) mounted;
           (* Keep a preload band on both sides. Scroll translation is
              applied at paint time, so rows already inside the window
              stay correctly positioned as the viewport moves — the
@@ -464,6 +480,10 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             Printf.eprintf "[wev] t=%.2f y=%.0f consumed=%b changed=%b rev=%d\n%!"
               (Unix.gettimeofday ()) y band_consumed !changed previous.revision;
           if bounds_changed then begin
+            (* Replacing an estimate above the viewport moves retained rows
+               in the next layout. Keep the first visible row stationary. *)
+            if y < top && not invalidate_width && request = None && not !exporting then
+              Option.iter (fun (_, row) -> anchor row) !first_visible;
             Signal.set bounds {start; stop; visible_stop; pinned; revision=previous.revision + 1};
             if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
               Printf.eprintf "[win] t=%.2f rev=%d start=%.0f stop=%.0f vstart=%.0f vstop=%.0f y=%.0f h=%.0f mounted=%d\n%!"
@@ -474,7 +494,10 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             | None -> true
             | Some (previous_height, previous_bottom) ->
                 list_height <> previous_height || bottom > previous_bottom in
-          if bottom < height +. 768. && new_end then begin
+          (* A fast wheel burst can cross the next couple of screens while
+             the next journals are loading. Request them before the scroller
+             reaches the temporary end of the current batch. *)
+          if bottom < height +. Float.max 768. (height *. 2.) && new_end then begin
             last_page_request := Some (list_height, bottom);
             on_end ()
           end;

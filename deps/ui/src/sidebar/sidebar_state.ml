@@ -670,10 +670,15 @@ let try_open_pdf_annotation target : bool Js.Promise.t =
 (* cljs redirect-to-page!: route-info first — hidden and
    private-built-in pages warn instead of navigating, and alias pages
    redirect to their source page *)
-let navigate_to_page target =
-  let go () = push_page_route target in
+let navigate_to_page ?open_known target =
+  let go ?info target =
+    match open_known with
+    | Some open_page -> open_page target info
+    | None -> push_page_route target in
   ignore
-    ((let* opened = try_open_pdf_annotation target in
+    ((let* opened = match open_known with
+      | Some _ -> Js.Promise.resolve false
+      | None -> try_open_pdf_annotation target in
       if opened then Js.Promise.resolve ()
       else
         let* info =
@@ -696,12 +701,12 @@ let navigate_to_page target =
         if blocked then Toast.warning (I18n.t "nav/cannot-go-to-internal-page")
         else
           (match Wire.map_get_uuid info "alias-source-uuid" with
-           | Some src -> push_page_route src
-           | None -> go ());
+           | Some src -> go src
+           | None -> go ~info target);
         Js.Promise.resolve ())
      |> Js.Promise.catch (fun _ ->
             (* cljs treats a nil route-info as navigable *)
-            go ();
+            go target;
             Js.Promise.resolve ()))
 
 (* sidebar items only need decoded + tag-resolved blocks — ~plain skips

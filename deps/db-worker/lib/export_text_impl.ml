@@ -160,9 +160,10 @@ and block_property_drawer ~(st : state) (properties : value)
     List.concat_map
       (fun (pair : value) ->
         match CV.coll_items pair with
-        | [ String k; v ] ->
+        | String k :: v :: _ ->
             let vs = match v with String s -> s | _ -> "" in
-            [ indent'; raw_text (k ^ "::"); space; raw_text vs; newline_star 1 ]
+            [ indent'; raw_text (k ^ "::"); space; raw_text vs
+            ; newline_star 1 ]
         | _ -> [])
       (CV.coll_items properties)
 
@@ -291,7 +292,8 @@ and block_latex_fragment ~(st : state) (ast_content : value) : simple_ast list =
 and block_latex_env ~(st : state) (rest : value list) : simple_ast list =
   let level = st.current_level - 1 in
   match rest with
-  | [ String name; String options; String content ] ->
+  | [ String name; options; String content ] ->
+      let options = match options with String s -> s | _ -> "" in
       [ indent_with_2_spaces ~st level
       ; raw_text ("\\begin{" ^ name ^ "}" ^ options); newline_star 1
       ; indent_with_2_spaces ~st level; raw_text content; newline_star 1
@@ -636,7 +638,7 @@ let export_helper ~(resolvers : resolvers) ~(content : string)
   let ast =
     Gp_mldoc.to_db_edn ~content ~format
     |> CV.coll_items
-    |> List.map remove_block_ast_pos
+    |> List.map (normalize_property_drawer ~content)
     |> List.filter (fun a -> not (properties_block_ast a))
   in
   let ast = replace_block_and_page_reference_and_embed ~resolvers ~st ast in

@@ -419,7 +419,7 @@ let coactive a b =
 type conflicts = { exact : row list; prefix : row list; cross_context : row list }
 
 let binding_conflicts id binding =
-  let rows = current_items () |> unique_rows in
+  let rows = dispatch_items () |> unique_rows in
   let group = handler (List.find (fun row -> command_id row.title = id) rows) in
   let same_context other =
     group = other || (group = "pdf" && other = "global-prevent-default")
@@ -537,14 +537,15 @@ let matches_keystroke row keystroke =
   List.exists (fun binding -> prefix (canonical_binding keystroke)
       (canonical_binding binding.data)) row.bindings
 
-let visible_items ~keystroke ~query ~filter ~label =
+let visible_items ~keep ~keystroke ~query ~filter ~label =
   let matched = query_items ~query ~label in
   if filter = All && keystroke = "" then matched
   else
     unique_rows matched
     |> List.filter_map (fun row ->
         if
-          accepts filter row
-          && (keystroke = "" || matches_keystroke row keystroke)
+          keep row
+          || (accepts filter row
+              && (keystroke = "" || matches_keystroke row keystroke))
         then Some (Shortcut row)
         else None)

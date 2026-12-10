@@ -431,30 +431,31 @@ let ref_replacement_title (ref : (attr * value) list) : string option =
   | Some s when not (Common_util.uuid_string s) -> Some s
   | _ -> ref_map_string ref "block/title"
 
+(* Extracted refs are raw values (maps or [:block/uuid uuid] vectors). *)
+let ref_pairs_of_value (r : value) : (attr * value) list option =
+  match r with
+  | Map _ ->
+      let pairs = pairs_of_map_value r in
+      (match ref_map_string pairs "block.temp/original-page-name" with
+       | Some s when Common_util.uuid_string s ->
+           Some
+             (List.filter
+                (fun (k, _) -> k <> "block.temp/original-page-name")
+                pairs)
+       | _ -> Some pairs)
+  | Vector (Keyword "block/uuid" :: v :: _) ->
+      Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
+  | Tuple (Some (Keyword "block/uuid") :: Some v :: _) ->
+      Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
+  | _ -> None
+
 (* db-content/title-ref->id-ref — refs are raw values (maps or
    [:block/uuid uuid] vectors) as they appear in extracted :block/refs. *)
 let title_ref_to_id_ref ?(replace_tag = true) (title : string) (refs : value list)
     : string =
-  let ref_to_pairs (r : value) : (attr * value) list option =
-    match r with
-    | Map _ ->
-        let pairs = pairs_of_map_value r in
-        (match ref_map_string pairs "block.temp/original-page-name" with
-         | Some s when Common_util.uuid_string s ->
-             Some
-               (List.filter
-                  (fun (k, _) -> k <> "block.temp/original-page-name")
-                  pairs)
-         | _ -> Some pairs)
-    | Vector (Keyword "block/uuid" :: v :: _) ->
-        Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
-    | Tuple (Some (Keyword "block/uuid") :: Some v :: _) ->
-        Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
-    | _ -> None
-  in
   let refs' =
     refs
-    |> List.filter_map ref_to_pairs
+    |> List.filter_map ref_pairs_of_value
     |> List.filter (fun r ->
            Option.is_some (ref_map_uuid r)
            && Option.is_some (ref_map_string r "block/title"))

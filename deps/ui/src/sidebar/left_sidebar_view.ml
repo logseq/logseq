@@ -691,6 +691,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
       (* cljs page-name -> redirect-to-page! prefers :block/uuid so the
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)
       Sidebar_state.navigate_to_page
+        ?open_known:(if Ui_services.env_native_block_controls () then Some Router.open_sidebar_page else None)
         (match p.Model.page_uuid with
          | Some u -> u
          | None -> p.Model.page_title)
@@ -779,7 +780,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
      anchor by half the 8px difference from the 32px hit box. *)
   let menu_offset = if css_transform then 0. else -4. in
   let native = Ui_services.env_native_block_controls () in
-  let page_action =
+  let page_action hovered =
     let trigger =
       menu_trigger ~key:"sidebar-page-actions-trigger"
         ~label:(t "ui/show-more")
@@ -796,9 +797,10 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ~on_dismiss:(fun _ -> ()) page_menu_items)
     in
     if native then
-      trigger
-      |> Ui_components.with_props [Ui_components.Prop.background "transparent"]
-      |> Ui_parts.float_prop Lui_protocol.IconOpacity ~value:0.4
+      let trigger =
+        Ui_components.with_props [Ui_components.Prop.background "transparent"] trigger in
+      Ui_parts.float_prop Lui_protocol.IconOpacity
+        ~value:(reactive (fun hovered -> if hovered then 0.4 else 0.) hovered) trigger
       |> Ui_parts.float_prop Lui_protocol.HoverIconOpacity ~value:0.8
       |> Ui_parts.float_prop Lui_protocol.PressedIconOpacity ~value:1.
     else trigger
@@ -885,7 +887,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                      ; Ui_components.Prop.hover_foreground
                          "hsl(var(--secondary-foreground))" ]
                    else [])
-                  (box ~width:32 ~height:32 [page_action]) ])
+                  (box ~width:32 ~height:32 [page_action (Signal.value hovered)]) ])
         ]))
 
 (* cljs sidebar-content-group: .bd renders only when the group supplies a
@@ -1050,7 +1052,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
         , Plugin_host.has_installed_plugins ()
         , portable_toolbar )
       with
-      | false, false, [] -> spacer ~key:"pm-none" []
+      | false, false, [] -> Logseq_el.nothing
       | _ ->
           (* same chrome button component and sizing as every other
              topbar trailing icon — plugin UI must be indistinguishable

@@ -2749,7 +2749,8 @@ let () =
   print_endline "native deferred sign-in and preferences survive restart: OK"
 
 let test_display_math () =
-  let with_title_layout ?(wrap_prose = false) source inspect =
+  let with_title_layout ?(wrap_prose = false) ?(inline_flow = false)
+      ?(render = fun source -> Render.content source) source inspect =
     let store = Lui_store.create () in
     let backend =
       { backend_profile = profile MacOS GenericHost
@@ -2762,22 +2763,23 @@ let test_display_math () =
     Logseq_editor.register registry;
     let app = Lui_app.create_with_extensions backend registry Model.initial
       (fun model () -> model)
-      (fun _ _ _ -> Lui_elements.column [ Render.content source ])
+      (fun _ _ _ -> Lui_elements.column [ render source ])
     in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
       let layout = Lui_layout.create () in
+      let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+        ~scene:(fun () -> failwith "Text measurement must not require a scene") in
       let measure =
-        if wrap_prose then
-          let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
-            ~scene:(fun () -> failwith "Text measurement must not require a scene") in
+        if wrap_prose || inline_flow then
           fun id text width _ ->
             Some (Text_engine.measure_text ~width:(Host_interaction.measure_width width)
               engine id text)
         else fun _ text _ _ -> Some (float_of_int (String.length text) *. 8., 24.)
       in
-      Lui_layout.sync ~width:600. ~height:300. ~measure layout store;
+      let text_flow = if inline_flow then Some (Text_engine.text_flow engine) else None in
+      Lui_layout.sync ~width:600. ~height:300. ~measure ?text_flow layout store;
       let find prop matches =
         List.find (fun id ->
           match Lui_store.string_prop store id prop with
@@ -2839,7 +2841,21 @@ let test_display_math () =
   let before, math, after = measure_title "**before $x^2$ after**" in
   check "Inline math inside emphasis should preserve the surrounding inline text"
     (before.x +. before.w <= math.x && math.x +. math.w <= after.x
-     && before.w >= 47. && after.w >= 47.)
+     && before.w >= 47. && after.w >= 47.);
+  let render_link formula =
+    let open Lui_elements in
+    Logseq_el.el ~tag:"span" ~style_class:"block-title-wrap"
+      [ Logseq_el.el ~tag:"span" ~style_class:"page-reference"
+          [ row [ link ~url:"#"
+              [ row ~display:`contents
+                  [ text ~value:"before " []
+                  ; Render_inline.katex_el ~block:false ~display:false formula
+                  ; text ~value:" after" [] ] ] ] ] ] in
+  with_title_layout ~inline_flow:true ~render:render_link "1+1=2" (fun _ find rect math ->
+    let before = rect (find "text" (fun value -> String.trim value = "before")) in
+    let center (r : Lui_scene.rect) = r.y +. r.h /. 2. in
+    check "Inline math inside a block reference should center on the surrounding text"
+      (Float.abs (center before -. center math) <= 1.))
 
 let check_pdf_page_shortcuts () =
   let module Pdf = Host_pdf_viewer in
@@ -5097,7 +5113,7 @@ let () = with_test_entry (fun () ->
             r.y -. !offset, r.w, r.h) (Lui_layout.rect layout id))
           ~reveal:(fun id ->
             incr reveals;
-            offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) in
+            offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) () in
       update (); update ();
       keep := row 2;
       let pinned = Option.get !keep in
@@ -5133,7 +5149,7 @@ let () = with_test_entry (fun () ->
       let report_extent ~top extent =
         Lazy_children.update_windows ~height:420. ~pinned:(fun _ -> false)
           ~rect_of:(fun node -> if node = root then Some (top, !width, extent) else None)
-          ~reveal:ignore in
+          ~reveal:ignore () in
       let report_bottom = report_extent ~top:0. in
       report_bottom 800.;
       report_bottom 800.;
@@ -8135,6 +8151,12 @@ let () = with_test_entry (fun () ->
       | W.Dispatch (PressDetail (id, _)) when id = entry -> true
       | W.Dispatch (PointerUp (id, _)) when id = entry -> true
       | _ -> false) acts in
+    let opacity () = Lui_store.float_prop store more_button "icon-opacity" in
+    expect "Sidebar menu dots should be hidden before pointer hover" (opacity () = Some 0.);
+    deliver (W.Ui.handle ui store rects (W.Input.Move (48., 16.)));
+    expect "Hovering the sidebar row should reveal its menu dots" (opacity () = Some 0.4);
+    deliver (W.Ui.handle ui store rects (W.Input.Move (12., 500.)));
+    expect "Leaving the sidebar row should hide its menu dots again" (opacity () = Some 0.);
     List.iter (fun mods ->
       let acts = click more_button mods in
       expect "Sidebar more-button click must not reach a page navigation handler"

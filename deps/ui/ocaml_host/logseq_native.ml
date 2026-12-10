@@ -143,7 +143,7 @@ module Host_media = struct
   let scrubbing : scrub option ref = ref None
   let picture_press : (picture * (unit -> unit) option) option ref = ref None
   let pending_picture_click : picture_click option ref = ref None
-  let volume_drag : int option ref = ref None
+  let slider_drag : int option ref = ref None
   let media_debug = lazy (match Sys.getenv_opt "LOGSEQ_NATIVE_MEDIA_DEBUG" with Some ("1" | "true") -> true | _ -> false)
   let media_log fmt = if Lazy.force media_debug then Printf.eprintf (fmt ^^ "\n%!") else Printf.ifprintf stderr fmt
 
@@ -995,7 +995,7 @@ module Host_media = struct
 
   let reset_pointer store =
     picture_press := None;
-    volume_drag := None;
+    slider_drag := None;
     match !scrubbing with
     | None -> false
     | Some drag -> finish_scrub store drag; true
@@ -1004,10 +1004,9 @@ module Host_media = struct
     ignore (take_picture_click ());
     reset_pointer store
 
-  let volume_slider store id =
+  let slider_input store id =
     Lui_store.kind store id = "slider"
-    && Lui_store.string_prop store id "accessibility-identifier"
-       = Some Asset_dom.video_volume_slider_id
+    && Lui_query.event_supported store id (Lui_protocol.ValueChanged (id, 0.))
 
   let handle_input store ~scale ~measure ~rect_of ~hit_path ~before_press
       ~accepts_input ~focus_control ~repaint input =
@@ -1056,21 +1055,33 @@ module Host_media = struct
       pending_picture_click := Some { picture; timer; commit }
     in
     (* The pinned LUI slider handles keyboard and accessibility input.
-       Send the same value event for native video pointer gestures. *)
-    let volume_actions id x =
+       Send the same value event for native pointer gestures. *)
+    let slider_actions id x =
       let track = rect_of id in
       let inset = 10. *. scale in
       let span = track.w -. (2. *. inset) in
       if span <= 0. then []
       else
-        let volume = Float.min 1. (Float.max 0. ((x *. scale -. track.x -. inset) /. span)) in
-        if Lui_store.float_prop store id "value" = Some volume then []
-        else [ Dispatch (Lui_protocol.ValueChanged (id, volume)) ]
+        let frac = Float.min 1. (Float.max 0. ((x *. scale -. track.x -. inset) /. span)) in
+        let lo = Option.value ~default:0. (Lui_store.float_prop store id "min") in
+        let hi = Option.value ~default:1. (Lui_store.float_prop store id "max") in
+        let value =
+          if hi > lo then lo +. (frac *. (hi -. lo)) else frac
+        in
+        let value =
+          match Lui_store.float_prop store id "step" with
+          | Some step when step > 0. && hi > lo ->
+              let stepped = lo +. (Float.round ((value -. lo) /. step) *. step) in
+              Float.min hi (Float.max lo stepped)
+          | _ -> value
+        in
+        if Lui_store.float_prop store id "value" = Some value then []
+        else [ Dispatch (Lui_protocol.ValueChanged (id, value)) ]
     in
-    match !volume_drag, !scrubbing, input with
+    match !slider_drag, !scrubbing, input with
     | Some id, _, (Move (x, _) | Button_up (x, _, Left, _)) ->
-      (match input with Button_up _ -> volume_drag := None | _ -> ());
-      Some (if volume_slider store id && accepts_input id then volume_actions id x else [])
+      (match input with Button_up _ -> slider_drag := None | _ -> ());
+      Some (if slider_input store id && accepts_input id then slider_actions id x else [])
     | _, Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
       if Lui_store.mem store drag.surface && scrub_is_live store drag then begin
         let _, _, progress, _ = controls drag.id drag.state drag.surface in
@@ -1116,12 +1127,12 @@ module Host_media = struct
         | [] -> None
       in
       match Lui_query.focus_target store path with
-      | Some id when volume_slider store id && accepts_input id ->
+      | Some id when slider_input store id && accepts_input id ->
         commit_picture_click ();
         before_press path;
-        volume_drag := Some id;
+        slider_drag := Some id;
         let focus = focus_control ~timeline:false path in
-        Some (focus @ volume_actions id x)
+        Some (focus @ slider_actions id x)
       | _ ->
       match find path with
       | None -> commit_picture_click (); None
@@ -2122,6 +2133,27 @@ let () =
     | Some previous -> !scale_cell /. previous
   in
   let dpi_scroll_actions = ref [] in
+  let outline_scroll_anchor = ref None in
+  let outline_scroll_actions = ref [] in
+  let restore_outline_scroll store =
+    let anchor = !outline_scroll_anchor in
+    outline_scroll_anchor := None;
+    Option.iter (fun (scroll, row, old_y, scale) ->
+      if scale = !scale_cell && Lui_store.mem store row && Lui_store.mem store scroll then begin
+        let rect = engine_rect row in
+        let drift = rect.Lui_scene.y -. old_y in
+        if rect.h > 0. && Float.abs drift >= 0.5 then begin
+          let offset = Ui.scroll_offset ui scroll in
+          if offset > 0. then begin
+            update_scroll_caps scroll;
+            outline_scroll_actions := Ui.scroll_to ui store scroll (offset +. drift);
+            if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+              Printf.eprintf "[outline-anchor] t=%.3f drift=%.1f applied=%.1f\n%!"
+                (Unix.gettimeofday ()) (drift /. scale)
+                ((Ui.scroll_offset ui scroll -. offset) /. scale)
+          end
+        end
+      end) anchor in
   let restore_dpi_scroll store =
     let ratio = scroll_scale_ratio () in
     previous_scroll_scale := None;
@@ -2471,6 +2503,7 @@ let () =
       let started = perf_s () and before = stat_syncs t and before_steps = stat_steps t in
       sync ?scale ?measure ?text_flow ?image_measure ?hidden ?ctx_anchor ?vport ?anchor_shift ~width ~height t store;
       restore_dpi_scroll store;
+      restore_outline_scroll store;
       Asset_dom.apply_lightbox_wheel_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
@@ -2578,8 +2611,7 @@ let () =
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
           ~target:(png_target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
-  Dom_ext.export_pdf_hook :=
-    (fun target ~page_size ->
+  let render_pdf target ~page_size =
       Host_webviews.with_passive_paints webviews (fun () ->
         Host_export_pdf.render
           { Host_export_pdf.store = store_of
@@ -2588,7 +2620,18 @@ let () =
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
           ~target
           ~page_size:(match page_size with Dom_ext.A4_pdf -> Host_export_pdf.A4 | Dom_ext.Letter_pdf -> Host_export_pdf.Letter)
-          ()));
+          ()) in
+  let pending_pdf_export = Atomic.make None in
+  Dom_ext.request_pdf_export := (fun target ~page_size ~current ~complete ->
+    Atomic.set pending_pdf_export (Some (target, page_size, current, complete)));
+  let service_pdf_export () =
+    (* UI input owns the application lock. Materializing outline rows for
+       PDF needs that lock, so the host runs the export after dispatch. *)
+    Option.iter (fun (target, page_size, current, complete) ->
+      if Native_embed.with_entry_lock current then begin
+        let result = try Ok (render_pdf target ~page_size) with error -> Error error in
+        Host.enqueue (fun () -> complete result)
+      end) (Atomic.exchange pending_pdf_export None) in
   let plugin_surface_target_available plugin_id surface_key =
     match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
     | None -> false
@@ -3047,7 +3090,7 @@ let () =
   in
   let focus_media_control ~timeline path =
     match Lui_query.focus_target store path with
-    | Some id when (Host_media.native_video_transport store id || Host_media.volume_slider store id)
+    | Some id when (Host_media.native_video_transport store id || Host_media.slider_input store id)
                    && Ui.accepts_accessibility_input ui store id ->
       let moved = id <> Ui.focused ui in
       video_timeline_focus := if timeline then Some id else None;
@@ -4324,14 +4367,20 @@ let () =
         | Some "cp__cmdk-search-only-clear" -> key = Input.Return
         | _ -> false)
   in
+  let keymap_search_escape key =
+    key = Input.Escape
+    && Lui_query.data_attr store (dom_key_target ()) "data-keymap-search"
+       = Some "true"
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
     (* Cmd+K handles result navigation, activation and Escape before the
-       native search field and dialog defaults. *)
+       native search field and dialog defaults. The keymap search input owns
+       Escape in the shared keymap handler before the native input default. *)
     else if cmdk_activation key || sidebar_search_keydown key mods
-            || overlay_editor_escape key mods then true
+            || overlay_editor_escape key mods || keymap_search_escape key then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
@@ -6853,7 +6902,7 @@ let () =
           | [], Some uuid -> `Page_uuid uuid
           | [], None -> `Page
         in
-        (match !Dom_ext.export_pdf_hook target ~page_size:Dom_ext.A4_pdf with
+        (match render_pdf target ~page_size:Dom_ext.A4_pdf with
          | Some bytes ->
              Some (`Assoc [
                "bytes", `Int (String.length bytes);
@@ -6975,6 +7024,9 @@ let () =
     let dpi_actions = List.rev !dpi_scroll_actions in
     dpi_scroll_actions := [];
     apply_actions dpi_actions;
+    let anchor_actions = !outline_scroll_actions in
+    outline_scroll_actions := [];
+    apply_actions anchor_actions;
     (match windowed_nodes store with
      | Some nodes -> emit_window_request nodes None
      | None -> window_geometry := None);
@@ -6984,12 +7036,18 @@ let () =
     fire_viewport_events ~pinned;
     let reveal_actions = ref [] in
     Native_embed.with_entry_lock (fun () ->
-      Lazy_children.update_windows ~height:(float !win_h) ~pinned
+      let scroll = Lui_store.find_identifier store "main-content-container" in
+      let top = match scroll with
+        | Some id -> (engine_rect id).Lui_scene.y /. !scale_cell
+        | None -> 0. in
+      Lazy_children.update_windows ~height:(float !win_h) ~top ~pinned
+        ~anchor:(fun row -> Option.iter (fun id ->
+          outline_scroll_anchor := Some (id, row, (engine_rect row).Lui_scene.y, !scale_cell)) scroll)
         ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
           r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
           (shifted_layout_rect id))
         ~reveal:(fun id ->
-          reveal_actions := List.rev_append (Ui.scroll_show ui store id) !reveal_actions));
+          reveal_actions := List.rev_append (Ui.scroll_show ui store id) !reveal_actions) ());
     apply_actions (List.rev !reveal_actions);
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
@@ -7385,6 +7443,7 @@ let () =
     (* platform_request envelopes the app emitted are serviced here. *)
     let requests_started = perf_s () in
     Host_requests.drain ();
+    service_pdf_export ();
     Renderer_metrics.record_phase metrics Requests ((perf_s () -. requests_started) *. 1000.);
     let rev_now = Lui_store.revision store in
     if rev_now <> !last_rev then begin

@@ -640,18 +640,19 @@ let render_blocks env uuids ~page_size =
           Some (read_file merged)
         else None)
 
-let flush_materialization () =
-  Native_embed.with_entry_lock Native_embed.flush;
-  !apply_generated_patches (Native_embed.take_patches_dbg "pdf-export")
+let flush_materialization change =
+  let batches = Native_embed.with_entry_lock (fun () ->
+    change ();
+    Native_embed.flush ();
+    Native_embed.take_patches_dbg "pdf-export") in
+  !apply_generated_patches batches
 
 let with_materialized_rows f =
-  Lazy_children.export_windows_begin ();
-  flush_materialization ();
   Fun.protect
-    ~finally:(fun () ->
-      Lazy_children.export_windows_end ();
-      flush_materialization ())
-    f
+    ~finally:(fun () -> flush_materialization Lazy_children.export_windows_end)
+    (fun () ->
+      flush_materialization Lazy_children.export_windows_begin;
+      f ())
 
 let render env ~target ~page_size () =
   with_materialized_rows (fun () ->

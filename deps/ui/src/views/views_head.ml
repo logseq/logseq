@@ -636,36 +636,59 @@ let groupable_columns inst =
   then (Views_table.page_column ()) :: cols
   else cols
 
-let gallery_custom_size inst view : t = Lui_elements.scoped (fun ctx ->
+let gallery_custom_size inst view cancel_persist_ref : t = Lui_elements.scoped (fun ctx ->
   let width, height = Wr.gallery_dimensions view in
-  let width = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int width) in
-  let height = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int height) in
+  let width = Signal.state ctx.Lui_ui.ui_scheduler width in
+  let height = Signal.state ctx.Lui_ui.ui_scheduler height in
   let view_uuid = (V.get inst).V.view_uuid in
-  let commit () =
-    match int_of_string_opt (Signal.get_state width),
-          int_of_string_opt (Signal.get_state height) with
-    | Some width, Some height when (V.get inst).V.view_uuid = view_uuid ->
-        Views_db.set_gallery_dimensions view_uuid width height (fun () -> refresh inst);
-        P.close_all ()
-    | _ -> ()
+  let min_dimension = 100 in
+  let max_dimension = 1024 in
+  let clamp value = max min_dimension (min max_dimension value) in
+  let dimension value = clamp (int_of_float (Float.round value)) in
+  let persist () =
+    if (V.get inst).V.view_uuid = view_uuid then
+      Views_db.set_gallery_dimensions view_uuid
+        (Signal.get_state width) (Signal.get_state height)
+        (fun () -> refresh inst)
   in
-  let field label draft =
-    column ~gap:4
-      [ text ~value:(I.t label) []
-      ; Ui_components.input ~label:(I.t label)
-          ~text:(reactive (fun text -> text) (Signal.value draft))
-          ~on_input:(function text -> Signal.set draft text)
-          ~on_submit:(fun _ -> commit ()) [] ]
+  let pending_persist = ref None in
+  let cancel_persist () =
+    match !pending_persist with
+    | Some timer ->
+        Ui_services.timers_clear_timeout timer;
+        pending_persist := None
+    | None -> ()
   in
-  (column ~gap:8 ~width:240 ~max_width:280 ~padding:12
+  cancel_persist_ref := cancel_persist;
+  let schedule_persist () =
+    cancel_persist ();
+    pending_persist :=
+      Some
+        (Ui_services.timers_timeout
+           (fun () ->
+             pending_persist := None;
+             persist ())
+           300)
+  in
+  let slider_row label draft =
+    column ~gap:8
+      [ row ~main:`space_between ~cross:`center ~gap:12
+          [ text ~value:(I.t label) []
+          ; text ~value:(reactive (fun value -> string_of_int value ^ "px")
+              (Signal.value draft)) [] ]
+      ; slider ~grow:1. ~height:16 ~label:(I.t label)
+          ~min:100. ~max:1024. ~step:1.
+          ~value:(reactive float_of_int (Signal.value draft))
+          ~on_change:(fun value ->
+            Signal.set draft (dimension value);
+            schedule_persist ())
+          [] ]
+  in
+  column ~gap:8 ~width:320 ~max_width:320 ~padding_horizontal:16 ~padding_vertical:8
     [ text ~value:(I.t "view.gallery/custom-size") []
-    ; field "view.gallery/width" width
-    ; field "view.gallery/height" height
-    ; Ui_components.button ~variant:`default ~text:(I.t "ui/save") ~size:`sm
-        ~disabled:(reactive (fun width height ->
-          int_of_string_opt width = None || int_of_string_opt height = None)
-          (Signal.value width) (Signal.value height))
-        ~on_press:(fun _ -> commit ()) [] ]))
+    ; column ~gap:16
+        [ slider_row "view.gallery/width" width
+        ; slider_row "view.gallery/height" height ] ])
 
 let gallery_menu_items inst =
   let s = V.get inst in
@@ -689,6 +712,7 @@ let gallery_menu_items inst =
     let display_selection = ref display in
     let after () = if current () then refresh inst in
     let size = Option.bind s.V.view_ent (fun view -> view.Wr.vgallery_size) in
+    let cancel_custom_size_persist = ref (fun () -> ()) in
     [ P.MSub (I.t "view.gallery/display-properties",
         List.map (fun c -> P.MCheck (c.V.c_name, List.mem c.V.c_id display,
           fun checked ->
@@ -708,12 +732,14 @@ let gallery_menu_items inst =
                   ~current:(request_current inst.V.gallery_asset_request) after)) cover_columns) ])
     @ [ P.MSub (I.t "view.gallery/card-size",
         [ P.MCheckGroup ("gallery-card-size", I.t "view.gallery/default-size", size = None || size = Some "default",
-            fun checked -> if checked then
-              Views_db.set_gallery_card_size s.V.view_uuid "default" after)
+            fun checked -> if checked then begin
+              !cancel_custom_size_persist ();
+              Views_db.set_gallery_card_size s.V.view_uuid "default" after end)
         ; P.MCheckGroup ("gallery-card-size", I.t "view.gallery/compact-size", size = Some "compact",
-            fun checked -> if checked then
-              Views_db.set_gallery_card_size s.V.view_uuid "compact" after)
-        ; P.MCustom (gallery_custom_size inst s.V.view_ent) ]) ]
+            fun checked -> if checked then begin
+              !cancel_custom_size_persist ();
+              Views_db.set_gallery_card_size s.V.view_uuid "compact" after end)
+        ; P.MCustom (gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
 
 let rec show_more_menu inst =
   match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with

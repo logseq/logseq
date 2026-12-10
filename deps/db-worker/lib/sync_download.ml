@@ -601,10 +601,9 @@ let row_of_wire (w : Wire.t) : int * string * string option =
   | _ -> invalid_arg "snapshot row must be [addr content addresses]"
 
 (* <stream-snapshot-row-batches! — framed rows through [on_batch] in
-   [batch_size] chunks. cljs only decompresses when the response has
-   content-encoding: gzip AND the first bytes carry the gzip magic —
-   encoding alone is never trusted, magic alone never decodes. *)
-let stream_snapshot_row_batches ?(gzip_encoded = false) ?expected_rows read_fn batch_size
+   [batch_size] chunks. Fetch can leave a stale gzip header after decoding,
+   and snapshot URLs can serve gzip bytes without that header. *)
+let stream_snapshot_row_batches ?expected_rows read_fn batch_size
     (on_batch : (int * string * string option) list -> unit Db_worker_effect.t)
     : unit Db_worker_effect.t =
   let state = Db_sync_snapshot.framed_state () in
@@ -640,6 +639,13 @@ let stream_snapshot_row_batches ?(gzip_encoded = false) ?expected_rows read_fn b
     | None -> Db_worker_effect.pure (String.concat "" (List.rev acc))
     | Some c -> collect (c :: acc)
   in
+  let rec read_prefix prefix =
+    if String.length prefix >= 2 then Db_worker_effect.pure (Some prefix)
+    else read_fn () >>= function
+      | Some chunk -> read_prefix (prefix ^ chunk)
+      | None -> Db_worker_effect.pure (if prefix = "" then None else Some prefix)
+  in
+  let read_next () = if !first_chunk then read_prefix "" else read_fn () in
   let finish () =
     let tail =
       if Buffer.length state.buf > state.pos then
@@ -663,10 +669,10 @@ let stream_snapshot_row_batches ?(gzip_encoded = false) ?expected_rows read_fn b
      deep unwind chain never fully propagated on large snapshots. *)
   let rec step () : unit =
     let advance =
-      Db_worker_effect.pure () >>= read_fn >>= function
+      Db_worker_effect.pure () >>= read_next >>= function
       | None -> finish () >>= fun () -> Db_worker_effect.pure false
       | Some chunk ->
-          let decode_gzip = !first_chunk && gzip_encoded && gzip_bytes chunk in
+          let decode_gzip = !first_chunk && gzip_bytes chunk in
           first_chunk := false;
           (if decode_gzip then collect [ chunk ] >>= Compression.gzip_decode
            else Db_worker_effect.pure chunk)
@@ -789,7 +795,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
           | None -> Http_bytes.send_stream)
            { Http_bytes.url
            ; method_ = "GET"
-           ; headers = Sync_util.auth_headers ()
+           ; headers = ("accept", "application/transit+json") :: Sync_util.auth_headers ()
            ; body = None }
            (fun status headers read ->
               let header name =
@@ -802,7 +808,6 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                 then int_of_string_opt value
                 else None
               in
-              let gzip_encoded = header "content-encoding" = Some "gzip" in
               rtc_download_log
                 (Wire.Map
                    [ Wire.Keyword "sub-type"
@@ -875,7 +880,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                       Db_worker_effect.pure chunk
                 | _ -> read
               in
-              stream_snapshot_row_batches ~gzip_encoded ?expected_rows read 25000 stage_rows
+              stream_snapshot_row_batches ?expected_rows read 25000 stage_rows
               >>= fun () ->
               received_snapshot := Some (position, checksum);
               Db_worker_effect.pure ())
