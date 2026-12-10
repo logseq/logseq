@@ -192,7 +192,30 @@
         (is (= 0 (:t-before response)))
         (is (some? (ws/coerce-ws-server-message response)))
         (is (= [{:t 1 :tx (protocol/tx->transit []) :outliner-op :delete-blocks :tx-id tx-id}]
-               (:txs (sync-handler/pull-response self 0))))))))
+               (:txs (sync-handler/pull-response self 0))))
+        (let [checksum (sync-checksum/recompute-checksum @conn)]
+          (is (= checksum (:checksum response)))
+          (is (= checksum (storage/get-checksum sql)))
+          (set! (.-conn self) (storage/open-conn sql))
+          (is (= checksum (:checksum (sync-handler/pull-response self 0)))))))))
+
+(deftest reopening-journal-with-unanchored-empty-transaction-test
+  (with-memory-sql
+    (fn [sql]
+      (storage/init-schema! sql)
+      (let [tx-id (random-uuid)
+            tx (protocol/tx->transit [])]
+        (storage/append-tx! sql 1 tx 0 :delete-blocks tx-id)
+        (storage/set-t! sql 1)
+        (is (nil? (storage/get-checksum sql)))
+        (let [conn (storage/open-conn sql)
+              self #js {:sql sql :conn conn :schema-ready true}
+              response (sync-handler/pull-response self 0)]
+          (is (= 1 (:t response)))
+          (is (= [{:t 1 :tx tx :tx-id tx-id :outliner-op :delete-blocks}]
+                 (:txs response)))
+          (is (= (sync-checksum/recompute-checksum @conn)
+                 (:checksum response) (storage/get-checksum sql))))))))
 
 (deftest journal-pages-bound-utf8-and-confirm-only-complete-upload-runs-test
   (with-memory-sql
@@ -3413,7 +3436,7 @@
             stale-delete-tx-id (random-uuid)
             missing-delete-uuid (random-uuid)
             t-before (storage/get-t sql)
-            checksum-before (storage/get-checksum sql)
+            checksum-before (sync-checksum/recompute-checksum @conn)
             stale-delete-entry {:tx-id stale-delete-tx-id
                                 :tx (protocol/tx->transit
                                      [[:db/retractEntity [:block/uuid missing-delete-uuid]]])

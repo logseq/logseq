@@ -320,16 +320,21 @@
              (fn [tx-report]
                (append-tx-for-tx-report sql tx-report))))
 
-(defn- reconcile-large-title-checksum! [sql db]
-  (when (and (some? (get-checksum sql))
-             (not= "1" (get-meta sql :large-title-checksum-format)))
-    (with-sql-transaction!
-      sql
-      (fn []
-        (when (and (not (ldb/get-graph-rtc-e2ee? db))
-                   (seq (d/datoms db :aevt :logseq.property.sync/large-title-object)))
-          (set-checksum! sql (sync-checksum/recompute-checksum db)))
-        (set-meta! sql :large-title-checksum-format 1)))))
+(defn- reconcile-checksum! [sql db]
+  (let [missing? (nil? (get-checksum sql))]
+    ;; Older servers could advance the journal with an empty receipt
+    ;; before the first checksum was persisted.
+    (when (if missing?
+            (pos? (get-t sql))
+            (not= "1" (get-meta sql :large-title-checksum-format)))
+      (with-sql-transaction!
+        sql
+        (fn []
+          (when (or missing?
+                    (and (not (ldb/get-graph-rtc-e2ee? db))
+                         (seq (d/datoms db :aevt :logseq.property.sync/large-title-object))))
+            (set-checksum! sql (sync-checksum/recompute-checksum db)))
+          (set-meta! sql :large-title-checksum-format 1))))))
 
 (defn open-conn
   [sql]
@@ -337,6 +342,6 @@
   (let [storage (new-sqlite-storage sql)
         schema db-schema/schema
         conn (common-sqlite/get-storage-conn storage schema)]
-    (reconcile-large-title-checksum! sql @conn)
+    (reconcile-checksum! sql @conn)
     (listen-db-updates! sql conn)
     conn))

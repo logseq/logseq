@@ -664,11 +664,13 @@
      :tx-entry tx-entry}))
 
 (defn- confirm-empty-tx!
-  [sql {:keys [tx-id outliner-op]}]
+  [sql db {:keys [tx-id outliner-op]}]
   (when tx-id
     (let [new-t (inc (storage/get-t sql))]
       (storage/append-tx! sql new-t (protocol/tx->transit []) (common/now-ms) outliner-op tx-id)
       (storage/set-t! sql new-t)
+      (when (nil? (storage/get-checksum sql))
+        (storage/set-checksum! sql (sync-checksum/recompute-checksum db)))
       true)))
 
 (defn- apply-tx-entry!
@@ -695,7 +697,7 @@
                                           false))]
                          ;; A successful no-op also needs a durable confirmation after a lost response.
                          (if (and sql (= t-before (storage/get-t sql)))
-                           (boolean (confirm-empty-tx! sql tx-entry))
+                           (boolean (confirm-empty-tx! sql db-before tx-entry))
                            applied?)))]
      (try
        (if sql
@@ -710,7 +712,7 @@
              (log/warn :db-sync/drop-stale-rebase-tx
                        {:outliner-op outliner-op :tx (:tx tx-entry) :error (str e)})
              (if sql
-               (boolean (storage/with-sql-transaction! sql #(confirm-empty-tx! sql tx-entry)))
+               (boolean (storage/with-sql-transaction! sql #(confirm-empty-tx! sql db-before tx-entry)))
                false))
            (throw e)))))))
 

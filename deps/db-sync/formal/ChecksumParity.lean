@@ -99,6 +99,34 @@ theorem entry_rollback_restores_the_previous_prefix (initial : StoredPrefix)
 theorem different_snapshot_can_share_transaction_number :
     recomputeFinal (0, 0) [] ≠ recomputeFinal (1, 0) [] := by decide
 
+/- A server can acknowledge an empty transaction before there is a stored
+   checksum. The receipt advances the journal but leaves the graph unchanged. -/
+structure ReceiptPrefix where
+  cursor : Nat
+  graphDigest : Digest
+  checksum : Option Digest
+
+def confirmNoop (anchorChecksum : Bool) (state : ReceiptPrefix) : ReceiptPrefix :=
+  { state with
+    cursor := state.cursor + 1
+    checksum := if anchorChecksum then
+      state.checksum.or (some state.graphDigest)
+    else state.checksum }
+
+theorem legacy_first_noop_is_unanchored :
+    let receipt := confirmNoop false ⟨0, (0, 0), none⟩
+    receipt.cursor = 1 ∧ receipt.checksum = none := by decide
+
+theorem noop_receipt_anchors_exact_graph (state : ReceiptPrefix)
+    (consistent : state.checksum = none ∨ state.checksum = some state.graphDigest) :
+    (confirmNoop true state).checksum = some state.graphDigest := by
+  rcases consistent with missing | anchored
+  · simp [confirmNoop, missing]
+  · simp [confirmNoop, anchored]
+
+theorem noop_receipt_preserves_the_graph (state : ReceiptPrefix) :
+    (confirmNoop true state).graphDigest = state.graphDigest := rfl
+
 def publishDigest (current : Nat) (cached : Option Digest) (observed : Nat)
     (incoming : Option Digest) : Option Digest :=
   match incoming with
