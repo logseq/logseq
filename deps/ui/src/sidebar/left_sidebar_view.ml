@@ -1050,7 +1050,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
         , Plugin_host.has_installed_plugins ()
         , portable_toolbar )
       with
-      | false, false, [] -> spacer ~key:"pm-none" []
+      | false, false, [] -> Logseq_el.nothing
       | _ ->
           (* same chrome button component and sizing as every other
              topbar trailing icon — plugin UI must be indistinguishable
