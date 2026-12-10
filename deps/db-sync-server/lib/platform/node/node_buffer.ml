@@ -23,3 +23,5 @@ let frame payload =
 
 let of_utf8_string value = from_string value
 let to_string value = to_utf8_string value
+
+external to_base64 : t -> (_[@mel.as "base64"]) -> string = "toString" [@@mel.send]

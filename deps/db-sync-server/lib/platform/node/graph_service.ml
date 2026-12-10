@@ -12,6 +12,7 @@ type registry =
   ; asset_store : Asset_store.t
   ; auth_config : Auth.config
   ; admin_token : string option
+  ; snapshot_gzip : bool
   ; mutable graphs : (string * graph_instance) list
   ; mutable next_request_id : int
   ; mutable sockets : (string * Node_ws.socket) list
@@ -20,12 +21,13 @@ type registry =
 type request = Node_http.request
 type response = Node_http.response
 
-let make_registry ?(allow_unverified_auth=false) ?issuer ?(client_ids=[]) ?jwks_url ?admin_token data_dir =
+let make_registry ?(allow_unverified_auth=false) ?issuer ?(client_ids=[]) ?jwks_url ?admin_token ?(snapshot_gzip=true) data_dir =
   { data_dir
   ; index_store = Index_store.open_index data_dir
   ; asset_store = Asset_store.create data_dir
   ; auth_config = { Auth.allow_unverified = allow_unverified_auth; issuer; client_ids; jwks_url }
   ; admin_token
+  ; snapshot_gzip
   ; graphs = []
   ; next_request_id = 1
   ; sockets = []
@@ -258,8 +260,7 @@ let snapshot_upload registry graph request =
   in
   let checksum = query_param request.target "checksum" in
   let encoding = match Js.Dict.get request.headers "content-encoding" with Some value -> value | None -> "" in
-  if encoding = "gzip" then error_response 500 "gzip not supported"
-  else begin
+  begin
     if reset then begin
       Graph_store.set_snapshot_uploading graph.store true;
       ignore (step_order graph Machine.Snapshot_upload_started);
@@ -267,7 +268,8 @@ let snapshot_upload registry graph request =
       Graph_store.reset graph.store
     end;
     try
-      let rows = Snapshot_codec.parse_framed_body request.body in
+      let body = if encoding = "gzip" then Node_zlib.gunzip_sync request.body else request.body in
+      let rows = Snapshot_codec.parse_framed_body body in
       Graph_store.import_rows graph.store rows;
       if finished then begin
         Graph_store.set_snapshot_uploading graph.store false;
@@ -288,28 +290,34 @@ let snapshot_upload registry graph request =
     | Failure message -> error_response 500 message
   end
 
-let snapshot_stream graph =
+let snapshot_stream registry graph =
   let rows = Graph_store.all_rows graph.store in
   let payload = Snapshot_codec.encode_rows rows in
   let frame = Node_buffer.frame payload in
+  let frame, encoding_headers =
+    if registry.snapshot_gzip then Node_zlib.gzip_sync frame, [ "content-encoding", "gzip" ] else frame, []
+  in
   { Node_http.status = 200
   ; response_body = Node_http.Binary frame
   ; content_type = "application/transit+json"
   ; extra_headers =
       cors_headers
+      @ encoding_headers
       @ [ "x-snapshot-row-count", string_of_int (List.length rows)
         ; "x-snapshot-t", string_of_int (Graph_store.get_t graph.store)
         ]
   }
 
-let snapshot_download graph request =
+let snapshot_download registry graph request =
   let host = match Js.Dict.get request.Node_http.headers "host" with Some value -> value | None -> "localhost" in
   let url = "http://" ^ host ^ "/sync/" ^ graph.graph_id ^ "/snapshot/stream" in
   let key = "stream/" ^ graph.graph_id ^ ".snapshot" in
   json_response 200
     ("{\"ok\":true,\"t\":" ^ string_of_int (Graph_store.get_t graph.store)
      ^ ",\"key\":" ^ json_string key
-     ^ ",\"url\":" ^ json_string url ^ "}")
+     ^ ",\"url\":" ^ json_string url
+     ^ (if registry.snapshot_gzip then ",\"content-encoding\":\"gzip\"" else "")
+     ^ "}")
 
 let handle_sync registry graph_id tail request =
   let graph = get_or_create registry graph_id in
@@ -336,12 +344,12 @@ let handle_sync registry graph_id tail request =
     if Graph_store.snapshot_uploading graph.store
        || not (Index_store.graph_ready_for_use registry.index_store graph_id)
     then error_response 409 "graph not ready"
-    else snapshot_stream graph
+    else snapshot_stream registry graph
   | "GET", "/snapshot/download" ->
     if Graph_store.snapshot_uploading graph.store
        || not (Index_store.graph_ready_for_use registry.index_store graph_id)
     then error_response 409 "graph not ready"
-    else snapshot_download graph request
+    else snapshot_download registry graph request
   | _ -> not_found
 
 let split_sync_path target =
@@ -406,6 +414,32 @@ let handle_ws_message registry graph socket raw =
   | Some _ -> Node_ws.send socket (json_error "unknown type")
   | None -> Node_ws.send socket (json_error "invalid request")
 
+
+let ws_claims registry upgrade_request =
+  let headers = Node_ws.upgrade_request_headers upgrade_request in
+  let authorization =
+    match Js.Dict.get headers "authorization" with
+    | Some value -> value
+    | None -> (match Js.Dict.get headers "Authorization" with Some value -> value | None -> "")
+  in
+  if String.length authorization > 7 && String.sub authorization 0 7 = "Bearer " then
+    Auth.claims_from_token registry.auth_config (String.sub authorization 7 (String.length authorization - 7))
+  else None
+
+let ws_access_allowed registry upgrade_request graph_id =
+  match ws_claims registry upgrade_request with
+  | Some claims ->
+    Index_store.upsert_user registry.index_store claims;
+    (match claims.Auth.sub with
+     | Some user_id -> Index_store.has_access registry.index_store graph_id user_id
+     | None -> false)
+  | None -> false
+
+let reject_ws_upgrade net_socket status body =
+  Node_ws.net_socket_write net_socket
+    ("HTTP/1.1 " ^ string_of_int status ^ " Conflict\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n" ^ body);
+  Node_ws.net_socket_destroy net_socket
+
 let setup_websockets registry server =
   let ws_server = Node_ws.new_server (Node_ws.websocket_server_options ~noServer:true) in
   Node_ws.on_connection ws_server (fun[@u] socket upgrade_request ->
@@ -420,11 +454,15 @@ let setup_websockets registry server =
         end);
   Node_http.on_upgrade server (fun[@u] upgrade_request net_socket head ->
       let graph_id = graph_id_from_target (Node_ws.upgrade_request_url upgrade_request) in
-      if graph_id = "" then ()
+      if graph_id = "" then Node_ws.net_socket_destroy net_socket
+      else if not (ws_access_allowed registry upgrade_request graph_id) then Node_ws.net_socket_destroy net_socket
       else begin
-        ignore (get_or_create registry graph_id);
-        Node_ws.handle_upgrade ws_server upgrade_request net_socket head (fun[@u] socket ->
-            ignore (Node_ws.emit_connection ws_server socket upgrade_request))
+        let graph = get_or_create registry graph_id in
+        if Graph_store.snapshot_uploading graph.store || not (Index_store.graph_ready_for_use registry.index_store graph_id) then
+          reject_ws_upgrade net_socket 409 "{\"error\":\"graph not ready\"}"
+        else
+          Node_ws.handle_upgrade ws_server upgrade_request net_socket head (fun[@u] socket ->
+              ignore (Node_ws.emit_connection ws_server socket upgrade_request))
       end)
 
 
@@ -456,6 +494,19 @@ let object_number object_ key =
   match Js.Dict.get object_ key with
   | Some value -> Js.Json.decodeNumber value
   | None -> None
+
+let object_array object_ key =
+  match Js.Dict.get object_ key with
+  | Some value -> Js.Json.decodeArray value
+  | None -> None
+
+let encrypted_aes_key_base64 value =
+  try
+    match Transit_melange.Transit.Json.of_string value with
+    | Transit_melange.Transit.Json.Binary binary ->
+      Some (Node_buffer.to_base64 (Node_buffer.from_binary_string binary))
+    | _ -> None
+  with _ -> None
 
 let json_nullable_string = function
   | Some value -> json_string value
@@ -633,12 +684,42 @@ let handle_graphs_index registry request parts =
         | Some public_key -> json_response 200 ("{\"public-key\":" ^ json_string public_key ^ "}")
         | None -> json_response 200 "{}")
      | None -> json_response 200 "{}")
+  | "POST", [ "e2ee"; "graphs"; graph_id; "grant-access" ], Some user_id ->
+    if not (Index_store.is_manager registry.index_store graph_id user_id) then error_response 403 "forbidden"
+    else
+      (match body_json request with
+       | None -> bad_request "missing body"
+       | Some object_ ->
+         (match object_array object_ "target-user-email+encrypted-aes-key-coll" with
+          | None -> bad_request "invalid body"
+          | Some entries ->
+            let missing =
+              entries
+              |> Array.to_list
+              |> List.filter_map (fun entry ->
+                   match Js.Json.decodeObject entry with
+                   | None -> Some ""
+                   | Some entry_object ->
+                     (match object_string entry_object "email", object_string entry_object "encrypted-aes-key" with
+                      | Some email, Some encrypted ->
+                        (match Index_store.user_id_by_email registry.index_store email with
+                         | Some target_user_id when Index_store.has_access registry.index_store graph_id target_user_id ->
+                           Index_store.upsert_graph_aes_key registry.index_store graph_id target_user_id encrypted;
+                           None
+                         | _ -> Some email)
+                      | _ -> Some ""))
+              |> List.filter (fun email -> email <> "")
+            in
+            let fields = [ json_field "ok" "true" ] in
+            let fields = if missing = [] then fields else fields @ [ json_field "missing-users" (json_string_list missing) ] in
+            json_response 200 ("{" ^ String.concat "," fields ^ "}")))
   | "GET", [ "e2ee"; "graphs"; graph_id; "aes-key" ], Some user_id ->
     if not (Index_store.has_access registry.index_store graph_id user_id) then error_response 403 "forbidden"
     else
       let encrypted = Index_store.graph_aes_key registry.index_store graph_id user_id in
+      let encoded = match encrypted with Some value -> encrypted_aes_key_base64 value | None -> None in
       json_response 200
-        ("{\"encrypted-aes-key\":" ^ json_nullable_string encrypted ^ ",\"encrypted-aes-key-base64\":null}")
+        ("{\"encrypted-aes-key\":" ^ json_nullable_string encrypted ^ ",\"encrypted-aes-key-base64\":" ^ json_nullable_string encoded ^ "}")
   | "POST", [ "e2ee"; "graphs"; graph_id; "aes-key" ], Some user_id ->
     if not (Index_store.has_access registry.index_store graph_id user_id) then error_response 403 "forbidden"
     else

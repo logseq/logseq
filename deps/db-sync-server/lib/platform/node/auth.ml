@@ -205,14 +205,15 @@ let verified_claims config token =
     end
   | _ -> None
 
+let claims_from_token config token =
+  match verified_claims config token with
+  | Some _ as claims -> claims
+  | None -> if config.allow_unverified then unsafe_claims token else None
+
 let claims_from_config config request =
   match token_from_request request with
   | None -> None
-  | Some token ->
-    (match verified_claims config token with
-     | Some _ as claims -> claims
-     | None ->
-       if config.allow_unverified then unsafe_claims token else None)
+  | Some token -> claims_from_token config token
 
 
 let claims_from_request ~allow_unverified request =

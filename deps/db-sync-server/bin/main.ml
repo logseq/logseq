@@ -39,6 +39,11 @@ let () =
   (match jwks_url with
    | Some url -> Logseq_db_sync_server_node.Auth.start_jwks_refresh url
    | None -> ());
+  let snapshot_gzip =
+    match Sys.getenv_opt "DB_SYNC_SNAPSHOT_STREAM_GZIP" with
+    | Some ("false" | "0") -> false
+    | _ -> true
+  in
   let registry =
     Logseq_db_sync_server_node.Graph_service.make_registry
       ~allow_unverified_auth:allow_unverified
@@ -46,6 +51,7 @@ let () =
       ~client_ids
       ?jwks_url
       ?admin_token
+      ~snapshot_gzip
       data_dir
   in
   let server =

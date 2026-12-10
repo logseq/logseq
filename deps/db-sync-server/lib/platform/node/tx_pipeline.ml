@@ -86,22 +86,62 @@ let missing_entity_error message =
   in
   contains "require entity ids" || contains "nothing found for entity id" || contains "delete tx input is empty" || (contains "entity" && contains "missing")
 
+
+let remove_temp_block_data tx_ops =
+  let temp_attr attr =
+    String.length attr > 11 && String.sub attr 0 11 = "block.temp/"
+  in
+  tx_ops
+  |> List.filter_map (function
+       | Datascript.Entity entity ->
+         let attrs = List.filter (fun (attr, _) -> not (temp_attr attr)) entity.Datascript.attrs in
+         if attrs = [] then None else Some (Datascript.Entity { entity with attrs })
+       | Datascript.Add (_, attr, _) | Datascript.Retract (_, attr, _) when temp_attr attr -> None
+       | op -> Some op)
+
+let validate_page_parent (report : Datascript.tx_report) =
+  let datoms = report.tx_data in
+  let bad =
+    List.exists
+      (fun datom ->
+         datom.Datascript.added
+         && datom.a = "block/parent"
+         &&
+           (match datom.v with
+            | Datascript.Ref parent ->
+              Tx_delete.page_entity report.db_after datom.e
+              && (match Tx_delete.first_value report.db_after datom.e "block/parent" with
+                  | Some (Datascript.Ref current_parent) -> current_parent = parent
+                  | _ -> false)
+              && not (Tx_delete.page_entity report.db_after parent)
+            | _ -> false))
+      datoms
+  in
+  if bad then failwith "Page can't have block as parent"
+
 let apply_entry store conn (entry : Tx_payload.tx_entry) =
   let db_before = Datascript.conn_db conn in
   let input_tx_ops = Tx_payload.tx_ops_of_transit entry.tx in
   let missing_block_uuids = missing_lookup_block_uuids db_before input_tx_ops in
   Node_sqlite.exec store.Graph_store.db "begin immediate";
   try
-    let tx_ops = Tx_sanitize.sanitize db_before input_tx_ops ~outliner_op:entry.outliner_op in
+    let tx_ops = Tx_sanitize.sanitize db_before input_tx_ops ~outliner_op:entry.outliner_op |> remove_temp_block_data in
     let delete_op = entry.outliner_op = Some "delete-blocks" || entry.outliner_op = Some "delete-page" in
     let result =
       if delete_op && input_tx_ops = [] then failwith "delete tx input is empty"
       else if tx_ops = [] then confirm_empty_tx store entry
-      else if entry.outliner_op <> Some "db-migrate" && List.length tx_ops >= Tx_chunk.max_items then begin
+      else begin
+        let expanded_tx_ops = Tx_delete.expand_delete_blocks db_before tx_ops entry.outliner_op in
+        let cleanup_tx_ops =
+          Tx_delete.update_refs_history db_before expanded_tx_ops (Checksum.graph_rtc_e2ee db_before)
+        in
+        let tx_ops = expanded_tx_ops @ cleanup_tx_ops in
+        if entry.outliner_op <> Some "db-migrate" && List.length tx_ops >= Tx_chunk.max_items then begin
         let previous_checksum = Graph_store.get_checksum store in
         let logical_tx_data = ref [] in
         let apply_chunk chunk =
           let report = Datascript.transact_conn conn chunk in
+          validate_page_parent report;
           logical_tx_data := !logical_tx_data @ report.tx_data;
           ignore (append_report ~update_checksum:false store entry report)
         in
@@ -112,9 +152,11 @@ let apply_entry store conn (entry : Tx_payload.tx_entry) =
         in
         Graph_store.set_checksum store checksum;
         true
-      end else begin
-        let report = Datascript.transact_conn conn tx_ops in
-        append_report store entry report
+        end else begin
+          let report = Datascript.transact_conn conn tx_ops in
+          validate_page_parent report;
+          append_report store entry report
+        end
       end
     in
     Node_sqlite.exec store.Graph_store.db "commit";

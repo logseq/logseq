@@ -16,4 +16,7 @@ external send : socket -> string -> unit = "send" [@@mel.send]
 external close : socket -> unit = "close" [@@mel.send]
 
 external upgrade_request_url : upgrade_request -> string = "url" [@@mel.get]
+external upgrade_request_headers : upgrade_request -> string Js.Dict.t = "headers" [@@mel.get]
+external net_socket_write : net_socket -> string -> unit = "write" [@@mel.send]
+external net_socket_destroy : net_socket -> unit = "destroy" [@@mel.send]
 external emit_connection : server -> (_[@mel.as "connection"]) -> socket -> upgrade_request -> bool = "emit" [@@mel.send]
