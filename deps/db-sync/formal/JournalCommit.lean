@@ -145,6 +145,22 @@ theorem an_applied_page_clears_the_pull_deadline (now idleLimit pullLimit : Nat)
   simp only [shouldReconnect, pullExpired, Bool.or_false, decide_eq_false_iff_not]
   omega
 
+/- An inline echo shares the upload's deadline. The other branch models
+   dispatching a pull from the durable prefix for an unusable range. -/
+def afterUploadAck (clearOnReceipt inlineEcho : Bool) (sent pullStart : Nat) :
+    Option Nat × Option Nat :=
+  if inlineEcho then (receivePage clearOnReceipt (some sent), none)
+  else (none, some pullStart)
+
+theorem legacy_inline_echo_can_remove_both_deadlines (sent pullStart : Nat) :
+    afterUploadAck true true sent pullStart = (none, none) := rfl
+
+theorem inline_echo_or_dispatched_pull_has_a_recovery_deadline
+    (inlineEcho : Bool) (sent pullStart : Nat) :
+    let active := afterUploadAck false inlineEcho sent pullStart
+    active.1 = some sent ∨ active.2 = some pullStart := by
+  cases inlineEcho <;> simp [afterUploadAck, receivePage]
+
 /- Native retries and journal timeouts use elapsed time. The real-time clock
    may receive a signed correction while a request is pending. -/
 def calendarDeadlineReached (elapsed timeout : Nat) (calendarCorrection : Int) : Bool :=

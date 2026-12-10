@@ -412,7 +412,7 @@ let validate_local_tx repo (message : Wire.t) (local_tx : int option) =
               | None -> Wire.Nil) ])
 
 let handle_journal_ok
-      ?(on_applied = fun () -> ())
+      ~on_finished
       ~typ
       repo
       (client : Sync_state.client)
@@ -434,7 +434,7 @@ let handle_journal_ok
   in
   if remote_tx_n <= local_tx_n
   then (
-    on_applied ();
+    on_finished ();
     if Option.is_some head then request_next local_tx_n;
     if remote_tx_n = local_tx_n
     then (
@@ -565,7 +565,7 @@ let handle_journal_ok
        >>= fun () ->
        Sync_state.with_graph_access (fun () ->
            if Sync_replay.journal_target_is_current repo client journal then begin
-             on_applied ();
+             on_finished ();
              (* Pull again if the server head moved while this page was in flight. *)
              request_next remote_tx_n;
              broadcast_rtc_state client;
@@ -585,6 +585,7 @@ let handle_journal_ok
                match typ, socket with
                | "pull/ok", Some ws when ws_open ws -> Sync_state.ws_endpoint_close ws
                | "tx/batch/ok", _ ->
+                   on_finished ();
                    request_pull client local_tx_n;
                    Db_worker_effect.pure ()
                | _ -> Db_worker_effect.pure ()
@@ -592,12 +593,12 @@ let handle_journal_ok
 
 let handle_pull_ok repo (client : Sync_state.client) local_tx remote_tx remote_checksum message =
   let request = !(client.pending_journal_request) in
-  let on_applied () =
+  let on_finished () =
     (* Receiving a page does not end the request while decryption or
        application can still block it. Leave any newer request alone. *)
     if !(client.pending_journal_request) == request then Sync_state.clear_pending_pull client
   in
-  handle_journal_ok ~on_applied ~typ:"pull/ok" repo client local_tx remote_tx remote_checksum message
+  handle_journal_ok ~on_finished ~typ:"pull/ok" repo client local_tx remote_tx remote_checksum message
 
 let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checksum message
   =
@@ -616,40 +617,28 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
   let needs_journal =
     local_n < remote_n && Wire.get "txs" message = Some (Wire.Array [])
   in
+  let request = !(client.upload_request) in
   let stale_request =
-    match !(client.upload_request) with
+    match request with
     | Some request -> remote_n <= local_n && request.t_before <> Some before_n
     | None -> false
   in
-  if stale_request
-  then
-    handle_journal_ok
-      ~typ:"tx/batch/ok"
-      repo
-      client
-      local_tx
-      remote_tx
-      remote_checksum
-      message
-  else (
-    ignore (Sync_apply.clear_upload_response_timeout client);
-    (* Acceptance releases the socket request. Keep the edits in the outbox
-       until their journal receipts have landed on the confirmed graph. *)
-    client.inflight := [];
-    broadcast_rtc_state client;
-    if local_n < before_n || needs_journal
-    then (
-      request_pull client local_n;
-      Db_worker_effect.pure ())
-    else
-      handle_journal_ok
-        ~typ:"tx/batch/ok"
-        repo
-        client
-        local_tx
-        remote_tx
-        remote_checksum
-        message)
+  let on_finished () =
+    if not stale_request && !(client.upload_request) == request then begin
+      ignore (Sync_apply.clear_upload_response_timeout client);
+      client.inflight := [];
+      broadcast_rtc_state client
+    end
+  in
+  if local_n < before_n || needs_journal then begin
+    (* Catch-up takes over the deadline when the ACK cannot cover the graph.
+       The outbox is retired by journal receipts in either case. *)
+    on_finished ();
+    request_pull client local_n;
+    Db_worker_effect.pure ()
+  end else
+    handle_journal_ok ~on_finished ~typ:"tx/batch/ok" repo client local_tx remote_tx
+      remote_checksum message
 
 let handle_changed repo (client : Sync_state.client) (local_tx : int option)
     (remote_tx : Wire.t) =

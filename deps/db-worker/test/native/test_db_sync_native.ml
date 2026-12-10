@@ -9208,6 +9208,42 @@ let test_received_pull_keeps_its_deadline_until_applied () =
           check "the blocked page leaves the known graph and cursor intact"
             (Conn.db confirmed == original && Sync_client_op.get_local_tx test_repo = Some 0)))
 
+let test_inline_upload_echo_keeps_deadline_until_applied () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let ws = Option.get client.ws in
+      let original = Conn.db confirmed in
+      with_timeout_capture (fun timeout _ ->
+          raw_transact_string display
+            [ db_add (Wire.Int child.id) "block/title" (Wire.String "accepted upload") ];
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
+          let waiting, release = Db_worker_effect.wait () in
+          let decrypting = ref false in
+          Fun.protect
+            ~finally:(fun () ->
+              Sync_client.stop_client client;
+              Db_worker_effect.wakeup release ())
+            (fun () ->
+              Sync_deps.graph_e2ee := Some (fun _ -> true);
+              Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
+                  Db_worker_effect.pure (Wire.String "graph key"));
+              Sync_deps.decrypt_tx_data := Some (fun _ items ->
+                  decrypting := true;
+                  Db_worker_effect.map (fun () -> items) waiting);
+              Sync_client.enqueue_receive_message client (fun () ->
+                  Sync_handle_message.handle_message_effect test_repo client
+                    (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
+                              ; "t", Wire.Int 1; "txs", Wire.Array [ row ] ]));
+              check "the server accepted the upload and the client is still decoding the echo"
+                (!decrypting && Db_worker_effect.is_pending waiting);
+              (Option.get !timeout) ();
+              check "the upload deadline closes the socket while the echo waits"
+                (Sync_state.ws_endpoint_ready_state ws = 3);
+              check "the pending edit and last covered graph are still recoverable"
+                (Sync_client_op.get_local_tx test_repo = Some 0
+                 && Conn.db confirmed == original
+                 && List.length (Sync_apply.pending_txs test_repo ()) = 1))))
+
 let test_pending_upload_keeps_other_graphs_keys_isolated () =
   let lookup_key = !Sync_deps.ensure_graph_aes_key in
   with_remote_upload (fun _display _confirmed _server uploading _sent _parent _child _c2 _c3 ->
@@ -18116,6 +18152,8 @@ let () =
             test_pull_watchdog_ignores_unrelated_traffic
         ; Alcotest.test_case "received-pull-keeps-its-deadline-until-applied" `Quick
             test_received_pull_keeps_its_deadline_until_applied
+        ; Alcotest.test_case "inline-upload-echo-keeps-deadline-until-applied" `Quick
+            test_inline_upload_echo_keeps_deadline_until_applied
         ; Alcotest.test_case "pending-upload-keeps-other-graphs-keys-isolated" `Quick
             test_pending_upload_keeps_other_graphs_keys_isolated
         ; Alcotest.test_case "transient-key-failure-reconnects-pull" `Quick
