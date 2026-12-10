@@ -38,6 +38,31 @@ theorem old_offset_skips_unacknowledged_edits :
 theorem exact_acknowledgements_keep_every_edit :
     remaining edits firstRequest = edits := by decide
 
+-- A rebased cardinality-one slot can contain a new retract of the
+-- current value. Its key omits the value and stamp, while determining
+-- whether it is settled still consumes exact acknowledged occurrences.
+def keepRebased {Key Edit : Type} [BEq Key] [BEq Edit] (key : Edit → Key)
+    (original acknowledged rebased : List Edit) : List Edit :=
+  let pendingKeys := (remaining original acknowledged).map key
+  let originalKeys := original.map key
+  rebased.filter fun edit => !originalKeys.contains (key edit) || pendingKeys.contains (key edit)
+
+theorem settled_key_cannot_be_reissued
+    {Key Edit : Type} [BEq Key] [LawfulBEq Key] [BEq Edit]
+    (key : Edit → Key) (original acknowledged rebased : List Edit) (k : Key)
+    (wasEdited : k ∈ original.map key)
+    (nothingPending : k ∉ (remaining original acknowledged).map key)
+    (edit : Edit) (hasKey : key edit = k) :
+    edit ∉ keepRebased key original acknowledged rebased := by
+  simp [keepRebased, hasKey, wasEdited, nothingPending]
+
+theorem pending_key_can_be_reissued
+    {Key Edit : Type} [BEq Key] [LawfulBEq Key] [BEq Edit]
+    (key : Edit → Key) (original acknowledged rebased : List Edit) (edit : Edit)
+    (stillPending : key edit ∈ (remaining original acknowledged).map key) :
+    edit ∈ keepRebased key original acknowledged rebased ↔ edit ∈ rebased := by
+  simp [keepRebased, stillPending]
+
 -- One fragment with a recorded UUID and one later write to the same field.
 -- "Caught up" means the cursor covers the complete server journal, so a
 -- pull cannot miss the fragment's row, even when the ACK is lost.

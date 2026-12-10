@@ -1473,6 +1473,31 @@ let deleted_template_buffer_save ~repo db save apply =
          = tx_item_block_uuid db target
   | _ -> false
 
+let exclude_settled_rebase_items repo db (local_tx : Sync_client_op.pending_tx_row) resolved =
+  let receipts = lazy (Sync_client_op.acknowledged_upload_fragments
+      ~parent_id:local_tx.tx_id repo) in
+  if not (Hashtbl.mem (Lazy.force receipts) local_tx.tx_id) then resolved
+  else
+    let mutation_key item =
+      let entity = tx_item_entity item in
+      let entity = Option.fold ~none:entity ~some:(fun uuid -> Wire.Uuid uuid)
+          (entity_pos_uuid entity) in
+      let attr = tx_item_attr item in
+      let value =
+        match attr with
+        | Wire.Keyword name when Ldb.many_attr db name -> item_nth item 3
+        | _ -> Wire.Nil in
+      entity, attr, value in
+    (* A new retract can carry the current remote value, and a reissued
+       add carries a new transaction stamp. Protect the settled mutation
+       as a whole once every original item for it has a receipt. *)
+    let original = tx_items_of local_tx.tx in
+    let remaining = unacknowledged_items receipts local_tx.tx_id ~required:[] original in
+    let settled = Hashtbl.create 16 in
+    List.iter (fun item -> Hashtbl.replace settled (mutation_key item) ()) original;
+    List.iter (fun item -> Hashtbl.remove settled (mutation_key item)) remaining;
+    List.filter (fun item -> not (Hashtbl.mem settled (mutation_key item))) resolved
+
 (* upload-time rebase: an entry whose stored .tx can't produce a legal
    wire tx gets ONE semantic re-derive — re-execute its recorded
    outliner ops on a throwaway conn seeded from the freshest local base
@@ -1549,6 +1574,7 @@ let rebase_pending_entry (repo : string) (conn : conn)
       | _ ->
           let resolved =
             normalize_tx_data (Conn.db temp_conn) db datoms
+            |> exclude_settled_rebase_items repo db local_tx
           in
           (try
              Sync_client_op.update_local_tx_resolved repo local_tx.tx_id

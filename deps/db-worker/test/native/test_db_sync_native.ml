@@ -8643,6 +8643,94 @@ let test_reopen_after_lost_fragment_ack outcome () =
                      (Db_sync_checksum.recompute_checksum (Conn.db server))
                      (Db_sync_checksum.recompute_checksum (Conn.db display))))))
 
+let test_fragment_rebase_preserves_later_remote_edit ~committed () =
+  with_remote_upload (fun display confirmed server client sent parent edited target _ ->
+      let edited_uuid = ent_block_uuid edited and target_uuid = ent_block_uuid target in
+      let copied_uuid = fresh_uuid () in
+      let entity_ref uuid = block_uuid_lookup (Wire.Uuid uuid) in
+      let title_change uuid title = db_add (entity_ref uuid) "block/title" (Wire.String title) in
+      let journal t op items =
+        journal_uploaded_entry server t (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", Wire.String op
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]) in
+      let title conn uuid =
+        Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+          (fun e -> Ldb.string_value e "block/title") in
+      List.iter (fun conn ->
+          ignore (Datascript.transact_conn conn ~tx_meta:[ "rtc-tx?", Bool true ]
+            [ Add (Lookup_ref ("block/uuid", Uuid target_uuid), "block/title", String "") ]))
+        [ display; confirmed; server ];
+      let save = save_block_op (wire_map
+          [ "block/uuid", Wire.Uuid edited_uuid; "block/title", Wire.String "Local title" ])
+          (wire_map []) in
+      let paste = Wire.Array
+          [ kw "insert-blocks"
+          ; Wire.Array
+              [ Wire.Array [ wire_map [ "block/uuid", Wire.Uuid (fresh_uuid ())
+                                      ; "block/title", Wire.String "Replacement" ]
+                           ; wire_map [ "block/uuid", Wire.Uuid copied_uuid
+                                      ; "block/title", Wire.String "Pasted content" ] ]
+              ; Wire.Uuid target_uuid
+              ; wire_map [ "keep-uuid?", Wire.Bool true; "sibling?", Wire.Bool true
+                         ; "replace-empty-target?", Wire.Bool true ] ] ] in
+      ignore (apply_ops display [ save; paste ] (local_tx_meta_with_outliner_op "paste"));
+      let pending =
+        match Sync_apply.pending_tx_rows test_repo () with
+        | [ pending ] -> pending
+        | _ -> Alcotest.fail "save and paste must share one outbox row" in
+      check "the outbox records both semantic operations"
+        (List.length (Lazy.force pending.forward_outliner_ops) = 2);
+      (* Select the valid ordering in which the independent save's datoms
+         precede the paste. Normalization can interleave these datoms. *)
+      let save_items, paste_items =
+        List.partition (fun item -> Sync_apply.tx_item_entity item = entity_ref edited_uuid)
+          (Sync_apply.tx_items_of pending.tx) in
+      Sqlite.exec (Sync_state.client_ops_conn test_repo)
+        ~sql:"update client_ops set normalized_tx_data = ? where tx_id = ?"
+        ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array (save_items @ paste_items)))
+               ; Sqlite.Text pending.tx_id |];
+      Alcotest.(check (option string)) "the combined edit saves the local title"
+        (Some "Local title") (title display edited_uuid);
+      let limit = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := limit) (fun () ->
+          Sync_apply.max_upload_request_datoms := List.length save_items;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let title_fragment = payload_tx_entry (List.hd !sent) in
+          check "the title uses a distinct fragment UUID"
+            (wire_get_str "tx-id" title_fragment <> Some pending.tx_id);
+          let t, accepted =
+            if committed then
+              let row = journal_uploaded_entry server 1 title_fragment in
+              Alcotest.(check (option string)) "the first fragment saves the local title"
+                (Some "Local title") (title server edited_uuid);
+              1, [ row ]
+            else 0, [] in
+          check "the paste is still unsent" (ent_by_block_uuid (Conn.db server) copied_uuid = None);
+          (* Disconnect with no reply. The journal distinguishes an
+             acceptance from an upload that never committed. *)
+          let later = journal (t + 1) "save-block" [ title_change edited_uuid "Later remote title" ] in
+          let deletion = journal (t + 2) "delete-blocks" [ db_retract_entity (entity_ref target_uuid) ] in
+          let reopened, resumed = sent_client () in
+          Sync_apply.max_upload_request_datoms := limit;
+          pull_journal reopened (t + 2) (accepted @ [ later; deletion ]);
+          await_task !(reopened.send_queue);
+          Alcotest.(check (option string)) "the projection keeps the later title"
+            (Some "Later remote title") (title display edited_uuid);
+          await_unit (Sync_apply.flush_pending test_repo reopened);
+          let entry =
+            match !resumed with
+            | [ message ] -> payload_tx_entry message
+            | _ -> Alcotest.fail "the rebased paste must remain uploadable" in
+          ack_journal reopened (t + 2) (t + 3) [ journal_uploaded_entry server (t + 3) entry ];
+          Alcotest.(check (option string)) "the rebased tail saves the title only if it never committed"
+            (Some (if committed then "Later remote title" else "Local title")) (title server edited_uuid);
+          Alcotest.(check (option string)) "the paste survives the deleted destination"
+            (Some "Pasted content") (title server copied_uuid);
+          let pasted = Option.get (ent_by_block_uuid (Conn.db server) copied_uuid) in
+          check "paste uses the surviving ancestor"
+            (Option.map ent_block_uuid (Ldb.ref_ent pasted "block/parent") = Some (ent_block_uuid parent))))
+
 let test_batch_ack_preserves_upload_cycle_drop () =
   with_remote_upload (fun _display confirmed server client sent _parent child1 child2 _c3 ->
       raw_transact_string confirmed [ db_add (Wire.Int child2.id) "block/parent" (Wire.Int child1.id) ];
@@ -18815,6 +18903,10 @@ let () =
             (test_reopen_after_lost_fragment_ack Not_committed)
         ; Alcotest.test_case "deleted-confirmed-fragment-keeps-unsent-tail" `Quick
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
+        ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit ~committed:true)
+        ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit ~committed:false)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo
         ; Alcotest.test_case "journal-catchup-does-not-wait-for-title-download" `Quick
