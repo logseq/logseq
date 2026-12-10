@@ -595,8 +595,17 @@ let normalize_macro_arguments arguments =
       let c = arguments.[!i] in
       if c = '"' && not (escaped arguments !i) then in_quote := not !in_quote
       else if not !in_quote then begin
-        if c = '[' then incr bracket_depth
-        else if c = ']' && !bracket_depth > 0 then decr bracket_depth
+        if c = '[' && !i + 1 < len && arguments.[!i + 1] = '[' then begin
+          incr bracket_depth;
+          incr i
+        end
+        else if
+          c = ']' && !i + 1 < len && arguments.[!i + 1] = ']'
+          && !bracket_depth > 0
+        then begin
+          decr bracket_depth;
+          incr i
+        end
         else if c = ',' && !bracket_depth = 0 then begin
           pieces := String.sub arguments !start (!i - !start) :: !pieces;
           start := !i + 1
@@ -880,8 +889,16 @@ let add_html_footnote b name first lines =
 
 let fence_marker line =
   let line = Str_util.trim line in
-  String.length line >= 3
-  && (String.sub line 0 3 = "```" || String.sub line 0 3 = "~~~")
+  let len = String.length line in
+  let info i =
+    Str_util.trim (String.sub line i (len - i))
+  in
+  len >= 3
+  && if String.sub line 0 3 = "```" then
+       let rest = info 3 in
+       not (String.contains rest '`')
+     else if String.sub line 0 3 = "~~~" then true
+     else false
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
