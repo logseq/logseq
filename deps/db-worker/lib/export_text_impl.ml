@@ -160,9 +160,10 @@ and block_property_drawer ~(st : state) (properties : value)
     List.concat_map
       (fun (pair : value) ->
         match CV.coll_items pair with
-        | [ String k; v ] ->
+        | String k :: v :: _ ->
             let vs = match v with String s -> s | _ -> "" in
-            [ indent'; raw_text (k ^ "::"); space; raw_text vs; newline_star 1 ]
+            [ indent'; raw_text (k ^ "::"); space; raw_text vs; raw_text "  "
+            ; newline_star 1 ]
         | _ -> [])
       (CV.coll_items properties)
 
