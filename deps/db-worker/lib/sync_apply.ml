@@ -205,32 +205,24 @@ let clear_upload_response_timeout (client : Sync_state.client)
       client.upload_request := None;
       Some request
 
-let request_equal a (b : Sync_state.upload_request) : bool =
-  a.Sync_state.tx_ids = b.tx_ids
-  && a.outliner_ops = b.outliner_ops
-  && a.t_before = b.t_before && a.sent_at = b.sent_at
-
 let start_upload_response_timeout (client : Sync_state.client)
     (request : Sync_state.upload_request) : unit =
   if !(client.upload_request) = None then begin
-    let request =
-      match request.timer with
-      | Some _ -> request
-      | None -> { request with Sync_state.sent_at = Time.monotonic_now () }
-    in
+    let socket = client.ws in
+    let generation = !(client.conn_gen) in
     let timer =
       Timers.set_timeout upload_response_timeout_ms (fun () ->
-           match !(client.upload_request) with
-           | Some current when request_equal { current with timer = None }
-                                    { request with timer = None } ->
-               client.upload_request := None;
-               report_upload_response_timeout client request;
-               (* The response may have been lost after commit. Reconnect
-                  and pull the journal before retrying the durable outbox. *)
-               (match client.ws with
-                | Some ws -> Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
-                | None -> ())
-           | _ -> ())
+          Sync_state.with_graph_access (fun () ->
+              match !(client.upload_request) with
+              | Some current when current == request && !(client.conn_gen) = generation
+                                  && Option.equal Sync_state.same_ws_endpoint socket client.ws ->
+                  client.upload_request := None;
+                  report_upload_response_timeout client request;
+                  (* The response may have been lost after commit. Reconnect
+                     and pull the journal before retrying the durable outbox. *)
+                  Option.iter (fun ws ->
+                      Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)) socket
+              | _ -> ()))
     in
     request.timer <- Some timer;
     client.upload_request := Some request
@@ -2084,9 +2076,8 @@ let upload_aes_key repo (client : Sync_state.client) (tx_entries : Wire.t list)
   else Db_worker_effect.pure Wire.Nil
 
 (* cljs <encrypt-tx-entry *)
-let encrypt_tx_entry repo (client : Sync_state.client) aes_key
+let encrypt_tx_entry repo graph_id aes_key
     (entry : Wire.t) : Wire.t Db_worker_effect.t =
-  let graph_id = Option.value client.graph_id ~default:"" in
   let tx_data =
     Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
     |> tx_items_of
@@ -2142,8 +2133,7 @@ let send_tx_batch (client : Sync_state.client)
              let items = tx_items_of (Option.get (Wire.get "tx-data" plain)) in
              let sent_after = Option.get local_tx in
              let id =
-               Sync_state.with_graph_access (fun () ->
-                   Sync_client_op.register_upload_fragment client.repo ~parent_id ~sent_after items)
+               Sync_client_op.register_upload_fragment client.repo ~parent_id ~sent_after items
              in
              Wire.Map ((Wire.keyword "tx-id", Wire.String id) :: Wire.as_map message),
              Some (id, parent_id)
@@ -2169,14 +2159,6 @@ let send_tx_batch (client : Sync_state.client)
       tx_entries
     |> List.sort_uniq compare
   in
-  send ws
-    (Wire.Map
-       [ Wire.keyword "type", Wire.String "tx/batch"
-       ; Wire.keyword "client-revision", Wire.String (Sync_util.build_revision ())
-       ; ( Wire.keyword "t-before"
-         , match local_tx with Some t -> Wire.Int t | None -> Wire.Nil )
-       ; Wire.keyword "txs", Wire.Array payload ])
-  >>= fun () ->
   start_upload_response_timeout client
     { Sync_state.tx_ids
     ; outliner_ops
@@ -2184,14 +2166,26 @@ let send_tx_batch (client : Sync_state.client)
     ; fragment_parents = List.filter_map Fun.id fragment_parents
     ; sent_at = Time.monotonic_now ()
     ; timer = None };
-  Db_worker_effect.pure ()
+  send ws
+    (Wire.Map
+       [ Wire.keyword "type", Wire.String "tx/batch"
+       ; Wire.keyword "client-revision", Wire.String (Sync_util.build_revision ())
+       ; ( Wire.keyword "t-before"
+         , match local_tx with Some t -> Wire.Int t | None -> Wire.Nil )
+       ; Wire.keyword "txs", Wire.Array payload ])
 
 (* cljs <upload-pending-batch! *)
 let upload_pending_batch repo (client : Sync_state.client) (conn : conn)
-    (local_tx : int option) : unit Db_worker_effect.t =
+    ws (local_tx : int option) : unit Db_worker_effect.t =
   match pending_tx_rows repo ~limit:50 () with
   | [] -> Db_worker_effect.pure ()
   | batch ->
+      let generation = !(client.conn_gen) in
+      let graph_id = Option.value client.graph_id ~default:"" in
+      let is_current () =
+        !(client.conn_gen) = generation
+        && Option.exists (Sync_state.same_ws_endpoint ws) client.ws
+      in
       let t0 = Time.monotonic_now () in
       Worker_log.info "db-sync/upload-batch-prepare"
         [ "repo", repo
@@ -2239,24 +2233,24 @@ let upload_pending_batch repo (client : Sync_state.client) (conn : conn)
       end;
       Db_worker_effect.catch
         (upload_aes_key repo client tx_entries >>= fun aes_key ->
-         Db_worker_effect.all
-           (List.map (encrypt_tx_entry repo client aes_key) tx_entries)
-         >>= fun tx_entries' ->
-         match tx_entries with
-         | [] -> Db_worker_effect.pure ()
-         | _ ->
-             (match client.ws with
-              | None ->
-                  Sync_util.fail_fast "db-sync/missing-field"
-                    (Wire.Map
-                       [ Wire.keyword "repo", Wire.String repo
-                       ; Wire.keyword "field", Wire.keyword "ws" ])
-              | Some ws ->
-                  send_tx_batch client ws local_tx tx_entries tx_entries'))
+         if tx_entries = [] || not (Sync_state.with_graph_access is_current) then
+           Db_worker_effect.pure ()
+         else
+           Db_worker_effect.all (List.map (encrypt_tx_entry repo graph_id aes_key) tx_entries)
+           >>= fun tx_entries' ->
+           Sync_state.with_graph_access (fun () ->
+               if is_current () && Sync_transport.ws_open ws
+                  && Sync_client_op.get_local_tx repo = local_tx
+                  && Hashtbl.find_opt repo_latest_remote_tx repo = local_tx then
+                 send_tx_batch client ws local_tx tx_entries tx_entries'
+               else Db_worker_effect.pure ()))
         (fun error ->
-           Sync_util.set_last_sync_error client error;
-           Worker_log.error "db-sync/flush-pending-failed"
-             [ "repo", repo; "error", Printexc.to_string error ];
+           Sync_state.with_graph_access (fun () ->
+               if is_current () then begin
+                 Sync_util.set_last_sync_error client error;
+                 Worker_log.error "db-sync/flush-pending-failed"
+                   [ "repo", repo; "error", Printexc.to_string error ]
+               end);
            Db_worker_effect.pure ())
 
 let flush_pending repo (client : Sync_state.client) : unit Db_worker_effect.t =
@@ -2302,17 +2296,20 @@ let flush_pending repo (client : Sync_state.client) : unit Db_worker_effect.t =
           | [] -> ()));
     Db_worker_effect.pure ()
   end else
-    match conn with
-    | None -> Db_worker_effect.pure ()
-    | Some conn -> upload_pending_batch repo client conn local_tx
+    match conn, ws with
+    | Some conn, Some ws -> upload_pending_batch repo client conn ws local_tx
+    | _ -> Db_worker_effect.pure ()
 
 (* test hook — cljs tests rebind flush-pending! to a no-op to isolate
    message handlers (hello/pull-ok) from the upload path. *)
 let flush_pending_fn = ref flush_pending
 
 let enqueue_flush_pending repo (client : Sync_state.client) : unit =
+  let generation = !(client.conn_gen) in
   Sync_state.enqueue_catching client.send_queue
-    (fun () -> !flush_pending_fn repo client)
+    (fun () -> Sync_state.with_graph_access (fun () ->
+        if !(client.conn_gen) = generation then !flush_pending_fn repo client
+        else Db_worker_effect.pure ()))
     ~on_error:(fun e ->
        Worker_log.error "db-sync/flush-pending-queue-failed"
          [ "repo", repo; "error", Printexc.to_string e

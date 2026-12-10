@@ -8894,6 +8894,90 @@ let test_reconnect_fences_a_decrypting_journal () =
                   "block/title" = Some "after reconnect"
              && !(client.last_sync_error) = None)))
 
+let test_reconnect_fences_a_preparing_upload ~encrypted () =
+  with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_http ();
+          Native_test_hooks.restore_timers ()) (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          let connect sent =
+            ignore (Sync_client.connect test_repo client "wss://sync.test/graph" (Some "test-token"));
+            client.ws <- Some (fake_ws ~on_send:(fun raw ->
+                let message = Json_codec.parse raw in
+                if Wire.get "type" message = Some (Wire.String "tx/batch") then
+                  sent := message :: !sent) ());
+            let receive = Option.get !on_event in
+            receive Web_socket.Open;
+            receive (Web_socket.Message (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 0 ]));
+            receive
+          in
+          let initial_sent = ref [] in
+          let initial = connect initial_sent in
+          let deferred, resolver = Db_worker_effect.wait () in
+          let waiting = ref false in
+          let hold_first result =
+            if !waiting then Db_worker_effect.pure result
+            else begin
+              waiting := true;
+              deferred >>= fun () -> Db_worker_effect.pure result
+            end
+          in
+          Sync_deps.graph_e2ee := Some (fun _ -> encrypted);
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
+              Db_worker_effect.pure (if encrypted then Wire.String "graph key" else Wire.Nil));
+          Sync_deps.encrypt_tx_data := Some (fun _ items -> hold_first items);
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+          let title = if encrypted then "edit queued before disconnect" else String.make 5000 'x' in
+          let assets = Hashtbl.create 2 in
+          Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+          Native_test_hooks.install_http
+            ~send:(fun request ->
+                let response body = { Native_test_hooks.status = 200; headers = []; body } in
+                match request.method_ with
+                | "PUT" ->
+                    Hashtbl.replace assets request.url (Option.get request.body);
+                    hold_first (response "")
+                | "GET" -> Db_worker_effect.pure (response (Hashtbl.find assets request.url))
+                | _ -> failwith "unexpected request while offloading a long title")
+            ~send_binary:(fun _ -> failwith "unexpected byte request while offloading a long title");
+          raw_transact_string display [ db_add (Wire.Int child.id) "block/title" (Wire.String title) ];
+          let old_queue = !(client.send_queue) in
+          check "the old upload is still preparing"
+            (!waiting && Db_worker_effect.is_pending old_queue && !initial_sent = []);
+          initial (Web_socket.Close (1006, "network changed"));
+          let sent = ref [] in
+          let replacement = connect sent in
+          let sent_before_old_completion = !sent in
+          let active_request = !(client.upload_request) in
+          Db_worker_effect.wakeup resolver ();
+          await_task old_queue;
+          check "replacement uploads the pending edit before the old task completes"
+            (List.length sent_before_old_completion = 1);
+          check "the old task cannot send or replace the live request"
+            (!sent = sent_before_old_completion && !(client.upload_request) == active_request
+             && !(client.last_sync_error) = None);
+          let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
+          replacement (Web_socket.Message (msg_json
+              [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
+              ; "t", Wire.Int 1; "txs", Wire.Array [ row ] ]));
+          check "the replacement confirms the edit once"
+            (Sync_client_op.get_local_tx test_repo = Some 1
+             && Sync_apply.pending_txs test_repo () = [] && !initial_sent = []
+             && Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db confirmed) (ent_block_uuid child)))
+                  "block/title" = Some title
+             && Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+                = Db_sync_checksum.recompute_checksum (Conn.db server))))
+
 let test_hello_watchdog_and_journal_admission () =
   with_remote_upload (fun display confirmed _server client sent _parent child _c2 _c3 ->
       let original_connect = !Sync_client.websocket_connect_fn in
@@ -17878,6 +17962,10 @@ let () =
             test_failed_pull_does_not_confirm_journal_echo
         ; Alcotest.test_case "reconnect-fences-a-decrypting-journal" `Quick
             test_reconnect_fences_a_decrypting_journal
+        ; Alcotest.test_case "reconnect-fences-a-preparing-encrypted-upload" `Quick
+            (test_reconnect_fences_a_preparing_upload ~encrypted:true)
+        ; Alcotest.test_case "reconnect-fences-a-preparing-plaintext-upload" `Quick
+            (test_reconnect_fences_a_preparing_upload ~encrypted:false)
         ; Alcotest.test_case "hello-watchdog-and-journal-admission" `Quick
             test_hello_watchdog_and_journal_admission
         ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick

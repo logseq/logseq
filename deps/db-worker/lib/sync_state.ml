@@ -23,7 +23,7 @@ type upload_request =
   ; outliner_ops : string list
   ; t_before : int option
   ; fragment_parents : (string * string) list
-  ; mutable sent_at : Time.monotonic_ms
+  ; sent_at : Time.monotonic_ms
   ; mutable timer : Timers.timer option
   }
 
@@ -85,7 +85,7 @@ type client =
   { repo : string
   ; mutable ws : ws_endpoint option
   ; mutable graph_id : string option
-  ; send_queue : unit Db_worker_effect.t ref
+  ; mutable send_queue : unit Db_worker_effect.t ref
   ; mutable receive_queue : unit Db_worker_effect.t ref
   ; asset_queue : unit Db_worker_effect.t ref
   ; pending_journal_request : journal_request option ref

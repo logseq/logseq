@@ -91,10 +91,12 @@ let parse_transit (value : Wire.t) (context : Wire.t) : Wire.t =
 let request_pull (client : Sync_state.client) (since : int) : unit =
   match client.ws with
   | Some ws when ws_open ws && not (Sync_state.awaiting_hello client) ->
+      let generation = !(client.conn_gen) in
       enqueue_send_task client (fun () ->
           Sync_state.with_graph_access (fun () ->
               let on_request_socket =
-                Option.exists (Sync_state.same_ws_endpoint ws) client.ws in
+                !(client.conn_gen) = generation
+                && Option.exists (Sync_state.same_ws_endpoint ws) client.ws in
               let already_pending =
                 Option.exists (fun pending -> pending <= since) (Sync_state.pending_pull_since client) in
               if on_request_socket && ws_open ws

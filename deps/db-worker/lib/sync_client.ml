@@ -169,9 +169,6 @@ let update_online_users (client : Sync_state.client) (users : Wire.t list)
   Sync_presence.update_online_users ~broadcast:broadcast_rtc_state_client
     client users
 
-let clear_inflight (client : Sync_state.client) : unit =
-  client.inflight := []
-
 let ws_base_url () : string option =
   Sync_auth.ws_base_url (Worker_state.db_sync_config ())
 
@@ -226,7 +223,10 @@ let send (ws : Sync_state.ws_endpoint) (message : Wire.t)
 
 let next_connection_generation (client : Sync_state.client) =
   incr client.conn_gen;
-  (* A new socket must not wait for unfinished decrypt or hydration work. *)
+  client.inflight := [];
+  ignore (Sync_apply.clear_upload_response_timeout client);
+  (* A new socket starts with its own message queues. *)
+  client.send_queue <- ref (Db_worker_effect.pure ());
   client.receive_queue <- ref (Db_worker_effect.pure ())
 
 let enqueue_receive_message (client : Sync_state.client)
@@ -359,7 +359,6 @@ and close_stale_ws_loop ?(response_timeout_ms = journal_response_timeout_ms)
 and connection_closed (client : Sync_state.client) (url : string) (reason : string) : unit =
   next_connection_generation client;
   clear_stale_ws_loop_timer client;
-  clear_inflight client;
   Sync_state.clear_journal_request client;
   update_online_users client [];
   set_ws_state client "closed";
@@ -367,7 +366,6 @@ and connection_closed (client : Sync_state.client) (url : string) (reason : stri
 
 and stop_client (client : Sync_state.client) : unit =
   clear_stale_ws_loop_timer client;
-  ignore (Sync_apply.clear_upload_response_timeout client);
   Sync_state.clear_journal_request client;
   clear_reconnect_timer client.reconnect;
   (* cljs detach-ws-handlers! — invalidate this ws's handlers so the close
