@@ -1151,9 +1151,11 @@ let keymap_pane ?state ?(embedded=false) () : t =
       end);
   Signal.set st { (Runtime.signal_get st) with km_recording = false;
     km_revision = Keymap_data.revision () };
-  let rows model =
+  let rows model editing_id =
     let items =
-      Keymap_data.visible_items ~keystroke:(String.concat " " model.km_keys)
+      Keymap_data.visible_items
+        ~keep:(fun row -> editing_id = Some (Keymap_data.command_id row.title))
+        ~keystroke:(String.concat " " model.km_keys)
         ~query:model.km_query ~filter:model.km_filter
         ~label:keymap_label
     in
@@ -1225,13 +1227,14 @@ let keymap_pane ?state ?(embedded=false) () : t =
           results_container
             [
               reactive
-                ~equal:(fun previous current ->
-                  previous.km_query = current.km_query
+                ~equal:(fun (previous, previous_editing) (current, current_editing) ->
+                  previous_editing = current_editing
+                  && previous.km_query = current.km_query
                   && previous.km_filter = current.km_filter
                   && previous.km_collapsed = current.km_collapsed
                   && previous.km_keys = current.km_keys
                   && previous.km_revision = current.km_revision)
-                rows (Signal.value st);
+                rows (Signal.value st) (Signal.value editing);
             ];
         ])))
 

@@ -537,14 +537,15 @@ let matches_keystroke row keystroke =
   List.exists (fun binding -> prefix (canonical_binding keystroke)
       (canonical_binding binding.data)) row.bindings
 
-let visible_items ~keystroke ~query ~filter ~label =
+let visible_items ~keep ~keystroke ~query ~filter ~label =
   let matched = query_items ~query ~label in
   if filter = All && keystroke = "" then matched
   else
     unique_rows matched
     |> List.filter_map (fun row ->
         if
-          accepts filter row
-          && (keystroke = "" || matches_keystroke row keystroke)
+          keep row
+          || (accepts filter row
+              && (keystroke = "" || matches_keystroke row keystroke))
         then Some (Shortcut row)
         else None)
