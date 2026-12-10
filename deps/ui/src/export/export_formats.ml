@@ -765,9 +765,31 @@ let inline_html s =
         end
         else if has "{{" i then
           wrapped "{{" "}}" (fun inner ->
-              Buffer.add_string b "<code>{{";
-              esc inner;
-              Buffer.add_string b "}}</code>")
+              let inner = Str_util.trim inner in
+              let len = String.length inner in
+              let rec name_end j =
+                if
+                  j < len && inner.[j] <> ' ' && inner.[j] <> '\t'
+                  && inner.[j] <> '('
+                then name_end (j + 1)
+                else j
+              in
+              let end_pos = name_end 0 in
+              let name = String.sub inner 0 end_pos in
+              let arguments = Str_util.trim (String.sub inner end_pos (len - end_pos)) in
+              Buffer.add_string b "<code>";
+              if name = "cloze" then esc arguments
+              else begin
+                Buffer.add_string b "{{";
+                esc name;
+                if arguments <> "" then begin
+                  Buffer.add_char b '(';
+                  esc arguments;
+                  Buffer.add_char b ')'
+                end;
+                Buffer.add_string b "}}"
+              end;
+              Buffer.add_string b "</code>")
         else if has "_{" i then raw_tag "_{" "}" "<sub>" "</sub>"
         else if has "^{" i then raw_tag "^{" "}" "<sup>" "</sup>"
         else if s.[i] = '*' then raw_tag "*" "*" "<i>" "</i>"
