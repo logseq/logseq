@@ -1,0 +1,121 @@
+module Transit = Transit_melange.Transit.Json
+
+type tx_entry =
+  { tx : string
+  ; tx_id : string option
+  ; outliner_op : string option
+  }
+
+type batch =
+  { t_before : int
+  ; txs : tx_entry list
+  ; client_revision : string option
+  }
+
+type js_date
+
+external make_date : float -> js_date = "Date" [@@mel.new]
+external to_iso_string : js_date -> string = "toISOString" [@@mel.send]
+
+let iso_of_milliseconds milliseconds =
+  milliseconds |> Int64.to_float |> make_date |> to_iso_string
+
+let rec query_form_of_transit = function
+  | Transit.Null -> Datascript.QueryFormNil
+  | Transit.Bool value -> QueryFormBool value
+  | Transit.Int value -> QueryFormInt (Int64.of_int value)
+  | Transit.Int64 value -> QueryFormInt value
+  | Transit.Float value -> QueryFormFloat value
+  | Transit.String value -> QueryFormString value
+  | Transit.Keyword value -> QueryFormKeyword value
+  | Transit.Symbol value -> QueryFormSymbol value
+  | Transit.Big_int value ->
+    (match Int64.of_string_opt value with
+     | Some value -> QueryFormInt value
+     | None -> invalid_arg ("invalid Transit big integer: " ^ value))
+  | Transit.Big_decimal value ->
+    (match Float.of_string_opt value with
+     | Some value -> QueryFormFloat value
+     | None -> invalid_arg ("invalid Transit big decimal: " ^ value))
+  | Transit.Date value -> QueryFormTagged ("inst", QueryFormString (iso_of_milliseconds value))
+  | Transit.Uuid value -> QueryFormTagged ("uuid", QueryFormString value)
+  | Transit.Array values -> QueryFormVector (List.map query_form_of_transit values)
+  | Transit.List values -> QueryFormList (List.map query_form_of_transit values)
+  | Transit.Set values -> QueryFormSet (List.map query_form_of_transit values)
+  | Transit.Map entries ->
+    QueryFormMap
+      (List.map
+         (fun (key, value) -> (query_form_of_transit key, query_form_of_transit value))
+         entries)
+  | Transit.Tagged (tag, value) -> QueryFormTagged (tag, query_form_of_transit value)
+  | Transit.Binary _ | Transit.Uri _ -> invalid_arg "unsupported Transit value in transaction data"
+
+let tx_ops_of_transit text =
+  text
+  |> Transit.of_string
+  |> query_form_of_transit
+  |> Datascript.Data_readers.tx_data_of_edn_form
+
+let json_field object_ key = Js.Dict.get object_ key
+
+let string_field object_ key =
+  match json_field object_ key with
+  | Some value -> Js.Json.decodeString value
+  | None -> None
+
+let number_field object_ key =
+  match json_field object_ key with
+  | Some value -> Js.Json.decodeNumber value
+  | None -> None
+
+let tx_entry_of_json value =
+  match Js.Json.decodeObject value with
+  | None -> None
+  | Some object_ ->
+    (match string_field object_ "tx" with
+     | None -> None
+     | Some tx ->
+       Some
+         { tx
+         ; tx_id = string_field object_ "tx-id"
+         ; outliner_op = string_field object_ "outliner-op"
+         })
+
+let batch_of_json body =
+  match Js.Json.decodeObject body with
+  | None -> None
+  | Some object_ ->
+    (match number_field object_ "t-before", json_field object_ "txs" with
+     | Some t_before, Some txs_json ->
+       (match Js.Json.decodeArray txs_json with
+        | Some tx_values ->
+          let txs = tx_values |> Array.to_list |> List.map tx_entry_of_json in
+          if List.exists Option.is_none txs then None
+          else
+            Some
+              { t_before = int_of_float t_before
+              ; txs = List.filter_map (fun value -> value) txs
+              ; client_revision = string_field object_ "client-revision"
+              }
+        | None -> None)
+     | _ -> None)
+
+let parse_batch text =
+  try batch_of_json (Js.Json.parseExn text) with _ -> None
+
+let json_string_field text key =
+  try
+    match Js.Json.decodeObject (Js.Json.parseExn text) with
+    | Some object_ -> string_field object_ key
+    | None -> None
+  with _ -> None
+
+let json_number_field text key =
+  try
+    match Js.Json.decodeObject (Js.Json.parseExn text) with
+    | Some object_ ->
+      (match number_field object_ key with
+       | Some value -> Some (int_of_float value)
+       | None -> None)
+    | None -> None
+  with _ -> None
