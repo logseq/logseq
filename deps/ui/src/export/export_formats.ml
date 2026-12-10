@@ -586,12 +586,18 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
 (* Inline markdown-subset -> html, on already-escaped text — bold,
    italic, strike, mark, ins, code, links, page refs, tags, sub/sup,
    latex spans. Approximates cljs export-helper's mldoc inline walk. *)
-let inline_html s =
+let rec inline_html s =
   let n = String.length s in
   let b = Buffer.create (n + 64) in
   let has sub i =
     i + String.length sub <= n
     && String.sub s i (String.length sub) = sub
+  in
+  let has_unescaped sub i = has sub i && not (escaped s i) in
+  let emphasis_open sub i =
+    has_unescaped sub i
+    && i + String.length sub < n
+    && not (space_char s.[i + String.length sub])
   in
   let find_from sub j =
     let ls = String.length sub in
@@ -650,13 +656,13 @@ let inline_html s =
     else
       wrapped_start_at "[[" "]]" i || image_link_start_at i
       || footnote_ref_start_at i || bracket_link_start_at i
-      || wrapped_start_at "**" "**" i || wrapped_start_at "__" "__" i
-      || wrapped_start_at "~~" "~~" i || wrapped_start_at "++" "++" i
-      || wrapped_start_at "^^" "^^" i || wrapped_start_at "$$" "$$" i
+      || emphasis_open "**" i || emphasis_open "__" i
+      || emphasis_open "~~" i || emphasis_open "++" i
+      || emphasis_open "^^" i || wrapped_start_at "$$" "$$" i
       || inline_math_close s i >= 0
       || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
       || wrapped_start_at "^{" "}" i || wrapped_start_at "`" "`" i
-      || wrapped_start_at "*" "*" i || wrapped_start_at "_" "_" i
+      || emphasis_open "*" i || emphasis_open "_" i
       || (s.[i] = '#' && i + 1 < n && is_word s.[i + 1])
   in
   let skip_markup_separator i =
@@ -690,6 +696,12 @@ let inline_html s =
             esc inner;
             Buffer.add_string b post)
       in
+      let nested_tag open_ close pre post =
+        wrapped open_ close (fun inner ->
+            Buffer.add_string b pre;
+            Buffer.add_string b (inline_html inner);
+            Buffer.add_string b post)
+      in
       let step =
         if has "$$" i then
           wrapped "$$" "$$" (fun inner ->
@@ -705,11 +717,11 @@ let inline_html s =
           true
         end
         else if has "`" i then raw_tag "`" "`" "<code>" "</code>"
-        else if has "**" i then raw_tag "**" "**" "<b>" "</b>"
-        else if has "__" i then raw_tag "__" "__" "<b>" "</b>"
-        else if has "~~" i then raw_tag "~~" "~~" "<del>" "</del>"
-        else if has "++" i then raw_tag "++" "++" "<ins>" "</ins>"
-        else if has "^^" i then raw_tag "^^" "^^" "<mark>" "</mark>"
+        else if emphasis_open "**" i then nested_tag "**" "**" "<b>" "</b>"
+        else if emphasis_open "__" i then nested_tag "__" "__" "<b>" "</b>"
+        else if emphasis_open "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
+        else if emphasis_open "++" i then nested_tag "++" "++" "<ins>" "</ins>"
+        else if emphasis_open "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
               Buffer.add_string b "<a>[[";
@@ -770,8 +782,8 @@ let inline_html s =
               Buffer.add_string b "}}</code>")
         else if has "_{" i then raw_tag "_{" "}" "<sub>" "</sub>"
         else if has "^{" i then raw_tag "^{" "}" "<sup>" "</sup>"
-        else if s.[i] = '*' then raw_tag "*" "*" "<i>" "</i>"
-        else if s.[i] = '_' then raw_tag "_" "_" "<i>" "</i>"
+        else if emphasis_open "*" i then nested_tag "*" "*" "<i>" "</i>"
+        else if emphasis_open "_" i then nested_tag "_" "_" "<i>" "</i>"
         else if s.[i] = '#' && i + 1 < n && is_word s.[i + 1] then begin
           let j = ref (i + 1) in
           while !j < n && is_word s.[!j] do incr j done;
@@ -785,8 +797,18 @@ let inline_html s =
         else false
       in
       if not step then begin
-        esc_text b (String.make 1 s.[i]);
-        emit (i + 1)
+        if
+          s.[i] = '\\' && i + 1 < n
+          && List.mem s.[i + 1]
+               [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\' ]
+        then begin
+          esc_text b (String.make 1 s.[i + 1]);
+          emit (i + 2)
+        end
+        else begin
+          esc_text b (String.make 1 s.[i]);
+          emit (i + 1)
+        end
       end
     end
   in
