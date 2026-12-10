@@ -376,6 +376,7 @@ external make_js_date : unit -> js_date = "Date" [@@mel.new]
 external js_date_full_year : js_date -> float = "getFullYear" [@@mel.send]
 external js_date_month : js_date -> float = "getMonth" [@@mel.send]
 external js_date_day : js_date -> float = "getDate" [@@mel.send]
+external process_env : string Js.Dict.t = "env" [@@mel.module "process"]
 
 let now_ms () = Int64.of_float (Js.Date.now ())
 
@@ -961,6 +962,63 @@ let object_number_value object_ key =
      | None -> None)
   | None -> None
 
+let asset_type_of_filename filename =
+  match String.rindex_opt filename '.' with
+  | Some dot when dot > 0 && dot + 1 < String.length filename ->
+    String.lowercase_ascii (String.sub filename (dot + 1) (String.length filename - dot - 1))
+  | _ -> ""
+
+let asset_title_of_filename filename =
+  let basename =
+    match String.rindex_opt filename '/' with
+    | Some index -> String.sub filename (index + 1) (String.length filename - index - 1)
+    | None -> filename
+  in
+  match String.rindex_opt basename '.' with
+  | Some dot when dot > 0 -> String.sub basename 0 dot
+  | _ -> basename
+
+let valid_hex_checksum value =
+  String.length value = 64
+  && String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) value
+
+let asset_entity_tx db uuid title page_uuid parent_uuid asset_type size checksum =
+  let now = now_ms () in
+  let parent = match parent_uuid with Some value -> lookup_uuid db value | None -> None in
+  let start, finish = match parent with Some parent -> child_order_bounds db parent false | None -> None, None in
+  let order = Logseq_db_sync_server.Order_key.generate_key_between start finish in
+  Entity
+    { db_id = Some (Temp_id uuid)
+    ; attrs =
+        [ "block/uuid", One_value (Uuid uuid)
+        ; "block/title", One_value (String title)
+        ; "block/order", One_value (String order)
+        ; "block/tags", One_value (ident_ref "logseq.class/Asset")
+        ; "logseq.property.asset/type", One_value (String asset_type)
+        ; "logseq.property.asset/size", One_value (Int64 (Int64.of_int size))
+        ; "logseq.property.asset/checksum", One_value (String checksum)
+        ; "logseq.property.asset/remote-metadata"
+          , One_value (Map [ Keyword "checksum", String checksum; Keyword "type", String asset_type ])
+        ; "block/created-at", One_value (Int64 now)
+        ; "block/updated-at", One_value (Int64 now)
+        ]
+        @ [ "block/page", One_value (ref_to_uuid page_uuid) ]
+        @ (match parent_uuid with Some value -> [ "block/parent", One_value (ref_to_uuid value) ] | None -> [])
+    }
+
+let asset_link_json db graph_id asset origin =
+  match string_attr db asset "logseq.property.asset/type", uuid_attr db asset "block/uuid" with
+  | Some asset_type, Some asset_uuid ->
+    (match Js.Dict.get process_env "ASSET_LINK_SECRET" with
+     | Some secret when secret <> "" ->
+       let expires = int_of_float (Js.Date.now () /. 1000.) + 300 in
+       let file = asset_uuid ^ "." ^ asset_type in
+       let signature = Node_crypto.hmac_sha256_hex secret (graph_id ^ "/" ^ file ^ ":" ^ string_of_int expires) in
+       let url = origin ^ "/assets/" ^ graph_id ^ "/" ^ file ^ "?expires=" ^ string_of_int expires ^ "&signature=" ^ signature in
+       Some [ "url", json_string url; "expires-at", string_of_int expires ]
+     | _ -> None)
+  | _ -> None
+
 let object_string_array object_ key =
   match Js.Dict.get object_ key with
   | Some value ->
@@ -971,7 +1029,7 @@ let object_string_array object_ key =
      | None -> None)
   | None -> None
 
-let handle_graph_requests registry store conn broadcast claims graph_id segments target request =
+let handle_graph_requests asset_store store conn broadcast claims graph_id segments target request =
   let db = Datascript.conn_db conn in
   let require_uuid value =
     match lookup_uuid db value with
@@ -1360,6 +1418,70 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | _ -> error_response 404 "not found")
   | "GET", [ "properties" ] ->
     paginated_json db target "properties" (entity_ids db |> List.filter (fun eid -> property_entity db eid && not (hidden_entity db eid))) (property_json db)
+  | "POST", [ "assets" ] ->
+    let file_name = query_param target "file-name" in
+    let asset_type = match file_name with Some value -> asset_type_of_filename value | None -> "" in
+    let size =
+      match query_param target "size" with
+      | Some raw -> (match int_of_string_opt raw with Some value when value >= 0 -> Some value | _ -> None)
+      | None -> None
+    in
+    let checksum = match query_param target "checksum" with Some value -> Some (String.lowercase_ascii value) | None -> None in
+    let encoding = query_param target "encoding" in
+    let page_id = query_param target "page-id" in
+    let target_info =
+      match page_id with
+      | Some page_id ->
+        (match require_uuid page_id with
+         | Some page when page_entity db page -> Some (page_id, Some page, [])
+         | _ -> None)
+      | None -> ensure_today_journal db
+    in
+    (match file_name, size, checksum, encoding, target_info with
+     | Some file_name, _, _, _, _ when file_name = "" || asset_type = "" -> error_response 400 "invalid asset file-name"
+     | None, _, _, _, _ -> error_response 400 "invalid asset file-name"
+     | _, None, _, _, _ -> error_response 400 "invalid asset size"
+     | _, Some size, _, _, _ when size > 200 * 1024 * 1024 -> error_response 413 "asset too large"
+     | _, _, Some checksum, _, _ when not (valid_hex_checksum checksum) -> error_response 400 "invalid asset checksum"
+     | _, _, None, _, _ -> error_response 400 "invalid asset checksum"
+     | _, _, _, Some encoding, _ when encoding <> "base64" -> error_response 400 "invalid asset encoding"
+     | _, _, _, _, None -> error_response 400 "invalid asset page-id"
+     | Some file_name, Some size, Some checksum, encoding, Some (page_uuid, _page_eid, page_ops) ->
+       if datoms db Avet ~a:"logseq.property.asset/checksum" ~v:(String checksum) () <> [] then
+         error_response 409 "asset checksum already exists"
+       else
+         let asset_uuid = Index_store.random_uuid () in
+         let title = match query_param target "title" with Some value -> value | None -> asset_title_of_filename file_name in
+         let body =
+           match encoding with
+           | Some "base64" ->
+             let text = Node_buffer.to_string request.Node_http.body in
+             let compact = Buffer.create (String.length text) in
+             String.iter (fun c -> if c <> ' ' && c <> '\n' && c <> '\r' && c <> '\t' then Buffer.add_char compact c) text;
+             Node_buffer.from_base64_string (Buffer.contents compact)
+           | _ -> request.body
+         in
+         if Node_buffer.length body <> size then error_response 500 "asset upload failed"
+         else
+           let tx = asset_entity_tx db asset_uuid title page_uuid (Some page_uuid) asset_type size checksum in
+           (match apply_ops claims store broadcast (page_ops @ [ tx ]) "create-asset" with
+            | None ->
+              let content_type = match Js.Dict.get request.headers "content-type" with Some value -> value | None -> "application/octet-stream" in
+              Asset_store.put asset_store ~key:(graph_id ^ "/" ^ asset_uuid ^ "." ^ asset_type) ~body ~content_type ~checksum ~asset_type;
+              let fresh = Datascript.conn_db conn in
+              (match lookup_uuid fresh asset_uuid with
+               | Some asset -> response 201 (asset_json fresh asset)
+               | None -> error_response 500 "asset upload failed")
+            | Some message -> error_response 400 message))
+  | "GET", [ "assets"; asset_block_id ] ->
+    (match require_uuid asset_block_id with
+     | Some asset when asset_entity db asset && not (hidden_entity db asset) ->
+       let host = match Js.Dict.get request.headers "host" with Some value -> value | None -> "127.0.0.1" in
+       (match asset_link_json db graph_id asset ("http://" ^ host) with
+        | Some fields -> response 200 (json_insert_fields (asset_json db asset) fields)
+        | None -> error_response 500 "missing ASSET_LINK_SECRET")
+     | Some _ -> error_response 400 "block is not an asset"
+     | None -> error_response 404 "not found")
   | "GET", [ "assets" ] ->
     paginated_json db target "assets" (entity_ids db |> List.filter (fun eid -> asset_entity db eid && not (hidden_entity db eid))) (asset_json db)
   | "GET", [ "tasks" ] ->
@@ -1421,7 +1543,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | _ -> error_response 400 "missing q")
 
   | _ ->
-    ignore registry; ignore claims; ignore graph_id;
+    ignore asset_store; ignore claims; ignore graph_id;
     None
 
 
@@ -1444,7 +1566,7 @@ let percent_decode value =
 
 let path_segments path = String.split_on_char '/' path |> List.filter (fun value -> value <> "") |> List.map percent_decode
 
-let handle registry store conn broadcast claims graph_id target request =
+let handle asset_store store conn broadcast claims graph_id target request =
   let path = match String.index_opt target '?' with Some index -> String.sub target 0 index | None -> target in
   match path_segments path with
   | "api" :: "v1" :: "graphs" :: rest ->
@@ -1458,6 +1580,6 @@ let handle registry store conn broadcast claims graph_id target request =
     else
       (match rest with
        | request_graph_id :: segments when request_graph_id = graph_id ->
-         handle_graph_requests registry store conn broadcast claims graph_id segments target request
+         handle_graph_requests asset_store store conn broadcast claims graph_id segments target request
        | _ -> None)
   | _ -> None

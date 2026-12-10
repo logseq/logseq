@@ -22,6 +22,8 @@ type registry =
 type request = Node_http.request
 type response = Node_http.response
 
+external process_env : string Js.Dict.t = "env" [@@mel.module "process"]
+
 let make_registry ?(allow_unverified_auth=false) ?issuer ?(client_ids=[]) ?jwks_url ?admin_token ?(snapshot_gzip=true) data_dir =
   { data_dir
   ; index_store = Index_store.open_index data_dir
@@ -980,8 +982,25 @@ let asset_content_type stored asset_type =
   | "pdf" -> "application/pdf"
   | _ -> (match stored with Some value when value <> "" -> value | _ -> "application/octet-stream")
 
-let asset_access_allowed registry request graph_id =
-  admin_token_valid registry request
+let signed_asset_request_valid request graph_id key =
+  match query_param request.Node_http.target "expires", query_param request.target "signature" with
+  | Some expires_raw, Some signature ->
+    (match int_of_string_opt expires_raw, Js.Dict.get process_env "ASSET_LINK_SECRET" with
+     | Some expires, Some secret when secret <> "" ->
+       let now = int_of_float (Js.Date.now () /. 1000.) in
+       let file = match String.rindex_opt key '/' with
+         | Some index -> String.sub key (index + 1) (String.length key - index - 1)
+         | None -> key
+       in
+       expires > now
+       && expires <= now + 300
+       && Node_crypto.hmac_sha256_hex secret (graph_id ^ "/" ^ file ^ ":" ^ string_of_int expires) = signature
+     | _ -> false)
+  | _ -> false
+
+let asset_access_allowed registry request graph_id key =
+  signed_asset_request_valid request graph_id key
+  || admin_token_valid registry request
   || match authenticated_user registry request with
      | Some user_id -> Index_store.has_access registry.index_store graph_id user_id
      | None -> false
@@ -1061,7 +1080,7 @@ let handle_assets registry request =
   match parse_asset_path request.Node_http.target with
   | None -> bad_request "invalid asset path"
   | Some (graph_id, asset_type, key) ->
-    if not (asset_access_allowed registry request graph_id) then error_response 401 "unauthorized"
+    if not (asset_access_allowed registry request graph_id key) then error_response 401 "unauthorized"
     else
       (match request.http_method with
        | "GET" ->
@@ -1170,7 +1189,7 @@ let handle_semantic_surface registry request =
            let graph = get_or_create registry graph_id in
            let conn = Graph_store.conn graph.store in
            let broadcast () = broadcast_changed registry graph in
-           Semantic.handle registry graph.store conn broadcast claims graph_id request.Node_http.target request
+           Semantic.handle registry.asset_store graph.store conn broadcast claims graph_id request.Node_http.target request
          end
        | _ -> Some not_found)
     | Some _ -> Some (error_response 401 "unauthorized")
