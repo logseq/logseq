@@ -1101,13 +1101,25 @@ let keymap_row st editing ~key (r : Keymap_data.row) =
                 ~value:(T.t "keymap/unset")
                []
            ]
-         else if Keymap_data.disabled r then
-           [ text ~value:(T.t "keymap/disabled") [] ]
          else
-           List.mapi
-             (fun i b ->
-               keymap_binding ~key:(key ^ "b" ^ string_of_int i) b)
-             r.bindings)
+           let custom_label =
+             if Keymap_data.custom r then
+               [ text ~key:(key ^ "c")
+                   ~style_class:"shortcut-status-label"
+                   ~value:(T.t "keymap/custom" ^ ":")
+                   []
+               ]
+             else []
+           in
+           custom_label
+           @
+           if Keymap_data.disabled r then
+             [ text ~value:(T.t "keymap/disabled") [] ]
+           else
+             List.mapi
+               (fun i b ->
+                 keymap_binding ~key:(key ^ "b" ^ string_of_int i) b)
+               r.bindings)
         ]
     ; if_ ~test:(reactive (fun selected ->
         selected = Some (command_id r.title)) (Signal.value editing))
