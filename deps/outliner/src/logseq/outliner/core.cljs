@@ -385,6 +385,16 @@
        (not (d/entity db [:block/uuid (second ref')]))
        (not (contains? created-uuids (second ref')))))
 
+(defn- resolve-block-tags
+  [tags refs]
+  (let [refs-by-name (group-by :block/name (filter :db/ident refs))]
+    (mapv (fn [tag]
+            (if-let [ref (matching-ref-for-tag tag (get refs-by-name (:block/name tag)))]
+              (merge (dissoc tag :block/type)
+                     (select-keys ref [:block/uuid :db/ident]))
+              tag))
+          tags)))
+
 (defn- resolve-page-refs
   ([db block]
    (resolve-page-refs db block nil))
@@ -407,18 +417,6 @@
            broken-pairs (filterv (comp broken-page-map? second) pairs)
            refs' (mapv second resolved-pairs)
            page-txs (mapcat #(nth % 2) resolved-pairs)
-           tag-refs (reduce (fn [m ref]
-                              (if (:db/ident ref)
-                                (update m (:block/name ref) (fnil conj []) ref)
-                                m))
-                            {}
-                            refs')
-           tags' (mapv (fn [tag]
-                         (if-let [ref (matching-ref-for-tag tag (get tag-refs (:block/name tag)))]
-                           (merge (dissoc tag :block/type)
-                                  (select-keys ref [:block/uuid :db/ident]))
-                           tag))
-                       (:block/tags block))
            replacements (into (keep (fn [[ref ref' _tx-data]]
                                       (when (not= (:block/uuid ref) (:block/uuid ref'))
                                         [(:block/uuid ref) (:block/uuid ref')]))
@@ -435,7 +433,7 @@
                                   title
                                   replacements))]
        {:block (cond-> (assoc block :block/refs refs'
-                                    :block/tags tags')
+                                    :block/tags (resolve-block-tags (:block/tags block) refs'))
                  (and (seq replacements) (string? (:block/title block)))
                  (update :block/title replace-refs)
 
