@@ -16025,26 +16025,6 @@ let test_prepare_upload_parent_fallback_sends_uuid_ref () =
               | _ -> Alcotest.fail "no tx-data")
           | _ -> Alcotest.fail "expected one tx entry"))
 
-(* the exempt flag is a persisted client_ops meta: set once by an
-   exempt gc purge, it must survive reads until a fresh server-image
-   anchor clears it *)
-let test_checksum_exempted_flag_lifecycle () =
-  preserve_state (fun () ->
-      let ops = new_client_ops_db () in
-      Hashtbl.replace Sync_state.client_ops_conns test_repo ops;
-      Fun.protect
-        ~finally:(fun () ->
-          Hashtbl.remove Sync_state.client_ops_conns test_repo)
-        (fun () ->
-          check "absent key reads unexempted"
-            (not (Sync_client_op.checksum_exempted test_repo));
-          Sync_client_op.mark_checksum_exempted test_repo;
-          check "mark persists exempted"
-            (Sync_client_op.checksum_exempted test_repo);
-          Sync_client_op.clear_checksum_exempted test_repo;
-          check "clear re-arms checks"
-            (not (Sync_client_op.checksum_exempted test_repo))))
-
 (* a pending attr-retract's reversed restore applies only while the
    attr is still absent: a forward db/retract writes nothing, so the
    forward-value guard must not demand the conn hold the removed value
@@ -16423,53 +16403,6 @@ let test_unapply_row_failure_blocks_done () =
             (title_on c3_u = Some "child 3");
           check "done marker withheld on row failure"
             (not (Sync_client_op.pending_unapply_done test_repo))))
-
-(* an exempt tx with no stored anchor must not store "": the stored
-   checksum anchors on the pre-tx image — the same value the normal
-   anchor branch computes *)
-let test_exempt_no_anchor_recomputes_before_image () =
-  preserve_state (fun () ->
-      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
-      mark_graph_remote conn;
-      with_datascript_conns conn (Some ops) (fun () ->
-          let db_before = Datascript.db conn in
-          let report =
-            Option.get
-              (Db_transact.transact conn
-                 [ db_add (Wire.Int parent.id) "block/title"
-                     (Wire.String "gc purged") ]
-                 [ "checksum-exempt?", Bool true ])
-          in
-          Sync_client.update_local_sync_checksum test_repo report;
-          check "exempt no-anchor stores the pre-tx image checksum"
-            (Sync_client_op.get_local_checksum test_repo
-             = Some (Db_sync_checksum.recompute_checksum db_before));
-          check "exempt tx persists the flag"
-            (Sync_client_op.checksum_exempted test_repo);
-          check "covered commit still advances"
-            (Sync_client_op.get_local_checksum_covered_tx test_repo
-             = Some report.db_after.max_tx)))
-
-(* while exempted, reconcile advances covered_tx without overwriting
-   the server-image checksum with a local recompute *)
-let test_reconcile_exempted_skips_heal () =
-  preserve_state (fun () ->
-      let conn, ops, _parent, _c1, _c2, _c3 = setup_parent_child () in
-      mark_graph_remote conn;
-      with_datascript_conns conn (Some ops) (fun () ->
-          (* stored covered_tx of 0 vs the live max_tx is the "last
-             commit's checksum write never landed" gap — while exempted
-             the checksum is a server image, so heal must only advance
-             covered_tx, not overwrite with a local recompute *)
-          Sync_client_op.update_local_checksum test_repo "server-image" 0;
-          Sync_client_op.mark_checksum_exempted test_repo;
-          Sync_client.reconcile_local_checksum test_repo conn;
-          check "exempted reconcile keeps the server-image checksum"
-            (Sync_client_op.get_local_checksum test_repo
-             = Some "server-image");
-          check "covered commit advances past the gap"
-            (Sync_client_op.get_local_checksum_covered_tx test_repo
-             = Some (Datascript.db conn).max_tx)))
 
 (* cljs bookkeeping-timestamps-do-not-revalidate-entities-test — an
    entity that is already invalid on the server must not fail txs that
@@ -17234,6 +17167,44 @@ let persist_journal_test_graph sql source =
   let db = Conn.db source in
   Datascript.conn_from_datoms ~schema:(Datascript.schema db)
     ~storage:(Graph_store.storage sql) (List.of_seq (Datascript.datoms db Eavt ()))
+
+let check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted =
+  preserve_state (fun () ->
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      raw_transact_string source
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool encrypted ] ];
+      ignore (Db_tx.transact source
+        (Outliner_recycle.recycle_blocks_tx_data (Conn.db source) [ child ]
+           ~now_ms:(Time.epoch_ms 1L) ()));
+      let old_checksum = Db_sync_checksum.recompute_checksum (Conn.db source) in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "the legacy purge removes the expired block" (Outliner_recycle.gc conn ());
+                  let store = Sync_client_op.store test_repo in
+                  Sync_client_op.set_meta store "db-sync/checksum-exempted" "1";
+                  Sync_client_op.update_local_checksum test_repo old_checksum (Conn.db conn).max_tx;
+                  if lost_write then
+                    ignore (Datascript.transact_conn conn
+                      [ Add (Entity_id parent.id, "block/order", String "a9") ])));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let expected = Db_sync_checksum.recompute_checksum (Conn.db conn) in
+                  check "the legacy checksum differs from the persisted graph" (old_checksum <> expected);
+                  Sync_client.reconcile_local_checksum test_repo conn;
+                  check "the reopened checksum describes the committed graph"
+                    (Sync_client_op.get_local_checksum test_repo = Some expected);
+                  check "the reopened checksum covers the committed revision"
+                    (Sync_client_op.get_local_checksum_covered_tx test_repo = Some (Conn.db conn).max_tx);
+                  check "future checksum updates use the regular path"
+                    (not (Sync_client_op.has_legacy_recycle_checksum test_repo))))))
+
+let test_reopen_reanchors_legacy_recycle_checksum ~lost_write () =
+  check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted:false;
+  check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted:true
 
 let test_sync_start_ignores_a_remote_graph_with_the_same_name () =
   preserve_state (fun () ->
@@ -18168,6 +18139,10 @@ let () =
             (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:1 ~legacy_checkpoint:false)
         ; Alcotest.test_case "remote-retention-preserves-journal-restore" `Quick
             test_recycle_expiration_keeps_remote_restore_replayable
+        ; Alcotest.test_case "reopen-reanchors-legacy-recycle-checksum" `Quick
+            (test_reopen_reanchors_legacy_recycle_checksum ~lost_write:false)
+        ; Alcotest.test_case "reopen-reanchors-legacy-recycle-checksum-after-lost-write" `Quick
+            (test_reopen_reanchors_legacy_recycle_checksum ~lost_write:true)
         ; Alcotest.test_case "restart-after-losing-first-journal-commit" `Quick
             (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:0 ~legacy_checkpoint:false)
         ; Alcotest.test_case "restart-upgrades-legacy-journal-checkpoint" `Quick
@@ -19000,9 +18975,6 @@ let () =
             "unapply-forward-retract-restores-test" `Quick
             test_unapply_forward_retract_restores
         ; Alcotest.test_case
-            "checksum-exempted-flag-lifecycle-test" `Quick
-            test_checksum_exempted_flag_lifecycle
-        ; Alcotest.test_case
             "unapply-failed-row-keeps-entity-test" `Quick
             test_unapply_failed_row_keeps_entity
         ; Alcotest.test_case
@@ -19026,12 +18998,6 @@ let () =
         ; Alcotest.test_case
             "prepare-upload-parent-fallback-sends-uuid-ref-test" `Quick
             test_prepare_upload_parent_fallback_sends_uuid_ref
-        ; Alcotest.test_case
-            "exempt-no-anchor-recomputes-before-image-test" `Quick
-            test_exempt_no_anchor_recomputes_before_image
-        ; Alcotest.test_case
-            "reconcile-exempted-skips-heal-test" `Quick
-            test_reconcile_exempted_skips_heal
         ; Alcotest.test_case
             "bookkeeping-timestamps-do-not-revalidate-entities-test"
             `Quick test_bookkeeping_timestamps_do_not_revalidate_entities

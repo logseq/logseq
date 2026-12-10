@@ -270,6 +270,20 @@ let update_local_checksum repo checksum covered_tx =
 
 let get_local_checksum repo = get_meta (store repo) "db-sync/checksum"
 
+let legacy_recycle_checksum_key = "db-sync/checksum-exempted"
+
+let has_legacy_recycle_checksum repo =
+  get_meta (store repo) legacy_recycle_checksum_key = Some "1"
+
+let clear_legacy_recycle_checksum db =
+  run db "delete from sync_meta where key = ?" [ text legacy_recycle_checksum_key ]
+
+let replace_legacy_recycle_checksum repo checksum covered_tx =
+  let db = store repo in
+  Sqlite.transaction db (fun () ->
+      write_local_checksum db checksum covered_tx;
+      clear_legacy_recycle_checksum db)
+
 (* The wire fragment carries its own UUID. Persist its association with
    the logical edit before sending, so a journal pull can confirm it
    even when the socket response or the whole client is lost. *)
@@ -346,24 +360,6 @@ let get_local_checksum_covered_tx repo : int option =
   match get_meta (store repo) "db-sync/checksum-covered-tx" with
   | Some s -> Common_util.parse_long ~radix:10 s
   | None -> None
-
-(* Persisted counterpart of the checksum-exempt? tx-meta: once exempt
-   writes exist, the stored checksum is a server image (it keeps tuples
-   for datoms the local gc retracted) and can legitimately diverge from
-   a local recompute. Persisted so reopen still knows. *)
-let mark_checksum_exempted repo : unit =
-  if Sync_state.has_client_ops_conn repo then
-    set_meta (store repo) "db-sync/checksum-exempted" "1"
-
-let checksum_exempted repo : bool =
-  Sync_state.has_client_ops_conn repo
-  && get_meta (store repo) "db-sync/checksum-exempted" = Some "1"
-
-(* exempted state must not outlive a fresh server image — the stored
-   checksum is re-anchored on initial upload and on (re)download *)
-let clear_checksum_exempted repo : unit =
-  if Sync_state.has_client_ops_conn repo then
-    set_meta (store repo) "db-sync/checksum-exempted" "0"
 
 (* under the display-conn model pending datoms never persist on the
    durable conn, so the old-model un-apply must run at most once — the
@@ -485,7 +481,7 @@ let begin_snapshot_publication repo ~graph_id ~attempt ~receipt ~checksum ~cover
       Sqlite.transaction db (fun () ->
           if snapshot_publication repo <> Some { graph_id; phase = Staging attempt } then
             failwith "Snapshot is no longer staged for this graph";
-          clear_checksum_exempted repo;
+          clear_legacy_recycle_checksum db;
           update_local_checksum repo checksum covered_tx;
           set_meta db snapshot_publication_key
             (write_transit

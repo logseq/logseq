@@ -207,6 +207,29 @@ theorem notification_without_digest_clears_previous_revision
     publishDigest current cached observed none = none := by
   simp [publishDigest, changed]
 
+/- The legacy recycle purge kept the removed contributions in the cached
+   digest even when it labelled that digest with the current local commit. -/
+def reopenDigest (legacy : Bool) (graph cached : Nat × Digest) : Nat × Digest :=
+  if legacy || graph.1 != cached.1 then graph else cached
+
+theorem legacy_digest_can_cover_current_commit_but_disagree :
+    let graph : Nat × Digest := (3, (0, 0))
+    let legacyCached : Nat × Digest := (3, (1, 0))
+    legacyCached.1 = graph.1 ∧ legacyCached.2 ≠ graph.2 := by decide
+
+theorem repair_uses_actual_graph_even_with_current_commit (graph cached : Nat × Digest) :
+    reopenDigest true graph cached = graph := rfl
+
+theorem trusted_digest_tracks_graph_on_reopen (legacy : Bool) (graph cached : Nat × Digest)
+    (anchored : legacy = false → graph.1 = cached.1 → graph = cached) :
+    reopenDigest legacy graph cached = graph := by
+  cases legacy with
+  | true => rfl
+  | false =>
+    by_cases current : graph.1 = cached.1
+    · simpa [reopenDigest, current] using (anchored rfl current).symm
+    · simp [reopenDigest, current]
+
 /- A reference's numeric entity ID is scoped to one replica. The journal
    must carry the target's identity, even for refs defined only in schema. -/
 def replayReference (usesSchema : Bool) (sourceEid target : Nat)
