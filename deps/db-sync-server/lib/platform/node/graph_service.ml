@@ -1075,6 +1075,7 @@ let handle_personal_access_tokens registry request path =
          Index_store.personal_access_token_delete registry.index_store id user_id;
          Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = cors_headers }
        | _ -> Some not_found)
+    | Some { Auth.pat_id = Some _; _ } -> Some (error_response 401 "unauthorized")
     | Some _ -> Some (error_response 403 "forbidden")
     | None -> Some (error_response 401 "unauthorized")
 
