@@ -18036,6 +18036,111 @@ let test_move_to_deleted_sibling_across_restart ~restart () =
                       (Sync_state.remote_deleted_parent test_repo sibling = None);
                     prepare ()))))
 
+let test_template_to_deleted_sibling_across_restart () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      ignore (Datascript.transact_conn source
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db source) ~config_content:Templates.config_edn ()));
+      let page = fresh_uuid () and parent = fresh_uuid () and target = fresh_uuid () in
+      let template = fresh_uuid () and child = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "page" :block/title "Page"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent"
+             :block/page "page" :block/parent "page" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Target"
+             :block/page "page" :block/parent "parent" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:db/id "template" :block/uuid #uuid "%s" :block/title "Template"
+             :block/page "page" :block/parent "page" :block/order "a1" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Copied text"
+             :block/page "page" :block/parent "template" :block/order "a0" :block/created-at 1 :block/updated-at 1}]|}
+        page parent target template child));
+      mark_graph_remote source;
+      let copied_uuid = ref "" in
+      let prepare () =
+        let display = Option.get (Worker_state.datascript_conn test_repo) in
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+            (Sync_apply.pending_tx_rows test_repo ()) in
+        check "the applied template remains uploadable" (List.length entries = 1 && dropped = []);
+        let confirmed = Option.get (Sync_state.server_conn test_repo) in
+        List.iter (server_apply_entry confirmed) entries;
+        let block = Option.get (ent_by_block_uuid (Conn.db confirmed) !copied_uuid) in
+        check "the copy retains its UUID, text, and destination page"
+          (Ldb.string_value block "block/title" = Some "Copied text"
+           && Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page)
+      in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  ignore (apply_template_simple display template target);
+                  check "the offline apply-template operation is queued"
+                    (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+                  let copied = Option.get (select_offline_inserted display template "Copied text") in
+                  check "the operation creates a distinct block" (ent_block_uuid copied <> child);
+                  copied_uuid := ent_block_uuid copied;
+                  let removed = [ target; parent ] in
+                  pull_journal (mk_client ()) 1 [ wire_map
+                    [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                        (List.map (fun u -> tx_retract_entity (block_uuid_lookup (Wire.Uuid u))) removed))) ] ];
+                  check "journal removes the deleted anchors"
+                    (List.for_all (fun u -> ent_by_block_uuid (Conn.db conn) u = None) removed)));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) prepare)))
+
+let test_logical_outdent_after_remote_parent_move () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      ignore (Datascript.transact_conn source
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db source) ~config_content:Templates.config_edn ()));
+      let page = fresh_uuid () and old_parent = fresh_uuid () and new_parent = fresh_uuid () in
+      let parent = fresh_uuid () and item = fresh_uuid () and right = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "page" :block/title "Page"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "old" :block/uuid #uuid "%s" :block/title "Old"
+             :block/page "page" :block/parent "page" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "New"
+             :block/page "page" :block/parent "page" :block/order "a1" :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent"
+             :block/page "page" :block/parent "old" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Outdent"
+             :block/page "page" :block/parent "parent" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Right"
+             :block/page "page" :block/parent "parent" :block/order "a1" :block/created-at 1 :block/updated-at 1}]|}
+        page old_parent new_parent parent item right));
+      mark_graph_remote source;
+      let lookup u = block_uuid_lookup (Wire.Uuid u) in
+      let parent_of conn u =
+        let block = Option.get (ent_by_block_uuid (Conn.db conn) u) in
+        Option.map ent_block_uuid (Ldb.ref_ent block "block/parent")
+      in
+      with_datascript_conns source (Some (new_client_ops_db ())) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          ignore (apply_ops display
+            [ Wire.Array [ kw "indent-outdent-blocks"
+                ; Wire.Array [ Wire.Array [ Wire.Uuid item ]; Wire.Bool false
+                             ; wire_map [ "logical-outdenting?", Wire.Bool true ] ] ] ] local_tx_meta);
+          check "logical outdent moves only the selected block"
+            (parent_of display item = Some old_parent && parent_of display right = Some parent);
+          pull_journal (mk_client ()) 1 [ wire_map
+            [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                [ db_add (lookup parent) "block/parent" (lookup new_parent)
+                ; tx_retract_entity (lookup old_parent) ])) ] ];
+          check "the confirmed parent moved before its old parent was deleted"
+            (parent_of source parent = Some new_parent && ent_by_block_uuid (Conn.db source) old_parent = None);
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+              (Sync_apply.pending_tx_rows test_repo ()) in
+          check "the outdent can be rebased" (List.length entries = 1 && dropped = []);
+          List.iter (server_apply_entry source) entries;
+          check "rebased logical outdent leaves the unselected sibling in place"
+            (parent_of source item = Some new_parent && parent_of source right = Some parent)))
+
 let test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix ~legacy_checkpoint () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -18260,6 +18365,10 @@ let () =
             (test_move_to_deleted_sibling_across_restart ~restart:false)
         ; Alcotest.test_case "move-deleted-sibling-after-restart" `Quick
             (test_move_to_deleted_sibling_across_restart ~restart:true)
+        ; Alcotest.test_case "template-deleted-destination-after-restart" `Quick
+            test_template_to_deleted_sibling_across_restart
+        ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
+            test_logical_outdent_after_remote_parent_move
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick
             (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:true)
         ; Alcotest.test_case "restart-with-independent-wal-prefixes" `Quick

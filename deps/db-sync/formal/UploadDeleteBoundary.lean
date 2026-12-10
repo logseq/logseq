@@ -238,6 +238,24 @@ theorem recorded_move_requires_only_live_blocks (live : Blocks) (source : Nat)
 theorem cross_page_move_preserves_placement_after_reopen :
     recordedMove [0, 1, 2] 2 [3, 1] = some { requires := [2, 1] } := by decide
 
+def recordedTemplateCopy (live ancestors copied : Blocks) : Option Entry :=
+  (recordedInsertParent live ancestors).map (fun parent =>
+    { requires := [parent], creates := copied })
+
+theorem recorded_template_placement_keeps_the_copy
+    (live ancestors copied : Blocks) (entry : Entry)
+    (placed : recordedTemplateCopy live ancestors copied = some entry) :
+    hasRefs live entry = true ∧ entry.creates = copied := by
+  unfold recordedTemplateCopy at placed
+  cases anchor : recordedInsertParent live ancestors with
+  | none => simp [anchor] at placed
+  | some parent =>
+    simp [anchor] at placed
+    subst entry
+    have parentLive : live.contains parent = true := List.find?_some anchor
+    have parentMember : parent ∈ live := by simpa using parentLive
+    simp [hasRefs, parentMember]
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor

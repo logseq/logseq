@@ -280,8 +280,18 @@ let resolve_ancestor_or_page (db_before : db) (current_db : db)
   in
   up tb
 
-let rebase_resolve_target_and_sibling ?(page_root_fallback = false)
-    ~(repo : string) (current_db : db) (rebase_db_before : db option)
+let recorded_placement db opts =
+  Option.value (Wire.get placement_ancestors_key opts) ~default:Wire.Nil
+  |> Wire.as_seq
+  |> List.find_map (function
+       | Wire.Uuid uuid -> (
+           match Outliner_op.entity_of_uuid db uuid with
+           | Some e when not (Ldb.recycled e) -> Some (e, false)
+           | _ -> None)
+       | _ -> None)
+
+let rebase_resolve_target_and_sibling ~page_root_fallback ~(repo : string)
+    ~opts (current_db : db) (rebase_db_before : db option)
     (target_id : Wire.t) (sibling : bool) : (entity * bool) option =
   let target_ref = rebase_target_ref target_id in
   let target = entity_of_wire_ref current_db target_ref in
@@ -356,7 +366,9 @@ let rebase_resolve_target_and_sibling ?(page_root_fallback = false)
                 | None -> page_root ()))
         | _ -> page_root ())
   in
-  r
+  match r with
+  | None when page_root_fallback -> recorded_placement current_db opts
+  | _ -> r
 
 let template_parent_ref (parent : Wire.t) : Wire.t =
   match parent with
@@ -513,16 +525,6 @@ let resolve_temp_id
       Wire.Array (op :: e' :: a :: v' :: rest)
   | _ -> datom_v
 
-let recorded_placement db opts =
-  Option.value (Wire.get placement_ancestors_key opts) ~default:Wire.Nil
-  |> Wire.as_seq
-  |> List.find_map (function
-       | Wire.Uuid uuid -> (
-           match Outliner_op.entity_of_uuid db uuid with
-           | Some e when not (Ldb.recycled e) -> Some (e, false)
-           | _ -> None)
-       | _ -> None)
-
 let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
     ?(repo : string = "") (rebase_db_before : db option)
     : Wire.t option =
@@ -574,10 +576,8 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       let opts = opts_wire_map opts in
       let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
       let resolved =
-        match rebase_resolve_target_and_sibling ~repo db rebase_db_before
-                target_id ~page_root_fallback:true sibling with
-        | Some _ as target -> target
-        | None -> recorded_placement db opts
+        rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
+          target_id ~page_root_fallback:true sibling
       in
       (match resolved with
        | Some (target, sibling') -> (
@@ -609,13 +609,10 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
              (Wire.Map [ Wire.keyword "args", Wire.Array args ]))
   | "apply-template", [ template_id; target_id; opts ] -> (
       let template_id' = replay_entity_id_value db template_id in
-      let sibling =
-        match Wire.get "sibling?" (opts_wire_map opts) with
-        | Some (Wire.Bool b) -> b
-        | _ -> false
-      in
+      let opts = opts_wire_map opts in
+      let sibling = Outliner_op.opt_bool opts "sibling?" in
       let resolved =
-        rebase_resolve_target_and_sibling ~repo db rebase_db_before
+        rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
           target_id ~page_root_fallback:sibling sibling
       in
       let template_ent = entity_of_wire_ref db template_id' in
@@ -635,12 +632,12 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
           | Some tuuid, Some tguuid ->
               let replace_empty_target =
                 match Wire.get "replace-empty-target?"
-                        (opts_wire_map opts) with
+                        opts with
                 | Some (Wire.Bool b) -> b
                 | _ -> false
               in
               let template_blocks =
-                match Wire.get "template-blocks" (opts_wire_map opts) with
+                match Wire.get "template-blocks" opts with
                 | Some (Wire.Array xs) | Some (Wire.List xs) ->
                     xs
                     |> List.mapi (fun idx block ->
@@ -665,7 +662,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
                 | _ -> []
               in
               let opts' =
-                let o = opts_wire_map opts in
+                let o = Cljs_map.dissoc opts placement_ancestors_key in
                 let o = Cljs_map.assoc o "sibling?" (Wire.Bool sibling') in
                 let o =
                   Wire.Map
@@ -707,10 +704,8 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
            sibling-mode resolution above already walks surviving left
            siblings and the deleted sibling's parent; only a sibling
            target may climb further to the page root *)
-        match rebase_resolve_target_and_sibling ~repo db rebase_db_before
-                ~page_root_fallback:sibling target_id sibling with
-        | None when sibling -> recorded_placement db opts
-        | resolved -> resolved
+        rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
+          ~page_root_fallback:sibling target_id sibling
       in
       match (blocks, resolved) with
       | _ :: _, Some (target, sibling') ->

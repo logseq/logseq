@@ -2349,8 +2349,10 @@ let placement_ancestors_key = "db-sync/insert-ancestors"
    authoritative graph can lose the target before a restart or rebase. *)
 let remember_placement_ancestors ~before ~after entry =
   match Outliner_op.op_of_entry entry with
-  | Some (("insert-blocks" | "move-blocks") as op, [ blocks; target; opts ])
-    when op = "insert-blocks" || Wire.get "sibling?" opts = Some (Wire.Bool true) ->
+  | Some (("insert-blocks" | "move-blocks" | "apply-template") as op, [ source; target; opts ])
+    when op = "insert-blocks"
+         || (Wire.get "sibling?" opts = Some (Wire.Bool true)
+             && (op <> "apply-template" || Wire.get "replace-empty-target?" opts <> Some (Wire.Bool true))) ->
       let ancestors =
         let find db uuid = Outliner_op.entity_of_uuid db uuid in
         Option.bind (entity_pos_uuid target) (fun uuid ->
@@ -2382,7 +2384,7 @@ let remember_placement_ancestors ~before ~after entry =
       (match ancestors with
        | Some (_ :: _ as anchors) ->
            Outliner_op_construct.op_entry op
-             [ blocks; target
+             [ source; target
              ; Cljs_map.assoc opts placement_ancestors_key (Wire.Array anchors) ]
        | _ -> entry)
   | _ -> entry
