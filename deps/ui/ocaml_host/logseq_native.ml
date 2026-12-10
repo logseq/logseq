@@ -1664,6 +1664,33 @@ let () =
   let input_present_retry = ref false in
   let pending_input_presentation () =
     !input_present_retry && presentation.pending && Option.is_some metrics.input_at in
+  let contains_substring haystack needle =
+    let hn = String.length needle in
+    let rec loop i =
+      i + hn <= String.length haystack
+      && (String.sub haystack i hn = needle || loop (i + 1))
+    in
+    loop 0
+  in
+  let software_gl_renderer () =
+    match Tgl3.Gl.get_string Tgl3.Gl.renderer with
+    | Some renderer ->
+      let renderer = String.lowercase_ascii renderer in
+      List.exists (contains_substring renderer)
+        [ "llvmpipe"; "softpipe"; "swrast"; "software" ]
+    | None -> false
+  in
+  let use_software_gl_fallback () =
+    (* Mesa's software GL rasterizes the full scene on every small UI
+       mutation; the CPU renderer's damage path is substantially cheaper. *)
+    Option.is_some gctx && env <> "gl" && env <> "opengl" && software_gl_renderer ()
+  in
+  let create_cpu_renderer () =
+    match Lui_blit.create !win ~w:dw ~h:dh with
+    | Error m ->
+      unavailable_renderer ("lui_blit.create failed: " ^ m)
+    | Ok b -> (cpu_renderer b, false, Some b)
+  in
   let renderer, gl_live, blit =
     match metal with
     | Some m ->
@@ -1700,14 +1727,14 @@ let () =
         if use_cocoa then
           (cocoa_renderer (Option.get cocoa_tiles),false,None)
         else if use_cpu then
-          match Lui_blit.create !win ~w:dw ~h:dh with
-          | Error m ->
-            unavailable_renderer ("lui_blit.create failed: " ^ m)
-          | Ok b -> (cpu_renderer b, false, Some b)
+          create_cpu_renderer ()
         else
           match gctx with
           | None ->
             unavailable_renderer "No OpenGL context"
+          | Some _ when use_software_gl_fallback () ->
+            log "renderer: lui_raster+blit (software OpenGL fallback)";
+            create_cpu_renderer ()
           | Some _ -> (
               match Lui_gl.init () with
               | Ok gl ->
