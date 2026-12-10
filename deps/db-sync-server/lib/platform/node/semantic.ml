@@ -480,14 +480,15 @@ let entity_ref_eid db = function
   | Temp_id _ | CurrentTx | Ident _ -> None
 
 let target_ref_for_entity db_id attrs =
-  match List.find_map (fun (attr, value) ->
-    if attr = "block/uuid" then
-      match value with
-      | One_value (Uuid uuid) -> Some (Lookup_ref ("block/uuid", Uuid uuid))
-      | _ -> None
-    else None) attrs with
-  | Some target -> Some target
-  | None -> db_id
+  match db_id with
+  | Some _ -> db_id
+  | None ->
+    List.find_map (fun (attr, value) ->
+      if attr = "block/uuid" then
+        match value with
+        | One_value (Uuid uuid) -> Some (Lookup_ref ("block/uuid", Uuid uuid))
+        | _ -> None
+      else None) attrs
 
 let authored_ops db_before (claims : Auth.claims) ops =
   match claims.sub with
@@ -630,11 +631,17 @@ let normalized_cardinality = function
   | "many" | "db.cardinality/many" -> "db.cardinality/many"
   | _ -> "db.cardinality/one"
 
+let graph_max_order db =
+  entity_ids db
+  |> List.filter_map (fun eid -> string_attr db eid "block/order")
+  |> List.fold_left (fun best value -> match best with Some current when compare current value >= 0 -> best | _ -> Some value) None
+
 let create_property_tx db title property_type cardinality =
   let uuid = Index_store.random_uuid () in
   let ident = create_ident db "user.property" title in
   let now = now_ms () in
   let cardinality = normalized_cardinality cardinality in
+  let order = Logseq_db_sync_server.Order_key.generate_key_between (graph_max_order db) None in
   uuid, ident,
   Entity
     { db_id = Some (Temp_id uuid)
@@ -647,7 +654,7 @@ let create_property_tx db title property_type cardinality =
         ; "logseq.property/type", One_value (Keyword property_type)
         ; "db/index", One_value (Bool true)
         ; "db/cardinality", One_value (Keyword cardinality)
-        ; "block/order", One_value (String "a0")
+        ; "block/order", One_value (String order)
         ; "block/created-at", One_value (Int64 now)
         ; "block/updated-at", One_value (Int64 now)
         ]
@@ -720,7 +727,12 @@ let datascript_value_of_json db property_ident is_ref value =
     if is_ref then
       match Js.Json.decodeString value with
       | Some text -> resolve_ref_value db property_ident text
-      | None -> None
+      | None ->
+        (match Js.Json.decodeNumber value with
+         | Some number ->
+           let eid = int_of_float number in
+           if float_of_int eid = number && datoms db Eavt ~e:eid () <> [] then Some (Ref eid) else None
+         | None -> None)
     else json_value_of_js db property_ident value
   in
   match Js.Json.decodeArray value with
@@ -738,6 +750,57 @@ let property_many db eid =
   match first_value db eid "db/cardinality" with
   | Some (Keyword "db.cardinality/many") -> true
   | _ -> false
+
+let valid_url_string value =
+  match String.index_opt value ':' with
+  | Some colon when colon > 0 && colon + 2 < String.length value && value.[colon + 1] = '/' && value.[colon + 2] = '/' -> true
+  | _ -> false
+
+let property_has_closed_values db property_eid =
+  reverse_refs db "block/closed-value-property" property_eid <> []
+
+let property_value_block_tx db block property_eid url =
+  let uuid = Index_store.random_uuid () in
+  let now = now_ms () in
+  let order = Logseq_db_sync_server.Order_key.generate_key_between (graph_max_order db) None in
+  let page = match ref_attr db block "block/page" with Some page -> Some page | None -> None in
+  uuid,
+  Entity
+    { db_id = Some (Temp_id uuid)
+    ; attrs =
+        [ "block/uuid", One_value (Uuid uuid)
+        ; "block/title", One_value (String url)
+        ; "block/parent", One_value (Ref block)
+        ; "logseq.property/created-from-property", One_value (Ref property_eid)
+        ; "block/order", One_value (String order)
+        ; "block/created-at", One_value (Int64 now)
+        ; "block/updated-at", One_value (Int64 now)
+        ]
+        @ (match page with Some page -> [ "block/page", One_value (Ref page) ] | None -> [])
+    }
+
+let prepare_property_values db block property_eid property_ident value =
+  let is_ref = property_is_ref db property_eid in
+  match datascript_value_of_json db property_ident is_ref value with
+  | Some values when values <> [] -> Some ([], values)
+  | _ ->
+    let url_values =
+      match Js.Json.decodeArray value with
+      | Some values -> Array.to_list values |> List.filter_map Js.Json.decodeString
+      | None -> (match Js.Json.decodeString value with Some text -> [ text ] | None -> [])
+    in
+    let expected_count =
+      match Js.Json.decodeArray value with Some values -> Array.length values | None -> 1
+    in
+    if is_ref
+    && first_value db property_eid "logseq.property/type" = Some (Keyword "url")
+    && not (property_has_closed_values db property_eid)
+    && url_values <> []
+    && List.length url_values = expected_count
+    && List.for_all valid_url_string url_values then
+      let created = List.map (property_value_block_tx db block property_eid) url_values in
+      Some (List.map snd created, List.map (fun (uuid, _) -> Ref_to (Temp_id uuid)) created)
+    else None
 
 let set_property_ops db block property_eid property_ident values =
   let retract_existing = [ RetractAttr (Entity_id block, property_ident) ] in
@@ -1320,10 +1383,9 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
      | Some block, Some property_ident, Some object_ ->
        (match Js.Dict.get object_ "value", resolve_entity_selector db property_id with
         | Some value, Some property_eid ->
-          let values = datascript_value_of_json db property_ident (property_is_ref db property_eid) value in
-          (match values with
-           | Some values when values <> [] ->
-             let ops = set_property_ops db block property_eid property_ident values in
+          (match prepare_property_values db block property_eid property_ident value with
+           | Some (value_ops, values) when values <> [] ->
+             let ops = value_ops @ set_property_ops db block property_eid property_ident values in
              if ops = [] then error_response 400 "invalid property value"
              else
                (match apply_ops claims store broadcast ops "save-block" with
@@ -1361,9 +1423,9 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
                        | Some block_id, Some property_id, Some value ->
                          (match require_uuid block_id, resolve_property db property_id, resolve_entity_selector db property_id with
                           | Some block, Some property_ident, Some property_eid ->
-                            (match datascript_value_of_json db property_ident (property_is_ref db property_eid) value with
-                             | Some values when values <> [] ->
-                               let ops = set_property_ops db block property_eid property_ident values in
+                            (match prepare_property_values db block property_eid property_ident value with
+                             | Some (value_ops, values) when values <> [] ->
+                               let ops = value_ops @ set_property_ops db block property_eid property_ident values in
                                if ops = [] then None else Some ops
                              | _ -> None)
                           | _ -> None)
