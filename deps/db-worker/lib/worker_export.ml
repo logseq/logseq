@@ -229,7 +229,7 @@ let content_to_ast ~(content : string) : Export_common_impl.block_ast list =
   else
     Gp_mldoc.to_db_edn ~content ~format:"markdown"
     |> Clj_value.coll_items
-    |> List.map Export_common_impl.remove_block_ast_pos
+    |> List.map (Export_common_impl.normalize_property_drawer ~content)
     |> List.filter (fun a -> not (Export_common_impl.properties_block_ast a))
 
 (* cljs block-ast — single block rendered at init-level 1 then parsed. *)

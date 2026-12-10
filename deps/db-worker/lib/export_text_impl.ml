@@ -162,7 +162,7 @@ and block_property_drawer ~(st : state) (properties : value)
         match CV.coll_items pair with
         | String k :: v :: _ ->
             let vs = match v with String s -> s | _ -> "" in
-            [ indent'; raw_text (k ^ "::"); space; raw_text vs; raw_text "  "
+            [ indent'; raw_text (k ^ "::"); space; raw_text vs
             ; newline_star 1 ]
         | _ -> [])
       (CV.coll_items properties)
@@ -637,7 +637,7 @@ let export_helper ~(resolvers : resolvers) ~(content : string)
   let ast =
     Gp_mldoc.to_db_edn ~content ~format
     |> CV.coll_items
-    |> List.map remove_block_ast_pos
+    |> List.map (normalize_property_drawer ~content)
     |> List.filter (fun a -> not (properties_block_ast a))
   in
   let ast = replace_block_and_page_reference_and_embed ~resolvers ~st ast in
