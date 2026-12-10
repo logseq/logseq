@@ -27,6 +27,8 @@ let open_index data_dir =
     ; "create index if not exists idx_graph_members_graph_id_created_at on graph_members (graph_id, created_at)"
     ; "create index if not exists idx_graphs_user_id_updated_at on graphs (user_id, updated_at desc)"
     ; "create index if not exists idx_users_email on users (email)"
+    ; "create index if not exists idx_personal_access_tokens_user_created_at on personal_access_tokens (user_id, created_at desc)"
+    ; "create index if not exists idx_personal_access_tokens_graph_id on personal_access_tokens (graph_id)"
     ];
   { db }
 
@@ -235,3 +237,52 @@ let set_graph_ready_for_use store graph_id ready =
        (if ready then 1 else 0)
        (now_ms ())
        graph_id)
+
+
+type personal_access_token =
+  { pat_id : string
+  ; pat_user_id : string
+  ; pat_graph_id : string
+  ; pat_graph_name : string option
+  ; token_prefix : string
+  ; permission : string
+  ; pat_created_at : float
+  ; expires_at : float
+  }
+
+let personal_access_token_create store ~id ~user_id ~graph_id ~token_hash ~token_prefix ~permission ~created_at ~expires_at =
+  ignore
+    (Sqlite.run8
+       (Sqlite.prepare store.db
+          "insert into personal_access_tokens (id, user_id, graph_id, token_hash, token_prefix, permission, created_at, expires_at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+       id user_id graph_id token_hash token_prefix permission created_at expires_at)
+
+let row_pat row =
+  { pat_id = Sqlite.row_string row "id"
+  ; pat_user_id = Sqlite.row_string row "user_id"
+  ; pat_graph_id = Sqlite.row_string row "graph_id"
+  ; pat_graph_name = Sqlite.string_option row "graph_name"
+  ; token_prefix = Sqlite.row_string row "token_prefix"
+  ; permission = Sqlite.row_string row "permission"
+  ; pat_created_at = (try Sqlite.row_float row "created_at" with _ -> 0.)
+  ; expires_at = (try Sqlite.row_float row "expires_at" with _ -> 0.)
+  }
+
+let personal_access_tokens_list store user_id =
+  let statement =
+    Sqlite.prepare store.db
+      "select p.id, p.user_id, p.graph_id, g.graph_name, p.token_prefix, p.permission, p.created_at, p.expires_at from personal_access_tokens p left join graphs g on g.graph_id = p.graph_id where p.user_id = ? order by p.created_at desc"
+  in
+  Sqlite.all1 statement user_id |> Array.to_list |> List.map row_pat
+
+let personal_access_token_delete store id user_id =
+  ignore (Sqlite.run2 (Sqlite.prepare store.db "delete from personal_access_tokens where id = ? and user_id = ?") id user_id)
+
+let personal_access_token_by_hash store token_hash =
+  let statement =
+    Sqlite.prepare store.db
+      "select p.id, p.user_id, p.graph_id, null as graph_name, p.token_prefix, p.permission, p.created_at, p.expires_at from personal_access_tokens p where p.token_hash = ?"
+  in
+  match Js.undefinedToOption (Sqlite.get1 statement token_hash) with
+  | Some row -> Some (row_pat row)
+  | None -> None

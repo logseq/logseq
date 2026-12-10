@@ -520,10 +520,54 @@ let json_nullable_timestamp = function
   | Some value -> Printf.sprintf "%.0f" value
   | None -> "null"
 
+
+let bearer_token request =
+  let authorization =
+    match Js.Dict.get request.Node_http.headers "authorization" with
+    | Some value -> value
+    | None -> (match Js.Dict.get request.headers "Authorization" with Some value -> value | None -> "")
+  in
+  if String.length authorization > 7 && String.sub authorization 0 7 = "Bearer " then
+    Some (String.sub authorization 7 (String.length authorization - 7))
+  else None
+
+let personal_access_token_prefix = "logseq_pat_"
+
+let personal_access_token token =
+  String.length token >= String.length personal_access_token_prefix
+  && String.sub token 0 (String.length personal_access_token_prefix) = personal_access_token_prefix
+
+let permission_scope = function
+  | "read" -> Some "logseq/read"
+  | "write" -> Some "logseq/write"
+  | "both" -> Some "logseq/read logseq/write"
+  | _ -> None
+
+let pat_claims registry token =
+  if not (personal_access_token token) then None
+  else
+    match Index_store.personal_access_token_by_hash registry.index_store (Node_crypto.sha256_hex token) with
+    | Some pat when pat.Index_store.expires_at > Js.Date.now () ->
+      Some
+        { Auth.sub = Some pat.pat_user_id
+        ; email = None
+        ; email_verified = false
+        ; username = None
+        ; pat_id = Some pat.pat_id
+        ; pat_graph_id = Some pat.pat_graph_id
+        ; scope = permission_scope pat.permission
+        }
+    | _ -> None
+
 let auth_claims registry request =
-  match Auth.claims_from_config registry.auth_config request with
+  let claims =
+    match bearer_token request with
+    | Some token when personal_access_token token -> pat_claims registry token
+    | _ -> Auth.claims_from_config registry.auth_config request
+  in
+  match claims with
   | Some claims ->
-    Index_store.upsert_user registry.index_store claims;
+    if claims.Auth.pat_id = None then Index_store.upsert_user registry.index_store claims;
     Some claims
   | None -> None
 
@@ -789,6 +833,77 @@ let asset_access_allowed registry request graph_id =
      | Some user_id -> Index_store.has_access registry.index_store graph_id user_id
      | None -> false
 
+
+let pat_json (pat : Index_store.personal_access_token) =
+  "{"
+  ^ String.concat ","
+      [ json_field "id" (json_string pat.pat_id)
+      ; json_field "graph-id" (json_string pat.pat_graph_id)
+      ; json_field "graph-name" (json_nullable_string pat.pat_graph_name)
+      ; json_field "token-prefix" (json_string pat.token_prefix)
+      ; json_field "permission" (json_string pat.permission)
+      ; json_field "created-at" (Printf.sprintf "%.0f" pat.pat_created_at)
+      ; json_field "expires-at" (Printf.sprintf "%.0f" pat.expires_at)
+      ]
+  ^ "}"
+
+let one_year_ms = 365. *. 24. *. 60. *. 60. *. 1000.
+let one_day_ms = 24. *. 60. *. 60. *. 1000.
+
+let handle_personal_access_tokens registry request path =
+  if path <> "/api/v1/personal-access-tokens"
+     && not (String.length path > String.length "/api/v1/personal-access-tokens/"
+             && String.sub path 0 (String.length "/api/v1/personal-access-tokens/") = "/api/v1/personal-access-tokens/")
+  then None
+  else
+    match auth_claims registry request with
+    | Some { Auth.sub = Some user_id; pat_id = None; _ } ->
+      let collection = path = "/api/v1/personal-access-tokens" in
+      (match request.Node_http.http_method, collection with
+       | "GET", true ->
+         let tokens = Index_store.personal_access_tokens_list registry.index_store user_id in
+         Some (json_response 200 ("{\"tokens\":[" ^ String.concat "," (List.map pat_json tokens) ^ "]}"))
+       | "POST", true ->
+         (match body_json request with
+          | None -> Some (bad_request "invalid body")
+          | Some object_ ->
+            let graph_id = object_string object_ "graph-id" in
+            let permission = object_string object_ "permission" in
+            let now = Js.Date.now () in
+            let expires_at = match object_number object_ "expires-at" with Some value -> value | None -> now +. one_year_ms in
+            (match graph_id, permission with
+             | Some graph_id, Some permission
+               when List.mem permission [ "read"; "write"; "both" ]
+                    && expires_at > now
+                    && expires_at <= now +. one_year_ms +. one_day_ms
+                    && Index_store.is_manager registry.index_store graph_id user_id ->
+               let id = Index_store.random_uuid () in
+               let token = personal_access_token_prefix ^ Node_crypto.random_hex 32 in
+               let token_prefix = String.sub token 0 (min (String.length token) 23) in
+               Index_store.personal_access_token_create registry.index_store
+                 ~id ~user_id ~graph_id
+                 ~token_hash:(Node_crypto.sha256_hex token)
+                 ~token_prefix ~permission ~created_at:now ~expires_at;
+               Some
+                 (json_response 201
+                    ("{\"id\":" ^ json_string id
+                     ^ ",\"token\":" ^ json_string token
+                     ^ ",\"token-prefix\":" ^ json_string token_prefix
+                     ^ ",\"graph-id\":" ^ json_string graph_id
+                     ^ ",\"permission\":" ^ json_string permission
+                     ^ ",\"created-at\":" ^ Printf.sprintf "%.0f" now
+                     ^ ",\"expires-at\":" ^ Printf.sprintf "%.0f" expires_at ^ "}"))
+             | Some _, Some _ -> Some (error_response 403 "forbidden")
+             | _ -> Some (bad_request "invalid body")))
+       | "DELETE", false ->
+         let prefix = "/api/v1/personal-access-tokens/" in
+         let id = String.sub path (String.length prefix) (String.length path - String.length prefix) in
+         Index_store.personal_access_token_delete registry.index_store id user_id;
+         Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = cors_headers }
+       | _ -> Some not_found)
+    | Some _ -> Some (error_response 403 "forbidden")
+    | None -> Some (error_response 401 "unauthorized")
+
 let handle_assets registry request =
   match parse_asset_path request.Node_http.target with
   | None -> bad_request "invalid asset path"
@@ -855,6 +970,9 @@ let handle registry request =
     match handle_index_surface registry request with
     | Some response -> response
     | None ->
+      (match handle_personal_access_tokens registry request (path_of_target request.target) with
+       | Some response -> response
+       | None ->
       if String.length (path_of_target request.target) >= 8
          && String.sub (path_of_target request.target) 0 8 = "/assets/"
       then handle_assets registry request
@@ -869,4 +987,4 @@ let handle registry request =
               handle_sync registry graph_id tail request
             | Some _ -> error_response 403 "forbidden"
             | None -> error_response 401 "unauthorized")
-       | None -> not_found)
+       | None -> not_found))
