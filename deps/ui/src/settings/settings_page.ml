@@ -941,8 +941,10 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
     cancel ();
     match f () with
     | snapshot ->
+        let revision = Keymap_data.revision () in
+        Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
         Runtime.signal_set draft ([], false);
-        Runtime.signal_set saved (Keymap_data.revision (), Some snapshot, message)
+        Runtime.signal_set saved (revision, Some snapshot, message)
     | exception _ -> Toast.error (T.t "ui/save-changes-error")
   in
   let accept () =
