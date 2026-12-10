@@ -513,6 +513,16 @@ let resolve_temp_id
       Wire.Array (op :: e' :: a :: v' :: rest)
   | _ -> datom_v
 
+let recorded_placement db opts =
+  Option.value (Wire.get placement_ancestors_key opts) ~default:Wire.Nil
+  |> Wire.as_seq
+  |> List.find_map (function
+       | Wire.Uuid uuid -> (
+           match Outliner_op.entity_of_uuid db uuid with
+           | Some e when not (Ldb.recycled e) -> Some (e, false)
+           | _ -> None)
+       | _ -> None)
+
 let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
     ?(repo : string = "") (rebase_db_before : db option)
     : Wire.t option =
@@ -567,15 +577,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
         match rebase_resolve_target_and_sibling ~repo db rebase_db_before
                 target_id ~page_root_fallback:true sibling with
         | Some _ as target -> target
-        | None ->
-            Option.value (Wire.get insert_ancestors_key opts) ~default:Wire.Nil
-            |> Wire.as_seq
-            |> List.find_map (function
-                 | Wire.Uuid uuid -> (
-                     match Outliner_op.entity_of_uuid db uuid with
-                     | Some e when not (Ldb.recycled e) -> Some (e, false)
-                     | _ -> None)
-                 | _ -> None)
+        | None -> recorded_placement db opts
       in
       (match resolved with
        | Some (target, sibling') -> (
@@ -592,7 +594,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
                  (Wire.Map [ Wire.keyword "args", Wire.Array args ])
            | _ ->
                let opts' =
-                 Cljs_map.assoc (Cljs_map.dissoc opts insert_ancestors_key)
+                 Cljs_map.assoc (Cljs_map.dissoc opts placement_ancestors_key)
                    "sibling?" (Wire.Bool sibling')
                in
                ignore
@@ -698,28 +700,25 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
   | "move-blocks", [ ids; target_id; opts ] -> (
       let ids' = replay_entity_id_coll db ids in
       let blocks = List.filter_map (entity_of_wire_ref db) ids' in
-      let sibling =
-        match Wire.get "sibling?" (opts_wire_map opts) with
-        | Some (Wire.Bool b) -> b
-        | _ -> false
-      in
+      let opts = opts_wire_map opts in
+      let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
       let resolved =
         (* a move onto a deleted parent gets no page-root fallback — the
            sibling-mode resolution above already walks surviving left
            siblings and the deleted sibling's parent; only a sibling
            target may climb further to the page root *)
-        rebase_resolve_target_and_sibling ~repo db rebase_db_before
-          ~page_root_fallback:sibling target_id sibling
+        match rebase_resolve_target_and_sibling ~repo db rebase_db_before
+                ~page_root_fallback:sibling target_id sibling with
+        | None when sibling -> recorded_placement db opts
+        | resolved -> resolved
       in
       match (blocks, resolved) with
       | _ :: _, Some (target, sibling') ->
+          let opts =
+            Cljs_map.assoc (Cljs_map.dissoc opts placement_ancestors_key) "sibling?" (Wire.Bool sibling')
+          in
           Outliner_core.move_blocks_conn conn blocks target
-            (Outliner_op.insert_opts_of
-               (Cljs_map.assoc (opts_wire_map opts) "sibling?"
-                  (Wire.Bool sibling')))
-            (block_map_wire
-               (Cljs_map.assoc (opts_wire_map opts) "sibling?"
-                  (Wire.Bool sibling')));
+            (Outliner_op.insert_opts_of opts) (block_map_wire opts);
           None
       | _ ->
           invalid_rebase_op (Wire.keyword op) (Wire.Map [ Wire.keyword "args", Wire.Array args ]))
@@ -1480,7 +1479,7 @@ let insert_pages_by_uuid items =
 let recover_legacy_insert_page pages entry =
   match Outliner_op.op_of_entry entry with
   | Some ("insert-blocks", [ blocks; target; opts ])
-    when Wire.get insert_ancestors_key opts = None ->
+    when Wire.get placement_ancestors_key opts = None ->
       let pages = Lazy.force pages in
       let page =
         Wire.as_seq blocks
@@ -1492,7 +1491,7 @@ let recover_legacy_insert_page pages entry =
        | Some uuid ->
            Outliner_op_construct.op_entry "insert-blocks"
              [ blocks; target
-             ; Cljs_map.assoc opts insert_ancestors_key (Wire.Array [ Wire.Uuid uuid ]) ]
+             ; Cljs_map.assoc opts placement_ancestors_key (Wire.Array [ Wire.Uuid uuid ]) ]
        | None -> entry)
   | _ -> entry
 

@@ -213,6 +213,31 @@ theorem an_insert_can_resume_with_a_surviving_ancestor :
     applyBatch (fun _ => []) [0, 1] [{ insert with requires := [1] }] = some [3, 0, 1] :=
   by decide
 
+def recordedMove (live : Blocks) (source : Nat) (ancestors : Blocks) : Option Entry :=
+  if live.contains source then
+    (recordedInsertParent live ancestors).map (fun parent => { requires := [source, parent] })
+  else none
+
+theorem recorded_move_requires_only_live_blocks (live : Blocks) (source : Nat)
+    (ancestors : Blocks) (move : Entry) (h : recordedMove live source ancestors = some move) :
+    hasRefs live move = true := by
+  unfold recordedMove at h
+  split at h
+  · rename_i sourceLive
+    cases anchor : recordedInsertParent live ancestors with
+    | none => simp [anchor] at h
+    | some parent =>
+      simp [anchor] at h
+      subst move
+      have parentLive : live.contains parent = true := List.find?_some anchor
+      have sourceMember : source ∈ live := by simpa using sourceLive
+      have parentMember : parent ∈ live := by simpa using parentLive
+      simp [hasRefs, sourceMember, parentMember]
+  · simp at h
+
+theorem cross_page_move_preserves_placement_after_reopen :
+    recordedMove [0, 1, 2] 2 [3, 1] = some { requires := [2, 1] } := by decide
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor

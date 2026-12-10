@@ -2343,13 +2343,14 @@ let enqueue_flush_pending repo (client : Sync_state.client) : unit =
 
 (* ---- enqueue-local-tx! ---- *)
 
-let insert_ancestors_key = "db-sync/insert-ancestors"
+let placement_ancestors_key = "db-sync/insert-ancestors"
 
 (* Keep placement intent in the same durable row as the edit. The
    authoritative graph can lose the target before a restart or rebase. *)
-let remember_insert_ancestors ~before ~after entry =
+let remember_placement_ancestors ~before ~after entry =
   match Outliner_op.op_of_entry entry with
-  | Some ("insert-blocks", [ blocks; target; opts ]) ->
+  | Some (("insert-blocks" | "move-blocks") as op, [ blocks; target; opts ])
+    when op = "insert-blocks" || Wire.get "sibling?" opts = Some (Wire.Bool true) ->
       let ancestors =
         let find db uuid = Outliner_op.entity_of_uuid db uuid in
         Option.bind (entity_pos_uuid target) (fun uuid ->
@@ -2380,9 +2381,9 @@ let remember_insert_ancestors ~before ~after entry =
       in
       (match ancestors with
        | Some (_ :: _ as anchors) ->
-           Outliner_op_construct.op_entry "insert-blocks"
+           Outliner_op_construct.op_entry op
              [ blocks; target
-             ; Cljs_map.assoc opts insert_ancestors_key (Wire.Array anchors) ]
+             ; Cljs_map.assoc opts placement_ancestors_key (Wire.Array anchors) ]
        | _ -> entry)
   | _ -> entry
 
@@ -2431,7 +2432,7 @@ and persist_local_tx repo (tx_report : tx_report) normalized reversed
     in
     let forward_ops =
       List.map
-        (remember_insert_ancestors ~before:tx_report.db_before ~after:tx_report.db_after)
+        (remember_placement_ancestors ~before:tx_report.db_before ~after:tx_report.db_after)
         forward_ops
     in
     let result =

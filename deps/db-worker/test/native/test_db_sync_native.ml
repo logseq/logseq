@@ -17947,7 +17947,7 @@ let test_restart_keeps_insert_ancestor_after_remote_delete ~legacy () =
                            match Outliner_op.op_of_entry op with
                            | Some ("insert-blocks", [ blocks; target; opts ]) ->
                                Outliner_op_construct.op_entry "insert-blocks"
-                                 [ blocks; target; Cljs_map.dissoc opts Sync_apply.insert_ancestors_key ]
+                                 [ blocks; target; Cljs_map.dissoc opts Sync_apply.placement_ancestors_key ]
                            | _ -> op)
                     in
                     Sqlite.exec ops
@@ -17980,6 +17980,61 @@ let test_restart_keeps_insert_ancestor_after_remote_delete ~legacy () =
                     (Some expected) (Option.map ent_block_uuid (Ldb.ref_ent entity "block/parent"));
                   check "insert keeps the offline text"
                     (Ldb.string_value entity "block/title" = Some "Offline insert")))))
+
+let test_move_to_deleted_sibling_across_restart ~restart () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      let from_page = fresh_uuid () and to_page = fresh_uuid () in
+      let moved = fresh_uuid () and parent = fresh_uuid () and sibling = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "from" :block/uuid #uuid "%s" :block/name "from" :block/title "From"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "to" :block/uuid #uuid "%s" :block/name "to" :block/title "To"
+             :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Move me" :block/page "from" :block/parent "from"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent" :block/page "to" :block/parent "to"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Sibling" :block/page "to" :block/parent "parent"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}]|}
+        from_page to_page moved parent sibling));
+      mark_graph_remote source;
+      let prepare () =
+        let display = Option.get (Worker_state.datascript_conn test_repo) in
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+            (Sync_apply.pending_tx_rows test_repo ()) in
+        check "the move has a valid placement on the destination page"
+          (List.length entries = 1 && dropped = []);
+        let server = Option.get (Sync_state.server_conn test_repo) in
+        List.iter (server_apply_entry server) entries;
+        let current = Option.get (ent_by_block_uuid (Conn.db server) moved) in
+        check "the moved block lands on its intended page"
+          (Option.map ent_block_uuid (Ldb.ref_ent current "block/page") = Some to_page) in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let ent = fun u -> Option.get (ent_by_block_uuid (Conn.db display) u) in
+                  move_blocks display [ent moved] (ent sibling) true;
+                  check "the ordinary move is queued" (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+                  let delete u = tx_retract_entity (block_uuid_lookup (Wire.Uuid u)) in
+                  pull_journal (mk_client ()) 1 [ wire_map
+                    [ "t", Wire.Int 1; "tx", Wire.String
+                        (Transit_codec.to_string (Wire.Array [ delete sibling; delete parent ])) ] ];
+                  check "the accepted deletion removes only the destination parent and sibling"
+                    (ent_by_block_uuid (Conn.db conn) parent = None
+                     && ent_by_block_uuid (Conn.db conn) sibling = None
+                     && Option.is_some (ent_by_block_uuid (Conn.db conn) moved));
+                  if not restart then prepare ()));
+          if restart then
+            with_dbs (fun sql ops ->
+                let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+                with_datascript_conns conn (Some ops) (fun () ->
+                    check "reopen has lost the volatile ancestor map"
+                      (Sync_state.remote_deleted_parent test_repo sibling = None);
+                    prepare ()))))
 
 let test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix ~legacy_checkpoint () =
   preserve_state (fun () ->
@@ -18201,6 +18256,10 @@ let () =
             (test_reopen_journal_at_commit_boundary Processed_cursor)
         ; Alcotest.test_case "restart-keeps-insert-ancestor" `Quick
             (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:false)
+        ; Alcotest.test_case "move-deleted-sibling-with-memory" `Quick
+            (test_move_to_deleted_sibling_across_restart ~restart:false)
+        ; Alcotest.test_case "move-deleted-sibling-after-restart" `Quick
+            (test_move_to_deleted_sibling_across_restart ~restart:true)
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick
             (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:true)
         ; Alcotest.test_case "restart-with-independent-wal-prefixes" `Quick
