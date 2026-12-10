@@ -621,56 +621,26 @@ let remove_block_ast_pos (pair : value) : block_ast =
 
 let paragraph_plain s = Vector [ String "Plain"; String s ]
 
-let trim_trailing_spaces s =
-  let n = String.length s in
-  let i = ref n in
-  while !i > 0 && s.[!i - 1] = ' ' do
-    decr i
-  done;
-  String.sub s 0 !i
-
 (* The hosted cljs worker uses the older npm mldoc parser, where markdown
    "key:: value" continuation lines stay Paragraph nodes. The newer native
    mldoc parser classifies them as Property_Drawer. Rebuild those paragraphs
    from the original source span so DB markdown export follows the hosted
-   parser contract instead of the native parser version. *)
+   parser contract instead of the native parser version. Parse the whole
+   span at once: inline markup such as emphasis may cross line boundaries,
+   and the inline parser already emits Break_Line/Hard_Break_Line nodes. *)
 let paragraph_ast_of_source ~(content : string) ~(start_pos : int)
     ~(end_pos : int) : block_ast =
   let len = max 0 (min end_pos (String.length content) - start_pos) in
   let raw = String.sub content start_pos len in
-  let rec loop pos rev_items =
-    if pos >= len then List.rev rev_items
-    else
-      let next =
-        match String.index_from_opt raw pos '\n' with
-        | Some i -> i
-        | None -> len
-      in
-      let line_len = next - pos in
-      let line = String.sub raw pos line_len in
-      let terminated = next < len in
-      let plain, break =
-        if terminated then
-          let trimmed = trim_trailing_spaces line in
-          if String.length trimmed + 1 < line_len then
-            (trimmed, Vector [ String "Hard_Break_Line" ])
-          else (line, Vector [ String "Break_Line" ])
-        else (line, Nil)
-      in
-      let items =
-        match
-          Gp_mldoc.inline_to_edn plain
-            (Gp_mldoc.db_default_config "markdown")
-        with
-        | [] -> [ paragraph_plain plain ]
-        | items -> items
-      in
-      let items =
-        if break = Nil then items else items @ [ break ]
-      in
-      loop (next + 1) (List.rev items @ rev_items)
+  let items =
+    match
+      Gp_mldoc.inline_to_edn raw
+        (Gp_mldoc.db_default_config "markdown")
+    with
+    | [] -> [ paragraph_plain raw ]
+    | items -> items
   in
-  { node = Vector [ String "Paragraph"; Vector (loop 0 []) ]; meta = no_meta }
+  { node = Vector [ String "Paragraph"; Vector items ]; meta = no_meta }
 
 let normalize_property_drawer ~(content : string) (pair : value) : block_ast =
   match pair with
