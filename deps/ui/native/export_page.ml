@@ -167,10 +167,7 @@ let export_png (st : S.t Signal.state) =
 
 let pdf_export_supported = Platform.is_mac ()
 
-let export_pdf (st : S.t Signal.state) =
-  S.mutate st (fun s -> { s with pdf_bytes = None });
-  Runtime.flush ();
-  let cur = S.cur st in
+let export_pdf (st : S.t Signal.state) ~current (cur : S.t) =
   let target : Dom_ext.export_target =
     match cur.S.block_uuids with
     | [ u ] -> `Block u
@@ -180,12 +177,16 @@ let export_pdf (st : S.t Signal.state) =
         | Some uuid -> `Page_uuid uuid
         | None -> `Page)
   in
-  match !Dom_ext.export_pdf_hook target ~page_size:Dom_ext.A4_pdf with
-  | Some bytes ->
-      S.mutate st (fun s -> { s with pdf_bytes = Some bytes });
-      Runtime.flush ()
-  | None ->
-      Toast.error (I18n.t1 "file/format-not-supported" "PDF")
+  !Dom_ext.request_pdf_export target ~page_size:Dom_ext.A4_pdf ~current
+    ~complete:(fun result ->
+      if current () then match result with
+      | Ok (Some bytes) ->
+          S.mutate st (fun s -> { s with pdf_bytes = Some bytes });
+          Runtime.flush ()
+      | Ok None -> Toast.error (I18n.t1 "file/format-not-supported" "PDF")
+      | Error error ->
+          Ui_services.log_error ("Page export failed", error);
+          Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"))
 
 let set_png_transparent (st : S.t Signal.state) =
   S.mutate st (fun s ->
@@ -204,7 +205,7 @@ let regen (st : S.t Signal.state) =
   S.mutate st (fun s -> { s with copied = false; content = None });
   match cur.fmt with
   | S.Png -> export_png st
-  | S.Pdf -> (match cur.fmt with S.Pdf -> export_pdf st | _ -> ())
+  | S.Pdf -> export_pdf st ~current:(fun () -> current () && Dialogs_state.is_open "export-page") cur
   | _ ->
       let p =
         match cur.fmt with

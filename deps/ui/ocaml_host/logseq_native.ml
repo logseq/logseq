@@ -2611,8 +2611,7 @@ let () =
           ; images
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
           ~target:(png_target :> [ `Page | `Block of string | `Plugin_surface of string * string ]) ~transparent ()));
-  Dom_ext.export_pdf_hook :=
-    (fun target ~page_size ->
+  let render_pdf target ~page_size =
       Host_webviews.with_passive_paints webviews (fun () ->
         Host_export_pdf.render
           { Host_export_pdf.store = store_of
@@ -2621,7 +2620,18 @@ let () =
           ; live_rect = (fun id -> Lui_host.layout_rect host id) }
           ~target
           ~page_size:(match page_size with Dom_ext.A4_pdf -> Host_export_pdf.A4 | Dom_ext.Letter_pdf -> Host_export_pdf.Letter)
-          ()));
+          ()) in
+  let pending_pdf_export = Atomic.make None in
+  Dom_ext.request_pdf_export := (fun target ~page_size ~current ~complete ->
+    Atomic.set pending_pdf_export (Some (target, page_size, current, complete)));
+  let service_pdf_export () =
+    (* UI input owns the application lock. Materializing outline rows for
+       PDF needs that lock, so the host runs the export after dispatch. *)
+    Option.iter (fun (target, page_size, current, complete) ->
+      if Native_embed.with_entry_lock current then begin
+        let result = try Ok (render_pdf target ~page_size) with error -> Error error in
+        Host.enqueue (fun () -> complete result)
+      end) (Atomic.exchange pending_pdf_export None) in
   let plugin_surface_target_available plugin_id surface_key =
     match Host_export_png.find_plugin_surface_canvas (store_of ()) plugin_id surface_key with
     | None -> false
@@ -6892,7 +6902,7 @@ let () =
           | [], Some uuid -> `Page_uuid uuid
           | [], None -> `Page
         in
-        (match !Dom_ext.export_pdf_hook target ~page_size:Dom_ext.A4_pdf with
+        (match render_pdf target ~page_size:Dom_ext.A4_pdf with
          | Some bytes ->
              Some (`Assoc [
                "bytes", `Int (String.length bytes);
@@ -7433,6 +7443,7 @@ let () =
     (* platform_request envelopes the app emitted are serviced here. *)
     let requests_started = perf_s () in
     Host_requests.drain ();
+    service_pdf_export ();
     Renderer_metrics.record_phase metrics Requests ((perf_s () -. requests_started) *. 1000.);
     let rev_now = Lui_store.revision store in
     if rev_now <> !last_rev then begin
