@@ -494,42 +494,14 @@ let stop () : unit Db_worker_effect.t =
   stop_current ();
   Db_worker_effect.pure ()
 
-(* list-remote-graphs! — needed by resolve-start-graph-id *)
 let list_remote_graphs () : Wire.t list Db_worker_effect.t =
   Sync_upload.list_remote_graphs ()
 
-let rec resolve_start_graph_id repo : string option Db_worker_effect.t =
-  match Sync_client_op.snapshot_publication repo, Sync_util.get_graph_id repo with
-  | Some pending, _ -> Db_worker_effect.pure (Some pending.graph_id)
-  | None, Some graph_id -> Db_worker_effect.pure (Some graph_id)
-  | None, None -> (
-      let target_graph_name = strip_db_version_prefix repo in
-      if target_graph_name = "" then Db_worker_effect.pure None
-      else
-        list_remote_graphs ()
-        >>= fun remote_graphs ->
-        let remote_graph_id =
-          List.find_map
-            (fun g ->
-               match (Wire.get "graph-name" g, Wire.get "graph-id" g) with
-               | Some (Wire.String name), Some (Wire.String id)
-                 when name = target_graph_name ->
-                   Some id
-               | _ -> None)
-            remote_graphs
-        in
-        match remote_graph_id with
-        | Some id when id <> "" -> Db_worker_effect.pure (Some id)
-        | _ -> Db_worker_effect.pure None)
-
-and strip_db_version_prefix (s : string) : string =
-  let s = Unicode.trim s in
-  let prefix = "logseq_db_" in
-  if String.length s > String.length prefix
-     && String.sub s 0 (String.length prefix) = prefix
-  then String.sub s (String.length prefix)
-         (String.length s - String.length prefix)
-  else s
+let resolve_start_graph_id repo : string option Db_worker_effect.t =
+  Db_worker_effect.pure
+    (match Sync_client_op.snapshot_publication repo with
+     | Some pending -> Some pending.graph_id
+     | None -> Sync_util.get_graph_id repo)
 
 let start repo : unit Db_worker_effect.t =
   let base = ws_base_url () in

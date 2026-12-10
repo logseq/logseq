@@ -16556,6 +16556,25 @@ let persist_journal_test_graph sql source =
   Datascript.conn_from_datoms ~schema:(Datascript.schema db)
     ~storage:(Graph_store.storage sql) (List.of_seq (Datascript.datoms db Eavt ()))
 
+let test_sync_start_ignores_a_remote_graph_with_the_same_name () =
+  preserve_state (fun () ->
+      let conn, ops, _, _, _, _ = setup_parent_child () in
+      let unrelated_id = fresh_uuid () in
+      raw_transact_string conn
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-remote?"; "kv/value", Wire.Bool true ] ];
+      with_datascript_conns conn (Some ops) (fun () ->
+          Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+          Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+          Sync_deps.fetch_json := Some
+            (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+               Db_worker_effect.pure (wire_map [ "graphs", Wire.Array
+                 [ wire_map [ "graph-id", Wire.String unrelated_id
+                            ; "graph-name", Wire.String (Sync_upload.strip_db_version_prefix test_repo) ] ] ]));
+          check "the local graph has a seeded cursor and no cloud identity"
+            (Sync_client_op.get_local_tx test_repo = Some 0 && Sync_util.get_graph_id test_repo = None);
+          check "RTC stays unbound when the only match is the graph name"
+            (await_task (Sync_client.resolve_start_graph_id test_repo) = None)))
+
 let test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -17174,7 +17193,9 @@ let () =
         ; Alcotest.test_case "reopen retries graph creation after losing its response" `Quick
             (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:false)
         ; Alcotest.test_case "reopen finishes attaching a reserved graph after a local write failure" `Quick
-            (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:true) ] )
+            (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:true)
+        ; Alcotest.test_case "RTC start does not identify a graph by name" `Quick
+            test_sync_start_ignores_a_remote_graph_with_the_same_name ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits
