@@ -343,7 +343,7 @@ let area_state (context : Lui_ui.ui_context) ~key
   let create () =
     let initial, freshly_primed =
       match Hashtbl.find_opt primed key with
-      | Some (show_hidden, data) when show_hidden = !show_hidden ->
+      | Some (primed_hidden, data) when primed_hidden = !show_hidden ->
           Hashtbl.remove primed key;
           data, true
       | Some _ ->
