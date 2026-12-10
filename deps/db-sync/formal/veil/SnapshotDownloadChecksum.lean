@@ -5,12 +5,13 @@ import Veil
 veil module SnapshotDownloadChecksum
 
 immutable individual verifyDigest : Bool
-immutable individual useStreamHead : Bool
+immutable individual requireStreamHead : Bool
 
 individual serverHead : Bool
 individual haveMetadata : Bool
 individual metadataHead : Bool
 individual haveStream : Bool
+individual hasStreamHead : Bool
 individual streamHead : Bool
 individual installed : Bool
 individual clientHead : Bool
@@ -22,6 +23,7 @@ after_init {
   haveMetadata := false
   metadataHead := false
   haveStream := false
+  hasStreamHead := false
   streamHead := false
   installed := false
   clientHead := false
@@ -39,17 +41,20 @@ action acceptServerEdit {
   serverHead := true
 }
 
-action openStream {
+action openStream (headersPresent : Bool) {
   require haveMetadata && !haveStream
   haveStream := true
+  hasStreamHead := headersPresent
   streamHead := serverHead
 }
 
 action install (rebuilt : Bool) {
   require haveStream && !installed
-  require !verifyDigest || rebuilt == streamHead
+  require !requireStreamHead || hasStreamHead
+  -- Without position headers, consider an intact snapshot whose metadata is stale.
+  require (!verifyDigest && hasStreamHead) || rebuilt == streamHead
   installed := true
-  clientHead := if useStreamHead then streamHead else metadataHead
+  clientHead := if hasStreamHead then streamHead else metadataHead
   clientGraph := rebuilt
   outboxPending := false
 }
@@ -62,11 +67,11 @@ safety [uninstalled_snapshot_preserves_outbox]
 #gen_spec
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { verifyDigest := false, useStreamHead := true } (sequential := true)
+#model_check interpreted {} { verifyDigest := false, requireStreamHead := true } (sequential := true)
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { verifyDigest := true, useStreamHead := false } (sequential := true)
+#model_check interpreted {} { verifyDigest := true, requireStreamHead := false } (sequential := true)
 
-#model_check interpreted {} { verifyDigest := true, useStreamHead := true } (sequential := true)
+#model_check interpreted {} { verifyDigest := true, requireStreamHead := true } (sequential := true)
 
 end SnapshotDownloadChecksum

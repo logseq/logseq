@@ -689,6 +689,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
       let generation = Uuid_gen.uuid () in
       let staging_repo = repo ^ "-" ^ generation in
       let staged_rows = ref None in
+      let received_snapshot = ref None in
       let stage_rows rows =
         (match !staged_rows with
          | Some db -> Db_worker_effect.pure db
@@ -732,21 +733,6 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
            (base ^ "/sync/" ^ graph_id ^ "/snapshot/download")
            ~response_schema:"sync/snapshot-download" ()
          >>= fun snapshot_resp ->
-         let metadata_tx =
-           match Wire.get "t" snapshot_resp with
-           | Some (Wire.Int t) when t >= 0 -> t
-           | Some (Wire.Int64 t) when t >= 0L && t <= Int64.of_int max_int ->
-               Int64.to_int t
-           | v ->
-               raise
-                 (Sync_util.ex_info
-                    "invalid snapshot journal position when downloading graph"
-                    [ Wire.Keyword "repo", Wire.String repo
-                    ; Wire.Keyword "remote-tx"
-                    , Option.value v ~default:Wire.Nil ])
-         in
-         let remote_tx = ref metadata_tx in
-         let snapshot_checksum = ref None in
          stage := "prepare-e2ee";
          fetch_import_key repo graph_id graph_e2ee >>= fun aes_key ->
          stage := "fetch-snapshot-stream";
@@ -784,15 +770,17 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                    ; Wire.Keyword "graph-uuid", Wire.String graph_id
                    ; Wire.Keyword "message"
                    , Wire.String "Start downloading graph snapshot" ]);
-              let stream_position = header "x-snapshot-t" in
               (if status < 200 || status >= 300 then
                 Db_worker_effect.error
                   (Sync_util.ex_info "snapshot download failed"
                      [ Wire.Keyword "repo", Wire.String repo
                      ; Wire.Keyword "status", Wire.Int status ])
               else
-                match stream_position with
-                | None -> Db_worker_effect.pure metadata_tx
+                match header "x-snapshot-t" with
+                | None ->
+                    Db_worker_effect.error
+                      (Sync_util.ex_info "missing snapshot stream journal position"
+                         [ Wire.Keyword "repo", Wire.String repo ])
                 | Some value ->
                     (match parse_count value with
                      | Some t -> Db_worker_effect.pure t
@@ -803,17 +791,15 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                               [ Wire.Keyword "repo", Wire.String repo
                               ; Wire.Keyword "remote-tx", Wire.String value ])))
               >>= fun position ->
-              remote_tx := position;
               (match header "x-snapshot-checksum" with
-               | None -> Db_worker_effect.pure ()
-               | Some checksum when Option.is_some stream_position && Db_sync_checksum.valid_checksum checksum ->
-                   snapshot_checksum := Some (String.lowercase_ascii checksum);
-                   Db_worker_effect.pure ()
+               | None -> Db_worker_effect.pure None
+               | Some checksum when Db_sync_checksum.valid_checksum checksum ->
+                   Db_worker_effect.pure (Some (String.lowercase_ascii checksum))
                | Some _ ->
                    Db_worker_effect.error
-                     (Sync_util.ex_info "invalid snapshot checksum or missing stream journal position"
+                     (Sync_util.ex_info "invalid snapshot checksum"
                         [ Wire.Keyword "repo", Wire.String repo ]))
-              >>= fun () ->
+              >>= fun checksum ->
               (match header "x-snapshot-row-count" with
                | None -> Db_worker_effect.pure None
                | Some value ->
@@ -849,8 +835,12 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                       Db_worker_effect.pure chunk
                 | _ -> read
               in
-              stream_snapshot_row_batches ~gzip_encoded ?expected_rows read 25000 stage_rows)
+              stream_snapshot_row_batches ~gzip_encoded ?expected_rows read 25000 stage_rows
+              >>= fun () ->
+              received_snapshot := Some (position, checksum);
+              Db_worker_effect.pure ())
          >>= fun () ->
+         let remote_tx, snapshot_checksum = Option.get !received_snapshot in
          rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
@@ -869,7 +859,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                  build_downloaded_graph graph_id graph_e2ee aes_key db candidate
                  >>= fun downloaded ->
                  stage := "verify-snapshot";
-                 let verified_checksum = verify_snapshot_checksum downloaded !snapshot_checksum in
+                 let verified_checksum = verify_snapshot_checksum downloaded snapshot_checksum in
                  stage := "install-snapshot";
                  check_target () >>= fun () ->
                  let open_snapshot = Sync_deps.require "open_snapshot" Sync_deps.open_snapshot in
@@ -882,12 +872,12 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                          owns_fresh_target := true
                        end
                      in
-                     install_snapshot ~source:candidate ~graph_id ~generation ~t:!remote_tx ~before_replace target;
+                     install_snapshot ~source:candidate ~graph_id ~generation ~t:remote_tx ~before_replace target;
                      verified_checksum))
                 (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
               >>= fun _ ->
               owns_fresh_target := false;
-              complete_datoms_import ~save_cursor:false repo graph_id !remote_tx
+              complete_datoms_import ~save_cursor:false repo graph_id remote_tx
           | None -> Db_worker_effect.error missing_snapshot_root)
          >>= fun () ->
          rtc_download_log
@@ -898,7 +888,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
            (Wire.Map
               [ Wire.Keyword "repo", Wire.String repo
               ; Wire.Keyword "graph-id", Wire.String graph_id
-              ; Wire.Keyword "remote-tx", Wire.Int !remote_tx
+              ; Wire.Keyword "remote-tx", Wire.Int remote_tx
               ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]))
         (fun e ->
            Db_worker_effect.catch

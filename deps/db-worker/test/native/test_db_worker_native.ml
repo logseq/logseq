@@ -572,7 +572,7 @@ let test_download_graph_by_id_cleans_on_failure () =
       Sync_deps.http_send_stream :=
         Some
           (fun _req on_response ->
-             on_response 200 [] (fun () ->
+             on_response 200 [ "x-snapshot-t", "77" ] (fun () ->
                  if !chunk_sent then
                    Db_worker_effect.error
                      (Failure "stream failed")
@@ -640,7 +640,7 @@ let test_redownload_preserves_existing_graph failure () =
       Sync_deps.fetch_json :=
         Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
           Db_worker_effect.pure (Wire.Map
-            [ kw "t", Wire.Int 11; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+            [ kw "t", Wire.Int 10; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
       let frame rows =
         let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
         let header = Bytes.create 4 in
@@ -676,8 +676,10 @@ let test_redownload_preserves_existing_graph failure () =
       let expected_rows = if interrupted then 25001 else List.length snapshot_rows in
       Sync_deps.http_send_stream :=
         Some (fun _ on_response ->
-          on_response 200
-            [ "x-snapshot-t", "11"; "x-snapshot-row-count", string_of_int expected_rows ]
+          let count_header = [ "x-snapshot-row-count", string_of_int expected_rows ] in
+          let headers = if failure = `Missing_position then count_header
+            else ("x-snapshot-t", "11") :: count_header in
+          on_response 200 headers
             (fun () ->
               let finish () =
                 eof := true;
@@ -740,7 +742,7 @@ let test_redownload_preserves_existing_graph failure () =
              Sync_deps.unlink_db := unlink_db;
              Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
       in
-      check "stream reached EOF" !eof;
+      check "only streams with a journal position are read" (!eof = (failure <> `Missing_position));
       let message = Wire.get "error-message" (Sync_util.ex_data error) in
       (match failure with
        | `Interrupted ->
@@ -754,6 +756,9 @@ let test_redownload_preserves_existing_graph failure () =
            check "a complete response still needs a DataScript root"
              (!received = expected_rows
               && message = Some (Wire.String "snapshot is missing its DataScript root"))
+       | `Missing_position ->
+           check "a valid snapshot needs its own position"
+             (message = Some (Wire.String "missing snapshot stream journal position"));
        | `Fresh_target ->
            check "opening an occupied target returns a conflict without deleting it"
              (Wire.get "code" (Sync_util.ex_data error) = Some (kw "graph-download-target-exists")
@@ -1480,6 +1485,8 @@ let cases : unit Alcotest.test_case list =
       (test_redownload_preserves_existing_graph `Decrypt)
   ; Alcotest.test_case "snapshot-without-root-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Missing_root)
+  ; Alcotest.test_case "snapshot-without-stream-position-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Missing_position)
   ; Alcotest.test_case "empty-snapshot-stream-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Zero_rows)
   ; Alcotest.test_case "failed-snapshot-install-keeps-existing-graph" `Quick

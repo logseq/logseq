@@ -241,4 +241,17 @@ theorem fresh_install_rejects_an_intervening_create {Image : Type} (existing sna
 theorem fresh_install_publishes_into_an_empty_target {Image : Type} (snapshot : Image) :
     freshInstall none snapshot = some snapshot := rfl
 
+/- The metadata request locates the stream. Only the response with the
+   pinned rows can supply the replacement cursor. -/
+def bindStreamHead (candidate : LocalGraph) (head : Option Nat) : Option LocalGraph :=
+  head.map (fun cursor => { candidate with cursor })
+
+theorem missing_stream_head_cannot_publish (candidate : LocalGraph) :
+    bindStreamHead candidate none = none := rfl
+
+theorem installed_cursor_is_the_stream_head (candidate installed : LocalGraph) (head : Nat)
+    (published : bindStreamHead candidate (some head) = some installed) : installed.cursor = head := by
+  cases published
+  rfl
+
 end Logseq.SnapshotStream

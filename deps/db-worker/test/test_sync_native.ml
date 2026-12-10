@@ -705,7 +705,7 @@ let () =
     Some
       (fun _req on_response ->
          calls := "snapshot-stream" :: !calls;
-         on_response 200 [] (read_blank_snapshot ()));
+         on_response 200 [ "x-snapshot-t", "42" ] (read_blank_snapshot ()));
   Fun.protect
     (fun () ->
       set_sync_config "https://sync.example.test";
@@ -784,7 +784,7 @@ let () =
 
 let () =
   List.iter
-    (fun cursor ->
+    (fun position ->
        let requests = ref [] in
        Sync_deps.fetch_json :=
          Some
@@ -793,44 +793,45 @@ let () =
               requests := url :: !requests;
               Db_worker_effect.pure
                 (Wire.Map
-                   [ kw "t", cursor
+                   [ kw "t", Wire.Int 7
                    ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
        Sync_deps.http_send_stream :=
          Some (fun _req on_response ->
-           on_response 200 [] (read_blank_snapshot ()));
+           on_response 200 [ "x-snapshot-t", string_of_int position ] (read_blank_snapshot ()));
        Fun.protect
          (fun () ->
             set_sync_config "https://sync.example.test";
             set_auth_token ();
             let result = await (Sync_download.download_graph_by_id "repo" "graph-1" false) in
             check "download uses snapshot journal position without pull"
-              (wire_get "remote-tx" result = Some cursor
+              (wire_get "remote-tx" result = Some (Wire.Int position)
                && List.rev !requests = [ "https://sync.example.test/sync/graph-1/snapshot/download" ]))
          ~finally:clear_sync_hooks)
-    [ Wire.Int 0; Wire.Int 42 ];
+    [ 0; 42 ];
   List.iter
-    (fun cursor ->
-       let stream_started = ref false in
+    (fun position ->
+       let body_read = ref false in
        Sync_deps.fetch_json :=
          Some
            (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_
                 ?error_schema:_ () ->
               Db_worker_effect.pure
                 (Wire.Map
-                   [ kw "t", cursor
+                   [ kw "t", Wire.Int 42
                    ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
        Sync_deps.http_send_stream :=
          Some (fun _req on_response ->
-           stream_started := true;
-           on_response 200 [] (fun () -> Db_worker_effect.pure None));
+           on_response 200 [ "x-snapshot-t", position ] (fun () ->
+               body_read := true;
+               Db_worker_effect.pure None));
        Fun.protect
          (fun () ->
             set_sync_config "https://sync.example.test";
             set_auth_token ();
             ignore (await_error (Sync_download.download_graph_by_id "repo" "graph-1" false));
-            check "invalid snapshot position fails before streaming" (not !stream_started))
+            check "invalid stream position fails before reading the body" (not !body_read))
          ~finally:clear_sync_hooks)
-    [ Wire.Nil; Wire.Int (-1); Wire.Float 1.5; Wire.String "42" ]
+    [ ""; "-1"; "1.5"; "unknown" ]
 
 let () =
   let check_stream_url server_url expected_url =
@@ -844,7 +845,7 @@ let () =
     Sync_deps.http_send_stream :=
       Some (fun req on_response ->
         stream_url := Some req.Http_bytes.url;
-        on_response 200 [] (read_blank_snapshot ()));
+        on_response 200 [ "x-snapshot-t", "0" ] (read_blank_snapshot ()));
     Fun.protect
       (fun () ->
          set_sync_config "https://sync.example.test/proxy";
