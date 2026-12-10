@@ -17734,6 +17734,53 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
 
 type journal_commit_fault = Graph_checkpoint | Outbox | Processed_cursor
 
+let test_recycle_expiration_keeps_remote_restore_replayable () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      let parent_uuid = ent_block_uuid parent in
+      ignore (Db_tx.transact source
+        (Outliner_recycle.recycle_blocks_tx_data (Conn.db source) [ child ]
+           ~now_ms:(Time.epoch_ms 1L) ()));
+      let authoritative = Datascript.conn_from_db (Conn.db source) in
+      let recycled = Option.get (ent_by_block_uuid (Conn.db authoritative) uuid) in
+      let restored = Db_tx.transact authoritative
+        (Outliner_recycle.restore_tx_data (Conn.db authoritative) recycled) in
+      let expected = Db_sync_checksum.recompute_checksum restored.db_after in
+      let items = Sync_apply.normalize_tx_data restored.db_after restored.db_before restored.tx_data in
+      let row = wire_map
+        [ "t", Wire.Int 1
+        ; "outliner-op", Wire.String "restore-recycled"
+        ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ] in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  Endpoint_transaction.maybe_run_recycle_gc test_repo;
+                  let _, roots = Render_resource.render_recycle_roots (Conn.db conn) []
+                    { Render_resource.repo = Some test_repo } in
+                  check "expired items are hidden from the recycle list" (roots = Wire.Array [])));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let client = mk_client () in
+                  pull_journal client 1 [ row ];
+                  await_task !(client.send_queue);
+                  check "the journal accepted the restore after reopening"
+                    (Sync_client_op.get_local_tx test_repo = Some 1);
+                  let db = Conn.db conn in
+                  let live = Option.get (ent_by_block_uuid db uuid) in
+                  check "the restored block is back under its original parent"
+                    (Option.map ent_block_uuid (Ldb.ref_ent live "block/parent") = Some parent_uuid);
+                  check "the checkpoint covers the restored graph"
+                    (Sync_journal_store.checkpoint sql ~graph_id:"graph-1"
+                       ~generation:(Sync_client_op.journal_generation test_repo) = Some 1);
+                  check "both replicas have the same checksum after restore"
+                    (Db_sync_checksum.recompute_checksum db = expected
+                     && Sync_client_op.get_local_checksum test_repo = Some expected)))))
+
 let test_reopen_journal_at_commit_boundary fault () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -18119,6 +18166,8 @@ let () =
             (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:true)
         ; Alcotest.test_case "restart-with-independent-wal-prefixes" `Quick
             (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:1 ~legacy_checkpoint:false)
+        ; Alcotest.test_case "remote-retention-preserves-journal-restore" `Quick
+            test_recycle_expiration_keeps_remote_restore_replayable
         ; Alcotest.test_case "restart-after-losing-first-journal-commit" `Quick
             (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:0 ~legacy_checkpoint:false)
         ; Alcotest.test_case "restart-upgrades-legacy-journal-checkpoint" `Quick

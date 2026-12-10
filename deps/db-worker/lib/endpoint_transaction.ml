@@ -24,44 +24,36 @@ let require_conn repo : conn =
   | Some c -> c
   | None -> raise (missing_connection repo)
 
-(* maybe-run-recycle-gc! *)
 let recycle_gc_kv = "logseq.kv/recycle-last-gc-at"
 
-(* GC bookkeeping writes are system writes — on remote graphs they
-   belong to the confirmed base (server conn), not the projection.
-   Returns true when it transacted so callers can rebuild the display
-   projection — a server-conn purge otherwise leaves recycled entities
-   visible as ghosts until the next remote tx. *)
-let maybe_run_recycle_gc repo : bool =
+(* Remote journal rows can still refer to expired entries, for example
+   when a device restores a block before going back online. *)
+let maybe_run_recycle_gc repo : unit =
   match Sync_state.confirmed_conn repo with
-  | None -> false
-  | Some conn ->
-  let now = Time.now () in
-  let last_gc_at =
-    match entity (Conn.db conn) (Ident recycle_gc_kv) with
-    | Some e -> (
-        match Ldb.value e "kv/value" with
-        | Some (Int64 n) -> Some (Time.epoch_ms n)
-        | Some (Float f) -> Some (Time.epoch_ms_of_float f)
-        | _ -> None)
-    | None -> None
-  in
-  (match last_gc_at with
-   | Some l
-     when Time.epoch_ms_to_float now -. Time.epoch_ms_to_float l
-          <= Outliner_recycle.gc_interval_ms -> false
-   | _ ->
-       ignore (Outliner_recycle.gc conn ~now_ms:now ());
-       ignore
-         (Db_tx.transact conn
-            [ Entity
-                { db_id = None
-                ; attrs =
-                    [ ("db/ident", One_value (Keyword recycle_gc_kv))
-                    ; ("kv/value", One_value (Float (Time.epoch_ms_to_float now))) ] } ]
-            ~tx_meta:
-              [ ("persist-op?", Bool false); ("skip-validate-db?", Bool true) ] );
-       true)
+  | Some conn when Ldb.get_key_value (Conn.db conn) "logseq.kv/graph-remote?" <> Some (Bool true) ->
+      let now = Time.now () in
+      let last_gc_at = Ldb.get_key_value (Conn.db conn) recycle_gc_kv in
+      let recent =
+        let within_interval ts =
+          Time.epoch_ms_to_float now -. ts <= Outliner_recycle.gc_interval_ms
+        in
+        match last_gc_at with
+        | Some (Int64 n) -> within_interval (Int64.to_float n)
+        | Some (Float f) -> within_interval f
+        | _ -> false
+      in
+      if not recent then begin
+        ignore (Outliner_recycle.gc conn ~now_ms:now ());
+        ignore
+          (Db_tx.transact conn
+             [ Entity
+                 { db_id = None
+                 ; attrs =
+                     [ "db/ident", One_value (Keyword recycle_gc_kv)
+                     ; "kv/value", One_value (Float (Time.epoch_ms_to_float now)) ] } ]
+             ~tx_meta:[ "persist-op?", Bool false; "skip-validate-db?", Bool true ])
+      end
+  | _ -> ()
 
 (* :thread-api/transact [repo tx-data tx-meta context] *)
 let transact args : Wire.t Db_worker_effect.t =
@@ -138,11 +130,7 @@ let transact args : Wire.t Db_worker_effect.t =
        ignore
          (Db_transact.transact conn tx_data'
             (Ds_wire.tx_meta_of_transit tx_meta'));
-     (if maybe_run_recycle_gc repo && Sync_state.server_conn repo <> None
-      then
-        (* the purge transacted on the server conn — rebuild the
-           display projection so recycled entities don't ghost *)
-        Sync_replay.rebuild_display repo ~jump_tx_data:[]);
+     maybe_run_recycle_gc repo;
      Db_worker_effect.pure Wire.Nil
    with e ->
      (* cljs (log/error ::worker-transact-failed {...}) then rethrow *)

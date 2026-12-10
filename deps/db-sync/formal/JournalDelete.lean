@@ -98,6 +98,32 @@ theorem insert_still_requires_its_location (edit : PendingInsert)
     prepareInsert false edit = none := by
   rcases lostLocation with h | h <;> simp [prepareInsert, h]
 
+/- Recycle expiry is a view decision. Only a journal row can remove a
+   block from the confirmed graph of a replica that has reached a cursor. -/
+structure RecycledReplica where
+  cursor : Nat
+  confirmedBlock : Bool
+  expiredInView : Bool
+  deriving DecidableEq
+
+def hideExpired (s : RecycledReplica) : RecycledReplica :=
+  { s with expiredInView := true }
+
+def replayRestore (s : RecycledReplica) : Option RecycledReplica :=
+  if s.confirmedBlock then some { s with cursor := s.cursor + 1, expiredInView := false }
+  else none
+
+theorem recycle_expiry_preserves_the_confirmed_prefix (s : RecycledReplica) :
+    (hideExpired s).cursor = s.cursor ∧ (hideExpired s).confirmedBlock = s.confirmedBlock :=
+  ⟨rfl, rfl⟩
+
+theorem expired_entry_can_replay_a_later_restore (cursor : Nat) :
+    replayRestore (hideExpired ⟨cursor, true, false⟩) = some ⟨cursor + 1, true, false⟩ := by
+  rfl
+
+theorem local_purge_left_the_cursor_unable_to_replay_restore (cursor : Nat) :
+    replayRestore ⟨cursor, false, true⟩ = none := rfl
+
 #print axioms trace_preserves_cursor_coverage
 #print axioms deleted_block_cannot_reappear
 

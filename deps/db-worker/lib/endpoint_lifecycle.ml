@@ -531,16 +531,7 @@ let initialize_db ~ensure_open ~before_restore args =
                 (confirmed state only); datascript_conn becomes the
                 storage-less display projection replaying pending ops. *)
              Sync_replay.split_off_server_if_remote repo;
-             (if not sync_download then
-                (* gc must run after the split attached the checksum
-                   listener — an exempt purge fired earlier would leave
-                   covered_tx behind and trigger a heal that overwrites
-                   the stored server-image checksum with a local one.
-                   Rebuild the projection when it purged so recycled
-                   entities don't ghost on the display conn *)
-                (if Endpoint_transaction.maybe_run_recycle_gc repo
-                   && Sync_state.server_conn repo <> None
-                 then Sync_replay.rebuild_display repo ~jump_tx_data:[]));
+             (if not sync_download then Endpoint_transaction.maybe_run_recycle_gc repo);
              (* the split helper already moved the listener onto the
                 display conn when it swapped; only a non-remote conn
                 still needs it attached here *)
