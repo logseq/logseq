@@ -1,12 +1,13 @@
 import Veil
 
 /- The first fragment saves a title. The pending tail pastes into an
-   empty target. Journal catch-up sees both a later title and deletion
-   of the paste target. Rebasing must keep the paste without saving a
-   title whose own fragment is already covered. -/
+   empty target. Catch-up sees a later edit or deletion of the saved
+   block and deletion of the paste target. The paste can rebase even
+   when the block saved by an accepted fragment no longer exists. -/
 veil module FragmentRebase
 
 immutable individual protectSettledFields : Bool
+immutable individual skipSettledDeletedSave : Bool
 
 individual attempted : Bool
 individual accepted : Bool
@@ -14,8 +15,10 @@ individual connected : Bool
 individual covered : Bool
 individual receipt : Bool
 individual laterTitle : Bool
+individual savedBlockDeleted : Bool
 individual targetDeleted : Bool
 individual rebased : Bool
+individual tailDropped : Bool
 individual pendingTitle : Bool
 individual pasted : Bool
 individual overwritten : Bool
@@ -27,8 +30,10 @@ after_init {
   covered := false
   receipt := false
   laterTitle := false
+  savedBlockDeleted := false
   targetDeleted := false
   rebased := false
+  tailDropped := false
   pendingTitle := true
   pasted := false
   overwritten := false
@@ -49,9 +54,10 @@ action disconnect {
   connected := false
 }
 
-action editTitle {
+action editSavedBlock (delete : Bool) {
   require !connected && !laterTitle
   laterTitle := true
+  savedBlockDeleted := delete
 }
 
 action deletePasteTarget {
@@ -70,23 +76,29 @@ action pullAndReopen {
 action resolvePaste {
   require connected && covered && targetDeleted && !rebased
   rebased := true
-  pendingTitle := !protectSettledFields || !receipt
+  tailDropped := savedBlockDeleted && !(skipSettledDeletedSave && receipt)
+  pendingTitle := !savedBlockDeleted && (!protectSettledFields || !receipt)
 }
 
 action uploadTail {
-  require rebased && !pasted
+  require rebased && !tailDropped && !pasted
   pasted := true
   overwritten := pendingTitle && receipt && laterTitle
 }
 
 safety [the_tail_never_overwrites_a_later_title_after_its_receipt] !overwritten
-safety [an_unconfirmed_title_remains_uploadable_with_the_paste] (rebased && !receipt) → pendingTitle
+safety [an_unconfirmed_live_title_remains_uploadable] (rebased && !receipt && !savedBlockDeleted) → pendingTitle
+safety [a_deleted_settled_save_leaves_the_independent_paste_uploadable]
+  (rebased && receipt && savedBlockDeleted) → !tailDropped
 
 #gen_spec
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { protectSettledFields := false } (sequential := true)
+#model_check interpreted {} { protectSettledFields := false, skipSettledDeletedSave := true } (sequential := true)
 
-#model_check interpreted {} { protectSettledFields := true } (sequential := true)
+set_option veil.violationIsError false in
+#model_check interpreted {} { protectSettledFields := true, skipSettledDeletedSave := false } (sequential := true)
+
+#model_check interpreted {} { protectSettledFields := true, skipSettledDeletedSave := true } (sequential := true)
 
 end FragmentRebase

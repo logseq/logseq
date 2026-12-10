@@ -63,6 +63,20 @@ theorem pending_key_can_be_reissued
     edit ∈ keepRebased key original acknowledged rebased ↔ edit ∈ rebased := by
   simp [keepRebased, stillPending]
 
+def skipDeletedSave {Subject Edit : Type} [BEq Subject] [BEq Edit] (subject : Edit → Subject)
+    (original acknowledged : List Edit) (saved : Subject)
+    (existsInConfirmed existsInReplay : Bool) : Bool :=
+  !existsInConfirmed && !existsInReplay && (original.map subject).contains saved &&
+    !(remaining original acknowledged |>.map subject).contains saved
+
+theorem a_save_with_pending_items_is_not_skipped
+    {Subject Edit : Type} [BEq Subject] [LawfulBEq Subject] [BEq Edit]
+    (subject : Edit → Subject) (original acknowledged : List Edit) (saved : Subject)
+    (stillPending : saved ∈ (remaining original acknowledged).map subject)
+    (existsInConfirmed existsInReplay : Bool) :
+    skipDeletedSave subject original acknowledged saved existsInConfirmed existsInReplay = false := by
+  simp [skipDeletedSave, stillPending]
+
 -- One fragment with a recorded UUID and one later write to the same field.
 -- "Caught up" means the cursor covers the complete server journal, so a
 -- pull cannot miss the fragment's row, even when the ACK is lost.

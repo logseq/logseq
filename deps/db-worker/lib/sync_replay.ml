@@ -1473,30 +1473,28 @@ let deleted_template_buffer_save ~repo db save apply =
          = tx_item_block_uuid db target
   | _ -> false
 
-let exclude_settled_rebase_items repo db (local_tx : Sync_client_op.pending_tx_row) resolved =
-  let receipts = lazy (Sync_client_op.acknowledged_upload_fragments
-      ~parent_id:local_tx.tx_id repo) in
-  if not (Hashtbl.mem (Lazy.force receipts) local_tx.tx_id) then resolved
-  else
-    let mutation_key item =
-      let entity = tx_item_entity item in
-      let entity = Option.fold ~none:entity ~some:(fun uuid -> Wire.Uuid uuid)
-          (entity_pos_uuid entity) in
-      let attr = tx_item_attr item in
-      let value =
-        match attr with
-        | Wire.Keyword name when Ldb.many_attr db name -> item_nth item 3
-        | _ -> Wire.Nil in
-      entity, attr, value in
-    (* A new retract can carry the current remote value, and a reissued
-       add carries a new transaction stamp. Protect the settled mutation
-       as a whole once every original item for it has a receipt. *)
-    let original = tx_items_of local_tx.tx in
-    let remaining = unacknowledged_items receipts local_tx.tx_id ~required:[] original in
-    let settled = Hashtbl.create 16 in
-    List.iter (fun item -> Hashtbl.replace settled (mutation_key item) ()) original;
-    List.iter (fun item -> Hashtbl.remove settled (mutation_key item)) remaining;
-    List.filter (fun item -> not (Hashtbl.mem settled (mutation_key item))) resolved
+let settled_rebase_keys key original remaining =
+  let settled = Hashtbl.create 16 in
+  List.iter (fun item -> Hashtbl.replace settled (key item) ()) original;
+  List.iter (fun item -> Hashtbl.remove settled (key item)) remaining;
+  settled
+
+let exclude_settled_rebase_items db original remaining resolved =
+  let mutation_key item =
+    let entity = tx_item_entity item in
+    let entity = Option.fold ~none:entity ~some:(fun uuid -> Wire.Uuid uuid)
+        (entity_pos_uuid entity) in
+    let attr = tx_item_attr item in
+    let value =
+      match attr with
+      | Wire.Keyword name when Ldb.many_attr db name -> item_nth item 3
+      | _ -> Wire.Nil in
+    entity, attr, value in
+  (* A new retract can carry the current remote value, and a reissued
+     add carries a new transaction stamp. Protect the settled mutation
+     as a whole once every original item for it has a receipt. *)
+  let settled = settled_rebase_keys mutation_key original remaining in
+  List.filter (fun item -> not (Hashtbl.mem settled (mutation_key item))) resolved
 
 (* upload-time rebase: an entry whose stored .tx can't produce a legal
    wire tx gets ONE semantic re-derive — re-execute its recorded
@@ -1510,22 +1508,46 @@ let rebase_pending_entry (repo : string) (conn : conn)
   | [] -> false
   | forward_ops -> (
       let db = Conn.db conn in
+      let original = tx_items_of local_tx.tx in
+      let remaining =
+        lazy (
+          let receipts = lazy (Sync_client_op.acknowledged_upload_fragments
+              ~parent_id:local_tx.tx_id repo) in
+          if Hashtbl.mem (Lazy.force receipts) local_tx.tx_id then
+            Some (unacknowledged_items receipts local_tx.tx_id ~required:[] original)
+          else None) in
+      let settled_blocks =
+        lazy (Option.map
+          (settled_rebase_keys (fun item -> entity_pos_uuid (tx_item_entity item)) original)
+          (Lazy.force remaining)) in
+      let deleted_settled_save db op =
+        match Outliner_op.op_of_entry op with
+        | Some ("save-block", [ block; _ ]) ->
+            (match Option.bind (Wire.get "block/uuid" block) entity_pos_uuid with
+             | Some uuid ->
+                 Outliner_op.entity_of_uuid db uuid = None
+                 && Option.exists (fun blocks -> Hashtbl.mem blocks (Some uuid))
+                      (Lazy.force settled_blocks)
+                 && Option.exists (fun confirmed ->
+                     Outliner_op.entity_of_uuid (Conn.db confirmed) uuid = None)
+                      (Sync_state.confirmed_conn repo)
+             | None -> false)
+        | _ -> false in
       let temp_conn =
         Datascript.conn_from_db { db with storage_ref = None }
       in
       let reports = ref [] in
-      let invalid_op = ref false in
       let lid =
         Datascript.listen temp_conn "upload-rebase-collect"
           (fun r -> reports := r :: !reports)
       in
-      (try
+      let replay_succeeded =
+        try
          Db_tx.with_temp_conn_cleanup temp_conn lid (fun () ->
-             let items = tx_items_of local_tx.tx in
              let ops =
                Outliner_op_construct.canonicalize_insert_ops
-                 (Conn.db temp_conn) items forward_ops
-               |> List.map (recover_legacy_insert_page (lazy (insert_pages_by_uuid items)))
+                 (Conn.db temp_conn) original forward_ops
+               |> List.map (recover_legacy_insert_page (lazy (insert_pages_by_uuid original)))
              in
              let rec replay = function
                | [] -> ()
@@ -1534,57 +1556,42 @@ let rebase_pending_entry (repo : string) (conn : conn)
                    (* The buffer save belongs to the deleted target. The
                       template can still place its independent copies. *)
                    replay rest
+               | save :: rest when deleted_settled_save (Conn.db temp_conn) save ->
+                   (* This save has no pending datoms and the confirmed
+                      graph no longer has its block. Replay the tail. *)
+                   replay rest
                | op :: rest ->
                   ignore
                     (replay_canonical_outliner_op temp_conn op ~repo
                        (Sync_state.rebase_base_db repo));
                    replay rest
              in
-             replay ops)
-       with e ->
-         (match e with
-          | e when expected_stale_rebase_error e ->
-              (* Keep the original payload for the strict upload pass
-                 to mark failed; independent entries can still upload. *)
-              invalid_op := true
-          | _ -> raise e));
-      if !invalid_op then false
-      else (
-      let datoms =
-        List.concat_map
-          (fun (r : tx_report) -> r.tx_data)
-          (List.rev !reports)
+             replay ops);
+         true
+        with e when expected_stale_rebase_error e ->
+          (* Keep the original payload for the strict upload pass
+             to mark failed; independent entries can still upload. *)
+          false
       in
-      match datoms with
-      | [] ->
-          (* the op replayed cleanly but produced no datoms — the
-             target state already holds on the new base (e.g. a move
-             already satisfied). The stored tx still carries the stale
-             resolution; empty it so the entry drops benignly instead
-             of shipping dangling refs *)
-          (try
-             Sync_client_op.update_local_tx_resolved repo local_tx.tx_id
-               (Wire.Array []);
-             true
-           with e ->
-             Worker_log.warn "db-sync/upload-rebase-failed"
-               [ "repo", repo; "tx-id", local_tx.tx_id
-               ; "error", Printexc.to_string e ];
-             false)
-      | _ ->
-          let resolved =
-            normalize_tx_data (Conn.db temp_conn) db datoms
-            |> exclude_settled_rebase_items repo db local_tx
-          in
-          (try
-             Sync_client_op.update_local_tx_resolved repo local_tx.tx_id
-               (Wire.Array resolved);
-             true
-           with e ->
-             Worker_log.warn "db-sync/upload-rebase-failed"
-               [ "repo", repo; "tx-id", local_tx.tx_id
-               ; "error", Printexc.to_string e ];
-             false)))
+      if not replay_succeeded then false
+      else
+        let datoms =
+          List.concat_map (fun (r : tx_report) -> r.tx_data) (List.rev !reports) in
+        let resolved = normalize_tx_data (Conn.db temp_conn) db datoms in
+        let resolved =
+          match resolved with
+          | [] -> []
+          | _ ->
+              (match Lazy.force remaining with
+               | Some remaining -> exclude_settled_rebase_items db original remaining resolved
+               | None -> resolved) in
+        try
+          Sync_client_op.update_local_tx_resolved repo local_tx.tx_id (Wire.Array resolved);
+          true
+        with e ->
+          Worker_log.warn "db-sync/upload-rebase-failed"
+            [ "repo", repo; "tx-id", local_tx.tx_id; "error", Printexc.to_string e ];
+          false)
 
 let () =
   Sync_apply.rebase_pending_entry_fn :=

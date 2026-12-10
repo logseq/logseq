@@ -8643,7 +8643,7 @@ let test_reopen_after_lost_fragment_ack outcome () =
                      (Db_sync_checksum.recompute_checksum (Conn.db server))
                      (Db_sync_checksum.recompute_checksum (Conn.db display))))))
 
-let test_fragment_rebase_preserves_later_remote_edit ~committed () =
+let test_fragment_rebase_preserves_later_remote_edit outcome () =
   with_remote_upload (fun display confirmed server client sent parent edited target _ ->
       let edited_uuid = ent_block_uuid edited and target_uuid = ent_block_uuid target in
       let copied_uuid = fresh_uuid () in
@@ -8700,7 +8700,7 @@ let test_fragment_rebase_preserves_later_remote_edit ~committed () =
           check "the title uses a distinct fragment UUID"
             (wire_get_str "tx-id" title_fragment <> Some pending.tx_id);
           let t, accepted =
-            if committed then
+            if outcome <> Not_committed then
               let row = journal_uploaded_entry server 1 title_fragment in
               Alcotest.(check (option string)) "the first fragment saves the local title"
                 (Some "Local title") (title server edited_uuid);
@@ -8709,27 +8709,106 @@ let test_fragment_rebase_preserves_later_remote_edit ~committed () =
           check "the paste is still unsent" (ent_by_block_uuid (Conn.db server) copied_uuid = None);
           (* Disconnect with no reply. The journal distinguishes an
              acceptance from an upload that never committed. *)
-          let later = journal (t + 1) "save-block" [ title_change edited_uuid "Later remote title" ] in
+          let later =
+            match outcome with
+            | Committed_then_deleted ->
+                journal (t + 1) "delete-blocks" [ db_retract_entity (entity_ref edited_uuid) ]
+            | Committed_then_edited | Not_committed ->
+                journal (t + 1) "save-block" [ title_change edited_uuid "Later remote title" ] in
           let deletion = journal (t + 2) "delete-blocks" [ db_retract_entity (entity_ref target_uuid) ] in
           let reopened, resumed = sent_client () in
           Sync_apply.max_upload_request_datoms := limit;
           pull_journal reopened (t + 2) (accepted @ [ later; deletion ]);
           await_task !(reopened.send_queue);
-          Alcotest.(check (option string)) "the projection keeps the later title"
-            (Some "Later remote title") (title display edited_uuid);
+          let remote_title =
+            if outcome = Committed_then_deleted then None else Some "Later remote title" in
+          Alcotest.(check (option string)) "the projection catches up with the remote edit"
+            remote_title (title display edited_uuid);
           await_unit (Sync_apply.flush_pending test_repo reopened);
           let entry =
             match !resumed with
             | [ message ] -> payload_tx_entry message
             | _ -> Alcotest.fail "the rebased paste must remain uploadable" in
           ack_journal reopened (t + 2) (t + 3) [ journal_uploaded_entry server (t + 3) entry ];
+          let expected_title =
+            if outcome = Not_committed then Some "Local title" else remote_title in
           Alcotest.(check (option string)) "the rebased tail saves the title only if it never committed"
-            (Some (if committed then "Later remote title" else "Local title")) (title server edited_uuid);
+            expected_title (title server edited_uuid);
           Alcotest.(check (option string)) "the paste survives the deleted destination"
             (Some "Pasted content") (title server copied_uuid);
           let pasted = Option.get (ent_by_block_uuid (Conn.db server) copied_uuid) in
           check "paste uses the surviving ancestor"
             (Option.map ent_block_uuid (Ldb.ref_ent pasted "block/parent") = Some (ent_block_uuid parent))))
+
+let test_fragment_rebase_keeps_committed_creation_deleted () =
+  with_remote_upload (fun display confirmed server client sent parent host target _ ->
+      let first_uuid = fresh_uuid () and second_uuid = fresh_uuid () in
+      let target_uuid = ent_block_uuid target in
+      let entity_ref uuid = block_uuid_lookup (Wire.Uuid uuid) in
+      let find conn uuid = ent_by_block_uuid (Conn.db conn) uuid in
+      let insert target blocks opts =
+        Outliner_op_construct.op_entry "insert-blocks"
+          [ Wire.Array (List.map (fun (uuid, title) -> wire_map
+              [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ]) blocks)
+          ; Wire.Uuid target
+          ; wire_map (("keep-uuid?", Wire.Bool true) :: opts) ] in
+      List.iter (fun conn ->
+          ignore (Datascript.transact_conn conn ~tx_meta:[ "rtc-tx?", Bool true ]
+            [ Add (Lookup_ref ("block/uuid", Uuid target_uuid), "block/title", String "") ]))
+        [ display; confirmed; server ];
+      ignore (apply_ops display
+        [ insert (ent_block_uuid host) [ first_uuid, "First paste" ] []
+        ; insert target_uuid
+            [ fresh_uuid (), "Replacement"; second_uuid, "Independent paste" ]
+            [ "sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true ] ]
+        (local_tx_meta_with_outliner_op "paste"));
+      let pending = match Sync_apply.pending_tx_rows test_repo () with
+        | [ pending ] -> pending
+        | _ -> Alcotest.fail "the pastes must share one outbox row" in
+      let items = Sync_apply.tx_items_of pending.tx in
+      let first_items, remaining =
+        List.partition (fun item ->
+            Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.tx_item_entity item)
+            = Some first_uuid) items in
+      check "the two paste operations create distinct blocks"
+        (first_items <> [] && remaining <> [] && find display second_uuid <> None);
+      (* Keep these independent groups in the order in which the edits ran. *)
+      Sqlite.exec (Sync_state.client_ops_conn test_repo)
+        ~sql:"update client_ops set normalized_tx_data = ? where tx_id = ?"
+        ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array (first_items @ remaining)))
+               ; Sqlite.Text pending.tx_id |];
+      let old_limit = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := old_limit) (fun () ->
+          Sync_apply.max_upload_request_datoms := List.length first_items;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let first_entry = payload_tx_entry (List.hd !sent) in
+          check "the creation is its own upload fragment"
+            (wire_get_str "tx-id" first_entry <> Some pending.tx_id);
+          let first_row = journal_uploaded_entry server 1 first_entry in
+          check "only the first paste has reached the server"
+            (find server first_uuid <> None && find server second_uuid = None);
+          let deletion = journal_uploaded_entry server 2 (wire_map
+              [ "tx-id", Wire.String (fresh_uuid ())
+              ; "outliner-op", Wire.String "delete-blocks"
+              ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                  (List.map (fun id -> db_retract_entity (entity_ref id)) [ first_uuid; target_uuid ]))) ]) in
+          let reopened, resumed = sent_client () in
+          Sync_apply.max_upload_request_datoms := old_limit;
+          pull_journal reopened 2 [ first_row; deletion ];
+          await_task !(reopened.send_queue);
+          check "the applied journal keeps the first paste deleted" (find confirmed first_uuid = None);
+          let tail = match !resumed with
+            | [ message ] -> payload_tx_entry message
+            | _ -> Alcotest.fail "the independent paste still needs to upload" in
+          ack_journal reopened 2 3 [ journal_uploaded_entry server 3 tail ];
+          check "the first paste is not re-created" (find server first_uuid = None);
+          let pasted = Option.get (find server second_uuid) in
+          check "the independent paste keeps its title and parent"
+            (Ldb.string_value pasted "block/title" = Some "Independent paste"
+             && Option.map ent_block_uuid (Ldb.ref_ent pasted "block/parent") = Some (ent_block_uuid parent));
+          Alcotest.(check string) "the confirmed graph converges"
+            (Db_sync_checksum.recompute_checksum (Conn.db server))
+            (Db_sync_checksum.recompute_checksum (Conn.db confirmed))))
 
 let test_batch_ack_preserves_upload_cycle_drop () =
   with_remote_upload (fun _display confirmed server client sent _parent child1 child2 _c3 ->
@@ -18904,9 +18983,13 @@ let () =
         ; Alcotest.test_case "deleted-confirmed-fragment-keeps-unsent-tail" `Quick
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
         ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
-            (test_fragment_rebase_preserves_later_remote_edit ~committed:true)
+            (test_fragment_rebase_preserves_later_remote_edit Committed_then_edited)
         ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick
-            (test_fragment_rebase_preserves_later_remote_edit ~committed:false)
+            (test_fragment_rebase_preserves_later_remote_edit Not_committed)
+        ; Alcotest.test_case "fragment-rebase-survives-deletion-of-saved-block" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit Committed_then_deleted)
+        ; Alcotest.test_case "fragment-rebase-keeps-committed-creation-deleted" `Quick
+            test_fragment_rebase_keeps_committed_creation_deleted
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo
         ; Alcotest.test_case "journal-catchup-does-not-wait-for-title-download" `Quick
