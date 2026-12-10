@@ -98,6 +98,24 @@ let has_class db eid ident =
   | Some class_id ->
     values db eid "block/tags" |> List.exists (function Ref value -> value = class_id | _ -> false)
 
+let truthy_attr db eid attr =
+  match first_value db eid attr with
+  | Some (Bool true) -> true
+  | Some (Int64 value) -> Int64.compare value Int64.zero <> 0
+  | Some (Float value) -> value <> 0.
+  | Some (String value) -> value <> ""
+  | _ -> false
+
+let has_deleted_marker db eid = Option.is_some (first_value db eid "logseq.property/deleted-at")
+
+let rec hidden_entity ?(depth=0) db eid =
+  depth <= 64
+  && (truthy_attr db eid "logseq.property/hide?"
+      || has_deleted_marker db eid
+      || (match ref_attr db eid "block/parent" with
+          | Some parent -> hidden_entity ~depth:(depth + 1) db parent
+          | None -> false))
+
 let asset_entity db eid = Option.is_some (string_attr db eid "logseq.property.asset/type")
 let property_entity db eid = has_class db eid "logseq.class/Property"
 let tag_entity db eid = has_class db eid "logseq.class/Tag"
@@ -134,7 +152,7 @@ let rec block_json ?(children=false) db depth eid =
   let child_values =
     if children && depth < 32 then
       reverse_refs db "block/parent" eid
-      |> List.filter (fun child -> uuid_attr db child "block/uuid" <> None)
+      |> List.filter (fun child -> uuid_attr db child "block/uuid" <> None && not (hidden_entity db child))
       |> sort_entities db
       |> List.map (block_json ~children:true db (depth + 1))
     else []
@@ -143,14 +161,33 @@ let rec block_json ?(children=false) db depth eid =
   "{" ^ String.concat "," (List.map (fun (key, value) -> json_string key ^ ":" ^ value) fields) ^ "}"
 
 and sort_entities db entities =
-  let key eid =
-    (Option.value ~default:"" (string_attr db eid "block/order"),
-     String.lowercase_ascii (Option.value ~default:"" (string_attr db eid "block/title")),
-     Option.value ~default:"" (uuid_attr db eid "block/uuid"))
-  in
+  let key eid = semantic_sort_key db eid in
   List.stable_sort (fun left right -> compare (key left) (key right)) entities
 
+and semantic_sort_key db eid =
+  let primary =
+    match string_attr db eid "block/order" with
+    | Some order -> order
+    | None -> String.lowercase_ascii (Option.value ~default:"" (string_attr db eid "block/title"))
+  in
+  primary, Option.value ~default:"" (uuid_attr db eid "block/uuid")
+
 let json_list values = "[" ^ String.concat "," values ^ "]"
+
+let semantic_sort_key_json db eid =
+  let primary, uuid = semantic_sort_key db eid in
+  "[" ^ json_string primary ^ "," ^ json_string uuid ^ "]"
+
+let decode_sort_cursor raw =
+  try
+    let decoded = Node_buffer.to_string (Node_buffer.from_base64_string raw) in
+    match Js.Json.decodeArray (Js.Json.parseExn decoded) with
+    | Some values when Array.length values = 2 ->
+      (match Js.Json.decodeString values.(0), Js.Json.decodeString values.(1) with
+       | Some primary, Some uuid -> Some (primary, uuid)
+       | _ -> None)
+    | _ -> None
+  with _ -> None
 
 let paginated_json db target key entities json_of =
   let limit =
@@ -178,30 +215,30 @@ let paginated_json db target key entities json_of =
         | Some cutoff -> (match number_attr db eid "block/updated-at" with Some value -> value > float_of_int cutoff | None -> false)
         | None -> true)
   in
-  let cursor =
-    match query_param target "cursor" with
-    | None -> Some 0
-    | Some raw ->
-      (try
-         let decoded = Node_buffer.to_string (Node_buffer.from_base64_string raw) in
-         match int_of_string_opt decoded with
-         | Some index when index >= 0 -> Some index
-         | _ -> None
-       with _ -> None)
-  in
-  match limit, cursor with
-  | None, _ -> error_response 400 "invalid limit"
-  | _, None -> error_response 400 "invalid cursor"
+  let raw_cursor = query_param target "cursor" in
+  let cursor = match raw_cursor with Some raw -> decode_sort_cursor raw | None -> None in
+  match limit with
+  | None -> error_response 400 "invalid limit"
+  | _ when raw_cursor <> None && cursor = None -> error_response 400 "invalid cursor"
   | _ when not (valid_time (query_param target "created-after") && valid_time (query_param target "updated-after")) ->
     error_response 400 "invalid time filter"
-  | Some limit, Some cursor ->
+  | Some limit ->
     let items = entities |> List.filter after_time_filters |> sort_entities db in
-    let rec drop n values = if n <= 0 then values else match values with [] -> [] | _ :: rest -> drop (n - 1) rest in
-    let remaining = drop cursor items in
-    let selected = List.filteri (fun index _ -> index < limit) remaining in
-    let more = List.length remaining > limit in
-    let next_cursor = if more then ",\"next-cursor\":" ^ json_string (Node_buffer.to_base64 (Node_buffer.from_string (string_of_int (cursor + limit)))) else "" in
-    response 200 ("{" ^ json_string key ^ ":" ^ json_list (List.map json_of selected) ^ next_cursor ^ "}")
+    let remaining =
+      match cursor with
+      | None -> items
+      | Some cursor -> List.filter (fun eid -> compare (semantic_sort_key db eid) cursor > 0) items
+    in
+    let selected = List.filteri (fun index _ -> index <= limit) remaining in
+    let more = List.length selected > limit in
+    let page = List.filteri (fun index _ -> index < limit) selected in
+    let next_cursor =
+      if more && page <> [] then
+        let last = List.nth page (List.length page - 1) in
+        ",\"next-cursor\":" ^ json_string (Node_buffer.to_base64 (Node_buffer.from_string (semantic_sort_key_json db last)))
+      else ""
+    in
+    response 200 ("{" ^ json_string key ^ ":" ^ json_list (List.map json_of page) ^ next_cursor ^ "}")
 
 let tag_json db eid =
   "{"
@@ -453,9 +490,87 @@ let object_of_json value =
   | Js.Json.JSONObject object_ -> Some object_
   | _ -> None
 
-let child_order existing =
-  string_of_int (List.length existing + 1) ^ "-semantic"
+let child_order_bounds db parent prepend =
+  let children = reverse_refs db "block/parent" parent |> sort_entities db in
+  if prepend then
+    None, (match children with child :: _ -> string_attr db child "block/order" | [] -> None)
+  else
+    (match List.rev children with child :: _ -> string_attr db child "block/order" | [] -> None), None
 
+let insertion_orders count start finish =
+  Logseq_db_sync_server.Order_key.generate_n_keys_between start finish count
+
+let valid_uuid_string value =
+  let hex char = (char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F') in
+  let length = String.length value in
+  length = 36
+  && List.for_all (fun index -> value.[index] = '-') [ 8; 13; 18; 23 ]
+  && String.to_seq value
+     |> Seq.mapi (fun index char -> index, char)
+     |> Seq.for_all (fun (index, char) -> List.mem index [ 8; 13; 18; 23 ] || hex char)
+
+let tree_node_uuid value =
+  match object_string value "uuid" with
+  | Some uuid when valid_uuid_string uuid -> Some (String.lowercase_ascii uuid)
+  | _ -> None
+
+let block_page_uuid db target =
+  match ref_attr db target "block/page" with
+  | Some page -> uuid_attr db page "block/uuid"
+  | None -> if page_entity db target then uuid_attr db target "block/uuid" else None
+
+let rec build_tree_ops db parent_uuid parent_eid page_uuid nodes prepend =
+  let count = List.length nodes in
+  let start, finish = (match parent_eid with Some eid -> child_order_bounds db eid prepend | None -> None, None) in
+  let orders = insertion_orders count start finish in
+  let rec loop nodes orders ops outputs =
+    match nodes, orders with
+    | [], [] -> Some (List.rev ops, List.rev outputs)
+    | node :: rest_nodes, order :: rest_orders ->
+      (match object_of_json node with
+       | Some object_ ->
+         (match object_string object_ "title" with
+          | Some title when title <> "" ->
+            let uuid = Option.value ~default:(Index_store.random_uuid ()) (tree_node_uuid object_) in
+            let existing = lookup_uuid db uuid in
+            let existing_valid =
+              match existing with
+              | None -> true
+              | Some eid ->
+                (match ref_attr db eid "block/parent" with
+                 | Some existing_parent -> uuid_attr db existing_parent "block/uuid" = Some parent_uuid
+                 | None -> false)
+            in
+            if not existing_valid then None
+            else begin
+              let ops =
+                match existing with
+                | Some _ -> ops
+                | None -> block_entity_tx uuid title page_uuid (Some parent_uuid) order :: ops
+              in
+              let child_nodes =
+                match Js.Dict.get object_ "children" with
+                | Some value -> (match Js.Json.decodeArray value with Some values -> Array.to_list values | None -> [])
+                | None -> []
+              in
+              let child_result =
+                if child_nodes = [] then Some ([], [])
+                else
+                  let child_eid = existing in
+                  build_tree_ops db uuid child_eid page_uuid child_nodes false
+              in
+              match child_result with
+              | None -> None
+              | Some (child_ops, child_outputs) ->
+                let children_json = if child_outputs = [] then "" else ",\"children\":[" ^ String.concat "," child_outputs ^ "]" in
+                let output = "{\"uuid\":" ^ json_string uuid ^ ",\"title\":" ^ json_string title ^ children_json ^ "}" in
+                loop rest_nodes rest_orders (List.rev child_ops @ ops) (output :: outputs)
+            end
+          | _ -> None)
+       | None -> None)
+    | _ -> None
+  in
+  loop nodes orders [] []
 
 let rec subtree db root =
   let children = reverse_refs db "block/parent" root in
@@ -468,6 +583,112 @@ let delete_ops_for db eid =
     List.map (fun target -> RetractEntity (Entity_id target)) all
   else [ RetractEntity (Entity_id eid) ]
 
+
+let sorted_children db parent = reverse_refs db "block/parent" parent |> sort_entities db
+
+let sibling_boundary db target before =
+  match ref_attr db target "block/parent" with
+  | None -> None
+  | Some parent ->
+    let children = sorted_children db parent in
+    let rec find left = function
+      | [] -> None
+      | child :: rest ->
+        if child = target then
+          let right = match rest with next :: _ -> Some next | [] -> None in
+          Some (parent, left, right)
+        else find (Some child) rest
+    in
+    (match find None children with
+     | None -> None
+     | Some (parent, left, right) ->
+       if before then
+         Some (parent, (match left with Some left -> string_attr db left "block/order" | None -> None), string_attr db target "block/order")
+       else
+         Some (parent, string_attr db target "block/order", (match right with Some right -> string_attr db right "block/order" | None -> None)))
+
+let child_boundary db target last =
+  let children = sorted_children db target in
+  if last then
+    (match List.rev children with
+     | child :: _ -> Some (target, string_attr db child "block/order", None)
+     | [] -> Some (target, None, None))
+  else
+    (match children with
+     | child :: _ -> Some (target, None, string_attr db child "block/order")
+     | [] -> Some (target, None, None))
+
+let descendant_or_self db root target =
+  let rec loop current depth =
+    depth <= 64
+    && (current = root
+        || (match ref_attr db current "block/parent" with
+            | Some parent -> loop parent (depth + 1)
+            | None -> false))
+  in
+  loop target 0
+
+let rec descendant_page_ops db root page =
+  reverse_refs db "block/parent" root
+  |> List.concat_map (fun child ->
+       (if page_entity db child then [] else [ Add (Entity_id child, "block/page", Ref page) ])
+       @ descendant_page_ops db child page)
+
+let move_ops db blocks target position =
+  if blocks = [] || List.exists (fun block -> block = target) blocks then None
+  else if List.exists (fun block -> descendant_or_self db block target) blocks then None
+  else
+    let boundary =
+      match position with
+      | "before" -> sibling_boundary db target true
+      | "after" -> sibling_boundary db target false
+      | "first-child" -> child_boundary db target false
+      | "last-child" -> child_boundary db target true
+      | _ -> None
+    in
+    match boundary with
+    | None -> None
+    | Some (parent, start, finish) ->
+      let target_page =
+        match ref_attr db parent "block/page" with
+        | Some page -> Some page
+        | None -> if page_entity db parent then Some parent else None
+      in
+      let orders = insertion_orders (List.length blocks) start finish in
+      let ops =
+        List.concat_map
+          (fun (block, order) ->
+             let base =
+               [ Add (Entity_id block, "block/parent", Ref parent)
+               ; Add (Entity_id block, "block/order", String order)
+               ; Add (Entity_id block, "block/updated-at", Int64 (now_ms ()))
+               ]
+             in
+             let base =
+               match target_page, page_entity db block with
+               | Some page, false -> base @ [ Add (Entity_id block, "block/page", Ref page) ]
+               | _ -> base
+             in
+             let descendants =
+               match target_page with
+               | Some page -> descendant_page_ops db block page
+               | None -> []
+             in
+             base @ descendants)
+          (List.combine blocks orders)
+      in
+      Some ops
+
+let object_string_array object_ key =
+  match Js.Dict.get object_ key with
+  | Some value ->
+    (match Js.Json.decodeArray value with
+     | Some values ->
+       let converted = Array.to_list values |> List.filter_map Js.Json.decodeString in
+       if List.length converted = Array.length values then Some converted else None
+     | None -> None)
+  | None -> None
+
 let handle_graph_requests registry store conn broadcast claims graph_id segments target request =
   let db = Datascript.conn_db conn in
   let require_uuid value =
@@ -477,7 +698,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   in
   match request.Node_http.http_method, segments with
   | "GET", [ "pages" ] ->
-    paginated_json db target "blocks" (entity_ids db |> List.filter (page_entity db)) (block_json db 0)
+    paginated_json db target "blocks" (entity_ids db |> List.filter (fun eid -> page_entity db eid && not (hidden_entity db eid))) (block_json db 0)
   | "POST", [ "pages" ] ->
     (match object_of_body request with
      | Some object_ ->
@@ -487,7 +708,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | None -> error_response 400 "invalid body")
   | "GET", [ "pages"; page_id ] ->
     (match require_uuid page_id with
-     | Some eid when page_entity db eid -> response 200 (block_json db 0 eid)
+     | Some eid when page_entity db eid && not (hidden_entity db eid) -> response 200 (block_json db 0 eid)
      | _ -> error_response 404 "not found")
   | "PATCH", [ "pages"; page_id ] | "PATCH", [ "blocks"; page_id ] ->
     (match require_uuid page_id, object_of_body request with
@@ -510,17 +731,60 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | None -> error_response 404 "not found")
   | "GET", [ "blocks"; block_id ] ->
     (match require_uuid block_id with
-     | Some eid -> response 200 (block_json db 0 eid)
-     | None -> error_response 404 "not found")
+     | Some eid when not (hidden_entity db eid) -> response 200 (block_json db 0 eid)
+     | _ -> error_response 404 "not found")
   | "GET", [ "pages"; page_id; "blocks" ] ->
     (match require_uuid page_id with
      | Some page when page_entity db page ->
        let roots =
          reverse_refs db "block/page" page
-         |> List.filter (fun eid -> ref_attr db eid "block/parent" = Some page)
+         |> List.filter (fun eid -> ref_attr db eid "block/parent" = Some page && not (hidden_entity db eid))
        in
        paginated_json db target "blocks" roots (fun eid -> block_json ~children:true db 0 eid)
      | _ -> error_response 404 "not found")
+  | "POST", [ "block-moves" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       (match object_string_array object_ "block-ids", object_string object_ "target-id", object_string object_ "position" with
+        | Some block_ids, Some target_id, Some position when block_ids <> [] ->
+          let blocks = List.filter_map require_uuid block_ids in
+          let unique_count = List.length (unique blocks) in
+          (match require_uuid target_id with
+           | Some target when List.length blocks = List.length block_ids && unique_count = List.length blocks ->
+             (match move_ops db blocks target position with
+              | Some ops ->
+                (match apply_ops store broadcast ops "move-blocks" with
+                 | None ->
+                   let uuids = List.filter_map (fun block -> uuid_attr db block "block/uuid") blocks in
+                   response 200 ("{\"uuids\":" ^ json_list (List.map json_string uuids) ^ ",\"moved\":true}")
+                 | Some message -> error_response 400 message)
+              | None -> error_response 400 "invalid blocks, target, or position")
+           | _ -> error_response 400 "invalid blocks, target, or position")
+        | _ -> error_response 400 "invalid blocks, target, or position")
+     | None -> error_response 400 "invalid body")
+  | "POST", [ "block-trees" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       (match object_string object_ "target-id" with
+        | Some target_id ->
+          (match require_uuid target_id with
+           | Some target ->
+             let nodes = match Js.Dict.get object_ "blocks" with Some value -> Js.Json.decodeArray value | None -> None in
+             let position = match object_string object_ "position" with Some value -> value | None -> "append" in
+             (match nodes with
+              | Some values when Array.length values > 0 && (position = "append" || position = "prepend") ->
+                let target_uuid = Option.value ~default:"" (uuid_attr db target "block/uuid") in
+                let page_uuid = block_page_uuid db target in
+                (match build_tree_ops db target_uuid (Some target) page_uuid (Array.to_list values) (position = "prepend") with
+                 | Some (ops, outputs) ->
+                   (match apply_ops store broadcast ops "insert-block-tree" with
+                    | None -> response 201 ("{\"blocks\":" ^ json_list outputs ^ "}")
+                    | Some message -> error_response 400 message)
+                 | None -> error_response 400 "invalid target or blocks")
+              | _ -> error_response 400 "invalid target or blocks")
+           | None -> error_response 400 "invalid target or blocks")
+        | None -> error_response 400 "invalid target or blocks")
+     | None -> error_response 400 "invalid body")
   | "POST", [ "blocks"; block_id; "children" ] ->
     (match require_uuid block_id, object_of_body request with
      | Some parent, Some object_ ->
@@ -529,39 +793,21 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
          | Some value -> Js.Json.decodeArray value
          | None -> None
        in
+       let position = match object_string object_ "position" with Some value -> value | None -> "append" in
        (match nodes with
-        | Some values when Array.length values > 0 ->
-          let ops = ref [] in
-          let outputs = ref [] in
-          let failed = ref false in
-          Array.iter
-            (fun value ->
-               if not !failed then
-                 match object_of_json value with
-                 | Some object_ ->
-                   (match object_string object_ "title" with
-                    | Some title when title <> "" ->
-                      let uuid = Index_store.random_uuid () in
-                      let page_uuid =
-                        match ref_attr db parent "block/page" with
-                        | Some page -> uuid_attr db page "block/uuid"
-                        | None -> if page_entity db parent then uuid_attr db parent "block/uuid" else None
-                      in
-                      let parent_uuid = uuid_attr db parent "block/uuid" in
-                      let existing = reverse_refs db "block/parent" parent in
-                      ops := !ops @ [ block_entity_tx uuid title page_uuid parent_uuid (child_order existing) ];
-                      outputs := !outputs @ [ "{\"uuid\":" ^ json_string uuid ^ ",\"title\":" ^ json_string title ^ "}" ]
-                    | _ -> failed := true)
-                 | None -> failed := true)
-            values;
-          if !failed then error_response 400 "invalid blocks"
-          else
-            (match apply_ops store broadcast !ops "semantic-insert-children" with
-             | None -> response 201 ("{\"blocks\":" ^ json_list !outputs ^ "}")
-             | Some message -> error_response 400 message)
-        | _ -> error_response 400 "invalid blocks")
+        | Some values when Array.length values > 0 && (position = "append" || position = "prepend") ->
+          let parent_uuid = Option.value ~default:"" (uuid_attr db parent "block/uuid") in
+          let page_uuid = block_page_uuid db parent in
+          (match build_tree_ops db parent_uuid (Some parent) page_uuid (Array.to_list values) (position = "prepend") with
+           | Some (ops, outputs) ->
+             (match apply_ops store broadcast ops "semantic-insert-children" with
+              | None -> response 201 ("{\"blocks\":" ^ json_list outputs ^ "}")
+              | Some message -> error_response 400 message)
+           | None -> error_response 400 "invalid target, position, or blocks")
+        | _ -> error_response 400 "invalid target, position, or blocks")
      | None, _ -> error_response 404 "not found"
      | _ -> error_response 400 "invalid body")
+
   | "PUT", [ "blocks"; block_id; "properties"; property_id ] ->
     (match require_uuid block_id, resolve_property db property_id, object_of_body request with
      | Some block, Some property_ident, Some object_ ->
@@ -603,7 +849,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | None -> error_response 400 "invalid body")
   | "GET", [ "tags"; tag_id ] ->
     (match require_uuid tag_id with
-     | Some eid when tag_entity db eid -> response 200 (tag_json db eid)
+     | Some eid when tag_entity db eid && not (hidden_entity db eid) -> response 200 (tag_json db eid)
      | _ -> error_response 404 "not found")
   | "PATCH", [ "tags"; tag_id ] ->
     (match require_uuid tag_id, object_of_body request with
@@ -625,10 +871,10 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | _ -> error_response 404 "not found")
   | "GET", [ "tags"; tag_id; "objects" ] ->
     (match require_uuid tag_id with
-     | Some tag when tag_entity db tag -> paginated_json db target "objects" (reverse_refs db "block/tags" tag) (block_json db 0)
+     | Some tag when tag_entity db tag -> paginated_json db target "objects" (reverse_refs db "block/tags" tag |> List.filter (fun eid -> not (hidden_entity db eid))) (block_json db 0)
      | _ -> error_response 404 "not found")
   | "GET", [ "tags" ] ->
-    paginated_json db target "tags" (entity_ids db |> List.filter (tag_entity db)) (tag_json db)
+    paginated_json db target "tags" (entity_ids db |> List.filter (fun eid -> tag_entity db eid && not (hidden_entity db eid))) (tag_json db)
   | "POST", [ "properties" ] ->
     (match object_of_body request with
      | Some object_ ->
@@ -646,7 +892,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | None -> error_response 400 "invalid body")
   | "GET", [ "properties"; property_id ] ->
     (match resolve_entity_selector db property_id with
-     | Some eid when property_entity db eid -> response 200 (property_json db eid)
+     | Some eid when property_entity db eid && not (hidden_entity db eid) -> response 200 (property_json db eid)
      | _ -> error_response 404 "not found")
   | "PATCH", [ "properties"; property_id ] ->
     (match resolve_entity_selector db property_id, object_of_body request with
@@ -681,11 +927,11 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
         | Some message -> error_response 400 message)
      | _ -> error_response 404 "not found")
   | "GET", [ "properties" ] ->
-    paginated_json db target "properties" (entity_ids db |> List.filter (property_entity db)) (property_json db)
+    paginated_json db target "properties" (entity_ids db |> List.filter (fun eid -> property_entity db eid && not (hidden_entity db eid))) (property_json db)
   | "GET", [ "assets" ] ->
-    paginated_json db target "assets" (entity_ids db |> List.filter (asset_entity db)) (asset_json db)
+    paginated_json db target "assets" (entity_ids db |> List.filter (fun eid -> asset_entity db eid && not (hidden_entity db eid))) (asset_json db)
   | "GET", [ "tasks" ] ->
-    paginated_json db target "tasks" (entity_ids db |> List.filter (fun eid -> has_class db eid "logseq.class/Task")) (block_json db 0)
+    paginated_json db target "tasks" (entity_ids db |> List.filter (fun eid -> has_class db eid "logseq.class/Task" && not (hidden_entity db eid))) (block_json db 0)
   | "GET", [ "search" ] ->
     (match query_param target "q" with
      | Some query when query <> "" ->
@@ -693,9 +939,10 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
        let matches =
          entity_ids db
          |> List.filter (fun eid ->
-              match string_attr db eid "block/title" with
-              | Some title -> Graph_store.string_contains (String.lowercase_ascii title) needle
-              | None -> false)
+              (not (hidden_entity db eid))
+              && (match string_attr db eid "block/title" with
+                  | Some title -> Graph_store.string_contains (String.lowercase_ascii title) needle
+                  | None -> false))
        in
        paginated_json db target "results" matches (fun eid ->
          let base = block_json db 0 eid in

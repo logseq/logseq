@@ -70,4 +70,7 @@ let () =
   test_deterministic_rejection ();
   test_snapshot_rejects_new_batches ();
   test_random_contract ();
-  print_endline "sync order machine tests passed"
+  print_endline "sync order machine tests passed";
+  Order_key_contract.test_fixed_vectors ();
+  Order_key_contract.test_generated_sequences ();
+  print_endline "fractional order key tests passed"

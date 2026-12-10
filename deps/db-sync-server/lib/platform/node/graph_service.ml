@@ -181,22 +181,26 @@ let checksum_diagnostics_response graph =
     |> List.fold_left (fun acc eid -> if List.mem eid acc then acc else eid :: acc) []
     |> List.rev
   in
+  let field_name attr =
+    match String.rindex_opt attr '/' with
+    | Some index -> String.sub attr (index + 1) (String.length attr - index - 1)
+    | None -> attr
+  in
   let block_json eid =
     let field attr =
-      match diagnostic_first_value db eid attr with
-      | Some value -> [ json_field attr (diagnostic_value_json db value) ]
-      | None -> []
+      json_field (field_name attr)
+        (match diagnostic_first_value db eid attr with
+         | Some value -> diagnostic_value_json db value
+         | None -> "null")
     in
     "{"
     ^ String.concat ","
-        (List.concat
-           [ field "block/uuid"
-           ; field "block/parent"
-           ; field "block/page"
-           ; field "block/order"
-           ; (if e2ee then [] else field "block/title")
-           ; (if e2ee then [] else field "block/name")
-           ])
+        ([ field "block/uuid"
+         ; field "block/parent"
+         ; field "block/page"
+         ; field "block/order"
+         ]
+         @ (if e2ee then [] else [ field "block/title"; field "block/name" ]))
     ^ "}"
   in
   let blocks =
@@ -213,7 +217,7 @@ let checksum_diagnostics_response graph =
      ^ String.concat ","
          [ json_field "checksum" (json_string (Checksum.recompute db))
          ; json_field "e2ee?" (if e2ee then "true" else "false")
-         ; json_field "attrs" ("[" ^ String.concat "," (List.map json_string (List.sort compare attrs)) ^ "]")
+         ; json_field "attrs" ("[" ^ String.concat "," (List.map json_string (List.sort compare (List.map field_name attrs))) ^ "]")
          ; json_field "blocks" ("[" ^ String.concat "," blocks ^ "]")
          ]
      ^ "}")
@@ -1111,6 +1115,16 @@ let handle_assets registry request =
        | _ -> error_response 405 "method not allowed")
 
 
+let scope_allowed claims required =
+  match claims.Auth.scope with
+  | None -> false
+  | Some scope -> List.mem required (String.split_on_char ' ' scope |> List.filter (fun value -> value <> ""))
+
+let semantic_required_scope http_method =
+  match http_method with
+  | "GET" -> "logseq/read"
+  | _ -> "logseq/write"
+
 let handle_semantic_surface registry request =
   let path = path_of_target request.Node_http.target in
   if not (String.length path >= 14 && String.sub path 0 14 = "/api/v1/graphs") then None
@@ -1121,6 +1135,8 @@ let handle_semantic_surface registry request =
       let parts = String.split_on_char '/' path |> List.filter (fun value -> value <> "") in
       (match parts with
        | [ "api"; "v1"; "graphs" ] when request.http_method = "GET" ->
+         if not (scope_allowed claims "logseq/read") then Some (error_response 403 "insufficient scope")
+         else
          let graphs =
            Index_store.list_graphs registry.index_store user_id
            |> List.filter (fun graph ->
@@ -1137,7 +1153,9 @@ let handle_semantic_surface registry request =
          in
          Some (json_response 200 ("{\"graphs\":[" ^ String.concat "," (List.map graph_json graphs) ^ "]}"))
        | "api" :: "v1" :: "graphs" :: graph_id :: _ ->
-         if (match claims.pat_graph_id with Some allowed -> allowed <> graph_id | None -> false) then
+         if not (scope_allowed claims (semantic_required_scope request.http_method)) then
+           Some (error_response 403 "insufficient scope")
+         else if (match claims.pat_graph_id with Some allowed -> allowed <> graph_id | None -> false) then
            Some (error_response 403 "forbidden")
          else if not (Index_store.has_access registry.index_store graph_id user_id) then
            Some (error_response 403 "forbidden")

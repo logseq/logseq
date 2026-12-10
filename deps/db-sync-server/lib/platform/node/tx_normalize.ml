@@ -50,24 +50,193 @@ let resolve_eid db_before db_after retract eid =
     | Some entity -> Some entity
     | None -> eid_tempid db_after eid
 
-let schema_ref_attr db attr =
-  match Datascript.Schema.schema_attr_by_name (Datascript.schema db) attr with
-  | Some schema_attr -> schema_attr.value_type = Some RefType
+let property_ref_attr db attr =
+  match Datascript.entid db "db/ident" (Keyword attr) with
   | None -> false
+  | Some property ->
+    (match first_value db property "db/valueType" with
+     | Some (Keyword "db.type/ref") -> true
+     | _ -> false)
 
-let ref_value_type db_after db_before attr = schema_ref_attr db_after attr || schema_ref_attr db_before attr
+let ref_value_type db_after db_before attr = property_ref_attr db_after attr || property_ref_attr db_before attr
+
+
+let i32 value = Int32.of_int value
+let i32_to_int value = Int32.to_int value
+let i32_add = Int32.add
+let i32_mul = Int32.mul
+let i32_xor = Int32.logxor
+let i32_shift_left = Int32.shift_left
+let i32_shift_right = Int32.shift_right
+let i32_shift_right_logical = Int32.shift_right_logical
+
+let i32_rotate_left value bits =
+  Int32.logor (Int32.shift_left value bits) (Int32.shift_right_logical value (32 - bits))
+
+let murmur3_mix_k1 value =
+  value
+  |> fun value -> i32_mul value (i32 (-862048943))
+  |> fun value -> i32_rotate_left value 15
+  |> fun value -> i32_mul value (i32 461845907)
+
+let murmur3_mix_h1 hash value =
+  i32_xor hash value
+  |> fun hash -> i32_rotate_left hash 13
+  |> fun hash -> i32_add (i32_mul hash (i32 5)) (i32 (-430675100))
+
+let murmur3_fmix hash length =
+  i32_xor hash (i32 length)
+  |> fun hash -> i32_xor hash (i32_shift_right_logical hash 16)
+  |> fun hash -> i32_mul hash (i32 (-2048144789))
+  |> fun hash -> i32_xor hash (i32_shift_right_logical hash 13)
+  |> fun hash -> i32_mul hash (i32 (-1028477387))
+  |> fun hash -> i32_xor hash (i32_shift_right_logical hash 16)
+
+let murmur3_hash_int value =
+  if value = 0 then 0
+  else
+    value
+    |> i32
+    |> murmur3_mix_k1
+    |> murmur3_mix_h1 Int32.zero
+    |> fun hash -> murmur3_fmix hash 4
+    |> i32_to_int
+
+let murmur3_hash_unencoded_chars text =
+  let hash = ref Int32.zero in
+  let index = ref 1 in
+  let length = String.length text in
+  while !index < length do
+    let code = Char.code text.[!index - 1] lor (Char.code text.[!index] lsl 16) in
+    hash := murmur3_mix_h1 !hash (murmur3_mix_k1 (i32 code));
+    index := !index + 2
+  done;
+  if length land 1 = 1 then
+    hash := i32_xor !hash (murmur3_mix_k1 (i32 (Char.code text.[length - 1])));
+  murmur3_fmix !hash (2 * length) |> i32_to_int
+
+let java_string_hash text =
+  let hash = ref Int32.zero in
+  String.iter (fun ch -> hash := i32_add (i32_mul !hash (i32 31)) (i32 (Char.code ch))) text;
+  i32_to_int !hash
+
+let clojure_hash_combine seed hash =
+  i32_xor
+    (i32 seed)
+    (i32_add
+       (i32_add (i32 hash) (i32 (-1640531527)))
+       (i32_add (i32_shift_left (i32 seed) 6) (i32_shift_right (i32 seed) 2)))
+  |> i32_to_int
+
+let split_namespace value =
+  match String.rindex_opt value '/' with
+  | Some index -> String.sub value 0 index, String.sub value (index + 1) (String.length value - index - 1)
+  | None -> "", value
+
+let clojure_symbol_hash symbol =
+  let namespace, name = split_namespace symbol in
+  clojure_hash_combine (murmur3_hash_unencoded_chars name) (java_string_hash namespace)
+
+let clojure_keyword_hash name =
+  i32_add (i32 (clojure_symbol_hash name)) (i32 (-1640531527)) |> i32_to_int
+
+let cljs_hash_number value =
+  let modulus = 2147483647 in
+  let result = value mod modulus in
+  if result < 0 then result + modulus else result
+
+let mix_collection_hash hash_basis count =
+  hash_basis
+  |> i32
+  |> murmur3_mix_k1
+  |> murmur3_mix_h1 Int32.zero
+  |> fun hash -> murmur3_fmix hash count
+  |> i32_to_int
+
+let cljs_hash_string value = murmur3_hash_int (java_string_hash value)
+
+let rec cljs_hash_value = function
+  | Nil -> 0
+  | Bool true -> 1231
+  | Bool false -> 1237
+  | Int64 value -> cljs_hash_number (Int64.to_int value)
+  | Float value -> cljs_hash_number (int_of_float value)
+  | Ref value -> cljs_hash_number value
+  | String value -> cljs_hash_string value
+  | Symbol value -> clojure_symbol_hash value
+  | Keyword value -> clojure_keyword_hash value
+  | Uuid value -> cljs_hash_string value
+  | Instant value -> cljs_hash_number (Int64.to_int value)
+  | List values | Vector values -> cljs_hash_ordered values
+  | Set values ->
+    let count, hash = List.fold_left (fun (count, hash) value -> count + 1, i32_add hash (i32 (cljs_hash_value value))) (0, Int32.zero) values in
+    mix_collection_hash (i32_to_int hash) count
+  | Tuple values ->
+    let count, hash =
+      List.fold_left
+        (fun (count, hash) value ->
+          let value_hash = match value with Some value -> cljs_hash_value value | None -> 0 in
+          count + 1, i32_add (i32_mul (i32 31) hash) (i32 value_hash))
+        (0, i32 1)
+        values
+    in
+    mix_collection_hash (i32_to_int hash) count
+  | Map entries ->
+    let hashes = List.map (fun (key, value) -> cljs_hash_ordered [ key; value ]) entries in
+    let count, hash = List.fold_left (fun (count, hash) value -> count + 1, i32_add hash (i32 value)) (0, Int32.zero) hashes in
+    mix_collection_hash (i32_to_int hash) count
+  | Regex value -> cljs_hash_string value
+  | TxRef -> cljs_hash_string "db/current-tx"
+  | Ref_to _ -> 0
+
+and cljs_hash_ordered values =
+  let count, hash =
+    List.fold_left
+      (fun (count, hash) value -> count + 1, i32_add (i32_mul (i32 31) hash) (i32 (cljs_hash_value value)))
+      (0, i32 1)
+      values
+  in
+  mix_collection_hash (i32_to_int hash) count
+
+let cljs_hamt_key_compare left_hash right_hash =
+  let rec loop level =
+    if level >= 7 then 0
+    else
+      let shift = level * 5 in
+      let mask = Int32.of_int 31 in
+      let left = Int32.logand (Int32.shift_right_logical (Int32.of_int left_hash) shift) mask |> Int32.to_int in
+      let right = Int32.logand (Int32.shift_right_logical (Int32.of_int right_hash) shift) mask |> Int32.to_int in
+      if left <> right then compare left right else loop (level + 1)
+  in
+  loop 0
 
 let same_key (datom : datom) (other : datom) =
   datom.e = other.e && datom.a = other.a && datom.v = other.v && datom.tx = other.tx
 
 let remove_conflict_datoms tx_data =
-  let rec loop acc = function
-    | [] -> acc
-    | datom :: rest ->
-      let without_conflicts = List.filter (fun existing -> not (same_key existing datom)) acc in
-      loop (without_conflicts @ [ datom ]) rest
+  let groups =
+    List.fold_left
+      (fun acc (datom : datom) ->
+        let key = datom.e, datom.a, datom.v, datom.tx in
+        let rec update = function
+          | [] -> [ key, [ datom ] ]
+          | ((other_key, values) as entry) :: rest ->
+            if other_key = key then (other_key, values @ [ datom ]) :: rest
+            else entry :: update rest
+        in
+        update acc)
+      []
+      tx_data
   in
-  loop [] tx_data
+  let hash_key (e, attr, value, tx) =
+    cljs_hash_ordered [ Int64 (Int64.of_int e); Keyword attr; value; Int64 (Int64.of_int tx) ]
+  in
+  let groups =
+    if List.length groups <= 8 then groups
+    else List.stable_sort (fun (left, _) (right, _) -> cljs_hamt_key_compare (hash_key left) (hash_key right)) groups
+  in
+  groups
+  |> List.filter_map (fun (_, values) -> match List.rev values with datom :: _ -> Some datom | [] -> None)
   |> List.stable_sort (fun (a : datom) (b : datom) -> compare a.tx b.tx)
 
 let entity_id_of_uuid db uuid = Datascript.entid db "block/uuid" (Uuid uuid)
