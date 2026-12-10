@@ -17,15 +17,17 @@ type reconnect_state =
 
 module SSet = Set.Make (String)
 
+type upload_response =
+  | Awaiting_response of Timers.timer option
+  | Closing_socket
+
 (* The response names fragments by wire ID while the outbox uses parent IDs. *)
 type upload_request =
-  { tx_ids : string list
+  { entries : (string * string) list
   ; outliner_ops : string list
   ; t_before : int option
-  ; fragment_parents : (string * string) list
   ; sent_at : Time.monotonic_ms
-  ; mutable timer : Timers.timer option
-  }
+  ; mutable response : upload_response }
 
 (* ws endpoint — a real ws or a fake driver installed by tests (the cljs
    fake-websocket driver equivalent). *)
@@ -89,7 +91,6 @@ type client =
   ; mutable receive_queue : unit Db_worker_effect.t ref
   ; asset_queue : unit Db_worker_effect.t ref
   ; pending_journal_request : journal_request option ref
-  ; inflight : string list ref
   ; upload_request : upload_request option ref
   ; last_sync_error : Wire.t option ref
   ; reconnect : reconnect_state ref
@@ -110,7 +111,6 @@ let new_client repo : client =
   ; receive_queue = ref (Db_worker_effect.pure ())
   ; asset_queue = ref (Db_worker_effect.pure ())
   ; pending_journal_request = ref None
-  ; inflight = ref []
   ; upload_request = ref None
   ; last_sync_error = ref None
   ; reconnect = ref { attempt = 0; timer = None }

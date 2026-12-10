@@ -2956,7 +2956,6 @@ let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state
                   (* Asset hydration can await network IO while a snapshot
                      installs a new graph. Persist coverage before yielding. *)
                   Option.iter (fun target -> Sync_client_op.update_local_tx repo target.through) journal;
-                  client.inflight := [];
                   Some result
                 end))))
     (fun error ->

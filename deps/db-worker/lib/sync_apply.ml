@@ -168,7 +168,7 @@ let report_upload_response_timeout (client : Sync_state.client)
                   | None -> Wire.Nil) )
            ; Some (Wire.keyword "timeout-ms", Wire.Int upload_response_timeout_ms)
            ; Some (Wire.keyword "elapsed-ms", Wire.Float elapsed_ms)
-           ; Some (Wire.keyword "tx-count", Wire.Int (List.length request.tx_ids))
+           ; Some (Wire.keyword "tx-count", Wire.Int (List.length request.entries))
            ; Some
                ( Wire.keyword "t-before"
                , (match request.t_before with
@@ -203,7 +203,7 @@ let report_upload_response_timeout (client : Sync_state.client)
              (Wire.Map
                 [ ( Wire.keyword "tx-ids"
                   , Wire.Array
-                      (List.map (fun s -> Wire.String s) request.tx_ids) )
+                      (List.map (fun (_, id) -> Wire.String id) request.entries) )
                 ; ( Wire.keyword "outliner-ops"
                   , Wire.Array
                       (List.map (fun s -> Wire.String s)
@@ -214,39 +214,46 @@ let report_upload_response_timeout (client : Sync_state.client)
          [ "repo", repo; "error", Printexc.to_string e ])
   end
 
-let clear_upload_response_timeout (client : Sync_state.client)
-    : Sync_state.upload_request option =
-  match !(client.upload_request) with
-  | None -> None
-  | Some request ->
-      (match request.timer with
-       | Some t -> Timers.clear t
-       | None -> ());
-      client.upload_request := None;
-      Some request
+let finish_upload_request (client : Sync_state.client) =
+  let request = !(client.upload_request) in
+  client.upload_request := None;
+  Option.iter (fun (request : Sync_state.upload_request) ->
+      match request.response with
+      | Awaiting_response timer -> Option.iter Timers.clear timer
+      | Closing_socket -> ()) request
 
-let start_upload_response_timeout (client : Sync_state.client)
+let awaiting_upload_response (client : Sync_state.client) =
+  match !(client.upload_request) with
+  | Some { response = Awaiting_response _; _ } as request -> request
+  | _ -> None
+
+let close_upload_socket (client : Sync_state.client) =
+  Option.iter (fun (request : Sync_state.upload_request) ->
+      match request.response with
+      | Awaiting_response timer ->
+          request.response <- Closing_socket;
+          Option.iter Timers.clear timer
+      | Closing_socket -> ()) !(client.upload_request);
+  Option.iter (fun ws ->
+      Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)) client.ws
+
+let start_upload_request (client : Sync_state.client)
     (request : Sync_state.upload_request) : unit =
-  if !(client.upload_request) = None then begin
-    let socket = client.ws in
-    let generation = !(client.conn_gen) in
-    let timer =
-      Timers.set_timeout upload_response_timeout_ms (fun () ->
-          Sync_state.with_graph_access (fun () ->
-              match !(client.upload_request) with
-              | Some current when current == request && !(client.conn_gen) = generation
-                                  && Option.equal Sync_state.same_ws_endpoint socket client.ws ->
-                  client.upload_request := None;
-                  report_upload_response_timeout client request;
-                  (* The response may have been lost after commit. Reconnect
-                     and pull the journal before retrying the durable outbox. *)
-                  Option.iter (fun ws ->
-                      Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)) socket
-              | _ -> ()))
-    in
-    request.timer <- Some timer;
-    client.upload_request := Some request
-  end
+  if Option.is_some !(client.upload_request) then invalid_arg "Upload request already active";
+  let socket = client.ws in
+  let generation = !(client.conn_gen) in
+  let timer = Timers.set_timeout upload_response_timeout_ms (fun () ->
+      Sync_state.with_graph_access (fun () ->
+          match awaiting_upload_response client with
+          | Some current when current == request && !(client.conn_gen) = generation
+                              && Option.equal Sync_state.same_ws_endpoint socket client.ws ->
+              report_upload_response_timeout client request;
+              (* Hold the upload slot while closing the socket. The next
+                 connection pulls the journal before retrying. *)
+              close_upload_socket client
+          | _ -> ())) in
+  request.response <- Awaiting_response (Some timer);
+  client.upload_request := Some request
 
 (* ---- large title wrappers ---- *)
 
@@ -2126,54 +2133,38 @@ let encrypt_tx_entry repo graph_id aes_key
           (Wire.as_map entry)))
 
 (* cljs tx-entry->upload-message *)
-let tx_entry_to_upload_message (entry : Wire.t) : Wire.t =
+let tx_entry_to_upload_message ~id (entry : Wire.t) : Wire.t =
   let tx_str =
     Transit_codec.to_string
       (Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array []))
   in
-  let base : (Wire.t * Wire.t) list = [ Wire.keyword "tx", Wire.String tx_str ] in
-  let with_id =
-    match Wire.get "tx-id" entry with
-    | Some (Wire.String id) -> base @ [ Wire.keyword "tx-id", Wire.String id ]
-    | _ -> base
-  in
+  let fields = [ Wire.keyword "tx", Wire.String tx_str; Wire.keyword "tx-id", Wire.String id ] in
   Wire.Map
     (match Wire.get "outliner-op" entry with
      | Some ((Wire.Keyword _ | Wire.String _) as op) ->
-         with_id @ [ Wire.keyword "outliner-op", op ]
-     | _ -> with_id)
+         fields @ [ Wire.keyword "outliner-op", op ]
+     | _ -> fields)
 
 (* cljs send-tx-batch! *)
 let send_tx_batch (client : Sync_state.client)
     (ws : Sync_state.ws_endpoint) (local_tx : int option)
     (tx_entries : Wire.t list) (tx_entries' : Wire.t list)
     : unit Db_worker_effect.t =
-  let payload, fragment_parents =
+  let payload, entries =
     List.map2
       (fun plain encoded ->
-         let message = tx_entry_to_upload_message encoded in
-         match Wire.get "large-upload-original-tx-id" plain with
-         | Some (Wire.String parent_id) ->
-             let items = tx_items_of (Option.get (Wire.get "tx-data" plain)) in
-             let sent_after = Option.get local_tx in
-             let id =
-               Sync_client_op.register_upload_fragment client.repo ~parent_id ~sent_after items
-             in
-             Wire.Map ((Wire.keyword "tx-id", Wire.String id) :: Wire.as_map message),
-             Some (id, parent_id)
-         | _ -> message, None)
+         let id, parent_id =
+           match Wire.get "large-upload-original-tx-id" plain, Wire.get "tx-id" plain with
+           | Some (Wire.String parent_id), _ ->
+               let items = tx_items_of (Option.get (Wire.get "tx-data" plain)) in
+               let sent_after = Option.get local_tx in
+               Sync_client_op.register_upload_fragment client.repo ~parent_id ~sent_after items, parent_id
+           | _, Some (Wire.String id) -> id, id
+           | _ -> invalid_arg "Upload entry missing transaction ID" in
+         tx_entry_to_upload_message ~id encoded, (id, parent_id))
       tx_entries tx_entries'
     |> List.split
   in
-  let tx_ids =
-    List.filter_map
-      (fun e ->
-         match Wire.get "tx-id" e with
-         | Some (Wire.String s) -> Some s
-         | _ -> None)
-      tx_entries
-  in
-  client.inflight := tx_ids;
   let outliner_ops =
     List.filter_map
       (fun e ->
@@ -2183,13 +2174,12 @@ let send_tx_batch (client : Sync_state.client)
       tx_entries
     |> List.sort_uniq compare
   in
-  start_upload_response_timeout client
-    { Sync_state.tx_ids
+  start_upload_request client
+    { Sync_state.entries
     ; outliner_ops
     ; t_before = local_tx
-    ; fragment_parents = List.filter_map Fun.id fragment_parents
     ; sent_at = Time.monotonic_now ()
-    ; timer = None };
+    ; response = Awaiting_response None };
   send ws
     (Wire.Map
        [ Wire.keyword "type", Wire.String "tx/batch"
@@ -2265,6 +2255,7 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
            >>= fun tx_entries' ->
            Sync_state.with_graph_access (fun () ->
                if is_current () && Sync_transport.ws_open ws
+                  && !(client.upload_request) = None
                   && Sync_client_op.get_local_tx repo = local_tx
                   && Hashtbl.find_opt repo_latest_remote_tx repo = local_tx then
                  send_tx_batch client ws local_tx tx_entries tx_entries'
@@ -2283,7 +2274,7 @@ let flush_pending ?(repair = fun repo _ ->
       (Sync_util.ex_info "Confirmed graph checksum differs from server"
          [ Wire.keyword "repo", Wire.String repo ])) repo
     (client : Sync_state.client) : unit Db_worker_effect.t =
-  let inflight = !(client.inflight) in
+  let request = !(client.upload_request) in
   let local_tx = Sync_client_op.get_local_tx repo in
   let remote_tx = Hashtbl.find_opt repo_latest_remote_tx repo in
   let conn = Worker_state.datascript_conn repo in
@@ -2297,7 +2288,7 @@ let flush_pending ?(repair = fun repo _ ->
     conn <> None
     && not (Sync_state.awaiting_hello client)
     && local_tx = remote_tx
-    && inflight = [] && !(client.upload_request) = None
+    && request = None
     && ws_open_state && online
     && not upload_stopped_state
   in
@@ -2312,7 +2303,8 @@ let flush_pending ?(repair = fun repo _ ->
                 , (match local_tx with Some t -> string_of_int t | None -> "nil")
                 ; "remote-tx"
                 , (match remote_tx with Some t -> string_of_int t | None -> "nil")
-                ; "inflight", string_of_int (List.length inflight)
+                ; "inflight", string_of_int (Option.fold ~none:0
+                      ~some:(fun (request : Sync_state.upload_request) -> List.length request.entries) request)
                 ; "ws-open", string_of_bool ws_open_state
                 ; "online", string_of_bool online
                 ; "upload-stopped", string_of_bool upload_stopped_state ]

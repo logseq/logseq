@@ -115,7 +115,7 @@ let pending_local_tx repo : bool =
 let synced_checksum_ready repo (client : Sync_state.client) local_t remote_t =
   local_t = remote_t
   && not (pending_local_tx repo)
-  && !(client.inflight) = []
+  && !(client.upload_request) = None
 
 let checksum_compare_ready repo (client : Sync_state.client) local_t remote_t =
   synced_checksum_ready repo client local_t remote_t
@@ -164,7 +164,6 @@ let verify_sync_checksum repo (client : Sync_state.client) local_tx remote_tx
 
 let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
     (local_tx : int option) =
-  let request = Sync_apply.clear_upload_response_timeout client in
   let reason = Wire.get "reason" message in
   let remote_t = Wire.get "t" message in
   let success_tx_ids = Wire.get "success-tx-ids" message in
@@ -213,26 +212,24 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
         && Sync_apply.confirmed_base_mismatch repo)
   in
   let permanent = not (retryable || needs_prefix) in
+  let request = Sync_apply.awaiting_upload_response client in
   (match reason with
    | Some (Wire.String "stale") ->
+       if Option.is_some request then Sync_apply.finish_upload_request client;
        request_pull client (Option.value local_tx ~default:0)
    | _ ->
-       let inflight = !(client.inflight) in
-       let in_flight id = List.mem (wire_str id) inflight in
+       if Option.is_some request && not retryable then Sync_apply.finish_upload_request client;
+       let entries = Option.fold ~none:[]
+           ~some:(fun (request : Sync_state.upload_request) -> request.entries) request in
        let successful_tx_ids =
          seq_items (Option.value success_tx_ids ~default:(Wire.Array []))
-         |> List.filter in_flight
          |> List.map wire_str
-       in
-       let fragment_parents =
-         match request with Some r -> r.fragment_parents | None -> []
+         |> List.filter (fun id -> List.mem_assoc id entries)
        in
        let failed_entry =
          Option.bind failed_tx_id (fun id ->
              let wire_id = wire_str id in
-             if in_flight id then Some (wire_id, wire_id)
-             else Option.map (fun parent -> wire_id, parent)
-                    (List.assoc_opt wire_id fragment_parents))
+             Option.map (fun parent -> wire_id, parent) (List.assoc_opt wire_id entries))
        in
        let data =
          match Wire.get "data" message with
@@ -276,15 +273,11 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
               ignore (Sync_apply.mark_failed_txs repo [ id ])
           | _ -> ())
        else if permanent then
-         Sync_apply.fail_pending_txs repo (List.rev_append inflight (List.map snd fragment_parents));
-       client.inflight := [];
-       if retryable then begin
+         Sync_apply.fail_pending_txs repo (List.map snd entries);
+       if retryable then
          (* Keep the rejected entry and its dependents in the outbox.
             Reconnect backoff prevents a reject/pull/upload retry loop. *)
-         match client.ws with
-         | Some ws -> Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
-         | None -> ()
-       end
+         Sync_apply.close_upload_socket client
        else request_pull client (Option.value local_tx ~default:0);
        broadcast_rtc_state client;
        Sync_log_and_state.add_rtc_log "rtc.log/tx-rejected" rejected_data;
@@ -309,7 +302,7 @@ let handle_hello repo (client : Sync_state.client) local_tx remote_tx
     ~broadcast_rtc_state;
   Sync_replay.resume_journal_titles repo client;
   Worker_log.info "db-sync/handle-hello"
-    [ ("empty-inflight?", string_of_bool (!(client.inflight) = []))
+    [ ("empty-inflight?", string_of_bool (!(client.upload_request) = None))
     ; ("online?", string_of_bool (Sync_state.online ()))
     ; ("ws-open?"
       , (match client.ws with
@@ -645,18 +638,14 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
   let needs_journal =
     local_n < remote_n && Wire.get "txs" message = Some (Wire.Array [])
   in
-  let request = !(client.upload_request) in
-  let stale_request =
-    match request with
-    | Some request -> remote_n <= local_n && request.t_before <> Some before_n
-    | None -> false
-  in
+  let request = Sync_apply.awaiting_upload_response client in
   let on_finished () =
-    if not stale_request && !(client.upload_request) == request then begin
-      ignore (Sync_apply.clear_upload_response_timeout client);
-      client.inflight := [];
-      broadcast_rtc_state client
-    end
+    match request with
+    | Some sent when sent.t_before = Some before_n
+                     && Sync_apply.awaiting_upload_response client == request ->
+        Sync_apply.finish_upload_request client;
+        broadcast_rtc_state client
+    | _ -> ()
   in
   if local_n < before_n || needs_journal then begin
     (* Catch-up takes over the deadline when the ACK cannot cover the graph.

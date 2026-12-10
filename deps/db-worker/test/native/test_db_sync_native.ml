@@ -768,13 +768,26 @@ let fake_ws ?(ready_state = 1) ?(on_send = fun _ -> ())
     ?(on_close = fun () -> ()) () : Sync_state.ws_endpoint =
   Sync_state.fake_ws ~ready_state ~on_send ~on_close ()
 
+let set_upload_request (client : Sync_state.client) ids =
+  client.upload_request := Some
+    { Sync_state.entries = List.map (fun id -> id, id) ids
+    ; outliner_ops = []
+    ; t_before = Some 0
+    ; sent_at = Time.monotonic_now ()
+    ; response = Awaiting_response None }
+
+let requested_tx_ids (client : Sync_state.client) =
+  match !(client.upload_request) with
+  | Some request -> List.map snd request.entries
+  | None -> []
+
 let mk_client ?(graph_id = Some "graph-1") ?(ws : Sync_state.ws_endpoint option)
-    ?(inflight = []) ?(pending_pull_since = None) ?(online_users = [])
+    ?(upload_ids = []) ?(pending_pull_since = None) ?(online_users = [])
     ?(ws_state = "open") ?(repo = test_repo) () : Sync_state.client =
   let c = Sync_state.new_client repo in
   c.graph_id <- graph_id;
   c.ws <- ws;
-  c.inflight := inflight;
+  if upload_ids <> [] then set_upload_request c upload_ids;
   Option.iter (fun since -> Sync_state.note_journal_request c (Pull since)) pending_pull_since;
   c.online_users := online_users;
   c.ws_state := ws_state;
@@ -1026,7 +1039,7 @@ let uploaded_tx_of (tx_entry : Wire.t) : Wire.t list =
   wire_tx_items (read_transit_str (str_field "tx" tx_entry))
 
 let ack_and_reflush (client : Sync_state.client) tx_entry (remote_tx : int) : unit =
-  ignore (Sync_apply.clear_upload_response_timeout client);
+  Sync_apply.finish_upload_request client;
   Sync_client_op.confirm_upload_fragments test_repo ~through:remote_tx
     [ str_field "tx-id" tx_entry, remote_tx ];
   Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo remote_tx;
@@ -1360,7 +1373,7 @@ let test_flush_pending_splits_large_upload_request () =
       check "first chunk has its own ID"
         (str_field "tx-id" tx_entry <> tx_id);
       check "first chunk 4999" (List.length uploaded_tx = 4999);
-      check "inflight empty" (!(client.inflight) = []);
+      check "the fragment keeps its parent request" (requested_tx_ids client = [ tx_id ]);
       ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
@@ -1370,7 +1383,7 @@ let test_flush_pending_splits_large_upload_request () =
       check "second tx-id"
         (wire_string_opt (Wire.get "tx-id" tx_entry2) = Some tx_id);
       check "second chunk 2" (List.length uploaded2 = 2);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-waits-for-large-upload-chunk-ack-test ...) *)
 let test_flush_pending_waits_for_large_upload_chunk_ack () =
@@ -1477,7 +1490,7 @@ let test_flush_pending_splits_large_upload_request_with_dependent_blocks () =
         (List.for_all2 wire_equal
            (first_uploaded_tx @ second_uploaded_tx)
            tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-does-not-overgroup-existing-lookup-refs-test ...) *)
 let test_flush_pending_does_not_overgroup_existing_lookup_refs () =
@@ -1512,7 +1525,7 @@ let test_flush_pending_does_not_overgroup_existing_lookup_refs () =
         (List.for_all2 wire_equal
            (first_uploaded_tx @ second_uploaded_tx)
            tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-splits-large-delete-upload-request-test ...) *)
 let test_flush_pending_splits_large_delete_upload_request () =
@@ -1545,7 +1558,7 @@ let test_flush_pending_splits_large_delete_upload_request () =
         (List.for_all2 wire_equal
            (first_uploaded_tx @ second_uploaded_tx)
            tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* cljs mentions-tempid? *)
 let mentions_tempid (tempids : string list) (item : Wire.t) : bool =
@@ -1668,7 +1681,7 @@ let test_flush_pending_keeps_oversized_tempid_group_in_one_request () =
       check "5001 chunk" (List.length uploaded_tx = 5001);
       check "whole tx-data"
         (List.for_all2 wire_equal uploaded_tx tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-reports-upload-response-timeout-test ...) *)
 let test_flush_pending_reports_upload_response_timeout () =
@@ -1706,7 +1719,7 @@ let test_flush_pending_reports_upload_response_timeout () =
               check "type tx/batch"
                 (Wire.get "type" (List.hd !sent)
                  = Some (Wire.String "tx/batch"));
-              check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]);
+              check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]);
               check "timeout 2min" (!timeout_ms = Some (2 * 60 * 1000));
               check "timeout cb set" (!timeout_cb <> None);
               (Option.get !timeout_cb) ();
@@ -1738,17 +1751,24 @@ let test_flush_pending_reports_upload_response_timeout () =
                  = Some (Wire.Array [ Wire.String "save-block" ]));
               check "error message"
                 (msg = "Sync upload request did not get response");
+              await_unit (Sync_apply.flush_pending test_repo client);
+              check "closing the socket holds the upload slot" (List.length !sent = 1);
+              await_unit (Sync_handle_message.handle_message_effect test_repo client
+                (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
+                          ; "txs", Wire.Array []; "t", Wire.Int 0 ]));
+              check "a late response leaves the closing upload slot held"
+                (requested_tx_ids client = [ tx_id ] && List.length !sent = 1);
               events := [];
+              Sync_apply.finish_upload_request client;
               (* cljs (aset (:ws client) "readyState" 3) + second timeout *)
               Sync_state.set_fake_ws_ready_state
                 (Option.get client.ws) 3;
-              Sync_apply.start_upload_response_timeout client
-                { Sync_state.tx_ids = [ tx_id ]
+              Sync_apply.start_upload_request client
+                { Sync_state.entries = [ tx_id, tx_id ]
                 ; outliner_ops = [ "save-block" ]
                 ; t_before = Some 0
-                ; fragment_parents = []
                 ; sent_at = Time.monotonic_now ()
-                ; timer = None };
+                ; response = Awaiting_response None };
               (Option.get !timeout_cb) ();
               check "no events when ws closed" (!events = []));
           ignore (Sync_apply.mark_pending_txs_false test_repo [ tx_id ])))
@@ -1791,7 +1811,7 @@ let test_start_active_client_flushes_pending_local_txs () =
            check "tx-ids"
              (List.map (str_field "tx-id") (payload_txs first) = [ tx_id ])
        | [] -> Alcotest.fail "nothing sent");
-      check "inflight" (!(client.Sync_state.inflight) = [ tx_id ]))
+      check "inflight" (requested_tx_ids client = [ tx_id ]))
 
 (* cljs receive-queue-failure-updates-last-sync-error-test *)
 let test_receive_queue_failure_updates_last_sync_error () =
@@ -2301,7 +2321,7 @@ let test_tx_reject_db_transact_failed_marks_inflight_op_failed () =
                                       (Wire.String "bad") ])) )
                       ; "outliner-op", kw "save-block" ])) ) ]
       in
-      let client = mk_client ~inflight:[ tx_id ] () in
+      let client = mk_client ~upload_ids:[ tx_id ] () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 tx_id ];
@@ -2316,7 +2336,7 @@ let test_tx_reject_db_transact_failed_marks_inflight_op_failed () =
               check "reason"
                 (Wire.get "reason" data
                  = Some (Wire.String "db transact failed"));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let ent = client_op_tx_row ops tx_id in
               check "pending 0" (tx_row_int ent 1 = 0);
               check "failed 1" (tx_row_int ent 2 = 1)))
@@ -2346,7 +2366,7 @@ let test_tx_reject_db_transact_failed_rolls_back_rejected_local_delete () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String tx_id ]
           in
-          let client = mk_client ~inflight:[ tx_id ] () in
+          let client = mk_client ~upload_ids:[ tx_id ] () in
           check "child deleted"
             (ent_by_block_uuid (Datascript.db conn) child_uuid = None);
           match
@@ -2357,7 +2377,7 @@ let test_tx_reject_db_transact_failed_rolls_back_rejected_local_delete () =
               let data = rejected_data error in
               check "type"
                 (Wire.get "type" data = Some (kw "db-sync/tx-rejected"));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let ent = client_op_tx_row ops tx_id in
               check "pending 0" (tx_row_int ent 1 = 0);
               check "failed 1" (tx_row_int ent 2 = 1);
@@ -2399,7 +2419,7 @@ let test_tx_reject_db_transact_failed_keeps_checksum_aligned () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String tx_id ]
           in
-          let client = mk_client ~inflight:[ tx_id ] () in
+          let client = mk_client ~upload_ids:[ tx_id ] () in
           check "child deleted"
             (ent_by_block_uuid (Datascript.db conn) child_uuid = None);
           check "checksum after delete"
@@ -2476,7 +2496,7 @@ let test_tx_reject_db_transact_failed_rolls_back_property_value_delete () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String tx_id ]
           in
-          let client = mk_client ~inflight:[ tx_id ] () in
+          let client = mk_client ~upload_ids:[ tx_id ] () in
           check "parent deleted"
             (ent_by_block_uuid (Datascript.db conn) parent_uuid = None);
           check "property value deleted"
@@ -2540,7 +2560,7 @@ let test_tx_reject_db_transact_failed_rebase_keeps_checksum_aligned () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String delete_tx_id ]
           in
-          let client = mk_client ~inflight () in
+          let client = mk_client ~upload_ids:inflight () in
           check "child deleted"
             (ent_by_block_uuid (Datascript.db conn) deleted_uuid = None);
           check "checksum before reject"
@@ -2588,7 +2608,7 @@ let test_tx_reject_db_transact_failed_selectively_updates_inflight_ops () =
       in
       let client =
         mk_client
-          ~inflight:[ success_tx_id; failed_tx_id; untouched_tx_id ]
+          ~upload_ids:[ success_tx_id; failed_tx_id; untouched_tx_id ]
           ()
       in
       with_datascript_conns conn (Some ops) (fun () ->
@@ -2607,7 +2627,7 @@ let test_tx_reject_db_transact_failed_selectively_updates_inflight_ops () =
               check "reason"
                 (Wire.get "reason" data
                  = Some (Wire.String "db transact failed"));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let success_ent = client_op_tx_row ops success_tx_id in
               let failed_ent = client_op_tx_row ops failed_tx_id in
               let untouched_ent = client_op_tx_row ops untouched_tx_id in
@@ -2634,7 +2654,7 @@ let test_tx_reject_missing_blocks_marks_failed_tx_failed () =
           ; "missing-block-uuids"
           , Wire.Array [ Wire.String missing_uuid ] ]
       in
-      let client = mk_client ~inflight:[ failed_tx_id ] () in
+      let client = mk_client ~upload_ids:[ failed_tx_id ] () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 ~outliner_op:"save-block"
@@ -2655,7 +2675,7 @@ let test_tx_reject_missing_blocks_marks_failed_tx_failed () =
               check "missing-block-uuids"
                 (Wire.get "missing-block-uuids" data
                  = Some (Wire.Array [ Wire.Uuid missing_uuid ]));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let failed_ent = client_op_tx_row ops failed_tx_id in
               check "pending 0" (tx_row_int failed_ent 1 = 0);
               check "failed 1" (tx_row_int failed_ent 2 = 1);
@@ -2682,7 +2702,7 @@ let test_tx_reject_stale_keeps_inflight_op_pending () =
           ; "reason", Wire.String "stale"
           ; "t", Wire.Int 3 ]
       in
-      let client = mk_client ~ws ~inflight:[ tx_id ] () in
+      let client = mk_client ~ws ~upload_ids:[ tx_id ] () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 tx_id ];
@@ -2694,7 +2714,7 @@ let test_tx_reject_stale_keeps_inflight_op_pending () =
                  Wire.get "type" m = Some (Wire.String "pull")
                  && Wire.get "since" m = Some (Wire.Int 0)
              | _ -> false);
-          check "inflight kept" (!(client.inflight) = [ tx_id ]);
+          check "stale response retires the request" (!(client.upload_request) = None);
           let ent = client_op_tx_row ops tx_id in
           check "pending 1" (tx_row_int ent 1 = 1);
           check "not failed" (tx_row_int ent 2 <> 1)))
@@ -8098,11 +8118,9 @@ let test_tx_batch_ok_removes_acked_pending_txs () =
           page_create conn "Ack Page" ~uuid:(fresh_uuid ()) ();
           let pending_before = Sync_apply.pending_txs test_repo () in
           check "pending" (pending_before <> []);
-          client.inflight
-          := List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
-               pending_before;
+          set_upload_request client (List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id) pending_before);
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
+          check "inflight cleared" (requested_tx_ids client = []);
           let tx_id = (List.hd pending_before).tx_id in
           check "pending until journal receipt" (Sync_apply.pending_txs test_repo () = pending_before);
           (* journal truth: local-tx advances only when the journal echo
@@ -8122,7 +8140,7 @@ let test_tx_batch_ok_broadcasts_cleared_pending_state () =
       with_datascript_conns conn (Some ops) (fun () ->
           page_create conn "Ack Page" ~uuid:(fresh_uuid ()) ();
           let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
-          client.inflight := [ tx_id ];
+          set_upload_request client [ tx_id ];
           let raw = msg_json
               [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0; "t", Wire.Int 1
               ; "txs", Wire.Array [ empty_journal_row ~tx_id 1 ] ] in
@@ -8159,9 +8177,9 @@ let test_tx_batch_ok_removes_only_inflight_acked_pending_txs () =
           let acked_tx_id = (List.nth pending_before 0).tx_id in
           let unacked_tx_id = (List.nth pending_before 1).tx_id in
           check "2 pending" (List.length pending_before = 2);
-          client.inflight := [ acked_tx_id ];
+          set_upload_request client [ acked_tx_id ];
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
+          check "inflight cleared" (requested_tx_ids client = []);
           Sync_handle_message.handle_message test_repo client
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
@@ -8194,13 +8212,11 @@ let test_tx_batch_ok_does_not_anchor_remote_checksum () =
           check "pending" (pending_before <> []);
           Sync_client_op.update_local_checksum test_repo local_checksum
             (Datascript.db conn).max_tx;
-          client.inflight
-          := List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
-               pending_before;
+          set_upload_request client (List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id) pending_before);
           Sync_state.dev_or_test := true;
           Sync_log_and_state.rtc_log := Wire.Nil;
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
+          check "inflight cleared" (requested_tx_ids client = []);
           let tx_id = (List.hd pending_before).tx_id in
           check "pending until journal receipt" (Sync_apply.pending_txs test_repo () = pending_before);
           Sync_handle_message.handle_message test_repo client
@@ -8380,7 +8396,7 @@ let test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges () =
         [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String "Offline title") ];
       let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
       await_unit (Sync_apply.flush_pending test_repo client);
-      check "the normal save was sent" (!(client.inflight) = pending && pending <> []);
+      check "the normal save was sent" (requested_tx_ids client = pending && pending <> []);
       ignore (Datascript.transact_conn server [ RetractEntity (Entity_id child.id) ]);
       let remote = Db_sync_checksum.recompute_checksum (Conn.db server) in
       check "the rejection describes a different graph at the same cursor"
@@ -8398,6 +8414,67 @@ let ack_journal client before t rows =
   await_unit (Sync_handle_message.handle_message_effect test_repo client
     (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int before
               ; "t", Wire.Int t; "txs", Wire.Array rows ]))
+
+let test_stale_upload_retries_after_pull () =
+  with_remote_upload (fun display confirmed server client sent _parent local other _ ->
+      let title uuid text =
+        db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String text) in
+      let local_uuid = ent_block_uuid local and other_uuid = ent_block_uuid other in
+      ignore (Db_transact.transact display [ title local_uuid "Local edit" ]
+                [ "outliner-op", Keyword "save-block" ]);
+      let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      let batches () = List.filter (fun row -> Wire.get "type" row = Some (Wire.String "tx/batch")) !sent in
+      await_unit (Sync_apply.flush_pending test_repo client);
+      Alcotest.(check int) "first upload is in flight" 1 (List.length (batches ()));
+      let foreign = journal_uploaded_entry server 1 (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", kw "save-block"
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ title other_uuid "Remote edit" ])) ]) in
+      Sync_handle_message.handle_message test_repo client
+        (msg_json [ "type", Wire.String "tx/reject"; "reason", Wire.String "stale"; "t", Wire.Int 1 ]);
+      await_task !(client.send_queue);
+      check "the stale reject keeps the edit in the outbox"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = pending);
+      pull_journal client 1 [ foreign ];
+      await_task !(client.send_queue);
+      Alcotest.(check (option int)) "the same socket covers the remote journal"
+        (Some 1) (Sync_client_op.get_local_tx test_repo);
+      Alcotest.(check int) "the same socket retries the upload after catch-up" 2 (List.length (batches ()));
+      let upload = payload_tx_entry (List.nth (batches ()) 1) in
+      ack_journal client 1 2 [ journal_uploaded_entry server 2 upload ];
+      check "the retried edit settles" (Sync_client_op.get_pending_local_tx_ids test_repo () = []);
+      Alcotest.(check string) "the confirmed checksums agree"
+        (Db_sync_checksum.recompute_checksum (Conn.db server))
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)))
+
+let test_pull_does_not_forget_the_active_upload () =
+  with_remote_upload (fun display confirmed server client sent _parent first second _ ->
+      let save block title =
+        ignore (Db_transact.transact display
+          [ db_add (block_uuid_lookup (entity_block_uuid block)) "block/title" (Wire.String title) ]
+          [ "outliner-op", Keyword "save-block" ]) in
+      save first "Accepted edit";
+      save second "Rejected edit";
+      await_unit (Sync_apply.flush_pending test_repo client);
+      let accepted, rejected = match payload_txs (List.hd !sent) with
+        | [ accepted; rejected ] -> accepted, rejected
+        | _ -> Alcotest.fail "expected two entries in the upload" in
+      pull_journal client 1 [ journal_uploaded_entry server 1 accepted ];
+      await_task !(client.send_queue);
+      let accepted_id = str_field "tx-id" accepted and rejected_id = str_field "tx-id" rejected in
+      check "applied prefix settles only the accepted entry"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = [ rejected_id ]);
+      let reject = msg_json
+          [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"; "t", Wire.Int 1
+          ; "success-tx-ids", Wire.Array [ Wire.String accepted_id ]
+          ; "failed-tx-id", Wire.String rejected_id ] in
+      ignore (handle_message_error test_repo client reject);
+      check "the reject can still identify the row that failed"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = []
+         && Sync_client_op.get_failed_local_tx_count test_repo = 1);
+      Alcotest.(check string) "confirmed graph retains the accepted prefix"
+        (Db_sync_checksum.recompute_checksum (Conn.db server))
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)))
 
 let check_no_pull sent =
   check "ACK does not request an echo pull"
@@ -9147,7 +9224,7 @@ let test_empty_own_journal_removes_discarded_overlay () =
       let before_title = Ldb.value child1 "block/title" in
       raw_transact_string display [ db_add (Wire.Int child1.id) "block/title" (Wire.String "discarded edit") ];
       let row = List.hd (Sync_apply.pending_txs test_repo ()) in
-      client.inflight := [ row.tx_id ];
+      set_upload_request client [ row.tx_id ];
       with_broadcast_capture (fun broadcasts ->
           ack_journal client 0 1
             [ wire_map [ "t", Wire.Int 1; "tx-id", Wire.String row.tx_id
@@ -9246,10 +9323,10 @@ let test_batch_ack_duplicate_keeps_display () =
       check "duplicate keeps display snapshot" (Datascript.db display == display_before);
       raw_transact_string display [ db_add (Wire.Int child1.id) "block/title" (Wire.String "next upload") ];
       await_unit (Sync_apply.flush_pending test_repo client);
-      let next_ids = !(client.inflight) in
+      let next_ids = (requested_tx_ids client) in
       check "next upload is inflight" (next_ids <> []);
       ack_journal client 0 1 [ row ];
-      check "old ACK cannot clear the next upload" (!(client.inflight) = next_ids);
+      check "old ACK cannot clear the next upload" (requested_tx_ids client = next_ids);
       check "next upload stays pending" (Sync_apply.pending_txs test_repo () <> []);
       check_no_pull sent)
 
@@ -9281,7 +9358,7 @@ let test_batch_ack_without_inline_journal_requests_pull () =
       check "acceptance alone leaves the cursor and confirmed graph unchanged"
         (Sync_client_op.get_local_tx test_repo = Some 0 && Conn.db confirmed == confirmed_before);
       check "accepted upload clears the request without recording an invalid window"
-        (!(client.inflight) = [] && !(client.last_sync_error) = None);
+        (requested_tx_ids client = [] && !(client.last_sync_error) = None);
       check "the deferred journal is requested from the applied cursor"
         (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
                                && Wire.get "since" msg = Some (Wire.Int 0)) !sent);
@@ -9896,7 +9973,7 @@ let test_tx_batch_ok_applies_op_to_server_conn () =
           let pending = Sync_apply.pending_txs test_repo () in
           check "1 pending" (List.length pending = 1);
           let client = mk_client () in
-          client.inflight := [ (List.hd pending).tx_id ];
+          set_upload_request client [ (List.hd pending).tx_id ];
           let echo_tx =
             Transit_codec.to_string
               (Wire.Array
@@ -10018,7 +10095,7 @@ let test_tx_batch_ok_stale_ack_does_not_regress_checksum_state () =
           Sync_state.dev_or_test := true;
           Sync_log_and_state.rtc_log := Wire.Nil;
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
+          check "inflight cleared" (requested_tx_ids client = []);
           check "local tx stays 5"
             (Sync_client_op.get_local_tx test_repo = Some 5);
           check "latest remote tx stays 5"
@@ -17081,7 +17158,7 @@ let test_partial_reject_pulls_accepted_prefix ~missing_block () =
           let ws = fake_ws ~on_send:(fun raw ->
               sent := Json_codec.parse raw :: !sent) () in
           let client = mk_client ~ws
-              ~inflight:[ accepted.tx_id; accepted_later.tx_id; rejected.tx_id; tail.tx_id ] () in
+              ~upload_ids:[ accepted.tx_id; accepted_later.tx_id; rejected.tx_id; tail.tx_id ] () in
           ignore
             (expect_reject_error (fun () ->
                  Sync_handle_message.handle_message test_repo client
@@ -17316,7 +17393,7 @@ let test_retryable_reject_preserves_dependent_edits ~reason ~include_failed_id (
           await_task !(retry.send_queue);
           check "handshake uploads original edits in order"
             (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent);
-          check "both edits are retried" (List.length !(retry.inflight) = 2)))
+          check "both edits are retried" (List.length (requested_tx_ids retry) = 2)))
 
 let test_reject_at_same_watermark_uploads_tail () =
   preserve_state (fun () ->
@@ -17350,7 +17427,7 @@ let test_reject_at_same_watermark_uploads_tail () =
                                   ; "txs", Wire.Array [] ]));
           await_task !(client.send_queue);
           check "independent tail uploads without another user edit"
-            (!(client.inflight) = [ tail.tx_id ])))
+            (requested_tx_ids client = [ tail.tx_id ])))
 
 let test_cleanup_keeps_unsynced_failed_edits () =
   preserve_state (fun () ->
@@ -17509,7 +17586,7 @@ let test_repeated_rejections_preserve_reconnect_backoff () =
                 event (Web_socket.Message (msg_json
                     [ "type", Wire.String "hello"; "t", Wire.Int 0 ]));
                 await_task !(client.receive_queue);
-                client.inflight := [ tx_id ];
+                set_upload_request client [ tx_id ];
                 event (Web_socket.Message (msg_json
                     [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"
                     ; "t", Wire.Int 0; "retryable", Wire.Bool true
@@ -19268,6 +19345,10 @@ let () =
             (test_reopen_after_lost_fragment_ack ~paged:true Committed_then_edited)
         ; Alcotest.test_case "own-fragment-does-not-conflict-with-newer-edit" `Quick
             test_own_fragment_does_not_conflict_with_newer_edit
+        ; Alcotest.test_case "stale-upload-retries-after-pull" `Quick
+            test_stale_upload_retries_after_pull
+        ; Alcotest.test_case "pull-does-not-forget-active-upload" `Quick
+            test_pull_does_not_forget_the_active_upload
         ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Committed_then_edited)
         ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick
