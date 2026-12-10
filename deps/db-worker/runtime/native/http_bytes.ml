@@ -30,6 +30,25 @@ let send_impl = ref real_send
 
 let send req = !send_impl req
 
+let gzip_payload_offset prefix =
+  let length = String.length prefix in
+  if length < 10 then None
+  else
+    let flags = Char.code prefix.[3] in
+    let skip_string offset flag =
+      if flags land flag = 0 then Some offset
+      else if offset >= length then None
+      else Option.map succ (String.index_from_opt prefix offset '\x00')
+    in
+    let after_extra =
+      if flags land 0x04 = 0 then Some 10
+      else if length < 12 then None
+      else Some (12 + String.get_uint16_le prefix 10)
+    in
+    let after_filename = Option.bind after_extra (fun offset -> skip_string offset 0x08) in
+    Option.bind after_filename (fun offset -> skip_string offset 0x10)
+    |> Option.map (fun offset -> if flags land 0x02 = 0 then offset else offset + 2)
+
 let decoded_read read first =
   let output = Bigstringaf.create Gz.io_buffer_size in
   let input chunk = Bigstringaf.of_string ~off:0 ~len:(String.length chunk) chunk in
@@ -80,11 +99,16 @@ let send_stream (req : request) consume =
       if not gzip then consume status headers read
       else
         let rec peek prefix =
-          if String.length prefix >= 2 then
-            if String.sub prefix 0 2 = "\x1f\x8b" then consume status headers (decoded_read read prefix)
-            else passthrough prefix
+          let length = String.length prefix in
+          let has_magic = length >= 2 && String.sub prefix 0 2 = "\x1f\x8b" in
+          if length >= 2 && not has_magic then passthrough prefix
+          (* The inflater requires the header and at least one payload byte
+             in its first input. A header alone looks like end of input. *)
+          else if Option.exists (fun offset -> offset < length) (gzip_payload_offset prefix) then
+            consume status headers (decoded_read read prefix)
           else Db_worker_effect.bind (read ()) (function
             | Some chunk -> peek (prefix ^ chunk)
+            | None when has_magic -> Db_worker_effect.error (Failure "Truncated gzip stream")
             | None -> passthrough prefix)
         and passthrough prefix =
           let first = ref (if prefix = "" then None else Some prefix) in

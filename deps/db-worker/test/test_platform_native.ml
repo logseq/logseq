@@ -170,11 +170,23 @@ let () =
   test "gzip HTTP streaming" (fun () ->
     let payload = String.init 262144 (fun i -> Char.chr (i mod 256)) in
     let encoded = await (Compression.gzip_encode payload) in
-    with_server ~headers:(Printf.sprintf "Content-Encoding: gzip\r\nContent-Length: %d\r\n" (String.length encoded))
-      [0., String.sub encoded 0 1; 0.02, String.sub encoded 1 (String.length encoded - 1)]
-      (fun url ->
-        check "stream decodes gzip with a fragmented header"
-          (await (Http_bytes.send_stream (stream url) (fun _ _ read -> collect read)) = payload)));
+    let named = String.sub encoded 0 3 ^ "\x08" ^ String.sub encoded 4 6
+                ^ "snapshot\x00" ^ String.sub encoded 10 (String.length encoded - 10) in
+    let headers length = Printf.sprintf "Content-Encoding: gzip\r\nContent-Length: %d\r\n" length in
+    let check_split encoded boundary =
+      with_server ~headers:(headers (String.length encoded))
+        [0., String.sub encoded 0 boundary
+        ; 0.02, String.sub encoded boundary (String.length encoded - boundary)]
+        (fun url ->
+            check (Printf.sprintf "stream decodes gzip split at byte %d" boundary)
+              (await (Http_bytes.send_stream (stream url) (fun _ _ read -> collect read)) = payload))
+    in
+    List.iter (check_split encoded) [1; 2; 10; String.length encoded - 7];
+    List.iter (check_split named) [15; 19];
+    with_server ~headers:(headers 10) [0., String.sub encoded 0 10] (fun url ->
+        let downloaded = Http_bytes.send_stream (stream url) (fun _ _ read -> collect read) in
+        check "a gzip header without a body is truncated"
+          (match await downloaded with _ -> false | exception Failure message -> message = "Truncated gzip stream")));
   test "HTTP connection survives asynchronous response preparation" (fun () ->
     let premature_eof = ref false in
     with_server ~inspect_connection:(fun client ->

@@ -217,4 +217,17 @@ theorem readiness_requires_both_durable_writes (graphSaved cursorSaved : Bool)
     graphSaved = true ∧ cursorSaved = true := by
   simpa [importReady, Bool.and_eq_true] using ready
 
+/- Native inflate treats zero input bytes as EOF. The first gzip input
+   must include the header and at least one compressed byte. -/
+def gzipInputReady (headerBytes : Nat) (chunks : List (List Nat)) : Prop :=
+  headerBytes < chunks.flatten.length
+
+theorem gzip_header_alone_cannot_start_inflate (header : List Nat) :
+    ¬ gzipInputReady header.length [header] := by
+  simp [gzipInputReady]
+
+theorem gzip_start_is_independent_of_header_fragmentation (left right : List Nat) (byte : Nat) :
+    gzipInputReady (left ++ right).length [left, right, [byte]] := by
+  simp [gzipInputReady, List.length_append, Nat.add_assoc]
+
 end Logseq.SnapshotStream
