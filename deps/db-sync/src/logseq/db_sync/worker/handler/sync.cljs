@@ -58,13 +58,10 @@
             (throw e)))))
     (set! (.-schema-ready self) true)))
 
-(defn- ensure-conn!
-  ([^js self] (ensure-conn! self nil))
-  ([^js self opts]
-   (ensure-schema! self)
-   (when-not (.-conn self)
-     (set! (.-conn self)
-           (storage/open-conn (.-sql self) opts)))))
+(defn- ensure-conn! [^js self]
+  (ensure-schema! self)
+  (when-not (.-conn self)
+    (set! (.-conn self) (storage/open-conn (.-sql self)))))
 
 (defn t-now [^js self]
   (ensure-schema! self)
@@ -78,17 +75,8 @@
   (not (contains? #{"true" "publishing"} (snapshot-upload-phase self))))
 
 (defn current-checksum [^js self]
-  (ensure-conn! self)
-  (let [sql (.-sql self)]
-    (or (storage/get-checksum sql)
-        ;; An older publication could omit its checksum. The publication
-        ;; phase distinguishes it from a pristine graph at the same head.
-        (when (and (= "false" (snapshot-upload-phase self))
-                   (zero? (storage/get-t sql))
-                   (storage/snapshot-index-complete? sql))
-          (let [checksum (sync-checksum/recompute-checksum @(.-conn self))]
-            (storage/set-initial-checksum! sql checksum)
-            checksum)))))
+  (ensure-schema! self)
+  (storage/get-checksum (.-sql self)))
 
 (defn- maybe-collect-index-rows! [^js self t]
   (let [previous-t (or (.-last-kvs-collection-t self) 0)
@@ -166,58 +154,65 @@
           true)
       false)))
 
-(defn- store-e2ee-mode!
-  [sql conn checksum]
+(defn- store-verified-graph!
+  [sql conn change-mode? checksum]
   (let [before @conn]
     (try
       (storage/with-sql-transaction!
         sql
         (fn []
-          (d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
-                              :kv/value true}]
-                        {:db-sync/skip-tx-log? true})
+          (when change-mode?
+            (d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
+                                :kv/value true}]
+                          {:db-sync/skip-tx-log? true}))
           (when checksum
-            (storage/set-checksum! sql checksum))))
+            (storage/set-verified-checksum! sql checksum))))
       (catch :default error
         (reset! conn before)
         (throw error)))))
 
-(defn- <ensure-e2ee-mode!
-  [^js self]
-  (ensure-conn! self {:expected-e2ee? true})
+(defn- <verify-stored-checksum!
+  [^js self expected-e2ee?]
   (let [sql (.-sql self)
-        conn (.-conn self)
-        before @conn
         phase (snapshot-upload-phase self)
-        head (storage/get-t sql)]
-    (cond
-      (true? (ldb/get-graph-rtc-e2ee? before))
+        head (storage/get-t sql)
+        has-history? (or (pos? head)
+                         (some? (storage/get-checksum sql))
+                         (and (= "false" phase) (storage/snapshot-index-complete? sql)))
+        verify-checksum? (and has-history? (not (storage/verified-checksum? sql)))]
+    (if-not (or expected-e2ee? verify-checksum?)
       (p/resolved true)
-
-      (and (nil? phase) (zero? head) (nil? (storage/get-checksum sql)))
-      (do (store-e2ee-mode! sql conn nil)
-          (p/resolved true))
-
-      :else
-      ;; Existing snapshots and journal rows can retain the old plaintext
-      ;; digest. Recompute on the captured graph before changing SQLite.
-      (let [validation (js/AbortController.)
-            release! (retain-graph-reader! self)]
-        (set! (.-e2ee-mode-validation self) validation)
-        (-> (p/let [checksum (sync-checksum/<recompute-checksum-in-mode before true (.-signal validation))]
-              (if (and checksum
-                       (not (.-aborted (.-signal validation)))
-                       (not (.-admin-reset-task self))
-                       (identical? conn (.-conn self))
-                       (identical? before @conn)
-                       (= phase (snapshot-upload-phase self))
-                       (= head (storage/get-t sql)))
-                (do (store-e2ee-mode! sql conn checksum)
-                    true)
-                false))
-            (p/finally (fn []
-                         (set! (.-e2ee-mode-validation self) nil)
-                         (release!))))))))
+      (do
+        (ensure-conn! self)
+        (let [conn (.-conn self)
+              before @conn
+              current-e2ee? (ldb/get-graph-rtc-e2ee? before)
+              change-mode? (and expected-e2ee? (not current-e2ee?))]
+          (if (or verify-checksum? (and has-history? change-mode?))
+            ;; Revalidate digests inherited from older snapshots once.
+            ;; The bounded scan releases weakly held index nodes between turns.
+            (let [validation (js/AbortController.)
+                  signal (.-signal validation)
+                  release! (retain-graph-reader! self)]
+              (set! (.-admission-checksum-validation self) validation)
+              (-> (p/let [checksum (sync-checksum/<recompute-checksum-in-mode
+                                    before (or expected-e2ee? current-e2ee?) signal)]
+                    (if (and checksum
+                             (not (.-aborted signal))
+                             (not (.-admin-reset-task self))
+                             (identical? conn (.-conn self))
+                             (identical? before @conn)
+                             (= phase (snapshot-upload-phase self))
+                             (= head (storage/get-t sql)))
+                      (do (store-verified-graph! sql conn change-mode? checksum)
+                          true)
+                      false))
+                  (p/finally (fn []
+                               (set! (.-admission-checksum-validation self) nil)
+                               (release!)))))
+            (do
+              (when change-mode? (store-verified-graph! sql conn true nil))
+              (p/resolved true))))))))
 
 (defn- <ready-published-graph?
   [^js self graph-id]
@@ -229,9 +224,8 @@
             (.-admin-reset-task self))
         false
 
-        graph-e2ee? (<ensure-e2ee-mode! self)
-        :else true))
-    (p/resolved true)))
+        :else (<verify-stored-checksum! self graph-e2ee?)))
+    (<verify-stored-checksum! self false)))
 
 (defn- <check-ready-for-sync?
   [^js self graph-id]
@@ -802,7 +796,7 @@
       (storage/append-tx! sql new-t (protocol/tx->transit []) (common/now-ms) outliner-op tx-id)
       (storage/set-t! sql new-t)
       (when (nil? (storage/get-checksum sql))
-        (storage/set-checksum! sql (sync-checksum/recompute-checksum db)))
+        (storage/set-verified-checksum! sql (sync-checksum/recompute-checksum db)))
       true)))
 
 (defn- apply-tx-entry!
@@ -1024,8 +1018,7 @@
           ;; The digest, journal head and pinned index are read in one turn.
           (let [t (t-now self)
                 _ (maybe-collect-index-rows! self t)
-                checksum (or (storage/get-checksum (.-sql self))
-                             (current-checksum self))
+                checksum (current-checksum self)
                 {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
                 gzip? (and (snapshot-stream-gzip-enabled? self)
                            (exists? js/CompressionStream))
@@ -1099,7 +1092,7 @@
       (do
         (set! (.-ws-admitted? self) false)
         (doseq [^js validation [(.-snapshot-checksum-validation self)
-                                (.-e2ee-mode-validation self)]
+                                (.-admission-checksum-validation self)]
                 :when validation]
           (.abort validation))
         (let [task (p/do! (<reset-graph-storage! self))]

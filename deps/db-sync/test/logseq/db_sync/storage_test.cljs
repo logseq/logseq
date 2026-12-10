@@ -4,7 +4,6 @@
             [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.db :as ldb]
-            [logseq.db-sync.checksum :as checksum]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.storage :as storage]
             [logseq.db.common.normalize :as db-normalize]
@@ -76,23 +75,6 @@
                             (some? (:block/page ent)))
                    (:block/uuid ent)))))
        vec))
-
-(deftest reopen-repairs-stored-checksum-for-legacy-large-title-snapshot-test
-  (with-memory-sql
-    (fn [sql]
-      (let [conn (storage/open-conn sql)]
-        (d/transact! conn [{:block/uuid (random-uuid)
-                            :block/name "legacy"
-                            :block/title ""
-                            :logseq.property.sync/large-title-object
-                            {:asset-uuid "legacy-title" :asset-type "txt"}}])
-        (storage/set-checksum! sql "ffffffffffffffff")
-        (let [t (storage/get-t sql)
-              reopened (storage/open-conn sql)]
-          (is (= t (storage/get-t sql)))
-          (is (= (checksum/recompute-checksum @reopened)
-                 (storage/get-checksum sql)))
-          (is (not= "ffffffffffffffff" (storage/get-checksum sql))))))))
 
 (deftest t-meta-test
   (let [sql (test-sql/make-sql)]

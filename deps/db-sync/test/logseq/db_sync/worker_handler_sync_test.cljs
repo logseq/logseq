@@ -289,22 +289,126 @@
           (is (= checksum (:checksum (sync-handler/pull-response self 0)))))))))
 
 (deftest reopening-journal-with-unanchored-empty-transaction-test
-  (with-memory-sql
-    (fn [sql]
-      (storage/init-schema! sql)
-      (let [tx-id (random-uuid)
-            tx (protocol/tx->transit [])]
-        (storage/append-tx! sql 1 tx 0 :delete-blocks tx-id)
-        (storage/set-t! sql 1)
-        (is (nil? (storage/get-checksum sql)))
-        (let [conn (storage/open-conn sql)
-              self #js {:sql sql :conn conn :schema-ready true}
-              response (sync-handler/pull-response self 0)]
-          (is (= 1 (:t response)))
-          (is (= [{:t 1 :tx tx :tx-id tx-id :outliner-op :delete-blocks}]
-                 (:txs response)))
-          (is (= (sync-checksum/recompute-checksum @conn)
-                 (:checksum response) (storage/get-checksum sql))))))))
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (storage/init-schema! sql)
+            (let [tx-id (random-uuid)
+                  tx (protocol/tx->transit [])
+                  self #js {:sql sql}]
+              (storage/append-tx! sql 1 tx 0 :delete-blocks tx-id)
+              (storage/set-t! sql 1)
+              (is (nil? (storage/get-checksum sql)))
+              (p/let [ready? (sync-handler/<ready-for-sync? self "graph-1")]
+                (let [response (sync-handler/pull-response self 0)]
+                  (is ready?)
+                  (is (= 1 (:t response)))
+                  (is (= [{:t 1 :tx tx :tx-id tx-id :outliner-op :delete-blocks}]
+                         (:txs response)))
+                  (is (= (sync-checksum/recompute-checksum @(.-conn self))
+                         (:checksum response) (storage/get-checksum sql))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest legacy-large-title-checksum-is-repaired-on-admission-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  self #js {:sql sql}]
+              (d/transact! conn [{:block/uuid (random-uuid)
+                                  :block/name "legacy"
+                                  :block/title ""
+                                  :logseq.property.sync/large-title-object
+                                  {:asset-uuid "legacy-title" :asset-type "txt"}}]
+                           {:db-sync/skip-tx-log? true})
+              (storage/set-checksum! sql "ffffffffffffffff")
+              (p/let [ready? (sync-handler/<ready-for-sync? self "graph-1")]
+                (is ready?)
+                (is (zero? (storage/get-t sql)))
+                (is (storage/verified-checksum? sql))
+                (is (= (sync-checksum/recompute-checksum @(.-conn self))
+                       (storage/get-checksum sql)))
+                (is (not= "ffffffffffffffff" (storage/get-checksum sql)))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest cold-snapshot-revalidates-legacy-checksum-once-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  old-digest "eb6b4d339cd4f3f7"
+                  canonical "33be0e894dfdda13"
+                  self #js {:sql sql}
+                  stream (js/Request. "http://localhost/sync/graph-1/snapshot/stream")
+                  started (p/deferred)
+                  finish (p/deferred)
+                  scans (atom 0)
+                  recompute sync-checksum/<recompute-checksum-in-mode]
+              (d/transact! conn [{:block/uuid (uuid "0180a55d-0000-7000-0000-000000000001")
+                                 :block/name "𐐷-café"
+                                 :block/title "中文🙂 café e\u0301"}]
+                           {:db-sync/skip-tx-log? true})
+              (storage/set-meta! sql :snapshot-uploading? false)
+              (storage/set-checksum! sql old-digest)
+              (p/with-redefs [sync-checksum/recompute-checksum
+                              (fn [_] (throw (js/Error. "legacy checksum scan must yield")))
+                              sync-checksum/<recompute-checksum-in-mode
+                              (fn [db e2ee? signal]
+                                (swap! scans inc)
+                                (p/resolve started nil)
+                                (p/then finish (fn [_] (recompute db e2ee? signal))))]
+                (let [pending (sync-handler/handle-http self stream)
+                      pull (sync-handler/handle-http self
+                                                     (js/Request. "http://localhost/sync/graph-1/pull"))]
+                  (p/let [_ started]
+                    (is (= old-digest (storage/get-checksum sql)))
+                    (is (not (storage/verified-checksum? sql)))
+                    (p/resolve finish nil)
+                    (p/let [[snapshot result] (p/all [pending pull])
+                            body (.json result)
+                            _ (.arrayBuffer snapshot)
+                            snapshot-after-reopen (sync-handler/handle-http #js {:sql sql} (.clone stream))
+                            _ (.arrayBuffer snapshot-after-reopen)]
+                      (is (= 200 (.-status snapshot) (.-status result) (.-status snapshot-after-reopen)))
+                      (is (= canonical (.get (.-headers snapshot) "x-snapshot-checksum")
+                             (.-checksum body) (.get (.-headers snapshot-after-reopen) "x-snapshot-checksum")))
+                      (is (= 0 (.-t body) (storage/get-t sql)))
+                      (is (storage/verified-checksum? sql))
+                      (is (= 1 @scans)))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest reset-cancels-verification-of-legacy-checksum-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  self #js {:sql sql :state #js {:storage #js {} :getWebSockets (fn [] #js [])}}
+                  started (p/deferred)
+                  finish (p/deferred)
+                  request (js/Request. "http://localhost/sync/graph-1/pull")
+                  reset (js/Request. "http://localhost/admin/reset" #js {:method "DELETE"})]
+              (d/transact! conn [{:block/uuid (random-uuid) :block/name "legacy" :block/title ""}]
+                           {:db-sync/skip-tx-log? true})
+              (storage/set-checksum! sql "ffffffffffffffff")
+              (p/with-redefs [sync-checksum/<recompute-checksum-in-mode
+                              (fn [_db _e2ee? signal]
+                                (p/resolve started signal)
+                                finish)]
+                (let [pending (sync-handler/handle-http self request)]
+                  (p/let [^js signal started
+                          deleted (sync-handler/handle-http self reset)]
+                    (is (= 200 (.-status deleted)))
+                    (is (.-aborted signal))
+                    (p/resolve finish "0000000000000001")
+                    (p/let [response pending]
+                      (is (= 409 (.-status response)))
+                      (is (nil? (storage/get-checksum sql)))
+                      (is (not (storage/verified-checksum? sql))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
 
 (deftest journal-pages-bound-utf8-and-confirm-only-complete-upload-runs-test
   (with-memory-sql
@@ -2244,6 +2348,7 @@
                                                  (swap! schema-probes conj sql-str)
                                                  #js [])
                                storage/get-t (fn [_] 7)
+                               storage/verified-checksum? (fn [_] true)
                                sync-handler/current-checksum (fn [_] "checksum-ok")]
                  (p/let [resp (sync-handler/handle {:self self
                                                     :request request
@@ -2720,10 +2825,12 @@
                     (is (= checksum (:checksum pull))))
                   ;; Also reopen an already published snapshot written by an old server.
                   (common/sql-exec sql "delete from sync_meta where key = 'checksum'")
-                  (let [reopened #js {:sql sql}
-                        pull (sync-handler/pull-response reopened 0)]
-                    (is (= 0 (:t pull)))
-                    (is (= checksum (:checksum pull) (storage/get-checksum sql)))))))))
+                  (let [reopened #js {:sql sql}]
+                    (p/let [ready? (sync-handler/<ready-for-sync? reopened "graph-1")]
+                      (let [pull (sync-handler/pull-response reopened 0)]
+                        (is ready?)
+                        (is (= 0 (:t pull)))
+                        (is (= checksum (:checksum pull) (storage/get-checksum sql)))))))))))
         (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 

@@ -244,6 +244,25 @@ theorem trusted_digest_tracks_graph_on_reopen (legacy : Bool) (graph cached : Na
     · simpa [reopenDigest, current] using (anchored rfl current).symm
     · simp [reopenDigest, current]
 
+structure ChecksumBasis where
+  generation : Nat
+  head : Nat
+  deriving DecidableEq
+
+def installVerifiedDigest (current scanned : ChecksumBasis) (previous : Option Digest)
+    (computed : Digest) : Option Digest :=
+  if current = scanned then some computed else previous
+
+theorem a_scan_of_the_current_basis_replaces_a_legacy_digest (basis : ChecksumBasis)
+    (previous : Option Digest) (computed : Digest) :
+    installVerifiedDigest basis basis previous computed = some computed := by
+  simp [installVerifiedDigest]
+
+theorem a_scan_of_another_basis_preserves_the_current_digest (current scanned : ChecksumBasis)
+    (previous : Option Digest) (computed : Digest) (stale : current ≠ scanned) :
+    installVerifiedDigest current scanned previous computed = previous := by
+  simp [installVerifiedDigest, stale]
+
 /- A reference's numeric entity ID is scoped to one replica. The journal
    must carry the target's identity, even for refs defined only in schema. -/
 def replayReference (usesSchema : Bool) (sourceEid target : Nat)

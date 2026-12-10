@@ -4,7 +4,6 @@
    [clojure.string :as string]
    [datascript.core :as d]
    [datascript.storage :refer [IStorage]]
-   [logseq.db :as ldb]
    [logseq.db-sync.checksum :as sync-checksum]
    [logseq.db-sync.common :as common]
    [logseq.db.common.normalize :as db-normalize]
@@ -171,6 +170,17 @@
                     (binding [*in-sql-transaction?* true]
                       (f))))))
 
+(defn verified-checksum? [sql]
+  (and (= "1" (get-meta sql :checksum-format))
+       (string? (get-checksum sql))))
+
+(defn set-verified-checksum! [sql checksum]
+  (with-sql-transaction!
+    sql
+    (fn []
+      (set-checksum! sql checksum)
+      (set-meta! sql :checksum-format 1))))
+
 (defn set-initial-checksum! [sql checksum]
   (with-sql-transaction!
     sql
@@ -192,8 +202,8 @@
                            :t current-t
                            :snapshot-checksum checksum}))
 
-          (nil? existing-checksum)
-          (set-checksum! sql checksum))))))
+          :else
+          (set-verified-checksum! sql checksum))))))
 
 (defn- outliner-op->sql [outliner-op]
   (cond
@@ -330,7 +340,11 @@
             (set-t! sql new-t)
             ;; The report describes the graph mutation, including datoms
             ;; omitted or rewritten for transport.
-            (set-checksum! sql (sync-checksum/update-checksum (get-checksum sql) tx-report))))))))
+            (let [previous (get-checksum sql)
+                  checksum (sync-checksum/update-checksum previous tx-report)]
+              (if (nil? previous)
+                (set-verified-checksum! sql checksum)
+                (set-checksum! sql checksum)))))))))
 
 (defn- listen-db-updates!
   [sql conn]
@@ -338,32 +352,8 @@
              (fn [tx-report]
                (append-tx-for-tx-report sql tx-report))))
 
-(defn- reconcile-checksum! [sql db]
-  (let [missing? (nil? (get-checksum sql))]
-    ;; Older servers could advance the journal with an empty receipt
-    ;; before the first checksum was persisted.
-    (when (if missing?
-            (pos? (get-t sql))
-            (not= "1" (get-meta sql :large-title-checksum-format)))
-      (with-sql-transaction!
-        sql
-        (fn []
-          (when (or missing?
-                    (and (not (ldb/get-graph-rtc-e2ee? db))
-                         (seq (d/datoms db :aevt :logseq.property.sync/large-title-object))))
-            (set-checksum! sql (sync-checksum/recompute-checksum db)))
-          (set-meta! sql :large-title-checksum-format 1))))))
-
-(defn open-conn
-  ([sql] (open-conn sql nil))
-  ([sql {:keys [expected-e2ee?]}]
-   (init-schema! sql)
-   (let [storage (new-sqlite-storage sql)
-         schema db-schema/schema
-         conn (common-sqlite/get-storage-conn storage schema)]
-     ;; Admission repairs the missing mode and its digest together. Avoid
-     ;; scanning a legacy encrypted graph once using the wrong text projection.
-     (when (or (not expected-e2ee?) (true? (ldb/get-graph-rtc-e2ee? @conn)))
-       (reconcile-checksum! sql @conn))
-     (listen-db-updates! sql conn)
-     conn)))
+(defn open-conn [sql]
+  (init-schema! sql)
+  (let [conn (common-sqlite/get-storage-conn (new-sqlite-storage sql) db-schema/schema)]
+    (listen-db-updates! sql conn)
+    conn))
