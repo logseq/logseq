@@ -74,6 +74,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_order = None
   ; block_code_lang = None
   ; block_db_collapsable = false
+  ; block_has_reactions = false
   ; block_icon = None
   ; block_tag_icons = []
   ; block_ls_type = None

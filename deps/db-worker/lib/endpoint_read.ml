@@ -893,6 +893,7 @@ let get_page_block_index db (ref_t : Wire.t) (initial_limit : Wire.t) : Wire.t =
         ; gb_include_collapsed_children = false
         ; gb_include_property_block = false
         ; gb_show_empty_and_hidden_properties = false
+        ; gb_render_data_only = false
         }
       in
       let block_of eid =

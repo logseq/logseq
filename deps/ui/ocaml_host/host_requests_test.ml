@@ -2199,7 +2199,7 @@ let () =
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) text);
   check "Ellipsized sidebar text escaped its resized bounds"
     (scene.glyphs <> [] && List.for_all (fun g ->
-       g.Lui_scene.gx +. g.gw <= rect.x +. rect.w +. 2.) scene.glyphs);
+       g.Lui_scene.gbox.gx +. g.gbox.gw <= rect.x +. rect.w +. 2.) scene.glyphs);
   Lui_store.apply_op store (CreateNode (10000,Column));
   for index=0 to 999 do
     let id = 10001 + index in
@@ -5120,18 +5120,16 @@ let () = with_test_entry (fun () ->
       flush (); update ();
       check "Deleting a neighboring row must retain the revealed row identity"
         (survivor <> None && row 500 = survivor);
-      let first_gap_height () =
+      let root = List.hd (Lui_store.root_ids store) in
+      let outline_height () =
         Lui_layout.sync ~width:!width ~height:420. layout store;
-        let gap = List.find (fun node -> Hashtbl.find_opt keys node = Some "outline-gap-0")
-          (Lui_store.preorder store) in
-        (Option.get (Lui_layout.rect layout gap)).Lui_scene.h in
-      let old_gap = first_gap_height () in
+        (Option.get (Lui_layout.rect layout root)).Lui_scene.h in
+      let old_height = outline_height () in
       width := 500.;
       update ();
       check "Resizing drops measurements of offscreen rows at the old width"
-        (first_gap_height () <> old_gap);
+        (outline_height () <> old_height);
       check "A distant outline end does not request a page" (!page_requests = 0);
-      let root = List.hd (Lui_store.root_ids store) in
       let report_extent ~top extent =
         Lazy_children.update_windows ~height:420. ~pinned:(fun _ -> false)
           ~rect_of:(fun node -> if node = root then Some (top, !width, extent) else None)
@@ -5586,8 +5584,8 @@ let () =
   frame 99;
   let original = List.nth scene.glyphs 20 in
   frame 100;
-  let current = List.find_opt (fun glyph -> glyph.Lui_scene.gx=original.gx
-    && glyph.gy=original.gy && glyph.gu=original.gu && glyph.gv=original.gv) scene.glyphs in
+  let current = List.find_opt (fun glyph -> glyph.Lui_scene.gbox.gx=original.gbox.gx
+    && glyph.gbox.gy=original.gbox.gy && glyph.gu=original.gu && glyph.gv=original.gv) scene.glyphs in
   check "Changing the number of metrics digits reshaped unrelated labels"
     (match current with Some glyph -> glyph == original | None -> false);
   let before = Gc.allocated_bytes () in
@@ -7738,7 +7736,7 @@ let () =
         (match scene.glyphs with
         | [ second; first ] ->
             expect "Native painted line pitch differs from layout and caret"
-              (abs_float (second.gy -. first.gy -. (pitch *. scale)) <= 1.)
+              (abs_float (second.gbox.gy -. first.gbox.gy -. (pitch *. scale)) <= 1.)
         | _ ->
             failures :=
               "Expected two native glyphs for line-height verification"
@@ -7811,7 +7809,7 @@ let () =
     scene.glyphs <- [];
     ignore (Text_engine.text_ops engine id { rect with y } (Lui_scene.color 0 0 0 255) text);
     match scene.glyphs with
-    | [glyph] -> glyph.gy
+    | [glyph] -> glyph.gbox.gy
     | _ -> failwith "Expected one glyph for baseline verification"
   in
   check "A quarter-pixel baseline offset must preserve the glyph's device row"
@@ -8286,8 +8284,8 @@ let () = with_test_entry (fun () ->
                    pixel of fringe than grayscale masks; logical text
                    placement does not include that extra fringe. *)
                 let fringe = if g.Lui_scene.gsubpixel then 1. else 0. in
-                bounds rest (min left (g.Lui_scene.gx+.fringe)) (min top (g.gy+.fringe))
-                  (max right (g.gx+.g.gw-.fringe))
+                bounds rest (min left (g.Lui_scene.gbox.gx+.fringe)) (min top (g.gbox.gy+.fringe))
+                  (max right (g.gbox.gx+.g.gbox.gw-.fringe))
               | [] -> failwith "Text paint did not retain its glyph suffix" in
           let left,top,right = bounds scene.glyphs infinity infinity neg_infinity in
           labels:=(text,left,top,right,color)::!labels;
@@ -12978,8 +12976,8 @@ let () = with_test_entry (fun () ->
           Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
             ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint h);
             let glyphs = (Lui_host.scene h).Lui_scene.glyphs in
-            let top = List.fold_left (fun v g -> min v g.Lui_scene.gy) infinity glyphs
-            and bottom = List.fold_left (fun v g -> max v (g.Lui_scene.gy+.g.gh)) neg_infinity glyphs in
+            let top = List.fold_left (fun v g -> min v g.Lui_scene.gbox.gy) infinity glyphs
+            and bottom = List.fold_left (fun v g -> max v (g.Lui_scene.gbox.gy+.g.gbox.gh)) neg_infinity glyphs in
             if glyphs=[] || bottom-.top > 24.*.scale then
               failures:=Printf.sprintf
                 "Table title wraps inside its fixed row: all_pages=%b width=%.0f scale=%.0f ink_height=%.1f title=%s"
@@ -13051,10 +13049,11 @@ let () =
       ignore (Text_engine.text_ops engine 1 (rect width) ink title);
       scene.Lui_scene.glyphs in
     let full = plain (natural +. 1.) in
+    let strip_gid glyphs = List.map (fun glyph -> { glyph with Lui_scene.gid = 0 }) glyphs in
     check "Native fitting labels keep their glyphs after pixel snapping"
-      (full <> [] && plain (natural -. 0.75) = full);
+      (full <> [] && strip_gid (plain (natural -. 0.75)) = strip_gid full);
     check "Native overflowing labels still truncate"
-      (plain (natural *. 0.6) <> full);
+      (strip_gid (plain (natural *. 0.6)) <> strip_gid full);
     Lui_store.apply_op store (SetProp (1, LineClamp, IntValue 1));
     let clamped width =
       let _, layout, _ = Option.get (Text_engine.shaped_flow_in_rect engine 1 (rect width)) in

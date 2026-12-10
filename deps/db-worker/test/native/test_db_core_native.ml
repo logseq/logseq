@@ -1837,6 +1837,33 @@ let test_get_blocks_includes_render_critical_property_data () =
       (match display_properties_api (uuid_lookup block_uuid) [] with
        | Wire.Map _ -> ()
        | _ -> check "get-display-properties returns map" false);
+      let render_data_only_result =
+        api "get-blocks"
+          [ Wire.String test_repo
+          ; Wire.Array
+              [ Wire.Map
+                  [ kw "id", Wire.Uuid block_uuid
+                  ; ( kw "opts"
+                    , Wire.Map
+                        [ kw "children?", Wire.Bool false
+                        ; kw "render-data?", Wire.Bool true
+                        ; kw "render-data-only?", Wire.Bool true ] ) ] ] ]
+      in
+      (match wire_maps render_data_only_result with
+       | [ slim ] -> (
+           match wire_get "block" slim with
+           | Some (Wire.Map slim_block) ->
+               check "render-data-only keeps positioned property values"
+                 (wire_get "logseq.property/status" slim_block
+                  = wire_get "logseq.property/status" bm);
+               check "render-data-only keeps positioned metadata"
+                 (match wire_get "block.temp/positioned-properties" slim_block with
+                  | Some (Wire.Map _) -> true
+                  | _ -> false);
+               check "render-data-only omits full block fields"
+                 (wire_get "block/title" slim_block = None)
+           | _ -> check "render-data-only block present" false)
+       | _ -> check "render-data-only result shape" false);
       let metadata_result =
         api "get-blocks"
           [ Wire.String test_repo

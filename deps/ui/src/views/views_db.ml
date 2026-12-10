@@ -26,10 +26,11 @@ let catch_write ?(current = fun () -> true) ?(on_error = fun () -> ())
       Js.Promise.resolve ())
     p
 
-let snapshots ?(on_error = fun () -> ()) ?(f = fun _ -> ())
+let snapshots ?(on_error = fun () -> ()) ?(f = fun _ -> ()) ?repo:repo_override
     (resources : W.t list) =
+  let repo = match repo_override with Some repo -> repo | None -> repo () in
   (let* w =
-    Runtime.invoke2 "thread-api/get-render-snapshots" (W.String (repo ()))
+    Runtime.invoke2 "thread-api/get-render-snapshots" (W.String repo)
       (W.Map
          [ (W.kw "blocks", W.Array [])
          ; (W.kw "children", W.Array [])
@@ -61,6 +62,10 @@ let key_query spec = W.Array [ W.kw "query"; spec ]
 let key_page_identity name = W.Array [ W.kw "page-identity"; W.String name ]
 
 let key_ref_count uuid = W.Array [ W.kw "block-ref-count"; W.Uuid uuid ]
+
+let key_ref_counts uuids =
+  W.Array
+    [ W.kw "block-ref-counts"; W.Array (List.map (fun uuid -> W.Uuid uuid) uuids) ]
 
 let key_ref_pages_count uuid =
   W.Array [ W.kw "linked-ref-pages-count"; W.Uuid uuid ]

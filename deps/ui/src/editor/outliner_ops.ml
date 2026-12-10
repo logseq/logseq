@@ -931,17 +931,31 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
       (fun acc (b : Model.block) ->
         let acc =
           match b.Model.block_uuid with
-          | Some u -> u :: acc
+          | Some u ->
+              ( u
+              , b.Model.block_db_collapsable || b.Model.block_tag_ids <> []
+                || b.Model.block_has_reactions )
+              :: acc
           | None -> acc
         in
         collect acc b.Model.block_children)
       acc bs
   in
-  (* fire-and-forget: the batch overlaps the remaining load pipeline
-     (tag resolution, publish prep) — by the time rows mount the primed
-     data has landed in practice, and a late arrival degrades to the
-     old fetch-on-mount path rather than breaking anything *)
-  let* () = if Sys.getenv_opt "LOGSEQ_NO_PRIME" = Some "1" then Js.Promise.resolve () else Properties_state.prime_block_areas (collect [] blocks) in
+  let render_data_blocks = collect [] blocks in
+  let plain_uuids, render_data_uuids =
+    List.fold_left
+      (fun (plain, render_data) (uuid, needs_render_data) ->
+        if needs_render_data then (plain, uuid :: render_data)
+        else (uuid :: plain, render_data))
+      ([], []) render_data_blocks
+  in
+  (* Plain untagged blocks cannot have own or class-inherited property
+     rows. Prime them locally and reserve worker round-trips for blocks
+     that can actually carry property chips. *)
+  Properties_state.prime_empty_block_areas plain_uuids;
+  (* Await the batch before publishing so first paint carries positioned
+     property chips instead of mounting empty and repainting a frame later. *)
+  let* () = Properties_state.prime_block_areas render_data_uuids in
   (* query blocks: warm the shared query instances in the same pipeline
      so first paint carries results. Collapsed query blocks are skipped —
      a folded query must not execute at all. *)

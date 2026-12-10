@@ -1756,6 +1756,23 @@ let test_block_ref_count_authoritative_zero () =
     [ wkey [ kw "refs"; wu (u "journal-child-b") ] ]
     (Wire.Int 0) (call_resource db resource_key)
 
+(* block-ref-counts-resource-batches-counts-by-uuid-test *)
+let test_block_ref_counts_batches_counts_by_uuid () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let referenced_uuid = u "resource-block" in
+  let zero_uuid = u "journal-child-b" in
+  let resource_key =
+    wkey
+      [ kw "block-ref-counts"
+      ; Wire.Array [ wu referenced_uuid; wu zero_uuid ] ]
+  in
+  assert_resource_envelope db resource_key
+    [ wkey [ kw "refs"; wu referenced_uuid ]
+    ; wkey [ kw "refs"; wu zero_uuid ] ]
+    (Wire.Map [ wu referenced_uuid, Wire.Int 1; wu zero_uuid, Wire.Int 0 ])
+    (call_resource db resource_key)
+
 (* block-ref-count-resource-counts-class-page-link-refs-test: a tag page
    with [[tag]] page-link refs reports a positive :block-ref-count so
    Linked References can mount; tagged #tag instances do not count. *)
@@ -3759,6 +3776,8 @@ let cases : unit Alcotest.test_case list =
       test_block_ref_count_uses_target_reference_key
   ; Alcotest.test_case "block-ref-count-resource-has-an-authoritative-zero-test" `Quick
       test_block_ref_count_authoritative_zero
+  ; Alcotest.test_case "block-ref-counts-resource-batches-counts-by-uuid-test" `Quick
+      test_block_ref_counts_batches_counts_by_uuid
   ; Alcotest.test_case "block-ref-count-resource-counts-class-page-link-refs-test" `Quick
       test_block_ref_count_counts_class_page_link_refs
   ; Alcotest.test_case "block-ref-count-resource-skips-class-incoming-refs-test" `Quick

@@ -225,6 +225,34 @@ let assoc_root_render_data db (block : entity)
           (bidirectional_properties_wire
              (Ldb.get_bidirectional_properties db block.id)))
 
+
+(* Render-data priming needs property values, but not titles, ordering,
+   list metadata or other derived forward-entity fields. Scan the entity
+   slice once and keep only identity plus property attributes. *)
+let render_data_block_map db (block : entity) : Wire.t =
+  let keep a = a = "block/uuid" || Plain_value.db_property_pred a in
+  let m =
+    Seq.fold_left
+      (fun acc (d : datom) ->
+        if not (keep d.a) then acc
+        else
+          let v = Plain_value.attribute_value_to_plain db d.a d.v in
+          if Ldb.many_attr db d.a then
+            match Plain_value.map_get d.a acc with
+            | Some (Wire.Array xs) -> Plain_value.assoc d.a (Wire.Array (v :: xs)) acc
+            | _ -> Plain_value.assoc d.a (Wire.Array [ v ]) acc
+          else Plain_value.assoc d.a v acc)
+      [ (Wire.keyword "db/id", Wire.Int block.id) ]
+      (datoms db Eavt ~e:block.id ())
+  in
+  Wire.Map
+    (List.map
+       (fun (key, value) ->
+         match value with
+         | Wire.Array xs -> (key, Wire.Array (List.rev xs))
+         | _ -> (key, value))
+       m)
+
 (* cljs merge for wire maps — later keys win *)
 let wire_merge (a : (Wire.t * Wire.t) list) (b : (Wire.t * Wire.t) list) =
   b @ List.filter (fun (k, _) -> not (List.mem_assoc k b)) a
@@ -257,6 +285,7 @@ type gb_opts =
   ; gb_include_collapsed_children : bool
   ; gb_include_property_block : bool
   ; gb_show_empty_and_hidden_properties : bool
+  ; gb_render_data_only : bool
   }
 
 let bool_opt w = match w with Some (Wire.Bool b) -> Some b | _ -> None
@@ -325,41 +354,48 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
           children
       in
       let block_map_base =
-        let direct =
-          Property_maps.entity_direct_map db block
-            [ "db/id"; "db/ident"; "block/uuid"; "block/name"; "block/tags" ]
-        in
-        let forward =
-          Plain_value.entity_forward_map db block
-            ~properties:opts.gb_properties
-            ~include_derived:(not opts.gb_include_property_block)
-        in
-        let merged =
-          Wire.Map
-            (wire_merge (Wire.as_map direct) (Wire.as_map forward))
-        in
-        let merged =
-          if
-            (not opts.gb_include_property_block)
-            && (opts.gb_render_data = Some true
-                || opts.gb_properties = [])
-          then
-            Wire.Map
-              (Plain_value.assoc "block/properties"
-                 (Wire.Map
-                    (Display_properties.display_properties_for_block db
-                       block))
-                 (Wire.as_map merged))
-          else merged
-        in
-        if opts.gb_include_property_block then merged
+        if opts.gb_render_data_only then
+          (* The block properties panel consumes identity, property values
+             and the temp render-data fields. Materializing the full forward
+             entity map for every primed block dominates page navigation on
+             large pages. *)
+          render_data_block_map db block
         else
-          Wire.Map
-            (Plain_value.assoc "block.temp/property-keys"
-               (Wire.Array
-                  (List.map Wire.keyword
-                     (Display_properties.block_property_keys db block)))
-               (Wire.as_map merged))
+          let direct =
+            Property_maps.entity_direct_map db block
+              [ "db/id"; "db/ident"; "block/uuid"; "block/name"; "block/tags" ]
+          in
+          let forward =
+            Plain_value.entity_forward_map db block
+              ~properties:opts.gb_properties
+              ~include_derived:(not opts.gb_include_property_block)
+          in
+          let merged =
+            Wire.Map
+              (wire_merge (Wire.as_map direct) (Wire.as_map forward))
+          in
+          let merged =
+            if
+              (not opts.gb_include_property_block)
+              && (opts.gb_render_data = Some true
+                  || opts.gb_properties = [])
+            then
+              Wire.Map
+                (Plain_value.assoc "block/properties"
+                   (Wire.Map
+                      (Display_properties.display_properties_for_block db
+                         block))
+                   (Wire.as_map merged))
+            else merged
+          in
+          if opts.gb_include_property_block then merged
+          else
+            Wire.Map
+              (Plain_value.assoc "block.temp/property-keys"
+                 (Wire.Array
+                    (List.map Wire.keyword
+                       (Display_properties.block_property_keys db block)))
+                 (Wire.as_map merged))
       in
       let block_map =
         if opts.gb_root_render_data then
@@ -401,7 +437,7 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
           else m
         in
         let m =
-          if not opts.gb_include_property_block then
+          if (not opts.gb_include_property_block) && not opts.gb_render_data_only then
             Plain_value.assoc "block.temp/has-children?"
               (Wire.Bool (block_has_children db block.id))
               m
@@ -614,6 +650,7 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
   ; gb_include_property_block = wire_bool "include-property-block?" opts
   ; gb_show_empty_and_hidden_properties =
       wire_bool "show-empty-and-hidden-properties?" opts
+  ; gb_render_data_only = wire_bool "render-data-only?" opts
   }
 
 let get_blocks_response repo (requests : Wire.t) : Wire.t option =

@@ -467,6 +467,7 @@ let rd_flush () =
                       ; ( W.String "opts"
                         , W.Map
                             [ (W.Keyword "render-data?", W.Bool true)
+                            ; (W.Keyword "render-data-only?", W.Bool true)
                             ; ( W.Keyword "show-empty-and-hidden-properties?"
                               , W.Bool show_hidden ) ]
                         ) ])
@@ -535,6 +536,7 @@ let render_data_batch ~show_hidden uuids : (string * W.t) list Js.Promise.t =
                          ; ( W.String "opts"
                            , W.Map
                                [ (W.Keyword "render-data?", W.Bool true)
+                               ; (W.Keyword "render-data-only?", W.Bool true)
                                ; ( W.Keyword "show-empty-and-hidden-properties?"
                                  , W.Bool show_hidden ) ]
                            ) ])
