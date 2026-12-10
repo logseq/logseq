@@ -1,19 +1,24 @@
 (* Exclusive, scope-owned keyboard recording before ordinary UI dispatch. *)
-let owner : (Ui_services.ev -> unit) option ref = ref None
+type owner =
+  { active_when : Ui_services.ev -> bool
+  ; handler : Ui_services.ev -> unit
+  }
+
+let owner : owner option ref = ref None
 let installed = ref false
 let active () = Option.is_some !owner
 
 let dispatch ev =
   match !owner with
   | None -> ()
-  | Some handler ->
+  | Some owner ->
       ev.Ui_services.prevent_default ();
       ev.Ui_services.stop_immediate ();
-      handler ev
+      if owner.active_when ev then owner.handler ev
 
-let acquire ~scope handler =
+let acquire ?(active_when = fun _ -> true) ~scope handler =
   if active () then invalid_arg "Keyboard capture already owned";
-  owner := Some handler;
+  owner := Some { active_when; handler };
   Signal.on_dispose scope (fun () -> owner := None)
 
 let install () =

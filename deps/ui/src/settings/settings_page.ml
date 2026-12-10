@@ -623,8 +623,7 @@ let keymap_recorder st : t =
   let clear () =
     cancel ();
     Runtime.signal_set st
-      { (Runtime.signal_get st) with km_keys = []; km_committed = false };
-    keymap_focus_recorder ()
+      { (Runtime.signal_get st) with km_keys = []; km_committed = false }
   in
   let record ev =
     let model = Runtime.signal_get st in
@@ -651,7 +650,12 @@ let keymap_recorder st : t =
                        { (Runtime.signal_get st) with km_committed = true })
                  400)
   in
-  Keyboard_capture.acquire ~scope:ctx.ui_scope record;
+  Keyboard_capture.acquire
+    ~active_when:(fun ev ->
+      match ev.Ui_services.target with
+      | Some el -> el.Ui_services.closest ".shortcut-filter-popover" <> None
+      | None -> false)
+    ~scope:ctx.ui_scope record;
   (popover ~key:"key-recorder" ~style_class:"shortcut-filter-popover"
     ~target:(Anchor { side = `below; source = Parent;
       align = `end_; offset = 4.; align_offset = 0. }) ~width:288
@@ -662,6 +666,7 @@ let keymap_recorder st : t =
     ~on_dismiss:(fun _ -> keymap_close_recorder st)
     [
       column ~gap:0 ~min_width:0
+        ~on_press_detail:(fun _ -> keymap_focus_recorder ())
         [
           text ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
             ~padding_horizontal:16 ~padding_vertical:8

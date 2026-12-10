@@ -5491,6 +5491,20 @@ let run_views ~registry ~profile ~finish =
   check "the recorder exclusively owns keyboard input" (Keyboard_capture.active ());
   Keyboard_capture.dispatch (key_event ~meta:true "k");
   S.flush keymap;
+  check "key events outside the recorder do not filter commands"
+    (row_ids () = grouped_row_ids);
+  let popover_target =
+    { (Ui_services.dom_body ()) with
+      Ui_services.closest =
+        (fun selector ->
+          if selector = ".shortcut-filter-popover"
+          then Some (Ui_services.dom_body ())
+          else None)
+    }
+  in
+  Keyboard_capture.dispatch
+    { (key_event ~meta:true "k") with target = Some popover_target };
+  S.flush keymap;
   eqi "recording a shortcut filters commands" 1 (List.length (keymap_rows ()));
   check "dynamic recorder buttons satisfy the accessible-name contract"
     (List.for_all (fun n -> n.M.kind <> "button"
