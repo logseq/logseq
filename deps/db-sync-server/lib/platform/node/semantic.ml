@@ -99,8 +99,8 @@ let has_class db eid ident =
     values db eid "block/tags" |> List.exists (function Ref value -> value = class_id | _ -> false)
 
 let asset_entity db eid = Option.is_some (string_attr db eid "logseq.property.asset/type")
-let property_entity db eid = Option.is_some (first_value db eid "logseq.property/type")
-let tag_entity db eid = Option.is_some (first_value db eid "db/ident") && not (property_entity db eid)
+let property_entity db eid = has_class db eid "logseq.class/Property" || Option.is_some (first_value db eid "logseq.property/type")
+let tag_entity db eid = has_class db eid "logseq.class/Tag" || (Option.is_some (first_value db eid "db/ident") && not (property_entity db eid))
 let page_entity db eid = Option.is_some (string_attr db eid "block/name") || Option.is_some (number_attr db eid "block/journal-day") || has_class db eid "logseq.class/Page" || has_class db eid "logseq.class/Journal"
 
 let block_kind db eid =
@@ -238,7 +238,7 @@ let create_page store broadcast title =
         } ]
     "semantic-create-page"
   |> Option.map (fun message -> error_response 400 message)
-  |> Option.value ~default:(response 201 ("{" ^ "\"uuid\":" ^ json_string uuid ^ ",\"title\":" ^ json_string title ^ "}"))
+  |> Option.value ~default:(response 201 ("{" ^ "\"uuid\":" ^ json_string uuid ^ ",\"kind\":\"page\",\"title\":" ^ json_string title ^ "}"))
 
 let object_of_json value =
   match Js.Json.classify value with
@@ -247,6 +247,18 @@ let object_of_json value =
 
 let child_order existing =
   string_of_int (List.length existing + 1) ^ "-semantic"
+
+
+let rec subtree db root =
+  let children = reverse_refs db "block/parent" root in
+  root :: List.concat_map (subtree db) children
+
+let delete_ops_for db eid =
+  if page_entity db eid then
+    let page_blocks = reverse_refs db "block/page" eid in
+    let all = unique (eid :: List.concat_map (subtree db) page_blocks) in
+    List.map (fun target -> RetractEntity (Entity_id target)) all
+  else [ RetractEntity (Entity_id eid) ]
 
 let handle_graph_requests registry store conn broadcast claims graph_id segments target request =
   let db = Datascript.conn_db conn in
@@ -257,7 +269,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   in
   match request.Node_http.http_method, segments with
   | "GET", [ "pages" ] ->
-    paginated_json db target "pages" (entity_ids db |> List.filter (page_entity db)) (block_json db 0)
+    paginated_json db target "blocks" (entity_ids db |> List.filter (page_entity db)) (block_json db 0)
   | "POST", [ "pages" ] ->
     (match object_of_body request with
      | Some object_ ->
@@ -274,7 +286,8 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | Some eid, Some object_ ->
        (match object_string object_ "title" with
         | Some title when title <> "" ->
-          (match apply_ops store broadcast [ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ] "semantic-update-block" with
+          (match apply_ops store broadcast ([ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]
+           @ if page_entity db eid then [ Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)) ] else []) "semantic-update-block" with
            | None -> response 200 (block_json db 0 eid)
            | Some message -> error_response 400 message)
         | _ -> error_response 400 "invalid title")
@@ -283,7 +296,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   | "DELETE", [ "pages"; page_id ] | "DELETE", [ "blocks"; page_id ] ->
     (match require_uuid page_id with
      | Some eid ->
-       (match apply_ops store broadcast [ RetractEntity (Entity_id eid) ] "delete-blocks" with
+       (match apply_ops store broadcast (delete_ops_for db eid) "delete-blocks" with
         | None -> Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = [] }
         | Some message -> error_response 400 message)
      | None -> error_response 404 "not found")
