@@ -310,7 +310,7 @@
       (ldb/transact! conn tx-data {:outliner-op :recycle-delete-permanently})
       true)))
 
-(defn- gc-tx-data
+(defn- expired-roots
   [db {:keys [now-ms] :or {now-ms (common-util/time-ms)}}]
   (let [cutoff (- now-ms retention-ms)]
     (->>
@@ -322,17 +322,32 @@
           db cutoff)
      (map #(d/entity db %))
      (filter recycled?)
-     (mapcat (fn [entity]
-               (if (ldb/page? entity)
-                 (map (fn [id] [:db/retractEntity id]) (page-tree-ids db entity))
-                 (map (fn [node] [:db/retractEntity (:db/id node)]) (block-subtree db entity)))))
-     distinct
-     seq
-     (with-delete-cleanup-tx db))))
+     (mapv (juxt :block/uuid :logseq.property/deleted-at)))))
+
+(defn gc-tx-data
+  [db roots]
+  ;; Skip nodes restored or deleted again since GC selected them.
+  ;; A new deletion starts a new retention period.
+  (->> roots
+       (keep (fn [[id deleted-at]]
+               (when-let [root (d/entity db [:block/uuid id])]
+                 (when (and deleted-at (= deleted-at (:logseq.property/deleted-at root)))
+                   root))))
+       (mapcat (fn [root]
+                 (if (ldb/page? root)
+                   (page-tree-ids db root)
+                   (map :db/id (block-subtree db root)))))
+       distinct
+       (map (fn [id] [:db/retractEntity id]))
+       seq
+       (with-delete-cleanup-tx db)))
 
 (defn ^:api gc!
   [conn opts]
-  (when-let [tx-data (seq (gc-tx-data @conn opts))]
-    (ldb/transact! conn tx-data {:outliner-op :recycle-gc
-                                 :persist-op? false})
-    true))
+  (let [db @conn
+        roots (expired-roots db opts)]
+    (when-let [tx-data (seq (gc-tx-data db roots))]
+      (ldb/transact! conn tx-data {:outliner-op :recycle-gc
+                                   :outliner-ops [[:recycle-gc [roots]]]
+                                   :gen-undo-ops? false})
+      true)))

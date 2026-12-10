@@ -3,49 +3,40 @@
   (:require [clojure.string :as string]
             [datascript.core :as d]
             [logseq.common.util :as common-util]
-            [logseq.common.util.block-ref :as block-ref]
-            [logseq.common.util.page-ref :as page-ref]
             [logseq.db.common.entity-plus :as entity-plus]
             [logseq.db.frontend.entity-util :as entity-util]))
 
-(defn- replace-ref-with-deleted-block-title
-  [block ref-raw-title]
-  (let [block-content (if (entity-util/asset? block)
-                        ""
-                        (:block/title block))
-        replacement (constantly block-content)]
-    (some-> ref-raw-title
-            (string/replace (re-pattern (common-util/format "(?i){{embed \\(\\(%s\\)\\)\\s?}}" (str (:block/uuid block))))
-                            replacement)
-
-            (string/replace (block-ref/->block-ref (str (:block/uuid block)))
-                            replacement)
-            (string/replace (page-ref/->page-ref (str (:block/uuid block)))
-                            replacement))))
+(def ^:private reference-pattern
+  (let [id (str "(" common-util/uuid-pattern ")")
+        block (str "\\(\\(" id "\\)\\)")]
+    (re-pattern (str "(?i){{embed " block "\\s?}}|" block "|\\[\\[" id "\\]\\]"))))
 
 (defn- build-retracted-tx
-  [retracted-blocks extra-retract-ids skip-ref-title-rewrite?]
-  (let [refs (->> (mapcat (fn [block] (:block/_refs block)) retracted-blocks)
-                  (common-util/distinct-by :db/id))
-        retract-ids (into (set (map :db/id retracted-blocks)) extra-retract-ids)]
+  [targets retract-ids skip-ref-title-rewrite?]
+  (let [titles (when-not skip-ref-title-rewrite?
+                 (into {} (map (fn [target]
+                                 [(str (:block/uuid target))
+                                  (if (entity-util/asset? target) "" (:block/title target))]))
+                       targets))
+        replace-ref (fn [[match embed-id block-id page-id]]
+                      (or (get titles (string/lower-case (or embed-id block-id page-id))) match))
+        ;; Group actual edges so each surviving source title is rewritten once.
+        incoming (reduce (fn [by-source target]
+                           (reduce (fn [acc source]
+                                     (if (contains? retract-ids (:db/id source))
+                                       acc
+                                       (update acc source (fnil conj []) (:db/id target))))
+                                   by-source (:block/_refs target)))
+                         {} targets)]
     (mapcat
-     (fn [ref]
-       (let [id (:db/id ref)
-             replaced-title (when-not (or skip-ref-title-rewrite? (contains? retract-ids id))
-                              (when-let [raw-title (entity-plus/lookup-kv-then-entity ref :block/raw-title)]
-                                (reduce
-                                 (fn [raw-title block]
-                                   (replace-ref-with-deleted-block-title block raw-title))
-                                 raw-title
-                                 retracted-blocks)))
-             tx (cond->
-                 (mapcat
-                  (fn [block]
-                    [[:db/retract (:db/id ref) :block/refs (:db/id block)]]) retracted-blocks)
-                  replaced-title
-                  (conj [:db/add id :block/title replaced-title]))]
-         tx))
-     refs)))
+     (fn [[source target-ids]]
+       (let [id (:db/id source)
+             title (when-not skip-ref-title-rewrite?
+                     (entity-plus/lookup-kv-then-entity source :block/raw-title))
+             rewritten (when title (string/replace title reference-pattern replace-ref))]
+         (cond-> (mapv (fn [target-id] [:db/retract id :block/refs target-id]) target-ids)
+           (not= title rewritten) (conj [:db/add id :block/title rewritten]))))
+     incoming)))
 
 (defn- block-entity?
   [entity]

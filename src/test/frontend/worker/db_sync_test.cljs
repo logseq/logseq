@@ -4786,6 +4786,24 @@
             (is (false? (:applied? result)))
             (is (= :unsupported-history-action (:reason result)))))))))
 
+(deftest recycle-gc-rebases-over-a-title-only-edit-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Topic"}}
+               {:page {:block/title "Index"} :blocks [{:block/title "Entry"}]}])
+        page (ldb/get-page @conn "Topic")
+        entry (db-test/find-block-by-content @conn "Entry")
+        link (page-ref/->page-ref (:block/uuid page))]
+    (ldb/transact! conn [{:db/id (:db/id entry) :block/title link :block/refs [(:db/id page)]}])
+    (outliner-page/delete! conn (:block/uuid page) {:now-ms 0})
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (outliner-recycle/gc! conn {:now-ms (* 31 24 3600 1000)})
+        (#'sync-apply/apply-remote-tx!
+         test-repo nil [[:db/add [:block/uuid (:block/uuid entry)] :block/title (str link " notes")]])
+        (is (= "Topic notes" (:block/raw-title (d/entity @conn (:db/id entry)))))
+        (is (nil? (d/entity @conn [:block/uuid (:block/uuid page)])))
+        (is (seq (#'sync-apply/pending-txs test-repo)))))))
+
 (deftest replay-restore-after-a-remote-restore-keeps-the-namespace-test
   (let [conn (db-test/create-conn-with-blocks [])
         [_ child-uuid] (outliner-page/create! conn "Parent/Child" {:split-namespace? true})

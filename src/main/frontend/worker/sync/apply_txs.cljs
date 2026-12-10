@@ -297,7 +297,7 @@
 
 (defn- tx-meta-outliner-op
   [{:keys [original-outliner-op outliner-op db-migrate?]}]
-  (if (contains? #{:fix :db-migrate} original-outliner-op)
+  (if (contains? #{:fix :db-migrate :recycle-gc} original-outliner-op)
     original-outliner-op
     (or outliner-op (when db-migrate? :db-migrate))))
 
@@ -1639,6 +1639,10 @@
         (when-not (and (:block/uuid root) (not (ldb/recycled? root)))
           (invalid-rebase-op! op {:args args
                                   :reason :invalid-restore-target}))))
+
+    :recycle-gc
+    (when-let [tx-data (seq (outliner-recycle/gc-tx-data @conn (first args)))]
+      (ldb/transact! conn tx-data {:outliner-op :recycle-gc :gen-undo-ops? false}))
 
     :recycle-delete-permanently
     (let [[root-id] args
