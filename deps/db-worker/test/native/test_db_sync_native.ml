@@ -18096,6 +18096,65 @@ let test_template_after_concurrent_delete ~delete_template () =
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) prepare)))
 
+let test_cut_asset_paste_after_remote_delete () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      ignore (Datascript.transact_conn source
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db source) ~config_content:Templates.config_edn ()));
+      let page = fresh_uuid () and parent = fresh_uuid () and target = fresh_uuid () in
+      let asset = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "page" :block/title "Page"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent" :block/page "page"
+             :block/parent "page" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "" :block/page "page" :block/parent "parent"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}]|} page parent target));
+      (* The clipboard retains the asset after the source cut has synced. *)
+      let clipboard = wire_map
+          [ "block/uuid", Wire.Uuid asset; "block/title", Wire.String "Image"
+          ; "block/tags", Wire.Array [ kw "logseq.class/Asset" ]
+          ; "logseq.property.asset/type", Wire.String "png"
+          ; "logseq.property.asset/checksum", Wire.String "asset-checksum"
+          ; "logseq.property.asset/size", Wire.Int 202 ] in
+      mark_graph_remote source;
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  ignore (apply_ops display
+                    [ Outliner_op_construct.op_entry "insert-blocks"
+                        [ Wire.Array [ clipboard ]; Wire.Uuid target
+                        ; wire_map [ "outliner-op", kw "paste"; "keep-uuid?", Wire.Bool true
+                                   ; "sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true ] ] ]
+                    local_tx_meta);
+                  check "local paste restores the asset UUID and removes the placeholder"
+                    (Option.exists Ldb.asset (ent_by_block_uuid (Conn.db display) asset)
+                     && ent_by_block_uuid (Conn.db display) target = None);
+                  check "the paste is queued" (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+                  let deletes = List.map (fun uuid -> tx_retract_entity (block_uuid_lookup (Wire.Uuid uuid)))
+                      [target; parent] in
+                  pull_journal (mk_client ()) 1 [ wire_map
+                    [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array deletes)) ] ]));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                      (Worker_state.datascript_conn test_repo) (Sync_apply.pending_tx_rows test_repo ()) in
+                  check "the asset paste can upload after reopening" (List.length entries = 1 && dropped = []);
+                  List.iter (server_apply_entry conn) entries;
+                  let db = Conn.db conn in
+                  check "the deleted placeholder stays absent" (ent_by_block_uuid db target = None);
+                  let restored = Option.get (ent_by_block_uuid db asset) in
+                  check "the asset keeps its file metadata and lands on the surviving page"
+                    (Ldb.asset restored
+                     && Ldb.string_value restored "logseq.property.asset/type" = Some "png"
+                     && Ldb.string_value restored "logseq.property.asset/checksum" = Some "asset-checksum"
+                     && Ldb.value restored "logseq.property.asset/size" = Some (Int64 202L)
+                     && Option.map ent_block_uuid (Ldb.ref_ent restored "block/parent") = Some page)))))
+
 let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = false)
     ?(editor_save = false) ?edit_copy ~restart () =
   preserve_state (fun () ->
@@ -18550,6 +18609,8 @@ let () =
             (test_replacement_after_remote_delete ~paste:true ~edit_copy:`Reference ~restart:true)
         ; Alcotest.test_case "editor-template-after-replacement-target-deleted" `Quick
             (test_replacement_after_remote_delete ~editor_save:true ~restart:true)
+        ; Alcotest.test_case "cut-asset-paste-after-replacement-target-deleted" `Quick
+            test_cut_asset_paste_after_remote_delete
         ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
             test_logical_outdent_after_remote_parent_move
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick

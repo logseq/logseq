@@ -587,7 +587,9 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
       let blocks = tx_items_of blocks in
       let blocks = match blocks with
-        | _ :: copies when replacement_deleted -> copies
+        | first :: copies when replacement_deleted
+            && Option.bind (Wire.get "block/uuid" first) (tx_item_block_uuid db)
+               = tx_item_block_uuid db target_id -> copies
         | _ -> blocks
       in
       let resolved =

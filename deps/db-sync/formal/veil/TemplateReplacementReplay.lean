@@ -1,7 +1,7 @@
 import Veil
 
-/- The first block of a template or paste fills an existing empty target. The later blocks
-   have independent identities. A remote deletion can remove only the
+/- A template or ordinary paste can fill an existing empty target. The later blocks
+   have independent identities. A cut asset always retains its own identity. A remote deletion can remove only the
    first of those edits while leaving a valid placement for the copies. -/
 veil module TemplateReplacementReplay
 
@@ -9,7 +9,9 @@ immutable individual rememberPlacement : Bool
 immutable individual separateReplacement : Bool
 immutable individual paste : Bool
 immutable individual abortOnDeletedBufferSave : Bool
+immutable individual keepIndependentFirst : Bool
 individual queued : Bool
+individual cutAsset : Bool
 individual targetLive : Bool
 individual pageLive : Bool
 individual beforeImage : Bool
@@ -21,6 +23,7 @@ individual sendsCopies : Bool
 
 after_init {
   queued := false
+  cutAsset := false
   targetLive := true
   pageLive := true
   beforeImage := false
@@ -34,6 +37,12 @@ after_init {
 action applyOffline {
   require !queued && targetLive && pageLive
   queued := true
+}
+
+action pasteCutAssetOffline {
+  require paste && !queued && targetLive && pageLive
+  queued := true
+  cutAsset := true
 }
 
 action deleteTarget {
@@ -56,11 +65,12 @@ action reopen {
 action prepare {
   require queued && !prepared
   prepared := true
-  writesTarget := targetLive
+  writesTarget := targetLive && !cutAsset
   writesPage := !paste && !targetLive && pageLive && (beforeImage || rememberPlacement) && !separateReplacement
-  copiesReplacement := paste && !targetLive && pageLive && (beforeImage || rememberPlacement) && !separateReplacement
+  copiesReplacement := paste && !cutAsset && !targetLive && pageLive && (beforeImage || rememberPlacement) && !separateReplacement
   sendsCopies := targetLive ||
-    (pageLive && (beforeImage || rememberPlacement) && !abortOnDeletedBufferSave)
+    (pageLive && (beforeImage || rememberPlacement) && !abortOnDeletedBufferSave
+      && (!cutAsset || keepIndependentFirst))
 }
 
 safety [delete_wins_for_the_replaced_block] targetLive || !writesTarget
@@ -71,20 +81,24 @@ safety [independent_copies_keep_a_surviving_placement] !prepared || !pageLive ||
 #gen_spec
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { rememberPlacement := false, separateReplacement := false, paste := false, abortOnDeletedBufferSave := false } (sequential := true)
+#model_check interpreted {} { rememberPlacement := false, separateReplacement := false, paste := false, abortOnDeletedBufferSave := false, keepIndependentFirst := true } (sequential := true)
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { rememberPlacement := false, separateReplacement := true, paste := false, abortOnDeletedBufferSave := false } (sequential := true)
+#model_check interpreted {} { rememberPlacement := false, separateReplacement := true, paste := false, abortOnDeletedBufferSave := false, keepIndependentFirst := true } (sequential := true)
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { rememberPlacement := true, separateReplacement := false, paste := true, abortOnDeletedBufferSave := false } (sequential := true)
+#model_check interpreted {} { rememberPlacement := true, separateReplacement := false, paste := true, abortOnDeletedBufferSave := false, keepIndependentFirst := true } (sequential := true)
 
 -- The preparatory editor save used to abort before applying the fallback.
 set_option veil.violationIsError false in
-#model_check interpreted {} { rememberPlacement := true, separateReplacement := true, paste := false, abortOnDeletedBufferSave := true } (sequential := true)
+#model_check interpreted {} { rememberPlacement := true, separateReplacement := true, paste := false, abortOnDeletedBufferSave := true, keepIndependentFirst := true } (sequential := true)
 
-#model_check interpreted {} { rememberPlacement := true, separateReplacement := true, paste := false, abortOnDeletedBufferSave := false } (sequential := true)
+#model_check interpreted {} { rememberPlacement := true, separateReplacement := true, paste := false, abortOnDeletedBufferSave := false, keepIndependentFirst := true } (sequential := true)
 
-#model_check interpreted {} { rememberPlacement := true, separateReplacement := true, paste := true, abortOnDeletedBufferSave := false } (sequential := true)
+-- An asset replaces the placeholder with its own identity.
+set_option veil.violationIsError false in
+#model_check interpreted {} { rememberPlacement := true, separateReplacement := true, paste := true, abortOnDeletedBufferSave := false, keepIndependentFirst := false } (sequential := true)
+
+#model_check interpreted {} { rememberPlacement := true, separateReplacement := true, paste := true, abortOnDeletedBufferSave := false, keepIndependentFirst := true } (sequential := true)
 
 end TemplateReplacementReplay

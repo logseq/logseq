@@ -295,6 +295,20 @@ theorem paste_replays_only_independent_copies
     replacement_does_not_overwrite_its_fallback live ancestors copied target destination deleted placed,
     independent⟩
 
+def pasteAfterReplacementDelete (target : Nat) (blocks : Blocks) : Blocks :=
+  match blocks with
+  | [] => []
+  | first :: rest => if first = target then rest else blocks
+
+theorem paste_keeps_an_independent_first_block (target first : Nat) (rest : Blocks)
+    (independent : first ≠ target) :
+    pasteAfterReplacementDelete target (first :: rest) = first :: rest := by
+  simp [pasteAfterReplacementDelete, independent]
+
+theorem paste_drops_the_deleted_replacement (target : Nat) (rest : Blocks) :
+    pasteAfterReplacementDelete target (target :: rest) = rest := by
+  simp [pasteAfterReplacementDelete]
+
 theorem a_deleted_buffer_save_cannot_block_a_template_fallback
     (descendants : Nat → Blocks) (live : Blocks) (target destination : Nat) (copied : Blocks)
     (deleted : target ∉ live) (survives : destination ∈ live) :

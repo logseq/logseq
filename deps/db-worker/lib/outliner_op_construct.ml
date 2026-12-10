@@ -1036,7 +1036,13 @@ let canonicalize_insert_blocks_op db tx_data (args : Wire.t list)
       source_blocks
   in
   let target_ref = stable_entity_ref db target_id in
-  let target = entity_of_ref_wire db target_ref in
+  let target_uuid =
+    match target_ref with
+    | Wire.Array [ Wire.Keyword "block/uuid"; (Wire.Uuid _ as uuid) ]
+    | Wire.List [ Wire.Keyword "block/uuid"; (Wire.Uuid _ as uuid) ] -> uuid
+    | _ -> Option.value (Option.bind (entity_of_ref_wire db target_ref) uuid_wire_of_entity)
+             ~default:Wire.Nil
+  in
   (* cljs available-set = (set available-uuids) — hash membership, O(n) *)
   let available_set = Hashtbl.create 101 in
   List.iter (fun u -> Hashtbl.replace available_set u ()) available_uuids;
@@ -1088,22 +1094,12 @@ let canonicalize_insert_blocks_op db tx_data (args : Wire.t list)
     then
       match source_blocks with
       | fst_block :: rst_blocks ->
-          let target_uuid =
-            match target with
-            | Some t -> Option.value (uuid_wire_of_entity t) ~default:Wire.Nil
-            | None -> Wire.Nil
-          in
           Cljs_map.assoc fst_block "block/uuid" target_uuid
           :: (if created_uuids = [] then rst_blocks
               else map2_trunc block_with_new_id rst_blocks created_uuids)
       | [] ->
           (* cljs [fst-block & rst-blocks] on [] binds nils; (assoc nil ...) =
              {:block/uuid _} *)
-          let target_uuid =
-            match target with
-            | Some t -> Option.value (uuid_wire_of_entity t) ~default:Wire.Nil
-            | None -> Wire.Nil
-          in
           [ Cljs_map.assoc (Wire.Map []) "block/uuid" target_uuid ]
     else map2_trunc block_with_new_id source_blocks created_uuids
   in
