@@ -124,3 +124,70 @@
           [{:operation "add"
             :entityType "block"
             :data {:title "bad parent" :page-id block-uuid}}])))))
+
+(defn- load-block-tools-page!
+  []
+  (test-helper/load-test-files
+   [{:page {:block/title "Block Tools Page"}
+     :blocks [{:block/title "a"
+               :build/children [{:block/title "a1"}]}
+              {:block/title "b"}]}]))
+
+(defn- uuid-str
+  [entity]
+  (str (:block/uuid entity)))
+
+(deftest build-insert-block-tree-rejects-invalid-input
+  (load-block-tools-page!)
+  (let [db (conn/get-db)
+        page (test-helper/find-page-by-title "Block Tools Page")
+        a (test-helper/find-block-by-content "a")
+        build #(api-tools/build-insert-block-tree db %)]
+    (is (thrown-with-msg? js/Error #"targetId \"Block Tools Page\" must be a uuid string"
+          (build {:targetId "Block Tools Page" :blocks [{:title "x"}]})))
+    (is (thrown-with-msg? js/Error #"doesn't exist"
+          (build {:targetId (str (random-uuid)) :blocks [{:title "x"}]})))
+    (is (thrown-with-msg? js/Error #"position \"inside\" must be one of"
+          (build {:targetId (uuid-str a) :position "inside" :blocks [{:title "x"}]})))
+    (is (thrown-with-msg? js/Error #"can't be used with a page target"
+          (build {:targetId (uuid-str page) :position "before" :blocks [{:title "x"}]})))
+    (is (thrown-with-msg? js/Error #"non-empty arrays"
+          (build {:targetId (uuid-str a) :blocks []})))
+    (is (thrown-with-msg? js/Error #"non-blank title"
+          (build {:targetId (uuid-str a) :blocks [{:title " "}]})))
+    (is (thrown-with-msg? js/Error #"is already used"
+          (build {:targetId (uuid-str a) :blocks [{:title "x" :uuid (uuid-str a)}]})))
+    (let [id (str (random-uuid))]
+      (is (thrown-with-msg? js/Error #"is already used"
+            (build {:targetId (uuid-str a)
+                    :blocks [{:title "x" :uuid id :children [{:title "y" :uuid id}]}]}))))
+    (is (thrown-with-msg? js/Error #"doesn't refer to an existing node"
+          (build {:targetId (uuid-str a) :blocks [{:title (str "[[" (random-uuid) "]]")}]})))))
+
+(deftest build-move-blocks-rejects-invalid-input
+  (load-block-tools-page!)
+  (let [db (conn/get-db)
+        page (test-helper/find-page-by-title "Block Tools Page")
+        a (test-helper/find-block-by-content "a")
+        a1 (test-helper/find-block-by-content "a1")
+        b (test-helper/find-block-by-content "b")
+        build #(api-tools/build-move-blocks db %)]
+    (is (thrown-with-msg? js/Error #"non-empty array"
+          (build {:blockIds [] :targetId (uuid-str b) :position "after"})))
+    (is (thrown-with-msg? js/Error #"must not repeat"
+          (build {:blockIds [(uuid-str a) (uuid-str a)] :targetId (uuid-str b) :position "after"})))
+    (is (thrown-with-msg? js/Error #"must be one of before, after"
+          (build {:blockIds [(uuid-str a)] :targetId (uuid-str b) :position "append"})))
+    (is (thrown-with-msg? js/Error #"can't be moved"
+          (build {:blockIds [(uuid-str page)] :targetId (uuid-str b) :position "after"})))
+    (is (thrown-with-msg? js/Error #"can't be one of blockIds"
+          (build {:blockIds [(uuid-str a)] :targetId (uuid-str a) :position "after"})))
+    (is (thrown-with-msg? js/Error #"into its own children"
+          (build {:blockIds [(uuid-str a)] :targetId (uuid-str a1) :position "after"})))
+    (is (thrown-with-msg? js/Error #"can't be used with a page target"
+          (build {:blockIds [(uuid-str a)] :targetId (uuid-str page) :position "after"})))
+    (is (= {:block-ids [(:block/uuid b)]
+            :target-id (:block/uuid page)
+            :opts {:sibling? false :top? true}}
+           (build {:blockIds [(uuid-str b)] :targetId (uuid-str a) :position "before"}))
+        "before the first block goes to the top of its parent")))

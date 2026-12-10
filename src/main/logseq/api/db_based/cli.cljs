@@ -53,6 +53,39 @@
     (ui-handler/re-render-root!)
     (api-util/summarize-upsert-operations ops options)))
 
+(defn insert-block-tree
+  "Inserts a tree of blocks at a position relative to a target block or page,
+  in one transaction. Returns the created blocks as a tree with their uuids."
+  [args* options*]
+  (p/let [args (js->clj args* :keywordize-keys true)
+          {:keys [dry-run]} (js->clj options* :keywordize-keys true)
+          {:keys [inserts] tree :blocks} (state/<invoke-db-worker :thread-api/api-build-insert-block-tree
+                                                                 (state/get-current-repo) args)
+          {:keys [error]} (when-not dry-run
+                            (ui-outliner-tx/transact!
+                             {:outliner-op :insert-blocks}
+                             (doseq [{:keys [blocks target-id opts]} inserts]
+                               (outliner-op/insert-blocks! blocks target-id opts))))]
+    (when error (throw (ex-info error {})))
+    (when-not dry-run (ui-handler/re-render-root!))
+    (clj->js {:blocks tree :dry-run (boolean dry-run)})))
+
+(defn move-blocks
+  "Moves blocks, with their children, to a position relative to a target block
+  or page, in one transaction."
+  [args* options*]
+  (p/let [args (js->clj args* :keywordize-keys true)
+          {:keys [dry-run]} (js->clj options* :keywordize-keys true)
+          {:keys [block-ids target-id opts]} (state/<invoke-db-worker :thread-api/api-build-move-blocks
+                                                                      (state/get-current-repo) args)
+          {:keys [error]} (when-not dry-run
+                            (ui-outliner-tx/transact!
+                             {:outliner-op :move-blocks}
+                             (outliner-op/move-blocks! block-ids target-id opts)))]
+    (when error (throw (ex-info error {})))
+    (when-not dry-run (ui-handler/re-render-root!))
+    (clj->js {:uuids (mapv str block-ids) :moved (not dry-run)})))
+
 (defn import-edn
   "Given EDN data as a transitized string, converts to EDN and imports it."
   [edn-data*]

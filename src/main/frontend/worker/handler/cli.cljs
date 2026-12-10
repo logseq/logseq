@@ -54,3 +54,13 @@
   [repo ops]
   (let [conn (worker-state/get-datascript-conn repo)]
     (api-tools/build-upsert-nodes-edn @conn ops)))
+
+(def-thread-api :thread-api/api-build-insert-block-tree
+  [repo args]
+  (let [conn (worker-state/get-datascript-conn repo)]
+    (api-tools/build-insert-block-tree @conn args)))
+
+(def-thread-api :thread-api/api-build-move-blocks
+  [repo args]
+  (let [conn (worker-state/get-datascript-conn repo)]
+    (api-tools/build-move-blocks @conn args)))

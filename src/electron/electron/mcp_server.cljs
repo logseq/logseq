@@ -120,6 +120,33 @@
   [call-api-fn args]
   (call-api-fn "logseq.cli.upsertNodes" [(aget args "operations") #js {:dry-run (aget args "dry-run")}]))
 
+(defn- api-insert-block-tree
+  [call-api-fn args]
+  (call-api-fn "logseq.cli.insertBlockTree"
+               [#js {:targetId (aget args "targetId")
+                     :position (aget args "position")
+                     :blocks (aget args "blocks")}
+                #js {:dry-run (aget args "dry-run")}]))
+
+(defn- api-move-blocks
+  [call-api-fn args]
+  (call-api-fn "logseq.cli.moveBlocks"
+               [#js {:blockIds (aget args "blockIds")
+                     :targetId (aget args "targetId")
+                     :position (aget args "position")}
+                #js {:dry-run (aget args "dry-run")}]))
+
+(def ^:private block-node-schema
+  (z/lazy
+   (fn []
+     (z/object
+      #js {:title (-> (z/string) (.describe "Block content. [[Page name]] links a page and creates it if missing; [[uuid]] links an existing node. #tags are kept as text."))
+           :uuid (-> (z/string) .optional (.describe "Optional new uuid for the block"))
+           :children (-> (z/array block-node-schema) .optional (.describe "Child blocks"))}))))
+
+(def ^:private dry-run-schema
+  (-> (z/boolean) .optional (.describe "Validate and build the change without writing it")))
+
 (def ^:large-vars/data-var api-tools
   "MCP Tools when calling API server"
   {:listPages
@@ -195,6 +222,37 @@
                      :id          (.optional (z/union #js [(z/string) (z/number) (z/null)]))
                      :data        (-> (z/object #js {}) (.passthrough))}))
               :dry-run (-> (z/boolean) .optional (.describe "Pretend to do batch update. Does everything except actually commit change to db e.g. validation."))}}}
+   :insertBlockTree
+   {:fn api-insert-block-tree
+    :config
+    #js {:title "Insert Block Tree"
+         :description
+         "Inserts blocks, each with optional nested children, at a position relative to a target block or page, in one change.
+          Look up uuids with getPage first. Names aren't accepted as ids.
+          * position - Where the blocks go relative to targetId:
+            * append (default) / prepend - as the last / first children of the target block or page
+            * before / after - as siblings right before / after the target block (not valid for a page)
+          Returns the created blocks as a tree with their uuids, so later calls can target them."
+         :inputSchema
+         #js {:targetId (-> (z/string) (.describe "uuid of the target block or page"))
+              :position (-> (z/enum #js ["append" "prepend" "before" "after"]) .optional)
+              :blocks (z/array block-node-schema)
+              :dry-run dry-run-schema}}}
+   :moveBlocks
+   {:fn api-move-blocks
+    :config
+    #js {:title "Move Blocks"
+         :description
+         "Moves existing blocks, together with their children, to a position relative to a target block or page, in one change.
+          Look up uuids with getPage first. The moved blocks keep their current order in the outline.
+          * position - before / after: siblings right before / after the target block (not valid for a page);
+            first-child / last-child: first / last children of the target block or page.
+          A block can't be moved into its own children, and pages can't be moved."
+         :inputSchema
+         #js {:blockIds (-> (z/array (z/string)) (.describe "uuids of the blocks to move"))
+              :targetId (-> (z/string) (.describe "uuid of the target block or page"))
+              :position (z/enum #js ["before" "after" "first-child" "last-child"])
+              :dry-run dry-run-schema}}}
    :searchBlocks
    {:fn api-search-blocks
     :config #js {:title "Search Blocks"

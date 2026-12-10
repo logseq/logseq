@@ -5,12 +5,14 @@
             [logseq.api.db-based.util :as api-util]
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
+            [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.content :as db-content]
             [logseq.db.frontend.entity-util :as entity-util]
             [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
+            [logseq.outliner.core :as outliner-core]
             [logseq.outliner.tree :as otree]
             [logseq.outliner.validate :as outliner-validate]
             [malli.core :as m]
@@ -393,3 +395,170 @@
           (assoc :properties properties))]
     (validate-import-edn import-edn)
     import-edn))
+
+
+;; insertBlockTree and moveBlocks tools
+;; ====================================
+(def ^:private insert-positions
+  "insertBlockTree positions to resolve-position ones. append and prepend are
+  the semantic API's names for adding children."
+  {"append" "last-child"
+   "prepend" "first-child"
+   "before" "before"
+   "after" "after"})
+
+(def ^:private move-positions #{"before" "after" "first-child" "last-child"})
+
+(defn- invalid-input!
+  [message]
+  (throw (ex-info message {})))
+
+(defn- live-node!
+  "Returns the live (not recycled) node with uuid string `id`. `label` names
+  the argument in errors."
+  [db label id]
+  (when-not (and (string? id) (common-util/uuid-string? id))
+    (invalid-input! (str label " " (pr-str id) " must be a uuid string")))
+  (let [entity (d/entity db [:block/uuid (uuid id)])]
+    (when (or (nil? entity) (ldb/recycled? entity))
+      (invalid-input! (str label " " (pr-str id) " doesn't exist")))
+    entity))
+
+(defn- validate-block-tree!
+  "Checks titles and optional uuids of `nodes`, which must be new and unique."
+  [db nodes]
+  (let [*seen (volatile! #{})]
+    (letfn [(check! [nodes]
+              (when-not (and (sequential? nodes) (seq nodes))
+                (invalid-input! "blocks and children must be non-empty arrays"))
+              (doseq [{:keys [title children] :as node} nodes]
+                (when-not (and (string? title) (not (string/blank? title)))
+                  (invalid-input! "Every block needs a non-blank title"))
+                (when (contains? node :uuid)
+                  (let [id (:uuid node)]
+                    (when-not (and (string? id) (common-util/uuid-string? id))
+                      (invalid-input! (str "Block uuid " (pr-str id) " must be a uuid string")))
+                    (when (or (contains? @*seen (uuid id))
+                              (d/entity db [:block/uuid (uuid id)]))
+                      (invalid-input! (str "Block uuid " id " is already used")))
+                    (vswap! *seen conj (uuid id))))
+                (when (contains? node :children)
+                  (check! children))))]
+      (check! nodes))))
+
+(defn- assign-uuids
+  [nodes]
+  (mapv (fn [{:keys [children] :as node}]
+          (cond-> (assoc node :uuid (if-let [id (:uuid node)] (uuid id) (random-uuid)))
+            (seq children) (update :children assign-uuids)))
+        nodes))
+
+(defn- title-ref-values
+  [title]
+  (->> (re-seq page-ref/page-ref-re title)
+       (map (comp string/trim second))
+       (remove string/blank?)
+       distinct))
+
+(defn- resolve-title-ref
+  "Resolves the inner text of a `[[ref]]` like upsertNodes does: a uuid must be an
+  existing node, a name links an existing page or creates one on insert.
+  Returns {:ref for :block/refs, :replacement for title-ref->id-ref}."
+  [db *new-pages value]
+  (if (common-util/uuid-string? value)
+    (let [entity (d/entity db [:block/uuid (uuid value)])]
+      (when (or (nil? entity) (ldb/recycled? entity))
+        (invalid-input! (str "[[" value "]] doesn't refer to an existing node")))
+      {:ref [:block/uuid (:block/uuid entity)]})
+    (let [page (ldb/get-page db value)]
+      (if (and page (not (ldb/recycled? page)))
+        {:ref [:block/uuid (:block/uuid page)]
+         :replacement {:block/uuid (:block/uuid page) :block/title value}}
+        (let [page-name (common-util/page-name-sanity-lc value)
+              page-uuid (or (get @*new-pages page-name)
+                            (let [id (random-uuid)]
+                              (vswap! *new-pages assoc page-name id)
+                              id))
+              journal-day (date-time-util/journal-title->int
+                           value (date-time-util/safe-journal-title-formatters nil))]
+          {:ref (cond-> {:block/uuid page-uuid
+                         :block/title value
+                         :block/name page-name
+                         :block/tags [(if journal-day :logseq.class/Journal :logseq.class/Page)]}
+                  journal-day (assoc :block/journal-day journal-day))
+           :replacement {:block/uuid page-uuid :block/title value}})))))
+
+(defn- node->block
+  [db *new-pages {node-uuid :uuid title :title}]
+  (let [resolved (map #(resolve-title-ref db *new-pages %) (title-ref-values title))
+        refs (mapv :ref resolved)]
+    (cond-> {:block/uuid node-uuid
+             :block/title (db-content/title-ref->id-ref title (keep :replacement resolved)
+                                                        {:replace-tag? false})
+             :block/level 1}
+      (seq refs) (assoc :block/refs refs))))
+
+(defn- insert-ops
+  "One insert per list of siblings: `nodes` at [target-id opts], then the children
+  of each node appended under it."
+  [db *new-pages nodes target-id opts]
+  (into [{:blocks (mapv #(node->block db *new-pages %) nodes)
+          :target-id target-id
+          :opts opts}]
+        (mapcat (fn [{node-uuid :uuid children :children}]
+                  (when (seq children)
+                    (insert-ops db *new-pages children node-uuid
+                                {:sibling? false :bottom? true
+                                 :keep-uuid? true :replace-empty-target? false}))))
+        nodes))
+
+(defn- ->result-tree
+  [nodes]
+  (mapv (fn [{node-uuid :uuid title :title children :children}]
+          (cond-> {:uuid (str node-uuid) :title title}
+            (seq children) (assoc :children (->result-tree children))))
+        nodes))
+
+(defn ^:api build-insert-block-tree
+  "Builds the inserts for the insertBlockTree tool from `args`
+  {:targetId :position :blocks}. Fails fast on invalid input. Returns
+  {:inserts [{:blocks :target-id :opts}] :blocks result-tree}; each insert is
+  applied with insert-blocks in order, in one transaction."
+  [db {:keys [targetId position blocks]}]
+  (let [target (live-node! db "targetId" targetId)
+        position' (get insert-positions (or position "append"))
+        _ (when-not position'
+            (invalid-input! (str "position " (pr-str position) " must be one of append, prepend, before or after")))
+        _ (validate-block-tree! db blocks)
+        [target' opts] (or (outliner-core/resolve-position db target position')
+                           (invalid-input! (str "position " position " can't be used with a page target")))
+        nodes (assign-uuids blocks)
+        insert-opts (assoc opts :keep-uuid? true :replace-empty-target? false)]
+    {:inserts (insert-ops db (volatile! {}) nodes (:block/uuid target') insert-opts)
+     :blocks (->result-tree nodes)}))
+
+(defn ^:api build-move-blocks
+  "Builds the move for the moveBlocks tool from `args` {:blockIds :targetId
+  :position}. Fails fast on invalid input. Returns {:block-ids :target-id :opts}."
+  [db {:keys [blockIds targetId position]}]
+  (when-not (and (sequential? blockIds) (seq blockIds))
+    (invalid-input! "blockIds must be a non-empty array"))
+  (when-not (= (count blockIds) (count (distinct blockIds)))
+    (invalid-input! "blockIds must not repeat a block"))
+  (when-not (contains? move-positions position)
+    (invalid-input! (str "position " (pr-str position) " must be one of before, after, first-child or last-child")))
+  (let [blocks (mapv #(live-node! db "blockIds item" %) blockIds)
+        target (live-node! db "targetId" targetId)
+        moving-ids (set (map :db/id blocks))]
+    (when-let [page (some #(when (entity-util/page? %) %) blocks)]
+      (invalid-input! (str "Page " (pr-str (:block/title page)) " can't be moved")))
+    (when (contains? moving-ids (:db/id target))
+      (invalid-input! "targetId can't be one of blockIds"))
+    (when (some #(contains? moving-ids (:db/id %))
+                (ldb/get-block-parents db (:block/uuid target) {}))
+      (invalid-input! "A block can't be moved into its own children"))
+    (let [[target' opts] (or (outliner-core/resolve-position db target position moving-ids)
+                             (invalid-input! (str "position " position " can't be used with a page target")))]
+      {:block-ids (mapv :block/uuid blocks)
+       :target-id (:block/uuid target')
+       :opts opts})))

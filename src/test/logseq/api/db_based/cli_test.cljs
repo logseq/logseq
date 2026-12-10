@@ -1,11 +1,14 @@
 (ns logseq.api.db-based.cli-test
   (:require [cljs.test :refer [async deftest is use-fixtures]]
+            [datascript.core :as d]
+            [frontend.db.conn :as conn]
             [frontend.state :as state]
             [frontend.test.helper :as test-helper]
             [logseq.api :as api]
             [logseq.api.db-based :as db-based-api]
             [logseq.api.db-based.cli :as cli-api]
             [logseq.api.test-helper :as api-test]
+            [logseq.db :as ldb]
             [logseq.db.frontend.validate :as db-validate]
             [promesa.core :as p]))
 
@@ -159,3 +162,131 @@
           (p/catch (fn [error]
                      (is false (str error))))
           (p/finally done)))))
+
+(defn- load-block-tools-page!
+  []
+  (test-helper/load-test-files
+   [{:page {:block/title "Tree Page"}
+     :blocks [{:block/title "a"
+               :build/children [{:block/title "a1"}]}
+              {:block/title "b"}]}
+    {:page {:block/title "Existing Ref Page"}}]))
+
+(defn- child-titles
+  [entity]
+  (->> (:block/_parent (d/entity (conn/get-db) (:db/id entity)))
+       ldb/sort-by-order
+       (mapv :block/title)))
+
+(defn- uuid-str
+  [entity]
+  (str (:block/uuid entity)))
+
+(deftest insert-block-tree-places-nested-blocks
+  (async done
+    (load-block-tools-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [page (test-helper/find-page-by-title "Tree Page")
+                    a (test-helper/find-block-by-content "a")
+                    b (test-helper/find-block-by-content "b")
+                    result (cli-api/insert-block-tree
+                            (clj->js {:targetId (uuid-str a)
+                                      :position "after"
+                                      :blocks [{:title "new"
+                                                :children [{:title "new child"
+                                                            :children [{:title "new grandchild"}]}]}]})
+                            nil)
+                    _ (cli-api/insert-block-tree
+                       (clj->js {:targetId (uuid-str b) :position "before" :blocks [{:title "before b"}]}) nil)
+                    _ (cli-api/insert-block-tree
+                       (clj->js {:targetId (uuid-str page) :blocks [{:title "appended"}]}) nil)
+                    _ (cli-api/insert-block-tree
+                       (clj->js {:targetId (uuid-str page) :position "prepend" :blocks [{:title "prepended"}]}) nil)
+                    _ (cli-api/insert-block-tree
+                       (clj->js {:targetId (uuid-str a) :blocks [{:title "a2"}]}) nil)
+                    tree (js->clj (aget result "blocks") :keywordize-keys true)
+                    new-block (test-helper/find-block-by-content "new")
+                    new-child (test-helper/find-block-by-content "new child")]
+              (is (= ["prepended" "a" "new" "before b" "b" "appended"] (child-titles page)))
+              (is (= ["a1" "a2"] (child-titles a)))
+              (is (= ["new child"] (child-titles new-block)))
+              (is (= ["new grandchild"] (child-titles new-child)))
+              (is (= "new" (:title (first tree))))
+              (is (= (uuid-str new-block) (:uuid (first tree))))
+              (is (= (uuid-str new-child) (get-in tree [0 :children 0 :uuid]))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-block-tree-resolves-refs-like-upsert-nodes
+  (async done
+    (load-block-tools-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [page (test-helper/find-page-by-title "Tree Page")
+                    existing (test-helper/find-page-by-title "Existing Ref Page")
+                    _ (cli-api/insert-block-tree
+                       (clj->js {:targetId (uuid-str page)
+                                 :blocks [{:title "see [[Existing Ref Page]] and [[Brand New Page]] #plain"
+                                           :children [{:title "again [[Brand New Page]]"}]}]})
+                       nil)
+                    db (conn/get-db)
+                    block (test-helper/find-block-by-content #"^see \[\[")
+                    child (test-helper/find-block-by-content #"^again \[\[")
+                    new-pages (d/q '[:find [?e ...] :where [?e :block/name "brand new page"]] db)
+                    new-page (d/entity db (first new-pages))]
+              (is (= 1 (count new-pages)) "a page named twice in one call is created once")
+              (is (= #{(:db/id existing) (:db/id new-page)} (set (map :db/id (:block/refs block)))))
+              (is (= #{(:db/id new-page)} (set (map :db/id (:block/refs child)))))
+              (is (= (str "see [[" (:block/uuid existing) "]] and [[" (:block/uuid new-page) "]] #plain")
+                     (:block/raw-title block)))
+              (is (nil? (ldb/get-page db "plain")) "#tags stay text, as in upsertNodes"))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-block-tree-dry-run-writes-nothing
+  (async done
+    (load-block-tools-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [page (test-helper/find-page-by-title "Tree Page")
+                    result (cli-api/insert-block-tree
+                            (clj->js {:targetId (uuid-str page) :blocks [{:title "dry"}]})
+                            #js {:dry-run true})]
+              (is (true? (aget result "dry-run")))
+              (is (= ["a" "b"] (child-titles page))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest move-blocks-places-blocks-in-order
+  (async done
+    (load-block-tools-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [page (test-helper/find-page-by-title "Tree Page")
+                    a (test-helper/find-block-by-content "a")
+                    a1 (test-helper/find-block-by-content "a1")
+                    b (test-helper/find-block-by-content "b")
+                    result (cli-api/move-blocks
+                            (clj->js {:blockIds [(uuid-str b) (uuid-str a1)]
+                                      :targetId (uuid-str a)
+                                      :position "before"})
+                            nil)
+                    after-before (child-titles page)
+                    _ (cli-api/move-blocks
+                       (clj->js {:blockIds [(uuid-str b)] :targetId (uuid-str a) :position "last-child"}) nil)
+                    after-last-child (child-titles a)
+                    rejected (-> (cli-api/move-blocks
+                                  (clj->js {:blockIds [(uuid-str a)] :targetId (uuid-str b) :position "after"}) nil)
+                                 (p/then (constantly nil))
+                                 (p/catch ex-message))]
+              (is (= [(uuid-str b) (uuid-str a1)] (js->clj (aget result "uuids"))))
+              (is (= ["a1" "b" "a"] after-before) "moved blocks keep their outline order")
+              (is (= ["b"] after-last-child))
+              (is (re-find #"into its own children" (str rejected))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
