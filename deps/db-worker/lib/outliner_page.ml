@@ -460,7 +460,14 @@ let get_page_by_parent_name db (parent_title : string) (child_title : string)
      [?b ?attribute ?p] [?b :block/name ?child-name] \
      [?p :block/name ?parent-name]]"
   |> List.find_map (function
-       | [ Result_entity id ] -> Ldb.ent_of_id db id
+       | [ Result_entity id ] ->
+           (match Ldb.ent_of_id db id with
+            | Some page when class_
+                || (not (Ldb.expired_recycled_page page)
+                    && Option.is_none (Ldb.some_parent page (fun parent ->
+                        if Ldb.expired_recycled_page parent then Some () else None))) ->
+                Some page
+            | _ -> None)
        | _ -> None)
 
 (* outliner-page/page-with-parent-and-order *)
@@ -977,28 +984,25 @@ let create db (title_star : string)
     | Some u -> Ldb.ent_of_ref db (Lookup_ref ("block/uuid", Uuid u))
     | None -> None
   in
-  let existing_page_id =
-    if class_ident_namespace_set then
-      List.find_opt
-        (fun id ->
-           match Ldb.ent_of_id db id with
-           | Some e ->
-               (match Ldb.ident_of e with
-                | Some ident ->
-                    (match class_ident_namespace with
-                     | Some ns ->
-                         (match String.rindex_opt ident '/' with
-                          | Some i -> String.sub ident 0 i = ns
-                          | None -> false)
-                     | None -> false)
-                | None -> false)
-           | None -> false)
-        existing_names_page
-    else List.nth_opt existing_names_page 0
-  in
   let existing_page =
-    match existing_page_id with
-    | Some id -> Ldb.ent_of_id db id
+    let matches_namespace page =
+      match Ldb.ident_of page, class_ident_namespace with
+      | Some ident, Some ns ->
+          Option.exists (fun i -> String.sub ident 0 i = ns) (String.rindex_opt ident '/')
+      | _ -> false
+    in
+    let matches_name page =
+      (not class_ident_namespace_set || matches_namespace page)
+      && (not (Ldb.expired_recycled_page page)
+          || Option.exists (fun u -> Ldb.value page "block/uuid" = Some (Uuid u)) uuid)
+    in
+    match List.find_map
+            (fun id ->
+               match Ldb.ent_of_id db id with
+               | Some page when matches_name page -> Some page
+               | _ -> None)
+            existing_names_page with
+    | Some _ as page -> page
     | None -> existing_page_by_journal_uuid
   in
   let mk_meta outliner_op =

@@ -17870,6 +17870,66 @@ let test_recycle_expiration_keeps_remote_restore_replayable () =
                     (Db_sync_checksum.recompute_checksum db = expected
                      && Sync_client_op.get_local_checksum test_repo = Some expected)))))
 
+let test_expired_recycled_page_is_not_reopened_by_name () =
+  preserve_state (fun () ->
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let page = Option.get (Ldb.ref_ent parent "block/page") in
+      let uuid = ent_block_uuid page in
+      let title = "Archived project notes" in
+      ignore (Db_tx.transact source
+        [ Add (Entity_id page.id, "block/title", String title)
+        ; Add (Entity_id page.id, "block/name", String (Ldb.page_name_sanity_lc title)) ]);
+      let nested_title = title ^ "/Index" in
+      let _, nested_uuid = Outliner_page.create_bang source nested_title
+        ~opts:(fun () -> Outliner_page.create (Conn.db source) nested_title ~split_namespace:true ()) () in
+      let nested_uuid = Option.get nested_uuid in
+      let page = Option.get (ent_by_block_uuid (Conn.db source) uuid) in
+      ignore (Db_tx.transact source
+        (Outliner_recycle.recycle_page_tx_data (Conn.db source) page
+           ~now_ms:(Time.epoch_ms 1L) ()));
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql _ -> ignore (persist_journal_test_graph sql source));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "the retained page is absent from name lookup before creation"
+                    (Ldb.get_page (Conn.db conn) (String title) = None);
+                  let create_page ?(split_namespace = false) title =
+                    ignore (apply_ops conn
+                      [ Wire.Array [ kw "create-page";
+                                     Wire.Array [ Wire.String title;
+                                         wire_map [ "split-namespace?", Wire.Bool split_namespace ] ] ] ]
+                      local_tx_meta)
+                  in
+                  create_page title;
+                  let db = Conn.db conn in
+                  let old = Option.get (ent_by_block_uuid db uuid) in
+                  check "creating a page by name leaves the expired page recycled"
+                    (Ldb.recycled old);
+                  let visible = Option.get (Ldb.get_page db (String title)) in
+                  let new_uuid = ent_block_uuid visible in
+                  check "the name resolves to a new live page"
+                    (new_uuid <> uuid && not (Ldb.recycled visible));
+                  check "exact title lookup also finds the new page"
+                    (Option.map ent_block_uuid (Ldb.get_case_page db (String title)) = Some new_uuid);
+                  check "the new page does not inherit the recycled page's blocks"
+                    (Seq.is_empty (datoms db Avet ~a:"block/page" ~v:(Ref visible.id) ()));
+                  create_page title;
+                  let db = Conn.db conn in
+                  check "opening the same title again reuses the live page"
+                    (Option.map ent_block_uuid (Ldb.get_page db (String title)) = Some new_uuid
+                     && List.length (Ldb.pages_by_name db title) = 2);
+                  create_page ~split_namespace:true nested_title;
+                  let db = Conn.db conn in
+                  let old_nested = Option.get (ent_by_block_uuid db nested_uuid) in
+                  check "creating a namespace page leaves the old child in the expired tree"
+                    (Option.map ent_block_uuid (Ldb.ref_ent old_nested "block/parent") = Some uuid);
+                  let nested = Option.get (Ldb.get_page db (String nested_title)) in
+                  check "the new namespace path has a fresh child under the new page"
+                    (ent_block_uuid nested <> nested_uuid
+                     && Option.map ent_block_uuid (Ldb.ref_ent nested "block/parent") = Some new_uuid)))))
+
 let test_reopen_journal_at_commit_boundary fault () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -18671,6 +18731,8 @@ let () =
             (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:1 ~legacy_checkpoint:false)
         ; Alcotest.test_case "remote-retention-preserves-journal-restore" `Quick
             test_recycle_expiration_keeps_remote_restore_replayable
+        ; Alcotest.test_case "expired-recycled-page-stays-recycled-on-create" `Quick
+            test_expired_recycled_page_is_not_reopened_by_name
         ; Alcotest.test_case "reopen-reanchors-legacy-recycle-checksum" `Quick
             (test_reopen_reanchors_legacy_recycle_checksum ~lost_write:false)
         ; Alcotest.test_case "reopen-reanchors-legacy-recycle-checksum-after-lost-write" `Quick

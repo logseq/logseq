@@ -186,6 +186,18 @@ let recycled (e : entity) : bool =
             if truthy (value parent "logseq.property/deleted-at") then Some ()
             else None))
 
+let recycle_retention_cutoff now =
+  let thirty_days_ms = 2_592_000_000L in
+  Int64.sub (Time.epoch_ms_to_int64 now) thirty_days_ms
+
+(* An expired ordinary page remains addressable by UUID for journal replay. *)
+let expired_recycled_page e =
+  match int64_value e "logseq.property/deleted-at" with
+  | Some deleted_at ->
+      deleted_at <= recycle_retention_cutoff (Time.now ())
+      && internal_page e && not (is_class e || is_property e || is_journal e)
+  | _ -> false
+
 let built_in (e : entity) = truthy (value e "logseq.property/built-in?")
 
 (* ---------- page name helpers (common-util) ---------- *)
@@ -213,7 +225,7 @@ let first_page_by_title db page_name : entity_id option =
   |> List.of_seq
   |> List.filter_map (fun d ->
          match ent_of_id db d.e with
-         | Some e when is_page e -> Some d.e
+         | Some e when is_page e && not (expired_recycled_page e) -> Some d.e
          | _ -> None)
   |> List.sort compare
   |> fun l -> List.nth_opt l 0
@@ -246,7 +258,14 @@ let journal_title_of_day (day : int) (fmt : string) : string =
 (* A custom journal title can collide with an ordinary page name. Keep the
    ordinary name addressable, while journals still resolve by day or UUID. *)
 let first_page_by_name db page_name : entity_id option =
-  let ids = pages_by_name db page_name |> List.map (fun d -> d.e) |> List.sort compare in
+  let ids =
+    pages_by_name db page_name
+    |> List.filter_map (fun d ->
+           match ent_of_id db d.e with
+           | Some page when not (expired_recycled_page page) -> Some d.e
+           | _ -> None)
+    |> List.sort compare
+  in
   match ids with
   | [] -> None
   | [ id ] -> Some id
@@ -309,14 +328,16 @@ let get_page_by_ns_path db (s : string) : entity option =
         | [] -> true
         | name :: names ->
             (match ref_ent e "block/parent" with
-             | Some p when string_value p "block/name" = Some name ->
+             | Some p when string_value p "block/name" = Some name
+                           && not (expired_recycled_page p) ->
                  chain_matches p names
              | _ -> false)
       in
       List.find_map
         (fun (d : datom) ->
           match ent_of_id db d.e with
-          | Some e when is_page e && chain_matches e parents_lc ->
+          | Some e when is_page e && not (expired_recycled_page e)
+                        && chain_matches e parents_lc ->
               Some e
           | _ -> None)
         (pages_by_name db leaf)

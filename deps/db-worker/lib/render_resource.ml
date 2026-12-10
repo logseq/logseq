@@ -355,7 +355,7 @@ let render_recycle_roots db _key _runtime =
   let rows =
     if Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true) then
       q_string db
-        ~inputs:[ Arg_scalar (Result_value (Outliner_recycle.retention_cutoff (Time.now ()))) ]
+        ~inputs:[ Arg_scalar (Result_value (Int64 (Ldb.recycle_retention_cutoff (Time.now ())))) ]
         "[:find [?e ...] :in $ ?cutoff :where
           [?e :logseq.property/deleted-at ?deleted-at] [(> ?deleted-at ?cutoff)]]"
     else q_string db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
