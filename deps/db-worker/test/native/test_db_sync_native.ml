@@ -12177,6 +12177,39 @@ let test_upload_preparation_processes_datoms_in_batches () =
   check "progress"
     (!progress_calls = [ 2, 5; 4, 5; 5, 5 ])
 
+let test_upload_preparation_encrypts_snapshot_titles_and_names () =
+  preserve_state (fun () ->
+      Sync_crypt.init ();
+      let source, _, _, child, _, _ = setup_parent_child () in
+      raw_transact_string source
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool true ] ];
+      let page = Option.get (Ldb.ref_ent child "block/page") in
+      let key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let graph_id = fresh_uuid () in
+      let sql, snapshot = await_task
+          (Sync_upload.prepare_upload_temp_sqlite test_repo graph_id source
+             ~aes_key:key ~update_progress:ignore) in
+      Fun.protect ~finally:(fun () ->
+          await_unit (Sync_temp_sqlite.cleanup_temp_sqlite graph_id sql)) (fun () ->
+          let db = Conn.db snapshot in
+          let restored = Datascript.create_conn ~schema:(Datascript.schema db) () in
+          let datoms = List.of_seq (Seq.map Ds_wire.transit_of_datom (Datascript.datoms db Eavt ())) in
+          await_unit (Sync_download.import_datoms_batch restored key true datoms);
+          let check_encrypted entity attribute =
+            let uploaded = Option.get (ent_by_block_uuid db (ent_block_uuid entity)) in
+            let plaintext = Option.get (Ldb.string_value entity attribute) in
+            let ciphertext = Option.get (Ldb.string_value uploaded attribute) in
+            check ("snapshot stores encrypted " ^ attribute) (ciphertext <> plaintext);
+            let downloaded = Option.get (ent_by_block_uuid (Conn.db restored) (ent_block_uuid entity)) in
+            check ("snapshot restores " ^ attribute)
+              (Ldb.string_value downloaded attribute = Some plaintext)
+          in
+          check_encrypted child "block/title";
+          check_encrypted page "block/name";
+          check "the encrypted snapshot has the same structural checksum as plaintext"
+            (Db_sync_checksum.recompute_checksum db =
+             Db_sync_checksum.recompute_checksum (Conn.db source))))
+
 (* cljs upload-large-title-encrypts-transit-payload-test *)
 let test_upload_large_title_encrypts_transit_payload () =
   preserve_state (fun () ->
@@ -18155,6 +18188,9 @@ let () =
         ; Alcotest.test_case
             "upload-preparation-processes-datoms-in-batches" `Quick
             test_upload_preparation_processes_datoms_in_batches
+        ; Alcotest.test_case
+            "upload-preparation-encrypts-snapshot-titles-and-names" `Quick
+            test_upload_preparation_encrypts_snapshot_titles_and_names
         ; Alcotest.test_case
             "upload-large-title-encrypts-transit-payload" `Quick
             test_upload_large_title_encrypts_transit_payload

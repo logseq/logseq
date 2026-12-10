@@ -1650,36 +1650,27 @@ let decrypt_snapshot_rows_batch_impl aes_key (rows : Wire.t) : Wire.t t =
 let decrypt_snapshot_rows_batch_fn : (Wire.t -> Wire.t -> Wire.t t) ref =
   ref decrypt_snapshot_rows_batch_impl
 
+let transform_snapshot_datom_text transform (datom : Wire.t) =
+  let transform_text attr value replace =
+    match in_encrypt_attr_set attr, Wire.as_string value with
+    | true, Some text -> map replace (transform text)
+    | _ -> pure datom
+  in
+  match datom with
+  | Wire.Map _ ->
+      let attr = Option.value (Wire.get "a" datom) ~default:Wire.Nil in
+      let value = Option.value (Wire.get "v" datom) ~default:Wire.Nil in
+      transform_text attr value (fun value -> wire_assoc "v" value datom)
+  | Wire.Array (e :: attr :: value :: (_ :: _ as tail))
+  | Wire.List (e :: attr :: value :: (_ :: _ as tail)) ->
+      transform_text attr value (fun value -> Wire.Array (e :: attr :: value :: tail))
+  | _ -> pure datom
+
 let decrypt_snapshot_datoms_batch_impl aes_key (datoms : Wire.t) : Wire.t t =
   map
-    (fun r -> Wire.Array r)
-    (all
-       (List.map
-          (fun (datom : Wire.t) ->
-            match datom with
-            | Wire.Map _ ->
-                let a = Option.value (Wire.get "a" datom) ~default:Wire.Nil in
-                (match in_encrypt_attr_set a with
-                 | true ->
-                     let v = Option.value (Wire.get "v" datom) ~default:Wire.Nil in
-                     (match Wire.as_string v with
-                      | Some vs ->
-                          map
-                            (fun v' -> wire_assoc "v" v' datom)
-                            (!decrypt_text_value_fn aes_key vs)
-                      | None -> pure datom)
-                 | false -> pure datom)
-            | Wire.Array xs | Wire.List xs when List.length xs >= 4 -> (
-                let attr = List.nth xs 1 and v = List.nth xs 2 in
-                match in_encrypt_attr_set attr, Wire.as_string v with
-                | true, Some vs ->
-                    map
-                      (fun v' ->
-                         Wire.Array (List.mapi (fun i x -> if i = 2 then v' else x) xs))
-                      (!decrypt_text_value_fn aes_key vs)
-                | _ -> pure datom)
-            | _ -> pure datom)
-          (Wire.as_seq datoms)))
+    (fun items -> Wire.Array items)
+    (all (List.map (transform_snapshot_datom_text (!decrypt_text_value_fn aes_key))
+            (Wire.as_seq datoms)))
 
 let decrypt_snapshot_datoms_batch_fn : (Wire.t -> Wire.t -> Wire.t t) ref =
   ref decrypt_snapshot_datoms_batch_impl
@@ -1696,41 +1687,20 @@ let encrypt_datoms ?progress_f aes_key (datoms : Wire.t) : Wire.t t =
   let batch_size = 5000 in
   let items = Wire.as_seq datoms in
   let total = List.length items in
-  let rec batches acc xs =
-    match xs with
-    | [] -> List.rev acc
-    | _ ->
-        let b, rest = split_at batch_size xs in
-        batches (b :: acc) rest
-  in
-  let rec loop remaining result encrypted_count =
+  let encrypt text = map str (!encrypt_text_value_fn aes_key text) in
+  let rec loop remaining reversed encrypted_count =
     match remaining with
-    | [] -> pure result
-    | batch :: rest ->
+    | [] -> pure (Wire.Array (List.rev reversed))
+    | _ ->
+        let batch, rest = split_at batch_size remaining in
         bind
-          (all
-             (List.map
-                (fun (datom : Wire.t) ->
-                  let a = Option.value (Wire.get "a" datom) ~default:Wire.Nil in
-                  match in_encrypt_attr_set a with
-                  | true ->
-                      let v = Option.value (Wire.get "v" datom) ~default:Wire.Nil in
-                      (match Wire.as_string v with
-                       | Some vs ->
-                           map
-                             (fun v' -> wire_assoc "v" (str v') datom)
-                             (!encrypt_text_value_fn aes_key vs)
-                       | None -> pure datom)
-                  | false -> pure datom)
-                batch))
+          (all (List.map (transform_snapshot_datom_text encrypt) batch))
           (fun encrypted ->
             let encrypted_count' = encrypted_count + List.length batch in
-            (match progress_f with
-             | Some f -> f encrypted_count' total
-             | None -> ());
-            loop rest (result @ encrypted) encrypted_count')
+            Option.iter (fun f -> f encrypted_count' total) progress_f;
+            loop rest (List.rev_append encrypted reversed) encrypted_count')
   in
-  map (fun xs -> Wire.Array xs) (loop (batches [] items) [] 0)
+  loop items [] 0
 
 let encrypt_datoms_fn : (?progress_f:(int -> int -> unit) -> Wire.t -> Wire.t -> Wire.t t) ref =
   ref encrypt_datoms
