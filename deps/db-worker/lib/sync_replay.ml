@@ -607,93 +607,64 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
        | None ->
            invalid_rebase_op (Wire.keyword op)
              (Wire.Map [ Wire.keyword "args", Wire.Array args ]))
-  | "apply-template", [ template_id; target_id; opts ] -> (
-      let template_id' = replay_entity_id_value db template_id in
+  | "apply-template", [ template_id; target_id; opts ] ->
       let opts = opts_wire_map opts in
       let sibling = Outliner_op.opt_bool opts "sibling?" in
       let resolved =
         rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
           target_id ~page_root_fallback:sibling sibling
       in
-      let template_ent = entity_of_wire_ref db template_id' in
-      match (template_ent, resolved) with
-      | Some template, Some (target, sibling') -> (
-          let template_uuid =
-            match Datascript.entity_attr template "block/uuid" with
-            | Some (One_value (Uuid u)) -> Some u
-            | _ -> None
-          in
-          let target_uuid =
-            match Datascript.entity_attr target "block/uuid" with
-            | Some (One_value (Uuid u)) -> Some u
-            | _ -> None
-          in
-          match (template_uuid, target_uuid) with
-          | Some tuuid, Some tguuid ->
-              let replace_empty_target =
-                match Wire.get "replace-empty-target?"
-                        opts with
-                | Some (Wire.Bool b) -> b
-                | _ -> false
-              in
-              let template_blocks =
-                match Wire.get "template-blocks" opts with
-                | Some (Wire.Array xs) | Some (Wire.List xs) ->
-                    xs
-                    |> List.mapi (fun idx block ->
-                           let block' =
-                             sanitize_template_block db rebase_db_before
-                               block
-                           in
-                           let block'' =
-                             if replace_empty_target && idx = 0
-                                && not
-                                     (wire_truthy
-                                        (Wire.get "block/uuid" block'))
-                             then
-                               Cljs_map.assoc block' "block/uuid"
-                                 (Wire.Uuid tguuid)
-                             else block'
-                           in
-                           if wire_truthy (Wire.get "block/uuid" block'') then
-                             Some block''
-                           else None)
-                    |> List.filter_map Fun.id
-                | _ -> []
-              in
-              let opts' =
-                let o = Cljs_map.dissoc opts placement_ancestors_key in
-                let o = Cljs_map.assoc o "sibling?" (Wire.Bool sibling') in
-                let o =
-                  Wire.Map
-                    (List.filter
-                       (fun (k, _) -> k <> Wire.keyword "template-blocks")
-                       (Wire.as_map o))
-                in
-                if template_blocks <> [] then
-                  Cljs_map.assoc o "template-blocks"
-                    (Wire.Array template_blocks)
-                else o
-              in
-              ignore
-                (Outliner_op.apply_ops conn
-                   (Wire.Array
-                      [ Wire.Array
-                          [ Wire.keyword "apply-template"
-                          ; Wire.Array
-                              [ Wire.Uuid tuuid; Wire.Uuid tguuid; opts' ] ] ])
-                   (Wire.Map [ (Wire.keyword "gen-undo-ops?", Wire.Bool false) ]));
-              None
-          | _ ->
-              invalid_rebase_op (Wire.keyword op)
-                (Wire.Map
-                   [ Wire.keyword "args", Wire.Array args
-                   ; Wire.keyword "reason", Wire.keyword "missing-template-or-target-uuid" ]))
-      | _ ->
-          invalid_rebase_op (Wire.keyword op)
-            (Wire.Map
-               [ Wire.keyword "args", Wire.Array args
-               ; Wire.keyword "reason", Wire.keyword "missing-template-or-target-block" ]))
+      let invalid reason =
+        invalid_rebase_op (Wire.keyword op)
+          (Wire.kw_map [ "args", Wire.Array args; "reason", Wire.keyword reason ])
+      in
+      let template = entity_of_wire_ref db (replay_entity_id_value db template_id) in
+      let template_uuid =
+        match template with
+        | Some template -> Ldb.uuid_value template "block/uuid"
+        | None -> tx_item_block_uuid db template_id
+      in
+      (match template_uuid, resolved with
+       | Some template_uuid, Some (target, sibling) ->
+           let target_uuid =
+             match Ldb.uuid_value target "block/uuid" with
+             | Some uuid -> uuid
+             | None -> invalid "missing-template-or-target-uuid"
+           in
+           let replace_empty = Outliner_op.opt_bool opts "replace-empty-target?" in
+           let template_blocks =
+             Option.fold ~none:[] ~some:Wire.as_seq (Wire.get "template-blocks" opts)
+             |> List.mapi (fun idx block ->
+                 let block = sanitize_template_block db rebase_db_before block in
+                 let provenance = "logseq.property/used-template" in
+                 let from_source =
+                   match Option.bind (Wire.get provenance block) entity_pos_uuid with
+                   | Some uuid -> uuid = template_uuid
+                   | None -> idx = 0
+                 in
+                 let block =
+                   if template = None && from_source then Cljs_map.dissoc block provenance else block
+                 in
+                 if replace_empty && idx = 0 && not (wire_truthy (Wire.get "block/uuid" block)) then
+                   Cljs_map.assoc block "block/uuid" (Wire.Uuid target_uuid)
+                 else block)
+             |> List.filter (fun block -> wire_truthy (Wire.get "block/uuid" block))
+           in
+           (* The outbox contains the applied copy. A live template is needed
+              only when replay must retrieve the source blocks. *)
+           if template = None && template_blocks = [] then invalid "missing-template-blocks";
+           let opts = Cljs_map.dissoc_list opts [ placement_ancestors_key; "template-blocks" ] in
+           let opts = Cljs_map.assoc opts "sibling?" (Wire.Bool sibling) in
+           let opts = match template_blocks with
+             | [] -> opts
+             | _ -> Cljs_map.assoc opts "template-blocks" (Wire.Array template_blocks)
+           in
+           ignore (Outliner_op.apply_ops conn
+             (Wire.Array [ Outliner_op_construct.op_entry "apply-template"
+                [ Wire.Uuid template_uuid; Wire.Uuid target_uuid; opts ] ])
+             (Wire.kw_map [ "gen-undo-ops?", Wire.Bool false ]));
+           None
+       | _ -> invalid "missing-template-or-target-block")
   | "move-blocks", [ ids; target_id; opts ] -> (
       let ids' = replay_entity_id_coll db ids in
       let blocks = List.filter_map (entity_of_wire_ref db) ids' in

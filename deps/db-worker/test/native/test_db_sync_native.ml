@@ -18036,7 +18036,7 @@ let test_move_to_deleted_sibling_across_restart ~restart () =
                       (Sync_state.remote_deleted_parent test_repo sibling = None);
                     prepare ()))))
 
-let test_template_to_deleted_sibling_across_restart () =
+let test_template_after_concurrent_delete ~delete_template () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let source = Db_test_util.create_conn_bare () in
@@ -18068,7 +18068,10 @@ let test_template_to_deleted_sibling_across_restart () =
         let block = Option.get (ent_by_block_uuid (Conn.db confirmed) !copied_uuid) in
         check "the copy retains its UUID, text, and destination page"
           (Ldb.string_value block "block/title" = Some "Copied text"
-           && Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page)
+           && Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page);
+        if delete_template then
+          check "the copied block does not reference the deleted template"
+            (Ldb.value block "logseq.property/used-template" = None)
       in
       with_journal_files (fun with_dbs ->
           with_dbs (fun sql ops ->
@@ -18081,7 +18084,7 @@ let test_template_to_deleted_sibling_across_restart () =
                   let copied = Option.get (select_offline_inserted display template "Copied text") in
                   check "the operation creates a distinct block" (ent_block_uuid copied <> child);
                   copied_uuid := ent_block_uuid copied;
-                  let removed = [ target; parent ] in
+                  let removed = [ target; parent ] @ if delete_template then [ child; template ] else [] in
                   pull_journal (mk_client ()) 1 [ wire_map
                     [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array
                         (List.map (fun u -> tx_retract_entity (block_uuid_lookup (Wire.Uuid u))) removed))) ] ];
@@ -18366,7 +18369,9 @@ let () =
         ; Alcotest.test_case "move-deleted-sibling-after-restart" `Quick
             (test_move_to_deleted_sibling_across_restart ~restart:true)
         ; Alcotest.test_case "template-deleted-destination-after-restart" `Quick
-            test_template_to_deleted_sibling_across_restart
+            (test_template_after_concurrent_delete ~delete_template:false)
+        ; Alcotest.test_case "template-deleted-source-with-captured-copy" `Quick
+            (test_template_after_concurrent_delete ~delete_template:true)
         ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
             test_logical_outdent_after_remote_parent_move
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick

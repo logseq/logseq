@@ -256,6 +256,19 @@ theorem recorded_template_placement_keeps_the_copy
     have parentMember : parent ∈ live := by simpa using parentLive
     simp [hasRefs, parentMember]
 
+def replayRecordedTemplate (live ancestors copied : Blocks) (source : Nat) :
+    Option (Entry × Option Nat) :=
+  (recordedTemplateCopy live ancestors copied).map (fun entry =>
+    (entry, if live.contains source then some source else none))
+
+theorem a_deleted_source_removes_only_the_template_link
+    (live ancestors copied : Blocks) (source : Nat)
+    (deleted : live.contains source = false) :
+    replayRecordedTemplate live ancestors copied source =
+      (recordedTemplateCopy live ancestors copied).map (fun entry => (entry, none)) := by
+  have missing : source ∉ live := by simpa using deleted
+  simp [replayRecordedTemplate, missing]
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor
