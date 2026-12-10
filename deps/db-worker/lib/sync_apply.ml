@@ -1939,22 +1939,14 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
          caller's batch boundary. Entries whose rebase failed keep
          their stale .tx: this pass is non-strict, so they degrade to
          the item-drop upload the pre-rebase code produced *)
-      let batch_ids =
-        List.fold_left
-          (fun s (e : Sync_client_op.pending_tx_row) ->
-             SSet.add e.tx_id s)
-          SSet.empty pending
-      in
       (* with a server-backed oracle a strict entry that failed rebase
          stays failed — its missing refs are genuinely gone on the
          server; only the local-only fallback degrades to item-drop *)
       run_pass ~strict:(srv_db <> None)
         (match repo with
          | Some r ->
-             List.filter
-               (fun (e : Sync_client_op.pending_tx_row) ->
-                  SSet.mem e.tx_id batch_ids)
-               (Sync_client_op.get_pending_tx_rows r ())
+             Sync_client_op.get_pending_tx_rows_in r
+               (List.map (fun (e : Sync_client_op.pending_tx_row) -> e.tx_id) pending)
          | None -> pending)
     else entries
   in
