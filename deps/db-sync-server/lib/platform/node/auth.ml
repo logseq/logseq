@@ -3,13 +3,14 @@ type claims =
   ; email : string option
   ; email_verified : bool
   ; username : string option
+  ; name : string option
   ; pat_id : string option
   ; pat_graph_id : string option
   ; scope : string option
   }
 
 let empty_claims =
-  { sub = None; email = None; email_verified = false; username = None; pat_id = None; pat_graph_id = None; scope = None }
+  { sub = None; email = None; email_verified = false; username = None; name = None; pat_id = None; pat_graph_id = None; scope = None }
 
 let authorization request =
   match Js.Dict.get request.Node_http.headers "authorization" with
@@ -80,9 +81,13 @@ let claims_of_payload payload =
       ; email = json_string json "email"
       ; email_verified = json_bool json "email_verified"
       ; username =
-          (match json_string json "username" with
+          (match json_string json "preferred_username" with
            | Some _ as value -> value
-           | None -> json_string json "cognito:username")
+           | None ->
+             (match json_string json "cognito:username" with
+              | Some _ as value -> value
+              | None -> json_string json "username"))
+      ; name = json_string json "name"
       ; pat_id = json_string json "pat_id"
       ; pat_graph_id = json_string json "pat_graph_id"
       ; scope = json_string json "scope"

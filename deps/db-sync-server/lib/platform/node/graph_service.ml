@@ -16,6 +16,7 @@ type registry =
   ; mutable graphs : (string * graph_instance) list
   ; mutable next_request_id : int
   ; mutable sockets : (string * Node_ws.socket) list
+  ; mutable presence : (Node_ws.socket * (string * string option * string option * string option * string option)) list
   }
 
 type request = Node_http.request
@@ -31,6 +32,7 @@ let make_registry ?(allow_unverified_auth=false) ?issuer ?(client_ids=[]) ?jwks_
   ; graphs = []
   ; next_request_id = 1
   ; sockets = []
+  ; presence = []
   }
 
 let dirname path =
@@ -453,6 +455,46 @@ let graph_id_from_target target =
     | None -> rest
   else ""
 
+
+type presence_user = string * string option * string option * string option * string option
+
+let presence_user_of_claims (claims : Auth.claims) : presence_user option =
+  match claims.sub with
+  | Some user_id -> Some (user_id, claims.email, claims.username, claims.name, None)
+  | None -> None
+
+let presence_user_json ((user_id, email, username, name, editing) : presence_user) =
+  let fields = [ json_field "user-id" (json_string user_id) ] in
+  let fields = match email with Some value -> fields @ [ json_field "email" (json_string value) ] | None -> fields in
+  let fields = match username with Some value -> fields @ [ json_field "username" (json_string value) ] | None -> fields in
+  let fields = match name with Some value -> fields @ [ json_field "name" (json_string value) ] | None -> fields in
+  let fields = match editing with Some value -> fields @ [ json_field "editing-block-uuid" (json_string value) ] | None -> fields in
+  "{" ^ String.concat "," fields ^ "}"
+
+let online_users registry =
+  registry.presence
+  |> List.map snd
+  |> List.fold_left (fun acc user -> if List.mem user acc then acc else user :: acc) []
+  |> List.rev
+
+let broadcast_json registry graph_id ?sender payload =
+  registry.sockets
+  |> List.iter (fun (candidate_graph, socket) ->
+       if candidate_graph = graph_id && (match sender with Some sender -> socket != sender | None -> true) then
+         Node_ws.send socket payload)
+
+let broadcast_online_users registry graph_id =
+  let users = "[" ^ String.concat "," (List.map presence_user_json (online_users registry)) ^ "]" in
+  broadcast_json registry graph_id ("{\"type\":\"online-users\",\"online-users\":" ^ users ^ "}")
+
+let json_object_text text =
+  try Js.Json.decodeObject (Js.Json.parseExn text) with _ -> None
+
+let json_optional_string_field object_ key =
+  match Js.Dict.get object_ key with
+  | Some value -> Js.Json.decodeString value
+  | None -> None
+
 let json_error message = "{\"type\":\"error\",\"message\":" ^ json_string message ^ "}"
 
 let handle_ws_message registry graph socket raw =
@@ -472,6 +514,28 @@ let handle_ws_message registry graph socket raw =
     in
     Node_ws.send socket ("{" ^ String.concat "," fields ^ "}")
   | Some "ping" -> Node_ws.send socket "{\"type\":\"pong\"}"
+  | Some "presence" ->
+    let editing =
+      match json_object_text text with
+      | Some object_ -> json_optional_string_field object_ "editing-block-uuid"
+      | None -> None
+    in
+    let user =
+      match List.find_opt (fun (candidate, _) -> candidate == socket) registry.presence with
+      | Some (_, (user_id, email, username, name, _)) -> Some (user_id, email, username, name, editing)
+      | None -> None
+    in
+    (match user with
+     | Some user ->
+       registry.presence <- List.map (fun (candidate, old) -> if candidate == socket then candidate, user else candidate, old) registry.presence;
+       let user_id, _, _, _, _ = user in
+       let payload =
+         "{\"type\":\"presence\",\"editing-block-uuid\":"
+         ^ (match editing with Some value -> json_string value | None -> "null")
+         ^ ",\"user-id\":" ^ json_string user_id ^ "}"
+       in
+       broadcast_json registry graph.graph_id ~sender:socket payload
+     | None -> ())
   | Some "pull" ->
     let since =
       match Tx_payload.json_number_field text "since" with
@@ -500,14 +564,14 @@ let ws_claims registry upgrade_request =
     Auth.claims_from_token registry.auth_config (String.sub authorization 7 (String.length authorization - 7))
   else None
 
-let ws_access_allowed registry upgrade_request graph_id =
+let ws_access_claims registry upgrade_request graph_id =
   match ws_claims registry upgrade_request with
   | Some claims ->
     Index_store.upsert_user registry.index_store claims;
     (match claims.Auth.sub with
-     | Some user_id -> Index_store.has_access registry.index_store graph_id user_id
-     | None -> false)
-  | None -> false
+     | Some user_id when Index_store.has_access registry.index_store graph_id user_id -> Some claims
+     | _ -> None)
+  | None -> None
 
 let reject_ws_upgrade net_socket status body =
   Node_ws.net_socket_write net_socket
@@ -522,14 +586,24 @@ let setup_websockets registry server =
         let graph = get_or_create registry graph_id in
         begin
           registry.sockets <- (graph_id, socket) :: registry.sockets;
+          (match ws_access_claims registry upgrade_request graph_id with
+           | Some claims ->
+             (match presence_user_of_claims claims with
+              | Some user ->
+                registry.presence <- (socket, user) :: registry.presence;
+                broadcast_online_users registry graph_id
+              | None -> ())
+           | None -> ());
           Node_ws.on_message socket (fun[@u] raw -> handle_ws_message registry graph socket raw);
           Node_ws.on_close socket (fun[@u] () ->
-              registry.sockets <- List.filter (fun (_, candidate) -> candidate != socket) registry.sockets)
+              registry.sockets <- List.filter (fun (_, candidate) -> candidate != socket) registry.sockets;
+              registry.presence <- List.filter (fun (candidate, _) -> candidate != socket) registry.presence;
+              broadcast_online_users registry graph_id)
         end);
   Node_http.on_upgrade server (fun[@u] upgrade_request net_socket head ->
       let graph_id = graph_id_from_target (Node_ws.upgrade_request_url upgrade_request) in
       if graph_id = "" then Node_ws.net_socket_destroy net_socket
-      else if not (ws_access_allowed registry upgrade_request graph_id) then Node_ws.net_socket_destroy net_socket
+      else if ws_access_claims registry upgrade_request graph_id = None then Node_ws.net_socket_destroy net_socket
       else begin
         let graph = get_or_create registry graph_id in
         if Graph_store.snapshot_uploading graph.store || not (Index_store.graph_ready_for_use registry.index_store graph_id) then
@@ -630,6 +704,7 @@ let pat_claims registry token =
         ; pat_id = Some pat.pat_id
         ; pat_graph_id = Some pat.pat_graph_id
         ; scope = permission_scope pat.permission
+        ; name = None
         }
     | _ -> None
 
