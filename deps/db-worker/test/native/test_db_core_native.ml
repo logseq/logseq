@@ -762,6 +762,272 @@ let test_apply_outliner_ops_dead_uuid_ref_no_stub_page () =
     (Option.is_none
        (entity_at_uuid (db_of conn) "eeeeeeee-0000-0000-0000-000000000099"))
 
+(* move-blocks across pages with a nested page in the moved subtree.
+
+   Shape:
+     page p1
+       block B            <- moved
+         page P (nested)  <- a page entity sitting as a child block of B
+           block C        <- content typed into page P (:block/page = P)
+     page p2
+       block T            <- move target
+
+   Reachability note: constructing the nested page through the public paste
+   op is rejected by the worker's own validation — a payload carrying
+   :block/tags logseq.class/Page trips "Page can't have block as parent"
+   (db_tx.ml throw_if_page_has_block_parent), and an untagged payload trips
+   the schema check ":block/page missing required key" (insert strips
+   :block/page for page payloads in build-insert-block-tx). The shape is
+   therefore only reachable through data that bypasses outliner validation
+   (legacy graphs, import, sync). This test transacts the nested page
+   directly — modeling such pre-existing data — then drives the public
+   insert-blocks / move-blocks ops. Moving B under T must leave C on page P:
+   the nested page is its own page, so its content is not part of B's page.
+   The correct post-move state is C :block/page = P; observing C :block/page
+   = p2 instead is the suspected bug. *)
+let test_move_blocks_cross_page_nested_page_content () =
+  let buuid = "fa000000-0000-0000-0000-000000000001" in
+  let tuuid = "fa000000-0000-0000-0000-000000000002" in
+  let puuid = "fa000000-0000-0000-0000-000000000010" in
+  let cuuid = "fa000000-0000-0000-0000-000000000020" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "p1" }
+          ; blocks =
+              [ { default_block with
+                  b_uuid = Some buuid
+                ; b_title = Some "block-b" } ] }
+        ; { page = { default_page with pg_title = Some "p2" }
+          ; blocks =
+              [ { default_block with
+                  b_uuid = Some tuuid
+                ; b_title = Some "target-t" } ] } ]
+      ()
+  in
+  register_conn conn;
+  let call ops = api "apply-outliner-ops" [ Wire.String test_repo; ops; Wire.Map [] ] in
+  let page_id_of uuid =
+    match entity_at_uuid (db_of conn) uuid with
+    | Some e -> (
+        match Ldb.ref_ent e "block/page" with
+        | Some p -> Some p.id
+        | None -> None)
+    | None -> None
+  in
+  (* step 1: seed nested page P as a child block of B — a tagged page entity
+     (:block/name + logseq.class/Page) sitting in B's subtree with no
+     :block/page of its own, as legacy/imported data can carry it *)
+  let b_eid =
+    match entity_at_uuid (db_of conn) buuid with
+    | Some e -> e.id
+    | None -> Alcotest.fail "seed block B missing"
+  in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/name \"nestedpage\" :block/title \"nestedpage\" :block/parent %d :block/order \"a0a\" :block/tags #{:logseq.class/Page} :block/created-at 1 :block/updated-at 1}]"
+          puuid b_eid));
+  let nested =
+    match entity_at_uuid (db_of conn) puuid with
+    | Some e -> e
+    | None -> Alcotest.fail "nested page P was not created by paste"
+  in
+  Printf.printf "[nested-page] is_page=%b page=%s parent-set=%b\n%!"
+    (Ldb.is_page nested)
+    (match Ldb.ref_ent nested "block/page" with
+     | Some p -> string_of_int p.id
+     | None -> "none")
+    (Ldb.ref_ent nested "block/parent" <> None);
+  check "nested page has block/name"
+    (Ldb.string_value nested "block/name" = Some "nestedpage");
+  check "nested page is a child of B"
+    (match Ldb.ref_ent nested "block/parent" with
+     | Some p ->
+         p.id
+         = (match entity_at_uuid (db_of conn) buuid with
+            | Some b -> b.id
+            | None -> -1)
+     | None -> false);
+  check "nested page carries no block/page"
+    (Ldb.ref_ent nested "block/page" = None);
+  (* step 2: type content block C into page P — ordinary insert targeting the
+     page, exactly what the UI does when editing the nested page's own view *)
+  ignore
+    (call
+       (Wire.Array
+          [ Wire.Array
+              [ kw "insert-blocks"
+              ; Wire.Array
+                  [ Wire.Array
+                      [ Wire.Map
+                          [ kw "block/uuid", Wire.Uuid cuuid
+                          ; kw "block/title", Wire.String "content-c" ] ]
+                  ; Wire.Uuid puuid
+                  ; Wire.Map
+                      [ kw "sibling?", Wire.Bool false
+                      ; kw "keep-uuid?", Wire.Bool true ] ] ] ]));
+  (match entity_at_uuid (db_of conn) cuuid with
+   | Some _ -> ()
+   | None -> Alcotest.fail "content block C was not inserted into page P");
+  let c_page_before = page_id_of cuuid in
+  Printf.printf "[content-before-move] C page=%s P id=%d\n%!"
+    (match c_page_before with Some id -> string_of_int id | None -> "none")
+    nested.id;
+  check "before move: C is content of page P" (c_page_before = Some nested.id);
+  (* step 3: move B across pages — under block T of page p2 *)
+  let r =
+    call
+      (Wire.Array
+         [ Wire.Array
+             [ kw "move-blocks"
+             ; Wire.Array
+                 [ Wire.Array [ Wire.Uuid buuid ]
+                 ; Wire.Uuid tuuid
+                 ; Wire.Map [ kw "sibling?", Wire.Bool false ] ] ] ])
+  in
+  (match r with
+   | Wire.Tagged ("worker/error", _) ->
+       Printf.printf "[move] move-blocks returned worker/error\n%!"
+   | _ -> ());
+  let b_after = entity_at_uuid (db_of conn) buuid in
+  Printf.printf "[move] B page after=%s\n%!"
+    (match b_after with
+     | Some e -> (
+         match Ldb.ref_ent e "block/page" with
+         | Some p -> string_of_int p.id
+         | None -> "none")
+     | None -> "missing");
+  let p2_id =
+    match find_page (db_of conn) "p2" with
+    | e -> e.id
+    | exception _ -> -1
+  in
+  let c_page_after = page_id_of cuuid in
+  Printf.printf "[content-after-move] C page=%s (P id=%d, p2 id=%d)\n%!"
+    (match c_page_after with Some id -> string_of_int id | None -> "none")
+    nested.id p2_id;
+  (if c_page_after = Some p2_id then
+     Printf.printf "[verdict] BUG CONFIRMED: C moved to target page p2\n%!"
+   else if c_page_after = Some nested.id then
+     Printf.printf "[verdict] no bug: C kept page P\n%!"
+   else Printf.printf "[verdict] unexpected: C page = %s\n%!"
+       (match c_page_after with Some id -> string_of_int id | None -> "none"));
+  check "after move: C still belongs to nested page P"
+    (c_page_after = Some nested.id)
+
+(* delete-blocks on a block whose subtree contains a nested page.
+
+   Same shape as test_move_blocks_cross_page_nested_page_content:
+     page p1
+       block B            <- deleted
+         page P (nested)  <- a page entity sitting as a child block of B
+           block C        <- content typed into page P (:block/page = P)
+
+   cljs core.cljs -del: when the deleted entity IS a page it is only
+   detached (parent/order/page retracted — the page entity SURVIVES), but
+   when it is a non-page block the entity plus ALL ids from
+   get-block-full-children-ids are retracted — and that descendant walk
+   goes THROUGH nested pages. So deleting block B annihilates the nested
+   page P and its content block C, even though pages are global entities
+   that outlive tree positions (deleting P directly would only detach it).
+   Expected-correct: P and C survive (perhaps detached).
+   Suspected-actual: both retracted. *)
+let test_delete_blocks_nested_page_annihilation () =
+  let buuid = "fb000000-0000-0000-0000-000000000001" in
+  let puuid = "fb000000-0000-0000-0000-000000000010" in
+  let cuuid = "fb000000-0000-0000-0000-000000000020" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "p1" }
+          ; blocks =
+              [ { default_block with
+                  b_uuid = Some buuid
+                ; b_title = Some "block-b" } ] }
+        ; { page = { default_page with pg_title = Some "p2" }
+          ; blocks =
+              [ { default_block with b_title = Some "target-t" } ] } ]
+      ()
+  in
+  register_conn conn;
+  let call ops = api "apply-outliner-ops" [ Wire.String test_repo; ops; Wire.Map [] ] in
+  (* seed nested page P as a child block of B — same direct transact as the
+     move test; the shape is not constructible through paste validation *)
+  let b_eid =
+    match entity_at_uuid (db_of conn) buuid with
+    | Some e -> e.id
+    | None -> Alcotest.fail "seed block B missing"
+  in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/name \"nestedpage\" :block/title \"nestedpage\" :block/parent %d :block/order \"a0a\" :block/tags #{:logseq.class/Page} :block/created-at 1 :block/updated-at 1}]"
+          puuid b_eid));
+  let nested =
+    match entity_at_uuid (db_of conn) puuid with
+    | Some e -> e
+    | None -> Alcotest.fail "nested page P was not created"
+  in
+  check "nested page is a child of B"
+    (match Ldb.ref_ent nested "block/parent" with
+     | Some p -> p.id = b_eid
+     | None -> false);
+  (* insert content block C into page P *)
+  ignore
+    (call
+       (Wire.Array
+          [ Wire.Array
+              [ kw "insert-blocks"
+              ; Wire.Array
+                  [ Wire.Array
+                      [ Wire.Map
+                          [ kw "block/uuid", Wire.Uuid cuuid
+                          ; kw "block/title", Wire.String "content-c" ] ]
+                  ; Wire.Uuid puuid
+                  ; Wire.Map
+                      [ kw "sibling?", Wire.Bool false
+                      ; kw "keep-uuid?", Wire.Bool true ] ] ] ]));
+  (match entity_at_uuid (db_of conn) cuuid with
+   | Some _ -> ()
+   | None -> Alcotest.fail "content block C was not inserted into page P");
+  Printf.printf "[delete-setup] P id=%d is_page=%b C inserted\n%!" nested.id
+    (Ldb.is_page nested);
+  (* delete block B through the public delete-blocks op *)
+  let r =
+    call
+      (Wire.Array
+         [ Wire.Array
+             [ kw "delete-blocks"
+             ; Wire.Array [ Wire.Array [ Wire.Uuid buuid ]; Wire.Map [] ] ] ])
+  in
+  (match r with
+   | Wire.Tagged ("worker/error", _) ->
+       Printf.printf "[delete] delete-blocks returned worker/error\n%!"
+   | _ -> ());
+  let b_after = entity_at_uuid (db_of conn) buuid in
+  let p_after = entity_at_uuid (db_of conn) puuid in
+  let c_after = entity_at_uuid (db_of conn) cuuid in
+  Printf.printf "[delete-result] B exists=%b P exists=%b C exists=%b\n%!"
+    (Option.is_some b_after) (Option.is_some p_after) (Option.is_some c_after);
+  check "block B itself is deleted" (Option.is_none b_after);
+  (if Option.is_none p_after && Option.is_none c_after then
+     Printf.printf
+       "[verdict] BUG CONFIRMED: nested page P and its content C annihilated by deleting parent block B\n%!"
+   else if Option.is_none p_after then
+     Printf.printf
+       "[verdict] BUG CONFIRMED (partial): nested page P annihilated (C survived)\n%!"
+   else if Option.is_none c_after then
+     Printf.printf
+       "[verdict] BUG CONFIRMED (partial): content block C annihilated (P survived)\n%!"
+   else
+     Printf.printf
+       "[verdict] no bug: P and C survived deletion of parent block B\n%!");
+  check "nested page P survives deletion of parent block"
+    (Option.is_some p_after);
+  check "content block C survives deletion of parent block"
+    (Option.is_some c_after)
+
 (* ensure-comments-area-for-blocks — "Add comment" on a plain block must
    create a comments-area child tagged logseq.class/Comments pointing back
    at the block via logseq.property.comments/blocks. *)
@@ -3571,6 +3837,10 @@ let cases =
       test_apply_outliner_ops_typing_flow_order_and_delete
   ; Alcotest.test_case "apply-outliner-ops-move-up-down" `Quick
       test_apply_outliner_ops_move_up_down
+  ; Alcotest.test_case "move-blocks-cross-page-nested-page-content" `Quick
+      test_move_blocks_cross_page_nested_page_content
+  ; Alcotest.test_case "delete-blocks-nested-page-annihilation" `Quick
+      test_delete_blocks_nested_page_annihilation
   ; Alcotest.test_case "apply-outliner-ops-insert-dead-uuid-ref" `Quick
       test_apply_outliner_ops_insert_dead_uuid_ref
   ; Alcotest.test_case "apply-outliner-ops-dead-uuid-ref-no-stub-page" `Quick
