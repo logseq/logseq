@@ -414,6 +414,14 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t list =
    a no-op on their own page — so journals get no edit handler) *)
 let title_content (page : Model.page) : t =
   let uuid = Option.value page.page_uuid ~default:"" in
+  let click_interactive payload =
+    let x = Json_payload.num payload "clientX"
+    and y = Json_payload.num payload "clientY" in
+    match Ui_services.dom_element_at x y with
+    | Some target ->
+        target.Ui_services.closest Editor_keys.block_edit_exclusions <> None
+    | None -> false
+  in
   let events, on_event =
     match page.page_journal_day with
     | Some _ ->
@@ -424,7 +432,7 @@ let title_content (page : Model.page) : t =
             (fun _name payload ->
               let shift, interactive =
                 ( Json_payload.bool payload "shiftKey"
-                , Json_payload.bool payload "interactive" )
+                , click_interactive payload )
               in
               match page.page_uuid with
               | Some uuid when not shift && not interactive ->
@@ -439,7 +447,7 @@ let title_content (page : Model.page) : t =
             (fun _name payload ->
               let shift, interactive =
                 ( Json_payload.bool payload "shiftKey"
-                , Json_payload.bool payload "interactive" )
+                , click_interactive payload )
               in
               (* shift+click opens the page in the right sidebar (handled by
                  the document-level listener); starting title edit would
@@ -451,11 +459,8 @@ let title_content (page : Model.page) : t =
                   (Json_payload.num payload "clientX", Json_payload.num payload "clientY"));
                 Runtime.flush ())) )
   in
-  (* TODO(component): click needs the DOM payload (targetId/
-     interactive closest-walk/shiftKey) and blockid/containerid/
-     data-type are non-data-* attrs — needs a pointer_detail extension
-     (target element identity + interactive hit) and block attrs on the
-     block extension *)
+  (* TODO(component): blockid/containerid/data-type are non-data-* attrs —
+     needs block attrs on the block extension *)
   Logseq_el.el ~key:"pt-content"
     ~style_class:"block-content"
     ~id:("block-content-" ^ uuid) ~events:(String.concat " " events)
