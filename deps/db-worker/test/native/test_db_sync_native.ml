@@ -2611,7 +2611,7 @@ let test_tx_reject_db_transact_failed_selectively_updates_inflight_ops () =
               let success_ent = client_op_tx_row ops success_tx_id in
               let failed_ent = client_op_tx_row ops failed_tx_id in
               let untouched_ent = client_op_tx_row ops untouched_tx_id in
-              check "success pending 0" (tx_row_int success_ent 1 = 0);
+              check "accepted edit waits for its receipt" (tx_row_int success_ent 1 = 1);
               check "success not failed" (tx_row_int success_ent 2 <> 1);
               check "failed pending 0" (tx_row_int failed_ent 1 = 0);
               check "failed 1" (tx_row_int failed_ent 2 = 1);
@@ -16461,10 +16461,11 @@ let test_stamps_on_missing_entities_are_dropped () =
 let test_partial_reject_pulls_accepted_prefix () =
   preserve_state (fun () ->
       wire_no_e2ee ();
-      let conn, ops, parent, child1, child2, _ = setup_parent_child () in
+      let conn, ops, parent, child1, child2, child3 = setup_parent_child () in
       let parent_uuid = ent_block_uuid parent in
       let child1_uuid = ent_block_uuid child1 in
       let child2_uuid = ent_block_uuid child2 in
+      let child3_uuid = ent_block_uuid child3 in
       let child1_title = Ldb.value child1 "block/title" in
       mark_graph_remote conn;
       with_datascript_conns conn (Some ops) (fun () ->
@@ -16478,24 +16479,25 @@ let test_partial_reject_pulls_accepted_prefix () =
                  Outliner_core.default_save_opts Block_map.empty)
           in
           save parent_uuid "accepted title";
+          save child3_uuid "accepted later title";
           save child1_uuid "rejected title";
           save child2_uuid "pending tail";
           let rows = Sync_apply.pending_txs test_repo () in
-          let accepted = List.nth rows 0 and rejected = List.nth rows 1 in
-          let tail = List.nth rows 2 in
+          let accepted = List.nth rows 0 and accepted_later = List.nth rows 1 in
+          let rejected = List.nth rows 2 and tail = List.nth rows 3 in
           let sent = ref [] in
           let ws = fake_ws ~on_send:(fun raw ->
               sent := Json_codec.parse raw :: !sent) () in
           let client = mk_client ~ws
-              ~inflight:[ accepted.tx_id; rejected.tx_id; tail.tx_id ] () in
+              ~inflight:[ accepted.tx_id; accepted_later.tx_id; rejected.tx_id; tail.tx_id ] () in
           ignore
             (expect_reject_error (fun () ->
                  Sync_handle_message.handle_message test_repo client
                    (msg_json
                       [ "type", Wire.String "tx/reject"
                       ; "reason", Wire.String "db transact failed"
-                      ; "t", Wire.Int 1
-                      ; "success-tx-ids", Wire.Array [ Wire.String accepted.tx_id ]
+                      ; "t", Wire.Int 2
+                      ; "success-tx-ids", Wire.Array [ Wire.String accepted.tx_id; Wire.String accepted_later.tx_id ]
                       ; "failed-tx-id", Wire.String rejected.tx_id ])));
           await_task !(client.send_queue);
           check "accepted prefix requests pull from original watermark"
@@ -16509,14 +16511,11 @@ let test_partial_reject_pulls_accepted_prefix () =
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db conn) parent_uuid))
                "block/title" <> Some (String "accepted title"));
           Sync_apply.flush_pending_fn := (fun _ _ -> Db_worker_effect.pure ());
-          await_unit
-            (Sync_handle_message.handle_message_effect test_repo client
-               (msg_json
-                  [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-                  ; "txs", Wire.Array
-                      [ wire_map
-                          [ "t", Wire.Int 1
-                          ; "tx", Wire.String (Transit_codec.to_string accepted.tx) ] ] ]));
+          let receipt t (edit : Sync_client_op.local_tx_entry) =
+            wire_map [ "t", Wire.Int t; "tx-id", Wire.String edit.tx_id
+                     ; "tx", Wire.String (Transit_codec.to_string edit.tx) ]
+          in
+          pull_journal ~head:2 client 1 [ receipt 1 accepted ];
           check "local prefix catches up" (Sync_client_op.get_local_tx test_repo = Some 1);
           check "accepted edit reaches confirmed state"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db conn) parent_uuid))
@@ -16524,6 +16523,14 @@ let test_partial_reject_pulls_accepted_prefix () =
           check "rejected edit removed after echo"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db display) child1_uuid))
                "block/title" = child1_title);
+          check "accepted edit on the next page remains visible"
+            (Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db display) child3_uuid))
+               "block/title" = Some "accepted later title");
+          check "accepted edit remains queued until its receipt"
+            (Sync_client_op.get_pending_local_tx_ids test_repo () = [ accepted_later.tx_id; tail.tx_id ]);
+          pull_journal client 2 [ receipt 2 accepted_later ];
+          check "terminal receipt confirms the second accepted edit"
+            (Sync_client_op.get_pending_local_tx_ids test_repo () = [ tail.tx_id ]);
           check "unprocessed tail remains visible"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db display) child2_uuid))
                "block/title" = Some (String "pending tail"));

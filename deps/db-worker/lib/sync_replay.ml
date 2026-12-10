@@ -2585,31 +2585,18 @@ let fact_reflected_on_display (display_db : db) (item : Wire.t) : bool =
       | None -> not (tx_item_add item))
   | _ -> false
 
-(* true when every journaled row in remote_txs is an own echo whose items
-   are fact-identical to the stored pending entry, and every overlay
-   dropped since the last rebuild was verified by such an echo. Stored
-   items key against the display db (their int eids live there),
-   journaled items against the server db.
-
-   A tx-id is only confirmable while its overlay still sits on the
-   display: pending entries and overlays awaiting rebuild qualify; anything
-   else — foreign txs, failed entries whose overlay was already dropped,
-   retransmitted echoes of long-confirmed txs — forces the rebuild path. *)
-let verbatim_confirm_batch repo ~(server_db : db) ~(display_db : db)
+(* Every row must echo the same facts as a pending entry. Stored items use
+   the display db's entity IDs and journaled items use the server db's IDs. *)
+let verbatim_confirm_batch ~(server_db : db) ~(display_db : db)
     ~(local_txs : Sync_client_op.pending_tx_row list)
-    ~(pending_ids : Sync_state.SSet.t) ~(discarded_ids : string list)
-    ~(removed_ids : Sync_state.SSet.t)
+    ~(pending_ids : Sync_state.SSet.t)
     (remote_txs : Wire.t list) : bool =
-  let discarded = Sync_state.SSet.of_list discarded_ids in
-  let confirmable id =
-    Sync_state.SSet.mem id pending_ids || Sync_state.SSet.mem id discarded
-  in
   let journaled : (string, Wire.t list) Hashtbl.t = Hashtbl.create 8 in
   let foreign =
     List.exists
       (fun tx ->
         match Wire.get "tx-id" tx with
-        | Some (Wire.Uuid id | Wire.String id) when confirmable id ->
+        | Some (Wire.Uuid id | Wire.String id) when Sync_state.SSet.mem id pending_ids ->
             let items =
               tx_items_of
                 (Option.value (Wire.get "tx-data" tx)
@@ -2625,27 +2612,12 @@ let verbatim_confirm_batch repo ~(server_db : db) ~(display_db : db)
   if foreign then false
   else
     let stored_items tx_id =
-      match
-        List.find_opt
+      Option.map (fun (r : Sync_client_op.pending_tx_row) -> tx_items_of r.tx)
+        (List.find_opt
           (fun (r : Sync_client_op.pending_tx_row) -> r.tx_id = tx_id)
-          local_txs
-      with
-      | Some r -> Some (tx_items_of r.tx)
-      | None -> (
-          match Sync_client_op.get_local_tx_entry repo tx_id with
-          | Some e -> Some (tx_items_of e.tx)
-          | None -> None)
+          local_txs)
     in
-    (* every overlay removed since the last rebuild must have its echo
-       verified in this batch — an unverified drop means the projection
-       may still carry state the server never confirmed *)
-    let removed_verified =
-      Sync_state.SSet.fold
-        (fun id acc -> acc && Hashtbl.mem journaled id)
-        removed_ids true
-    in
-    removed_verified
-    && Hashtbl.fold
+    Hashtbl.fold
          (fun id items acc ->
            acc
            && List.for_all (fact_reflected_on_display display_db) items
@@ -2741,7 +2713,7 @@ let split_applied_journal journal remote_txs =
 (* Remote txs land on the server conn only; the display projection is
    then rebuilt from confirmed state with the pending queue replayed
    forward. No reverse step — nothing local ever enters the base. *)
-let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.client)
+let apply_remote_txs_once ?journal ~prune_receipts repo
     (remote_txs : Wire.t list) =
   match Worker_state.datascript_conn repo with
   | None ->
@@ -2867,10 +2839,6 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
         ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo (Sync_state.SSet.elements confirmed_ids));
-        (* Include overlays removed by rejection as well as surviving
-           pending rows: an empty/sanitized journal can omit their entities. *)
-        let removed_ids = List.fold_left (fun ids id -> Sync_state.SSet.add id ids)
-            journal_ids !(client.discarded_overlay_tx_ids) in
         let jump_tx_data =
           match tx_report with
           | Some r -> r.tx_data
@@ -2878,16 +2846,14 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
         in
         (match Sync_state.server_conn repo with
          | Some server_conn
-           when verbatim_confirm_batch repo ~server_db:(Conn.db server_conn)
+           when verbatim_confirm_batch ~server_db:(Conn.db server_conn)
                   ~display_db:(Conn.db display_conn) ~local_txs ~pending_ids
-                  ~discarded_ids:!(client.discarded_overlay_tx_ids)
-                  ~removed_ids remote_txs ->
+                  remote_txs ->
              (* every journaled row is a verbatim own echo: the display
                 already holds server-state ⊕ pending-overlay — rebuilding
                 would emit an empty delta after an O(pending) replay per
                 echo (quadratic under typing bursts). Skip the replay;
                 the dup-order fix pass still runs on the display conn. *)
-             client.discarded_overlay_tx_ids := [];
              fix_tx repo display_conn ~jump_tx_data (sync_fix_tx_meta ())
          | _ ->
              let removed_items = Sync_state.SSet.fold
@@ -2895,7 +2861,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
                     match Sync_client_op.get_local_tx_entry repo id with
                     | Some row -> List.rev_append (tx_items_of row.tx) acc
                     | None -> acc)
-                 removed_ids [] in
+                 journal_ids [] in
              let changed_items =
                List.fold_left
                  (fun acc tx -> List.rev_append
@@ -2906,8 +2872,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
                     List.rev_append (tx_items_of row.tx) acc) items local_txs
              in
              let through = if through > 0 then Some through else None in
-             rebuild_display ~changed_items ?through repo ~jump_tx_data;
-             client.discarded_overlay_tx_ids := []);
+             rebuild_display ~changed_items ?through repo ~jump_tx_data);
         !remote_tx_results, recovered
       with e ->
         Worker_log.error "db-sync/apply-remote-txs-inner-error"
@@ -2939,7 +2904,7 @@ let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state
                 if not (is_current ()) then None
                 else begin
                   let window = Option.bind journal (fun target -> target.window) in
-                  let result = apply_remote_txs_once ?journal:window ~prune_receipts repo client remote_txs in
+                  let result = apply_remote_txs_once ?journal:window ~prune_receipts repo remote_txs in
                   (* Asset hydration can await network IO while a snapshot
                      installs a new graph. Persist coverage before yielding. *)
                   Option.iter (fun target -> Sync_client_op.update_local_tx repo target.through) journal;

@@ -258,24 +258,12 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
                  | Some d -> Some (Wire.keyword "data", d)
                  | None -> None) ])
        in
-       if success_tx_ids <> None || failed_tx_id <> None then begin
-         (* the accepted ids journaled on the server — pull the window
-            verbatim instead of confirming a locally-derived variant;
-            the pull rebuilds the projection once *)
-         ignore
-           (Sync_apply.mark_pending_txs_false ~rebuild:false repo
-              successful_tx_ids);
+       if success_tx_ids <> None || failed_tx_id <> None then
+         (* Accepted edits stay pending until their receipts are applied. *)
          (match failed_entry with
           | Some (_, id) when not retryable ->
-              (* Keep accepted edits visible until their journal echo
-                 arrives; that pull also removes the rejected overlay. *)
-              if successful_tx_ids <> [] then
-                client.discarded_overlay_tx_ids := id :: !(client.discarded_overlay_tx_ids);
-              ignore
-                (Sync_apply.mark_failed_txs
-                   ~rebuild:(successful_tx_ids = []) repo [ id ])
+              ignore (Sync_apply.mark_failed_txs repo [ id ])
           | _ -> ())
-       end
        else if not retryable then
          Sync_apply.fail_pending_txs repo (List.rev_append inflight (List.map snd fragment_parents));
        client.inflight := [];

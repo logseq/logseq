@@ -1,5 +1,7 @@
 import Veil
 
+/- A full acceptance or the accepted prefix of a rejection can arrive before
+   the client's journal contains the receipt for this edit. -/
 veil module UploadJournalConfirmation
 
 immutable individual clearOnAck : Bool
