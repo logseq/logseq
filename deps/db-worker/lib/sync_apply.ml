@@ -260,9 +260,8 @@ let rehydrate_large_titles ?is_current repo ~(tx_data : Wire.t list option)
        | Some conn ->
            Sync_deps.require "graph_e2ee" Sync_deps.graph_e2ee (Conn.db conn)
        | None -> false)
-    ~ensure_graph_aes_key:
-      (Sync_deps.require "ensure_graph_aes_key"
-         Sync_deps.ensure_graph_aes_key)
+    ~ensure_graph_aes_key:(fun repo ->
+      Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo None)
     ~conn:(Worker_state.datascript_conn repo)
     ~download_fn:(fun ~repo ~graph_id ~obj ~aes_key ->
        Sync_large_title.download_large_title ~repo ~graph_id ~obj ~aes_key
@@ -2073,23 +2072,15 @@ let upload_aes_key repo (client : Sync_state.client) (tx_entries : Wire.t list)
     | None -> false
   in
   if e2ee then
-    let prev = !Sync_crypt.get_graph_id_fn in
-    (match client.graph_id with
-     | Some gid -> Sync_crypt.get_graph_id_fn := (fun _ -> Some gid)
-     | None -> ());
-    Db_worker_effect.finally
-      (Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key
-         repo
-       >>= fun aes_key ->
-       if aes_key = Wire.Nil then
-         Sync_util.fail_fast "db-sync/missing-field"
-           (Wire.Map
-              [ Wire.keyword "repo", Wire.String repo
-              ; Wire.keyword "field", Wire.keyword "aes-key" ]);
-       Db_worker_effect.pure aes_key)
-      (fun () ->
-        Sync_crypt.get_graph_id_fn := prev;
-        Db_worker_effect.pure ())
+    Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key
+      repo client.graph_id
+    >>= fun aes_key ->
+    if aes_key = Wire.Nil then
+      Sync_util.fail_fast "db-sync/missing-field"
+        (Wire.Map
+           [ Wire.keyword "repo", Wire.String repo
+           ; Wire.keyword "field", Wire.keyword "aes-key" ]);
+    Db_worker_effect.pure aes_key
   else Db_worker_effect.pure Wire.Nil
 
 (* cljs <encrypt-tx-entry *)

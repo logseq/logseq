@@ -2015,7 +2015,7 @@ let with_pull_ok_prelude (f : unit -> 'a) : 'a =
   Hashtbl.remove Sync_apply.repo_latest_remote_tx test_repo;
   Sync_deps.graph_e2ee := Some (fun _ -> false);
   Sync_deps.ensure_graph_aes_key :=
-    Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+    Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
   f ()
 
 let empty_journal_row t = wire_map [ "t", Wire.Int t; "tx", Wire.String "[]" ]
@@ -5162,7 +5162,7 @@ let test_apply_remote_txs_reverses_parent_insert_with_existing_child () =
              e2ee so graph-e2ee? is false and the aes key is never used. *)
           Sync_deps.graph_e2ee := Some (fun _ -> false);
           Sync_deps.ensure_graph_aes_key :=
-            Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+            Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
           let pending_tx_id = fresh_uuid () in
           let reversed_item =
             db_retract_entity (block_uuid_lookup (Wire.Uuid inserted_parent_uuid))
@@ -5242,7 +5242,7 @@ let test_apply_remote_txs_drops_stale_save_block_reverse () =
           in
           Sync_deps.graph_e2ee := Some (fun _ -> false);
           Sync_deps.ensure_graph_aes_key :=
-            Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+            Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 ~outliner_op:"save-block"
                 ~forward_ops:
@@ -5687,7 +5687,7 @@ let test_rebase_replays_direct_set_block_property_without_semantic_ops () =
         (fun () ->
            Sync_deps.graph_e2ee := Some (fun _ -> false);
            Sync_deps.ensure_graph_aes_key :=
-             Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+             Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
            with_datascript_conns conn_a (Some ops) (fun () ->
                let block =
                  Option.get
@@ -6353,7 +6353,7 @@ let op_arg (entry : Wire.t) (i : int) : Wire.t =
 let wire_no_e2ee () : unit =
   Sync_deps.graph_e2ee := Some (fun _ -> false);
   Sync_deps.ensure_graph_aes_key :=
-    Some (fun _ -> Db_worker_effect.pure Wire.Nil)
+    Some (fun _ _ -> Db_worker_effect.pure Wire.Nil)
 
 let wire_gen_undo_ops () : unit =
   Sync_deps.gen_undo_ops :=
@@ -8870,7 +8870,7 @@ let test_reconnect_fences_a_decrypting_journal () =
           let held_items = ref None in
           Sync_deps.graph_e2ee := Some (fun _ -> true);
           Sync_deps.ensure_graph_aes_key :=
-            Some (fun _ -> Db_worker_effect.pure (Wire.String "graph key"));
+            Some (fun _ _ -> Db_worker_effect.pure (Wire.String "graph key"));
           Sync_deps.decrypt_tx_data := Some (fun _ items -> held_items := Some items; decrypt);
           dispatch initial [ "type", Wire.String "pull/ok"; "t", Wire.Int 1; "head-t", Wire.Int 2
                             ; "txs", Wire.Array [ first ] ];
@@ -9015,6 +9015,39 @@ let test_pull_watchdog_ignores_unrelated_traffic () =
           check "a queued pull belongs to the socket that requested it"
             (not !sent_on_new_socket && Sync_state.pending_pull_since client = None)))
 
+let test_pending_upload_keeps_other_graphs_keys_isolated () =
+  let lookup_key = !Sync_deps.ensure_graph_aes_key in
+  with_remote_upload (fun _display _confirmed _server uploading _sent _parent _child _c2 _c3 ->
+      let uploading_id = Option.get uploading.graph_id in
+      let other_id = fresh_uuid () in
+      let other_repo = "other-encrypted-graph-" ^ other_id in
+      let other_conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      raw_transact_string other_conn
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-uuid"; "kv/value", Wire.Uuid other_id ]
+        ; wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool true ] ];
+      let upload_key = Wire.String "uploading graph key" in
+      let other_key = Wire.String "other graph key" in
+      let waiting, resolver = Db_worker_effect.wait () in
+      let lookup = !Sync_crypt.ensure_graph_aes_key_fn in
+      Worker_state.set_datascript_conn other_repo other_conn;
+      Hashtbl.replace Sync_crypt.graph_aes_keys other_id other_key;
+      Sync_deps.graph_e2ee := Some (fun _ -> true);
+      Sync_deps.ensure_graph_aes_key := lookup_key;
+      Sync_crypt.ensure_graph_aes_key_fn := (fun repo graph_id ->
+          if graph_id = Some uploading_id then waiting
+          else lookup repo graph_id);
+      Fun.protect ~finally:(fun () ->
+          Sync_crypt.ensure_graph_aes_key_fn := lookup;
+          Hashtbl.remove Sync_crypt.graph_aes_keys other_id;
+          Worker_state.drop_datascript_conn other_repo) (fun () ->
+          let upload = Sync_apply.upload_aes_key test_repo uploading [ Wire.Nil ] in
+          let other = Sync_assets.graph_aes_key other_repo in
+          let other_finished = not (Db_worker_effect.is_pending other) in
+          Db_worker_effect.wakeup resolver (Some upload_key);
+          check "the uploading graph receives its own key" (await_wire upload = upload_key);
+          check "the other graph receives its own key" (await_task other = Some other_key);
+          check "the other graph key lookup did not wait for the upload" other_finished))
+
 let test_pull_reconnects_after_transient_key_failure ~replace_socket () =
   with_remote_upload (fun _display confirmed server client sent _parent child _c2 _c3 ->
       let original = Conn.db confirmed in
@@ -9032,7 +9065,7 @@ let test_pull_reconnects_after_transient_key_failure ~replace_socket () =
       let first_socket = Option.get client.ws in
       let failed_key, resolver = Db_worker_effect.wait () in
       Sync_deps.graph_e2ee := Some (fun _ -> true);
-      Sync_deps.ensure_graph_aes_key := Some (fun _ -> failed_key);
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> failed_key);
       let received = Sync_handle_message.handle_message_effect test_repo client
           (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int 1; "txs", Wire.Array [ row ] ]) in
       check "the journal waits for the key" (Db_worker_effect.is_pending received);
@@ -9052,7 +9085,7 @@ let test_pull_reconnects_after_transient_key_failure ~replace_socket () =
           (Sync_state.ws_endpoint_ready_state first_socket = 3);
         client.ws <- Some reconnect_socket
       end;
-      Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure (Wire.String "recovered key"));
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure (Wire.String "recovered key"));
       Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
       sent := [];
       hello ();
@@ -9076,7 +9109,7 @@ let test_batch_ack_awaits_decryption_and_preserves_later_edit () =
       let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
       let deferred, resolver = Db_worker_effect.wait () in
       Sync_deps.graph_e2ee := Some (fun _ -> true);
-      Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure (Wire.String "test-key"));
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure (Wire.String "test-key"));
       Sync_deps.decrypt_tx_data := Some (fun _ _ -> deferred);
       let task = Sync_handle_message.handle_message_effect test_repo client
         (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
@@ -10643,7 +10676,7 @@ let test_encrypted_journal_text_replacement ~attr ~same_text ~add_first () =
                 "block/title" (Wire.String "pending local edit") ];
           let pending = Sync_apply.pending_txs test_repo () in
           Sync_deps.graph_e2ee := Some (fun _ -> true);
-          Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure key);
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
           Sync_deps.decrypt_tx_data := Some (fun raw_key items ->
               Db_worker_effect.map Wire.as_seq
                 (Sync_crypt.decrypt_tx_data (Wire.Binary raw_key) (Wire.Array items)));
@@ -17803,6 +17836,8 @@ let () =
             test_hello_watchdog_and_journal_admission
         ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick
             test_pull_watchdog_ignores_unrelated_traffic
+        ; Alcotest.test_case "pending-upload-keeps-other-graphs-keys-isolated" `Quick
+            test_pending_upload_keeps_other_graphs_keys_isolated
         ; Alcotest.test_case "transient-key-failure-reconnects-pull" `Quick
             (test_pull_reconnects_after_transient_key_failure ~replace_socket:false)
         ; Alcotest.test_case "old-pull-failure-keeps-replacement-socket" `Quick

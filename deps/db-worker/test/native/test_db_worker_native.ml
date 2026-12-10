@@ -854,7 +854,7 @@ let test_redownload_ignores_inflight_journal ~before_commit () =
            let decrypt, finish_decrypt = Db_worker_effect.wait () in
            let hydrate_key, finish_hydration = Db_worker_effect.wait () in
            let key_requests = ref 0 in
-           Sync_deps.ensure_graph_aes_key := Some (fun _ ->
+           Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
                incr key_requests;
                if !key_requests = 1 || before_commit then Db_worker_effect.pure (Wire.String "key")
                else hydrate_key);

@@ -624,7 +624,7 @@ let stage_snapshot repo ~base ~graph_id =
   let graph_e2ee = graph_e2ee source_conn in
   (if graph_e2ee then
      Sync_deps.require "ensure_graph_aes_key"
-       Sync_deps.ensure_graph_aes_key repo
+       Sync_deps.ensure_graph_aes_key repo None
    else Db_worker_effect.pure Wire.Nil)
   >>= fun aes_key ->
   (match aes_key with

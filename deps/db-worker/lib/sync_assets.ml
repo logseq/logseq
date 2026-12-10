@@ -28,7 +28,7 @@ let graph_aes_key repo : Wire.t option Db_worker_effect.t =
   match Worker_state.datascript_conn repo with
   | Some conn
     when Sync_deps.require "graph_e2ee" Sync_deps.graph_e2ee (Conn.db conn) ->
-      Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo
+      Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo None
       >>= fun aes_key ->
       (match aes_key with
        | Wire.Nil ->

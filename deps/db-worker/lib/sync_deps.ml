@@ -23,8 +23,9 @@ let encrypt_tx_data : (string -> Wire.t list -> Wire.t list Db_worker_effect.t) 
 let decrypt_tx_data : (string -> Wire.t list -> Wire.t list Db_worker_effect.t) option ref =
   ref None
 
-(* crypt/<ensure-graph-aes-key : repo -> promise<aes-key> *)
-let ensure_graph_aes_key : (string -> Wire.t Db_worker_effect.t) option ref = ref None
+(* crypt/<ensure-graph-aes-key : repo -> graph-id option -> promise<aes-key> *)
+let ensure_graph_aes_key :
+    (string -> string option -> Wire.t Db_worker_effect.t) option ref = ref None
 
 (* crypt/graph-e2ee? : db -> bool *)
 let graph_e2ee : (Datascript.db -> bool) option ref = ref None

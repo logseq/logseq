@@ -529,7 +529,7 @@ let handle_journal_ok
               | e -> Db_worker_effect.error e)
            | None -> Db_worker_effect.pure false)
           >>= fun graph_e2ee ->
-          Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo
+          Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo None
           >>= fun aes_key ->
           (if graph_e2ee && aes_key = Wire.Nil
            then fail_fast "db-sync/missing-field" (context ~repo ~typ ~field:"aes-key" ());

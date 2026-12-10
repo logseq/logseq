@@ -1112,7 +1112,7 @@ let () =
   let prev_http = !Sync_assets.http_send_fn in
   Sync_deps.graph_e2ee := Some (fun _ -> true);
   Sync_deps.ensure_graph_aes_key :=
-    Some (fun _ -> Db_worker_effect.pure (Wire.String "aes-key"));
+    Some (fun _ _ -> Db_worker_effect.pure (Wire.String "aes-key"));
   Sync_deps.encrypt_bytes :=
     Some
       (fun _key payload ->
@@ -1486,7 +1486,7 @@ let () =
            let key = Wire.Binary (String.init 32 Char.chr) in
            let previous_key = !Sync_deps.ensure_graph_aes_key in
            Sync_crypt.init ();
-           Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure key);
+           Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
            List.iter
              (fun repo ->
                 let conn = asset_conn ~checksum asset_id in

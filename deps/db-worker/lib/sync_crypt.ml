@@ -609,8 +609,6 @@ let get_graph_id_impl repo : string option =
   | Some _ as r -> r
   | None -> Sync_client_op.get_graph_uuid repo
 
-let get_graph_id_fn : (string -> string option) ref = ref get_graph_id_impl
-
 let get_user_uuid_impl () : string option =
   Sync_auth.get_user_uuid (Sync_util.auth_token ())
 
@@ -1766,10 +1764,13 @@ let init () =
         | Some _ -> true);
   Sync_deps.ensure_graph_aes_key :=
     Some
-      (fun repo ->
+      (fun repo graph_id ->
+        let graph_id = match graph_id with
+          | Some _ -> graph_id
+          | None -> get_graph_id_impl repo in
         map
           (fun o -> Option.value ~default:Wire.Nil o)
-          (!ensure_graph_aes_key_fn repo (!get_graph_id_fn repo)));
+          (!ensure_graph_aes_key_fn repo graph_id));
   Sync_deps.encrypt_tx_data :=
     Some
       (fun key items ->
@@ -1878,7 +1879,6 @@ let reset_hooks () =
   Sync_ui_request.ui_request_fn := Sync_ui_request.ui_request_impl;
   e2ee_base_fn := e2ee_base_impl;
   graph_e2ee_fn := graph_e2ee_impl;
-  get_graph_id_fn := get_graph_id_impl;
   get_user_uuid_fn := get_user_uuid_impl;
   resolve_user_uuid_fn := resolve_user_uuid_impl;
   get_item_fn := get_item_impl;
