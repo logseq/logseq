@@ -208,11 +208,11 @@
     :else
     nil))
 
-(defn- hierarchy-op?
+(defn hierarchy-attr-op?
+  "Whether an item changes a block's parent or page."
   [item]
-  (or (retract-entity-op? item)
-      (and (map? item)
-           (some #(contains? item %) [:block/parent :block/page]))
+  (or (and (map? item)
+           (or (contains? item :block/parent) (contains? item :block/page)))
       (and (entity-op? item)
            (contains? #{:block/parent :block/page} (nth item 2)))))
 
@@ -320,7 +320,7 @@
                                    (delete-blocks/detached-ids db tx-data*)
                                    sort)
          tx-data* (into tx-data* (map (fn [eid] [:db/retractEntity eid]) missing-retract-eids))]
-     (if (some hierarchy-op? tx-data*)
+     (if (some #(or (retract-entity-op? %) (hierarchy-attr-op? %)) tx-data*)
        (let [{:keys [db-after tx-data]} (d/with db tx-data*)]
          (into tx-data* (derive-block-page-fixups db-after tx-data)))
        tx-data*))))

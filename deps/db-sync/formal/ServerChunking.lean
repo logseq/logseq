@@ -99,4 +99,17 @@ theorem required_value_is_present_at_cut {cut removed written : Nat} {pair : Spa
     written < cut :=
   (same_side valid removeInside writeInside).mp removedBeforeCut
 
+-- Deleting a page removes the page references of surviving descendants.
+-- The server appends the replacement page references after the input ops.
+def deleteAndMove : Span := ⟨0, 505⟩
+def deleteAndRepairPage : Span := ⟨0, 507⟩
+
+theorem parent_group_alone_allows_a_cut_before_page_repairs :
+    clears 506 deleteAndMove ∧ ¬ clears 506 deleteAndRepairPage := by
+  simp [clears, deleteAndMove, deleteAndRepairPage]
+
+theorem delete_and_page_repair_land_on_the_same_side {cut : Nat}
+    (valid : clears cut deleteAndRepairPage) : 0 < cut ↔ 507 < cut :=
+  same_side valid (by decide) (by decide)
+
 end ServerChunking

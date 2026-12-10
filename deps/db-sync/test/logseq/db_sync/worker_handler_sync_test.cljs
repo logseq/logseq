@@ -3292,6 +3292,48 @@
           (is (every? nil? (map #(d/entity @conn [:block/uuid %]) child-uuids)))
           (is (zero? (block-title-prefix-count @conn "large-delete-child-"))))))))
 
+(deftest tx-batch-keeps-page-fixups-with-a-move-out-of-a-deleted-page-test
+  (doseq [outliner-op [:delete-page :delete-blocks]]
+    (with-memory-sql
+      (fn [sql]
+        (let [conn (storage/open-conn sql)
+              [source destination child descendant] (repeatedly 4 random-uuid)
+              source-ref [:block/uuid source]
+              destination-ref [:block/uuid destination]
+              child-ref [:block/uuid child]
+              page (fn [uuid title]
+                     {:block/uuid uuid :block/name (string/lower-case title) :block/title title
+                      :block/tags :logseq.class/Page :block/created-at 1 :block/updated-at 1})
+              block (fn [uuid title parent order]
+                      {:block/uuid uuid :block/title title :block/page source-ref
+                       :block/parent parent :block/order order :block/created-at 1 :block/updated-at 1})
+              _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
+              _ (d/transact! conn [(page source "Source")
+                                   (page destination "Destination")
+                                   (block child "Moved child" source-ref "a0")
+                                   (block descendant "Moved descendant" child-ref "a1")])
+              before (storage/get-t sql)
+              before-db @conn
+              items (into [[:db/retractEntity source-ref]
+                           [:db/add child-ref :block/parent destination-ref]]
+                          (large-block-insert-tx destination 72))
+              entry {:tx-id (random-uuid) :outliner-op outliner-op :tx (protocol/tx->transit items)}
+              self #js {:sql sql :conn conn :schema-ready true}
+              result (with-redefs [ws/broadcast! (fn [& _] nil)]
+                       (sync-handler/handle-tx-batch! self nil [entry] before))]
+          (is (= "tx/batch/ok" (:type result)) (pr-str (dissoc result :txs)))
+          (is (nil? (d/entity @conn source-ref)))
+          (is (= destination (-> (d/entity @conn child-ref) :block/parent :block/uuid)))
+          (doseq [uuid [child descendant]]
+            (is (= destination (-> (d/entity @conn [:block/uuid uuid]) :block/page :block/uuid))))
+          (let [replica (reduce (fn [db row]
+                                  (:db-after (d/with db (protocol/transit->tx (:tx row)))))
+                                before-db
+                                (storage/fetch-tx-since sql before))]
+            (is (= (:checksum result)
+                   (sync-checksum/recompute-checksum @conn)
+                   (sync-checksum/recompute-checksum replica)))))))))
+
 (deftest tx-batch-rolls-back-large-entry-when-live-chunk-fails-test
   (testing "large tx live chunk failure leaves no persisted partial chunks"
     (with-memory-sql
