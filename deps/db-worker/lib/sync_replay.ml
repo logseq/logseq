@@ -2494,7 +2494,6 @@ let download_missing_remote_assets_for_owner repo
 let finish_apply_remote_txs ~is_current repo (client : Sync_state.client)
     (remote_tx_data : Wire.t list) (remote_asset_tx_data : datom list)
     (recovered : Wire.t list) : unit Db_worker_effect.t =
-  client.inflight := [];
   Db_worker_effect.catch
     (rehydrate_large_titles ~is_current repo ~tx_data:(Some remote_tx_data)
        ~graph_id:client.graph_id)
@@ -2675,6 +2674,7 @@ type journal_target =
   { conn : conn option
   ; window : journal_window option
   ; through : int
+  ; connection_generation : int
   }
 
 let graph_journal repo (client : Sync_state.client) =
@@ -2710,15 +2710,20 @@ let journal_target repo (client : Sync_state.client) ~first ~last =
         Some { store; graph_id; generation; applied; last }
     | None -> None
   in
-  { conn = Sync_state.confirmed_conn repo; window; through = last }
+  { conn = Sync_state.confirmed_conn repo
+  ; window
+  ; through = last
+  ; connection_generation = !(client.conn_gen)
+  }
 
-let journal_target_is_current repo target =
-  match target.conn, Sync_state.confirmed_conn repo with
-  | Some initial, Some current when initial == current ->
-      Option.for_all (fun window -> Sync_client_op.journal_generation repo = window.generation)
-        target.window
-  | None, None -> true
-  | _ -> false
+let journal_target_is_current repo (client : Sync_state.client) target =
+  !(client.conn_gen) = target.connection_generation
+  && (match target.conn, Sync_state.confirmed_conn repo with
+      | Some initial, Some current when initial == current ->
+          Option.for_all (fun window -> Sync_client_op.journal_generation repo = window.generation)
+            target.window
+      | None, None -> true
+      | _ -> false)
 
 let split_applied_journal journal remote_txs =
   match journal with
@@ -2915,7 +2920,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
 
 let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state.client)
     (remote_txs : Wire.t list) : unit Db_worker_effect.t =
-  let is_current () = Option.for_all (journal_target_is_current repo) journal in
+  let is_current () = Option.for_all (journal_target_is_current repo client) journal in
   let remote_tx_data =
     List.concat_map
       (fun tx ->
@@ -2938,6 +2943,7 @@ let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state
                   (* Asset hydration can await network IO while a snapshot
                      installs a new graph. Persist coverage before yielding. *)
                   Option.iter (fun target -> Sync_client_op.update_local_tx repo target.through) journal;
+                  client.inflight := [];
                   Some result
                 end))))
     (fun error ->

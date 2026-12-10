@@ -8832,6 +8832,68 @@ let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
       check "failed ACK records error" (!(client.last_sync_error) <> None);
       check "failed ACK requests recovery" (Sync_state.pending_pull_since client = Some 0))
 
+let test_reconnect_fences_a_decrypting_journal () =
+  with_remote_upload (fun _display confirmed server client _sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          let connect () =
+            ignore (Sync_client.connect test_repo client "wss://sync.test/graph" (Some "test-token"));
+            client.ws <- Some (fake_ws ());
+            let receive = Option.get !on_event in
+            receive Web_socket.Open;
+            receive
+          in
+          let child_ref = block_uuid_lookup (entity_block_uuid child) in
+          let server_edit t title =
+            journal_uploaded_entry server t (wire_map
+              [ "tx", Wire.String (Transit_codec.to_string
+                  (Wire.Array [ db_add child_ref "block/title" (Wire.String title) ])) ]) in
+          let first = server_edit 1 "before reconnect" in
+          let second = server_edit 2 "after reconnect" in
+          let initial = connect () in
+          let dispatch receive message = receive (Web_socket.Message (msg_json message)) in
+          dispatch initial [ "type", Wire.String "hello"; "t", Wire.Int 2 ];
+          let decrypt, resolver = Db_worker_effect.wait () in
+          let held_items = ref None in
+          Sync_deps.graph_e2ee := Some (fun _ -> true);
+          Sync_deps.ensure_graph_aes_key :=
+            Some (fun _ -> Db_worker_effect.pure (Wire.String "graph key"));
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> held_items := Some items; decrypt);
+          dispatch initial [ "type", Wire.String "pull/ok"; "t", Wire.Int 1; "head-t", Wire.Int 2
+                            ; "txs", Wire.Array [ first ] ];
+          let old_queue = !(client.receive_queue) in
+          check "the old journal is waiting for decryption"
+            (Option.is_some !held_items && Db_worker_effect.is_pending old_queue);
+          initial (Web_socket.Close (1006, "network changed"));
+          let replacement = connect () in
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+          dispatch replacement [ "type", Wire.String "hello"; "t", Wire.Int 2 ];
+          dispatch replacement [ "type", Wire.String "pull/ok"; "t", Wire.Int 2
+                                ; "txs", Wire.Array [ first; second ] ];
+          check "the new socket reaches the head without the old decryption"
+            (Sync_client_op.get_local_tx test_repo = Some 2 && Db_worker_effect.is_pending old_queue);
+          let latest = Conn.db confirmed in
+          Db_worker_effect.wakeup resolver (Option.get !held_items);
+          await_task old_queue;
+          check "the old decoded page preserves the replacement graph and cursor"
+            (Conn.db confirmed == latest && Sync_client_op.get_local_tx test_repo = Some 2
+             && Ldb.string_value (Option.get (ent_by_block_uuid latest (ent_block_uuid child)))
+                  "block/title" = Some "after reconnect"
+             && !(client.last_sync_error) = None)))
+
 let test_hello_watchdog_and_journal_admission () =
   with_remote_upload (fun display confirmed _server client sent _parent child _c2 _c3 ->
       let original_connect = !Sync_client.websocket_connect_fn in
@@ -17735,6 +17797,8 @@ let () =
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo
+        ; Alcotest.test_case "reconnect-fences-a-decrypting-journal" `Quick
+            test_reconnect_fences_a_decrypting_journal
         ; Alcotest.test_case "hello-watchdog-and-journal-admission" `Quick
             test_hello_watchdog_and_journal_admission
         ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick

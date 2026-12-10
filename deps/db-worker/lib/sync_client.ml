@@ -224,18 +224,27 @@ let send (ws : Sync_state.ws_endpoint) (message : Wire.t)
     : unit Db_worker_effect.t =
   Sync_transport.send ws message
 
+let next_connection_generation (client : Sync_state.client) =
+  incr client.conn_gen;
+  (* A new socket must not wait for unfinished decrypt or hydration work. *)
+  client.receive_queue <- ref (Db_worker_effect.pure ())
+
 let enqueue_receive_message (client : Sync_state.client)
     (task : unit -> unit Db_worker_effect.t) : unit =
-  let prev = !(client.receive_queue) in
-  client.receive_queue :=
-    Db_worker_effect.catch prev (fun _ -> Db_worker_effect.pure ())
+  let queue = client.receive_queue in
+  let generation = !(client.conn_gen) in
+  queue :=
+    Db_worker_effect.catch !queue (fun _ -> Db_worker_effect.pure ())
     >>= fun () ->
     Db_worker_effect.catch
       (try task () with e -> Db_worker_effect.error e)
       (fun error ->
-         Sync_util.set_last_sync_error client error;
-         Worker_log.error "db-sync/ws-handle-message-failed"
-           [ "repo", client.repo; "error", Printexc.to_string error ];
+         Sync_state.with_graph_access (fun () ->
+             if !(client.conn_gen) = generation then begin
+               Sync_util.set_last_sync_error client error;
+               Worker_log.error "db-sync/ws-handle-message-failed"
+                 [ "repo", client.repo; "error", Printexc.to_string error ]
+             end);
          Db_worker_effect.pure ())
 
 (* update-presence! — editing-block-uuid forwarded verbatim (nil on the
@@ -341,15 +350,20 @@ and close_stale_ws_loop ?(response_timeout_ms = journal_response_timeout_ms)
               | _ when state = 2 || state = 3 ->
                   Worker_log.warn "db-sync/ws-stale-closed"
                     [ "repo", client.repo; "ready-state", string_of_int state ];
-                  clear_stale_ws_loop_timer client;
-                  clear_inflight client;
-                  update_online_users client [];
-                  set_ws_state client "closed";
-                  schedule_reconnect client.repo client url "stale-closed"
+                  connection_closed client url "stale-closed"
               | _ -> ()
             end))
   in
   client.stale_kill_timer := Some timer
+
+and connection_closed (client : Sync_state.client) (url : string) (reason : string) : unit =
+  next_connection_generation client;
+  clear_stale_ws_loop_timer client;
+  clear_inflight client;
+  Sync_state.clear_journal_request client;
+  update_online_users client [];
+  set_ws_state client "closed";
+  schedule_reconnect client.repo client url reason
 
 and stop_client (client : Sync_state.client) : unit =
   clear_stale_ws_loop_timer client;
@@ -359,7 +373,7 @@ and stop_client (client : Sync_state.client) : unit =
   (* cljs detach-ws-handlers! — invalidate this ws's handlers so the close
      event (which still fires, no detach on the OCaml ws surface) can't
      schedule a reconnect that tears down a later client *)
-  incr client.conn_gen;
+  next_connection_generation client;
   match client.ws with
   | Some ws ->
       client.ws <- None;
@@ -392,7 +406,7 @@ and connect repo (client : Sync_state.client) (url : string)
   match (match token with Some _ -> token | None -> auth_token ()) with
   | None -> Db_worker_effect.pure client
   | Some token' ->
-      incr client.conn_gen;
+      next_connection_generation client;
       let gen = !(client.conn_gen) in
       let is_current () = !(client.conn_gen) = gen in
       let on_event event =
@@ -439,16 +453,7 @@ and connect repo (client : Sync_state.client) (url : string)
                    [ "repo", repo
                    ; "code", string_of_int code
                    ; "reason", reason ];
-                 clear_stale_ws_loop_timer client;
-                 clear_inflight client;
-                 (* a pull issued on the dead socket can never be answered —
-                    keeping the pending pull permanently suppresses
-                    every later request_pull (since <= pending is deduped),
-                    freezing local_tx advancement after the reconnect *)
-                 Sync_state.clear_journal_request client;
-                 update_online_users client [];
-                 set_ws_state client "closed";
-                 schedule_reconnect repo client url "close")
+                 connection_closed client url "close")
       in
       Db_worker_effect.pure () >>= fun () ->
       Sync_upload.resume_graph_setup repo

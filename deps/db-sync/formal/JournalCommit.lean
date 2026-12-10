@@ -168,6 +168,21 @@ theorem expired_hello_is_independent_of_other_traffic
     shouldReconnect (some sent) lastMessage now idleLimit helloLimit = true :=
   unrelated_message_does_not_hide_an_expired_pull sent lastMessage now idleLimit helloLimit expired
 
+/- A journal page can finish decryption after the socket that fetched
+   it closes. The replacement socket can already have committed a newer page
+   for the same graph. Only the active connection may commit a page. -/
+def applyFromConnection (connection current : Nat) (before next : Durable) : Durable :=
+  if connection = current then next else before
+
+theorem old_connection_cannot_overwrite_a_replacement (old current : Nat)
+    (before next : Durable) (h : old ≠ current) :
+    applyFromConnection old current before next = before := by
+  simp [applyFromConnection, h]
+
+theorem active_connection_can_commit_its_page (generation : Nat) (before next : Durable) :
+    applyFromConnection generation generation before next = next := by
+  simp [applyFromConnection]
+
 namespace PowerLoss
 
 structure State where

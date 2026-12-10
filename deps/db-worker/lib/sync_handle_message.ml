@@ -572,7 +572,7 @@ let handle_journal_ok
                Db_worker_effect.error e))
        >>= fun () ->
        Sync_state.with_graph_access (fun () ->
-           if Sync_replay.journal_target_is_current repo journal then begin
+           if Sync_replay.journal_target_is_current repo client journal then begin
              (* Pull again if the server head moved while this page was in flight. *)
              request_next remote_tx_n;
              broadcast_rtc_state client;

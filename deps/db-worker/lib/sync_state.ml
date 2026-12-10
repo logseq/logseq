@@ -86,7 +86,7 @@ type client =
   ; mutable ws : ws_endpoint option
   ; mutable graph_id : string option
   ; send_queue : unit Db_worker_effect.t ref
-  ; receive_queue : unit Db_worker_effect.t ref
+  ; mutable receive_queue : unit Db_worker_effect.t ref
   ; asset_queue : unit Db_worker_effect.t ref
   ; pending_journal_request : journal_request option ref
   ; inflight : string list ref
