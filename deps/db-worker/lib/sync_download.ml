@@ -564,10 +564,9 @@ let row_of_wire (w : Wire.t) : int * string * string option =
   | _ -> invalid_arg "snapshot row must be [addr content addresses]"
 
 (* <stream-snapshot-row-batches! — framed rows through [on_batch] in
-   [batch_size] chunks. cljs only decompresses when the response has
-   content-encoding: gzip AND the first bytes carry the gzip magic —
-   encoding alone is never trusted, magic alone never decodes. *)
-let stream_snapshot_row_batches ?(gzip_encoded = false) read_fn batch_size
+   [batch_size] chunks. Fetch can leave a stale gzip header after decoding,
+   and snapshot URLs can serve gzip bytes without that header. *)
+let stream_snapshot_row_batches read_fn batch_size
     (on_batch : (int * string * string option) list -> unit Db_worker_effect.t)
     : unit Db_worker_effect.t =
   let state = Db_sync_snapshot.framed_state () in
@@ -595,53 +594,43 @@ let stream_snapshot_row_batches ?(gzip_encoded = false) read_fn batch_size
     | None -> Db_worker_effect.pure (String.concat "" (List.rev acc))
     | Some c -> collect (c :: acc)
   in
-  let done_task, done_resolver = Db_worker_effect.wait () in
-  let finish rows =
-    Db_worker_effect.on_any
-      (if rows <> [] then on_batch rows else Db_worker_effect.pure ())
-      (fun () -> Db_worker_effect.wakeup done_resolver ())
-      (fun e -> Db_worker_effect.reject done_resolver e)
+  let rec read_prefix prefix =
+    if String.length prefix >= 2 then Db_worker_effect.pure (Some prefix)
+    else read_fn () >>= function
+      | Some chunk -> read_prefix (prefix ^ chunk)
+      | None -> Db_worker_effect.pure (if prefix = "" then None else Some prefix)
   in
+  let read_next () = if !first_chunk then read_prefix "" else read_fn () in
+  let finish () =
+    let tail =
+      if Buffer.length state.buf > state.pos then
+        List.map row_of_wire (Db_sync_snapshot.finalize_framed_buffer state)
+      else []
+    in
+    let pending_rows = Queue.fold (fun acc row -> row :: acc) [] pending in
+    match List.rev_append pending_rows tail with
+    | [] -> Db_worker_effect.pure ()
+    | rows -> on_batch rows
+  in
+  let done_task, done_resolver = Db_worker_effect.wait () in
   (* flat step driver: each iteration completes its own task and the
      next chunk is scheduled from the callback — a recursive
      [process_chunk >>= loop] chain would leave the result of every
      earlier iteration bound to the next one's resolution, and that
      deep unwind chain never fully propagated on large snapshots. *)
   let rec step () : unit =
-    Db_worker_effect.on_any (read_fn ())
-      (function
-        | None ->
-            let tail =
-              if Buffer.length state.buf - state.pos > 0
-              then
-                List.map row_of_wire
-                  (Db_sync_snapshot.finalize_framed_buffer state)
-              else []
-            in
-            let pending_rows =
-              Queue.fold (fun acc r -> r :: acc) [] pending
-            in
-            finish (List.rev_append pending_rows tail)
-        | Some chunk ->
-            (* transports that don't decompress themselves (Http_bytes
-               does) still land here — bounded whole-body decode
-               fallback *)
-            if !first_chunk && gzip_encoded && gzip_bytes chunk then begin
-              first_chunk := false;
-              Db_worker_effect.on_any
-                (collect [ chunk ] >>= Compression.gzip_decode)
-                (fun decoded ->
-                   Db_worker_effect.on_any (process_chunk decoded)
-                     (fun () -> step ())
-                     (fun e -> Db_worker_effect.reject done_resolver e))
-                (fun e -> Db_worker_effect.reject done_resolver e)
-            end
-            else begin
-              first_chunk := false;
-              Db_worker_effect.on_any (process_chunk chunk)
-                (fun () -> step ())
-                (fun e -> Db_worker_effect.reject done_resolver e)
-            end)
+    let advance =
+      Db_worker_effect.pure () >>= read_next >>= function
+      | None -> finish () >>= fun () -> Db_worker_effect.pure false
+      | Some chunk ->
+          let decode_gzip = !first_chunk && gzip_bytes chunk in
+          first_chunk := false;
+          (if decode_gzip then collect [ chunk ] >>= Compression.gzip_decode
+           else Db_worker_effect.pure chunk)
+          >>= process_chunk >>= fun () -> Db_worker_effect.pure true
+    in
+    Db_worker_effect.on_any advance
+      (fun more -> if more then step () else Db_worker_effect.wakeup done_resolver ())
       (fun e -> Db_worker_effect.reject done_resolver e)
   in
   step ();
@@ -719,7 +708,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
           | None -> Http_bytes.send_stream)
            { Http_bytes.url
            ; method_ = "GET"
-           ; headers = Sync_util.auth_headers ()
+           ; headers = ("accept", "application/transit+json") :: Sync_util.auth_headers ()
            ; body = None }
            (fun status headers read ->
               let header name =
@@ -727,7 +716,6 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                     if String.lowercase_ascii key = name then Some value else None)
                   headers
               in
-              let gzip_encoded = header "content-encoding" = Some "gzip" in
               rtc_download_log
                 (Wire.Map
                    [ Wire.Keyword "sub-type"
@@ -801,7 +789,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                       Db_worker_effect.pure chunk
                 | _ -> read
               in
-              stream_snapshot_row_batches ~gzip_encoded read 25000
+              stream_snapshot_row_batches read 25000
                 (fun rows ->
                    ensure_import () >>= fun import_id ->
                    import_rows_chunk rows graph_id import_id >>= fun _ ->

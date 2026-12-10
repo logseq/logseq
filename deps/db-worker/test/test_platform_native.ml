@@ -109,11 +109,39 @@ let () =
   test "gzip HTTP streaming" (fun () ->
     let payload = String.init 262144 (fun i -> Char.chr (i mod 256)) in
     let encoded = await (Compression.gzip_encode payload) in
-    with_server ~headers:(Printf.sprintf "Content-Encoding: gzip\r\nContent-Length: %d\r\n" (String.length encoded))
-      [0., String.sub encoded 0 1; 0.02, String.sub encoded 1 (String.length encoded - 1)]
+    let named = String.sub encoded 0 3 ^ "\x08" ^ String.sub encoded 4 6
+                ^ "snapshot\x00" ^ String.sub encoded 10 (String.length encoded - 10) in
+    let headers length = Printf.sprintf "Content-Encoding: gzip\r\nContent-Length: %d\r\n" length in
+    let check_split encoded boundary =
+      with_server ~headers:(headers (String.length encoded))
+        [0., String.sub encoded 0 boundary
+        ; 0.02, String.sub encoded boundary (String.length encoded - boundary)]
+        (fun url ->
+            check (Printf.sprintf "stream decodes gzip split at byte %d" boundary)
+              (await (Http_bytes.send_stream (stream url) (fun _ _ read -> collect read)) = payload))
+    in
+    List.iter (check_split encoded) [1; 2; 10; String.length encoded - 7];
+    List.iter (check_split named) [15; 19];
+    let snapshot_request url =
+      { (stream url) with headers = ["accept", "application/transit+json"] } in
+    let chunk bytes = Printf.sprintf "%x\r\n%s\r\n" (String.length bytes) bytes in
+    with_server ~headers:"Transfer-Encoding: chunked\r\n"
+      ~inspect_request:(fun request ->
+        check "snapshot advertises supported content encodings"
+          (String.split_on_char '\n' (String.lowercase_ascii request)
+           |> List.exists (fun line -> String.trim line = "accept-encoding: gzip, identity")))
+      [0., chunk (String.sub encoded 0 1)
+      ; 0.02, chunk (String.sub encoded 1 (String.length encoded - 1)) ^ "0\r\n\r\n"]
       (fun url ->
-        check "stream decodes gzip with a fragmented header"
-          (await (Http_bytes.send_stream (stream url) (fun _ _ read -> collect read)) = payload)));
+        check "snapshot decodes gzip when the content-encoding header is absent"
+          (await (Http_bytes.send_stream (snapshot_request url) (fun _ _ read -> collect read)) = payload));
+    with_server ~headers:(headers (String.length payload)) [0., payload] (fun url ->
+        check "snapshot preserves decoded bytes with a stale gzip header"
+          (await (Http_bytes.send_stream (snapshot_request url) (fun _ _ read -> collect read)) = payload));
+    with_server ~headers:(headers 10) [0., String.sub encoded 0 10] (fun url ->
+        let downloaded = Http_bytes.send_stream (stream url) (fun _ _ read -> collect read) in
+        check "a gzip header without a body is truncated"
+          (match await downloaded with _ -> false | exception Failure message -> message = "Truncated gzip stream")));
   test "HTTP connection survives asynchronous response preparation" (fun () ->
     let premature_eof = ref false in
     with_server ~inspect_connection:(fun client ->

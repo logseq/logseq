@@ -11,7 +11,7 @@
      list-remote-graphs / preflight hooks — the port drives the same code
      through Sync_deps.fetch_json + the Sync_deps crypt hooks, and runs
      the real create-remote-graph-aux http body)
-   - src/test/frontend/worker/sync/download_test.cljs (stale gzip header
+   - src/test/frontend/worker/sync/download_test.cljs (gzip sniffing
      via stream_snapshot_row_batches, e2ee preflight ordering, failure log
      emission; the cljs stream test mocks Response streaming — the port
      drives stream_snapshot_row_batches directly, and js/fetch through
@@ -615,8 +615,35 @@ let () =
     (Sync_download.stream_snapshot_row_batches read 1000 (fun batch ->
          batches := batch :: !batches;
          Db_worker_effect.pure ()));
-  check "stream-snapshot-row-batches ignores stale gzip header"
-    (List.rev !batches = [ rows ])
+  check "stream-snapshot-row-batches accepts plain frames"
+    (List.rev !batches = [ rows ]);
+  let compressed = await (Compression.gzip_encode payload) in
+  let chunks = Queue.of_seq (List.to_seq
+    [String.sub compressed 0 1; String.sub compressed 1 (String.length compressed - 1)]) in
+  batches := [];
+  await
+    (Sync_download.stream_snapshot_row_batches
+       (fun () -> Db_worker_effect.pure (Queue.take_opt chunks)) 1000
+       (fun batch -> batches := batch :: !batches; Db_worker_effect.pure ()));
+  check "stream-snapshot-row-batches detects a split gzip prefix without metadata"
+    (List.rev !batches = [ rows ]);
+  sent := false;
+  batches := [];
+  let read_truncated () =
+    read () >>= fun chunk ->
+    Db_worker_effect.pure
+      (Option.map (fun bytes -> String.sub bytes 0 (String.length bytes - 1)) chunk)
+  in
+  let failure =
+    await_error
+      (Sync_download.stream_snapshot_row_batches read_truncated 1000 (fun batch ->
+           batches := batch :: !batches;
+           Db_worker_effect.pure ()))
+  in
+  check "a truncated frame rejects the download without emitting a batch"
+    (match failure with
+     | Dispatcher.Exn_info ("incomplete framed buffer", _) -> !batches = []
+     | _ -> false)
 
 let () =
   Worker_core.init ();
