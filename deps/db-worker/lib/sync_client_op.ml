@@ -374,10 +374,16 @@ let mark_pending_unapply_done repo : unit =
 
 let snapshot_publication_key = "pending-snapshot-publication"
 
+type snapshot_finalization =
+  { receipt : string
+  ; checksum : string option
+  }
+
+type snapshot_phase = Staging of int | Finalizing of snapshot_finalization
+
 type snapshot_publication =
   { graph_id : string
-  ; receipt : string
-  ; checksum : string option
+  ; phase : snapshot_phase
   }
 
 let snapshot_publication repo =
@@ -387,31 +393,55 @@ let snapshot_publication repo =
     | None -> None
     | Some raw ->
         (match Wire.as_seq (read_transit raw) with
+         | [ Wire.String graph_id; Wire.Int attempt ] -> Some { graph_id; phase = Staging attempt }
          | [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ] ->
-             Some { graph_id; receipt; checksum = Some checksum }
+             Some { graph_id; phase = Finalizing { receipt; checksum = Some checksum } }
          | [ Wire.String graph_id; Wire.String receipt ] ->
-             Some { graph_id; receipt; checksum = None }
+             Some { graph_id; phase = Finalizing { receipt; checksum = None } }
          | _ -> failwith "Invalid pending snapshot publication")
 
-let begin_snapshot_publication repo ~graph_id ~receipt ~checksum ~covered_tx tx_ids =
+let set_snapshot_staging db ~graph_id ~attempt =
+  set_meta db snapshot_publication_key
+    (write_transit (Wire.Array [ Wire.String graph_id; Wire.Int attempt ]))
+
+let begin_snapshot_staging repo ~graph_id tx_ids =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->
       Sqlite.transaction db (fun () ->
           if snapshot_publication repo <> None then
             failwith "A snapshot publication is already pending";
-          (* The prepared graph contains these edits. Retain their history
-             while the receipt is unknown, outside the pending replay and
-             upload queue. New edits keep the ordinary pending status. *)
+          (* These edits are in the frozen base. Keep them in history
+             while staging and publication are retried. *)
           List.iter (fun id ->
               run db "update client_ops set pending = 2 where kind = 'tx' and pending = 1 and tx_id = ?"
                 [ text id ]) tx_ids;
-          clear_checksum_exempted repo;
           mark_pending_unapply_done repo;
+          set_snapshot_staging db ~graph_id ~attempt:0));
+  Worker_state.drop_pending_local_tx_count repo
+
+let next_snapshot_attempt repo ~graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Staging attempt } when target = graph_id ->
+              let attempt = attempt + 1 in
+              set_snapshot_staging db ~graph_id ~attempt;
+              attempt
+          | _ -> failwith "Snapshot is no longer staged for this graph"))
+
+let begin_snapshot_publication repo ~graph_id ~attempt ~receipt ~checksum ~covered_tx =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          if snapshot_publication repo <> Some { graph_id; phase = Staging attempt } then
+            failwith "Snapshot is no longer staged for this graph";
+          clear_checksum_exempted repo;
           update_local_checksum repo checksum covered_tx;
           set_meta db snapshot_publication_key
             (write_transit
-               (Wire.Array [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ]))));
-  Worker_state.drop_pending_local_tx_count repo
+               (Wire.Array
+                  [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ]))))
 
 let get_pending_local_tx_count repo : int =
   match Worker_state.pending_local_tx_count repo with
@@ -930,14 +960,14 @@ let complete_snapshot_publication repo ~graph_id ~receipt =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->
       Sqlite.transaction db (fun () ->
-          if Option.exists
-               (fun pending -> pending.graph_id = graph_id && pending.receipt = receipt)
-               (snapshot_publication repo) then begin
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Finalizing final }
+            when target = graph_id && final.receipt = receipt ->
             run db "update client_ops set pending = 0 where kind = 'tx' and pending = 2" [];
             reset_local_tx_state db receipt;
             add_all_exists_asset_as_ops repo;
             run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
-          end));
+          | _ -> ()));
   Worker_state.drop_pending_local_tx_count repo
 
 let get_unpushed_asset_ops_count repo : int =

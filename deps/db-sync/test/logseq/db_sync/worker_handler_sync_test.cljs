@@ -3259,32 +3259,41 @@
                           (is false (str error))
                           (done)))))))
 
-(deftest import-snapshot-stream-first-non-empty-chunk-applies-reset-test
+(deftest snapshot-retry-rejects-rows-and-finalization-from-the-previous-attempt-test
   (async done
-         (let [rows [[42 "payload" nil]]
-               frame (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
-               stream (js/ReadableStream.
-                       #js {:start (fn [controller]
-                                     (.enqueue controller frame)
-                                     (.close controller))})
-               applied (atom [])
-               self #js {:sql (test-sql/make-sql)
-                         :conn (d/create-conn db-schema/schema)
-                         :schema-ready true}]
-           (-> (p/with-redefs [sync-handler/import-snapshot!
-                               (fn [_self rows* reset?]
-                                 (swap! applied conj {:rows rows*
-                                                      :reset? reset?}))]
-                 (p/let [count (#'sync-handler/import-snapshot-stream! self stream true)]
-                   (is (= 1 count))
-                   (is (= [{:rows rows
-                            :reset? true}]
-                          @applied))))
-               (p/then (fn []
-                         (done)))
-               (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))))))
+    (-> (with-memory-sql-async
+         (fn [sql]
+           (let [self #js {:sql sql}
+                 [rows checksum] (test-snapshot)
+                 first-receipt (str (random-uuid))
+                 retry-receipt (str (random-uuid))
+                 upload (fn [parts batch]
+                          (sync-handler/handle-http
+                           self
+                           (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?" parts)
+                                        #js {:method "POST"
+                                             :body (#'sync-handler/frame-bytes
+                                                    (snapshot/encode-rows batch))})))
+                 start (fn [n id batch]
+                         (upload (str "reset=true&finished=false&attempt=" n "&receipt=" id) batch))
+                 finish (fn [id] (upload (str "reset=false&finished=true&checksum=" checksum "&receipt=" id) []))]
+             (p/with-redefs [sync-handler/<set-graph-ready-for-use! (fn [& _] (p/resolved true))]
+               (p/let [first-response (start 1 first-receipt [[99 "old row" nil]])
+                       retry-response (start 2 retry-receipt rows)
+                       stale-reset (start 1 first-receipt [[99 "old reset" nil]])
+                       stale-rows (upload (str "reset=false&finished=false&receipt=" first-receipt)
+                                          [[99 "late row" nil]])
+                       stale-final (finish first-receipt)
+                       legacy-reset (upload "reset=true&finished=false" [])
+                       final-response (finish retry-receipt)]
+                 (is (= [200 200 409 409 409 409 200]
+                        (mapv #(.-status %) [first-response retry-response stale-reset stale-rows stale-final
+                                            legacy-reset final-response])))
+                 (is (empty? (common/get-sql-rows (common/sql-exec sql "select addr from kvs where addr = ?" 99))))
+                 (is (= checksum (storage/get-checksum sql)
+                        (sync-checksum/recompute-checksum @(storage/open-conn sql)))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
 
 (deftest import-snapshot-stream-reads-the-visible-bytes-of-each-chunk-test
   (async done
@@ -3307,7 +3316,8 @@
                stream #js {:getReader (constantly reader)}]
            (-> (with-memory-sql-async
                  (fn [sql]
-                   (p/let [count (#'sync-handler/import-snapshot-stream! #js {:sql sql} stream true)]
+                   (storage/init-schema! sql)
+                   (p/let [count (#'sync-handler/import-snapshot-stream! sql stream)]
                      (is (= 2 count))
                      (is (= rows (storage/snapshot-node-page sql [42 43] 1024))))))
                (p/catch (fn [error] (is false (str error))))

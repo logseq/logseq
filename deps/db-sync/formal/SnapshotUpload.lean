@@ -280,6 +280,33 @@ theorem delivered_retry_can_publish_staged_rows (g : StagedSnapshot) (receipt : 
     (finishStaged g receipt).phase = .published ∧ (finishStaged g receipt).receipt = some receipt := by
   simp [finishStaged, allowsUpload, phase, head, complete]
 
+structure UploadAttempt where
+  number : Nat
+  receipt : Nat
+  rows : List Nat
+  deriving DecidableEq
+
+def appendAttempt (staged : UploadAttempt) (receipt : Nat) (rows : List Nat) : UploadAttempt :=
+  if staged.receipt = receipt then { staged with rows := staged.rows ++ rows } else staged
+
+def finishAttempt (staged : UploadAttempt) (receipt : Nat) (complete : Bool) : Bool :=
+  decide (staged.receipt = receipt) && complete
+
+def resetAttempt (staged replacement : UploadAttempt) : UploadAttempt :=
+  if staged.number < replacement.number then replacement else staged
+
+theorem superseded_attempt_cannot_write_or_finalize
+    (number newReceipt oldReceipt : Nat) (newRows delayedRows : List Nat) (h : newReceipt ≠ oldReceipt) :
+    let staged := UploadAttempt.mk number newReceipt newRows
+    appendAttempt staged oldReceipt delayedRows = staged ∧
+      finishAttempt staged oldReceipt true = false := by
+  simp [appendAttempt, finishAttempt, h]
+
+theorem delayed_reset_preserves_the_active_attempt (staged delayed : UploadAttempt)
+    (ordered : delayed.number ≤ staged.number) :
+    resetAttempt staged delayed = staged := by
+  simp [resetAttempt, Nat.not_lt_of_ge ordered]
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

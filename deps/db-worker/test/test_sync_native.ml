@@ -372,7 +372,7 @@ let () =
   await
     (Sync_upload.upload_snapshot_rows_batches [ rows 1; rows 2; rows 3 ]
        ~endpoint:"https://sync.example.test/sync/graph-1/snapshot/upload"
-       ~first_batch:true ~auth_fetch);
+       ~first_batch:true ~receipt:"upload-receipt" ~attempt:1 ~auth_fetch);
   let urls = List.rev_map fst !calls in
   let contains s needle =
     let hl = String.length s and nl = String.length needle in

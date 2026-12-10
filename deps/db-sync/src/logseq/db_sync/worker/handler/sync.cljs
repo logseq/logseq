@@ -29,6 +29,8 @@
 (def ^:private snapshot-content-type "application/transit+json")
 (def ^:private snapshot-content-encoding "gzip")
 (def ^:private snapshot-uploading-meta-key :snapshot-uploading?)
+(def ^:private snapshot-staging-receipt-key :snapshot-staging-receipt)
+(def ^:private snapshot-staging-attempt-key :snapshot-staging-attempt)
 (def ^:private snapshot-upload-receipt-key :snapshot-upload-receipt)
 (def ^:private large-tx-min-items 500)
 (def ^:private large-tx-max-chunk-items 500)
@@ -182,7 +184,7 @@
   [sql]
   (common/sql-exec sql "delete from kvs")
   (common/sql-exec sql "delete from tx_log")
-  (common/sql-exec sql "delete from sync_meta where key <> ?" (name snapshot-uploading-meta-key))
+  (common/sql-exec sql "delete from sync_meta")
   (storage/set-t! sql 0))
 
 (defn- graph-id-from-sync-path
@@ -330,25 +332,20 @@
 ;;                      (.abort upload)
 ;;                      (throw error)))))))
 
-(declare import-snapshot!)
-(defn- import-snapshot-stream! [^js self stream reset?]
+(defn- import-snapshot-stream! [sql stream]
   (let [reader (.getReader stream)
-        reset-pending? (volatile! reset?)
         total-count (volatile! 0)
         {:keys [feed! finish!]}
         (snapshot/framed-reader snapshot-upload-max-frame-bytes
                                 (fn [rows]
                                   (when (seq rows)
-                                    (import-snapshot! self rows @reset-pending?)
-                                    (vreset! reset-pending? false)
+                                    (import-snapshot-rows! sql "kvs" rows)
                                     (vswap! total-count + (count rows)))))]
     (-> (p/loop []
           (p/let [chunk (.read reader)]
             (if (.-done chunk)
               (do
                 (finish!)
-                (when @reset-pending?
-                  (import-snapshot! self [] true))
                 @total-count)
               (do
                 (feed! (.-value chunk))
@@ -604,14 +601,6 @@
 (defn- large-tx?
   [tx-data]
   (>= (count tx-data) large-tx-min-items))
-
-(defn- import-snapshot! [^js self rows reset?]
-  (let [sql (.-sql self)]
-    (ensure-schema! self)
-    (when reset?
-      (set! (.-conn self) nil)
-      (reset-import! sql))
-    (import-snapshot-rows! sql "kvs" rows)))
 
 (defn- apply-client-tx-meta
   [request-context {:keys [outliner-op tx-id]}]
@@ -997,9 +986,11 @@
         (string/includes? message "statement too long"))))
 
 (defn- receive-snapshot-upload!
-  [^js self graph-id stream {:keys [reset? finished? checksum encoding receipt]}]
+  [^js self graph-id stream {:keys [reset? finished? checksum encoding receipt attempt]}]
   (let [phase (snapshot-upload-phase self)
-        sql (.-sql self)]
+        sql (.-sql self)
+        staging-receipt (storage/get-meta sql snapshot-staging-receipt-key)
+        staging-attempt (parse-int (storage/get-meta sql snapshot-staging-attempt-key))]
     (cond
       (or (= "false" phase) (pos? (storage/get-t sql)))
       (http/error-response "snapshot already published" 409)
@@ -1010,11 +1001,23 @@
       (and (not reset?) (not= "true" phase))
       (http/error-response "snapshot upload has not started" 409)
 
+      (or (and reset? staging-attempt (or (nil? attempt) (<= attempt staging-attempt)))
+          (and (not reset?) staging-receipt (not= staging-receipt receipt)))
+      (http/error-response "snapshot upload attempt has changed" 409)
+
       :else
       (p/let [_ (when reset?
-                  (storage/set-meta! sql snapshot-uploading-meta-key true)
+                  (storage/with-sql-transaction!
+                    sql
+                    (fn []
+                      (reset-import! sql)
+                      (storage/set-meta! sql snapshot-uploading-meta-key true)
+                      (when attempt
+                        (storage/set-meta! sql snapshot-staging-receipt-key receipt)
+                        (storage/set-meta! sql snapshot-staging-attempt-key attempt))))
+                  (set! (.-conn self) nil)
                   (<set-graph-ready-for-use! self graph-id false))
-              count (import-snapshot-stream! self (maybe-decompress-stream stream encoding) reset?)]
+              count (import-snapshot-stream! sql (maybe-decompress-stream stream encoding))]
         (if (and finished? (not (storage/snapshot-index-complete? sql)))
           (http/bad-request "incomplete snapshot index")
           (p/let [published? (if finished?
@@ -1067,13 +1070,21 @@
         finished-param (.get (.-searchParams url) "finished")
         finished? (parse-finished-param finished-param)
         checksum-param (.get (.-searchParams url) "checksum")
-        req-encoding (.get (.-headers request) "content-encoding")]
+        req-encoding (.get (.-headers request) "content-encoding")
+        receipt (snapshot-upload-receipt url)
+        attempt-param (.get (.-searchParams url) "attempt")
+        attempt (when (and attempt-param (re-matches #"[1-9][0-9]*" attempt-param))
+                  (let [value (js/Number attempt-param)]
+                    (when (js/Number.isSafeInteger value) value)))]
     (cond
       (not (seq graph-id))
       (http/bad-request "missing graph id")
 
       (nil? (.-body request))
       (http/bad-request "missing body")
+
+      (and attempt-param (not (and attempt receipt reset?)))
+      (http/bad-request "invalid snapshot staging attempt")
 
       :else
       (let [stream (.-body request)
@@ -1088,7 +1099,7 @@
              #(receive-snapshot-upload! self graph-id stream
                                         {:reset? reset? :finished? finished?
                                          :checksum checksum-param :encoding encoding
-                                         :receipt (snapshot-upload-receipt url)}))
+                                         :receipt receipt :attempt attempt}))
            (fn [error]
              (cond
                (= ::snapshot/frame-too-large (:type (ex-data error)))

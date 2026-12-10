@@ -176,14 +176,14 @@ let finalize_snapshot_upload endpoint ~checksum ~receipt =
        confirms_snapshot_publication endpoint receipt >>= fun confirmed ->
        if confirmed then Db_worker_effect.pure () else Db_worker_effect.error error)
 
-let resume_snapshot_publication repo ~graph_id ~is_current =
+let resume_snapshot_finalization repo ~graph_id ~is_current =
   let pending, ops, base_conn = Sync_state.with_graph_access (fun () ->
       Sync_client_op.snapshot_publication repo, Sync_state.client_ops_conn_opt repo,
       Sync_state.confirmed_conn repo)
   in
   match pending, http_base () with
   | None, _ -> Db_worker_effect.pure true
-  | Some pending, Some base when pending.graph_id = graph_id ->
+  | Some { graph_id = target; phase = Finalizing pending }, Some base when target = graph_id ->
       let receipt = pending.receipt in
       let endpoint = snapshot_upload_endpoint base graph_id in
       let current () =
@@ -212,7 +212,7 @@ let resume_snapshot_publication repo ~graph_id ~is_current =
   | _ -> Db_worker_effect.pure false
 
 (* <upload-snapshot-rows-batches! *)
-let upload_snapshot_rows_batches (rows_batches : Wire.t list list) ~endpoint ~first_batch
+let upload_snapshot_rows_batches (rows_batches : Wire.t list list) ~endpoint ~first_batch ~receipt ~attempt
     ~(auth_fetch : string -> (string * string) list -> string ->
         unit Db_worker_effect.t) : unit Db_worker_effect.t =
   let remaining = ref rows_batches in
@@ -223,7 +223,8 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list) ~endpoint ~fi
     match !remaining with
     | [] -> Db_worker_effect.wakeup done_resolver ()
     | batch :: rest ->
-        let upload_url = Printf.sprintf "%s?reset=%b&finished=false" endpoint !first_request in
+        let upload_url = Printf.sprintf "%s?reset=%b&finished=false&receipt=%s" endpoint !first_request receipt in
+        let upload_url = if !first_request then upload_url ^ "&attempt=" ^ string_of_int attempt else upload_url in
         Db_worker_effect.on_any
           (snapshot_upload_body batch
            >>= fun (body, encoding) ->
@@ -249,7 +250,7 @@ let prepare_upload_temp_sqlite repo graph_id (source_conn : conn)
     : (Sqlite.db * conn) Db_worker_effect.t =
   let source_db = Conn.db source_conn in
   let schema = Datascript.schema source_db in
-  Sync_temp_sqlite.create_temp_sqlite_conn schema [] >>= fun (db, conn) ->
+  Sync_temp_sqlite.create_temp_sqlite_conn graph_id schema [] >>= fun (db, conn) ->
   let datoms_seq () =
     datoms source_db Eavt ()
     |> Seq.filter (fun (d : datom) -> not (snapshot_local_only_attr d.a))
@@ -398,29 +399,34 @@ let set_graph_sync_metadata repo graph_id graph_e2ee =
 let ensure_client_graph_uuid repo graph_id =
   if graph_id <> "" then Sync_client_op.update_graph_uuid repo (Some graph_id)
 
-let persist_upload_graph_identity repo graph_id graph_e2ee =
+let persist_upload_graph_identity repo ~stage_snapshot graph_id graph_e2ee =
   let graph_id = Unicode.trim graph_id in
   if graph_id = "" then
     Sync_util.fail_fast "db-sync/missing-field"
       (Wire.Map
          [ Wire.Keyword "repo", Wire.String repo
          ; Wire.Keyword "field", Wire.Keyword "graph-id" ]);
-  set_graph_sync_metadata repo graph_id graph_e2ee;
-  let snapshot_tx_ids = Sync_client_op.get_pending_local_tx_ids repo () in
+  let write () = set_graph_sync_metadata repo graph_id graph_e2ee in
+  (match stage_snapshot, Worker_state.sqlite_conn repo with
+   | true, Some db -> Sync_journal_store.with_durable_write db write
+   | _ -> write ());
+  if stage_snapshot then
+    Sync_client_op.begin_snapshot_staging repo ~graph_id
+      (Sync_client_op.get_pending_local_tx_ids repo ());
   (* the graph just became remote — split off the server conn now so
      remote txs never interleave with pending ops on one conn *)
   (* the snapshot below serializes the pre-split conn's datoms — keep
      pending forward data in place so the upload carries it *)
   Sync_replay.split_off_server_if_remote ~unapply_pending:false repo;
   ensure_client_graph_uuid repo graph_id;
-  ( Wire.Map
+  Wire.Map
       [ Wire.Keyword "graph-id", Wire.String graph_id
       ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]
-  , snapshot_tx_ids )
 
 (* <create-remote-graph-aux! *)
-let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
-    : (Wire.t * string list) Db_worker_effect.t =
+let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use ~stage_snapshot
+    : Wire.t Db_worker_effect.t =
+  let source = Worker_state.datascript_conn repo in
   match (http_base (), strip_db_version_prefix repo) with
   | Some base, graph_name when base <> "" && graph_name <> "" ->
       Sync_util.require_auth_token
@@ -494,7 +500,9 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
       in
       Db_worker_effect.pure
         (Sync_state.with_graph_access (fun () ->
-             persist_upload_graph_identity repo graph_id graph_e2ee'))
+             if stage_snapshot && not (Option.equal ( == ) source (Worker_state.datascript_conn repo)) then
+               failwith "Graph changed while creating the snapshot target";
+             persist_upload_graph_identity repo ~stage_snapshot graph_id graph_e2ee'))
   | _ ->
       Sync_util.fail_fast "db-sync/missing-field"
         (Wire.Map
@@ -519,8 +527,8 @@ let graph_name_of (g : Wire.t) : string option =
   | Some (Wire.String s) -> Some s
   | _ -> None
 
-let create_remote_graph_with_snapshot_tx_ids repo ~graph_e2ee ~graph_ready_for_use
-    : (Wire.t * string list) Db_worker_effect.t =
+let create_remote_graph ?(stage_snapshot = false) repo ~graph_e2ee ~graph_ready_for_use
+    : Wire.t Db_worker_effect.t =
   let target_graph_name = strip_db_version_prefix repo in
   if target_graph_name = "" then
     Sync_util.fail_fast "db-sync/missing-field"
@@ -550,155 +558,187 @@ let create_remote_graph_with_snapshot_tx_ids repo ~graph_e2ee ~graph_ready_for_u
            ; Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "graph-id", Wire.Nil
            ; Wire.Keyword "graph-name", Wire.String target_graph_name ])
+  | _ when stage_snapshot && Option.is_some (Sync_state.server_conn repo) ->
+      Db_worker_effect.error (Failure "The graph already has a confirmed sync connection")
   | _ ->
       Sync_deps.require "preflight_upload_e2ee"
         Sync_deps.preflight_upload_e2ee repo graph_e2ee
-      >>= fun () -> create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
-
-let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
-  create_remote_graph_with_snapshot_tx_ids repo ~graph_e2ee ~graph_ready_for_use
-  >>= fun (graph, _) -> Db_worker_effect.pure graph
+      >>= fun () -> create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use ~stage_snapshot
 
 let update_upload_progress payload =
   Sync_log_and_state.add_rtc_log "rtc.log/upload" payload
 
-(* upload-graph! *)
-let upload_graph repo : Wire.t Db_worker_effect.t =
-  match (http_base (), Worker_state.datascript_conn repo) with
-  | Some "", _ ->
-      (* cljs ex-info "db-sync missing base" {:repo :base} *)
-      Db_worker_effect.error
-        (Sync_util.ex_info "db-sync missing base"
-           [ Wire.Keyword "repo", Wire.String repo
-           ; Wire.Keyword "base", Wire.String "" ])
-  | None, _ ->
-      Db_worker_effect.error
-        (Sync_util.ex_info "db-sync missing base"
-           [ Wire.Keyword "repo", Wire.String repo
-           ; Wire.Keyword "base", Wire.Nil ])
-  | _, None ->
-      (* cljs ex-info "db-sync missing datascript conn" {:repo} *)
-      Db_worker_effect.error
-        (Sync_util.ex_info "db-sync missing datascript conn"
-           [ Wire.Keyword "repo", Wire.String repo ])
-  | Some base, Some source_conn ->
-      let graph_e2ee =
-        (* cljs normalize-graph-e2ee? (crypt/graph-e2ee? repo) : nil -> true,
-           else (true? v) — the dep's truthy semantics (missing -> false) do
-           NOT apply here *)
-        match Worker_state.datascript_conn repo with
-        | Some conn -> (
-            match Ldb.get_graph_rtc_e2ee (Conn.db conn) with
-            | None -> true
-            | Some (Datascript.Bool b) -> b
-            | Some _ -> false)
-        | None -> true
-      in
-      create_remote_graph_with_snapshot_tx_ids repo ~graph_e2ee ~graph_ready_for_use:false
-      >>= fun (created, snapshot_tx_ids) ->
-      let graph_id =
-        match Wire.get "graph-id" created with
-        | Some (Wire.String s) -> s
-        | _ -> ""
-      in
-      (if graph_e2ee then
-         Sync_deps.require "ensure_graph_aes_key"
-           Sync_deps.ensure_graph_aes_key repo
-       else Db_worker_effect.pure Wire.Nil)
-      >>= fun aes_key ->
-      (match aes_key with
-       | Wire.Nil when graph_e2ee ->
-           Sync_util.fail_fast "db-sync/missing-field"
-             (Wire.Map
-                [ Wire.Keyword "repo", Wire.String repo
-                ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
-       | _ -> Db_worker_effect.pure ())
-      >>= fun () ->
-      update_upload_progress
-        (Wire.Map
-           [ Wire.Keyword "sub-type", Wire.Keyword "upload-progress"
-           ; Wire.Keyword "message"
-           , Wire.String (if graph_e2ee then "Encrypting..." else "Preparing...") ]);
-      let temp_db_ref = ref None in
-      Db_worker_effect.finally
-        (prepare_upload_temp_sqlite repo graph_id source_conn ~aes_key
-           ~update_progress:update_upload_progress
-         >>= fun (temp_db, snapshot_conn) ->
-         temp_db_ref := Some temp_db;
-         let snapshot = Conn.db snapshot_conn in
-         let snapshot_checksum = Db_sync_checksum.recompute_checksum snapshot in
-         let endpoint = snapshot_upload_endpoint base graph_id in
-         let ops = Sync_state.client_ops_conn repo in
-         let check_graph () =
-           if not (Option.equal ( == ) (Sync_state.confirmed_conn repo) (Some source_conn))
-              || not (Option.equal ( == ) (Some ops) (Sync_state.client_ops_conn_opt repo)) then
-             failwith "Graph changed while preparing its snapshot"
-         in
-         let total_rows = count_kvs_rows temp_db in
-         let last_addr = ref (-1) in
-         let first_batch = ref true in
-         let loaded = ref 0 in
-         let done_task, done_resolver = Db_worker_effect.wait () in
-         (* flat step driver — see stream_snapshot_row_batches *)
-         let rec step () : unit =
-           let rows =
-             fetch_kvs_rows temp_db !last_addr upload_kvs_batch_size
+let graph_e2ee conn =
+  match Ldb.get_graph_rtc_e2ee (Conn.db conn) with
+  | None | Some (Bool true) -> true
+  | Some _ -> false
+
+let stage_snapshot repo ~base ~graph_id =
+  let source_conn = Option.get (Sync_state.confirmed_conn repo) in
+  let ops = Sync_state.client_ops_conn repo in
+  let check_graph () =
+    if not (Option.equal ( == ) (Sync_state.confirmed_conn repo) (Some source_conn))
+       || not (Option.equal ( == ) (Some ops) (Sync_state.client_ops_conn_opt repo)) then
+      failwith "Graph changed while preparing its snapshot"
+  in
+  let graph_e2ee = graph_e2ee source_conn in
+  (if graph_e2ee then
+     Sync_deps.require "ensure_graph_aes_key"
+       Sync_deps.ensure_graph_aes_key repo
+   else Db_worker_effect.pure Wire.Nil)
+  >>= fun aes_key ->
+  (match aes_key with
+   | Wire.Nil when graph_e2ee ->
+       Sync_util.fail_fast "db-sync/missing-field"
+         (Wire.Map
+            [ Wire.Keyword "repo", Wire.String repo
+            ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
+   | _ -> Db_worker_effect.pure ())
+  >>= fun () ->
+  Sync_state.with_graph_access check_graph;
+  update_upload_progress
+    (Wire.Map
+       [ Wire.Keyword "sub-type", Wire.Keyword "upload-progress"
+       ; Wire.Keyword "message"
+       , Wire.String (if graph_e2ee then "Encrypting..." else "Preparing...") ]);
+  let temp_db_ref = ref None in
+  Db_worker_effect.finally
+    (prepare_upload_temp_sqlite repo graph_id source_conn ~aes_key
+       ~update_progress:update_upload_progress
+     >>= fun (temp_db, snapshot_conn) ->
+     temp_db_ref := Some temp_db;
+     let snapshot = Conn.db snapshot_conn in
+     let snapshot_checksum = Db_sync_checksum.recompute_checksum snapshot in
+     let endpoint = snapshot_upload_endpoint base graph_id in
+     let receipt = Uuid_gen.uuid () in
+     let attempt = Sync_state.with_graph_access (fun () ->
+         check_graph ();
+         Sync_client_op.next_snapshot_attempt repo ~graph_id)
+     in
+     let total_rows = count_kvs_rows temp_db in
+     let last_addr = ref (-1) in
+     let first_batch = ref true in
+     let loaded = ref 0 in
+     let done_task, done_resolver = Db_worker_effect.wait () in
+     (* flat step driver — see stream_snapshot_row_batches *)
+     let rec step () : unit =
+       let rows =
+         fetch_kvs_rows temp_db !last_addr upload_kvs_batch_size
+       in
+       match rows with
+       | [] -> Db_worker_effect.wakeup done_resolver ()
+       | _ ->
+           let max_addr =
+             List.fold_left
+               (fun acc (a, _, _) -> max acc a)
+               !last_addr rows
            in
-           match rows with
-           | [] -> Db_worker_effect.wakeup done_resolver ()
-           | _ ->
-               let max_addr =
-                 List.fold_left
-                   (fun acc (a, _, _) -> max acc a)
-                   !last_addr rows
-               in
-               let rows' = List.map row_to_wire rows in
-               loaded := !loaded + List.length rows';
-               let row_batches =
-                 split_snapshot_rows_by_max_bytes rows'
-                   snapshot_upload_max_bytes
-               in
-               Db_worker_effect.on_any
-                 (upload_snapshot_rows_batches row_batches ~endpoint
-                    ~first_batch:!first_batch ~auth_fetch:post_snapshot)
-                 (fun () ->
-                    update_upload_progress
-                      (Wire.Map
-                         [ Wire.Keyword "sub-type"
-                         , Wire.Keyword "upload-progress"
-                         ; Wire.Keyword "message"
-                         , Wire.String
-                             (Printf.sprintf "Uploading %d/%d" !loaded
-                                total_rows) ]);
-                    last_addr := max_addr;
-                    first_batch := false;
-                    step ())
-                 (fun e -> Db_worker_effect.reject done_resolver e)
-         in
-         step ();
-         done_task >>= fun () ->
-         if !first_batch then failwith "The snapshot has no stored rows";
-         let receipt = Uuid_gen.uuid () in
-         Sync_state.with_graph_access (fun () ->
-             check_graph ();
-             remember_snapshot_title_objects source_conn snapshot;
-             Option.iter
-               (fun db -> Sync_journal_store.write_durable_checkpoint db
-                   ~graph_id ~generation:receipt ~t:0)
-               (Worker_state.sqlite_conn repo);
-             Sync_client_op.begin_snapshot_publication repo ~graph_id ~receipt
-               ~checksum:snapshot_checksum ~covered_tx:(Conn.db source_conn).max_tx snapshot_tx_ids);
-         finalize_snapshot_upload endpoint ~checksum:snapshot_checksum ~receipt
-         >>= fun () ->
-         Sync_state.with_graph_access (fun () ->
-             check_graph ();
-             Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt);
-         update_upload_progress
-           (Wire.Map
-              [ Wire.Keyword "sub-type", Wire.Keyword "upload-completed"
-              ; Wire.Keyword "message", Wire.String "Graph upload finished!" ]);
-         Db_worker_effect.pure (Wire.Map [ Wire.Keyword "graph-id", Wire.String graph_id ]))
-        (fun () ->
-           match !temp_db_ref with
-           | Some db -> Sync_temp_sqlite.cleanup_temp_sqlite db
-           | None -> Db_worker_effect.pure ())
+           let rows' = List.map row_to_wire rows in
+           loaded := !loaded + List.length rows';
+           let row_batches =
+             split_snapshot_rows_by_max_bytes rows'
+               snapshot_upload_max_bytes
+           in
+           Db_worker_effect.on_any
+             (upload_snapshot_rows_batches row_batches ~endpoint
+                ~first_batch:!first_batch ~receipt ~attempt
+                ~auth_fetch:(fun url headers body ->
+                  Sync_state.with_graph_access (fun () ->
+                      check_graph ();
+                      post_snapshot url headers body)))
+             (fun () ->
+                update_upload_progress
+                  (Wire.Map
+                     [ Wire.Keyword "sub-type"
+                     , Wire.Keyword "upload-progress"
+                     ; Wire.Keyword "message"
+                     , Wire.String
+                         (Printf.sprintf "Uploading %d/%d" !loaded
+                            total_rows) ]);
+                last_addr := max_addr;
+                first_batch := false;
+                step ())
+             (fun e -> Db_worker_effect.reject done_resolver e)
+     in
+     step ();
+     done_task >>= fun () ->
+     if !first_batch then failwith "The snapshot has no stored rows";
+     Sync_state.with_graph_access (fun () ->
+         check_graph ();
+         remember_snapshot_title_objects source_conn snapshot;
+         Option.iter
+           (fun db -> Sync_journal_store.write_durable_checkpoint db
+               ~graph_id ~generation:receipt ~t:0)
+           (Worker_state.sqlite_conn repo);
+         Sync_client_op.begin_snapshot_publication repo ~graph_id ~attempt ~receipt
+           ~checksum:snapshot_checksum ~covered_tx:(Conn.db source_conn).max_tx);
+     finalize_snapshot_upload endpoint ~checksum:snapshot_checksum ~receipt
+     >>= fun () ->
+     Sync_state.with_graph_access (fun () ->
+         check_graph ();
+         Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt);
+     update_upload_progress
+       (Wire.Map
+          [ Wire.Keyword "sub-type", Wire.Keyword "upload-completed"
+          ; Wire.Keyword "message", Wire.String "Graph upload finished!" ]);
+     Db_worker_effect.pure (Wire.Map [ Wire.Keyword "graph-id", Wire.String graph_id ]))
+    (fun () ->
+       match !temp_db_ref with
+       | Some db -> Sync_temp_sqlite.cleanup_temp_sqlite graph_id db
+       | None -> Db_worker_effect.pure ())
+
+(* Manual upload and RTC reconnect share the same staging request. *)
+let active_snapshot_uploads = Hashtbl.create 1
+
+let upload_graph repo : Wire.t Db_worker_effect.t =
+  Sync_state.with_graph_access (fun () ->
+      match Hashtbl.find_opt active_snapshot_uploads repo with
+      | Some task -> task
+      | None ->
+          let task, resolver = Db_worker_effect.wait () in
+          Hashtbl.add active_snapshot_uploads repo task;
+          let finish respond result =
+            Sync_state.with_graph_access (fun () ->
+                Hashtbl.remove active_snapshot_uploads repo;
+                respond resolver result)
+          in
+          Db_worker_effect.on_any
+            (Db_worker_effect.pure () >>= fun () ->
+             match http_base (), Worker_state.datascript_conn repo with
+             | (None | Some "" as base), _ ->
+                 Db_worker_effect.error
+                   (Sync_util.ex_info "db-sync missing base"
+                      [ Wire.Keyword "repo", Wire.String repo
+                      ; Wire.Keyword "base",
+                        Option.fold ~none:Wire.Nil ~some:(fun url -> Wire.String url) base ])
+             | _, None ->
+                 Db_worker_effect.error
+                   (Sync_util.ex_info "db-sync missing datascript conn"
+                      [ Wire.Keyword "repo", Wire.String repo ])
+             | Some base, Some conn ->
+                 (match Sync_client_op.snapshot_publication repo with
+                  | Some { graph_id; phase = Staging _ } ->
+                      stage_snapshot repo ~base ~graph_id
+                  | Some { graph_id; phase = Finalizing _ } ->
+                      resume_snapshot_finalization repo ~graph_id ~is_current:(fun () -> true)
+                      >>= fun ready ->
+                      if ready then Db_worker_effect.pure (Wire.kw_map [ "graph-id", Wire.String graph_id ])
+                      else Db_worker_effect.error (Failure "Snapshot publication is still pending")
+                  | None ->
+                      create_remote_graph repo ~stage_snapshot:true ~graph_e2ee:(graph_e2ee conn)
+                        ~graph_ready_for_use:false
+                      >>= fun _ ->
+                      let pending = Option.get (Sync_client_op.snapshot_publication repo) in
+                      stage_snapshot repo ~base ~graph_id:pending.graph_id))
+            (finish Db_worker_effect.wakeup) (finish Db_worker_effect.reject);
+          task)
+
+let resume_snapshot_publication repo ~graph_id ~is_current =
+  match Sync_state.with_graph_access (fun () -> Sync_client_op.snapshot_publication repo) with
+  | None -> Db_worker_effect.pure true
+  | Some pending when pending.graph_id = graph_id && is_current () ->
+      Db_worker_effect.catch
+        (upload_graph repo >>= fun result ->
+         Db_worker_effect.pure (Wire.get "graph-id" result = Some (Wire.String graph_id)))
+        (fun _ -> Db_worker_effect.pure false)
+  | Some _ -> Db_worker_effect.pure false
