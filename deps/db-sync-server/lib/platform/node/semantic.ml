@@ -119,7 +119,7 @@ let rec hidden_entity ?(depth=0) db eid =
 let asset_entity db eid = Option.is_some (string_attr db eid "logseq.property.asset/type")
 let property_entity db eid = has_class db eid "logseq.class/Property"
 let tag_entity db eid = has_class db eid "logseq.class/Tag"
-let page_entity db eid = Option.is_some (string_attr db eid "block/name") || Option.is_some (number_attr db eid "block/journal-day") || has_class db eid "logseq.class/Page" || has_class db eid "logseq.class/Journal"
+let page_entity db eid = has_class db eid "logseq.class/Page" || has_class db eid "logseq.class/Journal"
 
 let block_kind db eid =
   if asset_entity db eid then "asset"
@@ -130,7 +130,7 @@ let block_kind db eid =
 
 let json_number value = if Float.is_integer value then Printf.sprintf "%.0f" value else string_of_float value
 
-let rec block_json ?(children=false) db depth eid =
+let rec block_json ?(children=false) ?(null_parent=false) db depth eid =
   let uuid = Option.value ~default:"" (uuid_attr db eid "block/uuid") in
   let fields =
     [ "uuid", json_string uuid
@@ -141,7 +141,7 @@ let rec block_json ?(children=false) db depth eid =
   in
   let fields =
     match ref_attr db eid "block/parent" with
-    | Some parent -> fields @ [ "parent-id", (match uuid_attr db parent "block/uuid" with Some value -> json_string value | None -> "null") ]
+    | Some parent -> fields @ [ "parent-id", (if null_parent then "null" else match uuid_attr db parent "block/uuid" with Some value -> json_string value | None -> "null") ]
     | None -> fields
   in
   let fields =
@@ -154,7 +154,7 @@ let rec block_json ?(children=false) db depth eid =
       reverse_refs db "block/parent" eid
       |> List.filter (fun child -> uuid_attr db child "block/uuid" <> None && not (hidden_entity db child))
       |> sort_entities db
-      |> List.map (block_json ~children:true db (depth + 1))
+      |> List.map (block_json ~children:true ~null_parent db (depth + 1))
     else []
   in
   let fields = if child_values = [] then fields else fields @ [ "children", "[" ^ String.concat "," child_values ^ "]" ] in
@@ -247,14 +247,40 @@ let tag_json db eid =
   ^ ",\"title\":" ^ (match string_attr db eid "block/title" with Some value -> json_string value | None -> "null")
   ^ "}"
 
-let property_json db eid =
+let keyword_name value =
+  match String.rindex_opt value '/' with
+  | Some index -> String.sub value (index + 1) (String.length value - index - 1)
+  | None -> value
+
+let scalar_value_json = function
+  | String value -> json_string value
+  | Int64 value -> Int64.to_string value
+  | Float value -> json_number value
+  | Bool value -> if value then "true" else "false"
+  | Keyword value -> json_string value
+  | Uuid value -> json_string value
+  | _ -> "null"
+
+let property_choice_json db eid =
   "{"
   ^ "\"uuid\":" ^ (match uuid_attr db eid "block/uuid" with Some value -> json_string value | None -> "null")
   ^ ",\"ident\":" ^ (match first_value db eid "db/ident" with Some (Keyword value) -> json_string value | _ -> "null")
   ^ ",\"title\":" ^ (match string_attr db eid "block/title" with Some value -> json_string value | None -> "null")
-  ^ ",\"type\":" ^ (match first_value db eid "logseq.property/type" with Some (Keyword value) -> json_string value | Some (String value) -> json_string value | _ -> "null")
-  ^ ",\"cardinality\":" ^ (match first_value db eid "db/cardinality" with Some (Keyword value) -> json_string value | Some (String value) -> json_string value | _ -> "null")
+  ^ ",\"value\":" ^ (match first_value db eid "logseq.property/value" with Some value -> scalar_value_json value | None -> "null")
   ^ "}"
+
+let property_json db eid =
+  let base =
+    "{"
+    ^ "\"uuid\":" ^ (match uuid_attr db eid "block/uuid" with Some value -> json_string value | None -> "null")
+    ^ ",\"ident\":" ^ (match first_value db eid "db/ident" with Some (Keyword value) -> json_string value | _ -> "null")
+    ^ ",\"title\":" ^ (match string_attr db eid "block/title" with Some value -> json_string value | None -> "null")
+    ^ ",\"type\":" ^ (match first_value db eid "logseq.property/type" with Some (Keyword value) -> json_string (keyword_name value) | Some (String value) -> json_string value | _ -> "null")
+    ^ ",\"cardinality\":" ^ (match first_value db eid "db/cardinality" with Some (Keyword value) -> json_string (keyword_name value) | Some (String value) -> json_string (keyword_name value) | _ -> "null")
+  in
+  let choices = reverse_refs db "block/closed-value-property" eid |> sort_entities db in
+  if choices = [] then base ^ "}"
+  else base ^ ",\"choices\":[" ^ String.concat "," (List.map (property_choice_json db) choices) ^ "]}"
 
 let asset_json db eid =
   "{"
@@ -264,6 +290,16 @@ let asset_json db eid =
   ^ ",\"size\":" ^ (match number_attr db eid "logseq.property.asset/size" with Some value -> json_number value | None -> "null")
   ^ ",\"checksum\":" ^ (match string_attr db eid "logseq.property.asset/checksum" with Some value -> json_string value | None -> "null")
   ^ "}"
+
+let with_resource json resource =
+  String.sub json 0 (String.length json - 1) ^ ",\"resource\":" ^ json_string resource ^ "}"
+
+let search_result_json db eid =
+  match block_kind db eid with
+  | "tag" -> with_resource (tag_json db eid) "tags"
+  | "property" -> with_resource (property_json db eid) "properties"
+  | "asset" -> with_resource (asset_json db eid) "assets"
+  | _ -> with_resource (block_json db 0 eid) "blocks"
 
 let now_ms () = Int64.of_float (Js.Date.now ())
 
@@ -284,23 +320,87 @@ let block_entity_tx uuid title page_uuid parent_uuid order =
         @ (match parent_uuid with Some value -> [ "block/parent", One_value (ref_to_uuid value) ] | None -> [])
     }
 
-let apply_ops store broadcast ops outliner_op =
+let entity_ref_eid db = function
+  | Entity_id eid -> Some eid
+  | Lookup_ref (attr, value) -> Datascript.entid db attr value
+  | Temp_id _ | CurrentTx | Ident _ -> None
+
+let target_ref_for_entity db_id attrs =
+  match List.find_map (fun (attr, value) ->
+    if attr = "block/uuid" then
+      match value with
+      | One_value (Uuid uuid) -> Some (Lookup_ref ("block/uuid", Uuid uuid))
+      | _ -> None
+    else None) attrs with
+  | Some target -> Some target
+  | None -> db_id
+
+let authored_ops db_before (claims : Auth.claims) ops =
+  match claims.sub with
+  | None -> [], []
+  | Some subject ->
+    let actor_uuid = Uuid subject in
+    let existing_actor = Datascript.entid db_before "block/uuid" actor_uuid in
+    let actor_exists = existing_actor <> None in
+    let actor_ref = match existing_actor with Some eid -> Entity_id eid | None -> Temp_id ("actor-" ^ subject) in
+    let target_refs =
+      ops
+      |> List.filter_map (fun op ->
+           let target =
+             match op with
+             | Add (target, attr, _) when attr = "block/uuid" || attr = "block/title" -> Some target
+             | Entity entity when List.exists (fun (attr, _) -> attr = "block/uuid" || attr = "block/title") entity.attrs ->
+               target_ref_for_entity entity.db_id entity.attrs
+             | _ -> None
+           in
+           match target with
+           | None -> None
+           | Some target ->
+             (match entity_ref_eid db_before target with
+              | Some eid when first_value db_before eid "logseq.property/created-by-ref" <> None -> None
+              | _ -> Some target))
+      |> List.sort_uniq compare
+    in
+    let created_ops = List.map (fun target -> Add (target, "logseq.property/created-by-ref", Ref_to actor_ref)) target_refs in
+    let actor_ops =
+      if actor_exists then []
+      else
+        let now = now_ms () in
+        [ Entity
+            { db_id = Some actor_ref
+            ; attrs =
+                [ "block/uuid", One_value actor_uuid
+                ; "block/tags", One_value (Ref_to (Lookup_ref ("db/ident", Keyword "logseq.class/Page")))
+                ; "block/created-at", One_value (Int64 now)
+                ; "block/updated-at", One_value (Int64 now)
+                ]
+                @ (let username = Option.value ~default:"" claims.username in
+                     [ "block/title", One_value (String username)
+                     ; "block/name", One_value (String username)
+                     ; "logseq.property.user/name", One_value (String username) ])
+                @ [ "logseq.property.user/email", One_value (String (Option.value ~default:"" claims.email)) ]
+            } ]
+    in
+    created_ops, actor_ops
+
+let apply_ops claims store broadcast ops outliner_op =
   let conn = Graph_store.conn store in
   let db_before = Datascript.conn_db conn in
+  let created_ops, actor_ops = authored_ops db_before claims ops in
   let entry = { Tx_payload.tx = ""; tx_id = None; outliner_op = Some outliner_op } in
   try
-    ignore (Tx_pipeline.apply_tx_ops store conn entry db_before ops);
+    ignore (Tx_pipeline.apply_tx_ops store conn entry db_before (ops @ created_ops @ actor_ops));
     broadcast ();
     None
   with
   | Tx_pipeline.Entry_apply_failed (error, _) -> Some (Printexc.to_string error)
   | error -> Some (Printexc.to_string error)
 
-let create_page store broadcast title =
+let create_page claims store broadcast title =
   let uuid = Index_store.random_uuid () in
   let now = now_ms () in
   let lower = String.lowercase_ascii title in
-  apply_ops store broadcast
+  apply_ops claims store broadcast
     [ Entity
         { db_id = Some (Temp_id uuid)
         ; attrs =
@@ -309,6 +409,7 @@ let create_page store broadcast title =
             ; "block/name", One_value (String lower)
             ; "block/created-at", One_value (Int64 now)
             ; "block/updated-at", One_value (Int64 now)
+            ; "block/tags", One_value (Ref_to (Lookup_ref ("db/ident", Keyword "logseq.class/Page")))
             ]
         } ]
     "semantic-create-page"
@@ -703,7 +804,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
     (match object_of_body request with
      | Some object_ ->
        (match object_string object_ "title" with
-        | Some title when title <> "" -> create_page store broadcast title
+        | Some title when title <> "" -> create_page claims store broadcast title
         | _ -> error_response 400 "invalid title")
      | None -> error_response 400 "invalid body")
   | "GET", [ "pages"; page_id ] ->
@@ -715,7 +816,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | Some eid, Some object_ ->
        (match object_string object_ "title" with
         | Some title when title <> "" ->
-          (match apply_ops store broadcast ([ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]
+          (match apply_ops claims store broadcast ([ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]
            @ if page_entity db eid then [ Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)) ] else []) "semantic-update-block" with
            | None -> response 200 (block_json db 0 eid)
            | Some message -> error_response 400 message)
@@ -725,7 +826,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   | "DELETE", [ "pages"; page_id ] | "DELETE", [ "blocks"; page_id ] ->
     (match require_uuid page_id with
      | Some eid ->
-       (match apply_ops store broadcast (delete_ops_for db eid) "delete-blocks" with
+       (match apply_ops claims store broadcast (delete_ops_for db eid) "delete-blocks" with
         | None -> Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = [] }
         | Some message -> error_response 400 message)
      | None -> error_response 404 "not found")
@@ -740,7 +841,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
          reverse_refs db "block/page" page
          |> List.filter (fun eid -> ref_attr db eid "block/parent" = Some page && not (hidden_entity db eid))
        in
-       paginated_json db target "blocks" roots (fun eid -> block_json ~children:true db 0 eid)
+       paginated_json db target "blocks" roots (fun eid -> block_json ~children:true ~null_parent:true db 0 eid)
      | _ -> error_response 404 "not found")
   | "POST", [ "block-moves" ] ->
     (match object_of_body request with
@@ -753,7 +854,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
            | Some target when List.length blocks = List.length block_ids && unique_count = List.length blocks ->
              (match move_ops db blocks target position with
               | Some ops ->
-                (match apply_ops store broadcast ops "move-blocks" with
+                (match apply_ops claims store broadcast ops "move-blocks" with
                  | None ->
                    let uuids = List.filter_map (fun block -> uuid_attr db block "block/uuid") blocks in
                    response 200 ("{\"uuids\":" ^ json_list (List.map json_string uuids) ^ ",\"moved\":true}")
@@ -777,7 +878,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
                 let page_uuid = block_page_uuid db target in
                 (match build_tree_ops db target_uuid (Some target) page_uuid (Array.to_list values) (position = "prepend") with
                  | Some (ops, outputs) ->
-                   (match apply_ops store broadcast ops "insert-block-tree" with
+                   (match apply_ops claims store broadcast ops "insert-block-tree" with
                     | None -> response 201 ("{\"blocks\":" ^ json_list outputs ^ "}")
                     | Some message -> error_response 400 message)
                  | None -> error_response 400 "invalid target or blocks")
@@ -800,7 +901,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
           let page_uuid = block_page_uuid db parent in
           (match build_tree_ops db parent_uuid (Some parent) page_uuid (Array.to_list values) (position = "prepend") with
            | Some (ops, outputs) ->
-             (match apply_ops store broadcast ops "semantic-insert-children" with
+             (match apply_ops claims store broadcast ops "semantic-insert-children" with
               | None -> response 201 ("{\"blocks\":" ^ json_list outputs ^ "}")
               | Some message -> error_response 400 message)
            | None -> error_response 400 "invalid target, position, or blocks")
@@ -819,7 +920,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
              let ops = set_property_ops db block property_eid property_ident values in
              if ops = [] then error_response 400 "invalid property value"
              else
-               (match apply_ops store broadcast ops "save-block" with
+               (match apply_ops claims store broadcast ops "save-block" with
                 | None -> response 200 "{\"updated\":true}"
                 | Some message -> error_response 400 message)
            | _ -> error_response 400 "property value must resolve to an existing entity by UUID, ident, or title")
@@ -831,7 +932,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   | "DELETE", [ "blocks"; block_id; "properties"; property_id ] ->
     (match require_uuid block_id, resolve_property db property_id with
      | Some block, Some property_ident ->
-       (match apply_ops store broadcast [ RetractAttr (Entity_id block, property_ident) ] "save-block" with
+       (match apply_ops claims store broadcast [ RetractAttr (Entity_id block, property_ident) ] "save-block" with
         | None -> Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = [] }
         | Some message -> error_response 400 message)
      | None, _ -> error_response 400 "block not found"
@@ -842,7 +943,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
        (match object_string object_ "title" with
         | Some title when title <> "" ->
           let uuid, _, tx = create_tag_tx db title in
-          (match apply_ops store broadcast [ tx ] "semantic-create-tag" with
+          (match apply_ops claims store broadcast [ tx ] "semantic-create-tag" with
            | None -> response 201 ("{\"uuid\":" ^ json_string uuid ^ ",\"title\":" ^ json_string title ^ "}")
            | Some message -> error_response 400 message)
         | _ -> error_response 400 "missing title")
@@ -856,7 +957,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | Some eid, Some object_ when tag_entity db eid ->
        (match object_string object_ "title" with
         | Some title when title <> "" ->
-          (match apply_ops store broadcast [ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ] "semantic-update-tag" with
+          (match apply_ops claims store broadcast [ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ] "semantic-update-tag" with
            | None -> response 200 (tag_json db eid)
            | Some message -> error_response 400 message)
         | _ -> error_response 400 "invalid tag-id or title")
@@ -865,7 +966,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   | "DELETE", [ "tags"; tag_id ] ->
     (match require_uuid tag_id with
      | Some eid when tag_entity db eid ->
-       (match apply_ops store broadcast (delete_ops_for db eid) "delete-page" with
+       (match apply_ops claims store broadcast (delete_ops_for db eid) "delete-page" with
         | None -> Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = [] }
         | Some message -> error_response 400 message)
      | _ -> error_response 404 "not found")
@@ -885,8 +986,8 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
           if not (valid_property_type property_type && valid_cardinality cardinality) then error_response 400 "invalid property schema"
           else
             let uuid, ident, tx = create_property_tx db title property_type cardinality in
-            (match apply_ops store broadcast [ tx ] "upsert-property" with
-             | None -> response 201 ("{\"uuid\":" ^ json_string uuid ^ ",\"ident\":" ^ json_string ident ^ ",\"title\":" ^ json_string title ^ ",\"type\":" ^ json_string property_type ^ ",\"cardinality\":" ^ json_string (normalized_cardinality cardinality) ^ "}")
+            (match apply_ops claims store broadcast [ tx ] "upsert-property" with
+             | None -> response 201 ("{\"uuid\":" ^ json_string uuid ^ ",\"ident\":" ^ json_string ident ^ ",\"title\":" ^ json_string title ^ ",\"type\":" ^ json_string property_type ^ ",\"cardinality\":" ^ json_string (keyword_name (normalized_cardinality cardinality)) ^ "}")
              | Some message -> error_response 400 message)
         | _ -> error_response 400 "invalid property schema")
      | None -> error_response 400 "invalid body")
@@ -914,7 +1015,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
         | None -> ());
        if !invalid || !updates = [] then error_response 400 "invalid property-id or update"
        else
-         (match apply_ops store broadcast (!updates @ [ Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]) "upsert-property" with
+         (match apply_ops claims store broadcast (!updates @ [ Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]) "upsert-property" with
           | None -> response 200 (property_json db eid)
           | Some message -> error_response 400 message)
      | None, _ -> error_response 404 "not found"
@@ -922,7 +1023,7 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   | "DELETE", [ "properties"; property_id ] ->
     (match resolve_entity_selector db property_id with
      | Some eid when property_entity db eid ->
-       (match apply_ops store broadcast (delete_ops_for db eid) "delete-page" with
+       (match apply_ops claims store broadcast (delete_ops_for db eid) "delete-page" with
         | None -> Some { Node_http.status = 204; response_body = Node_http.Text ""; content_type = "application/json"; extra_headers = [] }
         | Some message -> error_response 400 message)
      | _ -> error_response 404 "not found")
@@ -936,18 +1037,30 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
     (match query_param target "q" with
      | Some query when query <> "" ->
        let needle = String.lowercase_ascii query in
+       let enabled =
+         match query_param target "types" with
+         | Some types -> String.split_on_char ',' types
+         | None -> [ "blocks"; "tags"; "properties"; "assets" ]
+       in
+       let resource_enabled eid =
+         match block_kind db eid with
+         | "tag" -> List.mem "tags" enabled
+         | "property" -> List.mem "properties" enabled
+         | "asset" -> List.mem "assets" enabled
+         | _ -> List.mem "blocks" enabled
+       in
        let matches =
          entity_ids db
          |> List.filter (fun eid ->
               (not (hidden_entity db eid))
+              && resource_enabled eid
               && (match string_attr db eid "block/title" with
                   | Some title -> Graph_store.string_contains (String.lowercase_ascii title) needle
                   | None -> false))
        in
-       paginated_json db target "results" matches (fun eid ->
-         let base = block_json db 0 eid in
-         String.sub base 0 (String.length base - 1) ^ ",\"resource\":\"blocks\"}")
-     | _ -> error_response 400 "invalid query")
+       paginated_json db target "results" matches (search_result_json db)
+     | _ -> error_response 400 "missing q")
+
   | _ ->
     ignore registry; ignore claims; ignore graph_id;
     None

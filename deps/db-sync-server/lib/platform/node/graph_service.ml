@@ -1145,9 +1145,16 @@ let handle_semantic_surface registry request =
                 | None -> true)
          in
          let graph_json (graph : Index_store.graph) =
+           let number_or_null = function Some value -> Printf.sprintf "%.0f" value | None -> "null" in
            "{" ^ String.concat ","
-             [ json_field "graph-id" (json_string graph.graph_id)
+             [ json_field "role" (json_nullable_string graph.role)
+             ; json_field "updated-at" (number_or_null graph.updated_at)
              ; json_field "graph-name" (json_nullable_string graph.graph_name)
+             ; json_field "schema-version" (json_nullable_string graph.schema_version)
+             ; json_field "invited-by" (json_nullable_string graph.invited_by)
+             ; json_field "graph-id" (json_string graph.graph_id)
+             ; json_field "graph-ready-for-use?" (if graph.graph_ready_for_use then "true" else "false")
+             ; json_field "created-at" (number_or_null graph.created_at)
              ; json_field "graph-e2ee?" (if graph.graph_e2ee then "true" else "false")
              ] ^ "}"
          in
