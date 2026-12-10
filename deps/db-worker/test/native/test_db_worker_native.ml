@@ -600,7 +600,9 @@ let test_redownload_preserves_existing_graph failure () =
   with_repo_env (fun () ->
       let interrupted = failure = `Interrupted in
       let encrypted = failure = `Decrypt in
+      let target_taken_during_open = failure = `Fresh_target in
       let repo = "interrupted-redownload" in
+      let download_repo = if target_taken_during_open then "racing-download" else repo in
       let graph_id = "719a5d15-a215-4d20-a012-f932a02e7e1b" in
       let page_uuid = "0180a55d-0000-7000-0000-000000000001" in
       let tx_id = "0180a55d-0000-7000-0000-000000000002" in
@@ -718,10 +720,25 @@ let test_redownload_preserves_existing_graph failure () =
                  begin select raise(abort, 'snapshot cursor reset failed'); end|});
       let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
       Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
+      let open_snapshot = !Sync_deps.open_snapshot in
+      let unlink_db = !Sync_deps.unlink_db in
+      let cleanup_attempted = ref false in
       let error =
         Fun.protect
-          (fun () -> await_error (Sync_download.download_graph_by_id repo graph_id encrypted))
-          ~finally:(fun () -> Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
+          (fun () ->
+             if target_taken_during_open then begin
+               (* Preflight sees a free name. Opening finds the existing graph. *)
+               Sync_deps.open_snapshot := Option.map (fun open_ _ install -> open_ repo install) open_snapshot;
+               Sync_deps.unlink_db := Some (fun _ ->
+                   cleanup_attempted := true;
+                   Db_worker_effect.pure ())
+             end;
+             await_error (Sync_download.download_graph_by_id ~fresh:target_taken_during_open
+                            download_repo graph_id encrypted))
+          ~finally:(fun () ->
+             Sync_deps.open_snapshot := open_snapshot;
+             Sync_deps.unlink_db := unlink_db;
+             Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
       in
       check "stream reached EOF" !eof;
       let message = Wire.get "error-message" (Sync_util.ex_data error) in
@@ -737,6 +754,10 @@ let test_redownload_preserves_existing_graph failure () =
            check "a complete response still needs a DataScript root"
              (!received = expected_rows
               && message = Some (Wire.String "snapshot is missing its DataScript root"))
+       | `Fresh_target ->
+           check "opening an occupied target returns a conflict without deleting it"
+             (Wire.get "code" (Sync_util.ex_data error) = Some (kw "graph-download-target-exists")
+              && not !cleanup_attempted)
        | `Install ->
            check "SQLite rejected the graph replacement"
              (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "install-snapshot")
@@ -1463,6 +1484,8 @@ let cases : unit Alcotest.test_case list =
       (test_redownload_preserves_existing_graph `Zero_rows)
   ; Alcotest.test_case "failed-snapshot-install-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Install)
+  ; Alcotest.test_case "fresh-snapshot-refuses-target-taken-during-open" `Quick
+      (test_redownload_preserves_existing_graph `Fresh_target)
   ; Alcotest.test_case "snapshot-reopen-resumes-interrupted-outbox-reset" `Quick
       (test_redownload_preserves_existing_graph `Client_ops)
   ; Alcotest.test_case "snapshot-replacement-fences-decrypting-journal" `Quick

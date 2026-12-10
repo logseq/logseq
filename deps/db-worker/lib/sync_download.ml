@@ -492,7 +492,7 @@ let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t 
        >>= fun () ->
        Db_worker_effect.error e)
 
-let install_snapshot ~source ~graph_id ~generation ~t target =
+let install_snapshot ~source ~graph_id ~generation ~t ~before_replace target =
   let rec copy_after lower_bound =
     let where, bind =
       match lower_bound with
@@ -520,6 +520,7 @@ let install_snapshot ~source ~graph_id ~generation ~t target =
   in
   Sync_journal_store.with_durable_write target (fun () ->
       Sqlite.transaction target (fun () ->
+          before_replace ();
           Sqlite.exec target ~sql:"delete from kvs" ~bind:[||];
           copy_after None;
           Sync_journal_store.mark_snapshot_install target ~graph_id ~generation ~t))
@@ -684,7 +685,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
   match http_base () with
   | Some base when repo <> "" && graph_id <> "" && base <> "" ->
       let stage = ref "init" in
-      let opening_fresh_db = ref false in
+      let owns_fresh_target = ref false in
       let generation = Uuid_gen.uuid () in
       let staging_repo = repo ^ "-" ^ generation in
       let staged_rows = ref None in
@@ -706,14 +707,16 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                [ "repo", repo; "error", Printexc.to_string e ];
              Db_worker_effect.pure ())
       in
+      let target_exists () =
+        Sync_util.ex_info "download target already exists"
+          [ Wire.Keyword "repo", Wire.String repo
+          ; Wire.Keyword "code", Wire.Keyword "graph-download-target-exists" ]
+      in
       let check_target () =
         if not fresh then Db_worker_effect.pure ()
         else
           Sqlite.db_exists ~repo >>= fun exists ->
-          if exists then
-            Db_worker_effect.error
-              (Sync_util.ex_info "download target already exists"
-                 [ Wire.Keyword "repo", Wire.String repo ])
+          if exists then Db_worker_effect.error (target_exists ())
           else Db_worker_effect.pure ()
       in
       let download = Db_worker_effect.catch
@@ -869,14 +872,21 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                  let verified_checksum = verify_snapshot_checksum downloaded !snapshot_checksum in
                  stage := "install-snapshot";
                  check_target () >>= fun () ->
-                 opening_fresh_db := fresh;
                  let open_snapshot = Sync_deps.require "open_snapshot" Sync_deps.open_snapshot in
                  open_snapshot repo (fun target ->
-                     install_snapshot ~source:candidate ~graph_id ~generation ~t:!remote_tx target;
+                     let before_replace () =
+                       (* A graph can be created while the storage handle is opening. *)
+                       if fresh then begin
+                         if Sqlite.query target ~sql:"select 1 from kvs limit 1" ~bind:[||] <> [] then
+                           raise (target_exists ());
+                         owns_fresh_target := true
+                       end
+                     in
+                     install_snapshot ~source:candidate ~graph_id ~generation ~t:!remote_tx ~before_replace target;
                      verified_checksum))
                 (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
               >>= fun _ ->
-              opening_fresh_db := false;
+              owns_fresh_target := false;
               complete_datoms_import ~save_cursor:false repo graph_id !remote_tx
           | None -> Db_worker_effect.error missing_snapshot_root)
          >>= fun () ->
@@ -892,7 +902,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]))
         (fun e ->
            Db_worker_effect.catch
-             (if !opening_fresh_db then
+             (if !owns_fresh_target then
                 let unlink_db =
                   require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
                 in

@@ -230,4 +230,15 @@ theorem gzip_start_is_independent_of_header_fragmentation (left right : List Nat
     gzipInputReady (left ++ right).length [left, right, [byte]] := by
   simp [gzipInputReady, List.length_append, Nat.add_assoc]
 
+/- The write transaction checks the opened target after the preflight
+   check and any intervening local create. An occupied target aborts. -/
+def freshInstall {Image : Type} (opened : Option Image) (snapshot : Image) : Option Image :=
+  if opened.isNone then some snapshot else none
+
+theorem fresh_install_rejects_an_intervening_create {Image : Type} (existing snapshot : Image) :
+    freshInstall (some existing) snapshot = none := rfl
+
+theorem fresh_install_publishes_into_an_empty_target {Image : Type} (snapshot : Image) :
+    freshInstall none snapshot = some snapshot := rfl
+
 end Logseq.SnapshotStream
