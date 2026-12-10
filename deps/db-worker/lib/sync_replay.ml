@@ -1509,36 +1509,35 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
   | forward_ops -> (
       let db = Conn.db conn in
       let original = tx_items_of local_tx.tx in
+      let acknowledged = lazy (Hashtbl.find_opt (Lazy.force receipts) local_tx.tx_id) in
       let remaining =
-        lazy (if Hashtbl.mem (Lazy.force receipts) local_tx.tx_id then
-            Some (unacknowledged_items receipts local_tx.tx_id ~required:[] original)
-          else None) in
-      let settled_blocks =
-        (* Saving stamps updated-at independently of the block's content.
-           A timestamp cannot keep a save pending after its block is deleted. *)
-        let save_subject item =
-          if tx_item_attr item = Wire.keyword "block/updated-at" then None
-          else entity_pos_uuid (tx_item_entity item) in
-        lazy (Option.map
-          (settled_rebase_keys save_subject original)
-          (Lazy.force remaining)) in
-      let deleted_settled_save db op =
+        lazy (Option.map (fun _ ->
+            unacknowledged_items receipts local_tx.tx_id ~required:[] original)
+          (Lazy.force acknowledged)) in
+      let subject item = entity_pos_uuid (tx_item_entity item) in
+      let acknowledged_blocks =
+        lazy (Option.fold ~none:SSet.empty
+          ~some:(List.fold_left
+            (List.fold_left (fun blocks item ->
+                Option.fold ~none:blocks ~some:(fun uuid -> SSet.add uuid blocks) (subject item)))
+            SSet.empty)
+          (Lazy.force acknowledged)) in
+      let deleted_acknowledged_save db op =
         match Outliner_op.op_of_entry op with
         | Some ("save-block", [ block; _ ]) ->
             (match Option.bind (Wire.get "block/uuid" block) entity_pos_uuid with
-             | Some uuid ->
-                 Outliner_op.entity_of_uuid db uuid = None
-                 && Option.exists (fun blocks -> Hashtbl.mem blocks (Some uuid))
-                      (Lazy.force settled_blocks)
+             | Some uuid when SSet.mem uuid (Lazy.force acknowledged_blocks)
+                 && Outliner_op.entity_of_uuid db uuid = None
                  && Option.exists (fun confirmed ->
                      Outliner_op.entity_of_uuid (Conn.db confirmed) uuid = None)
-                      (Sync_state.confirmed_conn repo)
-             | None -> false)
-        | _ -> false in
+                      (Sync_state.confirmed_conn repo) -> Some uuid
+             | _ -> None)
+        | _ -> None in
       let temp_conn =
         Datascript.conn_from_db { db with storage_ref = None }
       in
       let reports = ref [] in
+      let skipped_saves = ref [] in
       let lid =
         Datascript.listen temp_conn "upload-rebase-collect"
           (fun r -> reports := r :: !reports)
@@ -1553,19 +1552,16 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
              in
              let rec replay = function
                | [] -> ()
-               | save :: (apply :: _ as rest)
-                 when deleted_template_buffer_save ~repo (Conn.db temp_conn) save apply ->
-                   (* The buffer save belongs to the deleted target. The
-                      template can still place its independent copies. *)
-                   replay rest
-               | save :: rest when deleted_settled_save (Conn.db temp_conn) save ->
-                   (* This save has no pending content and the confirmed
-                      graph no longer has its block. Replay the tail. *)
-                   replay rest
                | op :: rest ->
-                  ignore
-                    (replay_canonical_outliner_op temp_conn op ~repo
-                       (Sync_state.rebase_base_db repo));
+                   (match deleted_acknowledged_save (Conn.db temp_conn) op, rest with
+                    | Some uuid, _ -> skipped_saves := (uuid, op) :: !skipped_saves
+                    | None, apply :: _ when deleted_template_buffer_save ~repo (Conn.db temp_conn) op apply ->
+                        (* The buffer save belongs to the deleted target.
+                           The template can still place independent copies. *)
+                        ()
+                    | None, _ ->
+                        ignore (replay_canonical_outliner_op temp_conn op ~repo
+                                  (Sync_state.rebase_base_db repo)));
                    replay rest
              in
              replay ops);
@@ -1587,13 +1583,31 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
               (match Lazy.force remaining with
                | Some remaining -> exclude_settled_rebase_items db original remaining resolved
                | None -> resolved) in
-        try
-          Sync_client_op.update_local_tx_resolved repo local_tx.tx_id (Wire.Array resolved);
-          true
-        with e ->
-          Worker_log.warn "db-sync/upload-rebase-failed"
-            [ "repo", repo; "tx-id", local_tx.tx_id; "error", Printexc.to_string e ];
-          false)
+        let failed_items, failed_ops =
+          match !skipped_saves with
+          | [] -> [], []
+          | saves ->
+              let skipped = List.fold_left (fun ids (id, _) -> SSet.add id ids) SSet.empty saves in
+              let pending = Option.get (Lazy.force remaining) in
+              let failed, content = List.fold_left (fun (ids, items) item ->
+                  match subject item with
+                  | Some id when SSet.mem id skipped
+                      && tx_item_attr item <> Wire.keyword "block/updated-at" ->
+                      SSet.add id ids, item :: items
+                  | _ -> ids, items) (SSet.empty, []) pending in
+              List.rev content, List.filter_map (fun (id, op) ->
+                  if SSet.mem id failed then Some op else None) (List.rev saves) in
+        match resolved, failed_items with
+        | [], _ :: _ -> false
+        | _ ->
+            try
+              Sync_client_op.update_local_tx_resolved ~failed_saves:(failed_items, failed_ops)
+                repo local_tx.tx_id (Wire.Array resolved);
+              true
+            with e ->
+              Worker_log.warn "db-sync/upload-rebase-failed"
+                [ "repo", repo; "tx-id", local_tx.tx_id; "error", Printexc.to_string e ];
+              false)
 
 let () = Sync_apply.rebase_pending_entry_fn := rebase_pending_entry
 

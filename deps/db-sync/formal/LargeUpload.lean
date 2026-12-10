@@ -63,7 +63,7 @@ theorem pending_key_can_be_reissued
     edit ∈ keepRebased key original acknowledged rebased ↔ edit ∈ rebased := by
   simp [keepRebased, stillPending]
 
-def skipDeletedSave {Subject Edit : Type} [BEq Subject] [BEq Edit]
+def discardDeletedSave {Subject Edit : Type} [BEq Subject] [BEq Edit]
     (subject : Edit → Subject) (isContent : Edit → Bool) (original acknowledged : List Edit) (saved : Subject)
     (existsInConfirmed existsInReplay : Bool) : Bool :=
   let originalContent := original.filter isContent
@@ -71,14 +71,14 @@ def skipDeletedSave {Subject Edit : Type} [BEq Subject] [BEq Edit]
   !existsInConfirmed && !existsInReplay && (originalContent.map subject).contains saved &&
     !(pendingContent.map subject).contains saved
 
-theorem a_save_with_pending_items_is_not_skipped
+theorem a_save_with_pending_content_cannot_be_discarded
     {Subject Edit : Type} [BEq Subject] [LawfulBEq Subject] [BEq Edit]
     (subject : Edit → Subject) (isContent : Edit → Bool) (original acknowledged : List Edit)
     (saved : Subject)
     (stillPending : saved ∈ ((remaining original acknowledged).filter isContent).map subject)
     (existsInConfirmed existsInReplay : Bool) :
-    skipDeletedSave subject isContent original acknowledged saved existsInConfirmed existsInReplay = false := by
-  simp [skipDeletedSave, stillPending]
+    discardDeletedSave subject isContent original acknowledged saved existsInConfirmed existsInReplay = false := by
+  simp [discardDeletedSave, stillPending]
 
 theorem a_deleted_save_with_only_a_timestamp_left_can_be_skipped
     {Subject Edit : Type} [BEq Subject] [LawfulBEq Subject] [BEq Edit]
@@ -86,8 +86,19 @@ theorem a_deleted_save_with_only_a_timestamp_left_can_be_skipped
     (saved : Subject)
     (wasEdited : saved ∈ (original.filter isContent).map subject)
     (noPendingContent : saved ∉ ((remaining original acknowledged).filter isContent).map subject) :
-    skipDeletedSave subject isContent original acknowledged saved false false = true := by
-  simp [skipDeletedSave, wasEdited, noPendingContent]
+    discardDeletedSave subject isContent original acknowledged saved false false = true := by
+  simp [discardDeletedSave, wasEdited, noPendingContent]
+
+def archivedSaveItems {Edit : Type} [BEq Edit] (isDeletedContent : Edit → Bool)
+    (original acknowledged : List Edit) : List Edit :=
+  (remaining original acknowledged).filter isDeletedContent
+
+theorem archived_save_contains_exactly_the_pending_content_of_deleted_blocks
+    {Edit : Type} [BEq Edit] (isDeletedContent : Edit → Bool)
+    (original acknowledged : List Edit) (edit : Edit) :
+    edit ∈ archivedSaveItems isDeletedContent original acknowledged ↔
+      edit ∈ remaining original acknowledged ∧ isDeletedContent edit = true := by
+  simp [archivedSaveItems]
 
 -- One fragment with a recorded UUID and one later write to the same field.
 -- "Caught up" means the cursor covers the complete server journal, so a

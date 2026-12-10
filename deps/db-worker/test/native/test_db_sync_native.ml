@@ -8736,13 +8736,7 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr outcome ()
             if outcome = Committed_then_deleted then None else Some "Later remote title" in
           Alcotest.(check (option string)) "the projection catches up with the remote edit"
             remote_title (title display edited_uuid);
-          if title_is_pending then
-            check "the pending title stays in the failed outbox"
-              (Sync_client_op.get_failed_local_tx_count test_repo = 1
-               && Option.exists (fun (entry : Sync_client_op.local_tx_entry) ->
-                   entry.tx = Wire.Array outbox_items)
-                    (Sync_client_op.get_local_tx_entry test_repo pending.tx_id))
-          else begin
+          begin
             await_unit (Sync_apply.flush_pending test_repo reopened);
             let entry =
               match !resumed with
@@ -8757,8 +8751,55 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr outcome ()
               (Some "Pasted content") (title server copied_uuid);
             let pasted = Option.get (ent_by_block_uuid (Conn.db server) copied_uuid) in
             check "paste uses the surviving ancestor"
-              (Option.map ent_block_uuid (Ldb.ref_ent pasted "block/parent") = Some (ent_block_uuid parent))
+              (Option.map ent_block_uuid (Ldb.ref_ent pasted "block/parent") = Some (ent_block_uuid parent));
+            if title_is_pending then begin
+              let failed = Sync_client_op.get_unconfirmed_local_txs test_repo in
+              check "the unresolved title remains in the failed outbox"
+                (Sync_client_op.get_failed_local_tx_count test_repo = 1
+                 && match failed with
+                     | [ saved ] ->
+                        let items = Sync_apply.tx_items_of saved.tx in
+                        saved.tx_id <> pending.tx_id
+                        && List.for_all (fun item ->
+                             Sync_apply.tx_item_entity item = entity_ref edited_uuid) items
+                        && List.exists (fun item ->
+                             Sync_apply.tx_item_attr item = kw "block/title"
+                             && Sync_apply.item_nth item 3 = Wire.String "Local title") items
+                    | _ -> false);
+              check "the successful paste does not remain pending"
+                (Sync_client_op.get_pending_local_tx_ids test_repo () = [])
+            end
           end))
+
+let test_failed_save_split_rolls_back_with_pending_rewrite () =
+  preserve_state (fun () ->
+      let conn, ops, _, child, other, _ = setup_parent_child () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let tx_id = fresh_uuid () in
+          let title block value =
+            db_add (block_uuid_lookup (entity_block_uuid block)) "block/title" (Wire.String value) in
+          let failed = title child "Unsent title" in
+          let pending = title other "Independent content" in
+          let original = Wire.Array [ failed; pending ] in
+          seed_client_op_txs test_repo [ seed_tx ~tx_data_v:original tx_id ];
+          let rewrite () =
+            Sync_client_op.update_local_tx_resolved test_repo tx_id
+              ~failed_saves:([ failed ], []) (Wire.Array [ pending ]) in
+          Sqlite.exec ops
+            ~sql:{|create trigger fail_rebase before update of normalized_tx_data on client_ops
+                    begin select raise(abort, 'test rebase write failure'); end|}
+            ~bind:[||];
+          let rejected = match rewrite () with () -> false | exception _ -> true in
+          check "the failed rewrite is surfaced" rejected;
+          let read_parent () = Option.get (Sync_client_op.get_local_tx_entry test_repo tx_id) in
+          check "rollback preserves the unsplit row without a second copy"
+            ((read_parent ()).tx = original && Sync_client_op.get_failed_local_tx_count test_repo = 0);
+          Sqlite.exec ops ~sql:"drop trigger fail_rebase" ~bind:[||];
+          rewrite ();
+          check "a retry archives once and keeps the pending queue position"
+            ((read_parent ()).tx = Wire.Array [ pending ]
+             && Sync_client_op.get_failed_local_tx_count test_repo = 1
+             && Sync_client_op.get_pending_local_tx_ids test_repo () = [ tx_id ])))
 
 let test_fragment_rebase_keeps_committed_creation_deleted () =
   with_remote_upload (fun display confirmed server client sent parent host target _ ->
@@ -19016,6 +19057,8 @@ let () =
         ; Alcotest.test_case "fragment-rebase-retains-an-unsent-title-on-deleted-block" `Quick
             (test_fragment_rebase_preserves_later_remote_edit ~first_save_attr:"block/updated-at"
                Committed_then_deleted)
+        ; Alcotest.test_case "failed-save-split-rolls-back-with-pending-rewrite" `Quick
+            test_failed_save_split_rolls_back_with_pending_rewrite
         ; Alcotest.test_case "fragment-rebase-keeps-committed-creation-deleted" `Quick
             test_fragment_rebase_keeps_committed_creation_deleted
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick

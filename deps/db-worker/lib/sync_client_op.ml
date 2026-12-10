@@ -640,13 +640,28 @@ let upsert_local_tx_entry repo ~(tx_id : string)
 (* After an op-path replay succeeds the resolved, canonical tx replaces
    the stored one and the forward ops are consumed — later rebuilds,
    uploads, and confirms all see the same concrete tx data. *)
-let update_local_tx_resolved repo (tx_id : string)
+let update_local_tx_resolved ?(failed_saves = ([], [])) repo (tx_id : string)
     (normalized_tx_data : Wire.t) : unit =
-  run (store repo)
-    "update client_ops set normalized_tx_data = ?, forward_outliner_ops = ? where kind = 'tx' and tx_id = ?"
-    [ text (write_transit normalized_tx_data)
-    ; text (write_transit (Wire.Array []))
-    ; text tx_id ]
+  let db = store repo in
+  let replace () =
+    run db
+      "update client_ops set normalized_tx_data = ?, forward_outliner_ops = ? where kind = 'tx' and tx_id = ?"
+      [ text (write_transit normalized_tx_data)
+      ; text (write_transit (Wire.Array []))
+      ; text tx_id ] in
+  match failed_saves with
+  | [], _ -> replace ()
+  | items, ops ->
+      (* Keep the uploadable remainder in its original queue position.
+         A failed record retains the missing blocks' unsent edits. Both
+         changes must survive a restart together. *)
+      Sync_journal_store.with_durable_write db (fun () ->
+          Sqlite.transaction db (fun () ->
+              ignore (upsert_local_tx_entry repo ~tx_id:(Uuid_gen.uuid ())
+                ~pending:false ~failed:true ~outliner_op:(Some "save-block") ~undo_redo:None
+                ~forward_outliner_ops:ops ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+                ~normalized_tx_data:(Wire.Array items) ~reversed_tx_data:(Wire.Array []) ());
+              replace ()))
 
 let get_local_tx_entry repo (tx_id : string) : local_tx_entry option =
   if not (Sync_state.uuid_string tx_id) then None
