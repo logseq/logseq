@@ -874,8 +874,15 @@ let test_redownload_ignores_inflight_journal ~before_commit () =
                (`Assoc [ "type", `String "pull/ok"; "t", `Int 9;
                          "txs", `List [ `Assoc [ "t", `Int 9;
                              "tx", `String (Transit_codec.to_string (Wire.Array edits)) ] ] ]) in
-           let pending = Sync_handle_message.handle_message_effect repo client message in
-           check "journal is suspended at the selected IO boundary"
+           let replay = Sync_handle_message.handle_message_effect repo client message in
+           let pending =
+             if before_commit then replay
+             else begin
+               await replay;
+               !(client.asset_queue)
+             end
+           in
+           check "journal replay or title hydration is suspended at the selected IO boundary"
              (Db_worker_effect.is_pending pending
               && !key_requests = (if before_commit then 1 else 2));
            check "only the already-applied journal covers v9"
@@ -886,7 +893,7 @@ let test_redownload_ignores_inflight_journal ~before_commit () =
            check "replacement starts with its snapshot checksum and cursor"
              (checksum () = snapshot_checksum && Sync_client_op.get_local_tx repo = Some 8);
            (if before_commit then Db_worker_effect.wakeup finish_decrypt edits
-            else Db_worker_effect.wakeup finish_hydration Wire.Nil);
+            else Db_worker_effect.wakeup finish_hydration (Wire.String "key"));
            await pending;
            check "retired replay does not record a sync failure" (!(client.last_sync_error) = None);
            check "old journal does not write into the replacement" (checksum () = snapshot_checksum);
