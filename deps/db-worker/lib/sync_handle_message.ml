@@ -465,6 +465,8 @@ let handle_journal_ok
       Sync_apply.enqueue_flush_pending repo client);
     Db_worker_effect.pure ())
   else
+    let socket = client.ws in
+    let generation = !(client.conn_gen) in
     Db_worker_effect.catch
       (Db_worker_effect.pure ()
        >>= fun () ->
@@ -473,11 +475,6 @@ let handle_journal_ok
         | Some t -> require_seq t (context ~repo ~typ ~field:"txs" ())
         | None -> require_seq Wire.Nil (context ~repo ~typ ~field:"txs" ()));
        let invalid_window () =
-         (* Reconnect so the next handshake pulls from the unchanged cursor. *)
-         (match typ, client.ws with
-          | "pull/ok", Some ws ->
-              Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
-          | _ -> ());
          fail_fast "db-sync/invalid-journal-window" (context ~repo ~typ ~field:"txs" ())
        in
        let covered_t = ref local_tx_n in
@@ -592,9 +589,20 @@ let handle_journal_ok
            end);
        Db_worker_effect.pure ())
       (fun error ->
-         Sync_util.set_last_sync_error client error;
-         if typ = "tx/batch/ok" then request_pull client local_tx_n;
-         Db_worker_effect.pure ())
+         Sync_state.with_graph_access (fun () ->
+             (* An idle server has no reason to send the failed page again.
+                Reconnect with backoff; hello pulls from the durable cursor. *)
+             if !(client.conn_gen) = generation
+                && Option.equal Sync_state.same_ws_endpoint socket client.ws
+             then begin
+               Sync_util.set_last_sync_error client error;
+               match typ, socket with
+               | "pull/ok", Some ws when ws_open ws -> Sync_state.ws_endpoint_close ws
+               | "tx/batch/ok", _ ->
+                   request_pull client local_tx_n;
+                   Db_worker_effect.pure ()
+               | _ -> Db_worker_effect.pure ()
+             end else Db_worker_effect.pure ()))
 
 let handle_pull_ok repo client local_tx remote_tx remote_checksum message =
   clear_pending_pull client;

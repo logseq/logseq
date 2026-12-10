@@ -8832,6 +8832,60 @@ let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
       check "failed ACK records error" (!(client.last_sync_error) <> None);
       check "failed ACK requests recovery" (!(client.pending_pull_since) = Some 0))
 
+let test_pull_reconnects_after_transient_key_failure ~replace_socket () =
+  with_remote_upload (fun _display confirmed server client sent _parent child _c2 _c3 ->
+      let original = Conn.db confirmed in
+      let title = "edit already accepted by the server" in
+      let entry = wire_map [ "tx", Wire.String (Transit_codec.to_string (Wire.Array
+          [ db_add (block_uuid_lookup (entity_block_uuid child)) "block/title" (Wire.String title) ])) ] in
+      let row = journal_uploaded_entry server 1 entry in
+      let hello () =
+        await_unit (Sync_handle_message.handle_message_effect test_repo client
+          (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 1 ]));
+        await_task !(client.send_queue)
+      in
+      hello ();
+      check "the first pull starts at zero" (!(client.pending_pull_since) = Some 0);
+      let first_socket = Option.get client.ws in
+      let failed_key, resolver = Db_worker_effect.wait () in
+      Sync_deps.graph_e2ee := Some (fun _ -> true);
+      Sync_deps.ensure_graph_aes_key := Some (fun _ -> failed_key);
+      let received = Sync_handle_message.handle_message_effect test_repo client
+          (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int 1; "txs", Wire.Array [ row ] ]) in
+      check "the journal waits for the key" (Db_worker_effect.is_pending received);
+      let reconnect_socket = fake_ws ~on_send:(fun raw -> sent := Json_codec.parse raw :: !sent) () in
+      if replace_socket then client.ws <- Some reconnect_socket;
+      Db_worker_effect.reject resolver (Failure "temporary key fetch failure");
+      await_unit received;
+      check "the confirmed graph and cursor stay at the previous position"
+        (Conn.db confirmed == original && Sync_client_op.get_local_tx test_repo = Some 0);
+      if replace_socket then begin
+        check "the failed read leaves the replacement connection open"
+          (Sync_state.ws_endpoint_ready_state reconnect_socket = 1);
+        check "the old read does not report an error on the replacement connection"
+          (!(client.last_sync_error) = None)
+      end else begin
+        check "a failed pull closes its live socket to resume through reconnect"
+          (Sync_state.ws_endpoint_ready_state first_socket = 3);
+        client.ws <- Some reconnect_socket
+      end;
+      Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure (Wire.String "recovered key"));
+      Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+      sent := [];
+      hello ();
+      check "the new hello requests the same unapplied position"
+        (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
+          && Wire.get "since" msg = Some (Wire.Int 0)) !sent);
+      pull_journal client 1 [ row ];
+      await_task !(client.send_queue);
+      check "the recovered pull applies the accepted edit once"
+        (Sync_client_op.get_local_tx test_repo = Some 1
+          && Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db confirmed) (ent_block_uuid child)))
+               "block/title" = Some title);
+      check "the replicas agree after recovery"
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+           = Db_sync_checksum.recompute_checksum (Conn.db server)))
+
 let test_batch_ack_awaits_decryption_and_preserves_later_edit () =
   with_remote_upload (fun display confirmed server client sent _parent child1 _c2 _c3 ->
       raw_transact_string display [ db_add (Wire.Int child1.id) "block/title" (Wire.String "encrypted upload") ];
@@ -17559,7 +17613,11 @@ let () =
         ; Alcotest.test_case "deleted-confirmed-fragment-keeps-unsent-tail" `Quick
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
-            test_failed_pull_does_not_confirm_journal_echo ] )
+            test_failed_pull_does_not_confirm_journal_echo
+        ; Alcotest.test_case "transient-key-failure-reconnects-pull" `Quick
+            (test_pull_reconnects_after_transient_key_failure ~replace_socket:false)
+        ; Alcotest.test_case "old-pull-failure-keeps-replacement-socket" `Quick
+            (test_pull_reconnects_after_transient_key_failure ~replace_socket:true) ] )
     ; ( "journal-truth-regressions"
       , [ Alcotest.test_case "encrypted-identical-text-add-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:true ~add_first:true)

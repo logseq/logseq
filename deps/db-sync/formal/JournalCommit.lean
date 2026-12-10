@@ -95,6 +95,24 @@ theorem restart_after_graph_commit_can_finish_outbox :
     replay false (pendingGraphRows reopened journal) = some false ∧
     (step reopened (.finishOutbox 2)).processedPrefix = 2 := by decide
 
+/- A failed read changes neither durable prefix. A live socket can be
+   replaced and the next handshake starts from the processed prefix. -/
+def recoveryPull (sameSocket : Bool) (s : Durable) : Option Nat :=
+  if sameSocket then some s.processedPrefix else none
+
+theorem live_pull_failure_retries_from_the_processed_prefix (s : Durable) :
+    recoveryPull true s = some s.processedPrefix := by rfl
+
+theorem stale_pull_failure_does_not_retry_on_the_replacement (s : Durable) :
+    recoveryPull false s = none := by rfl
+
+theorem retry_after_pull_failure_applies_the_uncovered_row :
+    let before := Durable.mk 1 1 1
+    let after := [Event.commitGraph 2, .finishOutbox 2].foldl step before
+    recoveryPull true before = some 1 ∧
+    pendingGraphRows before (journal.drop 1) = [.deleteBlock] ∧
+    after.graphPrefix = 2 ∧ after.processedPrefix = 2 := by decide
+
 namespace PowerLoss
 
 structure State where
