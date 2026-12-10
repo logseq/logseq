@@ -39,6 +39,25 @@ theorem a_receipted_title_has_no_pending_conflict_items
   rw [remaining_count, Nat.sub_eq_zero_of_le (covered edit titleEdit)] at outstanding
   exact (Nat.lt_irrefl 0) outstanding
 
+-- The last foreign title supersedes earlier titles within a page. A
+-- matching title also removes the conflict saved from a previous page.
+def applyForeignTitles {Title : Type} [BEq Title]
+    (current : Title) (conflict : Option Title) (foreign : List Title) : Option Title :=
+  foreign.foldl (fun _ title => if title == current then none else some title) conflict
+
+theorem later_matching_title_clears_conflict
+    {Title : Type} [BEq Title] [LawfulBEq Title]
+    (current : Title) (conflict : Option Title) (foreign : List Title) :
+    applyForeignTitles current conflict (foreign ++ [current]) = none := by
+  simp [applyForeignTitles, List.foldl_append]
+
+theorem splitting_foreign_edits_into_pages_keeps_the_same_conflict
+    {Title : Type} [BEq Title]
+    (current : Title) (conflict : Option Title) (first second : List Title) :
+    applyForeignTitles current conflict (first ++ second) =
+      applyForeignTitles current (applyForeignTitles current conflict first) second := by
+  simp [applyForeignTitles, List.foldl_append]
+
 def author : List Nat := [0, 1, 2, 3, 4, 5]
 def edits : List Nat := [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
 

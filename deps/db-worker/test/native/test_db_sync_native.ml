@@ -8771,6 +8771,38 @@ let test_own_fragment_does_not_conflict_with_newer_edit () =
           check "the earlier title from this client does not create a conflict"
             (Sync_client_op.get_sync_conflicts test_repo touched = [])))
 
+let test_title_conflicts_follow_the_latest_foreign_value ~paged () =
+  with_remote_upload (fun display confirmed server client _sent _p block _c2 _c3 ->
+      let id = ent_block_uuid block in
+      let item value = db_add (block_uuid_lookup (Wire.Uuid id)) "block/title" (Wire.String value) in
+      let title conn =
+        Option.bind (ent_by_block_uuid (Conn.db conn) id) (fun e -> Ldb.string_value e "block/title") in
+      let journal t value =
+        journal_uploaded_entry server t (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", kw "save-block"
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ item value ])) ]) in
+      ignore (Db_transact.transact display [ item "Shared title" ]
+                [ "outliner-op", Keyword "save-block" ]);
+      ignore (Sync_apply.set_upload_stopped test_repo true);
+      Fun.protect ~finally:(fun () -> ignore (Sync_apply.set_upload_stopped test_repo false)) (fun () ->
+          let first = journal 1 "Intermediate remote title" in
+          let second = journal 2 "Shared title" in
+          if paged then begin
+            pull_journal ~head:2 client 1 [ first ];
+            await_task !(client.send_queue);
+            check "the first page has a genuine conflict"
+              (List.map (fun (conflict : Sync_client_op.sync_conflict) -> conflict.value)
+                 (Sync_client_op.get_sync_conflicts test_repo id) = [ "Intermediate remote title" ])
+          end;
+          pull_journal client 2 (if paged then [ second ] else [ first; second ]);
+          await_task !(client.send_queue);
+          check "the two titles converge before the local edit uploads"
+            (title display = Some "Shared title" && title confirmed = title display
+             && List.length (Sync_client_op.get_pending_local_tx_ids test_repo ()) = 1);
+          Alcotest.(check int) "a superseded foreign title leaves no conflict"
+            0 (List.length (Sync_client_op.get_sync_conflicts test_repo id))))
+
 let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_first = true) outcome () =
   with_remote_upload (fun display confirmed server client sent parent edited target _ ->
       let edited_uuid = ent_block_uuid edited and target_uuid = ent_block_uuid target in
@@ -19353,6 +19385,10 @@ let () =
             test_stale_upload_retries_after_pull
         ; Alcotest.test_case "pull-does-not-forget-active-upload" `Quick
             test_pull_does_not_forget_the_active_upload
+        ; Alcotest.test_case "latest-title-clears-transient-conflict" `Quick
+            (test_title_conflicts_follow_the_latest_foreign_value ~paged:false)
+        ; Alcotest.test_case "later-page-clears-title-conflict" `Quick
+            (test_title_conflicts_follow_the_latest_foreign_value ~paged:true)
         ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Committed_then_edited)
         ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick

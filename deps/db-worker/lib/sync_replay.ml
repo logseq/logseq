@@ -2400,35 +2400,22 @@ let remote_sync_conflicts receipts ~confirmed_ids (db : db)
            List.filter_map
              (fun item ->
                 match tx_item_components item with
-                | Some (op, e, a, v) when op = "db/add" -> (
-                    match v with
-                    | Wire.String _ -> (
-                        match tx_entity_uuid db temp_id_uuid e with
-                        | Some block_uuid
-                          when SSet.mem block_uuid local_uuids -> (
-                            let current =
-                              match
-                                Datascript.entity db
-                                  (Lookup_ref ("block/uuid", Uuid block_uuid))
-                              with
-                              | Some ent -> (
-                                  match Datascript.entity_attr ent a with
-                                  | Some (One_value value) ->
-                                      Ds_wire.transit_of_value value
-                                  | _ -> Wire.Nil)
-                              | None -> Wire.Nil
-                            in
-                            if current <> v then
-                              Some (block_uuid, a,
-                                    (match v with Wire.String s -> s | _ -> ""),
-                                    t)
-                            else None)
-                        | _ -> None)
-                    | _ -> None)
+                | Some ("db/add", e, attr, Wire.String value) ->
+                    (match tx_entity_uuid db temp_id_uuid e with
+                     | Some block_uuid when SSet.mem block_uuid local_uuids ->
+                         Some (block_uuid, attr, value, t)
+                     | _ -> None)
                 | _ -> None)
              tx_data)
-    (* cljs distinct — first-occurrence order *)
-    |> Sync_state.distinct_by Fun.id
+    (* A newer foreign value replaces the earlier candidate. If it
+       matches the visible title, clear any conflict from a prior page. *)
+    |> List.rev
+    |> Sync_state.distinct_by (fun (uuid, attr, _, _) -> uuid, attr)
+    |> List.rev_map (fun (uuid, attr, value, t) ->
+           let current = Option.bind
+               (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid)))
+               (fun entity -> Ldb.string_value entity attr) in
+           uuid, attr, (if current = Some value then "" else value), t)
 
 let broadcast_sync_conflicts repo conflicts : unit =
   (* cljs (distinct (map :block-uuid conflicts)) — first-occurrence order *)

@@ -105,3 +105,44 @@ def appliesAfterRestart : Bool :=
 #guard appliesAfterRestart
 
 end TitleConflictReceipts
+
+/- A foreign title first disagrees with a pending local title and then
+   matches it. The journal can deliver both writes in one page or let
+   the first page persist a conflict before the second page clears it. -/
+veil module LatestForeignTitle
+
+immutable individual compareLatest : Bool
+
+individual head : Nat
+individual covered : Nat
+individual conflict : Bool
+
+after_init {
+  head := 0
+  covered := 0
+  conflict := false
+}
+
+action appendForeignEdit {
+  require head < 2
+  head := head + 1
+}
+
+action applyPage (whole : Bool) {
+  require covered < head
+  let last := if whole then head else covered + 1
+  conflict := if compareLatest then last = 1 else covered = 0 || conflict
+  covered := last
+}
+
+safety [a_different_current_title_still_conflicts] covered = 1 → conflict
+safety [matching_current_titles_clear_the_conflict] covered = 2 → !conflict
+
+#gen_spec
+
+set_option veil.violationIsError false in
+#model_check interpreted {} { compareLatest := false } (sequential := true)
+
+#model_check interpreted {} { compareLatest := true } (sequential := true)
+
+end LatestForeignTitle
