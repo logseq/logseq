@@ -698,6 +698,7 @@
 
 (def get-block-children-ids common-initial-data/get-block-children-ids)
 (def get-block-full-children-ids common-initial-data/get-block-full-children-ids)
+(def get-block-content-children-ids common-initial-data/get-block-content-children-ids)
 
 (defn- block-order-path
   "The :block/order keys from the page's top-level children down to `block`,
