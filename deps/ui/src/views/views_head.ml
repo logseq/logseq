@@ -707,10 +707,10 @@ let gallery_menu_items inst =
                 Views_db.set_gallery_asset_property s.V.view_uuid c.V.c_id
                   ~current:(request_current inst.V.gallery_asset_request) after)) cover_columns) ])
     @ [ P.MSub (I.t "view.gallery/card-size",
-        [ P.MCheck (I.t "view.gallery/default-size", size = None || size = Some "default",
+        [ P.MCheckGroup ("gallery-card-size", I.t "view.gallery/default-size", size = None || size = Some "default",
             fun checked -> if checked then
               Views_db.set_gallery_card_size s.V.view_uuid "default" after)
-        ; P.MCheck (I.t "view.gallery/compact-size", size = Some "compact",
+        ; P.MCheckGroup ("gallery-card-size", I.t "view.gallery/compact-size", size = Some "compact",
             fun checked -> if checked then
               Views_db.set_gallery_card_size s.V.view_uuid "compact" after)
         ; P.MCustom (gallery_custom_size inst s.V.view_ent) ]) ]
