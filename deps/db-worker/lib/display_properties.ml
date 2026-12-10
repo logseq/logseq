@@ -253,28 +253,10 @@ let display_properties db (block : entity) ~(gallery_view : bool)
         && not (List.mem id classes_properties_set))
       properties
   in
-  (* common-view/empty-value? + db-property/property-value-content —
-     a value is empty when it is missing, or when its resolved entity
-     has blank content ((or :block/title :logseq.property/value)).
-     cljs nil? checks on `properties` only cover the missing case;
-     a ref to a blank-title value block is empty by upstream content
-     semantics. A ref that does not resolve is left non-empty, matching
-     the non-nil `{:db/id _}` summary upstream keeps visible. *)
-  let empty_property_value (v : Wire.t) : bool =
-    match v with
-    | Wire.Nil -> true
-    | Wire.Keyword "logseq.property/empty-placeholder" -> true
-    | Wire.String s -> String.trim s = ""
-    | Wire.Set [] | Wire.Array [] | Wire.List [] -> true
-    | _ when entity_ref_value v -> (
-        match entity_of_ref_wire db v with
-        | Some e -> (
-            match Ldb.property_value_content e with
-            | Some s -> String.trim s = ""
-            | None -> true)
-        | None -> false)
-    | _ -> false
-  in
+  (* Upstream hide-empty checks use nil? on the value in the properties
+     map. Existing blank values and empty placeholders are non-nil there,
+     so only a missing value counts as empty. *)
+  let empty_property_value (v : Wire.t) : bool = v = Wire.Nil in
   let hide_with_property_id property_id =
     match entity db (Ident property_id) with
     | None -> false
