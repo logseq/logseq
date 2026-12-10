@@ -240,6 +240,57 @@ let paginated_json db target key entities json_of =
     in
     response 200 ("{" ^ json_string key ^ ":" ^ json_list (List.map json_of page) ^ next_cursor ^ "}")
 
+let paginated_indexed_json ?(entity_filter = fun _ -> true) db target key attr target_eid json_of =
+  let limit =
+    match query_param target "limit" with
+    | None -> Some 50
+    | Some raw -> (match int_of_string_opt raw with Some value when value > 0 -> Some (min value 200) | _ -> None)
+  in
+  let valid_time raw = match raw with None -> true | Some value -> Option.is_some (int_of_string_opt value) in
+  let time_value key = match query_param target key with Some value -> int_of_string_opt value | None -> None in
+  let after_time_filters eid =
+    (match time_value "created-after" with
+     | Some cutoff -> (match number_attr db eid "block/created-at" with Some value -> value > float_of_int cutoff | None -> false)
+     | None -> true)
+    && (match time_value "updated-after" with
+        | Some cutoff -> (match number_attr db eid "block/updated-at" with Some value -> value > float_of_int cutoff | None -> false)
+        | None -> true)
+  in
+  let raw_cursor = query_param target "cursor" in
+  let cursor = match raw_cursor with Some raw -> decode_sort_cursor raw | None -> None in
+  let cursor_eid =
+    match cursor with
+    | Some ("entity-id", value) -> int_of_string_opt value
+    | _ -> None
+  in
+  match limit with
+  | None -> error_response 400 "invalid limit"
+  | _ when raw_cursor <> None && (cursor = None || cursor_eid = None) -> error_response 400 "invalid cursor"
+  | _ when not (valid_time (query_param target "created-after") && valid_time (query_param target "updated-after")) ->
+    error_response 400 "invalid time filter"
+  | Some limit ->
+    let items =
+      datoms db Avet ~a:attr ~v:(Ref target_eid) ()
+      |> List.map (fun datom -> datom.e)
+      |> unique
+      |> List.filter (fun eid ->
+           (match cursor_eid with Some cursor -> eid > cursor | None -> true)
+           && not (hidden_entity db eid)
+           && after_time_filters eid
+           && entity_filter eid)
+    in
+    let selected = List.filteri (fun index _ -> index <= limit) items in
+    let more = List.length selected > limit in
+    let page = List.filteri (fun index _ -> index < limit) selected in
+    let next_cursor =
+      if more && page <> [] then
+        let last = List.nth page (List.length page - 1) in
+        let payload = "[\"entity-id\",\"" ^ string_of_int last ^ "\"]" in
+        ",\"next-cursor\":" ^ json_string (Node_buffer.to_base64 (Node_buffer.from_string payload))
+      else ""
+    in
+    response 200 ("{" ^ json_string key ^ ":" ^ json_list (List.map json_of page) ^ next_cursor ^ "}")
+
 let tag_json db eid =
   "{"
   ^ "\"uuid\":" ^ (match uuid_attr db eid "block/uuid" with Some value -> json_string value | None -> "null")
@@ -291,6 +342,25 @@ let asset_json db eid =
   ^ ",\"checksum\":" ^ (match string_attr db eid "logseq.property.asset/checksum" with Some value -> json_string value | None -> "null")
   ^ "}"
 
+let json_insert_fields json fields =
+  String.sub json 0 (String.length json - 1) ^ String.concat "" (List.map (fun (key, value) -> "," ^ json_string key ^ ":" ^ value) fields) ^ "}"
+
+let task_json db eid =
+  let fields = ref [] in
+  (match ref_attr db eid "logseq.property/status" with
+   | Some choice -> fields := !fields @ [ "status", property_choice_json db choice ]
+   | None -> ());
+  (match ref_attr db eid "logseq.property/priority" with
+   | Some choice -> fields := !fields @ [ "priority", property_choice_json db choice ]
+   | None -> ());
+  (match first_value db eid "logseq.property/scheduled" with
+   | Some value -> fields := !fields @ [ "scheduled", scalar_value_json value ]
+   | None -> ());
+  (match first_value db eid "logseq.property/deadline" with
+   | Some value -> fields := !fields @ [ "deadline", scalar_value_json value ]
+   | None -> ());
+  json_insert_fields (block_json db 0 eid) !fields
+
 let with_resource json resource =
   String.sub json 0 (String.length json - 1) ^ ",\"resource\":" ^ json_string resource ^ "}"
 
@@ -301,12 +371,49 @@ let search_result_json db eid =
   | "asset" -> with_resource (asset_json db eid) "assets"
   | _ -> with_resource (block_json db 0 eid) "blocks"
 
+type js_date
+external make_js_date : unit -> js_date = "Date" [@@mel.new]
+external js_date_full_year : js_date -> float = "getFullYear" [@@mel.send]
+external js_date_month : js_date -> float = "getMonth" [@@mel.send]
+external js_date_day : js_date -> float = "getDate" [@@mel.send]
+
 let now_ms () = Int64.of_float (Js.Date.now ())
 
 let ref_to_uuid uuid = Ref_to (Lookup_ref ("block/uuid", Uuid uuid))
 
-let block_entity_tx uuid title page_uuid parent_uuid order =
+let extract_page_link_titles title =
+  let length = String.length title in
+  let rec scan index acc =
+    if index + 1 >= length then List.rev acc
+    else if title.[index] = '[' && title.[index + 1] = '[' then
+      let start = index + 2 in
+      let rec close cursor =
+        if cursor + 1 >= length then None
+        else if title.[cursor] = ']' && title.[cursor + 1] = ']' then Some cursor
+        else close (cursor + 1)
+      in
+      match close start with
+      | Some finish when finish > start ->
+        scan (finish + 2) (String.sub title start (finish - start) :: acc)
+      | _ -> scan (index + 2) acc
+    else scan (index + 1) acc
+  in
+  scan 0 []
+
+let block_entity_tx db uuid title page_uuid parent_uuid order =
   let now = now_ms () in
+  let lower = String.lowercase_ascii in
+  let reference_values =
+    extract_page_link_titles title
+    |> List.filter_map (fun linked_title ->
+         let wanted = lower linked_title in
+         entity_ids db
+         |> List.find_opt (fun eid ->
+              page_entity db eid
+              && (match string_attr db eid "block/title" with Some title -> lower title = wanted | None -> false)))
+    |> unique
+    |> List.filter_map (fun eid -> Option.map ref_to_uuid (uuid_attr db eid "block/uuid"))
+  in
   Entity
     { db_id = Some (Temp_id uuid)
     ; attrs =
@@ -316,6 +423,10 @@ let block_entity_tx uuid title page_uuid parent_uuid order =
         ; "block/created-at", One_value (Int64 now)
         ; "block/updated-at", One_value (Int64 now)
         ]
+        @ (match reference_values with
+           | [] -> []
+           | [ value ] -> [ "block/refs", One_value value ]
+           | values -> [ "block/refs", Many_values values ])
         @ (match page_uuid with Some value -> [ "block/page", One_value (ref_to_uuid value) ] | None -> [])
         @ (match parent_uuid with Some value -> [ "block/parent", One_value (ref_to_uuid value) ] | None -> [])
     }
@@ -554,6 +665,13 @@ let resolve_ref_value db property_ident text =
   | Some eid -> Some (Ref eid)
   | None -> None
 
+let resolve_property_choice db property_ident selector =
+  let selector = aliased_choice property_ident selector in
+  match resolve_entity_selector db selector, Datascript.entid db "db/ident" (Keyword property_ident) with
+  | Some choice, Some property_eid when ref_attr db choice "block/closed-value-property" = Some property_eid ->
+    Some (Some choice)
+  | _ -> None
+
 let datascript_value_of_json db property_ident is_ref value =
   let scalar value =
     if is_ref then
@@ -647,7 +765,7 @@ let rec build_tree_ops db parent_uuid parent_eid page_uuid nodes prepend =
               let ops =
                 match existing with
                 | Some _ -> ops
-                | None -> block_entity_tx uuid title page_uuid (Some parent_uuid) order :: ops
+                | None -> block_entity_tx db uuid title page_uuid (Some parent_uuid) order :: ops
               in
               let child_nodes =
                 match Js.Dict.get object_ "children" with
@@ -780,6 +898,69 @@ let move_ops db blocks target position =
       in
       Some ops
 
+let today_day () =
+  let date = make_js_date () in
+  int_of_float (js_date_full_year date) * 10000
+  + (int_of_float (js_date_month date) + 1) * 100
+  + int_of_float (js_date_day date)
+
+let ordinal_suffix day =
+  if day mod 100 >= 11 && day mod 100 <= 13 then "th"
+  else match day mod 10 with 1 -> "st" | 2 -> "nd" | 3 -> "rd" | _ -> "th"
+
+let journal_title day =
+  let year = day / 10000 in
+  let month = (day / 100) mod 100 in
+  let date = day mod 100 in
+  let month_name =
+    match month with
+    | 1 -> "Jan" | 2 -> "Feb" | 3 -> "Mar" | 4 -> "Apr" | 5 -> "May" | 6 -> "Jun"
+    | 7 -> "Jul" | 8 -> "Aug" | 9 -> "Sep" | 10 -> "Oct" | 11 -> "Nov" | _ -> "Dec"
+  in
+  month_name ^ " " ^ string_of_int date ^ ordinal_suffix date ^ ", " ^ string_of_int year
+
+let journal_entity_tx uuid title day =
+  let now = now_ms () in
+  Entity
+    { db_id = Some (Temp_id uuid)
+    ; attrs =
+        [ "block/uuid", One_value (Uuid uuid)
+        ; "block/title", One_value (String title)
+        ; "block/name", One_value (String (String.lowercase_ascii title))
+        ; "block/journal-day", One_value (Int64 (Int64.of_int day))
+        ; "block/tags", One_value (ident_ref "logseq.class/Journal")
+        ; "block/created-at", One_value (Int64 now)
+        ; "block/updated-at", One_value (Int64 now)
+        ]
+    }
+
+let ensure_today_journal db =
+  let day = today_day () in
+  let existing =
+    datoms db Avet ~a:"block/journal-day" ~v:(Int64 (Int64.of_int day)) ()
+    |> List.map (fun datom -> datom.e)
+    |> List.find_opt (fun eid -> not (hidden_entity db eid))
+  in
+  match existing with
+  | Some eid ->
+    (match uuid_attr db eid "block/uuid" with
+     | Some uuid -> Some (uuid, Some eid, [])
+     | None -> None)
+  | None ->
+    let uuid = Index_store.random_uuid () in
+    let title = journal_title day in
+    Some (uuid, None, [ journal_entity_tx uuid title day ])
+
+let object_number_value object_ key =
+  match Js.Dict.get object_ key with
+  | Some value ->
+    (match Js.Json.decodeNumber value with
+     | Some number ->
+       let rounded = Float.round number in
+       if number = rounded then Some (Int64 (Int64.of_float number)) else Some (Float number)
+     | None -> None)
+  | None -> None
+
 let object_string_array object_ key =
   match Js.Dict.get object_ key with
   | Some value ->
@@ -836,12 +1017,19 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
      | _ -> error_response 404 "not found")
   | "GET", [ "pages"; page_id; "blocks" ] ->
     (match require_uuid page_id with
-     | Some page when page_entity db page ->
-       let roots =
-         reverse_refs db "block/page" page
-         |> List.filter (fun eid -> ref_attr db eid "block/parent" = Some page && not (hidden_entity db eid))
-       in
-       paginated_json db target "blocks" roots (fun eid -> block_json ~children:true ~null_parent:true db 0 eid)
+     | Some page ->
+       if not (page_entity db page) then error_response 400 "block is not a page"
+       else
+         let roots =
+           reverse_refs db "block/page" page
+           |> List.filter (fun eid -> ref_attr db eid "block/parent" = Some page && not (hidden_entity db eid))
+         in
+         paginated_json db target "blocks" roots (fun eid -> block_json ~children:true ~null_parent:true db 0 eid)
+     | _ -> error_response 404 "not found")
+  | "GET", [ "pages"; page_id; "references" ] ->
+    (match require_uuid page_id with
+     | Some page when page_entity db page && not (hidden_entity db page) ->
+       paginated_indexed_json db target "references" "block/refs" page (block_json db 0)
      | _ -> error_response 404 "not found")
   | "POST", [ "block-moves" ] ->
     (match object_of_body request with
@@ -937,6 +1125,149 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
         | Some message -> error_response 400 message)
      | None, _ -> error_response 400 "block not found"
      | _, None -> error_response 400 "property not found")
+  | "POST", [ "block-properties"; "batch-set" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       (match Js.Dict.get object_ "entries" with
+        | Some entries_json ->
+          (match Js.Json.decodeArray entries_json with
+           | Some entries when Array.length entries > 0 ->
+             let resolved =
+               Array.to_list entries
+               |> List.map (fun entry ->
+                    match object_of_json entry with
+                    | Some entry_object ->
+                      let block_id = object_string entry_object "block-id" in
+                      let property_id = object_string entry_object "property-id" in
+                      (match block_id, property_id, Js.Dict.get entry_object "value" with
+                       | Some block_id, Some property_id, Some value ->
+                         (match require_uuid block_id, resolve_property db property_id, resolve_entity_selector db property_id with
+                          | Some block, Some property_ident, Some property_eid ->
+                            (match datascript_value_of_json db property_ident (property_is_ref db property_eid) value with
+                             | Some values when values <> [] ->
+                               let ops = set_property_ops db block property_eid property_ident values in
+                               if ops = [] then None else Some ops
+                             | _ -> None)
+                          | _ -> None)
+                       | _ -> None)
+                    | None -> None)
+             in
+             if List.exists Option.is_none resolved then error_response 400 "invalid batch property entry"
+             else
+               let groups = List.filter_map (fun value -> value) resolved in
+               let ops = List.concat groups in
+               (match apply_ops claims store broadcast ops "batch-set-property" with
+                | None -> response 200 ("{\"updated\":" ^ string_of_int (List.length groups) ^ "}")
+                | Some message -> error_response 400 message)
+           | _ -> error_response 400 "invalid batch property entry")
+        | None -> error_response 400 "invalid batch property entry")
+     | None -> error_response 400 "invalid body")
+  | "POST", [ "block-properties"; "batch-delete" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       (match Js.Dict.get object_ "entries" with
+        | Some entries_json ->
+          (match Js.Json.decodeArray entries_json with
+           | Some entries when Array.length entries > 0 ->
+             let resolved =
+               Array.to_list entries
+               |> List.map (fun entry ->
+                    match object_of_json entry with
+                    | Some entry_object ->
+                      (match object_string entry_object "block-id", object_string entry_object "property-id" with
+                       | Some block_id, Some property_id ->
+                         (match require_uuid block_id, resolve_property db property_id with
+                          | Some block, Some property_ident -> Some (block, property_ident)
+                          | _ -> None)
+                       | _ -> None)
+                    | None -> None)
+             in
+             if List.exists Option.is_none resolved then error_response 400 "invalid batch property entry"
+             else
+               let entries = List.filter_map (fun value -> value) resolved in
+               let ops = List.map (fun (block, property_ident) -> RetractAttr (Entity_id block, property_ident)) entries in
+               (match apply_ops claims store broadcast ops "batch-remove-property" with
+                | None -> response 200 ("{\"deleted\":" ^ string_of_int (List.length entries) ^ "}")
+                | Some message -> error_response 400 message)
+           | _ -> error_response 400 "invalid batch property entry")
+        | None -> error_response 400 "invalid batch property entry")
+     | None -> error_response 400 "invalid body")
+  | "POST", [ "capture" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       (match Js.Dict.get object_ "blocks" with
+        | Some blocks_json ->
+          (match Js.Json.decodeArray blocks_json with
+           | Some nodes when Array.length nodes > 0 ->
+             (match ensure_today_journal db with
+              | Some (page_uuid, page_eid, page_ops) ->
+                (match build_tree_ops db page_uuid page_eid (Some page_uuid) (Array.to_list nodes) false with
+                 | Some (tree_ops, outputs) ->
+                   (match apply_ops claims store broadcast (page_ops @ tree_ops) "capture" with
+                    | None -> response 201 ("{\"page-id\":" ^ json_string page_uuid ^ ",\"blocks\":" ^ json_list outputs ^ "}")
+                    | Some message -> error_response 400 message)
+                 | None -> error_response 400 "invalid capture block identities")
+              | None -> error_response 400 "invalid capture block identities")
+           | _ -> error_response 400 "missing blocks")
+        | None -> error_response 400 "missing blocks")
+     | None -> error_response 400 "invalid body")
+  | "POST", [ "tasks" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       let title = object_string object_ "title" in
+       let status = match object_string object_ "status" with Some value -> value | None -> "todo" in
+       let status_choice = resolve_property_choice db "logseq.property/status" status in
+       let priority_choice =
+         match object_string object_ "priority" with
+         | Some priority -> resolve_property_choice db "logseq.property/priority" priority
+         | None -> Some None
+       in
+       let target_info =
+         match object_string object_ "page-id" with
+         | Some page_id ->
+           (match require_uuid page_id with
+            | Some eid when page_entity db eid -> Some (page_id, Some eid, [])
+            | _ -> None)
+         | None -> ensure_today_journal db
+       in
+       (match title, status_choice, priority_choice, target_info with
+        | None, _, _, _ -> error_response 400 "missing task title"
+        | Some "", _, _, _ -> error_response 400 "missing task title"
+        | _, None, _, _ -> error_response 400 "invalid task status"
+        | _, Some None, _, _ -> error_response 400 "invalid task status"
+        | _, _, None, _ -> error_response 400 "invalid task priority"
+        | _, _, _, None -> error_response 400 "invalid task page-id"
+        | Some _, Some (Some status_choice), Some priority_choice, Some (page_uuid, page_eid, page_ops) ->
+          let task_uuid =
+            match object_string object_ "uuid" with
+            | Some uuid when valid_uuid_string uuid -> uuid
+            | _ -> Index_store.random_uuid ()
+          in
+          Js.Dict.set object_ "uuid" (Js.Json.string task_uuid);
+          let node = Js.Json.object_ object_ in
+          (match build_tree_ops db page_uuid page_eid (Some page_uuid) [ node ] false with
+           | Some (tree_ops, _outputs) ->
+             let task_ref = Lookup_ref ("block/uuid", Uuid task_uuid) in
+             (match Datascript.entid db "db/ident" (Keyword "logseq.class/Task") with
+              | Some task_class ->
+                let property_ops =
+                  [ Add (task_ref, "block/tags", Ref task_class)
+                  ; Add (task_ref, "logseq.property/status", Ref status_choice)
+                  ]
+                  @ (match priority_choice with Some choice -> [ Add (task_ref, "logseq.property/priority", Ref choice) ] | None -> [])
+                  @ (match object_number_value object_ "scheduled" with Some value -> [ Add (task_ref, "logseq.property/scheduled", value) ] | None -> [])
+                  @ (match object_number_value object_ "deadline" with Some value -> [ Add (task_ref, "logseq.property/deadline", value) ] | None -> [])
+                in
+                (match apply_ops claims store broadcast (page_ops @ tree_ops @ property_ops) "create-task" with
+                 | None ->
+                   let fresh = Datascript.conn_db conn in
+                   (match lookup_uuid fresh task_uuid with
+                    | Some task -> response 201 (task_json fresh task)
+                    | None -> error_response 400 "invalid task page-id")
+                 | Some message -> error_response 400 message)
+              | None -> error_response 400 "invalid task status")
+           | None -> error_response 400 "invalid task page-id"))
+     | None -> error_response 400 "invalid body")
   | "POST", [ "tags" ] ->
     (match object_of_body request with
      | Some object_ ->
@@ -1032,7 +1363,35 @@ let handle_graph_requests registry store conn broadcast claims graph_id segments
   | "GET", [ "assets" ] ->
     paginated_json db target "assets" (entity_ids db |> List.filter (fun eid -> asset_entity db eid && not (hidden_entity db eid))) (asset_json db)
   | "GET", [ "tasks" ] ->
-    paginated_json db target "tasks" (entity_ids db |> List.filter (fun eid -> has_class db eid "logseq.class/Task" && not (hidden_entity db eid))) (block_json db 0)
+    let status_choice =
+      match query_param target "status" with
+      | Some status -> resolve_property_choice db "logseq.property/status" status
+      | None -> Some None
+    in
+    let priority_choice =
+      match query_param target "priority" with
+      | Some priority -> resolve_property_choice db "logseq.property/priority" priority
+      | None -> Some None
+    in
+    (match status_choice, priority_choice with
+     | None, _ -> error_response 400 "invalid task status"
+     | _, None -> error_response 400 "invalid task priority"
+     | Some status_choice, Some priority_choice ->
+       let content = match query_param target "content" with Some value -> Some (String.lowercase_ascii value) | None -> None in
+       let entity_filter eid =
+         (match status_choice with
+          | Some choice -> ref_attr db eid "logseq.property/status" = Some choice
+          | None -> true)
+         && (match priority_choice with
+             | Some choice -> ref_attr db eid "logseq.property/priority" = Some choice
+             | None -> true)
+         && (match content with
+             | Some needle -> (match string_attr db eid "block/title" with Some title -> Graph_store.string_contains (String.lowercase_ascii title) needle | None -> false)
+             | None -> true)
+       in
+       (match Datascript.entid db "db/ident" (Keyword "logseq.class/Task") with
+        | Some task_class -> paginated_indexed_json ~entity_filter db target "tasks" "block/tags" task_class (task_json db)
+        | None -> paginated_indexed_json ~entity_filter db target "tasks" "block/tags" (-1) (task_json db)))
   | "GET", [ "search" ] ->
     (match query_param target "q" with
      | Some query when query <> "" ->
