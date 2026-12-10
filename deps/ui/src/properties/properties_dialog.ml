@@ -154,6 +154,19 @@ let is_many prop =
 let add_empty_text_block d prop =
   let ident = ident_of prop in
   !(Editor_state.close_block_editor) ();
+  (* Choosing the property commits the selection to value editing, which
+     clears block selection once the editor session lands. Do it before
+     dismissing the picker as well: while the value editor is still being
+     created, normal-mode Delete/Backspace must not act on the old
+     selection. *)
+  if Editor_state.ready () then
+    Editor_state.set (fun st ->
+        { st with
+          Editor_state.selected = Editor_state.String_set.empty
+        ; selected_footer = None
+        ; anchor = None
+        ; action_bar = false
+        });
   let owner = List.hd (owners d) in
   let value_uuid = Ui_services.env_random_uuid () in
   let title = if is_many prop then "" else
