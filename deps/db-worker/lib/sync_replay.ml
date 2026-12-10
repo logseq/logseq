@@ -202,27 +202,14 @@ let replay_entity_id_coll (db : db) (ids : Wire.t) : Wire.t list =
          | Wire.Nil -> v
          | w -> w)
 
-let get_left_sibling_entity (e : entity) : entity option =
-  Ldb.get_left_sibling e
-
 let rebase_find_existing_left_sibling (current_db : db) (target : entity)
     : entity option =
   let rec loop (sibling : entity option) =
     match sibling with
     | None -> None
     | Some s -> (
-        let su =
-          match Datascript.entity_attr s "block/uuid" with
-          | Some (One_value (Uuid u)) -> Some u
-          | _ -> None
-        in
-        match su with
-        | Some u -> (
-            match
-              Datascript.entity current_db (Lookup_ref ("block/uuid", Uuid u))
-            with
-            | Some cur -> Some cur
-            | None -> loop (Ldb.get_left_sibling s))
+        match Option.bind (Ldb.uuid_value s "block/uuid") (Outliner_op.entity_of_uuid current_db) with
+        | Some _ as found -> found
         | None -> loop (Ldb.get_left_sibling s))
   in
   loop (Ldb.get_left_sibling target)
@@ -241,54 +228,40 @@ let rebase_target_ref (target_id : Wire.t) : Wire.t =
 (* Walks a deleted target's ancestor chain on db_before: the closest
    ancestor still present on current_db becomes the insert parent, and
    falling off the top lands on the target's own block/page entity. *)
-let resolve_ancestor_or_page (db_before : db) (current_db : db)
-    (tb : entity) : entity option =
+let resolve_ancestor_or_page current_db (target : entity) =
   let entity_on_current (e : entity) : entity option =
-    match Datascript.entity_attr e "block/uuid" with
-    | Some (One_value (Uuid u)) ->
-        Datascript.entity current_db (Lookup_ref ("block/uuid", Uuid u))
-    | _ -> None
-  in
-  let parent_on (d : db) (e : entity) : entity option =
-    match Datascript.entity_attr e "block/parent" with
-    | Some (One_entity pe) ->
-        Option.bind pe.db_id (fun r ->
-            try Datascript.entity d r with _ -> None)
-    | _ -> None
+    Option.bind (Ldb.uuid_value e "block/uuid") (Outliner_op.entity_of_uuid current_db)
   in
   let visited = Hashtbl.create 7 in
   let rec up (e : entity) : entity option =
     if Hashtbl.mem visited e.id then None
     else begin
       Hashtbl.replace visited e.id ();
-      match parent_on db_before e with
+      match Ldb.ref_ent e "block/parent" with
       | Some p -> (
           match entity_on_current p with
           | Some cur -> Some cur
           | None -> up p)
-      | None -> (
-          match Datascript.entity_attr e "block/page" with
-          | Some (One_entity pe) -> (
-              match
-                Option.bind pe.db_id (fun r ->
-                    try Datascript.entity db_before r with _ -> None)
-              with
-              | Some page -> entity_on_current page
-              | None -> None)
-          | _ -> None)
+      | None -> Option.bind (Ldb.ref_ent e "block/page") entity_on_current
     end
   in
-  up tb
+  up target
 
-let recorded_placement db opts =
-  Option.value (Wire.get placement_ancestors_key opts) ~default:Wire.Nil
-  |> Wire.as_seq
-  |> List.find_map (function
-       | Wire.Uuid uuid -> (
-           match Outliner_op.entity_of_uuid db uuid with
-           | Some e when not (Ldb.recycled e) -> Some (e, false)
-           | _ -> None)
-       | _ -> None)
+let recorded_placement db ~eligible order ancestors =
+  let rec resolve order = function
+    | [] -> None
+    | Wire.Uuid uuid :: rest -> (
+        match Outliner_op.entity_of_uuid db uuid with
+        | Some parent when eligible parent.id && not (Ldb.recycled parent) ->
+            let left = Option.bind order (fun order ->
+                Ldb.ordinary_sibling_at db ~parent_id:parent.id ~eligible (Some order) `Left) in
+            (match left with
+             | Some neighbor -> Some (neighbor, true)
+             | None -> Some (parent, false))
+        | _ -> resolve None rest)
+    | _ :: rest -> resolve None rest
+  in
+  resolve order ancestors
 
 let replaced_target_deleted ~repo db target_id opts =
   Outliner_op.opt_bool opts "replace-empty-target?"
@@ -299,40 +272,15 @@ let replaced_target_deleted ~repo db target_id opts =
       missing db && Option.exists (fun base -> missing (Conn.db base)) (Sync_state.server_conn repo))
     (tx_item_block_uuid db target_id)
 
-let rebase_resolve_target_and_sibling ~page_root_fallback ~(repo : string)
-    ~opts (current_db : db) (rebase_db_before : db option)
-    (target_id : Wire.t) (sibling : bool) : (entity * bool) option =
-  let target_ref = rebase_target_ref target_id in
-  let target = entity_of_wire_ref current_db target_ref in
-  let target_before, parent_uuid =
-    match rebase_db_before with
-    | Some db -> (
-        ( entity_of_wire_ref db target_ref
-        , match entity_of_wire_ref db target_ref with
-          | Some e -> (
-              match Datascript.entity_attr e "block/parent" with
-              | Some (One_entity te) -> (
-                  match
-                    Option.bind te.db_id (fun r ->
-                         try Some (Datascript.entity db r) with _ -> None)
-                  with
-                  | Some (Some parent) -> (
-                      match Datascript.entity_attr parent "block/uuid" with
-                      | Some (One_value (Uuid u)) -> Some u
-                      | _ -> None)
-                  | _ -> None)
-              | _ -> None)
-          | None -> None ))
-    | None -> (None, None)
+let previous_placement ~page_root_fallback ~repo current_db rebase_db_before target_ref sibling =
+  let target_before = Option.bind rebase_db_before (fun db -> entity_of_wire_ref db target_ref) in
+  let parent_uuid = Option.bind target_before (fun target ->
+      Option.bind (Ldb.ref_ent target "block/parent") (fun parent -> Ldb.uuid_value parent "block/uuid"))
   in
   let page_root () =
     if not page_root_fallback then None
     else
-      let via_base_db =
-        match rebase_db_before, target_before with
-        | Some db, Some tb -> resolve_ancestor_or_page db current_db tb
-        | _ -> None
-      in
+      let via_base_db = Option.bind target_before (resolve_ancestor_or_page current_db) in
       match via_base_db with
       | Some e -> Some (e, false)
       | None -> (
@@ -358,26 +306,33 @@ let rebase_resolve_target_and_sibling ~page_root_fallback ~(repo : string)
                  (climb u SSet.empty)
            | _ -> None))
   in
-  let r =
-    match target with
-    | Some t -> Some (t, sibling)
-    | None -> (
-        match (target_before, parent_uuid, sibling) with
-        | Some tb, Some puuid, true -> (
-            match rebase_find_existing_left_sibling current_db tb with
-            | Some s -> Some (s, true)
-            | None -> (
-                match
-                  Datascript.entity current_db
-                    (Lookup_ref ("block/uuid", Uuid puuid))
-                with
-                | Some parent -> Some (parent, false)
-                | None -> page_root ()))
-        | _ -> page_root ())
-  in
-  match r with
-  | None when page_root_fallback -> recorded_placement current_db opts
-  | _ -> r
+  match target_before, parent_uuid, sibling with
+  | Some tb, Some puuid, true -> (
+      match rebase_find_existing_left_sibling current_db tb with
+      | Some s -> Some (s, true)
+      | None -> (
+          match Datascript.entity current_db (Lookup_ref ("block/uuid", Uuid puuid)) with
+          | Some parent -> Some (parent, false)
+          | None -> page_root ()))
+  | _ -> page_root ()
+
+let rebase_resolve_target_and_sibling ~page_root_fallback ~repo ~opts
+    ?(excluded = lazy Int_set.empty) current_db rebase_db_before target_id sibling =
+  let target_ref = rebase_target_ref target_id in
+  match entity_of_wire_ref current_db target_ref with
+  | Some target -> Some (target, sibling)
+  | None ->
+      let ancestors = Option.fold ~none:[] ~some:Wire.as_seq (Wire.get placement_ancestors_key opts) in
+      match ancestors with
+      | _ :: _ when page_root_fallback ->
+          (* A vanished target no longer overrides the placement queued by
+             the user. A before-image can disagree after a move or reopen. *)
+          let order = match Wire.get placement_sibling_order_key opts with
+            | Some (Wire.String order) when sibling -> Some order
+            | _ -> None in
+          let eligible id = not (Int_set.mem id (Lazy.force excluded)) in
+          recorded_placement current_db ~eligible order ancestors
+      | _ -> previous_placement ~page_root_fallback ~repo current_db rebase_db_before target_ref sibling
 
 let template_parent_ref (parent : Wire.t) : Wire.t =
   match parent with
@@ -592,8 +547,14 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
                = tx_item_block_uuid db target_id -> copies
         | _ -> blocks
       in
+      let excluded = lazy (List.fold_left (fun ids block ->
+          let eid = Option.bind (Wire.get "block/uuid" block) (fun value ->
+              Option.bind (entity_pos_uuid value) (fun uuid ->
+                  Datascript.entid db "block/uuid" (Uuid uuid))) in
+          Option.fold ~none:ids ~some:(fun id -> Int_set.add id ids) eid)
+          Int_set.empty blocks) in
       let resolved =
-        rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
+        rebase_resolve_target_and_sibling ~repo ~opts ~excluded db rebase_db_before
           target_id ~page_root_fallback:true sibling
       in
       (match resolved with
@@ -612,7 +573,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
                  (Wire.Map [ Wire.keyword "args", Wire.Array args ])
            | _ ->
                let opts' =
-                 Cljs_map.assoc (Cljs_map.dissoc opts placement_ancestors_key)
+                 Cljs_map.assoc (Cljs_map.dissoc_list opts placement_metadata_keys)
                    "sibling?" (Wire.Bool sibling')
                in
                let opts' =
@@ -635,7 +596,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       let replace_empty = Outliner_op.opt_bool opts "replace-empty-target?" in
       let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
       let placement_opts =
-        if replace_empty && not replacement_deleted then Cljs_map.dissoc opts placement_ancestors_key
+        if replace_empty && not replacement_deleted then Cljs_map.dissoc_list opts placement_metadata_keys
         else opts
       in
       let resolved =
@@ -688,7 +649,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
            if replacement_deleted && template_blocks = [] then ()
            else begin
              if template = None && template_blocks = [] then invalid "missing-template-blocks";
-             let opts = Cljs_map.dissoc_list opts [ placement_ancestors_key; "template-blocks" ] in
+             let opts = Cljs_map.dissoc_list opts ("template-blocks" :: placement_metadata_keys) in
              let opts = Cljs_map.assoc opts "sibling?" (Wire.Bool sibling) in
              let opts =
                if replacement_deleted then Cljs_map.assoc opts "replace-empty-target?" (Wire.Bool false)
@@ -710,18 +671,17 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       let blocks = List.filter_map (entity_of_wire_ref db) ids' in
       let opts = opts_wire_map opts in
       let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
+      let excluded = lazy (List.fold_left (fun ids (block : entity) ->
+          Int_set.add block.id ids) Int_set.empty blocks) in
       let resolved =
-        (* a move onto a deleted parent gets no page-root fallback — the
-           sibling-mode resolution above already walks surviving left
-           siblings and the deleted sibling's parent; only a sibling
-           target may climb further to the page root *)
-        rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
+        (* A move onto a deleted parent cannot fall back to the page root. *)
+        rebase_resolve_target_and_sibling ~repo ~opts ~excluded db rebase_db_before
           ~page_root_fallback:sibling target_id sibling
       in
       match (blocks, resolved) with
       | _ :: _, Some (target, sibling') ->
           let opts =
-            Cljs_map.assoc (Cljs_map.dissoc opts placement_ancestors_key) "sibling?" (Wire.Bool sibling')
+            Cljs_map.assoc (Cljs_map.dissoc_list opts placement_metadata_keys) "sibling?" (Wire.Bool sibling')
           in
           Outliner_core.move_blocks_conn conn blocks target
             (Outliner_op.insert_opts_of opts) (block_map_wire opts);

@@ -464,7 +464,7 @@ let on_sibling_side dir comparison =
 
 type sibling_seek = Neighbor of entity_id option | Search_limit
 
-let seek_ordinary_sibling db ~parent_id ~order dir =
+let seek_ordinary_sibling db ~parent_id ~eligible ~order dir =
   let ordered =
     match dir with
     | `Left -> rseek_datoms db Avet ~a:"block/order" ~v:(String order) ()
@@ -484,6 +484,7 @@ let seek_ordinary_sibling db ~parent_id ~order dir =
           | String candidate, _
             when on_sibling_side dir (String.compare candidate order)
                  && (match best with Some (id, _) -> d.e < id | None -> true)
+                 && eligible d.e
                  && Option.is_some
                       (find_datom db Eavt ~e:d.e ~a:"block/parent" ~v:(Ref parent_id) ())
                  && live_order db d.e = Some candidate
@@ -495,16 +496,16 @@ let seek_ordinary_sibling db ~parent_id ~order dir =
 
 (* Global order keys can repeat across parents. Keep the original
    parent-scoped scan when the seek exceeds its budget. *)
-let scan_ordinary_sibling db ~parent_id block_order dir =
+let scan_ordinary_sibling db ~parent_id ~eligible block_order dir =
   Seq.fold_left
     (fun best (d : datom) ->
       let child = d.e in
       match live_order db child with
       | Some order ->
-          let eligible = match block_order with
+          let on_side = match block_order with
             | Some current -> on_sibling_side dir (String.compare order current)
             | None -> dir = `Right in
-          if (not eligible) || non_ordinary_child db child then best
+          if not on_side || not (eligible child) || non_ordinary_child db child then best
           else (
             match best with
             | None -> Some (child, order)
@@ -518,21 +519,20 @@ let scan_ordinary_sibling db ~parent_id block_order dir =
     (datoms db Avet ~a:"block/parent" ~v:(Ref parent_id) ())
   |> Option.map fst
 
+let ordinary_sibling_at db ~parent_id ?(eligible = fun _ -> true) order dir =
+  let neighbor = match order with
+    | Some order -> seek_ordinary_sibling db ~parent_id ~eligible ~order dir
+    | None -> Search_limit in
+  let id = match neighbor with
+    | Neighbor id -> id
+    | Search_limit -> scan_ordinary_sibling db ~parent_id ~eligible order dir in
+  Option.bind id (ent_of_id db)
+
 let ordinary_sibling (block : entity) (dir : [ `Left | `Right ]) : entity option =
   let db = block.db in
   match Seq.uncons (datoms db Eavt ~e:block.id ~a:"block/parent" ()) with
   | Some ({ v = Ref parent_id; _ }, _) ->
-      let block_order = live_order db block.id in
-      let neighbor =
-        match block_order with
-        | Some order -> seek_ordinary_sibling db ~parent_id ~order dir
-        | None -> Search_limit in
-      let id =
-        match neighbor with
-        | Neighbor id -> id
-        | Search_limit -> scan_ordinary_sibling db ~parent_id block_order dir
-      in
-      Option.bind id (ent_of_id db)
+      ordinary_sibling_at db ~parent_id (live_order db block.id) dir
   | _ -> None
 
 (* get-left/right-sibling-for-property-children *)

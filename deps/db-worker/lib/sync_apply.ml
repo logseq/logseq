@@ -2346,20 +2346,23 @@ let enqueue_flush_pending repo (client : Sync_state.client) : unit =
 (* ---- enqueue-local-tx! ---- *)
 
 let placement_ancestors_key = "db-sync/insert-ancestors"
+let placement_sibling_order_key = "db-sync/sibling-order"
+let placement_metadata_keys = [ placement_ancestors_key; placement_sibling_order_key ]
 
 (* Keep placement intent in the same durable row as the edit. The
    authoritative graph can lose the target before a restart or rebase. *)
-let remember_placement_ancestors ~before ~after entry =
+let remember_placement ~before ~after entry =
   match Outliner_op.op_of_entry entry with
   | Some (("insert-blocks" | "move-blocks" | "apply-template") as op, [ source; target; opts ])
     when op = "insert-blocks" || Wire.get "sibling?" opts = Some (Wire.Bool true) ->
-      let ancestors =
-        let find db uuid = Outliner_op.entity_of_uuid db uuid in
+      let target_entity =
         Option.bind (entity_pos_uuid target) (fun uuid ->
-            match find before uuid with
+            match Outliner_op.entity_of_uuid before uuid with
             | Some _ as original -> original
-            | None -> find after uuid)
-        |> Option.map (fun entity ->
+            | None -> Outliner_op.entity_of_uuid after uuid)
+      in
+      let ancestors =
+        Option.map (fun entity ->
             match Ldb.ref_ent entity "block/page" with
             | None -> []
             | Some page ->
@@ -2380,12 +2383,23 @@ let remember_placement_ancestors ~before ~after entry =
                   end
                 in
                 ascend entity [] @ Option.to_list (Db_normalize.entity_block_uuid page))
+          target_entity
       in
       (match ancestors with
        | Some (_ :: _ as anchors) ->
+           let opts = Cljs_map.assoc opts placement_ancestors_key (Wire.Array anchors) in
+           let opts =
+             if Wire.get "sibling?" opts = Some (Wire.Bool true) then
+               match target_entity with
+               | Some entity when not (Ldb.non_ordinary_child entity.db entity.id) ->
+                   (match Ldb.live_order entity.db entity.id with
+                    | Some order -> Cljs_map.assoc opts placement_sibling_order_key (Wire.String order)
+                    | None -> opts)
+               | _ -> opts
+             else opts
+           in
            Outliner_op_construct.op_entry op
-             [ source; target
-             ; Cljs_map.assoc opts placement_ancestors_key (Wire.Array anchors) ]
+             [ source; target; opts ]
        | _ -> entry)
   | _ -> entry
 
@@ -2434,7 +2448,7 @@ and persist_local_tx repo (tx_report : tx_report) normalized reversed
     in
     let forward_ops =
       List.map
-        (remember_placement_ancestors ~before:tx_report.db_before ~after:tx_report.db_after)
+        (remember_placement ~before:tx_report.db_before ~after:tx_report.db_after)
         forward_ops
     in
     let result =

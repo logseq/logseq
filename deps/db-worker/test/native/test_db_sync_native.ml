@@ -18095,16 +18095,18 @@ let test_restart_keeps_insert_ancestor_after_remote_delete ~legacy () =
                   check "insert keeps the offline text"
                     (Ldb.string_value entity "block/title" = Some "Offline insert")))))
 
-let test_move_to_deleted_sibling_across_restart ~restart () =
+let test_move_to_deleted_sibling_across_restart ?(relocate = false) ~restart () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let source = Db_test_util.create_conn_bare () in
-      let from_page = fresh_uuid () and to_page = fresh_uuid () in
+      let from_page = fresh_uuid () and to_page = fresh_uuid () and remote_page = fresh_uuid () in
       let moved = fresh_uuid () and parent = fresh_uuid () and sibling = fresh_uuid () in
       ignore (Datascript.transact_conn_string source (Printf.sprintf
         {|[{:db/id "from" :block/uuid #uuid "%s" :block/name "from" :block/title "From"
              :block/created-at 1 :block/updated-at 1}
             {:db/id "to" :block/uuid #uuid "%s" :block/name "to" :block/title "To"
+             :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/name "remote" :block/title "Remote"
              :block/created-at 1 :block/updated-at 1}
             {:block/uuid #uuid "%s" :block/title "Move me" :block/page "from" :block/parent "from"
              :block/order "a0" :block/created-at 1 :block/updated-at 1}
@@ -18112,7 +18114,7 @@ let test_move_to_deleted_sibling_across_restart ~restart () =
              :block/order "a0" :block/created-at 1 :block/updated-at 1}
             {:block/uuid #uuid "%s" :block/title "Sibling" :block/page "to" :block/parent "parent"
              :block/order "a0" :block/created-at 1 :block/updated-at 1}]|}
-        from_page to_page moved parent sibling));
+        from_page to_page remote_page moved parent sibling));
       mark_graph_remote source;
       let prepare () =
         let display = Option.get (Worker_state.datascript_conn test_repo) in
@@ -18123,8 +18125,8 @@ let test_move_to_deleted_sibling_across_restart ~restart () =
         let server = Option.get (Sync_state.server_conn test_repo) in
         List.iter (server_apply_entry server) entries;
         let current = Option.get (ent_by_block_uuid (Conn.db server) moved) in
-        check "the moved block lands on its intended page"
-          (Option.map ent_block_uuid (Ldb.ref_ent current "block/page") = Some to_page) in
+        Alcotest.(check (option string)) "the moved block lands on its intended page"
+          (Some to_page) (Option.map ent_block_uuid (Ldb.ref_ent current "block/page")) in
       with_journal_files (fun with_dbs ->
           with_dbs (fun sql ops ->
               let conn = persist_journal_test_graph sql source in
@@ -18133,10 +18135,21 @@ let test_move_to_deleted_sibling_across_restart ~restart () =
                   let ent = fun u -> Option.get (ent_by_block_uuid (Conn.db display) u) in
                   move_blocks display [ent moved] (ent sibling) true;
                   check "the ordinary move is queued" (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+                  let client = mk_client () in
+                  let ref_ uuid = block_uuid_lookup (Wire.Uuid uuid) in
+                  let journal t txs = wire_map [ "t", Wire.Int t; "tx",
+                      Wire.String (Transit_codec.to_string (Wire.Array txs)) ] in
+                  if relocate then begin
+                    pull_journal client 1 [ journal 1
+                      [ db_add (ref_ sibling) "block/parent" (ref_ remote_page)
+                      ; db_add (ref_ sibling) "block/page" (ref_ remote_page) ] ];
+                    check "the destination sibling is now on a third page"
+                      (let sibling = Option.get (ent_by_block_uuid (Conn.db conn) sibling) in
+                       Option.map ent_block_uuid (Ldb.ref_ent sibling "block/page") = Some remote_page)
+                  end;
                   let delete u = tx_retract_entity (block_uuid_lookup (Wire.Uuid u)) in
-                  pull_journal (mk_client ()) 1 [ wire_map
-                    [ "t", Wire.Int 1; "tx", Wire.String
-                        (Transit_codec.to_string (Wire.Array [ delete sibling; delete parent ])) ] ];
+                  let t = if relocate then 2 else 1 in
+                  pull_journal client t [ journal t [ delete sibling; delete parent ] ];
                   check "the accepted deletion removes only the destination parent and sibling"
                     (ent_by_block_uuid (Conn.db conn) parent = None
                      && ent_by_block_uuid (Conn.db conn) sibling = None
@@ -18149,6 +18162,48 @@ let test_move_to_deleted_sibling_across_restart ~restart () =
                     check "reopen has lost the volatile ancestor map"
                       (Sync_state.remote_deleted_parent test_repo sibling = None);
                     prepare ()))))
+
+let test_deleted_sibling_keeps_its_recorded_order () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      let page = fresh_uuid () and left = fresh_uuid () and first = fresh_uuid () in
+      let target = fresh_uuid () and right = fresh_uuid () and second = fresh_uuid () in
+      let child uuid title order = Printf.sprintf
+        {|{:block/uuid #uuid "%s" :block/title %S :block/page "page" :block/parent "page"
+            :block/order %S :block/created-at 1 :block/updated-at 1}|} uuid title order in
+      let page_data = Printf.sprintf
+        {|{:db/id "page" :block/uuid #uuid "%s" :block/name "order" :block/title "Order"
+            :block/created-at 1 :block/updated-at 1}|} page in
+      ignore (Datascript.transact_conn_string source ("[" ^ String.concat " "
+        [ page_data; child left "Left" "a0"; child first "First moved" "a1";
+          child target "Target" "a2"; child right "Right" "a3";
+          child second "Second moved" "a4" ] ^ "]"));
+      mark_graph_remote source;
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let ent id = Option.get (ent_by_block_uuid (Conn.db display) id) in
+                  move_blocks display [ ent first; ent second ] (ent target) true;
+                  let delete = tx_retract_entity (block_uuid_lookup (Wire.Uuid target)) in
+                  pull_journal (mk_client ()) 1 [ wire_map [ "t", Wire.Int 1; "tx",
+                    Wire.String (Transit_codec.to_string (Wire.Array [ delete ])) ] ]));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let pending = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
+                  check "the move resolves after its target disappeared and the replica reopened"
+                    (Sync_replay.rebase_pending_entry test_repo conn pending);
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                    (Some display) (Sync_apply.pending_tx_rows test_repo ()) in
+                  check "the resolved move can upload" (List.length entries = 1 && dropped = []);
+                  List.iter (server_apply_entry conn) entries;
+                  let page = Option.get (ent_by_block_uuid (Conn.db conn) page) in
+                  Alcotest.(check (list string)) "the moved blocks stay between the surviving neighbors"
+                    [ left; first; second; right ] (Ldb.get_children page |> List.map ent_block_uuid)))))
 
 let test_template_after_concurrent_delete ~delete_template () =
   preserve_state (fun () ->
@@ -18703,6 +18758,12 @@ let () =
             (test_move_to_deleted_sibling_across_restart ~restart:false)
         ; Alcotest.test_case "move-deleted-sibling-after-restart" `Quick
             (test_move_to_deleted_sibling_across_restart ~restart:true)
+        ; Alcotest.test_case "move-relocated-deleted-sibling-with-memory" `Quick
+            (test_move_to_deleted_sibling_across_restart ~relocate:true ~restart:false)
+        ; Alcotest.test_case "move-relocated-deleted-sibling-after-restart" `Quick
+            (test_move_to_deleted_sibling_across_restart ~relocate:true ~restart:true)
+        ; Alcotest.test_case "move-deleted-sibling-keeps-recorded-order" `Quick
+            test_deleted_sibling_keeps_its_recorded_order
         ; Alcotest.test_case "template-deleted-destination-after-restart" `Quick
             (test_template_after_concurrent_delete ~delete_template:false)
         ; Alcotest.test_case "template-deleted-source-with-captured-copy" `Quick

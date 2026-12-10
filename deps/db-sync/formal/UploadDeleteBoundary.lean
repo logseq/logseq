@@ -141,8 +141,7 @@ theorem confirmed_chain_recovers_the_insert_anchor :
     resolveAncestor [0] (rememberedParent display confirmed) 3 2 = some 0 := by decide
 
 /- Pending inserts keep their originally observed ancestors, ordered
-   nearest first. This fallback applies when the target and the volatile
-   before-images have disappeared. -/
+   nearest first. The recorded placement governs after the target is gone. -/
 def recordedInsertParent (live ancestors : Blocks) : Option Nat :=
   ancestors.find? live.contains
 
@@ -237,6 +236,34 @@ theorem recorded_move_requires_only_live_blocks (live : Blocks) (source : Nat)
 
 theorem cross_page_move_preserves_placement_after_reopen :
     recordedMove [0, 1, 2] 2 [3, 1] = some { requires := [2, 1] } := by decide
+
+def deletedTargetPlacement (live ancestors : Blocks) (beforeImage : Option Nat) : Option Nat :=
+  match ancestors with
+  | [] => beforeImage
+  | _ :: _ => recordedInsertParent live ancestors
+
+theorem a_queued_placement_is_independent_of_reopen
+    (live tail : Blocks) (parent : Nat) (beforeReopen afterReopen : Option Nat) :
+    deletedTargetPlacement live (parent :: tail) beforeReopen =
+      deletedTargetPlacement live (parent :: tail) afterReopen := by
+  rfl
+
+theorem a_relocated_and_deleted_sibling_keeps_the_original_page :
+    deletedTargetPlacement [0, 1, 2] [3, 1] (some 0) = some 1 ∧
+      deletedTargetPlacement [0, 1, 2] [3, 1] none = some 1 := by decide
+
+/- The worker searches the original parent's children from the recorded
+   order toward the left, excluding the blocks being moved. -/
+def recordedLeftSibling (orderedChildren : List (Nat × Nat))
+    (moved : Blocks) (order : Nat) : Option (Nat × Nat) :=
+  orderedChildren.find? (fun child => decide (child.2 < order) && !moved.contains child.1)
+
+theorem recorded_left_sibling_precedes_the_anchor_and_is_not_moved
+    (children : List (Nat × Nat)) (moved : Blocks) (order : Nat) (sibling : Nat × Nat)
+    (chosen : recordedLeftSibling children moved order = some sibling) :
+    sibling.2 < order ∧ moved.contains sibling.1 = false := by
+  unfold recordedLeftSibling at chosen
+  simpa [Bool.and_eq_true] using List.find?_some chosen
 
 def recordedTemplateCopy (live ancestors copied : Blocks) : Option Entry :=
   (recordedInsertParent live ancestors).map (fun parent =>
