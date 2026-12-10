@@ -286,3 +286,12 @@ let personal_access_token_by_hash store token_hash =
   match Js.undefinedToOption (Sqlite.get1 statement token_hash) with
   | Some row -> Some (row_pat row)
   | None -> None
+
+let graph_member_public_keys store graph_id =
+  let statement =
+    Sqlite.prepare store.db
+      "select k.user_id, k.public_key from graph_members m join user_rsa_keys k on k.user_id = m.user_id where m.graph_id = ?"
+  in
+  Sqlite.all1 statement graph_id
+  |> Array.to_list
+  |> List.map (fun row -> Sqlite.row_string row "user_id", Sqlite.row_string row "public_key")

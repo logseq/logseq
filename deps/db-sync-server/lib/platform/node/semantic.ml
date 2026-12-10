@@ -1,5 +1,7 @@
 open Datascript
 
+module Transit = Transit_melange.Transit.Json
+
 let json_string value =
   let buffer = Buffer.create (String.length value + 8) in
   Buffer.add_char buffer '"';
@@ -1019,6 +1021,47 @@ let asset_link_json db graph_id asset origin =
      | _ -> None)
   | _ -> None
 
+let valid_text_array object_ =
+  match Js.Dict.get object_ "texts" with
+  | Some value ->
+    (match Js.Json.decodeArray value with
+     | Some values when Array.length values > 0 && Array.length values <= 100 ->
+       let texts = Array.to_list values |> List.filter_map Js.Json.decodeString in
+       if List.length texts = Array.length values then Some texts else None
+     | _ -> None)
+  | None -> None
+
+let aes_key_of_base64 value =
+  let key = Node_buffer.from_base64_string value in
+  if Node_buffer.length key = 32 then Some key else None
+
+let encrypt_text key text =
+  let iv = Node_crypto.random_bytes (Node_crypto.require_crypto "crypto") 12 in
+  let plaintext = Node_buffer.from_string (Transit.to_string ~mode:Transit.Normal (Transit.String text)) in
+  let encrypted = Node_crypto.aes_gcm_encrypt key iv plaintext in
+  Transit.to_string ~mode:Transit.Normal
+    (Transit.Array
+       [ Transit.Binary (Node_buffer.to_binary_string iv)
+       ; Transit.Binary (Node_buffer.to_binary_string encrypted)
+       ])
+
+let decrypt_text key value =
+  match Transit.of_string value with
+  | Transit.Array [ Transit.Binary iv_binary; Transit.Binary encrypted_binary ] ->
+    let iv = Node_buffer.from_binary_string iv_binary in
+    let encrypted = Node_buffer.from_binary_string encrypted_binary in
+    if Node_buffer.length iv <> 12 || Node_buffer.length encrypted < 16 then None
+    else
+      (try
+         let plaintext = Node_crypto.aes_gcm_decrypt key iv encrypted in
+         match Transit.of_string (Node_buffer.to_string plaintext) with
+         | Transit.String text -> Some text
+         | _ -> None
+       with _ -> None)
+  | _ -> None
+
+let texts_json texts = "{\"texts\":" ^ json_list (List.map json_string texts) ^ "}"
+
 let object_string_array object_ key =
   match Js.Dict.get object_ key with
   | Some value ->
@@ -1029,7 +1072,7 @@ let object_string_array object_ key =
      | None -> None)
   | None -> None
 
-let handle_graph_requests asset_store store conn broadcast claims graph_id segments target request =
+let handle_graph_requests asset_store store conn broadcast claims graph_id graph_e2ee segments target request =
   let db = Datascript.conn_db conn in
   let require_uuid value =
     match lookup_uuid db value with
@@ -1250,6 +1293,34 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id segme
            | _ -> error_response 400 "invalid batch property entry")
         | None -> error_response 400 "invalid batch property entry")
      | None -> error_response 400 "invalid body")
+  | "POST", [ "e2ee"; "encrypt" ] ->
+    if not graph_e2ee then error_response 400 "operation requires an E2EE graph" else
+    (match object_of_body request with
+     | Some object_ ->
+       (match valid_text_array object_, object_string object_ "key" with
+        | None, _ -> error_response 400 "invalid texts"
+        | _, None -> error_response 400 "invalid key"
+        | Some texts, Some key_value ->
+          (match aes_key_of_base64 key_value with
+           | None -> error_response 400 "key must be a 256-bit graph AES key"
+           | Some key ->
+             (try response 200 (texts_json (List.map (encrypt_text key) texts))
+              with error -> error_response 400 (Printexc.to_string error))))
+     | None -> error_response 400 "invalid texts")
+  | "POST", [ "e2ee"; "decrypt" ] ->
+    if not graph_e2ee then error_response 400 "operation requires an E2EE graph" else
+    (match object_of_body request with
+     | Some object_ ->
+       (match valid_text_array object_, object_string object_ "key" with
+        | None, _ | _, None -> error_response 400 "invalid key or texts"
+        | Some texts, Some key_value ->
+          (match aes_key_of_base64 key_value with
+           | None -> error_response 400 "decrypt failed"
+           | Some key ->
+             let decrypted = List.map (decrypt_text key) texts in
+             if List.exists Option.is_none decrypted then error_response 400 "decrypt failed"
+             else response 200 (texts_json (List.filter_map (fun value -> value) decrypted))))
+     | None -> error_response 400 "invalid key or texts")
   | "POST", [ "capture" ] ->
     (match object_of_body request with
      | Some object_ ->
@@ -1566,7 +1637,7 @@ let percent_decode value =
 
 let path_segments path = String.split_on_char '/' path |> List.filter (fun value -> value <> "") |> List.map percent_decode
 
-let handle asset_store store conn broadcast claims graph_id target request =
+let handle asset_store store conn broadcast claims graph_id graph_e2ee target request =
   let path = match String.index_opt target '?' with Some index -> String.sub target 0 index | None -> target in
   match path_segments path with
   | "api" :: "v1" :: "graphs" :: rest ->
@@ -1580,6 +1651,6 @@ let handle asset_store store conn broadcast claims graph_id target request =
     else
       (match rest with
        | request_graph_id :: segments when request_graph_id = graph_id ->
-         handle_graph_requests asset_store store conn broadcast claims graph_id segments target request
+         handle_graph_requests asset_store store conn broadcast claims graph_id graph_e2ee segments target request
        | _ -> None)
   | _ -> None

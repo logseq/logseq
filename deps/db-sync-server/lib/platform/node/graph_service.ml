@@ -1186,10 +1186,19 @@ let handle_semantic_surface registry request =
          else if not (Index_store.has_access registry.index_store graph_id user_id) then
            Some (error_response 403 "forbidden")
          else begin
+           match parts, request.http_method with
+           | [ "api"; "v1"; "graphs"; graph_id'; "e2ee"; "public-keys" ], "GET" when graph_id' = graph_id ->
+             if not (Index_store.graph_e2ee registry.index_store graph_id) then Some (error_response 400 "operation requires an E2EE graph")
+             else
+               let key_json (user_id, public_key) =
+                 "{\"user-id\":" ^ json_string user_id ^ ",\"public-key\":" ^ json_string public_key ^ "}"
+               in
+               Some (json_response 200 ("{\"keys\":[" ^ String.concat "," (List.map key_json (Index_store.graph_member_public_keys registry.index_store graph_id)) ^ "]}"))
+           | _ ->
            let graph = get_or_create registry graph_id in
            let conn = Graph_store.conn graph.store in
            let broadcast () = broadcast_changed registry graph in
-           Semantic.handle registry.asset_store graph.store conn broadcast claims graph_id request.Node_http.target request
+           Semantic.handle registry.asset_store graph.store conn broadcast claims graph_id (Index_store.graph_e2ee registry.index_store graph_id) request.Node_http.target request
          end
        | _ -> Some not_found)
     | Some _ -> Some (error_response 401 "unauthorized")
