@@ -290,6 +290,15 @@ let recorded_placement db opts =
            | _ -> None)
        | _ -> None)
 
+let replaced_target_deleted ~repo db target_id opts =
+  Outliner_op.opt_bool opts "replace-empty-target?"
+  && Option.exists (fun uuid ->
+      (* The confirmed graph distinguishes a remote delete from an
+         outbox operation that only hides the target in the editor. *)
+      let missing db = Outliner_op.entity_of_uuid db uuid = None in
+      missing db && Option.exists (fun base -> missing (Conn.db base)) (Sync_state.server_conn repo))
+    (tx_item_block_uuid db target_id)
+
 let rebase_resolve_target_and_sibling ~page_root_fallback ~(repo : string)
     ~opts (current_db : db) (rebase_db_before : db option)
     (target_id : Wire.t) (sibling : bool) : (entity * bool) option =
@@ -575,6 +584,12 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
   | "insert-blocks", [ blocks; target_id; opts ] ->
       let opts = opts_wire_map opts in
       let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
+      let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
+      let blocks = tx_items_of blocks in
+      let blocks = match blocks with
+        | _ :: copies when replacement_deleted -> copies
+        | _ -> blocks
+      in
       let resolved =
         rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
           target_id ~page_root_fallback:true sibling
@@ -582,13 +597,14 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       (match resolved with
        | Some (target, sibling') -> (
            let blocks' =
-             tx_items_of blocks
+             blocks
              |> List.map (fun b ->
                     Sync_deps.require
                       "rewrite_block_title_with_retracted_refs"
                       Sync_deps.rewrite_block_title_with_retracted_refs db b)
            in
            match blocks' with
+           | [] when replacement_deleted -> None
            | [] ->
                invalid_rebase_op (Wire.keyword op)
                  (Wire.Map [ Wire.keyword "args", Wire.Array args ])
@@ -596,6 +612,10 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
                let opts' =
                  Cljs_map.assoc (Cljs_map.dissoc opts placement_ancestors_key)
                    "sibling?" (Wire.Bool sibling')
+               in
+               let opts' =
+                 if replacement_deleted then Cljs_map.assoc opts' "replace-empty-target?" (Wire.Bool false)
+                 else opts'
                in
                ignore
                  (Outliner_core.insert_blocks_conn conn
@@ -611,15 +631,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       let opts = opts_wire_map opts in
       let sibling = Outliner_op.opt_bool opts "sibling?" in
       let replace_empty = Outliner_op.opt_bool opts "replace-empty-target?" in
-      let replacement_deleted =
-        replace_empty
-        && Option.exists (fun uuid ->
-            (* The confirmed graph distinguishes a remote delete from an
-               outbox operation that only hides the target in the editor. *)
-            let missing db = Outliner_op.entity_of_uuid db uuid = None in
-            missing db && Option.exists (fun base -> missing (Conn.db base)) (Sync_state.server_conn repo))
-          (tx_item_block_uuid db target_id)
-      in
+      let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
       let placement_opts =
         if replace_empty && not replacement_deleted then Cljs_map.dissoc opts placement_ancestors_key
         else opts

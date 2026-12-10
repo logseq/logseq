@@ -284,6 +284,17 @@ theorem replacement_does_not_overwrite_its_fallback
       some (none, { requires := [destination], creates := copied }) := by
   simp [replayTemplateReplacement, recordedTemplateCopy, deleted, placed]
 
+theorem paste_replays_only_independent_copies
+    (live ancestors copied : Blocks) (target destination : Nat)
+    (deleted : target ∉ live)
+    (placed : recordedInsertParent live ancestors = some destination)
+    (independent : target ∉ copied) :
+    ∃ entry, replayTemplateReplacement live target ancestors copied = some (none, entry) ∧
+      target ∉ entry.creates := by
+  exact ⟨{ requires := [destination], creates := copied },
+    replacement_does_not_overwrite_its_fallback live ancestors copied target destination deleted placed,
+    independent⟩
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor

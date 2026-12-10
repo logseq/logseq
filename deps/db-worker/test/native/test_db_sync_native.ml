@@ -18094,7 +18094,7 @@ let test_template_after_concurrent_delete ~delete_template () =
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) prepare)))
 
-let test_template_replacement_after_remote_delete ?(delete_template = false) ~restart () =
+let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = false) ~restart () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let template, first, child, sibling, target, _, source, _ =
@@ -18117,6 +18117,8 @@ let test_template_replacement_after_remote_delete ?(delete_template = false) ~re
         let confirmed_page = Option.get (ent_by_block_uuid (Conn.db confirmed) page) in
         check "fallback placement preserves the destination page title"
           (Ldb.string_value confirmed_page "block/title" = page_title);
+        check "only a surviving original source has the replacement text"
+          (count_blocks_by_title confirmed "1" = if delete_template then 0 else 1);
         check "the surviving page gives the other copied blocks a valid placement"
           (List.length entries = 1 && dropped = []);
         List.iter
@@ -18132,12 +18134,20 @@ let test_template_replacement_after_remote_delete ?(delete_template = false) ~re
               let conn = persist_journal_test_graph sql source in
               with_datascript_conns conn (Some ops) (fun () ->
                   let display = Option.get (Worker_state.datascript_conn test_repo) in
-                  ignore (apply_template_to_empty_target display template target);
+                  if paste then begin
+                    let copied = Outliner_op.template_children_blocks (Conn.db display) (Wire.Uuid template)
+                      |> List.map Block_map.to_transit in
+                    ignore (apply_ops display
+                      [ Wire.Array [ kw "insert-blocks"; Wire.Array
+                          [ Wire.Array copied; Wire.Uuid target
+                          ; wire_map ["sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true] ] ] ]
+                      local_tx_meta)
+                  end else ignore (apply_template_to_empty_target display template target);
                   let filled = Option.get (ent_by_block_uuid (Conn.db display) target) in
-                  check "the first template block replaces the existing empty block"
+                  check "the first copied block fills the existing empty block"
                     (Ldb.string_value filled "block/title" = Some "1");
                   let pending = Sync_apply.pending_tx_rows test_repo () in
-                  check "only the template application is pending" (List.length pending = 1);
+                  check "only the replacement is pending" (List.length pending = 1);
                   let pending = List.hd pending in
                   let datoms = Sync_apply.tx_items_of pending.tx in
                   copies :=
@@ -18442,11 +18452,13 @@ let () =
         ; Alcotest.test_case "template-deleted-source-with-captured-copy" `Quick
             (test_template_after_concurrent_delete ~delete_template:true)
         ; Alcotest.test_case "template-replacement-after-remote-delete" `Quick
-            (test_template_replacement_after_remote_delete ~restart:false)
+            (test_replacement_after_remote_delete ~restart:false)
         ; Alcotest.test_case "template-replacement-after-remote-delete-and-restart" `Quick
-            (test_template_replacement_after_remote_delete ~restart:true)
+            (test_replacement_after_remote_delete ~restart:true)
         ; Alcotest.test_case "template-replacement-after-both-source-and-target-deleted" `Quick
-            (test_template_replacement_after_remote_delete ~delete_template:true ~restart:true)
+            (test_replacement_after_remote_delete ~delete_template:true ~restart:true)
+        ; Alcotest.test_case "ordinary-paste-after-replaced-target-deleted" `Quick
+            (test_replacement_after_remote_delete ~paste:true ~restart:true)
         ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
             test_logical_outdent_after_remote_parent_move
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick
