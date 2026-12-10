@@ -392,14 +392,42 @@ let small_int value =
   then Transit.Int (Int64.to_int value)
   else Transit.Int64 value
 
-let rec transit_of_entity_ref = function
+type map_order = string list * string list
+
+let value_key_name = function
+  | String value | Keyword value | Symbol value -> Some value
+  | _ -> None
+
+let ordered_map_entries map_orders entries =
+  let named = List.map (fun (key, value) -> value_key_name key, (key, value)) entries in
+  if List.exists (fun (name, _) -> name = None) named then entries
+  else
+    let names = List.filter_map fst named in
+    let sorted_names = List.sort_uniq compare names in
+    if List.length sorted_names <> List.length names then entries
+    else
+      match List.find_opt (fun (signature, _) -> signature = sorted_names) map_orders with
+      | None -> entries
+      | Some (_, original_order) ->
+        let position name =
+          let rec loop index = function
+            | [] -> List.length original_order
+            | value :: rest -> if value = name then index else loop (index + 1) rest
+          in
+          loop 0 original_order
+        in
+        named
+        |> List.stable_sort (fun (left, _) (right, _) -> compare (position (Option.get left)) (position (Option.get right)))
+        |> List.map snd
+
+let rec transit_of_entity_ref map_orders = function
   | Entity_id eid -> Transit.Int eid
   | Temp_id value -> Transit.String value
   | CurrentTx -> Transit.Keyword "db/current-tx"
   | Ident ident -> Transit.Keyword ident
-  | Lookup_ref (attr, value) -> Transit.Array [ Transit.Keyword attr; transit_of_value value ]
+  | Lookup_ref (attr, value) -> Transit.Array [ Transit.Keyword attr; transit_of_value map_orders value ]
 
-and transit_of_value = function
+and transit_of_value map_orders = function
   | Nil -> Transit.Null
   | Int64 value -> small_int value
   | Float value -> Transit.Float value
@@ -411,30 +439,30 @@ and transit_of_value = function
   | Instant value -> Transit.Date value
   | Regex value -> Transit.Tagged ("regex", Transit.String value)
   | Ref value -> Transit.Int value
-  | Ref_to entity -> transit_of_entity_ref entity
-  | List values -> Transit.List (List.map transit_of_value values)
-  | Vector values -> Transit.Array (List.map transit_of_value values)
-  | Set values -> Transit.Set (List.map transit_of_value values)
+  | Ref_to entity -> transit_of_entity_ref map_orders entity
+  | List values -> Transit.List (List.map (transit_of_value map_orders) values)
+  | Vector values -> Transit.Array (List.map (transit_of_value map_orders) values)
+  | Set values -> Transit.Set (List.map (transit_of_value map_orders) values)
   | Map entries ->
-    Transit.Map (List.map (fun (key, value) -> transit_of_value key, transit_of_value value) entries)
+    Transit.Map (List.map (fun (key, value) -> transit_of_value map_orders key, transit_of_value map_orders value) (ordered_map_entries map_orders entries))
   | Tuple values ->
     Transit.Array
-      (List.map (function Some value -> transit_of_value value | None -> Transit.Null) values)
+      (List.map (function Some value -> transit_of_value map_orders value | None -> Transit.Null) values)
   | TxRef -> Transit.Keyword "db/current-tx"
 
-let transit_of_item = function
+let transit_of_item map_orders = function
   | Datom_item { added; entity; attr; value; tx } ->
     Transit.Array
       [ Transit.Keyword (if added then "db/add" else "db/retract")
-      ; transit_of_entity_ref entity
+      ; transit_of_entity_ref map_orders entity
       ; Transit.Keyword attr
-      ; transit_of_value value
+      ; transit_of_value map_orders value
       ; Transit.Int tx
       ]
   | Retract_entity_item entity ->
-    Transit.Array [ Transit.Keyword "db/retractEntity"; transit_of_entity_ref entity ]
+    Transit.Array [ Transit.Keyword "db/retractEntity"; transit_of_entity_ref map_orders entity ]
 
-let encode items =
+let encode ?(map_orders=[]) items =
   items
-  |> List.map transit_of_item
+  |> List.map (transit_of_item map_orders)
   |> fun values -> Transit.to_string ~mode:Transit.Normal (Transit.Array values)

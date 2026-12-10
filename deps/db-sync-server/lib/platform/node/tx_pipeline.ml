@@ -35,14 +35,14 @@ let confirm_empty_tx store (entry : Tx_payload.tx_entry) =
     Graph_store.set_t store new_t;
     true
 
-let append_report ?(update_checksum=true) store (entry : Tx_payload.tx_entry) (report : Datascript.tx_report) =
+let append_report ?(update_checksum=true) ?(map_orders=[]) store (entry : Tx_payload.tx_entry) (report : Datascript.tx_report) =
   if report.tx_data = [] then confirm_empty_tx store entry
   else begin
     let new_t = Graph_store.get_t store + 1 in
     let normalized_data = Tx_normalize.normalize report.db_after report.db_before report.tx_data in
     Graph_store.append_tx store
       ~t:new_t
-      ~tx:(Tx_normalize.encode normalized_data)
+      ~tx:(Tx_normalize.encode ~map_orders normalized_data)
       ~created_at:(now_ms ())
       ~outliner_op:entry.outliner_op
       ~tx_id:entry.tx_id;
@@ -119,7 +119,7 @@ let validate_page_parent (report : Datascript.tx_report) =
   in
   if bad then failwith "Page can't have block as parent"
 
-let apply_tx_ops store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops =
+let apply_tx_ops ?(map_orders=[]) store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops =
   Node_sqlite.exec store.Graph_store.db "begin immediate";
   try
     let tx_ops = Tx_sanitize.sanitize db_before input_tx_ops ~outliner_op:entry.outliner_op |> remove_temp_block_data in
@@ -140,7 +140,7 @@ let apply_tx_ops store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops
             let report = Datascript.transact_conn conn chunk in
             validate_page_parent report;
             logical_tx_data := !logical_tx_data @ report.tx_data;
-            ignore (append_report ~update_checksum:false store entry report)
+            ignore (append_report ~update_checksum:false ~map_orders store entry report)
           in
           List.iter apply_chunk (Tx_chunk.chunks db_before entry.outliner_op tx_ops);
           let checksum_items = Checksum.items_of_datoms !logical_tx_data in
@@ -152,7 +152,7 @@ let apply_tx_ops store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops
         end else begin
           let report = Datascript.transact_conn conn tx_ops in
           validate_page_parent report;
-          append_report store entry report
+          append_report ~map_orders store entry report
         end
       end
     in
@@ -179,7 +179,7 @@ let apply_tx_ops store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops
 let apply_entry store conn (entry : Tx_payload.tx_entry) =
   let db_before = Datascript.conn_db conn in
   let input_tx_ops = Tx_payload.tx_ops_of_transit entry.tx in
-  apply_tx_ops store conn entry db_before input_tx_ops
+  apply_tx_ops ~map_orders:(Tx_payload.map_orders_of_transit entry.tx) store conn entry db_before input_tx_ops
 
 let apply_entries store entries =
   let conn = Graph_store.conn store in

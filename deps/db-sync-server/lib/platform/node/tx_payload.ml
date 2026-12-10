@@ -75,6 +75,33 @@ let strip_explicit_tx_metadata form =
   | Datascript.QueryFormList entries -> Datascript.QueryFormList (List.map strip_entry entries)
   | _ -> form
 
+let transit_key_name = function
+  | Transit.String value | Transit.Keyword value | Transit.Symbol value -> Some value
+  | _ -> None
+
+let rec collect_map_orders acc value =
+  match value with
+  | Transit.Map entries ->
+    let names = List.map (fun (key, _) -> transit_key_name key) entries in
+    let acc =
+      if List.exists Option.is_none names then acc
+      else
+        let names = List.filter_map (fun value -> value) names in
+        let signature = List.sort_uniq compare names in
+        if List.length signature <> List.length names || List.exists (fun (known, _) -> known = signature) acc then acc
+        else acc @ [ signature, names ]
+    in
+    List.fold_left (fun acc (key, value) -> collect_map_orders (collect_map_orders acc key) value) acc entries
+  | Transit.Array values | Transit.List values | Transit.Set values ->
+    List.fold_left collect_map_orders acc values
+  | Transit.Tagged (_, value) -> collect_map_orders acc value
+  | Transit.Null | Transit.Bool _ | Transit.Int _ | Transit.Int64 _ | Transit.Float _ | Transit.String _
+  | Transit.Keyword _ | Transit.Symbol _ | Transit.Big_int _ | Transit.Big_decimal _ | Transit.Date _
+  | Transit.Uuid _ | Transit.Binary _ | Transit.Uri _ -> acc
+
+let map_orders_of_transit text =
+  try collect_map_orders [] (Transit.of_string text) with _ -> []
+
 let tx_ops_of_transit text =
   text
   |> Transit.of_string
