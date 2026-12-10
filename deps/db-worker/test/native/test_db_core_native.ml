@@ -3634,6 +3634,31 @@ let test_worker_export_replaces_block_refs () =
        true
      with _ -> false)
 
+let test_worker_export_image_asset_markdown () =
+  let conn = Sqlite_export.create_conn () in
+  let asset_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
+            {:db/id -2 :block/title \"caption\" :block/uuid #uuid \"%s\" :block/page -1 :block/parent -1 :block/order \"a\" :logseq.property.asset/type \"png\"}]"
+          asset_uuid));
+  let result =
+    Worker_export.export_blocks_as_format (db_of conn) (Uuid asset_uuid)
+      (Keyword "markdown")
+      (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
+      (Map [])
+  in
+  check "image asset export keeps a local markdown asset link"
+    (try
+       ignore
+         (Str.search_forward
+            (Str.regexp_string
+               (Printf.sprintf "![caption](../assets/%s.png)" asset_uuid))
+            result 0);
+       true
+     with Not_found -> false)
+
 let test_worker_export_separates_math_from_next_block () =
   let resolvers =
     { Export_common_impl.block_ast = (fun _ -> [])
@@ -4038,6 +4063,8 @@ let cases =
   ; Alcotest.test_case "close-other-dbs-clears-test" `Quick test_close_other_dbs_clears
   ; Alcotest.test_case "worker-export-replaces-block-refs-with-worker-db-test" `Quick
       test_worker_export_replaces_block_refs
+  ; Alcotest.test_case "worker-export-image-asset-markdown-test" `Quick
+      test_worker_export_image_asset_markdown
   ; Alcotest.test_case "epoch-ms-value-of-transit-stays-numeric-test" `Quick
       test_epoch_ms_value_of_transit_stays_numeric
   ; Alcotest.test_case "date-ms-transit-decodes-to-instant-test" `Quick
