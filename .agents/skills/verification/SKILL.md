@@ -24,6 +24,8 @@ Use `lake env lean <file>` in the configured Lake project. For Veil commands and
 
 ## Report the evidence
 
+Record the discovery source when a bug is confirmed. In the PR or audit log, link the first failing evidence, the runtime regression, and the fix commit. Use **Veil first** when a model-check trace surfaced the bug before runtime reproduction, **Lean first** when a checked Lean counterexample did, and **implementation first** when code inspection or runtime reproduction surfaced it first. Record any later formal checks separately. Use **unknown** when the order cannot be verified.
+
 Report the failing schedule, the fix, the passing runtime regression, and the property each formal check establishes. Give the model-check bounds and relevant assumptions. A Lean proof covers the modeled transitions. Coverage of the implementation depends on the action mapping and runtime evidence.
 
 For replication work, useful properties include exact journal prefix coverage, delete-versus-offline-edit semantics, and checksum parity at the same applied cursor. Check each supported mode and distinguish logical checksum parity from byte-for-byte equality where appropriate.
