@@ -39,10 +39,13 @@ let () =
   (match jwks_url with
    | Some url -> Logseq_db_sync_server_node.Auth.start_jwks_refresh url
    | None -> ());
+  (* the cljs node adapter hard-sets DB_SYNC_SNAPSHOT_STREAM_GZIP=false to
+     avoid browser/adapter content-encoding mismatches, so gzip is off unless
+     explicitly enabled; the accepted values mirror the worker's parsing. *)
   let snapshot_gzip =
     match Sys.getenv_opt "DB_SYNC_SNAPSHOT_STREAM_GZIP" with
-    | Some ("false" | "0") -> false
-    | _ -> true
+    | None -> false
+    | Some value -> not (List.mem (String.lowercase_ascii value) [ "false"; "0"; "off"; "no" ])
   in
   let registry =
     Logseq_db_sync_server_node.Graph_service.make_registry
