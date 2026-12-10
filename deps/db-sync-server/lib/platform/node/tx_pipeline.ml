@@ -221,10 +221,16 @@ let apply_entries store entries =
               })
        | error ->
          let message = Printexc.to_string error in
+         let retryable =
+           (match error with
+            | Payload_decode_failed _ -> false
+            | _ -> true)
+           && not (missing_entity_error message)
+         in
          raise
            (Tx_apply_failed
               { message
-              ; retryable = not (missing_entity_error message)
+              ; retryable
               ; failed_tx_id = entry.tx_id
               ; successful_tx_ids = List.rev successful
               ; missing_block_uuids = []

@@ -1237,9 +1237,26 @@ let e2ee_write_valid segments target request =
      | None -> false)
   | _ -> true
 
+type aes_key_decode =
+  | Aes_key of Node_buffer.t
+  | Aes_key_wrong_length
+  | Aes_key_invalid_base64
+
 let aes_key_of_base64 value =
-  let key = Node_buffer.from_base64_string value in
-  if Node_buffer.length key = 32 then Some key else None
+  let valid_base64 =
+    String.length value mod 4 = 0
+    && String.for_all
+         (fun c ->
+           (c >= 'A' && c <= 'Z')
+           || (c >= 'a' && c <= 'z')
+           || (c >= '0' && c <= '9')
+           || c = '+' || c = '/' || c = '=')
+         value
+  in
+  if not valid_base64 then Aes_key_invalid_base64
+  else
+    let key = Node_buffer.from_base64_string value in
+    if Node_buffer.length key = 32 then Aes_key key else Aes_key_wrong_length
 
 let encrypt_text key text =
   let iv = Node_crypto.random_bytes (Node_crypto.require_crypto "crypto") 12 in
@@ -1252,7 +1269,10 @@ let encrypt_text key text =
        ])
 
 let decrypt_text key value =
-  match Transit.of_string value with
+  match (try Some (Transit.of_string value) with _ -> None) with
+  | None -> None
+  | Some decrypted_value ->
+  match decrypted_value with
   | Transit.Array [ Transit.Binary iv_binary; Transit.Binary encrypted_binary ] ->
     let iv = Node_buffer.from_binary_string iv_binary in
     let encrypted = Node_buffer.from_binary_string encrypted_binary in
@@ -1509,8 +1529,9 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
         | _, None -> error_response 400 "invalid key"
         | Some texts, Some key_value ->
           (match aes_key_of_base64 key_value with
-           | None -> error_response 400 "key must be a 256-bit graph AES key"
-           | Some key ->
+           | Aes_key_invalid_base64 -> error_response 400 "The string to be decoded is not correctly encoded."
+           | Aes_key_wrong_length -> error_response 400 "key must be a 256-bit graph AES key"
+           | Aes_key key ->
              (try response 200 (texts_json (List.map (encrypt_text key) texts))
               with error -> error_response 400 (Printexc.to_string error))))
      | None -> error_response 400 "invalid texts")
@@ -1522,8 +1543,8 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
         | None, _ | _, None -> error_response 400 "invalid key or texts"
         | Some texts, Some key_value ->
           (match aes_key_of_base64 key_value with
-           | None -> error_response 400 "decrypt failed"
-           | Some key ->
+           | Aes_key_invalid_base64 | Aes_key_wrong_length -> error_response 400 "decrypt failed"
+           | Aes_key key ->
              let decrypted = List.map (decrypt_text key) texts in
              if List.exists Option.is_none decrypted then error_response 400 "decrypt failed"
              else response 200 (texts_json (List.filter_map (fun value -> value) decrypted))))

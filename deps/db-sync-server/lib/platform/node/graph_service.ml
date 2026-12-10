@@ -933,7 +933,10 @@ let handle_graphs_index registry request parts =
     end
   | "GET", [ "e2ee"; "user-keys" ], Some user_id ->
     let public_key, encrypted_private_key = Index_store.rsa_key_pair registry.index_store user_id in
-    json_response 200 (key_pair_json public_key encrypted_private_key)
+    (* upstream answers an empty object when the user has no key pair yet *)
+    (match public_key, encrypted_private_key with
+     | None, None -> json_response 200 "{}"
+     | _ -> json_response 200 (key_pair_json public_key encrypted_private_key))
   | "POST", [ "e2ee"; "user-keys" ], Some user_id ->
     (match body_json request with
      | None -> bad_request "missing body"
