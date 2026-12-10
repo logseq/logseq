@@ -75,9 +75,13 @@
     :else nil))
 
 (defn- block-subtree
+  "The block plus its content descendants — the walk stops at nested pages:
+   a nested page is its own page (detached at recycle time, never swallowed
+   into the recycle cascade) and its content is not part of the enclosing
+   block's subtree."
   [db block]
   (let [ids (cons (:db/id block)
-                  (common-initial-data/get-block-full-children-ids db (:db/id block)))]
+                  (:content-ids (common-initial-data/get-block-content-children-ids db (:db/id block))))]
     (keep #(d/entity db %) ids)))
 
 (defn- block-children
@@ -150,8 +154,17 @@
                  subtree-page-tx (map (fn [node]
                                         {:db/id (:db/id node)
                                          :block/page page-id})
-                                      subtree)]
-             [(into txs (cons root-tx (rest subtree-page-tx))) order]))
+                                      subtree)
+                 ;; nested pages inside the recycled subtree are DETACHED
+                 ;; (parent/order/page retracted, the page entity survives
+                 ;; with its own content) instead of being reassigned to
+                 ;; the recycle page
+                 detach-txs (mapcat (fn [id]
+                                      [[:db/retract id :block/parent]
+                                       [:db/retract id :block/order]
+                                       [:db/retract id :block/page]])
+                                    (:page-ids (common-initial-data/get-block-content-children-ids db (:db/id block))))]
+             [(into txs (concat (cons root-tx (rest subtree-page-tx)) detach-txs)) order]))
          [[] (some->> page :block/_parent ldb/sort-by-order last :block/order)]
          blocks)]
     (concat tx-data recycle-tx)))

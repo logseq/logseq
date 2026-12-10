@@ -197,6 +197,36 @@
    block-eid
    (:parent rules/rules)))
 
+(defn get-block-content-children-ids
+  "Transitive :block/parent descent like get-block-full-children-ids, but the
+   walk STOPS at nested pages: a child entity that is itself a page is not
+   part of the enclosing block's content — the nested page is its own page
+   and its content blocks belong to it. Returns
+   {:content-ids [...] :page-ids [...]}:
+   - :content-ids — non-page descendants, never reaching inside a nested page
+   - :page-ids — page entities encountered as descendants of the walked
+     content, so callers that delete or move the subtree can DETACH the
+     pages (retract parent/order/page) rather than retract or reassign them.
+   The visited set guards parent cycles."
+  {:arglists '([db block-eid])}
+  [db block-eid]
+  (loop [eids-to-expand [block-eid]
+         seen #{}
+         content-ids []
+         page-ids []]
+    (if (seq eids-to-expand)
+      (let [children (->> eids-to-expand
+                          (mapcat (fn [eid] (:block/_parent (d/entity db eid))))
+                          (remove (fn [e] (contains? seen (:db/id e)))))
+            pages (filter entity-util/page? children)
+            content (remove entity-util/page? children)]
+        (recur (mapv :db/id content)
+               (into seen (map :db/id) children)
+               (into content-ids (map :db/id) content)
+               (into page-ids (map :db/id) pages)))
+      {:content-ids content-ids
+       :page-ids page-ids})))
+
 (defn- with-raw-title
   [m entity]
   (if-let [raw-title (:block/raw-title entity)]

@@ -1026,7 +1026,25 @@ let test_delete_blocks_nested_page_annihilation () =
   check "nested page P survives deletion of parent block"
     (Option.is_some p_after);
   check "content block C survives deletion of parent block"
-    (Option.is_some c_after)
+    (Option.is_some c_after);
+  (* P survives DETACHED, mirroring a direct page deletion: parent, order
+     and page retracted, while C keeps :block/page = P *)
+  (match p_after with
+   | Some p ->
+       check "nested page P is detached: no block/parent"
+         (Ldb.ref_ent p "block/parent" = None);
+       check "nested page P is detached: no block/order"
+         (Ldb.string_value p "block/order" = None);
+       check "nested page P is detached: no block/page"
+         (Ldb.ref_ent p "block/page" = None);
+       (match c_after with
+        | Some c ->
+            check "content block C still belongs to page P"
+              (match Ldb.ref_ent c "block/page" with
+               | Some cp -> cp.id = p.id
+               | None -> false)
+        | None -> ())
+   | None -> ())
 
 (* ensure-comments-area-for-blocks — "Add comment" on a plain block must
    create a comments-area child tagged logseq.class/Comments pointing back
