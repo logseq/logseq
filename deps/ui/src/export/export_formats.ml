@@ -594,6 +594,11 @@ let rec inline_html s =
     && String.sub s i (String.length sub) = sub
   in
   let has_unescaped sub i = has sub i && not (escaped s i) in
+  let emphasis_open sub i =
+    has_unescaped sub i
+    && i + String.length sub < n
+    && not (space_char s.[i + String.length sub])
+  in
   let find_from sub j =
     let ls = String.length sub in
     let rec go k =
@@ -712,11 +717,11 @@ let rec inline_html s =
           true
         end
         else if has "`" i then raw_tag "`" "`" "<code>" "</code>"
-        else if has_unescaped "**" i then nested_tag "**" "**" "<b>" "</b>"
-        else if has_unescaped "__" i then nested_tag "__" "__" "<b>" "</b>"
-        else if has_unescaped "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
-        else if has_unescaped "++" i then nested_tag "++" "++" "<ins>" "</ins>"
-        else if has_unescaped "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
+        else if emphasis_open "**" i then nested_tag "**" "**" "<b>" "</b>"
+        else if emphasis_open "__" i then nested_tag "__" "__" "<b>" "</b>"
+        else if emphasis_open "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
+        else if emphasis_open "++" i then nested_tag "++" "++" "<ins>" "</ins>"
+        else if emphasis_open "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
               Buffer.add_string b "<a>[[";
@@ -777,8 +782,8 @@ let rec inline_html s =
               Buffer.add_string b "}}</code>")
         else if has "_{" i then raw_tag "_{" "}" "<sub>" "</sub>"
         else if has "^{" i then raw_tag "^{" "}" "<sup>" "</sup>"
-        else if s.[i] = '*' && not (escaped s i) then nested_tag "*" "*" "<i>" "</i>"
-        else if s.[i] = '_' && not (escaped s i) then nested_tag "_" "_" "<i>" "</i>"
+        else if emphasis_open "*" i then nested_tag "*" "*" "<i>" "</i>"
+        else if emphasis_open "_" i then nested_tag "_" "_" "<i>" "</i>"
         else if s.[i] = '#' && i + 1 < n && is_word s.[i + 1] then begin
           let j = ref (i + 1) in
           while !j < n && is_word s.[!j] do incr j done;
