@@ -750,15 +750,38 @@ let configured_popup_ownership () =
       Runtime.editor_popup_open := false)
       [`Unchanged; `Epoch; `Scope; `Input; `Source; `Caret; `Popup; `Autocomplete; `Repo; `Route]) [false;true])
 
+let hidden_property_scope () =
+  let previous = !Properties_state.show_empty in
+  Fun.protect ~finally:(fun () -> Properties_state.show_empty := previous) (fun () ->
+    Properties_state.show_empty := Properties_state.empty_show_empty;
+    Properties_state.toggle_hidden ();
+    check "Global hidden-property command applies to every block"
+      (Properties_state.show_empty_enabled "block-a"
+       && Properties_state.show_empty_enabled "block-b");
+    Properties_state.toggle_hidden ();
+    check "A second global hidden-property command hides the rows again"
+      (not (Properties_state.show_empty_enabled "block-a"));
+    Properties_state.toggle_hidden ~selected:["block-a"] ();
+    check "A selection-scoped hidden-property command applies only to that block"
+      (Properties_state.show_empty_enabled "block-a"
+       && not (Properties_state.show_empty_enabled "block-b"));
+    Properties_state.toggle_hidden ~selected:["block-a"] ();
+    check "Repeating a selection-scoped command hides the same block again"
+      (not (Properties_state.show_empty_enabled "block-a"));
+    Properties_state.toggle_hidden ~editing:"block-b" ();
+    check "An editing hidden-property command captures the editing block"
+      (Properties_state.show_empty_enabled "block-b"
+       && not (Properties_state.show_empty_enabled "block-a")))
+
 let page_disclosure ~registry ~profile =
   let previous_flush = !Runtime.app_flush in
-  let previous_hidden = !Properties_state.show_hidden in
+  let previous_hidden = !Properties_state.show_empty in
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
-    Properties_state.show_hidden := previous_hidden;
+    Properties_state.show_empty := previous_hidden;
     Runtime.app_flush := previous_flush) (fun () ->
-    Properties_state.show_hidden := false;
+    Properties_state.show_empty := Properties_state.empty_show_empty;
     List.iter (fun is_tag ->
       Editor_state.st := None; Editor_state.field_sigs_opt := None;
       let uuid = if is_tag then "disclosure-tag" else "disclosure-journal" in
@@ -1366,6 +1389,7 @@ let bottom_pills_commit ~profile ~finish =
         done_ ()) 0)) 0)) 0)
 
 let run_views ~registry ~profile ~finish =
+  hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
   preview_block_spacing ~registry ~profile;
@@ -2392,7 +2416,7 @@ let run_views ~registry ~profile ~finish =
                    | [clause] -> clause.c_op=(if key="view.filter/is-empty" then "is" else "is-not")
                        && clause.c_val=Some (Wire.Keyword "empty")
                    | _ -> false);
-                check "empty-value footer closes its popup" (!Views_popup.open_popups=[])
+                check "empty-value footer keeps its popup open" (!Views_popup.open_popups<>[])
               | `Choose ->
                   S.submit selector input.M.id;
                   check "view filter value selection updates one clause"
@@ -2443,8 +2467,8 @@ let run_views ~registry ~profile ~finish =
                   let empty=List.find_opt (fun node -> node.M.kind="button"
                     && button_label node=Some (I18n.t "view.filter/is-empty")) (nodes selector) in
                   Option.iter (fun node -> S.press selector node.M.id) empty;
-                  check "empty footer replaces the live tag clause instead of appending another"
-                    (List.length (Views_state.get inst).filters=3 && !Views_popup.open_popups=[]));
+                  check "empty footer replaces the live tag clause and keeps the picker open"
+                    (List.length (Views_state.get inst).filters=3 && !Views_popup.open_popups<>[]));
               if column.Views_state.c_type="datetime" then
                 check "timestamp filter presets use the reference after operator"
                   (List.exists (fun f -> f.Views_state.c_op="after") (Views_state.get inst).filters)
@@ -3188,6 +3212,9 @@ let run_views ~registry ~profile ~finish =
             Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
               let value=match Wire.elems key with
                 | [Wire.Keyword "block-ref-count";_] -> incr count_reads; Wire.Int !count
+                | [Wire.Keyword "block-ref-counts"; Wire.Array uuids] ->
+                    incr count_reads;
+                    Wire.Map (List.map (fun uuid -> uuid, Wire.Int !count) uuids)
                 | _ -> Wire.Array [] in
               Wire.Array [Wire.kw "resource";key],Wire.Map [Wire.kw "value",value]) (Wire.elems resources))]
         | "thread-api/get-file-content", _ -> Wire.String "{}"

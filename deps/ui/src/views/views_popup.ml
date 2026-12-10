@@ -17,6 +17,7 @@ open Lui_elements
 type menu_item =
   | MItem of string * (unit -> unit)
   | MCheck of string * bool * (bool -> unit)
+  | MCheckGroup of string * string * bool * (bool -> unit)
   | MSub of string * menu_item list
   | MCustom of Lui_elements.t
   | MSep
@@ -264,6 +265,14 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
     | _ -> ()
   in
   register key;
+  let check_groups =
+    List.filter_map
+      (fun (it, i) ->
+        match it with
+        | MCheckGroup (group, _, _, _) when i >= 0 -> Some (i, group)
+        | _ -> None)
+      entries
+  in
   let row_attrs ~fidx ~role =
     map
       (fun (st : menu_state) ->
@@ -283,6 +292,49 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
       (fun (st : menu_state) ->
         cls ^ base ^ if st.mf = fidx then " chosen" else "")
       elem
+  in
+  let check_item group label init on fidx =
+    upd (fun st -> { st with mcheck = (fidx, init) :: st.mcheck });
+    cls_of "ui__dropdown-menu-checkbox-item" fidx
+      (Ui_components.menu_item ~key:(item_rid scope fidx)
+         ~accessibility_identifier:(item_rid scope fidx)
+         ~data_attrs_signal:(row_attrs ~fidx ~role:"menuitemcheckbox")
+         ~selection_placement:`leading ~gap:8
+         ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
+         ~checked_signal:(map (fun st -> checked_of st fidx) msig)
+         ~on_press:(fun _ ->
+           match group with
+           | Some group ->
+               let peers =
+                 List.filter_map
+                   (fun (idx, peer_group) ->
+                     if idx <> fidx && peer_group = group then Some idx else None)
+                   check_groups
+               in
+               upd (fun st ->
+                   let kept =
+                     List.filter
+                       (fun (idx, _) -> idx <> fidx && not (List.mem idx peers))
+                       st.mcheck
+                   in
+                   { st with
+                     mcheck =
+                       (fidx, true)
+                       :: List.map (fun idx -> (idx, false)) peers
+                       @ kept
+                   });
+               on true
+           | None ->
+               let v = not (checked_of (Signal.get_state mst) fidx) in
+               upd (fun st ->
+                   { st with
+                     mcheck =
+                       (fidx, v)
+                       :: List.filter (fun (idx, _) -> idx <> fidx) st.mcheck
+                   });
+               on v)
+         ~on_pointer_enter:(fun _ -> upd (fun st -> { st with mf = fidx }))
+         ~text:label [])
   in
   let view_of ((it, fidx) : menu_item * int) : t =
     match it with
@@ -307,24 +359,9 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
              ~on_pointer_enter:(fun _ -> upd (fun st -> { st with mf = fidx }))
              ~text:label [])
     | MCheck (label, init, on) ->
-        upd (fun st -> { st with mcheck = (fidx, init) :: st.mcheck });
-        cls_of "ui__dropdown-menu-checkbox-item" fidx
-          (Ui_components.menu_item ~key:(item_rid scope fidx)
-             ~accessibility_identifier:(item_rid scope fidx)
-             ~data_attrs_signal:(row_attrs ~fidx ~role:"menuitemcheckbox")
-             ~selection_placement:`leading ~gap:8
-             ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
-             ~checked_signal:(map (fun st -> checked_of st fidx) msig)
-             ~on_press:(fun _ ->
-               let v = not (checked_of (Signal.get_state mst) fidx) in
-               upd (fun st ->
-                   { st with
-                     mcheck =
-                       (fidx, v) :: List.remove_assoc fidx st.mcheck
-                   });
-               on v)
-             ~on_pointer_enter:(fun _ -> upd (fun st -> { st with mf = fidx }))
-             ~text:label [])
+        check_item None label init on fidx
+    | MCheckGroup (group, label, init, on) ->
+        check_item (Some group) label init on fidx
     | MSub (label, children) ->
         cls_of "ui__dropdown-menu-sub-trigger" fidx
           (Ui_components.with_props [Ui_components.Prop.accessibility_label label]

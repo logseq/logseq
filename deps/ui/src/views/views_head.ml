@@ -546,7 +546,6 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
               Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~main:`start
                 ~label
                 ~on_press:(fun _ ->
-                  if initial=None then P.close_all ();
                   set_clause (Some {V.c_prop=ident;c_op=op;c_val=Some (W.Keyword "empty")}))
                 [Ui_components.with_props
                    [Ui_components.Prop.opacity 0.75;Ui_components.Prop.hover_opacity 1.]
@@ -637,36 +636,59 @@ let groupable_columns inst =
   then (Views_table.page_column ()) :: cols
   else cols
 
-let gallery_custom_size inst view : t = Lui_elements.scoped (fun ctx ->
+let gallery_custom_size inst view cancel_persist_ref : t = Lui_elements.scoped (fun ctx ->
   let width, height = Wr.gallery_dimensions view in
-  let width = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int width) in
-  let height = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int height) in
+  let width = Signal.state ctx.Lui_ui.ui_scheduler width in
+  let height = Signal.state ctx.Lui_ui.ui_scheduler height in
   let view_uuid = (V.get inst).V.view_uuid in
-  let commit () =
-    match int_of_string_opt (Signal.get_state width),
-          int_of_string_opt (Signal.get_state height) with
-    | Some width, Some height when (V.get inst).V.view_uuid = view_uuid ->
-        Views_db.set_gallery_dimensions view_uuid width height (fun () -> refresh inst);
-        P.close_all ()
-    | _ -> ()
+  let min_dimension = 100 in
+  let max_dimension = 1024 in
+  let clamp value = max min_dimension (min max_dimension value) in
+  let dimension value = clamp (int_of_float (Float.round value)) in
+  let persist () =
+    if (V.get inst).V.view_uuid = view_uuid then
+      Views_db.set_gallery_dimensions view_uuid
+        (Signal.get_state width) (Signal.get_state height)
+        (fun () -> refresh inst)
   in
-  let field label draft =
-    column ~gap:4
-      [ text ~value:(I.t label) []
-      ; Ui_components.input ~label:(I.t label)
-          ~text:(reactive (fun text -> text) (Signal.value draft))
-          ~on_input:(function text -> Signal.set draft text)
-          ~on_submit:(fun _ -> commit ()) [] ]
+  let pending_persist = ref None in
+  let cancel_persist () =
+    match !pending_persist with
+    | Some timer ->
+        Ui_services.timers_clear_timeout timer;
+        pending_persist := None
+    | None -> ()
   in
-  (column ~gap:8 ~width:240 ~max_width:280 ~padding:12
+  cancel_persist_ref := cancel_persist;
+  let schedule_persist () =
+    cancel_persist ();
+    pending_persist :=
+      Some
+        (Ui_services.timers_timeout
+           (fun () ->
+             pending_persist := None;
+             persist ())
+           300)
+  in
+  let slider_row label draft =
+    column ~gap:8
+      [ row ~main:`space_between ~cross:`center ~gap:12
+          [ text ~value:(I.t label) []
+          ; text ~value:(reactive (fun value -> string_of_int value ^ "px")
+              (Signal.value draft)) [] ]
+      ; slider ~grow:1. ~height:16 ~label:(I.t label)
+          ~min:100. ~max:1024. ~step:1.
+          ~value:(reactive float_of_int (Signal.value draft))
+          ~on_change:(fun value ->
+            Signal.set draft (dimension value);
+            schedule_persist ())
+          [] ]
+  in
+  column ~gap:8 ~width:320 ~max_width:320 ~padding_horizontal:16 ~padding_vertical:8
     [ text ~value:(I.t "view.gallery/custom-size") []
-    ; field "view.gallery/width" width
-    ; field "view.gallery/height" height
-    ; Ui_components.button ~variant:`default ~text:(I.t "ui/save") ~size:`sm
-        ~disabled:(reactive (fun width height ->
-          int_of_string_opt width = None || int_of_string_opt height = None)
-          (Signal.value width) (Signal.value height))
-        ~on_press:(fun _ -> commit ()) [] ]))
+    ; column ~gap:16
+        [ slider_row "view.gallery/width" width
+        ; slider_row "view.gallery/height" height ] ])
 
 let gallery_menu_items inst =
   let s = V.get inst in
@@ -690,6 +712,7 @@ let gallery_menu_items inst =
     let display_selection = ref display in
     let after () = if current () then refresh inst in
     let size = Option.bind s.V.view_ent (fun view -> view.Wr.vgallery_size) in
+    let cancel_custom_size_persist = ref (fun () -> ()) in
     [ P.MSub (I.t "view.gallery/display-properties",
         List.map (fun c -> P.MCheck (c.V.c_name, List.mem c.V.c_id display,
           fun checked ->
@@ -708,13 +731,15 @@ let gallery_menu_items inst =
                 Views_db.set_gallery_asset_property s.V.view_uuid c.V.c_id
                   ~current:(request_current inst.V.gallery_asset_request) after)) cover_columns) ])
     @ [ P.MSub (I.t "view.gallery/card-size",
-        [ P.MCheck (I.t "view.gallery/default-size", size = None || size = Some "default",
-            fun checked -> if checked then
-              Views_db.set_gallery_card_size s.V.view_uuid "default" after)
-        ; P.MCheck (I.t "view.gallery/compact-size", size = Some "compact",
-            fun checked -> if checked then
-              Views_db.set_gallery_card_size s.V.view_uuid "compact" after)
-        ; P.MCustom (gallery_custom_size inst s.V.view_ent) ]) ]
+        [ P.MCheckGroup ("gallery-card-size", I.t "view.gallery/default-size", size = None || size = Some "default",
+            fun checked -> if checked then begin
+              !cancel_custom_size_persist ();
+              Views_db.set_gallery_card_size s.V.view_uuid "default" after end)
+        ; P.MCheckGroup ("gallery-card-size", I.t "view.gallery/compact-size", size = Some "compact",
+            fun checked -> if checked then begin
+              !cancel_custom_size_persist ();
+              Views_db.set_gallery_card_size s.V.view_uuid "compact" after end)
+        ; P.MCustom (gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
 
 let rec show_more_menu inst =
   match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with
@@ -1136,6 +1161,14 @@ let filter_chip inst (entry : ((string * int) * V.filter_clause) Signal.signal) 
 
 let filters_row ?(margin_bottom=0) inst : t =
  Lui_elements.custom (fun ctx parent ->
+  let logic_open = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let close_logic () = Runtime.signal_set logic_open false in
+  let choose_logic any =
+    close_logic ();
+    V.update inst (fun s -> { s with V.filters_or = any });
+    V.persist_filters inst;
+    refresh inst
+  in
   if Ui_services.env_publishing () then Lui_elements.mount ctx ?parent Logseq_el.nothing else
   Lui_elements.mount ctx ?parent (if_ ~test:(reactive (fun state -> state.V.filters<>[]) (sig_of inst))
          (row ~style_class:"filters-row" ~cross:`center
@@ -1150,27 +1183,40 @@ let filters_row ?(margin_bottom=0) inst : t =
            ; if_ ~test:(reactive (fun state -> List.length state.V.filters>1) (sig_of inst))
                 (* ls-vf-logic keeps its class for the .75->1 opacity
                    hooks; the box chrome migrated to props *)
-                (Ui_components.with_props
-                  [ Ui_components.Prop.font_size "0.875rem" ]
-                  (select ~style_class:"ls-vf-logic"
-                     ~height:24 ~padding_horizontal:8
-                     ~background:"transparent" ~border_width:1
-                     ~border_color:"hsl(var(--border))"
-                     ~text:(reactive (fun state -> if state.V.filters_or then I.t "view.filter/match-any-filter" else I.t "view.filter/match-all-filters") (sig_of inst))
-                     [ menu_item ~text:(I.t "view.filter/match-all-filters") ~selected:(reactive (fun state -> not state.V.filters_or) (sig_of inst))
+                (box ~style_class:"ls-select-wrap"
+                  [ Ui_components.with_props
+                      [ Ui_components.Prop.font_size "0.875rem" ]
+                      (select ~style_class:"ls-vf-logic"
+                         ~height:24 ~padding_horizontal:8
+                         ~background:"transparent" ~border_width:1
+                         ~border_color:"hsl(var(--border))"
+                         ~text:(reactive (fun state -> if state.V.filters_or then I.t "view.filter/match-any-filter" else I.t "view.filter/match-all-filters") (sig_of inst))
                          ~on_press:(fun _ ->
-                           V.update inst (fun s ->
-                               { s with V.filters_or = false });
-                           V.persist_filters inst;
-                           refresh inst)
-                         []
-                     ; menu_item ~text:(I.t "view.filter/match-any-filter") ~selected:(reactive (fun state -> state.V.filters_or) (sig_of inst))
-                         ~on_press:(fun _ ->
-                           V.update inst (fun s ->
-                               { s with V.filters_or = true });
-                           V.persist_filters inst;
-                           refresh inst)
-                         [] ]))
+                           Runtime.signal_set logic_open
+                             (not (Runtime.signal_get logic_open)))
+                         [])
+                  ; if_ ~test:(Signal.value logic_open)
+                      (Ui_components.menu_card ~key:"vf-logic-options"
+                         ~cls:"ls-vf-logic-options" ~anchor:`below
+                         ~anchor_alignment:`start
+                         ~on_dismiss:(fun _ -> close_logic ())
+                         ([ Ui_components.dropdown_menu_item
+                             ~text:(I.t "view.filter/match-all-filters")
+                             ~selected:(reactive (fun state -> not state.V.filters_or) (sig_of inst))
+                             ~selection_placement:`leading
+                             ~padding_horizontal:8 ~padding_vertical:6
+                             ~min_height:32
+                             ~on_press:(fun _ -> choose_logic false)
+                             []
+                         ; Ui_components.dropdown_menu_item
+                             ~text:(I.t "view.filter/match-any-filter")
+                             ~selected:(reactive (fun state -> state.V.filters_or) (sig_of inst))
+                             ~selection_placement:`leading
+                             ~padding_horizontal:8 ~padding_vertical:6
+                             ~min_height:32
+                             ~on_press:(fun _ -> choose_logic true)
+                             [] ]))
+                  ])
            ])))
 
 (* ---------- linked-references include/exclude (cljs

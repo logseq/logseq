@@ -165,12 +165,12 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
   | "block/left" | "block/refs" | "block/path-refs" | "block/link"
   | "block/format" | "block/properties" | "block/properties-order"
   | "block/properties-text-values" | "block/pre-block?" | "block/order"
-  | "block/collapsed?" | "block/created-at" | "block/updated-at" -> None
+  | "block/collapsed?" | "block/created-at" | "block/updated-at"
+  | "block/page" -> None
   | "block/tags" ->
       Some
         { (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
           V.c_many = true }
-  | "block/page" -> Some (page_column ())
   | "block/journal-day" ->
       let fallback = titleize_ident ident in
       Some
@@ -193,6 +193,22 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
             (builtin_column ident
                (I.built_in_display_title ~ident ~fallback ())
                "default" ()))
+
+let sort_query_columns cols =
+  let order (c : V.column) =
+    match c.V.c_prop with
+    | Some p -> W.get p "block/order"
+    | None -> None
+  in
+  List.stable_sort
+    (fun a b ->
+       match order a, order b with
+       | None, None -> 0
+       | None, Some _ -> -1
+       | Some _, None -> 1
+       | Some (W.String left), Some (W.String right) -> String.compare left right
+       | Some _, Some _ -> 0)
+    cols
 
 let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list =
   let s = match state with Some s -> s | None -> V.get inst in
@@ -228,7 +244,7 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   | V.KQuery _ ->
       (* cljs get-query-columns: build-columns over view-data :properties
          (idents); created/updated only when pulled for advanced queries *)
-      let qcols = List.filter_map (column_of_ident s) s.V.query_idents in
+      let qcols = sort_query_columns (List.filter_map (column_of_ident s) s.V.query_idents) in
       let tail =
         if s.V.is_advanced then []
         else [ (created_column ()); (updated_column ()) ]

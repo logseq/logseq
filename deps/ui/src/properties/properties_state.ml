@@ -204,12 +204,56 @@ let overlay_open () = !overlays <> [] || view_overlay_open ()
 
 (* ---------- hidden-property visibility ---------- *)
 
-(* `p a` is master's global show-empty-and-hidden-properties command. It
-   controls worker visibility only; the panel's chevron is a separate,
-   per-block disclosure state. *)
-let show_hidden = ref false
+module String_set = Stdlib.Set.Make (String)
 
-let toggle_hidden () = show_hidden := not !show_hidden
+type show_empty_mode =
+  | Show_empty_global
+  | Show_empty_blocks
+
+type show_empty_state =
+  { se_mode : show_empty_mode
+  ; se_ids : String_set.t
+  ; se_show : bool
+  }
+
+let empty_show_empty =
+  { se_mode = Show_empty_global; se_ids = String_set.empty; se_show = false }
+
+(* `p a` is master's show-empty-and-hidden-properties command. Without
+   editing or selected blocks it is global; otherwise it captures that
+   block set and applies only to those blocks. The panel chevron remains
+   a separate per-block disclosure state. *)
+let show_empty = ref empty_show_empty
+
+let show_empty_enabled uuid =
+  let s = !show_empty in
+  s.se_show
+  && (s.se_mode = Show_empty_global || String_set.mem uuid s.se_ids)
+
+let toggle_hidden ?(selected = []) ?editing () =
+  let ids = List.fold_right String_set.add selected String_set.empty in
+  let ids =
+    match editing with
+    | Some uuid when uuid <> "" -> String_set.add uuid ids
+    | _ -> ids
+  in
+  let cur = !show_empty in
+  if not (String_set.is_empty ids) then
+    let show =
+      match cur.se_mode with
+      | Show_empty_global -> true
+      | Show_empty_blocks when not (String_set.equal cur.se_ids ids) -> true
+      | Show_empty_blocks -> not cur.se_show
+    in
+    show_empty := { se_mode = Show_empty_blocks; se_ids = ids; se_show = show }
+  else
+    let show =
+      match cur.se_mode with
+      | Show_empty_blocks -> true
+      | Show_empty_global -> not cur.se_show
+    in
+    show_empty :=
+      { se_mode = Show_empty_global; se_ids = String_set.empty; se_show = show }
 
 let hidden_rows_visible : (string, bool) Hashtbl.t = Hashtbl.create 16
 let hidden_rows_version_state : int Signal.state option ref = ref None
@@ -262,6 +306,7 @@ type area =
   ; a_state : area_data Signal.state
   ; a_fetch : unit -> unit Js.Promise.t
   ; a_scheduler : Signal.scheduler
+  ; a_primed : bool
   }
 
 let areas : (string, area) Hashtbl.t = Hashtbl.create 16
@@ -279,9 +324,17 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
    already carries its chips (task status, priority) instead of
    mounting empty and popping them in a worker roundtrip later.
    Consumed once by the first area_state creation for the key. *)
-let primed : (string, area_data) Hashtbl.t = Hashtbl.create 16
+let primed : (string, bool * area_data) Hashtbl.t = Hashtbl.create 16
 
-let prime_area key data = Hashtbl.replace primed key data
+let primed_key_uuid key =
+  let prefix = "block:" in
+  let len = String.length prefix in
+  if String.length key >= len && String.sub key 0 len = prefix then
+    String.sub key len (String.length key - len)
+  else key
+
+let prime_area key data =
+  Hashtbl.replace primed key (show_empty_enabled (primed_key_uuid key), data)
 
 (* cljs properties' drops icon/query/class-properties from the visible
    panel rows *)
@@ -309,6 +362,9 @@ let area_data_of_block_wire block_w : area_data =
       { empty_area_data with left; right; below; rows; hidden }
   | _ -> empty_area_data
 
+let prime_empty_block_areas uuids =
+  List.iter (fun uuid -> prime_area ("block:" ^ uuid) empty_area_data) uuids
+
 (* pre-mount priming for the load pipeline: one batched get-blocks
    render-data call for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)
@@ -316,7 +372,9 @@ let prime_block_areas uuids : unit Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve ()
   | _ ->
-      let* pairs = D.render_data_batch ~show_hidden:!show_hidden uuids in
+      let* pairs =
+        D.render_data_batch ~show_hidden_for:show_empty_enabled uuids
+      in
       List.iter
         (fun (uuid, block_w) ->
           match block_w with
@@ -337,16 +395,26 @@ let area_state (context : Lui_ui.ui_context) ~key
      multi-scheduler host) must never combine a stale entry's state
      into the new scheduler's reactive graph *)
   let create () =
-    let initial =
+    let initial, freshly_primed =
       match Hashtbl.find_opt primed key with
-      | Some data -> Hashtbl.remove primed key; data
-      | None -> empty_area_data
+      | Some (primed_hidden, data)
+        when primed_hidden = show_empty_enabled (primed_key_uuid key) ->
+          Hashtbl.remove primed key;
+          data, true
+      | Some _ ->
+          Hashtbl.remove primed key;
+          empty_area_data, false
+      | None -> empty_area_data, false
     in
     let st = Signal.state context.Lui_ui.ui_scheduler initial in
     { a_consumers = 0
     ; a_state = st
-    ; a_fetch = (fun () -> fetch (fun d -> Runtime.signal_set st d))
+    ; a_fetch =
+        (fun () ->
+          fetch (fun d ->
+            if Runtime.signal_get st <> d then Runtime.signal_set st d))
     ; a_scheduler = context.Lui_ui.ui_scheduler
+    ; a_primed = freshly_primed
     }
   in
   let a =
@@ -368,7 +436,7 @@ let area_state (context : Lui_ui.ui_context) ~key
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
       a.a_consumers <- a.a_consumers - 1;
       if a.a_consumers = 0 then Hashtbl.remove areas key);
-  if a.a_consumers = 1 then ignore (guarded a.a_fetch);
+  if a.a_consumers = 1 && not a.a_primed then ignore (guarded a.a_fetch);
   a.a_state
 
 let refresh_key key =

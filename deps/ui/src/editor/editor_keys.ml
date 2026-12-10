@@ -1535,13 +1535,13 @@ let local_input_during_split uuid ev =
        | Edit_input.Focus | Edit_input.Blur | Edit_input.Menu _ -> false)
   | _ -> false
 
-let ignore_pending_insert_key _uuid = function
+let ignore_pending_insert_key uuid = function
   | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _)
     when A.split_input_pending () ->
       (match S.editing () with
        | Some editing ->
            let lo, hi = A.sel_span_of editing.S.model in
-           editing.S.buffer = editing.S.base && lo = 0 && hi = 0
+           editing.S.uuid <> uuid && editing.S.buffer = editing.S.base && lo = 0 && hi = 0
        | None -> false)
   | _ -> false
 
@@ -1933,7 +1933,21 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
                 apply_input ~vertical_retry ?frame:!S.active_frame current.S.uuid ev
             | Some _ -> ()
             | None -> () in
-        S.optimistic_input_replay := (!S.optimistic_input_seq, replay) :: !S.optimistic_input_replay);
+        (* A boundary Backspace only makes sense against the optimistic
+           inserted row. If that insert is rejected, replaying it onto the
+           restored source row would delete source text the user never
+           targeted. Typed content still replays in order; only the
+           structural key is omitted from failure recovery. *)
+        let recovery_replayable =
+          match ev, before with
+          | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _),
+            Some editing ->
+              let lo, hi = A.sel_span_of editing.S.model in
+              not (editing.S.uuid = uuid && lo = 0 && hi = 0)
+          | _ -> true
+        in
+        if recovery_replayable then
+          S.optimistic_input_replay := (!S.optimistic_input_seq, replay) :: !S.optimistic_input_replay);
       (* Focus/Blur/Menu are lifecycle emits, not input — counting them
          makes last_edit_input_ms jump past every request_focus arm, so
          the stale-caret gate in apply_focus would never let the stored

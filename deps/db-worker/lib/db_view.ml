@@ -134,8 +134,14 @@ let hidden_ref_id_pred_with db (id : entity_id)
     ~(hidden_eid : entity_id option -> bool)
     ?(is_class : bool option)
     ?(entity_ident : attr option option)
+    ?(alias_ids : entity_id list option)
     () : entity_id option -> bool =
-  let page_ids = Int_set.of_list (id :: get_block_alias_ids db id) in
+  let alias_ids =
+    match alias_ids with
+    | Some ids -> ids
+    | None -> get_block_alias_ids db id
+  in
+  let page_ids = Int_set.of_list (id :: alias_ids) in
   let entity_ident, class_ids =
     match is_class, entity_ident with
     | Some ic, Some ident ->
@@ -227,16 +233,30 @@ let hidden_ref_pred db (id : entity_id) : entity -> bool =
 
 (* common-initial-data/get-block-refs-count (no limit — the cljs callers
    here never pass one) *)
-let get_block_refs_count db (id : entity_id) : int =
-  let with_alias = dedupe_ids (id :: get_block_alias_ids db id) in
-  let hidden_ref = hidden_ref_id_pred db id in
+let get_block_refs_count_with_alias_ids db (id : entity_id) alias_ids : int =
+  let with_alias = dedupe_ids (id :: alias_ids) in
+  let hidden_ref = ref None in
+  let hidden_ref () =
+    match !hidden_ref with
+    | Some pred -> pred
+    | None ->
+        let pred =
+          hidden_ref_id_pred_with db id ~hidden_eid:(hidden_eid_pred db)
+            ~alias_ids ()
+        in
+        hidden_ref := Some pred;
+        pred
+  in
   List.fold_left
     (fun total alias_id ->
-       List.fold_left
-         (fun n (d : datom) -> if hidden_ref (Some d.e) then n else n + 1)
+       Seq.fold_left
+         (fun n (d : datom) -> if (hidden_ref ()) (Some d.e) then n else n + 1)
          total
-         (List.of_seq (datoms db Avet ~a:"block/refs" ~v:(Ref alias_id) ())))
+         (datoms db Avet ~a:"block/refs" ~v:(Ref alias_id) ()))
     0 with_alias
+
+let get_block_refs_count db (id : entity_id) : int =
+  get_block_refs_count_with_alias_ids db id (get_block_alias_ids db id)
 
 (* common-initial-data/get-block-children-ids (include-collapsed-children?
    defaults true; our callers always use the default) *)
@@ -1110,9 +1130,130 @@ let entity_title_or_value db (eid : entity_id) : value option =
   | Some v -> Some v
   | None -> indexed_attr_value db eid "logseq.property/value"
 
-(* cljs (get e a) — card-many gives a set *)
-let row_get (e : entity) (a : attr) : value option =
-  let vs = Ldb.values e a in
+let id_of_ref_value = function
+  | Ref id -> Some id
+  | Int64 id -> Datascript.Util.int64_to_int id
+  | _ -> None
+
+(* entity-plus/entity-class-ids — direct tags plus their transitive
+   class parents. Kept datom-level because view filtering must not
+   materialize every row entity just to decide class membership. *)
+let entity_class_ids db (eid : entity_id) : Int_set.t =
+  let direct =
+    Seq.fold_left
+      (fun ids (d : datom) ->
+         match id_of_ref_value d.v with
+         | Some id -> Int_set.add id ids
+         | None -> ids)
+      Int_set.empty (datoms db Eavt ~e:eid ~a:"block/tags" ())
+  in
+  let rec loop frontier seen =
+    if Int_set.is_empty frontier then seen
+    else
+      let extends =
+        Int_set.fold
+          (fun id acc ->
+             Seq.fold_left
+               (fun acc (d : datom) ->
+                  match id_of_ref_value d.v with
+                  | Some parent -> Int_set.add parent acc
+                  | None -> acc)
+               acc
+               (datoms db Eavt ~e:id ~a:"logseq.property.class/extends" ()))
+          frontier Int_set.empty
+      in
+      let new_ids = Int_set.diff extends seen in
+      loop new_ids (Int_set.union seen new_ids)
+  in
+  loop direct direct
+
+(* entity-plus/property-default-applies? — class-declared defaults apply
+   only to class members; undeclared properties keep a global default. *)
+let property_declaring_class_ids db (property_eid : entity_id) : Int_set.t =
+  Seq.fold_left
+    (fun ids (d : datom) -> Int_set.add d.e ids)
+    Int_set.empty
+    (datoms db Avet ~a:"logseq.property.class/properties" ~v:(Ref property_eid) ())
+
+let property_default_value db (property_eid : entity_id) : value option =
+  let checkbox =
+    match attr_keyword db property_eid "logseq.property/type" with
+    | Some (Keyword "checkbox" | String "checkbox") -> true
+    | _ -> false
+  in
+  indexed_attr_value db property_eid
+    (if checkbox then "logseq.property/scalar-default-value" else "logseq.property/default-value")
+
+type property_default_info =
+  { pdi_value : value option
+  ; pdi_classes : Int_set.t }
+
+type row_read_cache =
+  { rc_property_defaults : (attr, property_default_info option) Hashtbl.t
+  ; rc_class_ids : (entity_id, Int_set.t) Hashtbl.t }
+
+let create_row_read_cache () =
+  { rc_property_defaults = Hashtbl.create 7
+  ; rc_class_ids = Hashtbl.create 31 }
+
+let property_default_info db (a : attr) : property_default_info option =
+  let qualified = match String.index_opt a '/' with Some i -> i > 0 | None -> false in
+  if not qualified then None
+  else
+    let prop_eid = Db_class.ident_eid db a in
+    let value = Option.bind prop_eid (property_default_value db) in
+    Some
+      { pdi_value = value
+      ; pdi_classes =
+          (match prop_eid, value with
+           | Some pid, Some _ -> property_declaring_class_ids db pid
+           | _ -> Int_set.empty) }
+
+let cached_property_default_info cache db (a : attr) : property_default_info option =
+  match Hashtbl.find_opt cache.rc_property_defaults a with
+  | Some info -> info
+  | None ->
+      let info = property_default_info db a in
+      Hashtbl.replace cache.rc_property_defaults a info;
+      info
+
+let cached_entity_class_ids cache db (eid : entity_id) : Int_set.t =
+  match Hashtbl.find_opt cache.rc_class_ids eid with
+  | Some ids -> ids
+  | None ->
+      let ids = entity_class_ids db eid in
+      Hashtbl.replace cache.rc_class_ids eid ids;
+      ids
+
+let row_property_default ?cache db (eid : entity_id) (a : attr) : value option =
+  let info =
+    match cache with
+    | Some cache -> cached_property_default_info cache db a
+    | None -> property_default_info db a
+  in
+  match info with
+  | Some { pdi_value = Some default; pdi_classes; _ } ->
+      if Int_set.is_empty pdi_classes
+         ||
+         let classes =
+           match cache with
+           | Some cache -> cached_entity_class_ids cache db eid
+           | None -> entity_class_ids db eid
+         in
+         Int_set.exists (fun id -> Int_set.mem id classes) pdi_classes
+      then Some default
+      else None
+  | _ -> None
+
+let row_values ?cache (e : entity) (a : attr) : value list =
+  match Ldb.values e a with
+  | [] -> (match row_property_default ?cache e.db e.id a with Some v -> [ v ] | None -> [])
+  | vs -> vs
+
+(* cljs (get e a), including entity-plus property defaults — card-many
+   gives a set. *)
+let row_get ?cache (e : entity) (a : attr) : value option =
+  let vs = row_values ?cache e a in
   if Ldb.many_attr e.db a then
     (match vs with [] -> None | _ -> Some (Set vs))
   else List.nth_opt vs 0
@@ -1190,7 +1331,7 @@ let dp_pvc_of_map (kvs : (value * value) list) : value option =
   | None -> vmap_get "logseq.property/value" kvs
 
 (* view/get-property-value-for-search *)
-let get_property_value_for_search db (block : entity) (property : entity) : value option =
+let get_property_value_for_search ?cache db (block : entity) (property : entity) : value option =
   match Ldb.ident_of property with
   | None -> None
   | Some ident ->
@@ -1209,7 +1350,7 @@ let get_property_value_for_search db (block : entity) (property : entity) : valu
             (fun v ->
               if ref_type then dp_pvc_of_value db v
               else (match v with Nil -> None | _ -> Some v))
-            (List.filter (fun value -> not (empty_placeholder_value (Db_class.ident_eid db "logseq.property/empty-placeholder") value)) (Ldb.values block ident))
+            (List.filter (fun value -> not (empty_placeholder_value (Db_class.ident_eid db "logseq.property/empty-placeholder") value)) (row_values ?cache block ident))
         in
         if number_type then
           (match List.filter_map strict_number_opt col with
@@ -1218,7 +1359,7 @@ let get_property_value_for_search db (block : entity) (property : entity) : valu
         else match col with [] -> None | _ -> Some (String (String.concat ", " (List.map js_str col)))
       end
       else
-        match Ldb.value block ident with
+        match row_get ?cache block ident with
         | Some v when valid_type_for_sort v -> Some v
         | raw ->
             (match raw with
@@ -1251,23 +1392,24 @@ let get_value_for_sort db (property : entity option) (db_ident : attr) :
           List.iteri (fun i (cv : entity) -> Hashtbl.replace m cv.id (Int64 (Int64.of_int i))) cvs;
         Some m
   in
+  let row_cache = create_row_read_cache () in
   let get_property_value (e : entity) : value option =
     match property with
     | Some p ->
         if prop_type_kw (Some p) = Some "date" then
-          (match Ldb.value e db_ident with
+          (match row_get ~cache:row_cache e db_ident with
            | Some (Ref id) ->
                (match Ldb.ent_of_id db id with
                 | Some je -> Ldb.value je "block/journal-day"
                 | None -> None)
            | _ -> None)
-        else get_property_value_for_search db e p
-    | None -> Ldb.value e db_ident
+        else get_property_value_for_search ~cache:row_cache db e p
+    | None -> row_get ~cache:row_cache e db_ident
   in
   fun (e : entity) : value option ->
     match closed_map with
     | Some m ->
-        (match Ldb.value e db_ident with
+        (match row_get ~cache:row_cache e db_ident with
          | Some (Ref id) -> Hashtbl.find_opt m id
          | _ -> None)
     | None ->
@@ -1329,6 +1471,19 @@ let partition_by (key_eq : 'a -> 'a -> bool) (f : 'b -> 'a) (xs : 'b list) :
       in
       List.rev (List.rev cur :: groups)
 
+(* cljs memoizes each sort key function while sorting one immutable row
+   set. This matters more in the storage-backed worker: entity/property
+   reads are seeks, and an O(n log n) comparator must not repeat them. *)
+let memoize_sort_values (f : entity -> value option) : entity -> value option =
+  let cache : (entity_id, value option) Hashtbl.t = Hashtbl.create 31 in
+  fun (e : entity) ->
+    match Hashtbl.find_opt cache e.id with
+    | Some value -> value
+    | None ->
+        let value = f e in
+        Hashtbl.replace cache e.id value;
+        value
+
 let sort_key_eq (a : value option) (b : value option) : bool =
   match a, b with
   | None, None -> true
@@ -1361,6 +1516,7 @@ let sort_by_single_property db (s : sorting_item) (entities : entity list)
     end
     else sort_key_fn db s
   in
+  let get_value_fn = memoize_sort_values get_value_fn in
   let sorted =
     if s.s_id = "block.temp/refs-count" then
       let r =
@@ -1424,7 +1580,7 @@ let sort_entities db (sorting : sorting_item list) (entities : entity list) :
   if minors = [] then List.concat groups
   else begin
     let minor_fns =
-      List.map (fun (s : sorting_item) -> (s.s_asc, sort_key_fn db s)) minors
+      List.map (fun (s : sorting_item) -> (s.s_asc, memoize_sort_values (sort_key_fn db s))) minors
     in
     let cmp a b =
       let rec loop = function
@@ -1557,6 +1713,7 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
              (match match_ids with
               | [] -> None
               | ids ->
+                  let row_cache = create_row_read_cache () in
                   Some
                     (let id_set =
                        List.fold_left (fun s id -> Int_set.add id s) Int_set.empty ids
@@ -1568,14 +1725,14 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
                               match filter_match_id db v with
                               | Some id -> Int_set.mem id id_set
                               | None -> false)
-                           (row_value_list (row_get row f_ident))
+                           (row_value_list (row_get ~cache:row_cache row f_ident))
                        in
                        if f_op = "is" then hit else not hit))
          | _ -> None)
     | _ -> None
 
 (* view/row-matched? — entity-level clause evaluation *)
-let row_matched db (row : entity) (filters : view_filters) (input : string) : bool =
+let row_matched row_cache db (row : entity) (filters : view_filters) (input : string) : bool =
   let title_ok =
     Unicode.trim input = ""
     || (match Db_content.block_title row with
@@ -1587,7 +1744,7 @@ let row_matched db (row : entity) (filters : view_filters) (input : string) : bo
   let check (c : filter_clause) : bool =
     if c.f_match = Nil then true
     else
-      let raw = row_get row c.f_ident in
+      let raw = row_get ~cache:row_cache row c.f_ident in
       let value' = row_value_list raw in
       let entity_in_values = match value' with Ref _ :: _ -> true | _ -> false in
       let prop_entity = Ldb.ent_of_ref db (Ident c.f_ident) in
@@ -1765,7 +1922,10 @@ type attr_schema =
   ; s_type : string option
   ; s_ref : bool
   ; s_many : bool
-  ; s_closed_order : (entity_id, value) Hashtbl.t option }
+  ; s_closed_order : (entity_id, value) Hashtbl.t option
+  ; s_prop_eid : entity_id option
+  ; s_default_value : value option
+  ; s_default_classes : Int_set.t }
 
 (* view/property-attr-schema *)
 let property_attr_schema db (property_ident : attr) : attr_schema =
@@ -1821,13 +1981,32 @@ let property_attr_schema db (property_ident : attr) : attr_schema =
         end;
         Some m
   in
+  let type_string = kw_str prop_type in
+  let default_info = property_default_info db property_ident in
   { s_ident = property_ident
-  ; s_type = kw_str prop_type
+  ; s_type = type_string
   ; s_ref
   ; s_many =
       property_ident = "block/tags"
       || cardinality = Some (Keyword "db.cardinality/many")
-  ; s_closed_order }
+  ; s_closed_order
+  ; s_prop_eid = prop_eid
+  ; s_default_value =
+      (match default_info with Some info -> info.pdi_value | None -> None)
+  ; s_default_classes =
+      (match default_info with Some info -> info.pdi_classes | None -> Int_set.empty) }
+
+(* view/attr-values-with-default — stored values or the class-scoped
+   property default when entity lookup would expose one. *)
+let attr_values_with_default db (eid : entity_id) (schema : attr_schema) : value list =
+  let values = indexed_attr_values db eid schema.s_ident in
+  match values, schema.s_default_value, schema.s_prop_eid with
+  | [], Some default, Some _
+    when Int_set.is_empty schema.s_default_classes
+         || (let classes = entity_class_ids db eid in
+             Int_set.exists (fun id -> Int_set.mem id classes) schema.s_default_classes) ->
+      [ default ]
+  | _ -> values
 
 (* view/eid-sort-value *)
 let eid_sort_value db ~empty_id (schema : attr_schema) (eid : entity_id) : value option =
@@ -1837,7 +2016,7 @@ let eid_sort_value db ~empty_id (schema : attr_schema) (eid : entity_id) : value
     match List.filter (function
       | Keyword "logseq.property/empty-placeholder" -> false
       | Ref id when schema.s_ref && Some id = empty_id -> false
-      | _ -> true) (indexed_attr_values db eid schema.s_ident) with
+      | _ -> true) (attr_values_with_default db eid schema) with
     | [] -> None
     | v0 :: _ as vs ->
         (match schema.s_closed_order with
@@ -2291,7 +2470,7 @@ type clause_row =
   ; r_empty_values : bool }
 
 let clause_row db (eid : entity_id) (schema : attr_schema) (empty_id : entity_id option) : clause_row =
-  let raw = indexed_attr_values db eid schema.s_ident in
+  let raw = attr_values_with_default db eid schema in
   let first_raw = match raw with v :: _ -> Some v | [] -> None in
   { r_raw = raw
   ; r_ref = schema.s_ref
@@ -3219,7 +3398,9 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
           if filters.vf_present || Unicode.trim input <> "" then
             match build_fast_filter_pred db filters input with
             | Some p -> List.filter p entities
-            | None -> List.filter (fun e -> row_matched db e filters input) entities
+            | None ->
+              let row_cache = create_row_read_cache () in
+              List.filter (fun e -> row_matched row_cache db e filters input) entities
           else entities
         in
         let nested_list_view =

@@ -452,6 +452,52 @@ let image_extension ext =
     [ "gif"; "svg"; "jpeg"; "jpe"; "jfif"; "ico"; "png"; "jpg"; "bmp"; "webp"; "avif";
       "cr2"; "jxl"; "heic"; "heif" ]
 
+type asset_measurement =
+  { measure_node : int
+  ; measure_uuid : string
+  ; measure_url : string }
+
+(* Image nodes do not expose their decoded pixels to the view layer. Keep
+   one pending measurement per mounted asset image until the host reports
+   the decoded natural size. *)
+let asset_measurements : (int, asset_measurement) Hashtbl.t = Hashtbl.create 8
+
+let measure_asset_image measurement =
+  let el =
+    Js.Json.JObject
+      [ "node-id", Js.Json.JNumber (float_of_int measurement.measure_node) ]
+  in
+  let width = Dom_ext.natural_size_fetch ~url:measurement.measure_url el "width" in
+  let height = Dom_ext.natural_size_fetch ~url:measurement.measure_url el "height" in
+  if width > 0. && height > 0. then begin
+    ignore
+      (Outliner_ops.apply
+         [ Outliner_ops.set_block_property measurement.measure_uuid
+             "logseq.property.asset/width" (W.Int (int_of_float width))
+         ; Outliner_ops.set_block_property measurement.measure_uuid
+             "logseq.property.asset/height" (W.Int (int_of_float height)) ]);
+    true
+  end
+  else false
+
+let finish_asset_measurement node =
+  Hashtbl.remove asset_measurements node
+
+let register_asset_measurement node uuid source =
+  Hashtbl.replace asset_measurements node
+    { measure_node = node; measure_uuid = uuid; measure_url = source }
+
+let flush_asset_measurements () =
+  let pending =
+    Hashtbl.fold
+      (fun node measurement acc -> (node, measurement) :: acc)
+      asset_measurements []
+  in
+  List.iter
+    (fun (node, measurement) ->
+      if measure_asset_image measurement then finish_asset_measurement node)
+    pending
+
 let audio_extension ext =
   List.mem (String.lowercase_ascii ext)
     [ "mp3"; "ogg"; "mpeg"; "wav"; "m4a"; "flac"; "wma"; "aac" ]
@@ -1464,8 +1510,19 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                   | "Enter" | " " -> open_ ()
                   | _ -> ())
                 [ (Lui_elements.custom (fun context parent ->
-                    let node = Lui_elements.mount context ?parent (Lui_elements.image ~url:source
-                        ~alt:file ?width:img_width ~max_width:(Option.value img_width ~default:250) []) in
+                    let node =
+                      Lui_elements.mount context ?parent
+                        (Lui_elements.image ~url:source
+                           ~accessibility_identifier:("asset-img-" ^ uuid)
+                           ~alt:file ?width:img_width
+                           ~max_width:(Option.value img_width ~default:250) [])
+                    in
+                    (match b.Model.block_asset_width, b.Model.block_asset_height with
+                     | None, None ->
+                         register_asset_measurement node uuid source;
+                         Signal.on_dispose context.Lui_ui.ui_scope
+                           (fun () -> finish_asset_measurement node)
+                     | _ -> ());
                     clicked := Some node;
                     node)) ])
          end
@@ -1529,6 +1586,7 @@ let install () =
        platform_event "file-drop" {"paths": [...]} when files are dropped
        on the window *)
     Dom_ext.add_natural_size_observer (fun () ->
+        flush_asset_measurements ();
         match !lightbox_natural_size_handler with
         | Some handler -> handler ()
         | None -> ());

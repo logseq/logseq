@@ -2298,6 +2298,140 @@ let test_property_value_choices_preserve_numeric_content () =
      | [Some (Wire.Float 5.);Some (Wire.Int 19)] -> true
      | _ -> false)
 
+let test_class_objects_property_defaults_filter_and_sort () =
+  let conn =
+    create_conn_with_blocks
+      ~classes:
+        [ ( "SubTask"
+          , { default_class with
+              c_title = Some "SubTask"
+            ; c_extends = [ "logseq.class/Task" ] } ) ]
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "page" }
+          ; blocks =
+              [ { default_block with
+                  b_title = Some "Backlog task"
+                ; b_tags = [ "logseq.class/Task" ]
+                ; b_properties =
+                    [ "logseq.property/status", Kw "logseq.property/status.backlog" ] }
+              ; { default_block with
+                  b_title = Some "Default task"
+                ; b_tags = [ "logseq.class/Task" ] }
+              ; { default_block with
+                  b_title = Some "Default subtask"
+                ; b_tags = [ "SubTask" ] }
+              ; { default_block with
+                  b_title = Some "Doing task"
+                ; b_tags = [ "logseq.class/Task" ]
+                ; b_properties =
+                    [ "logseq.property/status", Kw "logseq.property/status.doing" ] }
+              ; { default_block with
+                  b_title = Some "Done task"
+                ; b_tags = [ "logseq.class/Task" ]
+                ; b_properties =
+                    [ "logseq.property/status", Kw "logseq.property/status.done" ] } ] } ]
+      ()
+  in
+  let db = db_of conn in
+  let status_prop_id = (ent_of_ref_exn db (Ident "logseq.property/status")).id in
+  let todo_id = (ent_of_ref_exn db (Ident "logseq.property/status.todo")).id in
+  transact_maps conn
+    [ op_db_add (Int64 status_prop_id) "logseq.property/default-value" (Int64 todo_id) ];
+  let task_view_data extras =
+    let db = db_of conn in
+    let class_id = ident_eid db "logseq.class/Task" in
+    let view_id = create_view_id conn ~view_for_id:class_id "class-objects" in
+    Db_view.get_view_data (db_of conn) (Some view_id)
+      (opt_add
+         (opts [ "view-feature-type", kw "class-objects"
+               ; "view-for-id", Wire.Int class_id ])
+         extras)
+  in
+  let todo_uuid =
+    let db = db_of conn in
+    let todo = ent_of_ref_exn db (Ident "logseq.property/status.todo") in
+    match Ldb.value todo "block/uuid" with
+    | Some (Uuid uuid) -> uuid
+    | _ -> failwith "missing status.todo uuid"
+  in
+  let filter_titles c =
+    List.sort_uniq String.compare
+      (result_titles (db_of conn) (task_view_data [ "filters", filters [ c ] ]))
+  in
+  str_list_eq' "tasks without a stored status match their Todo default"
+    (filter_titles
+       (clause "logseq.property/status" "is" (Wire.Set [ Wire.Uuid todo_uuid ])))
+    [ "Default subtask"; "Default task" ];
+  str_list_eq' "is-not excludes tasks matching their Todo default"
+    (filter_titles
+       (clause "logseq.property/status" "is-not" (Wire.Set [ Wire.Uuid todo_uuid ])))
+    [ "Backlog task"; "Doing task"; "Done task" ];
+  str_list_eq' "a defaulted status is not empty"
+    (filter_titles (clause "logseq.property/status" "is" (kw "empty")))
+    [];
+  let sorted =
+    task_view_data [ "sorting", sorting [ ("logseq.property/status", true) ] ]
+  in
+  let titles = result_titles (db_of conn) sorted in
+  check "defaulted tasks sort at the Todo closed-value position"
+    (List.length titles = 5
+     && List.hd titles = "Backlog task"
+     && List.sort_uniq String.compare (subvec titles 1 3)
+        = [ "Default subtask"; "Default task" ]
+     && subvec titles 3 5 = [ "Doing task"; "Done task" ]);
+  let query_view_data extras =
+    let db = db_of conn in
+    let ids =
+      List.map
+        (fun title -> Wire.Int (Option.get (find_block_by_content db title)).id)
+        [ "Backlog task"; "Default task"; "Default subtask"; "Doing task"; "Done task" ]
+    in
+    let view_id = create_view_id conn "query-result" in
+    Db_view.get_view_data (db_of conn) (Some view_id)
+      (opt_add
+         (opts [ "view-feature-type", kw "query-result"
+               ; "query-entity-ids", Wire.Array ids ])
+         extras)
+  in
+  let query_filtered =
+    query_view_data
+      [ "filters"
+      , filters
+          [ clause "logseq.property/status" "is" (Wire.Set [ Wire.Uuid todo_uuid ]) ] ]
+  in
+  str_list_eq' "advanced-query rows without a stored status match their Todo default"
+    (List.sort_uniq String.compare (result_titles (db_of conn) query_filtered))
+    [ "Default subtask"; "Default task" ];
+  let query_titles =
+    result_titles (db_of conn)
+      (query_view_data [ "sorting", sorting [ ("logseq.property/status", true) ] ])
+  in
+  check "advanced-query defaulted rows sort at the Todo closed-value position"
+    (List.length query_titles = 5
+     && List.hd query_titles = "Backlog task"
+     && List.sort_uniq String.compare (subvec query_titles 1 3)
+        = [ "Default subtask"; "Default task" ]
+     && subvec query_titles 3 5 = [ "Doing task"; "Done task" ])
+
+let test_class_objects_property_default_skips_non_members () =
+  let conn =
+    topic_conn
+      [ { page = { default_page with pg_title = Some "Topic page"; pg_tags = [ "Topic" ] }
+        ; blocks = [] } ]
+  in
+  let db = db_of conn in
+  let class_id = ident_eid db "user.class/Topic" in
+  let view_id = create_view_id conn "class-objects" ~view_for_id:class_id in
+  let result =
+    Db_view.get_view_data (db_of conn) (Some view_id)
+      (opts [ "view-feature-type", kw "class-objects"
+            ; "view-for-id", Wire.Int class_id
+            ; "filters"
+            , filters [ clause "logseq.property/status" "is" (kw "empty") ] ])
+  in
+  str_list_eq' "status default only applies to members of the classes that declare it"
+    (result_titles (db_of conn) result) [ "Topic page" ]
+
 let test_closed_numeric_property_choices () =
   let conn = topic_conn ~properties:number_prop [] in
   let ident = "user.property/score" in
@@ -2323,7 +2457,9 @@ let test_closed_numeric_property_choices () =
 let () =
   Alcotest.run "db_view"
     [ ( "view_test"
-      , [ Alcotest.test_case "closed-numeric-property-choices" `Quick test_closed_numeric_property_choices
+      , [ Alcotest.test_case "class-objects-property-defaults-filter-and-sort" `Quick test_class_objects_property_defaults_filter_and_sort
+        ; Alcotest.test_case "class-objects-property-default-skips-non-members" `Quick test_class_objects_property_default_skips_non_members
+        ; Alcotest.test_case "closed-numeric-property-choices" `Quick test_closed_numeric_property_choices
         ; Alcotest.test_case "property-value-choices-preserve-numeric-content" `Quick test_property_value_choices_preserve_numeric_content
         ; Alcotest.test_case "text-not-contains-uses-case-folded-content" `Quick test_text_not_contains_uses_case_folded_content
         ; Alcotest.test_case "query-ref-set-filter-matches-raw-ref-datoms" `Quick test_query_ref_set_filter_matches_raw_ref_datoms

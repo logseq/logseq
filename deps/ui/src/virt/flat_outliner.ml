@@ -16,22 +16,22 @@ let guides ~library (row : P.block_row) =
     (0, []) (List.rev row.ancestors) in
   List.rev reversed
 
-let threading_active_chain projection editing =
+let threading_active_chain projection target =
   (* uuids on the path from the root to the editing block — the active
-     thread. Rows scan once per projection/editing change; the cutoff
+     thread. Rows scan once per projection/editing-target change; the cutoff
      below keeps repaint traffic bounded to actual chain changes. *)
   (* uuid-only match: editing is a single global state, but its scope is the
      surface the edit happens in (sidebar, main) while projection rows carry
      their own scope — requiring both to agree emptied the chain for any
      edit originating outside the main view *)
-  match editing with
+  match target with
   | None -> []
-  | Some (e : Editor_state.editing) ->
+  | Some (editing_uuid, _) ->
       let rec scan = function
         | [] -> []
         | P.Block row :: rest ->
             (match row.block.Model.block_uuid with
-             | Some uuid when uuid = e.uuid ->
+             | Some uuid when uuid = editing_uuid ->
                  List.filter_map (fun a -> a.P.ancestor_block.Model.block_uuid) row.ancestors
                  @ [uuid]
              | _ -> scan rest)
@@ -92,6 +92,85 @@ let selection_inset row selection =
     row.ancestors
   |> snd
 
+type ref_count_request =
+  { request_repo : string
+  ; request_uuid : string
+  ; request_callback : int option -> unit
+  }
+
+type ref_count_request_group =
+  { mutable group_requests : ref_count_request list }
+
+let ref_count_pending : (string, ref_count_request_group) Hashtbl.t = Hashtbl.create 4
+let ref_count_flush_scheduled = ref false
+
+let flush_ref_count_group repo requests =
+  let seen = Hashtbl.create (List.length requests) in
+  let unique_requests =
+    List.filter
+      (fun request ->
+        if Hashtbl.mem seen request.request_uuid then false
+        else (
+          Hashtbl.add seen request.request_uuid ();
+          true))
+      requests
+  in
+  let rec chunks acc xs =
+    match xs with
+    | [] -> List.rev acc
+    | _ ->
+        let rec take n taken rest =
+          match n, rest with
+          | 0, _ | _, [] -> (List.rev taken, rest)
+          | _, x :: rest' -> take (n - 1) (x :: taken) rest'
+        in
+        let chunk, rest = take 100 [] xs in
+        chunks (chunk :: acc) rest
+  in
+  List.iter
+    (fun chunk ->
+      let uuids = List.map (fun request -> request.request_uuid) chunk in
+      let batch_key = Views_db.key_ref_counts uuids in
+      let in_chunk = Hashtbl.create (List.length chunk) in
+      List.iter (fun request -> Hashtbl.add in_chunk request.request_uuid ()) chunk;
+      Views_db.snapshots ~repo [ batch_key ] ~f:(fun snapshot ->
+        let counts = Hashtbl.create (List.length chunk) in
+        (match Views_db.snapshot_value snapshot batch_key with
+         | Some (Wire.Map pairs) ->
+             List.iter
+               (fun (key, value) ->
+                 match key, value with
+                 | Wire.Uuid uuid, Wire.Int count -> Hashtbl.replace counts uuid count
+                 | _ -> ())
+               pairs
+         | _ -> ());
+        List.iter
+          (fun request ->
+            if Hashtbl.mem in_chunk request.request_uuid then
+              request.request_callback (Hashtbl.find_opt counts request.request_uuid))
+          requests))
+    (chunks [] unique_requests)
+
+let flush_ref_count_requests () =
+  ref_count_flush_scheduled := false;
+  let pending = Hashtbl.fold (fun repo group acc -> (repo, List.rev group.group_requests) :: acc) ref_count_pending [] in
+  Hashtbl.reset ref_count_pending;
+  List.iter (fun (repo, requests) -> flush_ref_count_group repo requests) pending
+
+let queue_ref_count_request request =
+  let group =
+    match Hashtbl.find_opt ref_count_pending request.request_repo with
+    | Some group -> group
+    | None ->
+        let group = { group_requests = [] } in
+        Hashtbl.add ref_count_pending request.request_repo group;
+        group
+  in
+  group.group_requests <- request :: group.group_requests;
+  if not !ref_count_flush_scheduled then (
+    ref_count_flush_scheduled := true;
+    ignore (Ui_services.timers_timeout flush_ref_count_requests 0))
+
 let block_row ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
@@ -111,12 +190,17 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
     | Some uuid, Some _ when !alive && Runtime.repo () = repo ->
         incr generation;
         let token = !generation in
-        let key = Views_db.key_ref_count uuid in
-        Views_db.snapshots [key] ~f:(fun snapshot ->
-          if !alive && token = !generation && Runtime.repo () = repo then
-            match Views_db.snapshot_value snapshot key with
-            | Some (Wire.Int value) -> Runtime.signal_set count value
-            | _ -> ())
+        queue_ref_count_request
+          { request_repo = repo
+          ; request_uuid = uuid
+          ; request_callback = (fun value ->
+            if !alive && token = !generation && Runtime.repo () = repo then
+              match value with
+              | Some value ->
+                  if Runtime.signal_get count <> value then
+                    Runtime.signal_set count value
+              | None -> ())
+          }
     | _ -> () in
   let subscription = Runtime.on_sync
     ~watch:{Subs_state.w_all=false; w_tags=[];
@@ -479,15 +563,20 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
   let threading =
     own (Signal.cutoff (fun (a : Plugin_protocol.bullet_threading_config) b ->
       a = b) (Plugin_host.bullet_threading_value ctx.Lui_ui.ui_scheduler)) in
+  let raw_active_chain =
+    own (Signal.map2 (fun projection editing ->
+      let chain = threading_active_chain projection editing in
+      (* write-through into the scheduler-shared cell: nested rendering
+         paths observe that stable cell, not this view-local computation *)
+      let chain_state = Tree.threading_chain_state ctx.Lui_ui.ui_scheduler in
+      if Runtime.signal_get chain_state <> chain then Runtime.signal_set chain_state chain;
+      chain)
+      state.Outline_viewport_state.projection (S.editing_target_sig ())) in
   let active_chain =
     own (Signal.cutoff (fun a b -> a = b)
-      (Signal.map2 (fun projection editing ->
-        let chain = threading_active_chain projection editing in
-        (* write-through into the scheduler-shared cell: nested rendering
-           paths observe that stable cell, not this view-local computation *)
-        Runtime.signal_set (Tree.threading_chain_state ctx.Lui_ui.ui_scheduler) chain;
-        chain)
-        state.Outline_viewport_state.projection (S.editing_sig ()))) in
+      (own (Signal.map2 (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+        if config.threading_enabled then chain else [])
+        threading raw_active_chain))) in
   let mount source =
     let initial = Signal.get source in
     let content = match initial with
@@ -534,7 +623,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
       let active = Logseq_el.own ctx (Signal.cutoff ( = )
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
-      let estimate_block_height = 32. in
+      let estimate_block_height = 28. in
       (* Unmeasured rows price the window arithmetic: multi-line block
          content (quotes, code fences, tables) renders several times
          taller than a text row, so a flat estimate places the preload
@@ -550,7 +639,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
         else Float.min 600. (24. *. float_of_int !lines +. 40.)
       in
       let estimate_height = function
-        | P.Header _ -> 64.
+        | P.Header _ -> 106.
         | P.Footer _ when Option.is_some section_minimum_height -> 200.
         | P.Block row -> estimate_block_row row
         | P.Footer _ -> estimate_block_height in

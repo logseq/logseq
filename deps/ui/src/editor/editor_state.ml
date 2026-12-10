@@ -761,8 +761,28 @@ let find uuid =
    a stale paint between the two shows a blank/reverted title *)
 let display_overrides : (string, string) Hashtbl.t = Hashtbl.create 8
 
+(* Field-editor rows can outlive the worker snapshot they were built
+   from. Let them latch the exact committed display title when an edit is
+   accepted; the listener registration returns its scoped unhook. *)
+let committed_title_listeners : (int * string * (string -> unit)) list ref = ref []
+let committed_title_listener_seq = ref 0
+
+let on_committed_title uuid f =
+  incr committed_title_listener_seq;
+  let id = !committed_title_listener_seq in
+  committed_title_listeners := (id, uuid, f) :: !committed_title_listeners;
+  fun () ->
+    committed_title_listeners :=
+      List.filter (fun (id', _, _) -> id' <> id) !committed_title_listeners
+
+let notify_committed_title uuid title =
+  List.iter
+    (fun (_, listened_uuid, f) -> if listened_uuid = uuid then f title)
+    !committed_title_listeners
+
 let override_title uuid title =
-  Hashtbl.replace display_overrides uuid title
+  Hashtbl.replace display_overrides uuid title;
+  notify_committed_title uuid title
 
 let retire_title_override uuid title =
   if Hashtbl.find_opt display_overrides uuid = Some title then

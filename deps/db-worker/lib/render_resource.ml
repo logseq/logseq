@@ -538,6 +538,35 @@ let render_block_ref_count db key _runtime =
       (if Ldb.is_property block then 0
        else Db_view.get_block_refs_count db block.id) )
 
+let block_ref_counts_batch_limit = 100
+
+let render_block_ref_counts db key _runtime =
+  let uuid_values =
+    match List.nth_opt key 1 with
+    | Some (Wire.Array xs) | Some (Wire.List xs) -> xs
+    | _ ->
+        fail "Invalid block-ref-counts UUIDs"
+          [ (Wire.keyword "resource-key", Wire.Array key) ]
+  in
+  if List.length uuid_values > block_ref_counts_batch_limit then
+    fail "Too many block-ref-counts UUIDs"
+      [ (Wire.keyword "count", Wire.Int (List.length uuid_values))
+      ; (Wire.keyword "limit", Wire.Int block_ref_counts_batch_limit) ];
+  let block_uuids = List.map (require_uuid "block-uuid") uuid_values in
+  let counts =
+    List.map
+      (fun block_uuid ->
+        let block = entity_by_uuid db "block-uuid" block_uuid in
+        let count =
+          if Ldb.is_property block then 0
+          else Db_view.get_block_refs_count db block.id
+        in
+        (Wire.Uuid block_uuid, Wire.Int count))
+      block_uuids
+  in
+  ( Watch_keys (List.map (fun uuid -> wk1 "refs" (Wire.Uuid uuid)) block_uuids)
+  , Wire.Map counts )
+
 let render_linked_ref_pages_count db key _runtime =
   let owner_uuid = require_uuid "owner-uuid" (List.nth key 1) in
   let owner = entity_by_uuid db "owner-uuid" owner_uuid in
@@ -2850,6 +2879,7 @@ let resource_renderers : (string * renderer) list =
   ; ( "property-choices", rr (Some 2) (fun db k r -> let w, v = render_property_choices db k r in no_slots w v) )
   ; ( "block-reactions", rr (Some 3) (fun db k r -> let w, v = render_block_reactions db k r in no_slots w v) )
   ; ( "block-ref-count", rr (Some 2) (fun db k r -> let w, v = render_block_ref_count db k r in no_slots w v) )
+  ; ( "block-ref-counts", rr (Some 2) (fun db k r -> let w, v = render_block_ref_counts db k r in no_slots w v) )
   ; ( "linked-ref-pages-count", rr (Some 2) (fun db k r -> let w, v = render_linked_ref_pages_count db k r in no_slots w v) )
   ; ( "block-unlinked-ref-exists", rr (Some 2) (fun db k r -> let w, v = render_block_unlinked_ref_exists db k r in no_slots w v) )
   ; ( "block-comment-threads", rr (Some 2) (fun db k r -> let w, v = render_block_comment_threads db k r in no_slots w v) )

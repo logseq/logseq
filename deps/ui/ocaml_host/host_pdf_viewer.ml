@@ -2422,6 +2422,11 @@ let handle_pointer_press ~focused ~hit_path =
     end) states;
   !dismissed
 
+(* Wheel events carry no pointer position, so scrolling a freshly mounted
+   pdf depends on this tracking being fed even when input dispatch is
+   gated on pdf presence. *)
+let note_pointer x y = last_pointer := (x, y)
+
 let handle_input store ~scale ~rect_of ~hit_path input =
   let find_pdf x y =
     let rec find = function

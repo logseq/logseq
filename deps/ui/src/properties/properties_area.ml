@@ -632,7 +632,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
       (Ui_components.button ~variant:`secondary ~size:`sm ~height:24 ~min_height:24
         ~gap:4 ~padding_horizontal:8 ~padding_vertical:0 ~corner_radius:9999
         ~background:"var(--ls-secondary-background-color)" ~foreground:"var(--ls-primary-text-color)"
-        ~style_class:"bottom-property-control-btn bottom-property-expand-btn"
+        ~style_class:"bottom-property-control-btn bottom-property-expand-btn pdf-export-exclude"
         ~accessibility_identifier:control_id
         ~label:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
         ~text:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
@@ -705,7 +705,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
 (* cljs new-property: .ls-new-property > secondary sm button with a
    plus icon *)
 let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
-  row ~gap:0 ~style_class:"ls-new-property"
+  row ~gap:0 ~style_class:"ls-new-property pdf-export-exclude"
     ~margin_top:(if for_class then 0 else 8)
     [ (Lui_elements.custom (fun context parent ->
         (* The trigger key is the popover's identity. Deriving it from
@@ -737,7 +737,7 @@ let block_key uuid = "block:" ^ uuid
    Drop icon/query/class-properties from the panel — master shows the
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
-  let* block_w = D.block_render_data ~show_hidden:!S.show_hidden uuid in
+  let* block_w = D.block_render_data ~show_hidden:(S.show_empty_enabled uuid) uuid in
   publish (S.area_data_of_block_wire block_w);
   Js.Promise.resolve ()
 
@@ -843,6 +843,9 @@ let block_left_chips ~page_title ~scope ~uuid : t =
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —
    e.g. the task priority pill) *)
+let block_right_data_signal context uuid =
+  Signal.value (block_state context uuid)
+
 let block_right_chips ~scope ~uuid : t =
  Lui_elements.scoped (fun context ->
   let key = block_key uuid in
@@ -1066,7 +1069,7 @@ let page_fetch ~uuid ~is_tag ~db_id (publish : S.area_data -> unit) :
     unit Js.Promise.t =
   let* wire =
     D.display_props ~page_title:true ~tag_dialog:false
-      ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
+      ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
   in
   let raw_rows, hidden = D.split_display wire in
   let panel_rows = List.filter S.is_panel_row raw_rows in
@@ -1222,8 +1225,8 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
         let* wire =
-          D.display_props ~tag_dialog
-            ~sidebar:(not tag_dialog) ~show_hidden:!S.show_hidden (D.uuid_ref uuid)
+          D.display_props ~tag_dialog ~sidebar:(not tag_dialog)
+            ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
         in
         let rows, hidden = D.split_display wire in
         let panel_rows = List.filter S.is_panel_row rows in

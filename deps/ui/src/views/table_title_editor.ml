@@ -74,7 +74,10 @@ let rec show ~anchor ~column_width (block : Model.block) =
             ~foreground:"hsl(var(--popover-foreground))" ~border_width:1
             ~border_color:"hsl(var(--border))" ~corner_radius:6
             ~on_dismiss:(fun _ -> close session)
-            ~data_attrs:["data-keep-selection","";"tabindex","-1"]
+            ~data_attrs:[ "data-keep-selection", ""
+                         ; "data-overlay-modal", "true"
+                         ; "data-dismiss-on-backdrop", "true"
+                         ; "tabindex", "-1" ]
             [Ui_components.with_props [Ui_components.Prop.padding_right 4]
               (row ~width ~max_width:width ~padding_vertical:2
                 ~min_width:0 ~style_class:"ls-table-block"

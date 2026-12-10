@@ -64,6 +64,7 @@ let probe_canvas children =
     ; offset_y = 0.
     ; scale = 1.
     ; pan_enabled = false
+    ; cursor = None
     ; on_pointer = None
     ; on_wheel = None
     ; on_viewport = None
@@ -245,6 +246,9 @@ let math_render_probe application scheduler =
                     [| Plugin_ui.Column
                          { gap = 4
                          ; padding = 0
+                         ; padding_horizontal = None
+                         ; padding_vertical = None
+                         ; main = None
                          ; cross = None
                          ; background = None
                          ; border_color = None
@@ -254,6 +258,8 @@ let math_render_probe application scheduler =
                          ; width = None
                          ; max_width = None
                          ; height = None
+                         ; width_viewport = None
+                         ; height_viewport = None
                          ; shrink = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }

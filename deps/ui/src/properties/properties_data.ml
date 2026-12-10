@@ -224,7 +224,32 @@ and value_display w =
       else string_of_float f
   | W.String s -> s
   | W.Keyword s -> s
-  | W.Map _ -> ref_title w
+  | W.Map _ ->
+      let title = ref_title w in
+      if title <> "" then title
+      else
+        let rec literal = function
+          | W.Nil -> "nil"
+          | W.Bool b -> if b then "true" else "false"
+          | W.Int n -> string_of_int n
+          | W.Int64 n -> Int64.to_string n
+          | W.Float f ->
+              if Float.is_integer f then string_of_int (int_of_float f)
+              else string_of_float f
+          | W.String s -> s
+          | W.Keyword s -> ":" ^ s
+          | W.Map entries ->
+              "{"
+              ^ String.concat ", "
+                  (List.map
+                     (fun (key, value) -> literal key ^ " " ^ literal value)
+                     entries)
+              ^ "}"
+          | W.Set values | W.List values | W.Array values ->
+              "[" ^ String.concat ", " (List.map literal values) ^ "]"
+          | other -> value_display other
+        in
+        literal w
   | W.Set l | W.List l | W.Array l ->
       List.map value_display l |> String.concat ", "
   | W.Tagged (_, inner) -> value_display inner
@@ -442,6 +467,7 @@ let rd_flush () =
                       ; ( W.String "opts"
                         , W.Map
                             [ (W.Keyword "render-data?", W.Bool true)
+                            ; (W.Keyword "render-data-only?", W.Bool true)
                             ; ( W.Keyword "show-empty-and-hidden-properties?"
                               , W.Bool show_hidden ) ]
                         ) ])
@@ -489,7 +515,7 @@ let block_render_data ~show_hidden uuid =
    render-data call for a known uuid set, resolved as (uuid, wire)
    pairs. Unlike [block_render_data] this is awaited before publish —
    no timer deferral. *)
-let render_data_batch ~show_hidden uuids : (string * W.t) list Js.Promise.t =
+let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
@@ -510,8 +536,9 @@ let render_data_batch ~show_hidden uuids : (string * W.t) list Js.Promise.t =
                          ; ( W.String "opts"
                            , W.Map
                                [ (W.Keyword "render-data?", W.Bool true)
+                               ; (W.Keyword "render-data-only?", W.Bool true)
                                ; ( W.Keyword "show-empty-and-hidden-properties?"
-                                 , W.Bool show_hidden ) ]
+                                 , W.Bool (show_hidden_for u) ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]

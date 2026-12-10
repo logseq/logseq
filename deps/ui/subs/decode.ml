@@ -164,13 +164,18 @@ let ref_ids (w : Wire.t) (k : string) : int list =
    wire the entity carries every logseq.property/* and user.property/*
    key it holds (text values live on child blocks, not keys), so the
    same predicate reads directly off the map keys. *)
+let non_empty_collection (w : Wire.t) : bool =
+  match w with
+  | Wire.List (_ :: _) | Wire.Array (_ :: _) | Wire.Set (_ :: _) -> true
+  | _ -> false
+
 let db_collapsable_of_wire (w : Wire.t) : bool =
   let property_key (k : string) =
     let pref p =
       String.length k >= String.length p
       && String.sub k 0 (String.length p) = p
     in
-    (pref "logseq.property/" || pref "user.property/")
+    (pref "logseq.property/" || pref "user.property/" || pref "plugin.property.")
     && k <> "logseq.property/created-by-ref"
     && k <> "logseq.property/created-from-property"
   in
@@ -461,6 +466,10 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
        | Some p, Some id -> p = id
        | _ -> false)
   ; block_db_collapsable = db_collapsable_of_wire w
+  ; block_has_reactions =
+      (match Wire.get w "block.temp/reactions" with
+       | Some reactions -> non_empty_collection reactions
+       | None -> false)
   ; block_ls_type = prop_label w "logseq.property/ls-type"
   ; block_hl_type = prop_label w "logseq.property.pdf/hl-type"
   ; block_hl_page = num_prop "logseq.property.pdf/hl-page"

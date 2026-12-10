@@ -1057,7 +1057,17 @@ let plugin_popup_overlay ctx =
              construction, so mutating the popup signal here is safe. *)
           spacer ~key:"plugin-popup-unanchored"
             ~on_appear:(fun _ -> Plugin_host.close_popup ()) []
-        else if frameless then frame
+        else if frameless then
+          (* Anchored frameless popups are plugin-owned hover/preview cards:
+             upstream paints them with filter:drop-shadow(0 0 12px
+             rgba(0,0,0,.2)) and no frame of their own. Viewport-fraction
+             surfaces (mindmap-scale content) fill the window instead, where
+             a surrounding shadow would only clip at the screen edges. *)
+          if sized then frame
+          else
+            Ui_components.with_props
+              [Ui_components.Prop.shadow "0 0 12px rgb(0 0 0 / 0.2)"]
+              frame
         else
           Ui_components.with_props
             [Ui_components.Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.2), 0 4px 6px -4px rgb(0 0 0 / 0.2)"]
