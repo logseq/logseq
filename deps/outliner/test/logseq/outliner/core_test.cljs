@@ -520,6 +520,7 @@
            ["before" ["a" "b"] "c" "page1" ["a" "b" "c"]]
            ["after" ["a"] "b" "page1" ["b" "a" "c"]]
            ["after" ["c"] "a1" "a" ["a1" "c" "a2"]]
+           ["after" ["a2" "b"] "a1" "a" ["a1" "a2" "b"]]
            ["first-child" ["c"] "a" "a" ["c" "a1" "a2"]]
            ["last-child" ["c"] "a" "a" ["a1" "a2" "c"]]
            ["first-child" ["c"] "page1" "page1" ["c" "a" "b"]]
@@ -541,6 +542,19 @@
         page (db-test/find-page-by-title @conn "page1")]
     (is (nil? (outliner-core/resolve-position @conn page "before")))
     (is (nil? (outliner-core/resolve-position @conn page "after")))))
+
+(deftest resolve-position-rejects-sibling-positions-for-property-values
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:summary {:logseq.property/type :default}}
+               :pages-and-blocks
+               [{:page {:block/title "page1"}
+                 :blocks [{:block/title "note"
+                           :build/properties {:summary "Launch on Friday"}}]}]})
+        note (db-test/find-block-by-content @conn "note")
+        value (:user.property/summary note)]
+    (is (some? (:logseq.property/created-from-property value)))
+    (is (nil? (outliner-core/resolve-position @conn value "before")))
+    (is (nil? (outliner-core/resolve-position @conn value "after")))))
 
 (deftest move-blocks-protects-comment-blocks
   (let [conn (db-test/create-conn-with-blocks
