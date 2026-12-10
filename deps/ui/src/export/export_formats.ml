@@ -159,6 +159,207 @@ let inline_math_close s pos =
   end
   else -1
 
+type removals = {
+  remove_emphasis : bool;
+  remove_page_refs : bool;
+  remove_tags : bool;
+}
+
+let no_removals =
+  { remove_emphasis = false; remove_page_refs = false; remove_tags = false }
+
+let removals_of_list options =
+  { remove_emphasis = List.mem "emphasis" options
+  ; remove_page_refs = List.mem "page-ref" options
+  ; remove_tags = List.mem "tag" options }
+
+let space_char c = List.mem c [ ' '; '\t'; '\n'; '\r' ]
+
+let tag_char c =
+  (not (space_char c))
+  && not (List.mem c [ '#'; '['; ']'; '('; ')'; ','; '.'; ';'; ':'; '\''; '\"'; '`' ])
+
+(* cljs remove-emphasis/page-ref/tags walk the parsed inline AST. The
+   line-based exporter has no mldoc AST, so apply the same removals with
+   a small scanner before parsing items. Code spans, math fragments and
+   page-ref bodies are atomic there just as they are in the AST. *)
+let transform_inline removals s =
+  if removals = no_removals then s
+  else begin
+    let n = String.length s in
+    let has sub i =
+      i + String.length sub <= n
+      && String.sub s i (String.length sub) = sub
+    in
+    let close_tables = Hashtbl.create 8 in
+    let close_table token =
+      match Hashtbl.find_opt close_tables token with
+      | Some table -> table
+      | None ->
+          let len = String.length token in
+          let table = Array.make (n + 1) (-1) in
+          let last = ref (-1) in
+          for i = n - 1 downto 0 do
+            if
+              i + len <= n
+              && String.sub s i len = token
+              && not (escaped s i)
+              && (len > 1 || token = "]" || token = ")"
+                  || ((i + 1 >= n || s.[i + 1] <> token.[0])
+                      && (i = 0 || s.[i - 1] <> token.[0])))
+            then last := i;
+            table.(i) <- !last
+          done;
+          Hashtbl.add close_tables token table;
+          table
+    in
+    let find_close token start =
+      if start > n then -1 else (close_table token).(start)
+    in
+    let backtick_run i =
+      let rec len j = if j < n && s.[j] = '`' then len (j + 1) else j - i in
+      len i
+    in
+    let rec emit_range start stop =
+      let b = Buffer.create (stop - start) in
+      let markdown_link_end i =
+        let label_start =
+          if s.[i] = '!' && i + 1 < stop && s.[i + 1] = '[' then i + 2
+          else if s.[i] = '[' && not (has "[[" i) then i + 1
+          else -1
+        in
+        if label_start < 0 then -1
+        else
+          let label_close = find_close "]" label_start in
+          if
+            label_close >= label_start
+            && label_close + 1 < stop
+            && s.[label_close + 1] = '('
+          then
+            let url_close = find_close ")" (label_close + 2) in
+            if url_close >= label_close + 2 && url_close < stop then url_close + 1
+            else -1
+          else -1
+      in
+      let rec emit i =
+        if i < stop then begin
+          if s.[i] = '`' && not (escaped s i) then begin
+            let run = backtick_run i in
+            let token = String.make run '`' in
+            let close = find_close token (i + run) in
+            if close >= 0 && close + run <= stop then begin
+              Buffer.add_substring b s i (close + run - i);
+              emit (close + run)
+            end
+            else begin
+              Buffer.add_substring b s i run;
+              emit (i + run)
+            end
+          end
+          else if inline_math_close s i >= 0 then begin
+            let close = inline_math_close s i in
+            if close < stop then begin
+              Buffer.add_substring b s i (close + 1 - i);
+              emit (close + 1)
+            end
+            else begin
+              Buffer.add_char b s.[i];
+              emit (i + 1)
+            end
+          end
+          else if
+            (s.[i] = '[' || s.[i] = '!')
+            && not (escaped s i)
+            && markdown_link_end i >= 0
+          then begin
+            let close = markdown_link_end i in
+            Buffer.add_substring b s i (close - i);
+            emit close
+          end
+          else if has "[[" i && not (escaped s i) then begin
+            let close = find_close "]]" (i + 2) in
+            if close > i + 2 && close + 2 <= stop then begin
+              if removals.remove_page_refs then
+                Buffer.add_substring b s (i + 2) (close - i - 2)
+              else
+                Buffer.add_substring b s i (close + 2 - i);
+              emit (close + 2)
+            end
+            else begin
+              Buffer.add_char b s.[i];
+              emit (i + 1)
+            end
+          end
+          else if
+            s.[i] = '#' && i + 1 < stop && tag_char s.[i + 1]
+            && (i = 0 || space_char s.[i - 1])
+          then begin
+            let rec tag_end j =
+              if j < stop && tag_char s.[j] then tag_end (j + 1) else j
+            in
+            let close = tag_end (i + 1) in
+            if not removals.remove_tags then
+              Buffer.add_substring b s i (close - i);
+            emit close
+          end
+          else if removals.remove_emphasis && not (escaped s i) then begin
+            let delimiter =
+              if has "**" i then Some "**"
+              else if has "__" i then Some "__"
+              else if has "~~" i then Some "~~"
+              else if has "++" i then Some "++"
+              else if has "^^" i then Some "^^"
+              else if s.[i] = '*' && not (has "**" i) then Some "*"
+              else if s.[i] = '_' && not (has "__" i) then Some "_"
+              else None
+            in
+            match delimiter with
+            | Some token ->
+                let close = find_close token (i + String.length token) in
+                if close > i + String.length token && close + String.length token <= stop then begin
+                  Buffer.add_string b
+                    (emit_range (i + String.length token) close);
+                  emit (close + String.length token)
+                end
+                else begin
+                  Buffer.add_char b s.[i];
+                  emit (i + 1)
+                end
+            | None ->
+                Buffer.add_char b s.[i];
+                emit (i + 1)
+          end
+          else begin
+            Buffer.add_char b s.[i];
+            emit (i + 1)
+          end
+        end
+      in
+      emit start;
+      Buffer.contents b
+    in
+    emit_range 0 n
+  end
+
+let fence_marker line =
+  let trimmed = Str_util.trim line in
+  (String.length trimmed >= 3 && String.sub trimmed 0 3 = "```")
+  || (String.length trimmed >= 3 && String.sub trimmed 0 3 = "~~~")
+
+let transform_content removals content =
+  if removals = no_removals then content
+  else
+    let in_fence = ref false in
+    String.split_on_char '\n' content
+    |> List.map (fun line ->
+           if fence_marker line then begin
+             in_fence := not !in_fence;
+             line
+           end
+           else if !in_fence then line
+           else transform_inline removals line)
+    |> String.concat "\n"
+
 (* mldoc serializes inline footnote references as [name] in OPML, while
    preserving the source caret in a leading footnote definition. *)
 let opml_inline definitions s =
@@ -244,8 +445,8 @@ let opml_inline definitions s =
   emit 0;
   Buffer.contents b
 
-let opml ~title ~indent_unit content =
-  let roots = tree_of_content ~indent_unit content in
+let opml ~title ~indent_unit ?(removals = no_removals) content =
+  let roots = tree_of_content ~indent_unit (transform_content removals content) in
   let b = Buffer.create 1024 in
   Buffer.add_string b
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>";
@@ -493,8 +694,8 @@ let html_footnote_definition (n : node) =
   end
   else None
 
-let html ~indent_unit content =
-  let roots = tree_of_content ~indent_unit content in
+let html ~indent_unit ?(removals = no_removals) content =
+  let roots = tree_of_content ~indent_unit (transform_content removals content) in
   let b = Buffer.create 1024 in
   Buffer.add_string b "<ul>\n";
   let rec node depth (n : node) =
