@@ -325,7 +325,8 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
       let uuid = Option.get (D.entity_uuid_of property) in
       let ctx =
         { ctx with V.owner_key = ctx.V.owner_key ^ "-" ^ uuid
-        ; block_uuid = uuid; block_id = D.entity_id_of property }
+        ; block_uuid = uuid; block_id = D.entity_id_of property
+        ; class_schema = true }
       in
       let description =
         W.Map
