@@ -403,25 +403,65 @@ let extract_page_link_titles title =
   in
   scan 0 []
 
-let block_entity_tx db uuid title page_uuid parent_uuid order =
-  let now = now_ms () in
+let replace_page_ref_with_id content page_name id =
+  let needle = "[[" ^ page_name ^ "]]" in
+  let replacement = "[[" ^ id ^ "]]" in
+  let lower_content = String.lowercase_ascii content in
+  let lower_needle = String.lowercase_ascii needle in
+  let needle_length = String.length needle in
+  let content_length = String.length content in
+  let rec collect index acc =
+    if index + needle_length > content_length then List.rev acc
+    else if String.sub lower_content index needle_length = lower_needle then
+      if index > 0 && content.[index - 1] = '#' then collect (index + needle_length) acc
+      else collect (index + needle_length) ((index, needle_length) :: acc)
+    else collect (index + 1) acc
+  in
+  let ranges = collect 0 [] in
+  let buffer = Buffer.create content_length in
+  let rec emit cursor = function
+    | [] -> Buffer.add_substring buffer content cursor (content_length - cursor)
+    | (index, length) :: rest ->
+      Buffer.add_substring buffer content cursor (index - cursor);
+      Buffer.add_string buffer replacement;
+      emit (index + length) rest
+  in
+  emit 0 ranges;
+  Buffer.contents buffer
+
+let prepare_block_title db title =
   let lower = String.lowercase_ascii in
-  let reference_values =
+  let references =
     extract_page_link_titles title
+    |> List.map String.trim
+    |> List.filter (fun value -> value <> "")
+    |> unique
     |> List.filter_map (fun linked_title ->
          let wanted = lower linked_title in
          entity_ids db
          |> List.find_opt (fun eid ->
               page_entity db eid
-              && (match string_attr db eid "block/title" with Some title -> lower title = wanted | None -> false)))
-    |> unique
-    |> List.filter_map (fun eid -> Option.map ref_to_uuid (uuid_attr db eid "block/uuid"))
+              && (match string_attr db eid "block/title" with Some title -> lower title = wanted | None -> false))
+         |> Option.map (fun eid -> linked_title, eid))
   in
+  let rewritten =
+    references
+    |> List.sort (fun (left, _) (right, _) -> compare (String.length right) (String.length left))
+    |> List.fold_left (fun content (linked_title, eid) ->
+         match uuid_attr db eid "block/uuid" with
+         | Some uuid -> replace_page_ref_with_id content linked_title uuid
+         | None -> content) title
+  in
+  rewritten, List.filter_map (fun (_, eid) -> Option.map ref_to_uuid (uuid_attr db eid "block/uuid")) references
+
+let block_entity_tx db uuid title page_uuid parent_uuid order =
+  let now = now_ms () in
+  let rewritten_title, reference_values = prepare_block_title db title in
   Entity
     { db_id = Some (Temp_id uuid)
     ; attrs =
         [ "block/uuid", One_value (Uuid uuid)
-        ; "block/title", One_value (String title)
+        ; "block/title", One_value (String rewritten_title)
         ; "block/order", One_value (String order)
         ; "block/created-at", One_value (Int64 now)
         ; "block/updated-at", One_value (Int64 now)
@@ -785,7 +825,12 @@ let rec build_tree_ops db parent_uuid parent_eid page_uuid nodes prepend =
               | None -> None
               | Some (child_ops, child_outputs) ->
                 let children_json = if child_outputs = [] then "" else ",\"children\":[" ^ String.concat "," child_outputs ^ "]" in
-                let output = "{\"uuid\":" ^ json_string uuid ^ ",\"title\":" ^ json_string title ^ children_json ^ "}" in
+                let stored_title =
+                  match existing with
+                  | Some eid -> Option.value ~default:title (string_attr db eid "block/title")
+                  | None -> title
+                in
+                let output = "{\"uuid\":" ^ json_string uuid ^ ",\"title\":" ^ json_string stored_title ^ children_json ^ "}" in
                 loop rest_nodes rest_orders (List.rev child_ops @ ops) (output :: outputs)
             end
           | _ -> None)
