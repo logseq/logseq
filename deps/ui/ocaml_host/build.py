@@ -241,9 +241,11 @@ def restore_windows_symlink_placeholders(originals):
         path.write_bytes(content)
 
 
-def build(output, lui_source=None, build_root=None):
+def build(output, lui_source=None, build_root=None, identity=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
+    if identity and sys.platform != "darwin":
+        raise ValueError("A code signing identity is supported only on macOS")
     windows = sys.platform == "win32"
     if build_root is not None:
         build_root = build_root.resolve()
@@ -382,8 +384,11 @@ def build(output, lui_source=None, build_root=None):
                     dependency = line.strip().split(" (", 1)[0]
                     if not dependency.startswith(("/System/Library/", "/usr/lib/", "@")):
                         raise ValueError(f"Unbundled runtime dependency: {dependency}")
-            # The worker lives under Resources, one level below Contents.
-            run("codesign", "--force", "--deep", "--sign", "-", staged)
+            sign = ["codesign", "--force", "--timestamp=none", "--sign", identity or "-"]
+            for binary in [worker, code_editor, *frameworks.glob("*.dylib")]:
+                if not binary.is_symlink():
+                    run(*sign, binary)
+            run(*sign, staged)
             run("codesign", "--verify", "--deep", "--strict", staged)
         if destination.exists():
             shutil.rmtree(destination)
@@ -397,13 +402,15 @@ def main():
     parser.add_argument("--lui-source", type=Path, help="Build an isolated local LUI SDK without changing opam pins")
     parser.add_argument("--build-root", type=Path, help="Place the Dune build directories under this path")
     parser.add_argument("--output", type=Path, default=HERE.parent / "_build/native-experimental")
+    parser.add_argument("--identity", default=os.environ.get("LOGSEQ_MACOS_SIGNING_IDENTITY"),
+                        help="macOS signing identity (defaults to LOGSEQ_MACOS_SIGNING_IDENTITY)")
     parser.add_argument("--windows-sdl-pkg-config-path", action="store_true",
                         help="Generate the Windows SDL3 pkg-config file and print its directory")
     options = parser.parse_args()
     if options.windows_sdl_pkg_config_path:
         print(windows_sdl_pkg_config(windows_sdl_dir()).as_posix(), end="")
         return
-    build(options.output, options.lui_source, options.build_root)
+    build(options.output, options.lui_source, options.build_root, identity=options.identity)
 
 
 if __name__ == "__main__":
