@@ -583,10 +583,16 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
   Buffer.add_string b "  </body>\n</opml>";
   Buffer.contents b
 
+let normalize_macro_arguments arguments =
+  if String.contains arguments ',' then
+    arguments |> String.split_on_char ',' |> List.map Str_util.trim
+    |> String.concat ","
+  else arguments
+
 (* Inline markdown-subset -> html, on already-escaped text — bold,
    italic, strike, mark, ins, code, links, page refs, tags, sub/sup,
    latex spans. Approximates cljs export-helper's mldoc inline walk. *)
-let inline_html s =
+let inline_html ?(parse_macros = true) s =
   let n = String.length s in
   let b = Buffer.create (n + 64) in
   let has sub i =
@@ -763,7 +769,7 @@ let inline_html s =
           end
           else false
         end
-        else if has "{{" i then
+        else if parse_macros && has "{{" i then
           wrapped "{{" "}}" (fun inner ->
               let inner = Str_util.trim inner in
               let len = String.length inner in
@@ -776,7 +782,10 @@ let inline_html s =
               in
               let end_pos = name_end 0 in
               let name = String.sub inner 0 end_pos in
-              let arguments = Str_util.trim (String.sub inner end_pos (len - end_pos)) in
+              let arguments =
+                normalize_macro_arguments
+                  (Str_util.trim (String.sub inner end_pos (len - end_pos)))
+              in
               Buffer.add_string b "<code>";
               if name = "cloze" then esc arguments
               else begin
@@ -807,8 +816,14 @@ let inline_html s =
         else false
       in
       if not step then begin
-        esc_text b (String.make 1 s.[i]);
-        emit (i + 1)
+        if s.[i] = '\\' && i + 2 < n && s.[i + 1] = '{' && s.[i + 2] = '{' then begin
+          esc_text b "{";
+          emit (i + 2)
+        end
+        else begin
+          esc_text b (String.make 1 s.[i]);
+          emit (i + 1)
+        end
       end
     end
   in
@@ -826,6 +841,11 @@ let add_html_footnote b name first lines =
   Buffer.add_string b "\">";
   esc_text b name;
   Buffer.add_string b "↩</sup></div>"
+
+let fence_marker line =
+  let line = Str_util.trim line in
+  String.length line >= 3
+  && (String.sub line 0 3 = "```" || String.sub line 0 3 = "~~~")
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
@@ -850,14 +870,17 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
          else begin
            Buffer.add_string b "<li>";
            Buffer.add_string b inline;
+           let in_fence = ref (fence_marker n.text) in
            List.iter
              (function
                | Paragraph_part lines ->
                    Buffer.add_string b "<p>";
                    List.iter
                      (fun line ->
-                       Buffer.add_string b (inline_html line);
-                       Buffer.add_string b "<br/>")
+                       Buffer.add_string b
+                         (inline_html ~parse_macros:(not !in_fence) line);
+                       Buffer.add_string b "<br/>";
+                       if fence_marker line then in_fence := not !in_fence)
                      lines;
                    Buffer.add_string b "</p>"
                | Footnote_part (name, first, lines) ->
