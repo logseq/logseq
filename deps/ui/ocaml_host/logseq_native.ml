@@ -143,7 +143,7 @@ module Host_media = struct
   let scrubbing : scrub option ref = ref None
   let picture_press : (picture * (unit -> unit) option) option ref = ref None
   let pending_picture_click : picture_click option ref = ref None
-  let volume_drag : int option ref = ref None
+  let slider_drag : int option ref = ref None
   let media_debug = lazy (match Sys.getenv_opt "LOGSEQ_NATIVE_MEDIA_DEBUG" with Some ("1" | "true") -> true | _ -> false)
   let media_log fmt = if Lazy.force media_debug then Printf.eprintf (fmt ^^ "\n%!") else Printf.ifprintf stderr fmt
 
@@ -995,7 +995,7 @@ module Host_media = struct
 
   let reset_pointer store =
     picture_press := None;
-    volume_drag := None;
+    slider_drag := None;
     match !scrubbing with
     | None -> false
     | Some drag -> finish_scrub store drag; true
@@ -1004,10 +1004,9 @@ module Host_media = struct
     ignore (take_picture_click ());
     reset_pointer store
 
-  let volume_slider store id =
+  let slider_input store id =
     Lui_store.kind store id = "slider"
-    && Lui_store.string_prop store id "accessibility-identifier"
-       = Some Asset_dom.video_volume_slider_id
+    && Lui_query.event_supported store id (Lui_protocol.ValueChanged (id, 0.))
 
   let handle_input store ~scale ~measure ~rect_of ~hit_path ~before_press
       ~accepts_input ~focus_control ~repaint input =
@@ -1056,21 +1055,33 @@ module Host_media = struct
       pending_picture_click := Some { picture; timer; commit }
     in
     (* The pinned LUI slider handles keyboard and accessibility input.
-       Send the same value event for native video pointer gestures. *)
-    let volume_actions id x =
+       Send the same value event for native pointer gestures. *)
+    let slider_actions id x =
       let track = rect_of id in
       let inset = 10. *. scale in
       let span = track.w -. (2. *. inset) in
       if span <= 0. then []
       else
-        let volume = Float.min 1. (Float.max 0. ((x *. scale -. track.x -. inset) /. span)) in
-        if Lui_store.float_prop store id "value" = Some volume then []
-        else [ Dispatch (Lui_protocol.ValueChanged (id, volume)) ]
+        let frac = Float.min 1. (Float.max 0. ((x *. scale -. track.x -. inset) /. span)) in
+        let lo = Option.value ~default:0. (Lui_store.float_prop store id "min") in
+        let hi = Option.value ~default:1. (Lui_store.float_prop store id "max") in
+        let value =
+          if hi > lo then lo +. (frac *. (hi -. lo)) else frac
+        in
+        let value =
+          match Lui_store.float_prop store id "step" with
+          | Some step when step > 0. && hi > lo ->
+              let stepped = lo +. (Float.round ((value -. lo) /. step) *. step) in
+              Float.min hi (Float.max lo stepped)
+          | _ -> value
+        in
+        if Lui_store.float_prop store id "value" = Some value then []
+        else [ Dispatch (Lui_protocol.ValueChanged (id, value)) ]
     in
-    match !volume_drag, !scrubbing, input with
+    match !slider_drag, !scrubbing, input with
     | Some id, _, (Move (x, _) | Button_up (x, _, Left, _)) ->
-      (match input with Button_up _ -> volume_drag := None | _ -> ());
-      Some (if volume_slider store id && accepts_input id then volume_actions id x else [])
+      (match input with Button_up _ -> slider_drag := None | _ -> ());
+      Some (if slider_input store id && accepts_input id then slider_actions id x else [])
     | _, Some drag, (Move (x, _) | Button_up (x, _, Left, _)) ->
       if Lui_store.mem store drag.surface && scrub_is_live store drag then begin
         let _, _, progress, _ = controls drag.id drag.state drag.surface in
@@ -1116,12 +1127,12 @@ module Host_media = struct
         | [] -> None
       in
       match Lui_query.focus_target store path with
-      | Some id when volume_slider store id && accepts_input id ->
+      | Some id when slider_input store id && accepts_input id ->
         commit_picture_click ();
         before_press path;
-        volume_drag := Some id;
+        slider_drag := Some id;
         let focus = focus_control ~timeline:false path in
-        Some (focus @ volume_actions id x)
+        Some (focus @ slider_actions id x)
       | _ ->
       match find path with
       | None -> commit_picture_click (); None
@@ -3047,7 +3058,7 @@ let () =
   in
   let focus_media_control ~timeline path =
     match Lui_query.focus_target store path with
-    | Some id when (Host_media.native_video_transport store id || Host_media.volume_slider store id)
+    | Some id when (Host_media.native_video_transport store id || Host_media.slider_input store id)
                    && Ui.accepts_accessibility_input ui store id ->
       let moved = id <> Ui.focused ui in
       video_timeline_focus := if timeline then Some id else None;

@@ -638,34 +638,40 @@ let groupable_columns inst =
 
 let gallery_custom_size inst view : t = Lui_elements.scoped (fun ctx ->
   let width, height = Wr.gallery_dimensions view in
-  let width = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int width) in
-  let height = Signal.state ctx.Lui_ui.ui_scheduler (string_of_int height) in
+  let width = Signal.state ctx.Lui_ui.ui_scheduler width in
+  let height = Signal.state ctx.Lui_ui.ui_scheduler height in
   let view_uuid = (V.get inst).V.view_uuid in
-  let commit () =
-    match int_of_string_opt (Signal.get_state width),
-          int_of_string_opt (Signal.get_state height) with
-    | Some width, Some height when (V.get inst).V.view_uuid = view_uuid ->
-        Views_db.set_gallery_dimensions view_uuid width height (fun () -> refresh inst);
-        P.close_all ()
-    | _ -> ()
+  let min_dimension = 100 in
+  let max_dimension = 1024 in
+  let clamp value = max min_dimension (min max_dimension value) in
+  let dimension value = clamp (int_of_float (Float.round value)) in
+  let persist () =
+    if (V.get inst).V.view_uuid = view_uuid then
+      Views_db.set_gallery_dimensions view_uuid
+        (Signal.get_state width) (Signal.get_state height)
+        (fun () -> refresh inst)
   in
-  let field label draft =
-    column ~gap:4
-      [ text ~value:(I.t label) []
-      ; Ui_components.input ~label:(I.t label)
-          ~text:(reactive (fun text -> text) (Signal.value draft))
-          ~on_input:(function text -> Signal.set draft text)
-          ~on_submit:(fun _ -> commit ()) [] ]
+  let persist_debounced = Ui_services.timers_debounce 300 in
+  let schedule_persist () = persist_debounced persist in
+  let slider_row label draft =
+    column ~gap:8
+      [ row ~main:`space_between ~cross:`center ~gap:12
+          [ text ~value:(I.t label) []
+          ; text ~value:(reactive (fun value -> string_of_int value ^ "px")
+              (Signal.value draft)) [] ]
+      ; slider ~grow:1. ~height:16 ~label:(I.t label)
+          ~min:100. ~max:1024. ~step:1.
+          ~value:(reactive float_of_int (Signal.value draft))
+          ~on_change:(fun value ->
+            Signal.set draft (dimension value);
+            schedule_persist ())
+          [] ]
   in
-  (column ~gap:8 ~width:240 ~max_width:280 ~padding:12
+  column ~gap:8 ~width:320 ~max_width:320 ~padding_horizontal:16 ~padding_vertical:8
     [ text ~value:(I.t "view.gallery/custom-size") []
-    ; field "view.gallery/width" width
-    ; field "view.gallery/height" height
-    ; Ui_components.button ~variant:`default ~text:(I.t "ui/save") ~size:`sm
-        ~disabled:(reactive (fun width height ->
-          int_of_string_opt width = None || int_of_string_opt height = None)
-          (Signal.value width) (Signal.value height))
-        ~on_press:(fun _ -> commit ()) [] ]))
+    ; column ~gap:16
+        [ slider_row "view.gallery/width" width
+        ; slider_row "view.gallery/height" height ] ])
 
 let gallery_menu_items inst =
   let s = V.get inst in
