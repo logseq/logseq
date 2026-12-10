@@ -3855,7 +3855,7 @@ let snapshot_test_create_response body =
     | Some (Wire.String id) -> id
     | _ -> failwith "Missing snapshot graph reservation"
   in
-  let graph_id = await_task (Sync_upload.snapshot_graph_id_from_creation ~owner:"test-user" ~creation_id) in
+  let graph_id = await_task (Sync_upload.graph_id_from_creation ~mode:Sync_client_op.Snapshot ~owner:"test-user" ~creation_id) in
   graph_id, wire_map
     [ "graph-id", Wire.String graph_id; "graph-e2ee?", Wire.Bool false; "graph-ready-for-use?", Wire.Bool false ]
 
@@ -16575,6 +16575,80 @@ let test_sync_start_ignores_a_remote_graph_with_the_same_name () =
           check "RTC stays unbound when the only match is the graph name"
             (await_task (Sync_client.resolve_start_graph_id test_repo) = None)))
 
+let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      let initial = Sqlite_create_graph.initial_tx_data ~db:(Conn.db source)
+          ~config_content:Templates.config_edn ~creating_remote_graph:true () in
+      ignore (Datascript.transact_conn source initial ~tx_meta:[ "initial-db?", Bool true ]);
+      let page_id = fresh_uuid () in
+      let server_id = ref None and requests = ref 0 in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json := Some
+        (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+           check "empty graph creation uses only the graphs endpoint" (Sync_transport.ends_with url "/graphs");
+           if meth = "GET" then
+             Db_worker_effect.pure (wire_map [ "graphs", Wire.Array
+               (Option.to_list (Option.map (fun id ->
+                    wire_map [ "graph-id", Wire.String id
+                             ; "graph-name", Wire.String (Sync_upload.strip_db_version_prefix test_repo) ])
+                  !server_id)) ])
+           else begin
+             incr requests;
+             let request = Json_codec.parse (Option.get body) in
+             check "an empty cloud graph is created ready for normal journal writes"
+               (Wire.get "graph-ready-for-use?" request = Some (Wire.Bool true));
+             let creation_id = match Wire.get "creation-id" request with
+               | Some (Wire.String id) -> id | _ -> failwith "missing empty graph creation id" in
+             let expected_id = await_task
+               (Sync_upload.graph_id_from_creation ~mode:Sync_client_op.Empty_graph
+                  ~owner:"test-user" ~creation_id) in
+             match !server_id with
+             | None ->
+                 server_id := Some expected_id;
+                 Db_worker_effect.error (Failure "Lost empty cloud graph create response")
+             | Some id ->
+                 check "the retry reserves the same identity" (expected_id = id);
+                 Db_worker_effect.pure (wire_map [ "graph-id", Wire.String id; "graph-e2ee?", Wire.Bool false
+                                                ; "graph-ready-for-use?", Wire.Bool true ])
+           end);
+      let pending = ref [] in
+      let create () = Sync_upload.create_remote_graph test_repo ~graph_e2ee:false ~graph_ready_for_use:true in
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  ignore (await_error (create ()));
+                  check "the server committed the cloud graph before the response was lost" (!requests = 1);
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  page_create display "Offline empty-graph edit" ~uuid:page_id ();
+                  pending := Sync_client_op.get_pending_local_tx_ids test_repo ();
+                  check "the local edit is durable in the outbox" (List.length !pending = 1)));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  if via_reconnect then begin
+                    let graph_id = Option.get !server_id in
+                    check "RTC resolves the persisted empty graph reservation"
+                      (await_task (Sync_client.resolve_start_graph_id test_repo) = !server_id);
+                    check "RTC recovers the empty graph before opening a socket"
+                      (await_task (Sync_upload.resume_graph_setup test_repo ~graph_id ~is_current:(fun () -> true)))
+                  end else
+                    check "an explicit create retry confirms the reserved graph"
+                      (Wire.get "graph-id" (await_task (create ())) =
+                       Option.map (fun id -> Wire.String id) !server_id);
+                  check "the original remote graph is adopted"
+                    (Sync_util.get_graph_id test_repo = !server_id && !requests = 2);
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  check "reattachment preserves the queued edit"
+                    (Sync_client_op.get_pending_local_tx_ids test_repo () = !pending
+                     && Option.is_some (ent_by_block_uuid (Conn.db display) page_id));
+                  check "the new journal starts at zero"
+                    (Sync_client_op.get_local_tx test_repo = Some 0)))))
+
 let test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -16735,7 +16809,7 @@ let test_reopen_during_snapshot_staging ~via_reconnect () =
                     check "the snapshot marker makes reconnect eligible without a journal cursor"
                       (Sync_client.client_op_ready test_repo);
                     check "reconnect finishes staging and publication"
-                      (await_task (Sync_upload.resume_snapshot_publication test_repo ~graph_id:!graph_id
+                      (await_task (Sync_upload.resume_graph_setup test_repo ~graph_id:!graph_id
                                      ~is_current:(fun () -> true)))
                   end else
                     check "the existing graph is published after reopening"
@@ -16838,7 +16912,7 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
                   check "reopen still projects the later edit"
                     (title display = Some "Edited after capture");
                   let resume () = await_task
-                    (Sync_upload.resume_snapshot_publication test_repo ~graph_id:!graph_id
+                    (Sync_upload.resume_graph_setup test_repo ~graph_id:!graph_id
                        ~is_current:(fun () -> true)) in
                   check "an unavailable receipt keeps the upload unresolved" (not (resume ()));
                   let pending = Option.get (Sync_client_op.snapshot_publication test_repo) in
@@ -17195,7 +17269,11 @@ let () =
         ; Alcotest.test_case "reopen finishes attaching a reserved graph after a local write failure" `Quick
             (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:true)
         ; Alcotest.test_case "RTC start does not identify a graph by name" `Quick
-            test_sync_start_ignores_a_remote_graph_with_the_same_name ] )
+            test_sync_start_ignores_a_remote_graph_with_the_same_name
+        ; Alcotest.test_case "reopen resumes an empty cloud graph after losing its creation response" `Quick
+            (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:false)
+        ; Alcotest.test_case "RTC retries lost empty graph creation before connecting" `Quick
+            (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:true) ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits

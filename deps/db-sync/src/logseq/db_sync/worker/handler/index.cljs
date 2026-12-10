@@ -95,10 +95,11 @@
         (p/resolved nil)))
     (p/resolved nil)))
 
-(defn- <snapshot-graph-id [owner creation-id]
-  (p/let [hash (auth/<sha-256-hex (str "logseq/initial-snapshot:" owner ":" creation-id))]
+(defn- <reserved-graph-id [owner creation-id ready?]
+  (let [prefix (if ready? "logseq/empty-graph:" "logseq/initial-snapshot:")]
+    (p/let [hash (auth/<sha-256-hex (str prefix owner ":" creation-id))]
     (str (subs hash 0 8) "-" (subs hash 8 12) "-8" (subs hash 13 16)
-         "-a" (subs hash 17 20) "-" (subs hash 20 32))))
+         "-a" (subs hash 17 20) "-" (subs hash 20 32)))))
 
 (defn ^:large-vars/cleanup-todo handle [{:keys [db ^js env request url claims route]}]
   (let [path-params (:path-params route)
@@ -135,10 +136,8 @@
           (nil? body)
           (http/bad-request "invalid body")
 
-          (and creation-id
-               (or graph-ready-for-use?
-                   (not (re-matches #"[0-9a-f]{32}" creation-id))))
-          (http/bad-request "invalid snapshot creation id")
+          (and creation-id (not (re-matches #"[0-9a-f]{32}" creation-id)))
+          (http/bad-request "invalid graph creation id")
 
           :else
           (p/let [key-pair (when graph-e2ee? (index/<user-rsa-key-pair db user-id))]
@@ -147,7 +146,7 @@
                                (string? (:encrypted-private-key key-pair)))))
               (http/bad-request "missing user rsa key pair")
               (p/let [graph-id (if creation-id
-                                 (<snapshot-graph-id user-id creation-id)
+                                 (<reserved-graph-id user-id creation-id graph-ready-for-use?)
                                  (str (random-uuid)))
                       created? (index/<create-graph! db graph-id graph-name user-id schema-version
                                                        graph-e2ee? graph-ready-for-use?)]

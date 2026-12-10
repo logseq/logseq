@@ -450,13 +450,13 @@ and connect repo (client : Sync_state.client) (url : string)
                  schedule_reconnect repo client url "close")
       in
       Db_worker_effect.pure () >>= fun () ->
-      Sync_upload.resume_snapshot_publication repo
+      Sync_upload.resume_graph_setup repo
         ~graph_id:(Option.value client.graph_id ~default:"") ~is_current
-      >>= fun snapshot_ready ->
+      >>= fun graph_ready ->
       Sync_state.with_graph_access (fun () ->
           if not (is_current ()) then Db_worker_effect.pure client
-          else if not snapshot_ready then begin
-            schedule_reconnect repo client url "snapshot-publication";
+          else if not graph_ready then begin
+            schedule_reconnect repo client url "graph-setup";
             Db_worker_effect.pure client
           end
           else begin

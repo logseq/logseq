@@ -342,6 +342,28 @@ theorem reservation_cannot_change_owner (existing requested : GraphReservation)
   have different : requested ≠ existing := fun eq => owner (congrArg GraphReservation.owner eq.symm)
   simp [reserveGraph, graphReservationConflicts, different, id]
 
+structure EmptyGraphClient where
+  reserved : Nat
+  localGraph : Option Nat
+  cursor : Option Nat
+  pending : List Nat
+
+def attachEmptyGraph (client : EmptyGraphClient) (acknowledged : Nat) : EmptyGraphClient :=
+  if client.reserved = acknowledged then
+    { client with localGraph := some acknowledged, cursor := some 0 }
+  else client
+
+theorem attaching_empty_graph_preserves_pending (client : EmptyGraphClient) (acknowledged : Nat) :
+    (attachEmptyGraph client acknowledged).pending = client.pending := by
+  unfold attachEmptyGraph
+  split <;> rfl
+
+theorem attaching_empty_graph_binds_zero_to_the_reserved_graph (client : EmptyGraphClient)
+    (acknowledged : Nat) (same : client.reserved = acknowledged) :
+    (attachEmptyGraph client acknowledged).localGraph = some client.reserved ∧
+    (attachEmptyGraph client acknowledged).cursor = some 0 := by
+  simp [attachEmptyGraph, same]
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

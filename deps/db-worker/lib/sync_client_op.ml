@@ -379,14 +379,17 @@ type snapshot_finalization =
   ; checksum : string option
   }
 
-type snapshot_reservation =
+type graph_creation_mode = Snapshot | Empty_graph
+
+type graph_creation =
   { creation_id : string
   ; base : string
   ; owner : string
   ; e2ee : bool
+  ; mode : graph_creation_mode
   }
 
-type snapshot_phase = Creating of snapshot_reservation | Staging of int | Finalizing of snapshot_finalization
+type snapshot_phase = Creating of graph_creation | Staging of int | Finalizing of snapshot_finalization
 
 type snapshot_publication =
   { graph_id : string
@@ -401,7 +404,10 @@ let snapshot_publication repo =
     | Some raw ->
         (match Wire.as_seq (read_transit raw) with
          | [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ] ->
-             Some { graph_id; phase = Creating { creation_id; base; owner; e2ee } }
+             Some { graph_id; phase = Creating { creation_id; base; owner; e2ee; mode = Snapshot } }
+         | [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee
+           ; Wire.Keyword "empty-graph" ] ->
+             Some { graph_id; phase = Creating { creation_id; base; owner; e2ee; mode = Empty_graph } }
          | [ Wire.String graph_id; Wire.Int attempt ] -> Some { graph_id; phase = Staging attempt }
          | [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ] ->
              Some { graph_id; phase = Finalizing { receipt; checksum = Some checksum } }
@@ -413,21 +419,40 @@ let set_snapshot_staging db ~graph_id ~attempt =
   set_meta db snapshot_publication_key
     (write_transit (Wire.Array [ Wire.String graph_id; Wire.Int attempt ]))
 
-let reserve_snapshot_graph repo ~graph_id { creation_id; base; owner; e2ee } =
+let reserve_graph_creation repo ~graph_id { creation_id; base; owner; e2ee; mode } =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->
       Sqlite.transaction db (fun () ->
-          if snapshot_publication repo <> None then failwith "A snapshot publication is already pending";
+          if snapshot_publication repo <> None then failwith "Graph setup is already pending";
+          let fields =
+            [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ]
+          in
+          let fields = match mode with
+            | Snapshot -> fields
+            | Empty_graph -> fields @ [ Wire.Keyword "empty-graph" ]
+          in
           set_meta db snapshot_publication_key
-            (write_transit (Wire.Array
-               [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ]))))
+            (write_transit (Wire.Array fields))))
+
+let finish_empty_graph_creation repo ~graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Creating { mode = Empty_graph; _ } } when target = graph_id ->
+              if Option.exists (( <> ) 0) (get_local_tx repo) then
+                failwith "New cloud graph already has a journal position";
+              set_meta db "graph-uuid" graph_id;
+              set_meta db "local-tx" "0";
+              run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
+          | _ -> failwith "Empty graph reservation changed"))
 
 let begin_snapshot_staging repo ~graph_id tx_ids =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->
       Sqlite.transaction db (fun () ->
           (match snapshot_publication repo with
-           | Some { graph_id = target; phase = Creating _ } when target = graph_id -> ()
+           | Some { graph_id = target; phase = Creating { mode = Snapshot; _ } } when target = graph_id -> ()
            | _ -> failwith "Snapshot graph reservation changed");
           (* These edits are in the frozen base. Keep them in history
              while staging and publication are retried. *)

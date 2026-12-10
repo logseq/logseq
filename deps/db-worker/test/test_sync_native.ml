@@ -103,9 +103,9 @@ let set_sync_config http_base =
   Worker_state.set_db_sync_config
     (Wire.Map [ kw "http-base", Wire.String http_base ])
 
-let set_auth_token () =
+let set_auth_token ?(token = "test-token") () =
   Worker_state.merge_state
-    (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ])
+    (Wire.Map [ kw "auth/id-token", Wire.String token ])
 
 let clear_sync_hooks () =
   Sync_deps.fetch_json := None;
@@ -412,11 +412,21 @@ let () =
               - Sync_upload.snapshot_frame_header_bytes
      | _ -> false)
 
+let graph_test_token = "e30.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.sig"
+
+let empty_graph_test_response ~e2ee body =
+  let creation_id = match Wire.get "creation-id" (Json_codec.parse (Option.get body)) with
+    | Some (Wire.String id) -> id | _ -> failwith "missing graph creation id" in
+  let graph_id = await (Sync_upload.graph_id_from_creation ~mode:Sync_client_op.Empty_graph
+                          ~owner:"test-user" ~creation_id) in
+  Wire.kw_map [ "graph-id", Wire.String graph_id; "graph-e2ee?", Wire.Bool e2ee
+              ; "graph-ready-for-use?", Wire.Bool true ]
+
 let () =
   let repo = "repo-new-encrypted-remote" in
-  let graph_id = "d0b8c38e-8846-4724-86da-eb7ee1d81fd5" in
+  let graph_id = ref "" in
   let calls = ref [] in
-  let fetch url ?(meth = "GET") ?(headers = []) ?body:_ ?response_schema:_
+  let fetch url ?(meth = "GET") ?(headers = []) ?body ?response_schema:_
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
     ignore headers;
     if meth = "GET" then begin
@@ -426,10 +436,9 @@ let () =
     end
     else begin
       calls := "create-remote-graph" :: !calls;
-      Db_worker_effect.pure
-        (Wire.Map
-           [ kw "graph-id", Wire.String graph_id
-           ; kw "graph-e2ee?", Wire.Bool true ])
+      let graph = empty_graph_test_response ~e2ee:true body in
+      (match Wire.get "graph-id" graph with Some (Wire.String id) -> graph_id := id | _ -> assert false);
+      Db_worker_effect.pure graph
     end
   in
   Sync_deps.fetch_json := Some fetch;
@@ -446,7 +455,7 @@ let () =
   Fun.protect
     (fun () ->
       set_sync_config "https://sync.example.test";
-      set_auth_token ();
+      set_auth_token ~token:graph_test_token ();
       let schema = Datascript.schema_of_edn_string
           "{:db/ident {:db/unique :db.unique/identity}}" in
       let conn = Datascript.create_conn ~schema () in
@@ -460,13 +469,13 @@ let () =
              ~graph_ready_for_use:true)
       in
       check "create-remote-graph returns new graph"
-        (wire_get "graph-id" result = Some (Wire.String graph_id)
+        (wire_get "graph-id" result = Some (Wire.String !graph_id)
          && wire_get "graph-e2ee?" result = Some (Wire.Bool true));
       Sync_replay.rebuild_display repo ~jump_tx_data:[];
       let display = Option.get (Worker_state.datascript_conn repo) in
       check "created graph identity survives display rebuild"
         (Ldb.get_graph_rtc_e2ee (Datascript.db display) = Some (Datascript.Bool true)
-         && Ldb.get_graph_rtc_uuid (Datascript.db display) = Some (Datascript.Uuid graph_id));
+         && Ldb.get_graph_rtc_uuid (Datascript.db display) = Some (Datascript.Uuid !graph_id));
       check "create-remote-graph call order (e2ee)"
         (List.rev !calls
          = [ "list-remote-graphs"; "preflight:true"; "ensure-rsa"
@@ -479,7 +488,8 @@ let () =
 
 let () =
   let calls = ref [] in
-  let fetch url ?(meth = "GET") ?(headers = []) ?body:_ ?response_schema:_
+  let repo = "repo-new-unencrypted-remote" in
+  let fetch url ?(meth = "GET") ?(headers = []) ?body ?response_schema:_
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
     ignore (url, headers);
     if meth = "GET" then begin
@@ -489,10 +499,7 @@ let () =
     end
     else begin
       calls := "create-remote-graph" :: !calls;
-      Db_worker_effect.pure
-        (Wire.Map
-           [ kw "graph-id", Wire.String "new-graph-id"
-           ; kw "graph-e2ee?", Wire.Bool false ])
+      Db_worker_effect.pure (empty_graph_test_response ~e2ee:false body)
     end
   in
   Sync_deps.fetch_json := Some fetch;
@@ -509,15 +516,15 @@ let () =
   Fun.protect
     (fun () ->
       set_sync_config "https://sync.example.test";
-      set_auth_token ();
+      set_auth_token ~token:graph_test_token ();
       ignore
         (await
-           (Sync_upload.create_remote_graph "repo-2" ~graph_e2ee:false
+           (Sync_upload.create_remote_graph repo ~graph_e2ee:false
               ~graph_ready_for_use:true));
       check "non-e2ee create skips ensure-rsa"
         (List.rev !calls
          = [ "list-remote-graphs"; "preflight:false"; "create-remote-graph" ]))
-    ~finally:clear_sync_hooks
+    ~finally:(fun () -> Sync_state.close_client_ops_conn repo; clear_sync_hooks ())
 
 let () =
   let calls = ref [] in
