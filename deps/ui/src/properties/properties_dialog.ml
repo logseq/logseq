@@ -154,19 +154,34 @@ let is_many prop =
 let add_empty_text_block d prop =
   let ident = ident_of prop in
   !(Editor_state.close_block_editor) ();
+  (* Choosing the property commits the selection to value editing, which
+     clears block selection once the editor session lands. Do it before
+     dismissing the picker as well: while the value editor is still being
+     created, normal-mode Delete/Backspace must not act on the old
+     selection. *)
+  if Editor_state.ready () then
+    Editor_state.set (fun st ->
+        { st with
+          Editor_state.selected = Editor_state.String_set.empty
+        ; selected_footer = None
+        ; anchor = None
+        ; action_bar = false
+        });
   let owner = List.hd (owners d) in
   let value_uuid = Ui_services.env_random_uuid () in
   let title = if is_many prop then "" else
     Option.fold ~none:"" ~some:D.ref_title (D.getf prop "logseq.property/default-value") in
   V.set_pending_edit ~block_uuid:owner ~ident ~value_uuid ();
+  (* Dismiss before the asynchronous write: while the picker remains open
+     its focus containment owns the keyboard, so fast typing that belongs
+     to the pending value editor is swallowed by the picker search input. *)
+  close_current d;
   (let* _ = for_owners d (fun block_uuid ->
     D.create_property_text_block ~block_uuid ~ident
       ~title ~new_block_id:(if block_uuid=owner then value_uuid else Ui_services.env_random_uuid ()) ())
   in
-  (* dismiss first so dialog focus-restore cannot race the pending
-     editor; then await refresh_all_now so on_appear → enter_edit runs
-     against the new value row before the user types *)
-  close_current d;
+  (* Await refresh_all_now so on_appear → enter_edit runs against the new
+     value row before the user types *)
   let* _ = S.refresh_all_now () in
   Js.Promise.resolve ())
   |> ignore
