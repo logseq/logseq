@@ -143,6 +143,8 @@ let apply_tx_ops ?on_applied ?(map_orders=[]) store conn (entry : Tx_payload.tx_
           let apply_chunk chunk =
             let report = Datascript.transact_conn conn chunk in
             validate_page_parent report;
+            if entry.outliner_op <> Some "db-migrate" && not (Tx_validate.validate_tx_report report.db_after report.tx_data) then
+              raise Tx_validate.Invalid_tx_entities;
             logical_tx_data := !logical_tx_data @ report.tx_data;
             (match on_applied with
              | Some hook -> hook report.Datascript.db_before report.db_after report.tx_data
@@ -159,6 +161,8 @@ let apply_tx_ops ?on_applied ?(map_orders=[]) store conn (entry : Tx_payload.tx_
         end else begin
           let report = Datascript.transact_conn conn tx_ops in
           validate_page_parent report;
+          if entry.outliner_op <> Some "db-migrate" && not (Tx_validate.validate_tx_report report.db_after report.tx_data) then
+            raise Tx_validate.Invalid_tx_entities;
           (match on_applied with
            | Some hook -> hook report.Datascript.db_before report.db_after report.tx_data
            | None -> ());
@@ -214,7 +218,7 @@ let apply_entries ?on_applied store entries =
          let message = Printexc.to_string error in
          let retryable =
            (match error with
-            | Payload_decode_failed _ -> false
+            | Payload_decode_failed _ | Tx_validate.Invalid_tx_entities -> false
             | _ -> true)
            && not (missing_entity_error message)
          in
@@ -230,7 +234,7 @@ let apply_entries ?on_applied store entries =
          let message = Printexc.to_string error in
          let retryable =
            (match error with
-            | Payload_decode_failed _ -> false
+            | Payload_decode_failed _ | Tx_validate.Invalid_tx_entities -> false
             | _ -> true)
            && not (missing_entity_error message)
          in
