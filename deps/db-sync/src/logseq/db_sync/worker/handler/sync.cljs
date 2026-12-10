@@ -667,13 +667,53 @@
     [(inc end) (subvec tx-data idx (inc end))]
     [(inc idx) [(nth tx-data idx)]]))
 
-(defn- add-group-to-chunk
-  [items group]
-  (into items group))
+(defn- order-retractions
+  [db tx-data]
+  ;; Each journal chunk must leave live blocks with their parent and page.
+  ;; Visit the selected dependents before retracting a parent or page.
+  (let [ids (mapv #(d/entid db (second %)) tx-data)
+        items-by-id (reduce-kv (fn [result index id]
+                                 (update result id (fnil conj []) (nth tx-data index)))
+                               {} ids)
+        selected (disj (set ids) nil)
+        dependents (fn [id]
+                     (into []
+                           (comp (map :e) (filter selected) (map #(vector % false)))
+                           (concat (d/datoms db :avet :block/parent id)
+                                   (d/datoms db :avet :block/page id))))]
+    (loop [pending (into [] (comp (remove nil?) (map #(vector % false))) (rseq ids))
+           visiting #{}
+           done #{}
+           ordered []]
+      (if-let [[id emit?] (peek pending)]
+        (let [rest (pop pending)]
+          (cond
+            emit? (recur rest (disj visiting id) (conj done id)
+                         (into ordered (get items-by-id id)))
+            (contains? done id) (recur rest visiting done ordered)
+            ;; Leave invalid cyclic hierarchies to the existing apply path.
+            (contains? visiting id) tx-data
+            :else (recur (into (conj rest [id true]) (dependents id))
+                         (conj visiting id) done ordered)))
+        (into ordered (get items-by-id nil))))))
+
+(defn- order-delete-tail
+  [db outliner-op tx-data]
+  (if (and (or (contains? delete-outliner-ops outliner-op)
+               (= :recycle-delete-permanently outliner-op))
+           (not-any? tx-sanitize/hierarchy-attr-op? tx-data))
+    ;; Normalization puts retractions after the other writes, which can
+    ;; include cleanup of references from surviving blocks.
+    (let [tail-size (count (take-while tx-sanitize/retract-entity-op? (rseq tx-data)))
+          start (- (count tx-data) tail-size)]
+      (if (pos? tail-size)
+        (into (subvec tx-data 0 start) (order-retractions db (subvec tx-data start)))
+        tx-data))
+    tx-data))
 
 (defn- reduce-ordered-tx-chunks
   [db outliner-op f init tx-data]
-  (let [tx-data (vec tx-data)
+  (let [tx-data (order-delete-tail db outliner-op (vec tx-data))
         item-count (count tx-data)
         range-by-start (group-range-by-start db tx-data outliner-op)]
     (loop [idx 0
@@ -685,7 +725,7 @@
           (if (and (seq chunk)
                    (> next-count large-tx-max-chunk-items))
             (recur idx [] (f acc chunk))
-            (recur next-idx (add-group-to-chunk chunk group) acc)))
+            (recur next-idx (into chunk group) acc)))
         (cond-> acc
           (seq chunk) (f chunk))))))
 

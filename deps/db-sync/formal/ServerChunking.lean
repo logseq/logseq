@@ -112,4 +112,40 @@ theorem delete_and_page_repair_land_on_the_same_side {cut : Nat}
     (valid : clears cut deleteAndRepairPage) : 0 < cut ↔ 507 < cut :=
   same_side valid (by decide) (by decide)
 
+-- For a pure delete, `depends` includes both a block's parent and its page.
+-- A valid prefix can erase a dependency only if it erases its dependents.
+def attached (depends : Nat → Nat → Prop) (live : Nat → Prop) : Prop :=
+  ∀ child root, live child → depends child root → live root
+
+def afterDelete (live erased : Nat → Prop) : Nat → Prop :=
+  fun id => live id ∧ ¬ erased id
+
+theorem delete_chunk_preserves_attachment {depends : Nat → Nat → Prop}
+    {live erased : Nat → Prop} (before : attached depends live)
+    (ordered : ∀ child root, live child → depends child root → erased root → erased child) :
+    attached depends (afterDelete live erased) := by
+  intro child root childLive edge
+  exact ⟨before child root childLive.1 edge,
+    fun erasedRoot => childLive.2 (ordered child root childLive.1 edge erasedRoot)⟩
+
+theorem dependent_first_preserves_every_cut {depends : Nat → Nat → Prop}
+    {live selected : Nat → Prop} (before : attached depends live)
+    (position : Nat → Nat)
+    (ordered : ∀ child root, live child → depends child root → selected root →
+      selected child ∧ position child < position root)
+    (cut : Nat) :
+    attached depends (afterDelete live (fun id => selected id ∧ position id < cut)) := by
+  apply delete_chunk_preserves_attachment before
+  intro child root childLive edge erasedRoot
+  obtain ⟨selectedChild, lower⟩ := ordered child root childLive edge erasedRoot.1
+  exact ⟨selectedChild, Nat.lt_trans lower erasedRoot.2⟩
+
+theorem root_first_cut_leaves_a_child_without_its_page :
+    ¬ attached (fun child root => child = 1 ∧ root = 0)
+      (afterDelete (fun id => id ≤ 1) (fun id => id < 1)) := by
+  intro h
+  have childLive : afterDelete (fun id => id ≤ 1) (fun id => id < 1) 1 :=
+    ⟨by decide, by decide⟩
+  exact absurd (show 0 < 1 by decide) (h 1 0 childLive ⟨rfl, rfl⟩).2
+
 end ServerChunking

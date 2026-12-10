@@ -17,12 +17,14 @@
             [logseq.db-sync.worker.handler.semantic :as semantic-handler]
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
+            [logseq.db.common.normalize :as db-normalize]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as create-graph]
             [logseq.db.sqlite.export :as sqlite-export]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.page :as outliner-page]
             [logseq.outliner.property :as outliner-property]
+            [logseq.outliner.recycle :as outliner-recycle]
             [promesa.core :as p]))
 
 (def sqlite (if (find-ns 'nbb.core) (aget sqlite3 "default") sqlite3))
@@ -3232,21 +3234,27 @@
           (is (= 72 (block-title-prefix-count @conn "replacement-filler-"))))))))
 
 (deftest tx-batch-applies-large-delete-entry-with-descendants-across-chunks-test
-  (testing "delete-blocks descendant expansion is still applied in ordered chunks"
+  (doseq [outliner-op [:delete-page :delete-blocks :recycle-delete-permanently]]
     (with-memory-sql
       (fn [sql]
         (storage/init-schema! sql)
         (let [conn (storage/open-conn sql)
               page-uuid (random-uuid)
               parent-uuid (random-uuid)
+              surviving-page-uuid (random-uuid)
+              surviving-block-uuid (random-uuid)
               child-count 520
-              child-uuids (repeatedly child-count random-uuid)
+              child-uuids (vec (repeatedly child-count random-uuid))
+              _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
               _ (d/transact! conn
                              (vec
                               (concat
                                [{:block/uuid page-uuid
                                  :block/name "large-delete-page"
-                                 :block/title "large-delete-page"}
+                                 :block/title "large-delete-page"
+                                 :block/tags :logseq.class/Page
+                                 :block/created-at 1
+                                 :block/updated-at 1}
                                 {:block/uuid parent-uuid
                                  :block/title "large-delete-parent"
                                  :block/page [:block/uuid page-uuid]
@@ -3264,10 +3272,41 @@
                                    :block/created-at idx
                                    :block/updated-at idx})
                                 child-uuids))))
+              ;; An older block can be moved under a more recently created one.
+              _ (d/transact! conn [[:db/add [:block/uuid (first child-uuids)]
+                                    :block/parent [:block/uuid (peek child-uuids)]]])
+              ;; Compare cleanup of references to the subtree with a single transaction.
+              _ (d/transact! conn [{:block/uuid surviving-page-uuid
+                                    :block/name "surviving-page" :block/title "Surviving page"
+                                    :block/tags :logseq.class/Page :block/created-at 1 :block/updated-at 1}
+                                   {:db/id [:block/uuid (peek child-uuids)]
+                                    :block/title (str "Nested ref ((" (first child-uuids) "))")
+                                    :block/refs [[:block/uuid (first child-uuids)]]}
+                                   {:block/uuid surviving-block-uuid
+                                    :block/title (str "Survives ((" (peek child-uuids) "))")
+                                    :block/page [:block/uuid surviving-page-uuid]
+                                    :block/parent [:block/uuid surviving-page-uuid]
+                                    :block/refs [[:block/uuid (peek child-uuids)]]
+                                    :block/order "a0" :block/created-at 1 :block/updated-at 1}])
+              _ (when (= :recycle-delete-permanently outliner-op)
+                  (d/transact! conn [[:db/add [:block/uuid page-uuid] :logseq.property/deleted-at 1]]))
               t-before (storage/get-t sql)
-              tx-entry {:tx (protocol/tx->transit [[:db/retractEntity [:block/uuid parent-uuid]]])
+              before-db @conn
+              delete-page? (not= :delete-blocks outliner-op)
+              root-ref [:block/uuid (if delete-page? page-uuid parent-uuid)]
+              items (if (= :recycle-delete-permanently outliner-op)
+                      (let [local-conn (d/conn-from-db before-db)
+                            local-items (outliner-recycle/permanently-delete-tx-data before-db (d/entity before-db root-ref))
+                            report (ldb/transact! local-conn local-items {:outliner-op outliner-op})]
+                        (db-normalize/normalize-tx-data (:db-after report) before-db (:tx-data report)))
+                      [[:db/retractEntity root-ref]])
+              tx-entry {:tx (protocol/tx->transit (vec items))
                         :tx-id (random-uuid)
-                        :outliner-op :delete-blocks}
+                        :outliner-op outliner-op}
+              atomic (d/conn-from-db before-db)
+              all-deletes (mapv #(vector :db/retractEntity [:block/uuid %])
+                                (cond-> (conj child-uuids parent-uuid) delete-page? (conj page-uuid)))
+              _ (ldb/transact! atomic all-deletes {:outliner-op outliner-op})
               self #js {:sql sql
                         :conn conn
                         :schema-ready true}
@@ -3280,7 +3319,7 @@
                            (sync-handler/handle-tx-batch! self nil [tx-entry] t-before))
                          (finally
                            (d/unlisten! conn ::large-delete-block-chunks)))]
-          (is (= "tx/batch/ok" (:type response)))
+          (is (= "tx/batch/ok" (:type response)) (pr-str (dissoc response :txs)))
           (is (number? (:t-before response)))
           (when (number? (:t-before response))
             (is (= (:txs response)
@@ -3288,9 +3327,24 @@
           (is (> @tx-report-count 1))
           (is (> (:t response) t-before))
           (is (pos? (count (storage/fetch-tx-since sql t-before))))
+          (is (= (not delete-page?) (some? (d/entity @conn [:block/uuid page-uuid]))))
           (is (nil? (d/entity @conn [:block/uuid parent-uuid])))
           (is (every? nil? (map #(d/entity @conn [:block/uuid %]) child-uuids)))
-          (is (zero? (block-title-prefix-count @conn "large-delete-child-"))))))))
+          (is (zero? (block-title-prefix-count @conn "large-delete-child-")))
+          (let [rows (storage/fetch-tx-since sql t-before)
+                replicas (reductions (fn [db row]
+                                       (:db-after (d/with db (protocol/transit->tx (:tx row)))))
+                                     before-db rows)]
+            (doseq [db (rest replicas)]
+              (is (every? (fn [uuid]
+                            (if-let [block (d/entity db [:block/uuid uuid])]
+                              (and (:block/parent block) (:block/page block))
+                              true))
+                          (conj child-uuids parent-uuid))))
+            (is (= (:checksum response)
+                   (sync-checksum/recompute-checksum @conn)
+                   (sync-checksum/recompute-checksum (last replicas))
+                   (sync-checksum/recompute-checksum @atomic)))))))))
 
 (deftest tx-batch-keeps-page-fixups-with-a-move-out-of-a-deleted-page-test
   (doseq [outliner-op [:delete-page :delete-blocks]]
