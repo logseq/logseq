@@ -349,6 +349,37 @@ theorem accepted_edit_stays_visible (e : LocalEdit) (trace : List Event)
 
 end UploadReceipt
 
+namespace TitleHydration
+
+structure State where
+  cursor : Nat
+  object : Nat
+  hydrated : Bool
+
+def nextPage (waitForDownload : Bool) (s : State) (object : Nat) : State :=
+  if waitForDownload && !s.hydrated then s else ⟨s.cursor + 1, object, false⟩
+
+def finishDownload (s : State) (object : Nat) : State :=
+  if s.object = object then { s with hydrated := true } else s
+
+theorem waiting_for_title_can_stall_journal :
+    (nextPage true ⟨1, 1, false⟩ 2).cursor = 1 := by decide
+
+theorem available_pages_advance_even_without_titles (s : State) (pages : List Nat) :
+    (pages.foldl (nextPage false) s).cursor = s.cursor + pages.length := by
+  induction pages generalizing s with
+  | nil => simp
+  | cons object rest ih =>
+    rw [List.foldl_cons, ih]
+    simp [nextPage, Nat.add_assoc, Nat.add_comm 1 rest.length]
+
+theorem late_title_cannot_replace_new_object (s : State) (old replacement : Nat)
+    (changed : old ≠ replacement) :
+    finishDownload (nextPage false s replacement) old = nextPage false s replacement := by
+  simp [nextPage, finishDownload, Ne.symm changed]
+
+end TitleHydration
+
 #print axioms trace_safe
 #print axioms recovery_never_replays_an_applied_row
 

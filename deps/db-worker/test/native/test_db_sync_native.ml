@@ -8840,6 +8840,67 @@ let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
       check "failed ACK records error" (!(client.last_sync_error) <> None);
       check "failed ACK requests recovery" (Sync_state.pending_pull_since client = Some 0))
 
+let test_journal_catchup_does_not_wait_for_title_download () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let base = "https://sync.test" in
+      let title = String.make 5021 'r' in
+      let uuid = ent_block_uuid child in
+      let subject = block_uuid_lookup (Wire.Uuid uuid) in
+      let attr = Sync_large_title.large_title_object_attr in
+      let asset = fresh_uuid () in
+      let obj = Wire.Map
+          ((kw "title-checksum", Wire.String (Db_sync_checksum.title_checksum title))
+           :: Wire.as_map (Sync_large_title.large_title_object_wire asset "txt")) in
+      let server_edit t items =
+        journal_uploaded_entry server t (wire_map
+          [ "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ])
+      in
+      let first = server_edit 1 [ db_add subject "block/title" (Wire.String ""); db_add subject attr obj ] in
+      let second = server_edit 2
+          [ db_retract subject attr obj; db_add subject "block/title" (Wire.String "newer title") ] in
+      let held, release = Db_worker_effect.wait () in
+      let requested = ref false in
+      let response = { Native_test_hooks.status = 200; headers = []; body = title } in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      Native_test_hooks.install_http
+        ~send:(fun (req : Native_test_hooks.http_req) ->
+          check "only the journal's title asset is requested"
+            (req.method_ = "GET" && req.url = Sync_large_title.asset_url base
+                (Option.get client.graph_id) asset "txt");
+          requested := true;
+          held)
+        ~send_binary:(fun _ -> Alcotest.fail "plaintext title uses a text request");
+      Fun.protect ~finally:(fun () ->
+          if Db_worker_effect.is_pending held then Db_worker_effect.wakeup release response;
+          Native_test_hooks.restore_http ()) (fun () ->
+          let receive t head rows =
+            Sync_client.enqueue_receive_message client (fun () ->
+                Sync_handle_message.handle_message_effect test_repo client
+                  (msg_json ([ "type", Wire.String "pull/ok"; "t", Wire.Int t; "txs", Wire.Array rows ]
+                             @ Option.to_list (Option.map (fun t -> "head-t", Wire.Int t) head))))
+          in
+          let current_title conn =
+            Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+              (fun block -> Ldb.string_value block "block/title")
+          in
+          receive 1 (Some 2) [ first ];
+          check "the first page is applied while its title is downloading"
+            (!requested && Db_worker_effect.is_pending held && Sync_client_op.get_local_tx test_repo = Some 1);
+          await_task !(client.send_queue);
+          check "the next page is requested while the title is downloading"
+            (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
+                                    && Wire.get "since" msg = Some (Wire.Int 1)) !sent);
+          receive 2 None [ second ];
+          await_task !(client.receive_queue);
+          check "the newer edit lands before the download finishes"
+            (Sync_client_op.get_local_tx test_repo = Some 2 && current_title display = Some "newer title");
+          Db_worker_effect.wakeup release response;
+          await_task !(client.asset_queue);
+          check "the older title response preserves the newer edit and checksum"
+            (current_title display = Some "newer title"
+             && Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+                = Db_sync_checksum.recompute_checksum (Conn.db server))))
+
 let test_reconnect_fences_a_decrypting_journal () =
   with_remote_upload (fun _display confirmed server client _sent _parent child _c2 _c3 ->
       let original_connect = !Sync_client.websocket_connect_fn in
@@ -18001,6 +18062,8 @@ let () =
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo
+        ; Alcotest.test_case "journal-catchup-does-not-wait-for-title-download" `Quick
+            test_journal_catchup_does_not_wait_for_title_download
         ; Alcotest.test_case "reconnect-fences-a-decrypting-journal" `Quick
             test_reconnect_fences_a_decrypting_journal
         ; Alcotest.test_case "reconnect-fences-a-preparing-encrypted-upload" `Quick

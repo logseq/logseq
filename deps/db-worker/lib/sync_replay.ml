@@ -2457,9 +2457,8 @@ let subject_eid_of_item (db : db) (e : Wire.t) : int option =
   | Wire.Int64 i -> Some (Datascript.Util.int64_to_int_exn "eid" i)
   | _ -> Option.bind (entity_pos_uuid e) (Db_view.uuid_to_eid db)
 
-let download_missing_remote_assets_for_owner repo
-    (client : Sync_state.client) (remote_tx_data : datom list)
-    (recovered : Wire.t list) : unit Db_worker_effect.t =
+let remote_asset_downloads_for_owner repo (client : Sync_state.client)
+    (results : (Wire.t list * tx_report option) list) (recovered : Wire.t list) =
   match client.graph_id with
   | Some graph_id when eager_remote_asset_download_owner () -> (
       match Worker_state.datascript_conn repo with
@@ -2477,34 +2476,32 @@ let download_missing_remote_assets_for_owner repo
               recovered
           in
           let candidates =
-            Sync_assets.remote_asset_download_candidates_in_tx db remote_tx_data
+            List.concat_map (function
+              | _, Some report -> Sync_assets.remote_asset_download_candidates_in_tx db report.tx_data
+              | _, None -> []) results
             @ Sync_assets.remote_asset_download_candidates_for_eids db recovered_eids
             |> Sync_assets.distinct
           in
-          (match candidates with
-           | [] -> Db_worker_effect.pure ()
-           | _ ->
-               Db_worker_effect.map
-                 (fun _ -> ())
-                 (Sync_assets.download_remote_assets_if_missing repo graph_id
-                    candidates))
-      | None -> Db_worker_effect.pure ())
-  | _ -> Db_worker_effect.pure ()
+          if candidates = [] then None else Some (graph_id, candidates)
+      | None -> None)
+  | _ -> None
 
 let finish_apply_remote_txs ~is_current repo (client : Sync_state.client)
-    (remote_tx_data : Wire.t list) (remote_asset_tx_data : datom list)
-    (recovered : Wire.t list) : unit Db_worker_effect.t =
+    title_items asset_downloads : unit Db_worker_effect.t =
   Db_worker_effect.catch
-    (rehydrate_large_titles ~is_current repo ~tx_data:(Some remote_tx_data)
-       ~graph_id:client.graph_id)
+    (if title_items = [] then Db_worker_effect.pure ()
+     else rehydrate_large_titles ~is_current repo ~tx_data:(Some title_items)
+            ~graph_id:client.graph_id)
     (fun error ->
        Worker_log.error "db-sync/large-title-rehydrate-failed"
          [ "repo", repo; "error", Printexc.to_string error ];
        Db_worker_effect.pure ())
   >>= fun () ->
-  if Sync_state.with_graph_access is_current then
-    download_missing_remote_assets_for_owner repo client remote_asset_tx_data recovered
-  else Db_worker_effect.pure ()
+  match asset_downloads with
+  | Some (graph_id, candidates) when Sync_state.with_graph_access is_current ->
+      Db_worker_effect.map (fun _ -> ())
+        (Sync_assets.download_remote_assets_if_missing repo graph_id candidates)
+  | _ -> Db_worker_effect.pure ()
 
 (* A journal batch whose rows are all own echoes carrying exactly the
    stored pending facts leaves the display projection already equal to
@@ -2886,13 +2883,6 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
 let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state.client)
     (remote_txs : Wire.t list) : unit Db_worker_effect.t =
   let is_current () = Option.for_all (journal_target_is_current repo client) journal in
-  let remote_tx_data =
-    List.concat_map
-      (fun tx ->
-         tx_items_of
-           (Option.value (Wire.get "tx-data" tx) ~default:(Wire.Array [])))
-      remote_txs
-  in
   (* bind (pure ()) defers the synchronous apply body into the task so a
      raise becomes a Rejected task the catch can report — a plain
      argument would be evaluated eagerly and escape before catch is
@@ -2923,14 +2913,40 @@ let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state
          (List.length remote_txs) (List.length local_txs);
        Db_worker_effect.error error)
   >>= function
-  | Some (remote_tx_results, recovered) when Sync_state.with_graph_access is_current ->
-      let remote_asset_tx_data =
-        List.concat_map
-          (fun (_, report) ->
-             match report with Some r -> r.tx_data | None -> [])
-          remote_tx_results
+  | Some (remote_tx_results, recovered) ->
+      let enrichment =
+        Sync_state.with_graph_access (fun () ->
+            if not (is_current ()) then None
+            else
+              let title_items =
+                List.concat_map (fun tx ->
+                    tx_items_of (Option.value (Wire.get "tx-data" tx) ~default:(Wire.Array []))
+                    |> List.filter (fun item ->
+                        tx_item_add item
+                        && tx_item_attr item = Wire.keyword Sync_large_title.large_title_object_attr))
+                  remote_txs
+              in
+              let asset_downloads =
+                remote_asset_downloads_for_owner repo client remote_tx_results recovered in
+              if title_items = [] && asset_downloads = None then None
+              else
+                Some (fun () ->
+                    Sync_state.with_graph_access (fun () ->
+                        if is_current () then
+                          finish_apply_remote_txs ~is_current repo client title_items asset_downloads
+                        else Db_worker_effect.pure ())))
       in
-      finish_apply_remote_txs ~is_current repo client remote_tx_data remote_asset_tx_data recovered
+      (match enrichment, journal with
+       | Some run, Some _ ->
+           (* Rows and cursor are already committed. File downloads use the
+              asset queue so the socket can request and apply the next page. *)
+           Sync_state.enqueue_catching client.asset_queue run ~on_error:(fun error ->
+               Worker_log.error "db-sync/journal-asset-download-failed"
+                 [ "repo", repo; "error", Printexc.to_string error ];
+               Db_worker_effect.pure ());
+           Db_worker_effect.pure ()
+       | Some run, None -> run ()
+       | None, _ -> Db_worker_effect.pure ())
   | _ -> Db_worker_effect.pure ()
 
 let apply_remote_tx repo client (tx_data : Wire.t list) =
