@@ -2425,9 +2425,9 @@ let test_display_properties_hides_hide_by_default () =
     (List.mem "user.property/author" full_ids
      && not (List.mem "user.property/author" hidden_ids))
 
-(* bug 45: a property whose value is a blank-title value block counts as
-   empty for :logseq.property/hide-empty-value — the row hides under
-   "Show hidden properties" like upstream. *)
+(* Upstream treats only a missing property value as empty for
+   :logseq.property/hide-empty-value. An existing blank value block is
+   non-nil upstream, so its row remains visible. *)
 let test_display_properties_hide_empty_value_blank_title_block () =
   let conn =
     create_conn_with_blocks
@@ -2470,9 +2470,9 @@ let test_display_properties_hide_empty_value_blank_title_block () =
   in
   let full_ids = ids_of "full-properties" in
   let hidden_ids = ids_of "hidden-properties" in
-  check "blank-title value block counts as empty"
-    (List.mem "user.property/notes" hidden_ids
-     && not (List.mem "user.property/notes" full_ids));
+  check "blank-title value block stays visible"
+    (List.mem "user.property/notes" full_ids
+     && not (List.mem "user.property/notes" hidden_ids));
   check "non-empty value stays visible"
     (List.mem "user.property/author" full_ids
      && not (List.mem "user.property/author" hidden_ids))
@@ -2900,7 +2900,7 @@ let property_cases =
       "display-properties-hides-hide-by-default-properties-on-nodes" `Quick
       test_display_properties_hides_hide_by_default
   ; Alcotest.test_case
-      "display-properties-hide-empty-value-treats-blank-title-value-block-as-empty"
+      "display-properties-hide-empty-value-keeps-blank-title-value-block-visible"
       `Quick test_display_properties_hide_empty_value_blank_title_block
   ; Alcotest.test_case
       "display-property-map-reflects-default-value-entity-updates" `Quick
