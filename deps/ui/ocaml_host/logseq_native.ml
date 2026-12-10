@@ -1806,6 +1806,7 @@ let () =
                          s.Lui_scene.glyphs <- glyphs;
                          s.Lui_scene.width <- width
                      | _ ->
+                         s.Lui_scene.glyphs <- List.rev retained_glyphs;
                          (* The theme scene (wallpaper/veil) paints below
                             every application op; the overlay cache key
                             carries the theme generation, so a generation
@@ -1830,6 +1831,7 @@ let () =
                                ops
                          in
                          s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ !paint_metrics s;
+                         Host_interaction.seal_overlay s;
                          Lui_scene.touch s;
                          cached_overlay := Some
                            (retained_ops, retained_glyphs, key, s.Lui_scene.ops,
