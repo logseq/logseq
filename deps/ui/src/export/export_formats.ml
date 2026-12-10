@@ -112,6 +112,21 @@ let rec nodes_at depth items =
 let tree_of_content ~indent_unit content =
   fst (nodes_at 0 (items_of_content ~indent_unit content))
 
+(* mldoc headings are one-based: a root bullet is level 1. *)
+let keep_only_level level roots =
+  match level with
+  | None -> roots
+  | Some level ->
+      if level <= 0 then []
+      else
+        let rec trim depth (n : node) =
+          { n with
+            kids =
+              (if depth >= level then []
+               else List.map (trim (depth + 1)) n.kids) }
+        in
+        List.map (trim 1) roots
+
 let esc_text b s =
   String.iter
     (function
@@ -445,8 +460,12 @@ let opml_inline definitions s =
   emit 0;
   Buffer.contents b
 
-let opml ~title ~indent_unit ?(removals = no_removals) content =
-  let roots = tree_of_content ~indent_unit (transform_content removals content) in
+let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
+    content =
+  let roots =
+    tree_of_content ~indent_unit (transform_content removals content)
+    |> keep_only_level level
+  in
   let b = Buffer.create 1024 in
   Buffer.add_string b
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>";
@@ -694,8 +713,11 @@ let html_footnote_definition (n : node) =
   end
   else None
 
-let html ~indent_unit ?(removals = no_removals) content =
-  let roots = tree_of_content ~indent_unit (transform_content removals content) in
+let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
+  let roots =
+    tree_of_content ~indent_unit (transform_content removals content)
+    |> keep_only_level level
+  in
   let b = Buffer.create 1024 in
   Buffer.add_string b "<ul>\n";
   let rec node depth (n : node) =

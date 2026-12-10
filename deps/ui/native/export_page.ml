@@ -86,8 +86,10 @@ let export_structured (st : S.t) =
   Js.Promise.resolve
     (let removals = F.removals_of_list st.remove_options in
      match st.fmt with
-     | S.Opml -> F.opml ~title ~indent_unit ~removals content
-     | S.Html -> F.html ~indent_unit ~removals content
+     | S.Opml ->
+         F.opml ~title ~indent_unit ~removals ~level:st.level_lte content
+     | S.Html ->
+         F.html ~indent_unit ~removals ~level:st.level_lte content
      | _ -> content)
 
 let export_edn (st : S.t) =
