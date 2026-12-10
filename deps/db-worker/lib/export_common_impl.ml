@@ -226,6 +226,13 @@ let repetition_to_string (repetition : value) : string =
       kind ^ ns ^ Unicode.lowercase (String.sub duration 0 1)
   | _ -> ""
 
+let scalar_string (v : value) : string =
+  match v with
+  | String s -> s
+  | Int64 n -> Int64.to_string n
+  | Float f -> Common_util.js_string_of_float f
+  | _ -> ""
+
 (* timestamp-to-string — {:date {:year :month :day} :time {:hour :min}
    :repetition :wday :active} *)
 let timestamp_to_string (ts : value) : string =
@@ -234,7 +241,7 @@ let timestamp_to_string (ts : value) : string =
   let open_, close =
     if CV.truthy (mget ts "active") then ("<", ">") else ("[", "]")
   in
-  let year = mstr date "year" |> Option.value ~default:"" in
+  let year = scalar_string (mget date "year") in
   let month = zero_pad (mget date "month") in
   let day = zero_pad (mget date "day") in
   let wday = mstr ts "wday" |> Option.value ~default:"" in
