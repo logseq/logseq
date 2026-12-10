@@ -645,6 +645,47 @@ let get_block_full_children_ids db (block_eid : entity_id) : entity_id list =
   in
   descendants block_eid
 
+(* Transitive :block/parent descent like get-block-full-children-ids, but
+   the walk STOPS at nested pages: a child entity that is itself a page is
+   not part of the enclosing block's content — the nested page is its own
+   page and its content blocks belong to it. Returns
+   (content_ids, nested_page_ids):
+   - content_ids: non-page descendants, never reaching inside a nested page
+   - nested_page_ids: page entities encountered as direct descendants of the
+     walked content, in encounter order — callers that delete or move the
+     subtree need them to DETACH the pages (retract parent/order/page)
+     rather than retract or reassign them.
+   The visited set guards parent cycles, as in the full walk. *)
+let get_block_content_children_ids db (block_eid : entity_id)
+    : entity_id list * entity_id list =
+  let child_ids (eid : entity_id) : entity_id list =
+    List.of_seq (datoms db Avet ~a:"block/parent" ~v:(Ref eid) ())
+    |> List.map (fun (d : datom) -> d.e)
+  in
+  let visited = Hashtbl.create 16 in
+  let pages = ref [] in
+  let rec descendants (eid : entity_id) : entity_id list =
+    List.concat_map
+      (fun cid ->
+        if Hashtbl.mem visited cid then []
+        else begin
+          Hashtbl.add visited cid ();
+          let child_is_page =
+            match ent_of_id db cid with
+            | Some e -> is_page e
+            | None -> false
+          in
+          if child_is_page then begin
+            pages := cid :: !pages;
+            []
+          end
+          else cid :: descendants cid
+        end)
+      (child_ids eid)
+  in
+  let content_ids = descendants block_eid in
+  (content_ids, List.rev !pages)
+
 let page_exists_ids db (page_name : string) (tag_idents : string list) : entity_id list =
   let tag_set = tag_idents in
   let only_class_tags =

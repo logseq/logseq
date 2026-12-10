@@ -633,9 +633,18 @@
         (swap! *txs-state concat [[:db/retract (:db/id block) :block/parent]
                                   [:db/retract (:db/id block) :block/order]
                                   [:db/retract (:db/id block) :block/page]])
-        (let [ids (cons (:db/id this) (ldb/get-block-full-children-ids db (:db/id block)))
-              txs (map (fn [id] [:db/retractEntity id]) ids)]
-          (swap! *txs-state concat txs)
+        (let [{:keys [content-ids page-ids]} (ldb/get-block-content-children-ids db (:db/id block))
+              ids (cons (:db/id this) content-ids)
+              txs (map (fn [id] [:db/retractEntity id]) ids)
+              ;; nested pages are DETACHED like a direct page deletion
+              ;; (parent/order/page retracted, the page entity survives)
+              ;; and their own content is never touched
+              detach-txs (mapcat (fn [id]
+                                   [[:db/retract id :block/parent]
+                                    [:db/retract id :block/order]
+                                    [:db/retract id :block/page]])
+                                 page-ids)]
+          (swap! *txs-state concat (concat txs detach-txs))
           block-id)))))
 
 (defn- assoc-level-aux
@@ -1413,9 +1422,12 @@
            (not (comments-area? target-block)))))
 
 (defn- block-subtree-ids
+  "Ids actually retracted when deleting `block`: the block itself plus its
+   content descendants. Nested pages are detached (never retracted) and the
+   walk does not descend into them — their content belongs to the page."
   [db block]
   (into #{(:db/id block)}
-        (ldb/get-block-full-children-ids db (:db/id block))))
+        (:content-ids (ldb/get-block-content-children-ids db (:db/id block)))))
 
 (defn- datom-value-ids
   [value]
@@ -1570,7 +1582,11 @@
                        (not page-after-move?)
                        (assoc :block/page target-page))]
             children-page-tx (when (and not-same-page? (not page-after-move?))
-                               (let [children-ids (ldb/get-block-full-children-ids db (:db/id block))]
+                               ;; content-only walk: nested pages keep their own
+                               ;; identity and their content stays on them — only
+                               ;; true content descendants of the moved block are
+                               ;; reassigned to the target page
+                               (let [children-ids (:content-ids (ldb/get-block-content-children-ids db (:db/id block)))]
                                  (keep (fn [id]
                                          (let [child (d/entity db id)]
                                            (when-not (ldb/page? child)

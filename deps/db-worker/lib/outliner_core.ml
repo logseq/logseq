@@ -2977,8 +2977,14 @@ let move_target_allowed_for_comments (target : entity) (sibling : bool) : bool =
   (not (comment_block target))
   && (sibling || not (comments_area target))
 
+(* ids actually retracted when deleting [block]: the block itself plus its
+   content descendants. Nested pages are detached (never retracted) and the
+   walk does not descend into them — their content belongs to the page. *)
 let block_subtree_ids (db : db) (block : entity) : entity_id list =
-  block.id :: Ldb.get_block_full_children_ids db block.id
+  let content_ids, _nested_page_ids =
+    Ldb.get_block_content_children_ids db block.id
+  in
+  block.id :: content_ids
 
 let datom_value_ids (v : value) : entity_id list =
   match v with
@@ -3025,9 +3031,27 @@ let del_in_txs (db : db) (txs_state : txs_state) (block_uuid : string) : unit =
         ; RetractAttr (Entity_id block.id, "block/order")
         ; RetractAttr (Entity_id block.id, "block/page") ]
   | Some block ->
-      let ids = block_subtree_ids db block in
-      txs_push txs_state
-        (List.map (fun id -> RetractEntity (Entity_id id)) ids)
+      let content_ids, nested_page_ids =
+        Ldb.get_block_content_children_ids db block.id
+      in
+      (* true content descendants are retracted with the block; nested
+         pages are DETACHED like a direct page deletion (parent/order/page
+         retracted, the page entity survives) and their own content is
+         never touched *)
+      let retract_txs =
+        List.map
+          (fun id -> RetractEntity (Entity_id id))
+          (block.id :: content_ids)
+      in
+      let detach_page_txs =
+        List.concat_map
+          (fun pid ->
+            [ RetractAttr (Entity_id pid, "block/parent")
+            ; RetractAttr (Entity_id pid, "block/order")
+            ; RetractAttr (Entity_id pid, "block/page") ])
+          nested_page_ids
+      in
+      txs_push txs_state (retract_txs @ detach_page_txs)
   | None -> ()
 
 (* delete-blocks *)
@@ -3267,7 +3291,10 @@ let move_block (db : db) (block : entity) (target_block : entity) (sibling : boo
     in
     let children_page_tx =
       if not_same_page && not page_after_move then
-        Ldb.get_block_full_children_ids db block.id
+        (* content-only walk: nested pages keep their own identity and their
+           content stays on them — only true content descendants of the
+           moved block are reassigned to the target page *)
+        fst (Ldb.get_block_content_children_ids db block.id)
         |> List.filter_map (fun id ->
             match Ldb.ent_of_id db id with
             | Some child when not (Ldb.is_page child) ->
