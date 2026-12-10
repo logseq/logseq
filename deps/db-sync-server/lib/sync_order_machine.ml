@@ -52,8 +52,8 @@ let initial () = Ok { current_t = 0; active = None; pending = []; snapshot_uploa
 let validate state request =
   if state.snapshot_uploading then Error Snapshot_upload_in_progress
   else if request.t_before < 0 then Error Invalid_t_before
-  else if request.tx_count <= 0 then Error Empty_tx_data
   else if request.t_before <> state.current_t then Error (Stale_t state.current_t)
+  else if request.tx_count <= 0 then Error Empty_tx_data
   else Ok ()
 
 let rec activate_pending state effects =

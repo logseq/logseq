@@ -121,6 +121,19 @@ let number_field object_ key =
   | Some value -> Js.Json.decodeNumber value
   | None -> None
 
+(* upstream coerces tx-id through the malli :uuid schema, so only the
+   canonical dashed hex form passes validation; anything else makes the
+   whole batch a 400 invalid tx *)
+let is_uuid_format value =
+  let hex c =
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+  in
+  let check index =
+    let c = value.[index] in
+    if index = 8 || index = 13 || index = 18 || index = 23 then c = '-' else hex c
+  in
+  String.length value = 36 && List.for_all check (List.init 36 (fun i -> i))
+
 let tx_entry_of_json value =
   match Js.Json.decodeObject value with
   | None -> None
@@ -128,11 +141,14 @@ let tx_entry_of_json value =
     (match string_field object_ "tx" with
      | None -> None
      | Some tx ->
-       Some
-         { tx
-         ; tx_id = string_field object_ "tx-id"
-         ; outliner_op = string_field object_ "outliner-op"
-         })
+       (match string_field object_ "tx-id" with
+        | Some tx_id when not (is_uuid_format tx_id) -> None
+        | tx_id ->
+          Some
+            { tx
+            ; tx_id
+            ; outliner_op = string_field object_ "outliner-op"
+            }))
 
 let batch_of_json body =
   match Js.Json.decodeObject body with

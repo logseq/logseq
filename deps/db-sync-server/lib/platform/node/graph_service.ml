@@ -287,7 +287,12 @@ let handle_tx_batch graph registry request =
        (match List.find_map (function Machine.Reject_batch (_, reason) -> Some reason | _ -> None) started.effects with
         | Some reason ->
           let current_t = Graph_store.get_t graph.store in
-          tx_reject_response ~t:current_t (Tx_pipeline.reject_reason_json reason) []
+          (* upstream includes :t only for the stale and snapshot-upload rejects *)
+          (match reason with
+           | Machine.Stale_t _ | Machine.Snapshot_upload_in_progress ->
+             tx_reject_response ~t:current_t (Tx_pipeline.reject_reason_json reason) []
+           | Machine.Invalid_t_before | Machine.Empty_tx_data ->
+             tx_reject_response (Tx_pipeline.reject_reason_json reason) [])
         | None -> error_response 500 "server error")
      | Some _ ->
        (try
