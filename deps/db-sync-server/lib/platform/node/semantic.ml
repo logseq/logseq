@@ -907,8 +907,8 @@ let move_ops db blocks target position =
   else
     let boundary =
       match position with
-      | "before" -> sibling_boundary db target true
-      | "after" -> sibling_boundary db target false
+      | "before" -> child_boundary db target false
+      | "after" -> child_boundary db target true
       | "first-child" -> child_boundary db target false
       | "last-child" -> child_boundary db target true
       | _ -> None
@@ -1201,8 +1201,8 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
      | Some object_ ->
        (match object_string object_ "title" with
         | Some title when title <> "" -> create_page claims store broadcast title
-        | _ -> error_response 400 "invalid title")
-     | None -> error_response 400 "invalid body")
+        | _ -> error_response 400 "missing title")
+     | None -> error_response 400 "missing title")
   | "GET", [ "pages"; page_id ] ->
     (match require_uuid page_id with
      | Some eid when page_entity db eid && not (hidden_entity db eid) -> response 200 (block_json db 0 eid)
@@ -1214,7 +1214,10 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
         | Some title when title <> "" ->
           (match apply_ops claims store broadcast ([ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]
            @ if page_entity db eid then [ Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)) ] else []) "semantic-update-block" with
-           | None -> response 200 (block_json db 0 eid)
+           | None ->
+             let kind = if page_entity db eid then "page" else "block" in
+             let order_field = if kind = "page" then ",\"order\":null" else "" in
+             response 200 ("{\"uuid\":" ^ json_string page_id ^ ",\"kind\":" ^ json_string kind ^ ",\"title\":" ^ json_string title ^ order_field ^ "}")
            | Some message -> error_response 400 message)
         | _ -> error_response 400 "invalid title")
      | None, _ -> error_response 404 "not found"
@@ -1297,9 +1300,9 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
          | Some value -> Js.Json.decodeArray value
          | None -> None
        in
-       let position = match object_string object_ "position" with Some value -> value | None -> "append" in
-       (match nodes with
-        | Some values when Array.length values > 0 && (position = "append" || position = "prepend") ->
+       let position = object_string object_ "position" in
+       (match nodes, position with
+        | Some values, Some position when Array.length values > 0 && (position = "append" || position = "prepend") ->
           let parent_uuid = Option.value ~default:"" (uuid_attr db parent "block/uuid") in
           let page_uuid = block_page_uuid db parent in
           (match build_tree_ops db parent_uuid (Some parent) page_uuid (Array.to_list values) (position = "prepend") with
