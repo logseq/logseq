@@ -216,7 +216,11 @@
          page-ids []]
     (if (seq eids-to-expand)
       (let [children (->> eids-to-expand
-                          (mapcat (fn [eid] (:block/_parent (d/entity db eid))))
+                          ;; raw parent: property value and closed value
+                          ;; children are real descendants of the block (the
+                          ;; filtered :block/_parent lookup hides them) and
+                          ;; must move/delete with it
+                          (mapcat (fn [eid] (:block/_raw-parent (d/entity db eid))))
                           (remove (fn [e] (contains? seen (:db/id e)))))
             pages (filter entity-util/page? children)
             content (remove entity-util/page? children)]
