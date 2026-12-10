@@ -78,6 +78,25 @@ theorem plaintext_title_ignores_remote_key
     titleKey isEncrypted keyByGraph repo graphId = none := by
   simp [titleKey, plaintext]
 
+/- A matching object marker causes the client to classify a long inline
+   value as hydrated. The server classifies the same inline value as text. -/
+def serverInlineInput (encrypted : Bool) (text : Nat) : Option (Nat ⊕ Nat) :=
+  if encrypted then none else some (.inl text)
+
+def clientInlineInput (encrypted : Bool) (text : Nat) (matchingObject : Option Asset) :
+    Option (Nat ⊕ Nat) :=
+  if encrypted then none else
+    some (matchingObject.elim (.inl text) fun asset => .inr asset.digest)
+
+theorem retained_matching_object_changes_the_plaintext_projection (text : Nat) (asset : Asset) :
+    clientInlineInput false text (some asset) ≠ serverInlineInput false text := by
+  simp [clientInlineInput, serverInlineInput]
+
+theorem inline_replacement_and_replay_use_the_same_checksum_input
+    (encrypted : Bool) (text : Nat) :
+    clientInlineInput encrypted text none = serverInlineInput encrypted text := by
+  cases encrypted <;> rfl
+
 #print axioms hydration_preserves_digest
 #print axioms stale_download_cannot_replace_newer_title
 

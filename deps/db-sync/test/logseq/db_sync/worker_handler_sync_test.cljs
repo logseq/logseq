@@ -1286,6 +1286,43 @@
                               (is false (str error))
                               (done)))))))))
 
+(deftest semantic-inline-title-replaces-the-offloaded-title-in-the-journal-test
+  (async done
+    (with-memory-sql-async
+      (fn [sql]
+        (let [conn (storage/open-conn sql)
+              self #js {:sql sql :conn conn :schema-ready true}
+              page-uuid (random-uuid)
+              block-uuid (random-uuid)
+              entity [:block/uuid block-uuid]
+              attr :logseq.property.sync/large-title-object
+              title (apply str (repeat 4101 "a"))
+              object {:asset-type "txt" :asset-uuid (str (random-uuid))
+                      :title-checksum "94521b08dcca334a"}
+              _ (d/transact! conn (create-graph/build-db-initial-data "{}"))
+              _ (d/transact! conn [{:block/uuid page-uuid :block/name "title page" :block/title "Title page"
+                                    :block/tags :logseq.class/Page :block/created-at 1 :block/updated-at 1}
+                                   {:block/uuid block-uuid :block/title ""
+                                    :block/page [:block/uuid page-uuid] :block/parent [:block/uuid page-uuid]
+                                    :block/order "a0" :block/created-at 1 :block/updated-at 1
+                                    attr object}])
+              before (storage/get-t sql)
+              before-db @conn
+              request (semantic-json-request (str "/semantic/blocks/" block-uuid "?graph-id=graph-1")
+                                             "PATCH" {:title title})]
+          (-> (p/let [response (sync-handler/handle-http self request)]
+                (is (= 200 (.-status response)))
+                (is (= title (:block/title (d/entity @conn entity))))
+                (is (nil? (get (d/entity @conn entity) attr)))
+                (let [rows (storage/fetch-tx-since sql before)
+                      replica (reduce (fn [db row] (:db-after (d/with db (protocol/transit->tx (:tx row)))))
+                                      before-db rows)]
+                  (is (= [(inc before)] (mapv :t rows)))
+                  (is (nil? (get (d/entity replica entity) attr)))
+                  (is (= (storage/get-checksum sql) (sync-checksum/recompute-checksum replica)))))
+              (p/then (fn [] (done)))
+              (p/catch (fn [error] (is false (str error)) (done)))))))))
+
 (deftest semantic-writes-retain-the-authenticated-creator-test
   (async done
     (with-memory-sql-async

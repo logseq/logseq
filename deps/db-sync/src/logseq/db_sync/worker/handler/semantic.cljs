@@ -607,6 +607,11 @@
        :transform-tx-meta (fn [_] @metadata))
       @result)))
 
+(defn- save-inline-title! [conn entity title-data e2ee? encrypted-name]
+  (outliner-core/save-block! conn (assoc title-data :block/uuid (:block/uuid entity))
+                             :retract-attributes [:logseq.property.sync/large-title-object]
+                             :encrypted-title? e2ee? :encrypted-name encrypted-name))
+
 (defn- handle-pages [{:keys [^js self request ^js url conn db handler path-params e2ee? creator]}]
   (case handler
     :semantic/pages-list
@@ -646,8 +651,7 @@
       (if (or (not (page? page)) (not (non-blank-string? (:title body))))
         (http/bad-request "invalid page-id or title")
         (do
-          (authored-write! conn creator outliner-core/save-block! {:block/uuid (:block/uuid page) :block/title (:title body)}
-                                     :encrypted-title? e2ee? :encrypted-name (:name body))
+          (authored-write! conn creator save-inline-title! page {:block/title (:title body)} e2ee? (:name body))
           (broadcast-change! self)
           (http/json-response nil (assoc (block-response page) :title (:title body))))))
 
@@ -675,10 +679,10 @@
       (if (or (nil? block) (not (non-blank-string? (:title body))))
         (http/bad-request "invalid block-id or title")
         (do
-          (authored-write! conn creator (fn [actor-conn] (outliner-core/save-block! actor-conn
-                                     (assoc (prepare-block-title! actor-conn e2ee? (:title body))
-                                            :block/uuid (:block/uuid block))
-                                     :encrypted-title? e2ee? :encrypted-name (:name body))))
+          (authored-write! conn creator
+                           (fn [actor-conn]
+                             (save-inline-title! actor-conn block (prepare-block-title! actor-conn e2ee? (:title body))
+                                                 e2ee? (:name body))))
           (broadcast-change! self)
           (http/json-response nil {:uuid (str (:block/uuid block)) :kind (block-kind block) :title (:title body)}))))
 
