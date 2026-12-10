@@ -292,7 +292,8 @@ and block_latex_fragment ~(st : state) (ast_content : value) : simple_ast list =
 and block_latex_env ~(st : state) (rest : value list) : simple_ast list =
   let level = st.current_level - 1 in
   match rest with
-  | [ String name; String options; String content ] ->
+  | [ String name; options; String content ] ->
+      let options = match options with String s -> s | _ -> "" in
       [ indent_with_2_spaces ~st level
       ; raw_text ("\\begin{" ^ name ^ "}" ^ options); newline_star 1
       ; indent_with_2_spaces ~st level; raw_text content; newline_star 1
