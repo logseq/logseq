@@ -53,10 +53,11 @@ let get_or_create registry graph_id =
   | None ->
     let path = graph_db_path registry.data_dir graph_id in
     Node_fs.mkdir_recursive (dirname path);
+    let store = Graph_store.open_database path in
     let graph =
       { graph_id
-      ; store = Graph_store.open_database path
-      ; order_state = Result.get_ok (Machine.initial ())
+      ; store
+      ; order_state = Result.get_ok (Machine.initial_at (Graph_store.get_t store))
       }
     in
     registry.graphs <- (graph_id, graph) :: registry.graphs;
@@ -115,7 +116,15 @@ let query_params target =
               | None -> Some (part, "")
               | Some equal -> Some (String.sub part 0 equal, String.sub part (equal + 1) (String.length part - equal - 1)))
 
-let query_param target name = List.assoc_opt name (query_params target)
+external decode_uri_component : string -> string = "decodeURIComponent"
+
+let percent_decode value =
+  try decode_uri_component value with _ -> value
+
+let query_param target name =
+  match List.assoc_opt name (query_params target) with
+  | Some value -> Some (percent_decode value)
+  | None -> None
 
 let tx_entry_json (entry : Graph_store.tx_log_entry) =
   let fields =
@@ -494,8 +503,9 @@ let presence_user_json ((user_id, email, username, name, editing) : presence_use
   let fields = match editing with Some value -> fields @ [ json_field "editing-block-uuid" (json_string value) ] | None -> fields in
   "{" ^ String.concat "," fields ^ "}"
 
-let online_users registry =
+let online_users registry graph_id =
   registry.presence
+  |> List.filter (fun (socket, _) -> List.exists (fun (candidate_graph, candidate) -> candidate_graph = graph_id && candidate == socket) registry.sockets)
   |> List.map snd
   |> List.fold_left (fun acc user -> if List.mem user acc then acc else user :: acc) []
   |> List.rev
@@ -507,7 +517,7 @@ let broadcast_json registry graph_id ?sender payload =
          Node_ws.send socket payload)
 
 let broadcast_online_users registry graph_id =
-  let users = "[" ^ String.concat "," (List.map presence_user_json (online_users registry)) ^ "]" in
+  let users = "[" ^ String.concat "," (List.map presence_user_json (online_users registry graph_id)) ^ "]" in
   broadcast_json registry graph_id ("{\"type\":\"online-users\",\"online-users\":" ^ users ^ "}")
 
 let json_object_text text =
@@ -640,7 +650,10 @@ let ws_claims registry upgrade_request =
   in
   if String.length authorization > 7 && String.sub authorization 0 7 = "Bearer " then
     Auth.claims_from_token registry.auth_config (String.sub authorization 7 (String.length authorization - 7))
-  else None
+  else
+    match query_param (Node_ws.upgrade_request_url upgrade_request) "token" with
+    | Some token -> Auth.claims_from_token registry.auth_config token
+    | None -> None
 
 let ws_access_claims registry upgrade_request graph_id =
   match ws_claims registry upgrade_request with
@@ -786,10 +799,10 @@ let pat_claims registry token =
         }
     | _ -> None
 
-let auth_claims registry request =
+let auth_claims ?(allow_pat=false) registry request =
   let claims =
     match bearer_token request with
-    | Some token when personal_access_token token -> pat_claims registry token
+    | Some token when allow_pat && personal_access_token token -> pat_claims registry token
     | _ -> Auth.claims_from_config registry.auth_config request
   in
   match claims with
@@ -1076,7 +1089,7 @@ let signed_asset_request_valid request graph_id key =
   | _ -> false
 
 let asset_access_allowed registry request graph_id key =
-  signed_asset_request_valid request graph_id key
+  (request.Node_http.http_method = "GET" && signed_asset_request_valid request graph_id key)
   || admin_token_valid registry request
   || match authenticated_user registry request with
      | Some user_id -> Index_store.has_access registry.index_store graph_id user_id
@@ -1226,7 +1239,7 @@ let handle_semantic_surface registry request =
   let path = path_of_target request.Node_http.target in
   if not (String.length path >= 14 && String.sub path 0 14 = "/api/v1/graphs") then None
   else
-    match auth_claims registry request with
+    match auth_claims ~allow_pat:true registry request with
     | None -> Some (error_response 401 "unauthorized")
     | Some ({ Auth.sub = Some user_id; _ } as claims) ->
       let parts = String.split_on_char '/' path |> List.filter (fun value -> value <> "") in
