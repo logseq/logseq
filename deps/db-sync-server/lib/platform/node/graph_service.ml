@@ -240,6 +240,10 @@ let handle_tx_batch graph registry request =
             | Some tx_id -> fields @ [ json_field "failed-tx-id" (json_string tx_id) ]
             | None -> fields
           in
+          let fields =
+            if error.missing_block_uuids = [] then fields
+            else fields @ [ json_field "missing-block-uuids" (json_string_list error.missing_block_uuids) ]
+          in
           tx_reject_response "db transact failed" fields))
 
 let snapshot_upload registry graph request =

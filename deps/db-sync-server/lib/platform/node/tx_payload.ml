@@ -50,10 +50,36 @@ let rec query_form_of_transit = function
   | Transit.Tagged (tag, value) -> QueryFormTagged (tag, query_form_of_transit value)
   | Transit.Binary _ | Transit.Uri _ -> invalid_arg "unsupported Transit value in transaction data"
 
+let strip_explicit_tx_metadata form =
+  let strip_entry = function
+    | Datascript.QueryFormVector
+        [ ((Datascript.QueryFormKeyword ("db/add" | "db/retract") | Datascript.QueryFormSymbol ("db/add" | "db/retract")) as op)
+        ; entity_ref
+        ; attr
+        ; value
+        ; _
+        ] ->
+      Datascript.QueryFormVector [ op; entity_ref; attr; value ]
+    | Datascript.QueryFormList
+        [ ((Datascript.QueryFormKeyword ("db/add" | "db/retract") | Datascript.QueryFormSymbol ("db/add" | "db/retract")) as op)
+        ; entity_ref
+        ; attr
+        ; value
+        ; _
+        ] ->
+      Datascript.QueryFormList [ op; entity_ref; attr; value ]
+    | entry -> entry
+  in
+  match form with
+  | Datascript.QueryFormVector entries -> Datascript.QueryFormVector (List.map strip_entry entries)
+  | Datascript.QueryFormList entries -> Datascript.QueryFormList (List.map strip_entry entries)
+  | _ -> form
+
 let tx_ops_of_transit text =
   text
   |> Transit.of_string
   |> query_form_of_transit
+  |> strip_explicit_tx_metadata
   |> Datascript.Data_readers.tx_data_of_edn_form
 
 let json_field object_ key = Js.Dict.get object_ key

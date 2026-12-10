@@ -2,7 +2,7 @@
  (name logseq_db_sync_server_node)
  (public_name logseq-db-sync-server.node)
  (modes melange)
- (modules node_buffer node_ws node_http node_fs node_sqlite graph_store snapshot_codec logseq_schema asset_store auth index_store checksum tx_normalize tx_sanitize tx_payload tx_pipeline graph_service)
+ (modules node_buffer node_ws node_http node_fs node_sqlite graph_store snapshot_codec logseq_schema asset_store auth index_store checksum tx_chunk tx_normalize tx_sanitize tx_payload tx_pipeline graph_service)
  (libraries logseq_db_sync_server melange.js melange.node datascript-ocaml-melange datascript-ocaml-melange.storage persistent_sorted_set_ocaml.melange)
  (preprocess
   (pps melange.ppx)))

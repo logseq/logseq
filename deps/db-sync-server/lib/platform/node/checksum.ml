@@ -204,19 +204,76 @@ let graph_rtc_e2ee db =
 let unique_ints values =
   List.fold_left (fun acc value -> if List.mem value acc then acc else value :: acc) [] values
 
-let tx_item_attr (datom : datom) = datom.a
+let valid_uuid_string value =
+  String.length value = 36
+  && String.for_all
+       (fun c ->
+          (c >= '0' && c <= '9')
+          || (c >= 'a' && c <= 'f')
+          || (c >= 'A' && c <= 'F')
+          || c = '-')
+       value
+
+let add_unique values value = if List.mem value values then values else value :: values
+
+let entid_opt db attr value = try Datascript.entid db attr value with _ -> None
+
+let entids_of_entity_ref db_before db_after entity =
+  let direct = match entity with Entity_id eid -> [ eid ] | _ -> [] in
+  let lookup =
+    match entity with
+    | Lookup_ref (attr, value) ->
+      List.filter_map (fun db -> entid_opt db attr value) [ db_before; db_after ]
+    | Ident ident ->
+      List.filter_map (fun db -> entid_opt db "db/ident" (Keyword ident)) [ db_before; db_after ]
+    | Temp_id value when valid_uuid_string value ->
+      List.filter_map (fun db -> entid_opt db "block/uuid" (Uuid value)) [ db_before; db_after ]
+    | Temp_id value when String.length value > 1 && value.[0] = ':' ->
+      let ident = String.sub value 1 (String.length value - 1) in
+      List.filter_map (fun db -> entid_opt db "db/ident" (Keyword ident)) [ db_before; db_after ]
+    | _ -> []
+  in
+  List.fold_left add_unique direct lookup
+
+let entids_of_uuid_value db_before db_after = function
+  | Uuid uuid -> List.filter_map (fun db -> entid_opt db "block/uuid" (Uuid uuid)) [ db_before; db_after ]
+  | String uuid when valid_uuid_string uuid ->
+    List.filter_map (fun db -> entid_opt db "block/uuid" (Uuid uuid)) [ db_before; db_after ]
+  | _ -> []
+
+let tx_item_attr = function
+  | Tx_normalize.Datom_item { attr; _ } -> Some attr
+  | Tx_normalize.Retract_entity_item _ -> None
+
+let tx_item_eids db_before db_after = function
+  | Tx_normalize.Retract_entity_item entity -> entids_of_entity_ref db_before db_after entity
+  | Tx_normalize.Datom_item { entity; attr; value; _ } ->
+    let entity_eids = entids_of_entity_ref db_before db_after entity in
+    if attr = "block/uuid" then
+      List.fold_left add_unique entity_eids (entids_of_uuid_value db_before db_after value)
+    else entity_eids
+
+let item_of_datom (datom : datom) =
+  Tx_normalize.Datom_item
+    { added = datom.added
+    ; entity = Entity_id datom.e
+    ; attr = datom.a
+    ; value = datom.v
+    ; tx = datom.tx
+    }
+
+let items_of_datoms tx_data = List.map item_of_datom tx_data
 
 let touched_base_eids db_before db_after tx_data =
   tx_data
-  |> List.concat_map (fun datom ->
-       let eid = datom.e in
-       let block_uuid_change = tx_item_attr datom = "block/uuid" in
-       if block_uuid_change
-          || get_block_uuid db_before eid <> get_block_uuid db_after eid
-          || checksum_eligible db_before eid
-          || checksum_eligible db_after eid
-       then [ eid ]
-       else [])
+  |> List.concat_map (fun item ->
+       let block_uuid_change = tx_item_attr item = Some "block/uuid" in
+       tx_item_eids db_before db_after item
+       |> List.filter (fun eid ->
+            block_uuid_change
+            || get_block_uuid db_before eid <> get_block_uuid db_after eid
+            || checksum_eligible db_before eid
+            || checksum_eligible db_after eid))
   |> unique_ints
 
 let touched_checksum_uuids db_before db_after eids =
@@ -289,7 +346,14 @@ let tuple_counts_for_eids db eids e2ee =
 let union_tuples left right = List.fold_left (fun acc tuple -> add_tuple tuple acc) left right
 
 let net_tuple_delta db_before db_after e2ee tx_data =
-  let tx_data = List.filter (fun datom -> not (List.mem datom.a [ "block/tx-id"; "block/refs" ])) tx_data in
+  let tx_data =
+    List.filter
+      (fun item ->
+         match tx_item_attr item with
+         | Some ("block/tx-id" | "block/refs") -> false
+         | _ -> true)
+      tx_data
+  in
   let base_eids = touched_base_eids db_before db_after tx_data in
   if base_eids = [] then [], []
   else begin
@@ -344,17 +408,17 @@ let recompute db =
   |> List.fold_left (fun state tuple -> add_digest state (tuple_digest tuple)) (Int32.zero, Int32.zero)
   |> checksum_of_state
 
-let update checksum (report : tx_report) =
-  let before_e2ee = graph_rtc_e2ee report.db_before in
-  let after_e2ee = graph_rtc_e2ee report.db_after in
-  if before_e2ee <> after_e2ee then recompute report.db_after
-  else if report.tx_data = [] then (match checksum with Some value -> value | None -> recompute report.db_after)
+let update checksum db_before db_after tx_data =
+  let before_e2ee = graph_rtc_e2ee db_before in
+  let after_e2ee = graph_rtc_e2ee db_after in
+  if before_e2ee <> after_e2ee then recompute db_after
+  else if tx_data = [] then (match checksum with Some value -> value | None -> recompute db_after)
   else begin
     let initial_state =
       if valid_checksum checksum then state_of_checksum checksum
-      else state_of_checksum (Some (recompute report.db_before))
+      else state_of_checksum (Some (recompute db_before))
     in
-    let removed, added = net_tuple_delta report.db_before report.db_after after_e2ee report.tx_data in
+    let removed, added = net_tuple_delta db_before db_after after_e2ee tx_data in
     let after_removals =
       List.fold_left
         (fun state (tuple, count) -> apply_digest_n state tuple count subtract_digest)
