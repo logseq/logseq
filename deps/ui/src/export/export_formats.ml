@@ -656,13 +656,13 @@ let rec inline_html s =
     else
       wrapped_start_at "[[" "]]" i || image_link_start_at i
       || footnote_ref_start_at i || bracket_link_start_at i
-      || wrapped_start_at "**" "**" i || wrapped_start_at "__" "__" i
-      || wrapped_start_at "~~" "~~" i || wrapped_start_at "++" "++" i
-      || wrapped_start_at "^^" "^^" i || wrapped_start_at "$$" "$$" i
+      || emphasis_open "**" i || emphasis_open "__" i
+      || emphasis_open "~~" i || emphasis_open "++" i
+      || emphasis_open "^^" i || wrapped_start_at "$$" "$$" i
       || inline_math_close s i >= 0
       || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
       || wrapped_start_at "^{" "}" i || wrapped_start_at "`" "`" i
-      || wrapped_start_at "*" "*" i || wrapped_start_at "_" "_" i
+      || emphasis_open "*" i || emphasis_open "_" i
       || (s.[i] = '#' && i + 1 < n && is_word s.[i + 1])
   in
   let skip_markup_separator i =
