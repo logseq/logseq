@@ -337,11 +337,15 @@
           (set-meta! sql :large-title-checksum-format 1))))))
 
 (defn open-conn
-  [sql]
-  (init-schema! sql)
-  (let [storage (new-sqlite-storage sql)
-        schema db-schema/schema
-        conn (common-sqlite/get-storage-conn storage schema)]
-    (reconcile-checksum! sql @conn)
-    (listen-db-updates! sql conn)
-    conn))
+  ([sql] (open-conn sql nil))
+  ([sql {:keys [expected-e2ee?]}]
+   (init-schema! sql)
+   (let [storage (new-sqlite-storage sql)
+         schema db-schema/schema
+         conn (common-sqlite/get-storage-conn storage schema)]
+     ;; Admission repairs the missing mode and its digest together. Avoid
+     ;; scanning a legacy encrypted graph once using the wrong text projection.
+     (when (or (not expected-e2ee?) (true? (ldb/get-graph-rtc-e2ee? @conn)))
+       (reconcile-checksum! sql @conn))
+     (listen-db-updates! sql conn)
+     conn)))

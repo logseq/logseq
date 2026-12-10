@@ -196,6 +196,55 @@
         (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 
+(deftest legacy-e2ee-graph-repairs-its-checksum-without-rewriting-its-journal-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  block-id (random-uuid)
+                  _ (d/transact! conn [{:block/uuid block-id
+                                        :block/name "encrypted-name"
+                                        :block/title "encrypted-title"}])
+                  old-digest (storage/get-checksum sql)
+                  journal (storage/fetch-tx-since sql 0)
+                  self #js {:sql sql :env #js {"DB" #js {}}}
+                  request (js/Request. "http://localhost/sync/graph-1/pull")
+                  started (p/deferred)
+                  resume (p/deferred)
+                  computes (atom 0)
+                  recompute sync-checksum/<recompute-checksum-in-mode]
+              (p/with-redefs [common/<d1-all (fn [_db _query & [graph-id]]
+                                               (is (= "graph-1" graph-id))
+                                               (p/resolved #js [#js {:graph_ready_for_use 1
+                                                                      :graph_e2ee 1}]))
+                              sync-checksum/<recompute-checksum-in-mode
+                              (fn [db e2ee? signal]
+                                (swap! computes inc)
+                                (p/resolve started nil)
+                                (p/then resume (fn [_] (recompute db e2ee? signal))))]
+                (let [first-pull (sync-handler/handle-http self request)
+                      second-pull (sync-handler/handle-http self (.clone request))]
+                  (p/let [_ started]
+                    (is (= old-digest (storage/get-checksum sql)))
+                    (p/resolve resume nil)
+                    (p/let [[first-response second-response] (p/all [first-pull second-pull])
+                            first-payload (.text first-response)
+                            second-payload (.text second-response)
+                            pull (js->clj (js/JSON.parse first-payload) :keywordize-keys true)]
+                      (is (= 1 @computes))
+                      (is (= 200 (.-status first-response) (.-status second-response)))
+                      (is (= first-payload second-payload))
+                      (is (= 1 (:t pull)))
+                      (is (= journal (storage/fetch-tx-since sql 0)))
+                      (let [restored (storage/open-conn sql)]
+                        (is (true? (ldb/get-graph-rtc-e2ee? @restored)))
+                        (is (not= old-digest (:checksum pull)))
+                        (is (= (:checksum pull) (storage/get-checksum sql)
+                               (sync-checksum/recompute-checksum @restored)))
+                        (is (= "encrypted-title" (:block/title (d/entity @restored [:block/uuid block-id]))))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
 (deftest journal-retains-client-tx-id-after-reopening-test
   (with-memory-sql
     (fn [sql]

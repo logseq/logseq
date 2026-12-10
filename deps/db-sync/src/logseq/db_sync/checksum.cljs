@@ -399,9 +399,8 @@
         (recur (dec n) (op state digest))
         state))))
 
-(defn- checksum-entity-step [db]
-  (let [e2ee? (ldb/get-graph-rtc-e2ee? db)
-        tag-eids (page-tag-eids db)]
+(defn- checksum-entity-step [db e2ee?]
+  (let [tag-eids (page-tag-eids db)]
     (fn [state {:keys [e]}]
       (if (checksum-eligible-entity? db tag-eids e)
         (reduce (fn [acc tuple] (add-digest acc (tuple-digest tuple)))
@@ -411,15 +410,17 @@
 
 (defn recompute-checksum [db]
   (state->checksum
-   (reduce (checksum-entity-step db) [0 0] (d/datoms db :avet :block/uuid))))
+   (reduce (checksum-entity-step db (ldb/get-graph-rtc-e2ee? db))
+           [0 0]
+           (d/datoms db :avet :block/uuid))))
 
 (def ^:private checksum-entities-per-batch 512)
 
-(defn <recompute-checksum
+(defn <recompute-checksum-in-mode
   "Fold the snapshot in bounded batches so index nodes accessed through
    weak refs can be collected between turns. Return nil if cancelled."
-  [db ^js signal]
-  (let [step (checksum-entity-step db)]
+  [db e2ee? ^js signal]
+  (let [step (checksum-entity-step db e2ee?)]
     (p/loop [remaining (seq (d/datoms db :avet :block/uuid))
              state [0 0]]
       (when-not (.-aborted signal)
@@ -433,6 +434,9 @@
             (p/let [_ (p/delay 0)]
               (p/recur remaining state))
             (state->checksum state)))))))
+
+(defn <recompute-checksum [db signal]
+  (<recompute-checksum-in-mode db (ldb/get-graph-rtc-e2ee? db) signal))
 
 (defn recompute-checksum-diagnostics
   [db]

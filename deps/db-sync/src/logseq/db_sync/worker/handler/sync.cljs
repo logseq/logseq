@@ -58,11 +58,13 @@
             (throw e)))))
     (set! (.-schema-ready self) true)))
 
-(defn- ensure-conn! [^js self]
-  (ensure-schema! self)
-  (when-not (.-conn self)
-    (set! (.-conn self)
-          (storage/open-conn (.-sql self)))))
+(defn- ensure-conn!
+  ([^js self] (ensure-conn! self nil))
+  ([^js self opts]
+   (ensure-schema! self)
+   (when-not (.-conn self)
+     (set! (.-conn self)
+           (storage/open-conn (.-sql self) opts)))))
 
 (defn t-now [^js self]
   (ensure-schema! self)
@@ -164,26 +166,74 @@
           true)
       false)))
 
-(defn- initialize-empty-graph-e2ee! [^js self]
-  ;; The graph index already knows the mode. The bootstrap journal was
-  ;; produced before the client attached that metadata to its graph.
-  (when (and (nil? (snapshot-upload-phase self))
-             (zero? (t-now self)))
-    (ensure-conn! self)
-    (let [conn (.-conn self)
-          before @conn]
-      (when-not (true? (ldb/get-graph-rtc-e2ee? before))
-        (try
-          (storage/with-sql-transaction!
-            (.-sql self)
-            #(d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
-                                :kv/value true}]
-                          {:db-sync/skip-tx-log? true}))
-          (catch :default error
-            (reset! conn before)
-            (throw error)))))))
+(defn- store-e2ee-mode!
+  [sql conn checksum]
+  (let [before @conn]
+    (try
+      (storage/with-sql-transaction!
+        sql
+        (fn []
+          (d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
+                              :kv/value true}]
+                        {:db-sync/skip-tx-log? true})
+          (when checksum
+            (storage/set-checksum! sql checksum))))
+      (catch :default error
+        (reset! conn before)
+        (throw error)))))
 
-(defn <ready-for-sync?
+(defn- <ensure-e2ee-mode!
+  [^js self]
+  (ensure-conn! self {:expected-e2ee? true})
+  (let [sql (.-sql self)
+        conn (.-conn self)
+        before @conn
+        phase (snapshot-upload-phase self)
+        head (storage/get-t sql)]
+    (cond
+      (true? (ldb/get-graph-rtc-e2ee? before))
+      (p/resolved true)
+
+      (and (nil? phase) (zero? head) (nil? (storage/get-checksum sql)))
+      (do (store-e2ee-mode! sql conn nil)
+          (p/resolved true))
+
+      :else
+      ;; Existing snapshots and journal rows can retain the old plaintext
+      ;; digest. Recompute on the captured graph before changing SQLite.
+      (let [validation (js/AbortController.)
+            release! (retain-graph-reader! self)]
+        (set! (.-e2ee-mode-validation self) validation)
+        (-> (p/let [checksum (sync-checksum/<recompute-checksum-in-mode before true (.-signal validation))]
+              (if (and checksum
+                       (not (.-aborted (.-signal validation)))
+                       (not (.-admin-reset-task self))
+                       (identical? conn (.-conn self))
+                       (identical? before @conn)
+                       (= phase (snapshot-upload-phase self))
+                       (= head (storage/get-t sql)))
+                (do (store-e2ee-mode! sql conn checksum)
+                    true)
+                false))
+            (p/finally (fn []
+                         (set! (.-e2ee-mode-validation self) nil)
+                         (release!))))))))
+
+(defn- <ready-published-graph?
+  [^js self graph-id]
+  (if-let [db (some-> self .-env (aget "DB"))]
+    (p/let [{:keys [graph-ready-for-use? graph-e2ee?]} (index/<graph-sync-settings db graph-id)]
+      (cond
+        (or (false? graph-ready-for-use?)
+            (not (snapshot-upload-finished? self))
+            (.-admin-reset-task self))
+        false
+
+        graph-e2ee? (<ensure-e2ee-mode! self)
+        :else true))
+    (p/resolved true)))
+
+(defn- <check-ready-for-sync?
   [^js self graph-id]
   (case (snapshot-upload-phase self)
     "true" (p/resolved false)
@@ -191,20 +241,27 @@
     (with-snapshot-upload-request
       self false
       (fn []
-        (p/catch (<complete-snapshot-publication! self graph-id)
+        (p/catch (p/let [published? (<complete-snapshot-publication! self graph-id)]
+                   (if published? (<ready-published-graph? self graph-id) false))
                  (fn [error]
                    (log/warn :db-sync/snapshot-publication-retry-failed
                              {:graph-id graph-id :error error})
                    false))))
-    (if-let [db (some-> self .-env (aget "DB"))]
-      (p/let [{:keys [graph-ready-for-use? graph-e2ee?]} (index/<graph-sync-settings db graph-id)]
-        (let [ready? (and (not= false graph-ready-for-use?)
-                          (snapshot-upload-finished? self)
-                          (not (.-admin-reset-task self)))]
-          (when (and ready? graph-e2ee?)
-            (initialize-empty-graph-e2ee! self))
-          ready?))
-      (p/resolved true))))
+    (<ready-published-graph? self graph-id)))
+
+(defn <ready-for-sync?
+  [^js self graph-id]
+  ;; Concurrent HTTP requests and sockets waking from hibernation share
+  ;; the same admission check and any required checksum repair.
+  (if-let [admission (.-sync-admission self)]
+    (if (= graph-id (:graph-id admission))
+      (:task admission)
+      (p/resolved false))
+    (let [task (-> (p/resolved nil)
+                   (p/then (fn [_] (<check-ready-for-sync? self graph-id)))
+                   (p/finally #(set! (.-sync-admission self) nil)))]
+      (set! (.-sync-admission self) {:graph-id graph-id :task task})
+      task)))
 
 (defn- import-snapshot-rows!
   [sql table rows]
@@ -861,10 +918,10 @@
           :reason "empty tx data"})))))
 
 (defn- handle-sync-pull
-  [^js self ^js url]
+  [^js self request ^js url]
   (let [raw-since (.get (.-searchParams url) "since")
         since (if (some? raw-since) (parse-int raw-since) 0)
-        graph-id (.get (.-searchParams url) "graph-id")]
+        graph-id (graph-id-from-request request)]
     (if (or (and (some? raw-since) (not (number? since))) (neg? since))
       (http/bad-request "invalid since")
       (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
@@ -901,33 +958,30 @@
 (defn- handle-sync-snapshot-stream
   [^js self request]
   (let [graph-id (graph-id-from-request request)]
-    (cond
-      (not (seq graph-id))
+    (if-not (seq graph-id)
       (http/bad-request "missing graph id")
-
-      (not (snapshot-upload-finished? self))
-      (http/error-response "graph not ready" 409)
-
-      :else
-      (let [t (t-now self)
-            _ (maybe-collect-index-rows! self t)
-            {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
-            gzip? (and (snapshot-stream-gzip-enabled? self)
-                       (exists? js/CompressionStream))
-            stream (cond-> (snapshot-export-stream self snapshot-index)
-                     gzip?
-                     (maybe-compress-stream))
-            row-count (+ (count metadata-rows) (count node-addresses))
-            headers (cond-> {"content-type" snapshot-content-type}
-                      gzip?
-                      (assoc "content-encoding" snapshot-content-encoding))]
-        (js/Response. stream
-                      #js {:status 200
-                           :headers (js/Object.assign
-                                     (clj->js headers)
-                                     #js {"x-snapshot-row-count" (str row-count)
-                                          "x-snapshot-t" (str t)}
-                                     (common/cors-headers))})))))
+      (p/let [ready? (<ready-for-sync? self graph-id)]
+        (if-not ready?
+          (http/error-response "graph not ready" 409)
+          (let [t (t-now self)
+                _ (maybe-collect-index-rows! self t)
+                {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
+                gzip? (and (snapshot-stream-gzip-enabled? self)
+                           (exists? js/CompressionStream))
+                stream (cond-> (snapshot-export-stream self snapshot-index)
+                         gzip?
+                         (maybe-compress-stream))
+                row-count (+ (count metadata-rows) (count node-addresses))
+                headers (cond-> {"content-type" snapshot-content-type}
+                          gzip?
+                          (assoc "content-encoding" snapshot-content-encoding))]
+            (js/Response. stream
+                          #js {:status 200
+                               :headers (js/Object.assign
+                                         (clj->js headers)
+                                         #js {"x-snapshot-row-count" (str row-count)
+                                              "x-snapshot-t" (str t)}
+                                         (common/cors-headers))})))))))
 
 (defn- handle-sync-snapshot-download
   [^js self request]
@@ -980,7 +1034,10 @@
 (defn- handle-sync-admin-reset [^js self]
   (or (.-admin-reset-task self)
       (do
-        (when-let [^js validation (.-snapshot-checksum-validation self)]
+        (set! (.-ws-admitted? self) false)
+        (doseq [^js validation [(.-snapshot-checksum-validation self)
+                                (.-e2ee-mode-validation self)]
+                :when validation]
           (.abort validation))
         (let [task (p/do! (<reset-graph-storage! self))]
           (set! (.-admin-reset-task self) task)
@@ -1194,7 +1251,7 @@
     (http/json-response :sync/health {:ok true})
 
     :sync/pull
-    (handle-sync-pull self url)
+    (handle-sync-pull self request url)
 
     :sync/checksum-diagnostics
     (handle-sync-checksum-diagnostics self request)

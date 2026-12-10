@@ -147,6 +147,27 @@ theorem encrypted_first_batch_has_one_checksum (structureDigest clearText cipher
     contentDigest true structureDigest clearText =
       contentDigest true structureDigest cipherText := rfl
 
+/- A historical repair scans one graph generation at one journal position.
+   A replacement graph may reuse the same position. -/
+abbrev RepairBasis := Nat × Nat
+
+def finishModeRepair (captured current : RepairBasis) (scanned : Digest) : Option Digest :=
+  if captured = current then some scanned else none
+
+theorem mode_repair_cannot_install_a_stale_scan (captured current : RepairBasis)
+    (scanned : Digest) (changed : captured ≠ current) :
+    finishModeRepair captured current scanned = none := by
+  simp [finishModeRepair, changed]
+
+theorem mode_repair_can_only_install_its_captured_digest (captured current : RepairBasis)
+    (scanned installed : Digest)
+    (committed : finishModeRepair captured current scanned = some installed) :
+    captured = current ∧ scanned = installed := by
+  unfold finishModeRepair at committed
+  split at committed
+  · exact ⟨by assumption, Option.some.inj committed⟩
+  · cases committed
+
 def publishDigest (current : Nat) (cached : Option Digest) (observed : Nat)
     (incoming : Option Digest) : Option Digest :=
   match incoming with
