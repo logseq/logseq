@@ -95,6 +95,11 @@
         (p/resolved nil)))
     (p/resolved nil)))
 
+(defn- <snapshot-graph-id [owner creation-id]
+  (p/let [hash (auth/<sha-256-hex (str "logseq/initial-snapshot:" owner ":" creation-id))]
+    (str (subs hash 0 8) "-" (subs hash 8 12) "-8" (subs hash 13 16)
+         "-a" (subs hash 17 20) "-" (subs hash 20 32))))
+
 (defn ^:large-vars/cleanup-todo handle [{:keys [db ^js env request url claims route]}]
   (let [path-params (:path-params route)
         graph-id (:graph-id path-params)
@@ -114,38 +119,43 @@
         (http/unauthorized))
 
       :graphs/create
-      (.then (common/read-json request)
-             (fn [result]
-               (if (nil? result)
-                 (http/bad-request "missing body")
-                 (let [body (js->clj result :keywordize-keys true)
-                       body (http/coerce-http-request :graphs/create body)
-                       graph-id (str (random-uuid))]
-                   (cond
-                     (not (string? user-id))
-                     (http/unauthorized)
+      (p/let [data (common/read-json request)
+              body (when data
+                     (http/coerce-http-request :graphs/create (js->clj data :keywordize-keys true)))
+              {:keys [creation-id graph-name schema-version graph-e2ee? graph-ready-for-use?]} body
+              graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))
+              graph-ready-for-use? (if (nil? graph-ready-for-use?) true (true? graph-ready-for-use?))]
+        (cond
+          (not (string? user-id))
+          (http/unauthorized)
 
-                     (nil? body)
-                     (http/bad-request "invalid body")
+          (nil? data)
+          (http/bad-request "missing body")
 
-                     :else
-                     (p/let [{:keys [graph-name schema-version graph-e2ee? graph-ready-for-use?]} body
-                             graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))
-                             graph-ready-for-use? (if (nil? graph-ready-for-use?) true (true? graph-ready-for-use?))
-                             name-exists? (index/<graph-name-exists? db graph-name user-id)
-                             user-rsa-key-pair (index/<user-rsa-key-pair db user-id)
-                             has-user-rsa-key-pair?
-                             (and (string? (:public-key user-rsa-key-pair))
-                                  (string? (:encrypted-private-key user-rsa-key-pair)))]
-                       (if name-exists?
-                         (http/bad-request "duplicate graph name")
-                         (if (and graph-e2ee? (not has-user-rsa-key-pair?))
-                           (http/bad-request "missing user rsa key pair")
-                           (p/let [_ (index/<index-upsert! db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?)
-                                   _ (index/<graph-member-upsert! db graph-id user-id "manager" user-id)]
-                             (http/json-response :graphs/create {:graph-id graph-id
-                                                                 :graph-e2ee? graph-e2ee?
-                                                                 :graph-ready-for-use? graph-ready-for-use?}))))))))))
+          (nil? body)
+          (http/bad-request "invalid body")
+
+          (and creation-id
+               (or graph-ready-for-use?
+                   (not (re-matches #"[0-9a-f]{32}" creation-id))))
+          (http/bad-request "invalid snapshot creation id")
+
+          :else
+          (p/let [key-pair (when graph-e2ee? (index/<user-rsa-key-pair db user-id))]
+            (if (and graph-e2ee?
+                     (not (and (string? (:public-key key-pair))
+                               (string? (:encrypted-private-key key-pair)))))
+              (http/bad-request "missing user rsa key pair")
+              (p/let [graph-id (if creation-id
+                                 (<snapshot-graph-id user-id creation-id)
+                                 (str (random-uuid)))
+                      created? (index/<create-graph! db graph-id graph-name user-id schema-version
+                                                       graph-e2ee? graph-ready-for-use?)]
+                (if created?
+                  (http/json-response :graphs/create {:graph-id graph-id
+                                                      :graph-e2ee? graph-e2ee?
+                                                      :graph-ready-for-use? graph-ready-for-use?})
+                  (http/bad-request "duplicate graph name")))))))
 
       :graphs/access
       (cond

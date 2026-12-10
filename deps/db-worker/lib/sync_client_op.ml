@@ -379,7 +379,14 @@ type snapshot_finalization =
   ; checksum : string option
   }
 
-type snapshot_phase = Staging of int | Finalizing of snapshot_finalization
+type snapshot_reservation =
+  { creation_id : string
+  ; base : string
+  ; owner : string
+  ; e2ee : bool
+  }
+
+type snapshot_phase = Creating of snapshot_reservation | Staging of int | Finalizing of snapshot_finalization
 
 type snapshot_publication =
   { graph_id : string
@@ -393,6 +400,8 @@ let snapshot_publication repo =
     | None -> None
     | Some raw ->
         (match Wire.as_seq (read_transit raw) with
+         | [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ] ->
+             Some { graph_id; phase = Creating { creation_id; base; owner; e2ee } }
          | [ Wire.String graph_id; Wire.Int attempt ] -> Some { graph_id; phase = Staging attempt }
          | [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ] ->
              Some { graph_id; phase = Finalizing { receipt; checksum = Some checksum } }
@@ -404,12 +413,22 @@ let set_snapshot_staging db ~graph_id ~attempt =
   set_meta db snapshot_publication_key
     (write_transit (Wire.Array [ Wire.String graph_id; Wire.Int attempt ]))
 
+let reserve_snapshot_graph repo ~graph_id { creation_id; base; owner; e2ee } =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          if snapshot_publication repo <> None then failwith "A snapshot publication is already pending";
+          set_meta db snapshot_publication_key
+            (write_transit (Wire.Array
+               [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ]))))
+
 let begin_snapshot_staging repo ~graph_id tx_ids =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->
       Sqlite.transaction db (fun () ->
-          if snapshot_publication repo <> None then
-            failwith "A snapshot publication is already pending";
+          (match snapshot_publication repo with
+           | Some { graph_id = target; phase = Creating _ } when target = graph_id -> ()
+           | _ -> failwith "Snapshot graph reservation changed");
           (* These edits are in the frozen base. Keep them in history
              while staging and publication are retried. *)
           List.iter (fun id ->

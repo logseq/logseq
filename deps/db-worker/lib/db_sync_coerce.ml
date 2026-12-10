@@ -324,6 +324,7 @@ let e2ee_grant_access_response v =
 let graph_create_request v =
   let m = Wire.Map (map_kv v) in
   ignore (req m "graph-name" as_str);
+  ignore (opt m "creation-id" as_str);
   ignore (optm m "schema-version" as_str);
   ignore (opt m "graph-e2ee?" as_bool);
   ignore (opt m "graph-ready-for-use?" as_bool);

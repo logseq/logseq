@@ -499,9 +499,10 @@ let list_remote_graphs () : Wire.t list Db_worker_effect.t =
   Sync_upload.list_remote_graphs ()
 
 let rec resolve_start_graph_id repo : string option Db_worker_effect.t =
-  match Sync_util.get_graph_id repo with
-  | Some graph_id -> Db_worker_effect.pure (Some graph_id)
-  | None -> (
+  match Sync_client_op.snapshot_publication repo, Sync_util.get_graph_id repo with
+  | Some pending, _ -> Db_worker_effect.pure (Some pending.graph_id)
+  | None, Some graph_id -> Db_worker_effect.pure (Some graph_id)
+  | None, None -> (
       let target_graph_name = strip_db_version_prefix repo in
       if target_graph_name = "" then Db_worker_effect.pure None
       else
@@ -573,7 +574,9 @@ let start repo : unit Db_worker_effect.t =
           (Db_worker_effect.catch
              (Db_worker_effect.pure () >>= fun () ->
               let graph_id = Option.get graph_id' in
-              ensure_client_graph_uuid repo graph_id;
+              (match Sync_client_op.snapshot_publication repo with
+               | Some { phase = Creating _; _ } -> ()
+               | _ -> ensure_client_graph_uuid repo graph_id);
               let url = Sync_transport.format_ws_url base graph_id in
               resolve_ws_token () >>= fun token ->
               Sync_state.with_graph_access (fun () ->

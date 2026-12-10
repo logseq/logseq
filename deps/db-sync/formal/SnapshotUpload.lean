@@ -307,6 +307,41 @@ theorem delayed_reset_preserves_the_active_attempt (staged delayed : UploadAttem
     resetAttempt staged delayed = staged := by
   simp [resetAttempt, Nat.not_lt_of_ge ordered]
 
+structure GraphReservation where
+  id : Nat
+  owner : Nat
+  name : Nat
+  encrypted : Bool
+  ready : Bool
+  deriving DecidableEq
+
+def graphReservationConflicts (existing requested : GraphReservation) : Bool :=
+  existing.id == requested.id || (existing.owner == requested.owner && existing.name == requested.name)
+
+def reserveGraph (existing : List GraphReservation) (requested : GraphReservation) :
+    List GraphReservation × Bool :=
+  if existing.contains requested then (existing, true)
+  else if existing.any (graphReservationConflicts · requested) then (existing, false)
+  else (requested :: existing, true)
+
+theorem reservation_retry_preserves_graph_and_identity (graphs : List GraphReservation)
+    (requested : GraphReservation) (reserved : requested ∈ graphs) :
+    reserveGraph graphs requested = (graphs, true) := by
+  simp [reserveGraph, reserved]
+
+theorem same_name_cannot_claim_another_id (existing requested : GraphReservation)
+    (owner : existing.owner = requested.owner) (name : existing.name = requested.name)
+    (id : existing.id ≠ requested.id) :
+    reserveGraph [existing] requested = ([existing], false) := by
+  have different : requested ≠ existing := fun eq => id (congrArg GraphReservation.id eq.symm)
+  simp [reserveGraph, graphReservationConflicts, different, owner, name]
+
+theorem reservation_cannot_change_owner (existing requested : GraphReservation)
+    (id : existing.id = requested.id) (owner : existing.owner ≠ requested.owner) :
+    reserveGraph [existing] requested = ([existing], false) := by
+  have different : requested ≠ existing := fun eq => owner (congrArg GraphReservation.owner eq.symm)
+  simp [reserveGraph, graphReservationConflicts, different, id]
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

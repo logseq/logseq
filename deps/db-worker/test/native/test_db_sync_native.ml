@@ -3847,11 +3847,22 @@ let test_graph_becoming_remote_starts_from_full_checksum () =
    stale stored one left by local edits. cljs stubs the temp-sqlite +
    network fns; the native port runs the real temp-sqlite path and stubs
    the http layer via Sync_deps.fetch_json. *)
+let snapshot_test_token = "e30.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.sig"
+
+let snapshot_test_create_response body =
+  let creation_id =
+    match Option.bind body (fun json -> Wire.get "creation-id" (Json_codec.parse json)) with
+    | Some (Wire.String id) -> id
+    | _ -> failwith "Missing snapshot graph reservation"
+  in
+  let graph_id = await_task (Sync_upload.snapshot_graph_id_from_creation ~owner:"test-user" ~creation_id) in
+  graph_id, wire_map
+    [ "graph-id", Wire.String graph_id; "graph-e2ee?", Wire.Bool false; "graph-ready-for-use?", Wire.Bool false ]
+
 let test_upload_after_local_edits_stores_and_sends_full_checksum
     ?(edit_during_upload = false) ?(lost_response = false) ~title () =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
-      let graph_id = fresh_uuid () in
       let urls = ref [] in
       with_datascript_conns conn (Some ops) (fun () ->
           (* stored by an app version that kept the checksum on every
@@ -3873,14 +3884,14 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum
           Worker_state.set_db_sync_config
             (wire_map
                [ "http-base", Wire.String "https://sync.example.test" ]);
-          Sync_util.auth_token_fn := (fun () -> Some "token");
+          Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
           Sync_deps.preflight_upload_e2ee :=
             Some (fun _repo _e2ee -> Db_worker_effect.pure ());
           let late_pending = ref [] in
           let receipt = ref None in
           Sync_deps.fetch_json :=
             Some
-              (fun url ?(meth = "GET") ?headers:_ ?body:_ ?response_schema:_
+              (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_
                    ?error_schema:_ () ->
                  urls := url :: !urls;
                  (if edit_during_upload && contains_sub url "finished=true" then begin
@@ -3909,10 +3920,7 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum
                    (if Sync_transport.ends_with url "/graphs" then
                       if meth = "GET" then
                         wire_map [ "graphs", Wire.Array [] ]
-                      else
-                        wire_map
-                          [ "graph-id", Wire.String graph_id
-                          ; "graph-e2ee?", Wire.Bool false ]
+                      else snd (snapshot_test_create_response body)
                     else wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ]));
           let upload () = ignore (await_task (Sync_upload.upload_graph test_repo)) in
           if Db_sync_checksum.oversized_title title then begin
@@ -16548,12 +16556,105 @@ let persist_journal_test_graph sql source =
   Datascript.conn_from_datoms ~schema:(Datascript.schema db)
     ~storage:(Graph_store.storage sql) (List.of_seq (Datascript.datoms db Eavt ()))
 
+let test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      let uuid = ent_block_uuid parent in
+      let remote = ref None in
+      let create_count = ref 0 in
+      let owner = ref snapshot_test_token in
+      let base = "https://sync.example.test" in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      Sync_util.auth_token_fn := (fun () -> Some !owner);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json :=
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+            if Sync_transport.ends_with url "/graphs" then
+              if meth = "GET" then
+                Db_worker_effect.pure (wire_map [ "graphs", Wire.Array (Option.to_list !remote) ])
+              else begin
+                incr create_count;
+                let graph_id, response = snapshot_test_create_response body in
+                match !remote with
+                | None ->
+                    remote := Some response;
+                    Db_worker_effect.error (Failure "Lost graph creation response")
+                | Some graph ->
+                    check "create is retried with the original identity"
+                      (Some (Wire.String graph_id) = Wire.get "graph-id" graph);
+                    Db_worker_effect.pure graph
+              end
+            else begin
+              let graph_id =
+                match Wire.get "graph-id" (Option.get !remote) with
+                | Some (Wire.String id) -> id | _ -> failwith "missing reserved graph id" in
+              check "snapshot rows target the reserved graph" (contains_sub url ("/sync/" ^ graph_id));
+              Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
+            end);
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              raw_transact_string conn
+                [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool false ] ];
+              with_datascript_conns conn (Some ops) (fun () ->
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "the remote graph exists even though the response failed" (Option.is_some !remote)));
+          if interrupt_local_attach then
+            reopen (fun sql ops ->
+                let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+                with_datascript_conns conn (Some ops) (fun () ->
+                    Sqlite.exec ops ~bind:[||]
+                      ~sql:{|create trigger interrupt_attach before update on sync_meta
+                             when new.key = 'pending-snapshot-publication'
+                             begin select raise(abort, 'interrupted snapshot attach'); end|};
+                    ignore (await_error (Sync_upload.upload_graph test_repo));
+                    check "the graph identity was written before the interruption"
+                      (Option.is_some (Sync_util.get_graph_id test_repo));
+                    check "upload did not start before the captured outbox committed" (!create_count = 2);
+                    Sqlite.exec ops ~bind:[||] ~sql:"drop trigger interrupt_attach"));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "reconnect resolves the durable reservation before consulting graph names"
+                    (Option.map (fun id -> Wire.String id) (await_task (Sync_client.resolve_start_graph_id test_repo))
+                     = Wire.get "graph-id" (Option.get !remote));
+                  if interrupt_local_attach then
+                    check "reopen waits to split the base until the captured outbox is durable"
+                      (Sync_state.server_conn test_repo = None)
+                  else
+                    check "an unacknowledged creation has not changed the local graph identity"
+                      (Sync_util.get_graph_id test_repo = None);
+                  ignore (Db_transact.transact conn
+                    [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String "Edit after create") ]
+                    [ "outliner-op", Keyword "save-block" ]);
+                  let original_owner = !owner in
+                  let requests_before_resume = !create_count in
+                  owner := "e30.eyJzdWIiOiJvdGhlci11c2VyIn0.sig";
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "a second account never sends the old creation request"
+                    (!create_count = requests_before_resume);
+                  owner := original_owner;
+                  Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://other.example.test" ]);
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "a new server never receives the old creation request"
+                    (!create_count = requests_before_resume);
+                  Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+                  let result = await_task (Sync_upload.upload_graph test_repo) in
+                  check "upload resumed with only one graph identity"
+                    (!create_count = requests_before_resume + 1
+                     && Wire.get "graph-id" result = Wire.get "graph-id" (Option.get !remote));
+                  let base_conn = Option.get (Sync_state.confirmed_conn test_repo) in
+                  check "the resumed snapshot includes edits made before the next capture"
+                    (Option.bind (ent_by_block_uuid (Conn.db base_conn) uuid)
+                       (fun entity -> Ldb.string_value entity "block/title") = Some "Edit after create")))))
+
 let test_reopen_during_snapshot_staging ~via_reconnect () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let source, _, parent, _, _, _ = setup_parent_child () in
       let uuid = ent_block_uuid parent in
-      let graph_id = fresh_uuid () in
+      let graph_id = ref "" in
       let created = ref false in
       let reopened = ref false in
       let reset_count = ref 0 in
@@ -16567,28 +16668,24 @@ let test_reopen_during_snapshot_staging ~via_reconnect () =
         Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
           (fun entity -> Ldb.string_value entity "block/title")
       in
-      let graph =
-        wire_map [ "graph-id", Wire.String graph_id
-                 ; "graph-name", Wire.String (Sync_upload.strip_db_version_prefix test_repo)
-                 ; "graph-e2ee?", Wire.Bool false
-                 ; "graph-ready-for-use?", Wire.Bool false ]
-      in
       Worker_state.set_db_sync_config
         (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
-      Sync_util.auth_token_fn := (fun () -> Some "test-token");
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
       Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
       Sync_deps.fetch_json :=
-        Some (fun url ?(meth = "GET") ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
             if Sync_transport.ends_with url "/graphs" then
               if meth = "GET" then
-                Db_worker_effect.pure (wire_map [ "graphs", Wire.Array (if !created then [ graph ] else []) ])
+                Db_worker_effect.pure (wire_map [ "graphs", Wire.Array [] ])
               else begin
                 check "the retry does not create a second remote graph" (not !created);
                 created := true;
+                let id, graph = snapshot_test_create_response body in
+                graph_id := id;
                 Db_worker_effect.pure graph
               end
             else if meth = "POST" then begin
-              check "requests target the original graph" (contains_sub url ("/sync/" ^ graph_id));
+              check "requests target the original graph" (contains_sub url ("/sync/" ^ !graph_id));
               if contains_sub url "reset=true" then incr reset_count;
               if not !reopened then begin
                 check "the first request stages rows before publication" (contains_sub url "finished=false");
@@ -16619,12 +16716,12 @@ let test_reopen_during_snapshot_staging ~via_reconnect () =
                     check "the snapshot marker makes reconnect eligible without a journal cursor"
                       (Sync_client.client_op_ready test_repo);
                     check "reconnect finishes staging and publication"
-                      (await_task (Sync_upload.resume_snapshot_publication test_repo ~graph_id
+                      (await_task (Sync_upload.resume_snapshot_publication test_repo ~graph_id:!graph_id
                                      ~is_current:(fun () -> true)))
                   end else
                     check "the existing graph is published after reopening"
                       (Wire.get "graph-id" (await_task (Sync_upload.upload_graph test_repo))
-                       = Some (Wire.String graph_id));
+                       = Some (Wire.String !graph_id));
                   check "the retry reset the incomplete staging attempt" (!reset_count = 2);
                   let base = Option.get (Sync_state.confirmed_conn test_repo) in
                   let display = Option.get (Worker_state.datascript_conn test_repo) in
@@ -16639,7 +16736,7 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
       wire_no_e2ee ();
       let source, _, parent, _, _, _ = setup_parent_child () in
       let uuid = ent_block_uuid parent in
-      let graph_id = fresh_uuid () in
+      let graph_id = ref "" in
       let receipt_query = ref None in
       let final_url = ref None in
       let staged_rows = ref false in
@@ -16657,14 +16754,17 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
       in
       Worker_state.set_db_sync_config
         (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
-      Sync_util.auth_token_fn := (fun () -> Some "test-token");
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
       Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
       Sync_deps.fetch_json :=
         Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
             if Sync_transport.ends_with url "/graphs" then
               Db_worker_effect.pure
                 (if meth = "GET" then wire_map [ "graphs", Wire.Array [] ]
-                 else wire_map [ "graph-id", Wire.String graph_id; "graph-e2ee?", Wire.Bool false ])
+                 else
+                   let id, graph = snapshot_test_create_response body in
+                   graph_id := id;
+                   graph)
             else if meth = "POST" && contains_sub url "finished=true" then begin
               if !reopened then begin
                 check "retry uses the original publication URL" (!final_url = Some url);
@@ -16719,13 +16819,13 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
                   check "reopen still projects the later edit"
                     (title display = Some "Edited after capture");
                   let resume () = await_task
-                    (Sync_upload.resume_snapshot_publication test_repo ~graph_id
+                    (Sync_upload.resume_snapshot_publication test_repo ~graph_id:!graph_id
                        ~is_current:(fun () -> true)) in
                   check "an unavailable receipt keeps the upload unresolved" (not (resume ()));
                   let pending = Option.get (Sync_client_op.snapshot_publication test_repo) in
                   let receipt = match pending.phase with
                     | Finalizing final -> final.receipt
-                    | Staging _ -> failwith "snapshot did not reach finalization" in
+                    | Creating _ | Staging _ -> failwith "snapshot did not reach finalization" in
                   check "an unconfirmed snapshot has no published journal generation"
                     (Sync_client_op.journal_generation test_repo <> receipt);
                   check "captured edit stays in local history while the receipt is unknown"
@@ -16736,7 +16836,7 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
                     (Sync_client_op.get_pending_local_tx_ids test_repo () = !late_tx_ids);
                   check "confirmed cursor starts at the durable published snapshot"
                     (Sync_client_op.get_local_tx test_repo = Some 0
-                     && Sync_journal_store.checkpoint sql ~graph_id
+                     && Sync_journal_store.checkpoint sql ~graph_id:!graph_id
                           ~generation:(Sync_client_op.journal_generation test_repo) = Some 0);
                   check "confirming the snapshot preserves the later local edit"
                     (title display = Some "Edited after capture");
@@ -17070,7 +17170,11 @@ let () =
         ; Alcotest.test_case "reopen retries the upload of a staged snapshot" `Quick
             (test_reopen_during_snapshot_staging ~via_reconnect:false)
         ; Alcotest.test_case "reconnect finishes a staged snapshot before opening the journal" `Quick
-            (test_reopen_during_snapshot_staging ~via_reconnect:true) ] )
+            (test_reopen_during_snapshot_staging ~via_reconnect:true)
+        ; Alcotest.test_case "reopen retries graph creation after losing its response" `Quick
+            (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:false)
+        ; Alcotest.test_case "reopen finishes attaching a reserved graph after a local write failure" `Quick
+            (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:true) ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits

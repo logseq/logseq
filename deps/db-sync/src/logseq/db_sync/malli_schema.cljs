@@ -163,6 +163,7 @@
 (def graph-create-request-schema
   [:map
    [:graph-name :string]
+   [:creation-id {:optional true} :string]
    [:schema-version {:optional true} [:maybe :string]]
    [:graph-e2ee? {:optional true} :boolean]
    [:graph-ready-for-use? {:optional true} :boolean]])

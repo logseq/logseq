@@ -2252,6 +2252,10 @@ let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
       if Sync_state.server_conn repo = None
          && Ldb.get_key_value db "logseq.kv/graph-remote?"
             = Some (Bool true)
+         && not
+              (Option.exists
+                 (fun pending -> match pending.Sync_client_op.phase with Creating _ -> true | _ -> false)
+                 (Sync_client_op.snapshot_publication repo))
       then begin
         (* the pipeline-updates listener maintains new-db-graph-refs on
            the UI-visible conn (CLI path attaches it at init) — move it
