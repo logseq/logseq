@@ -2755,15 +2755,20 @@ let test_changed_message_dedupes_pull_request () =
 (* cljs pull-ok-clears-pending-pull-request-marker-test *)
 let test_pull_ok_clears_pending_pull_request_marker () =
   preserve_state (fun () ->
+      let conn, ops, _, _, _, _ = setup_parent_child () in
       let raw_message =
         msg_json
           [ "type", Wire.String "pull/ok"; "t", Wire.Int 4
-          ; "txs", Wire.Array [] ]
+          ; "txs", Wire.Array [ empty_journal_row 4 ] ]
       in
       let client = mk_client ~pending_pull_since:(Some 3) () in
-      with_local_tx 3 (fun () ->
-          Sync_handle_message.handle_message test_repo client raw_message;
-          check "marker cleared" (Sync_state.pending_pull_since client = None)))
+      with_datascript_conns conn (Some ops) (fun () ->
+          with_pull_ok_prelude (fun () ->
+              Sync_client_op.update_local_tx test_repo 3;
+              await_unit (Sync_handle_message.handle_message_effect test_repo client raw_message);
+              check "the empty journal row advances the cursor and clears the deadline"
+                (Sync_client_op.get_local_tx test_repo = Some 4
+                 && Sync_state.pending_pull_since client = None))))
 
 (* 5f6e3a4cd9: cljs tx-item-ref-block-uuids inspects positions 1 and 3 on
    ANY vector — a short op like [:db/retractEntity [:block/uuid u]] carries
@@ -9167,6 +9172,41 @@ let test_pull_watchdog_ignores_unrelated_traffic () =
           await_task !(client.send_queue);
           check "a queued pull belongs to the socket that requested it"
             (not !sent_on_new_socket && Sync_state.pending_pull_since client = None)))
+
+let test_received_pull_keeps_its_deadline_until_applied () =
+  with_remote_upload (fun _display confirmed _server client _sent _parent _child _c2 _c3 ->
+      let ws = Option.get client.ws in
+      let original = Conn.db confirmed in
+      let waiting, release = Db_worker_effect.wait () in
+      let fetching_key = ref false in
+      let watchdog = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ tick ->
+          watchdog := Some tick;
+          { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Db_worker_effect.wakeup release (Wire.String "graph key");
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_deps.graph_e2ee := Some (fun _ -> true);
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> fetching_key := true; waiting);
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+          await_unit (Sync_handle_message.handle_message_effect test_repo client
+                        (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 1 ]));
+          pull_journal client 1 [ empty_journal_row 1 ];
+          check "the response has arrived and is waiting for its graph key"
+            (!fetching_key && Db_worker_effect.is_pending waiting);
+          Sync_client.touch_last_ws_message client;
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws "wss://sync.test/graph";
+          (Option.get !watchdog) ();
+          check "the original deadline closes the socket while the page is blocked"
+            (Sync_state.ws_endpoint_ready_state ws = 3);
+          check "the blocked page leaves the known graph and cursor intact"
+            (Conn.db confirmed == original && Sync_client_op.get_local_tx test_repo = Some 0)))
 
 let test_pending_upload_keeps_other_graphs_keys_isolated () =
   let lookup_key = !Sync_deps.ensure_graph_aes_key in
@@ -18074,6 +18114,8 @@ let () =
             test_hello_watchdog_and_journal_admission
         ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick
             test_pull_watchdog_ignores_unrelated_traffic
+        ; Alcotest.test_case "received-pull-keeps-its-deadline-until-applied" `Quick
+            test_received_pull_keeps_its_deadline_until_applied
         ; Alcotest.test_case "pending-upload-keeps-other-graphs-keys-isolated" `Quick
             test_pending_upload_keeps_other_graphs_keys_isolated
         ; Alcotest.test_case "transient-key-failure-reconnects-pull" `Quick

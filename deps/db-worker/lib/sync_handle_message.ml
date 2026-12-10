@@ -412,6 +412,7 @@ let validate_local_tx repo (message : Wire.t) (local_tx : int option) =
               | None -> Wire.Nil) ])
 
 let handle_journal_ok
+      ?(on_applied = fun () -> ())
       ~typ
       repo
       (client : Sync_state.client)
@@ -433,6 +434,7 @@ let handle_journal_ok
   in
   if remote_tx_n <= local_tx_n
   then (
+    on_applied ();
     if Option.is_some head then request_next local_tx_n;
     if remote_tx_n = local_tx_n
     then (
@@ -563,6 +565,7 @@ let handle_journal_ok
        >>= fun () ->
        Sync_state.with_graph_access (fun () ->
            if Sync_replay.journal_target_is_current repo client journal then begin
+             on_applied ();
              (* Pull again if the server head moved while this page was in flight. *)
              request_next remote_tx_n;
              broadcast_rtc_state client;
@@ -587,9 +590,14 @@ let handle_journal_ok
                | _ -> Db_worker_effect.pure ()
              end else Db_worker_effect.pure ()))
 
-let handle_pull_ok repo client local_tx remote_tx remote_checksum message =
-  Sync_state.clear_pending_pull client;
-  handle_journal_ok ~typ:"pull/ok" repo client local_tx remote_tx remote_checksum message
+let handle_pull_ok repo (client : Sync_state.client) local_tx remote_tx remote_checksum message =
+  let request = !(client.pending_journal_request) in
+  let on_applied () =
+    (* Receiving a page does not end the request while decryption or
+       application can still block it. Leave any newer request alone. *)
+    if !(client.pending_journal_request) == request then Sync_state.clear_pending_pull client
+  in
+  handle_journal_ok ~on_applied ~typ:"pull/ok" repo client local_tx remote_tx remote_checksum message
 
 let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checksum message
   =

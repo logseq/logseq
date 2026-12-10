@@ -128,7 +128,18 @@ theorem unrelated_message_does_not_hide_an_expired_pull (sent lastMessage now id
     shouldReconnect (some sent) lastMessage now idleLimit pullLimit = true := by
   simp [shouldReconnect, pullExpired, expired]
 
-theorem a_returned_page_clears_the_pull_deadline (now idleLimit pullLimit : Nat)
+def receivePage (clearOnReceipt : Bool) (pending : Option Nat) : Option Nat :=
+  if clearOnReceipt then none else pending
+
+theorem receipt_alone_can_disable_recovery :
+    shouldReconnect (receivePage true (some 0)) 119 120 600 120 = false := by decide
+
+theorem unapplied_page_keeps_the_original_deadline
+    (sent lastMessage now idleLimit pullLimit : Nat) (expired : sent + pullLimit ≤ now) :
+    shouldReconnect (receivePage false (some sent)) lastMessage now idleLimit pullLimit = true :=
+  unrelated_message_does_not_hide_an_expired_pull sent lastMessage now idleLimit pullLimit expired
+
+theorem an_applied_page_clears_the_pull_deadline (now idleLimit pullLimit : Nat)
     (positive : 0 < idleLimit) :
     shouldReconnect none now now idleLimit pullLimit = false := by
   simp only [shouldReconnect, pullExpired, Bool.or_false, decide_eq_false_iff_not]
