@@ -348,6 +348,21 @@ let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) 
             Sel.view ~placeholder ~compact ~presentation ~multiple_choices ~clear_input_on_choice ~new_case_sensitive ?new_option ?on_search ?selected_keys items)
      (Signal.value items_st)))
 
+(* cljs property-handler/class-property-excludes *)
+let class_property_excludes =
+  [ "logseq.property.class/properties"; "block/tags"; "logseq.property/icon"
+  ; "block/alias"; "logseq.property/enable-history?"
+  ; "logseq.property/exclude-from-graph-view"
+  ; "logseq.property/template-applied-to"
+  ; "logseq.property/hide-empty-value"
+  ; "logseq.property.class/hide-from-node"; "logseq.property/page-tags"
+  ; "logseq.property.class/extends"
+  ; "logseq.property.class/bidirectional-property-title"
+  ; "logseq.property.class/enable-bidirectional?"
+  ; "logseq.property/publishing-public?"
+  ; "logseq.property.user/avatar"; "logseq.property.user/email"
+  ; "logseq.property.user/name" ]
+
 let prop_select_view d : t =
   row ~gap:0 ~cross:`start
     [Ui_components.with_props [Ui_components.Prop.overflow `hidden; Ui_components.Prop.width_auto]
@@ -360,7 +375,18 @@ let prop_select_view d : t =
          type-select and the worker rejects the upsert with a
          notification toast *)
       set_phase d (Type_select name))
-    (let* w = D.all_properties (D.uuid_ref d.d_target.uuid) in
+    (let* w =
+       if d.d_target.is_tag then D.all_properties_unscoped ()
+       else D.all_properties (D.uuid_ref d.d_target.uuid)
+     in
+     let properties =
+       let properties = W.elems w in
+       if d.d_target.is_tag then
+         List.filter
+           (fun p -> not (List.mem (ident_of p) class_property_excludes))
+           properties
+       else properties
+     in
      let items =
        List.filter_map
          (fun p ->
@@ -371,7 +397,7 @@ let prop_select_view d : t =
                  (Sel.item ~key:(ident_of p) ~tip:(ident_of p) ~icon:"letter-t"
                     ~strong:true t
                     (fun () -> property_chosen d p)))
-         (W.elems w)
+         properties
      in
      Js.Promise.resolve items)])]
 

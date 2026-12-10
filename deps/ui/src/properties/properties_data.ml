@@ -403,6 +403,17 @@ let all_properties block =
         ]
     ]
 
+(* cljs property-handler/get-class-property-choices: unlike block/page
+   property pickers, class-schema choices are unscoped by the class block;
+   the UI excludes class/configuration properties itself. *)
+let all_properties_unscoped () =
+  invoke "get-all-properties"
+    [ repo ()
+    ; W.Map
+        [ (W.Keyword "remove-ui-non-suitable-properties?", W.Bool true)
+        ]
+    ]
+
 let class_properties entity_ref =
   invoke "get-class-properties" [ repo (); entity_ref ]
 
