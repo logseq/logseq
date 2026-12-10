@@ -393,13 +393,18 @@ let initialize_db ~ensure_open ~before_restore args =
              Graph_store.create_kvs_table db;
              let verified_checksum = Option.bind before_restore (fun install -> install db) in
              (match Sync_journal_store.pending_snapshot_install db with
-              | Some (graph_id, generation, t) ->
+              | Some (graph_id, generation, t, repair) ->
+                  let repair_receipts = if repair then
+                      match Sync_journal_store.snapshot_repair_receipts db ~generation with
+                      | Some _ as receipts -> receipts
+                      | None -> failwith "Missing snapshot repair receipts"
+                    else None in
                   Sync_client_op.install_snapshot_checkpoint repo ~graph_id ~generation ~t
-                    ~verified_checksum;
+                    ~verified_checksum ~repair_receipts;
                   Option.iter Search_index.truncate_table
                     (Worker_state.sqlite_conn_of repo Worker_state.Search);
                   Search_index.truncate_vector_index (Worker_state.vector_index repo);
-                  Sync_journal_store.write_durable_checkpoint db ~graph_id ~generation ~t
+                  Sync_journal_store.finish_snapshot_install db ~graph_id ~generation ~t
               | None -> ());
              let ops = Sync_state.client_ops_conn_opt repo in
              Option.iter (fun ops ->

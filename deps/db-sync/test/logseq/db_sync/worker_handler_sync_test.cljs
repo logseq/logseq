@@ -2027,6 +2027,40 @@
                 (p/catch (fn [error] (is false (str error))))
                 (p/finally done))))))))
 
+(deftest snapshot-receipts-are-bounded-by-the-pinned-position-test
+  (async done
+    (with-memory-sql-async
+      (fn [sql]
+        (let [covered (random-uuid)
+              later (random-uuid)
+              unsent (random-uuid)
+              self #js {:sql sql :schema-ready true}
+              fetch-receipts (fn [through ids]
+                               (let [query (str "/sync/graph-1/tx/receipts?through=" through
+                                                (apply str (map #(str "&tx-id=" %) ids)))
+                                     {:keys [request]} (request-url query)]
+                                 (sync-handler/handle-http self request)))]
+          (storage/init-schema! sql)
+          (doseq [[t id] [[1 covered] [2 covered] [3 covered] [4 later]]]
+            (storage/append-tx! sql t "payload must not be decoded" 0 nil id))
+          (storage/set-t! sql 4)
+          (-> (p/let [response (fetch-receipts 2 [covered later unsent covered])
+                      body (json-body response)
+                      empty-response (fetch-receipts 0 [covered])
+                      empty-body (json-body empty-response)
+                      future (fetch-receipts 5 [covered])
+                      invalid (fetch-receipts "2x" [covered])
+                      invalid-id (fetch-receipts 2 ["bad-id"])
+                      too-many (fetch-receipts 2 (repeat 65 covered))]
+                (is (= 200 (.-status response)))
+                (is (= {:through 2 :receipts [{:tx-id (str covered) :t 2}]} body))
+                (is (= {:through 0 :receipts []} empty-body))
+                (is (= 409 (.-status future)))
+                (is (= 400 (.-status invalid) (.-status invalid-id) (.-status too-many)))
+                (is (= 4 (storage/get-t sql))))
+              (p/catch (fn [error] (is false (str error))))
+              (p/finally done)))))))
+
 (deftest first-stream-anchors-a-legacy-published-snapshot-test
   (async done
     (with-memory-sql-async

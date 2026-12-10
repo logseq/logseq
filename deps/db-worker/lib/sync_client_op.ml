@@ -227,7 +227,15 @@ let write_local_checksum db checksum covered_tx =
     ; text "db-sync/checksum-covered-tx"; text (string_of_int covered_tx)
     ; text "db-sync/checksum-format"; text checksum_format ]
 
-let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum =
+let settle_pending_tx db id =
+  run db "update client_ops set pending = 0 where kind = 'tx' and tx_id = ?" [ text id ]
+
+let settle_upload_fragment db (id, t) =
+  run db
+    "update sync_upload_fragments set confirmed_at = ? where id = ? and sent_after < ? and confirmed_at is null"
+    [ int t; text id; int t ]
+
+let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum ~repair_receipts =
   let db = store repo in
   (* Keep the successful replacement's outbox reset recoverable. If the
      graph's install marker survives this commit, reopening must not wipe
@@ -235,10 +243,21 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
   if get_meta db "journal-generation" <> Some generation then
     Sync_journal_store.with_durable_write db (fun () ->
         Sqlite.transaction db (fun () ->
-            run db "delete from client_ops" [];
-            run db "delete from sync_upload_fragments" [];
-            run db "delete from sync_conflicts" [];
-            run db "delete from sync_meta" [];
+            (match repair_receipts with
+             | None ->
+                 run db "delete from client_ops" [];
+                 run db "delete from sync_upload_fragments" [];
+                 run db "delete from sync_conflicts" [];
+                 run db "delete from sync_meta" []
+             | Some receipts ->
+                 if get_meta db "graph-uuid" <> Some graph_id then failwith "Snapshot repair graph changed";
+                 List.iter (fun ((id, position) as receipt) ->
+                     if position <= 0 || position > t then failwith "Snapshot repair receipt exceeds its prefix";
+                     settle_pending_tx db id;
+                     settle_upload_fragment db receipt) receipts;
+                 run db "delete from sync_meta where key like 'db-sync/checksum%'" [];
+                 (* A server snapshot contains no local optimistic writes to undo. *)
+                 set_meta db "db-sync/pending-unapply-done" "1");
             set_meta db "graph-uuid" graph_id;
             set_meta db "journal-generation" generation;
             set_meta db "local-tx" (string_of_int t);
@@ -269,6 +288,15 @@ let update_local_checksum repo checksum covered_tx =
   write_local_checksum (store repo) checksum covered_tx
 
 let get_local_checksum repo = get_meta (store repo) "db-sync/checksum"
+
+let snapshot_repair_pending_ids repo =
+  rows (store repo)
+    {|select tx_id from client_ops where kind = 'tx' and pending = 1
+      union select fragment.id from sync_upload_fragments as fragment
+              join client_ops as op on op.tx_id = fragment.parent_id
+              where fragment.confirmed_at is null and op.pending = 1|}
+    []
+  |> List.map (fun row -> col_text row 0)
 
 let legacy_recycle_checksum_key = "db-sync/checksum-exempted"
 
@@ -310,13 +338,7 @@ let confirm_upload_fragments ?(prune = true) repo ~through receipts =
   | None -> ()
   | Some _ ->
       Sqlite.transaction db (fun () ->
-          List.iter
-            (fun (id, t) ->
-               run db
-                 {|update sync_upload_fragments set confirmed_at = ?
-                   where id = ? and sent_after < ? and confirmed_at is null|}
-                 [ int t; text id; int t ])
-            receipts;
+          List.iter (settle_upload_fragment db) receipts;
           (* A partial page can end before the receipt for an accepted fragment.
              A complete pull settles all attempts sent before its journal head. *)
           if prune then
@@ -874,11 +896,7 @@ let mark_pending_txs_false repo (tx_ids : string list) : int =
   let st = store repo in
   let ids = List.filter Sync_state.uuid_string tx_ids in
   let n = List.length (List.filter (pending_tx_id st) ids) in
-  List.iter
-    (fun id ->
-       run st "update client_ops set pending = 0 where kind = 'tx' and tx_id = ?"
-         [ text id ])
-    ids;
+  List.iter (settle_pending_tx st) ids;
   n
 
 let mark_failed_txs repo (tx_ids : string list) : int =

@@ -815,6 +815,141 @@ let test_redownload_preserves_existing_graph failure () =
           (Sync_client_op.get_local_checksum repo = Some checksum)
       end)
 
+let test_repair_preserves_unsent_edits ~encrypted ~fail_client_ops () =
+  with_repo_env (fun () ->
+      let repo = "snapshot-repair-" ^ Uuid_gen.uuid () in
+      let graph_id = Uuid_gen.uuid () in
+      let settled_page = Uuid_gen.uuid () and queued_page = Uuid_gen.uuid () in
+      let tail_page = Uuid_gen.uuid () in
+      let accepted_id = Uuid_gen.uuid () and queued_id = Uuid_gen.uuid () in
+      let split_id = Uuid_gen.uuid () in
+      let open Datascript in
+      let open_graph () = ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]) in
+      open_graph ();
+      let conn = Option.get (Worker_state.datascript_conn repo) in
+      let base_blocks = Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "repair" :block/title "Repair"
+             :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Initial" :block/page "page" :block/parent "page"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Other" :block/page "page" :block/parent "page"
+             :block/order "a1" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Split" :block/page "page" :block/parent "page"
+             :block/order "a2" :block/created-at 1 :block/updated-at 1}]|}
+        (Uuid_gen.uuid ()) settled_page queued_page tail_page in
+      ignore (transact_conn_string conn base_blocks);
+      Sync_download.set_graph_sync_metadata conn graph_id encrypted;
+      ignore (Sync_client_op.mark_pending_txs_false repo (Sync_client_op.get_pending_local_tx_ids repo ()));
+      Sync_client_op.update_graph_uuid repo (Some graph_id);
+      Sync_client_op.update_local_tx repo 1;
+      Sync_replay.split_off_server_if_remote repo;
+      let edit uuid attr value =
+        Wire.Array [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid uuid ]; kw attr; Wire.String value ]
+      in
+      let enqueue id items =
+        ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id:id ~outliner_op:None ~undo_redo:None
+          ~forward_outliner_ops:[] ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+          ~normalized_tx_data:(Wire.Array items) ~reversed_tx_data:(Wire.Array []) ())
+      in
+      let fragment = edit tail_page "block/title" "Committed fragment" in
+      let remaining = edit tail_page "block/order" "a3" in
+      enqueue accepted_id [ edit settled_page "block/title" "Accepted with lost reply" ];
+      enqueue queued_id [ edit queued_page "block/title" "Still offline" ];
+      enqueue split_id [ fragment; remaining ];
+      let fragment_id = Sync_client_op.register_upload_fragment repo ~parent_id:split_id ~sent_after:1 [ fragment ] in
+      Sync_replay.rebuild_display repo ~jump_tx_data:[];
+      let candidate = Db_test_util.create_conn_bare () in
+      ignore (transact_conn candidate
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db candidate) ~config_content:Templates.config_edn ()));
+      ignore (transact_conn_string candidate base_blocks);
+      Sync_download.set_graph_sync_metadata candidate graph_id encrypted;
+      let key = Wire.Binary (String.make 32 'k') in
+      let snapshot_title title =
+        String (if encrypted then await (Sync_crypt.encrypt_text_value_impl key title) else title) in
+      ignore (transact_conn candidate
+        [ Add (Lookup_ref ("block/uuid", Uuid settled_page), "block/title", snapshot_title "Newer server edit")
+        ; Add (Lookup_ref ("block/uuid", Uuid tail_page), "block/title", snapshot_title "After the fragment") ]);
+      let digest = Db_sync_checksum.recompute_checksum (Conn.db candidate) in
+      let rows =
+        kvs_wire_rows_of_conn candidate
+        |> List.map (function
+             | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+             | row -> row)
+      in
+      let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
+      let header = Bytes.create 4 in
+      Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+      let frame = Bytes.to_string header ^ payload in
+      let base = "https://sync.example.test" in
+      Worker_state.set_db_sync_config (Wire.kw_map [ "http-base", Wire.String base ]);
+      let receipt_requests = ref 0 in
+      Sync_deps.fetch_json := Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          if url = base ^ "/sync/" ^ graph_id ^ "/snapshot/download" then
+            Db_worker_effect.pure (Wire.kw_map [ "t", Wire.Int 2; "url", Wire.String (base ^ "/fixture") ])
+          else begin
+            incr receipt_requests;
+            let expected = List.sort_uniq String.compare [ accepted_id; queued_id; split_id; fragment_id ] in
+            Alcotest.(check string) "receipt request uses the stream position and known pending IDs"
+              (base ^ "/sync/" ^ graph_id ^ "/tx/receipts?through=3"
+                 ^ String.concat "" (List.map (fun id -> "&tx-id=" ^ id) expected)) url;
+            let receipt id = Wire.kw_map [ "tx-id", Wire.String id; "t", Wire.Int 2 ] in
+            Db_worker_effect.pure (Wire.kw_map [ "through", Wire.Int 3
+              ; "receipts", Wire.Array [ receipt accepted_id; receipt fragment_id ] ])
+          end);
+      Sync_deps.http_send_stream := Some (fun _ on_response ->
+          let next = ref (Some frame) in
+          on_response 200 [ "x-snapshot-t", "3"; "x-snapshot-checksum", digest;
+                            "x-snapshot-row-count", string_of_int (List.length rows) ]
+            (fun () -> let chunk = !next in next := None; Db_worker_effect.pure chunk));
+      Sync_deps.fetch_graph_aes_key_for_download := Some (fun _ _ -> Db_worker_effect.pure key);
+      let before_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
+      Worker_state.merge_state (Wire.kw_map [ "auth/id-token", Wire.String "test-token" ]);
+      Fun.protect ~finally:(fun () -> Worker_state.merge_state (Wire.kw_map [ "auth/id-token", before_token ]))
+        (fun () ->
+           let repair () = Dispatcher.invoke "thread-api/db-sync-repair-graph" [ Wire.String repo ] in
+           if fail_client_ops then begin
+             let ops () = Sync_client_op.store repo in
+             Sqlite.exec (ops ()) ~bind:[||]
+               ~sql:{|create trigger repair_failed before update of pending on client_ops
+                      begin select raise(abort, 'snapshot repair interrupted'); end|};
+             let error = await_error (repair ()) in
+             check "the repair fails after graph installation at the client-ops write"
+               (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "install-snapshot"));
+             check "failed outbox commit leaves the old cursor and all pending entries"
+               (Sync_client_op.get_local_tx repo = Some 1
+                && List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 3);
+             Sqlite.exec (ops ()) ~bind:[||] ~sql:"drop trigger repair_failed";
+             open_graph ()
+           end else ignore (await (repair ()));
+           let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
+           let assert_repaired () =
+             let display = Option.get (Worker_state.datascript_conn repo) in
+             let confirmed = Option.get (Sync_state.confirmed_conn repo) in
+             let title graph uuid =
+               Option.bind (entity (Conn.db graph) (Lookup_ref ("block/uuid", Uuid uuid)))
+                 (fun block -> Ldb.string_value block "block/title") in
+             check "the displayed graph keeps the newer server edit and the unsent local edit"
+               (title display settled_page = Some "Newer server edit"
+                && title display queued_page = Some "Still offline"
+                && title display tail_page = Some "After the fragment");
+             let tail = Option.get (entity (Conn.db display) (Lookup_ref ("block/uuid", Uuid tail_page))) in
+             check "the unaccepted fragment remainder is still displayed"
+               (Ldb.string_value tail "block/order" = Some "a3");
+             check "only the accepted full upload leaves the outbox"
+               (List.sort String.compare (Sync_client_op.get_pending_local_tx_ids repo ())
+                = List.sort String.compare [ queued_id; split_id ]);
+             check "the accepted chunk stays confirmed across repair"
+               (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments repo) split_id = Some [ [ fragment ] ]);
+             check "the snapshot cursor and checksum agree with the confirmed graph"
+               (Sync_client_op.get_local_tx repo = Some 3
+                && Sync_client_op.get_local_checksum repo = Some digest
+                && Db_sync_checksum.recompute_checksum (Conn.db confirmed) = digest)
+           in
+           assert_repaired ();
+           reopen ();
+           assert_repaired ();
+           check "reopen finishes from the durable receipt record" (!receipt_requests = 1)))
+
 let test_redownload_ignores_inflight_journal ~before_commit () =
   with_repo_env (fun () ->
       let repo = if before_commit then "redownload-decrypting" else "redownload-hydrating" in
@@ -1495,6 +1630,10 @@ let cases : unit Alcotest.test_case list =
       (test_redownload_preserves_existing_graph `Fresh_target)
   ; Alcotest.test_case "snapshot-reopen-resumes-interrupted-outbox-reset" `Quick
       (test_redownload_preserves_existing_graph `Client_ops)
+  ; Alcotest.test_case "snapshot-repair-keeps-unsent-edits" `Quick
+      (test_repair_preserves_unsent_edits ~encrypted:false ~fail_client_ops:false)
+  ; Alcotest.test_case "encrypted-snapshot-repair-recovers-its-outbox-commit" `Quick
+      (test_repair_preserves_unsent_edits ~encrypted:true ~fail_client_ops:true)
   ; Alcotest.test_case "snapshot-replacement-fences-decrypting-journal" `Quick
       (test_redownload_ignores_inflight_journal ~before_commit:true)
   ; Alcotest.test_case "snapshot-replacement-fences-hydrating-journal" `Quick

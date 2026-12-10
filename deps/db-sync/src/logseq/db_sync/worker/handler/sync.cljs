@@ -3,6 +3,7 @@
             [datascript.core :as d]
             [datascript.db :as ds-db]
             [lambdaisland.glogi :as log]
+            [logseq.common.util :as common-util]
             [logseq.db :as ldb]
             [logseq.db-sync.batch :as batch]
             [logseq.db-sync.checksum :as sync-checksum]
@@ -969,6 +970,23 @@
           (http/json-response :sync/pull (pull-response self since))
           (http/error-response "graph not ready" 409))))))
 
+(defn- handle-sync-tx-receipts [^js self request ^js url]
+  (let [params (.-searchParams url)
+        bound (.get params "through")
+        through (when (and bound (re-matches #"[0-9]+" bound)) (js/Number bound))
+        ids (array-seq (.getAll params "tx-id"))
+        graph-id (graph-id-from-request request)]
+    (if-not (and (seq graph-id) (js/Number.isSafeInteger through)
+                 (<= 1 (count ids) 64) (every? common-util/uuid-string? ids))
+      (http/bad-request "invalid journal receipt query")
+      (p/let [ready? (<ready-for-sync? self graph-id)]
+        (if (and ready? (snapshot-upload-finished? self) (<= through (t-now self)))
+          (http/json-response :sync/tx-receipts
+                              {:through through
+                               :receipts (storage/fetch-tx-receipts (.-sql self) through
+                                                                  (distinct (map string/lower-case ids)))})
+          (http/error-response "journal position not available" 409))))))
+
 (defn- normalize-diagnostic-block
   [{:keys [block/uuid block/parent block/page block/order] :as block}]
   (cond-> block
@@ -1312,6 +1330,9 @@
 
     :sync/tx-batch
     (handle-sync-tx-batch self request)
+
+    :sync/tx-receipts
+    (handle-sync-tx-receipts self request url)
 
     :sync/snapshot-upload
     (handle-sync-snapshot-upload self request url)

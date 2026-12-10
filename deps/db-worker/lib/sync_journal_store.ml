@@ -110,9 +110,19 @@ let clear_bootstrap_outbox db =
    the replacement KVS. Graph open changes it to an anchored checkpoint
    once the separate client-ops database has durably switched generation. *)
 let snapshot_generation_prefix = "snapshot/"
+let repair_snapshot_generation_prefix = "repair/"
 
-let mark_snapshot_install db ~graph_id ~generation ~t =
+let mark_snapshot_install ?receipts db ~graph_id ~generation ~t =
   clear_bootstrap_outbox db;
+  Option.iter (fun receipts ->
+      Sqlite.exec db ~bind:[||]
+        ~sql:{|create table if not exists sync_snapshot_repair (
+                 id integer primary key check (id = 1), generation text not null, receipts text not null)|};
+      let encoded = Wire.Array (List.map (fun (id, t) -> Wire.Array [ Wire.String id; Wire.Int t ]) receipts) in
+      Sqlite.exec db
+        ~sql:"insert or replace into sync_snapshot_repair (id, generation, receipts) values (1, ?, ?)"
+        ~bind:[| Sqlite.Text generation; Sqlite.Text (Transit_codec.to_string encoded) |]) receipts;
+  let generation = if Option.is_some receipts then repair_snapshot_generation_prefix ^ generation else generation in
   write_journal_checkpoint db ~graph_id ~generation:(snapshot_generation_prefix ^ generation) ~t
 
 let pending_snapshot_install db =
@@ -125,9 +135,42 @@ let pending_snapshot_install db =
   | [ [| Sqlite.Text graph_id; Sqlite.Text stored_generation; Sqlite.Integer t |] ] ->
       let generation = String.sub stored_generation prefix_length
           (String.length stored_generation - prefix_length) in
-      Some (graph_id, generation, Datascript.Util.int64_to_int_exn "snapshot checkpoint" t)
+      let repair = String.starts_with ~prefix:repair_snapshot_generation_prefix generation in
+      let generation = if repair then
+          let start = String.length repair_snapshot_generation_prefix in
+          String.sub generation start (String.length generation - start)
+        else generation in
+      Some (graph_id, generation, Datascript.Util.int64_to_int_exn "snapshot checkpoint" t, repair)
   | [] -> None
   | _ -> failwith "Invalid snapshot checkpoint row"
+
+let has_snapshot_repair db =
+  Sqlite.query db ~bind:[||]
+    ~sql:"select 1 from sqlite_master where type = 'table' and name = 'sync_snapshot_repair'" <> []
+
+let snapshot_repair_receipts db ~generation =
+  if not (has_snapshot_repair db) then None
+  else
+    match Sqlite.query db
+            ~sql:"select receipts from sync_snapshot_repair where id = 1 and generation = ?"
+            ~bind:[| Sqlite.Text generation |]
+    with
+    | [ [| Sqlite.Text payload |] ] ->
+        (match Transit_codec.of_string payload with
+         | Wire.Array receipts ->
+             Some (List.map (function
+                 | Wire.Array [ Wire.String id; Wire.Int t ] -> id, t
+                 | _ -> failwith "Invalid snapshot repair receipt") receipts)
+         | _ -> failwith "Invalid snapshot repair receipts")
+    | [] -> None
+    | _ -> failwith "Invalid snapshot repair row"
+
+let finish_snapshot_install db ~graph_id ~generation ~t =
+  with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          if has_snapshot_repair db then
+            Sqlite.exec db ~sql:"delete from sync_snapshot_repair where id = 1" ~bind:[||];
+          write_journal_checkpoint db ~graph_id ~generation:(anchored_generation generation) ~t))
 
 let ensure_durable_checkpoint db ~graph_id ~generation ~baseline =
   match read_checkpoint db ~graph_id ~generation with

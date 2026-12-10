@@ -228,6 +228,24 @@
                           "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
                           since-t))))
 
+(defn fetch-tx-receipts [sql through tx-ids]
+  (if (zero? through)
+    []
+    ;; Build the covering index on demand. Snapshot repair needs receipt
+    ;; positions without reading or decoding any journal payloads.
+    (do
+      (common/sql-exec sql "create index if not exists tx_log_receipts on tx_log(tx_id, t) where tx_id is not null")
+      (into []
+            (keep (fn [row]
+                    (when-some [t (aget row "t")]
+                      {:tx-id (aget row "tx_id") :t t})))
+            (common/get-sql-rows
+             (common/sql-exec sql
+                              (str "select ids.value as tx_id, ("
+                                   "select max(t) from tx_log where tx_id = ids.value and t <= ?"
+                                   ") as t from json_each(?) as ids")
+                              through (js/JSON.stringify (clj->js tx-ids))))))))
+
 (def ^:private tx-page-sql
   ;; Bound the prefix in SQLite before copying its payloads into JavaScript.
   ;; Always return the first row so a single large entry can make progress.

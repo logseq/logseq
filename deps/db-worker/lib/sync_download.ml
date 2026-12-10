@@ -492,7 +492,7 @@ let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t 
        >>= fun () ->
        Db_worker_effect.error e)
 
-let install_snapshot ~source ~graph_id ~generation ~t ~before_replace target =
+let install_snapshot ?receipts ~source ~graph_id ~generation ~t ~before_replace target =
   let rec copy_after lower_bound =
     let where, bind =
       match lower_bound with
@@ -523,7 +523,7 @@ let install_snapshot ~source ~graph_id ~generation ~t ~before_replace target =
           before_replace ();
           Sqlite.exec target ~sql:"delete from kvs" ~bind:[||];
           copy_after None;
-          Sync_journal_store.mark_snapshot_install target ~graph_id ~generation ~t))
+          Sync_journal_store.mark_snapshot_install ?receipts target ~graph_id ~generation ~t))
 
 (* ---------- snapshot download ---------- *)
 
@@ -679,8 +679,42 @@ let stream_snapshot_row_batches ?(gzip_encoded = false) ?expected_rows read_fn b
   step ();
   done_task
 
-(* download-graph-by-id! *)
-let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
+type repair_basis = { conn : conn; generation : string; cursor : int }
+
+let require_repair_basis repo graph_id basis =
+  if not (Option.exists (( == ) basis.conn) (Sync_state.confirmed_conn repo))
+     || Sync_client_op.get_graph_uuid repo <> Some graph_id
+     || Sync_client_op.journal_generation repo <> basis.generation
+     || Sync_client_op.get_local_tx repo <> Some basis.cursor
+  then failwith "The graph changed during snapshot repair"
+
+let fetch_snapshot_receipts ~base ~graph_id ~through ids =
+  let rec take n batch rest =
+    match n, rest with
+    | _, [] | 0, _ -> List.rev batch, rest
+    | _, id :: tail -> take (n - 1) (id :: batch) tail
+  in
+  let rec fetch acc = function
+    | [] -> Db_worker_effect.pure acc
+    | remaining ->
+        let batch, rest = take 64 [] remaining in
+        let url = Printf.sprintf "%s/sync/%s/tx/receipts?through=%d%s" base graph_id through
+            (String.concat "" (List.map (fun id -> "&tx-id=" ^ Sync_transport.uri_encode id) batch)) in
+        Sync_util.fetch_json url () >>= fun page ->
+        let open Db_sync_coerce in
+        if req page "through" as_journal_position <> through then failwith "Invalid receipt position for snapshot repair";
+        let requested = Sync_state.SSet.of_list batch in
+        let acc = List.fold_left (fun acc receipt ->
+            let id = req receipt "tx-id" as_uuid in
+            let t = req receipt "t" as_journal_position in
+            if t = 0 || t > through || not (Sync_state.SSet.mem id requested) then
+              failwith "Invalid snapshot repair receipt";
+            (id, t) :: acc) acc (req page "receipts" as_seq) in
+        fetch acc rest
+  in
+  fetch [] ids
+
+let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
     : Wire.t Db_worker_effect.t =
   match http_base () with
   | Some base when repo <> "" && graph_id <> "" && base <> "" ->
@@ -860,10 +894,24 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                  >>= fun downloaded ->
                  stage := "verify-snapshot";
                  let verified_checksum = verify_snapshot_checksum downloaded snapshot_checksum in
+                 (match repair with
+                  | None -> Db_worker_effect.pure None
+                  | Some basis ->
+                      if verified_checksum = None || remote_tx < basis.cursor then
+                        failwith "Snapshot repair requires a verified current snapshot";
+                      let ids = Sync_state.with_graph_access (fun () ->
+                          require_repair_basis repo graph_id basis;
+                          Sync_client_op.snapshot_repair_pending_ids repo) in
+                      stage := "fetch-snapshot-receipts";
+                      Db_worker_effect.map Option.some
+                        (fetch_snapshot_receipts ~base ~graph_id ~through:remote_tx ids))
+                 >>= fun receipts ->
                  stage := "install-snapshot";
                  check_target () >>= fun () ->
                  let open_snapshot = Sync_deps.require "open_snapshot" Sync_deps.open_snapshot in
-                 open_snapshot repo (fun target ->
+                 Sync_state.with_graph_access (fun () ->
+                   Option.iter (require_repair_basis repo graph_id) repair;
+                   open_snapshot repo (fun target ->
                      let before_replace () =
                        (* A graph can be created while the storage handle is opening. *)
                        if fresh then begin
@@ -872,8 +920,8 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                          owns_fresh_target := true
                        end
                      in
-                     install_snapshot ~source:candidate ~graph_id ~generation ~t:remote_tx ~before_replace target;
-                     verified_checksum))
+                     install_snapshot ?receipts ~source:candidate ~graph_id ~generation ~t:remote_tx ~before_replace target;
+                     verified_checksum)))
                 (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
               >>= fun _ ->
               owns_fresh_target := false;
@@ -938,6 +986,22 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
         (Sync_util.ex_info "db-sync missing graph download info"
            [ Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "graph-id", Wire.String graph_id ])
+
+let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee =
+  download_snapshot ~fresh repo graph_id graph_e2ee
+
+let repair_graph repo =
+  let graph_id, graph_e2ee, basis = Sync_state.with_graph_access (fun () ->
+      let open Sync_client_op in
+      match Sync_state.server_conn repo, Sync_util.get_graph_id repo with
+      | Some conn, Some graph_id ->
+          (match get_graph_uuid repo, get_local_tx repo, snapshot_publication repo with
+           | Some local_graph_id, Some cursor, None when local_graph_id = graph_id ->
+               let generation = journal_generation repo in
+               graph_id, Db_sync_checksum.get_graph_rtc_e2ee (Conn.db conn), { conn; generation; cursor }
+           | _ -> failwith "Snapshot repair requires a published graph")
+      | _ -> failwith "Snapshot repair requires an open remote graph") in
+  download_snapshot ~repair:basis ~fresh:false repo graph_id graph_e2ee
 
 (* sync-deps: platform streaming http transport *)
 let () = Sync_deps.http_send_stream := Some Http_bytes.send_stream
