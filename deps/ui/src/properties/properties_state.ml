@@ -280,9 +280,9 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
    already carries its chips (task status, priority) instead of
    mounting empty and popping them in a worker roundtrip later.
    Consumed once by the first area_state creation for the key. *)
-let primed : (string, area_data) Hashtbl.t = Hashtbl.create 16
+let primed : (string, bool * area_data) Hashtbl.t = Hashtbl.create 16
 
-let prime_area key data = Hashtbl.replace primed key data
+let prime_area key data = Hashtbl.replace primed key (!show_hidden, data)
 
 (* cljs properties' drops icon/query/class-properties from the visible
    panel rows *)
@@ -343,7 +343,12 @@ let area_state (context : Lui_ui.ui_context) ~key
   let create () =
     let initial, freshly_primed =
       match Hashtbl.find_opt primed key with
-      | Some data -> Hashtbl.remove primed key; data, true
+      | Some (show_hidden, data) when show_hidden = !show_hidden ->
+          Hashtbl.remove primed key;
+          data, true
+      | Some _ ->
+          Hashtbl.remove primed key;
+          empty_area_data, false
       | None -> empty_area_data, false
     in
     let st = Signal.state context.Lui_ui.ui_scheduler initial in
