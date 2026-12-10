@@ -1112,15 +1112,79 @@ let file_cell_el (w : Wire.t) : Lui_elements.t =
         Lui_elements.image ~url:(asset_source file) ~alt:file ~max_height:30 []
       else Lui_elements.text ~value:file [] ]
 
+let open_pdf_asset ~uuid ~ext ~b mod_click =
+  if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
+  else Pdf_assets.open_pdf_file ~uuid ~ext ~b
+
+let gallery_media_dimensions ~width ~height (block : Model.block) is_video =
+  if not is_video then min width (media_width block false), min height 40
+  else
+    match block.Model.block_asset_width, block.Model.block_asset_height with
+    | Some natural_width, Some natural_height when natural_width > 0 && natural_height > 0 ->
+        let scale =
+          min 1.
+            (min
+               (float_of_int width /. float_of_int natural_width)
+               (float_of_int height /. float_of_int natural_height))
+        in
+        ( max 1 (int_of_float (float_of_int natural_width *. scale))
+        , max 1 (int_of_float (float_of_int natural_height *. scale)) )
+    | _ ->
+        let width = min width 480 in
+        width, min height (width * 9 / 16)
+
 let gallery_cover ~width ~height (value : W.t) : Lui_elements.t =
   let block = Decode.block_of_wire value in
   match block.Model.block_uuid, block.Model.block_asset_type with
-  | Some uuid, Some ext when image_extension ext ->
+  | Some uuid, Some ext when ext <> "" ->
       let file = uuid ^ "." ^ ext in
       let source = match block.Model.block_asset_url with
         | Some url when url <> "" -> url
         | _ -> asset_source file in
-      Lui_elements.image ~url:source ~alt:block.Model.block_title ~width ~height []
+      let content =
+        if image_extension ext then
+          Lui_elements.image ~url:source ~alt:block.Model.block_title ~width ~height []
+        else if audio_extension ext || video_extension ext then
+          let source = media_playback_source source in
+          let audio_webm =
+            ext = "webm" && Str_util.starts_with block.Model.block_title "Audio-"
+            && Platform.is_mac ()
+            && (http_media_url source || Option.is_some (local_webm_path source))
+          in
+          let is_video = video_extension ext && not audio_webm in
+          let label = if is_video || block.Model.block_title = "" then file else block.Model.block_title in
+          let width, height = gallery_media_dimensions ~width ~height block is_video in
+          media_player_sized ~uuid ~source ~label ~is_video ~audio_webm
+            ~ext:(Some ext) ~width ~height ()
+        else
+          let label =
+            if block.Model.block_title = "" then file
+            else if ext = "pdf" then block.Model.block_title
+            else block.Model.block_title ^ "." ^ ext
+          in
+          let label_text =
+            if ext = "pdf" then
+              Lui_elements.text ~value:label ~white_space:`nowrap
+                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+                ~on_press_detail:(fun detail ->
+                  if detail.Lui_protocol.button = 0 then
+                    let mod_click =
+                      if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
+                      else detail.Lui_protocol.modifiers land 1 <> 0
+                    in
+                    open_pdf_asset ~uuid ~ext ~b:block mod_click)
+                []
+            else
+              Lui_elements.text ~value:label ~white_space:`nowrap
+                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" []
+          in
+          Ui_components.with_props
+            [ Ui_components.Prop.overflow `hidden
+            ; Ui_components.Prop.text_overflow `ellipsis ]
+            label_text
+      in
+      if image_extension ext then content
+      else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
   | _ -> Lui_elements.spacer []
 
 (* web opens PhotoSwipe on pdf preview thumbs; native shows previews
@@ -1440,10 +1504,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let is_pdf = ext = "pdf" in
   let filename_attr = "data-pdf-asset-filename" in
-  let open_pdf mod_click =
-    if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
-    else Pdf_assets.open_pdf_file ~uuid ~ext ~b
-  in
+  let open_pdf mod_click = open_pdf_asset ~uuid ~ext ~b mod_click in
   (* TODO(component): the logseq-div extension element + its
      click event carry the native asset-resolution contract — the
      attrs could ride ~data_attrs but the extension tag itself has no
