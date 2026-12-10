@@ -333,6 +333,13 @@ let handle_tx_batch graph registry ?sender request =
             if error.missing_block_uuids = [] then fields
             else fields @ [ json_field "missing-block-uuids" (json_string_list error.missing_block_uuids) ]
           in
+          (* upstream appends the current checksum to transact-failure
+             rejects whenever one has been computed *)
+          let fields =
+            match Graph_store.get_checksum graph.store with
+            | Some checksum -> fields @ [ json_field "checksum" (json_string checksum) ]
+            | None -> fields
+          in
           tx_reject_response "db transact failed" fields))
 
 let snapshot_upload registry graph request =
