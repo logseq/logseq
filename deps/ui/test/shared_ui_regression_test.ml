@@ -3356,6 +3356,9 @@ let run_views ~registry ~profile ~finish =
             Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
               let value=match Wire.elems key with
                 | [Wire.Keyword "block-ref-count";_] -> incr count_reads; Wire.Int !count
+                | [Wire.Keyword "block-ref-counts"; Wire.Array uuids] ->
+                    incr count_reads;
+                    Wire.Map (List.map (fun uuid -> uuid, Wire.Int !count) uuids)
                 | _ -> Wire.Array [] in
               Wire.Array [Wire.kw "resource";key],Wire.Map [Wire.kw "value",value]) (Wire.elems resources))]
         | "thread-api/get-file-content", _ -> Wire.String "{}"
