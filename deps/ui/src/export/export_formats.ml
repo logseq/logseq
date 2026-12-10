@@ -14,16 +14,28 @@ let filename ms ext =
   in
   Printf.sprintf "logseq_%s.%s" timestamp ext
 
+type content_part =
+  | Paragraph_part of string list
+  | Footnote_part of string * string * string list
+
 type node = {
   text : string;
-  footnote_definitions : int list;
+  parts : content_part list;
   kids : node list;
 }
 
 type item = {
   level : int;
   text : string;
-  footnote_definitions : int list;
+  parts : content_part list;
+}
+
+type pending_item = {
+  p_level : int;
+  p_head : string;
+  p_parts : content_part list;
+  p_current : string list;
+  p_current_footnote : (string * string * string list) option;
 }
 
 let footnote_definition_close s pos =
@@ -38,36 +50,52 @@ let footnote_definition_close s pos =
   end
   else -1
 
-let join_item_parts parts =
-  let text = Buffer.create 128 in
-  let definitions = ref [] in
-  let pos = ref 0 in
-  List.iteri
-    (fun index part ->
-      if index > 0 then begin
-        Buffer.add_char text ' ';
-        incr pos
-      end;
-      if footnote_definition_close part 0 >= 0 then
-        definitions := !pos :: !definitions;
-      Buffer.add_string text part;
-      pos := !pos + String.length part)
-    parts;
-  (Buffer.contents text, !definitions)
+let footnote_definition_parts s =
+  let close = footnote_definition_close s 0 in
+  if close < 0 then None
+  else
+    let name = String.sub s 2 (close - 2) in
+    let first =
+      Str_util.trim (String.sub s (close + 2) (String.length s - close - 2))
+    in
+    Some (name, first)
 
 let items_of_content ~indent_unit content =
   let u = String.length indent_unit in
+  let end_paragraph p =
+    match p.p_current with
+    | [] -> p
+    | current ->
+        { p with
+          p_parts = Paragraph_part (List.rev current) :: p.p_parts
+        ; p_current = [] }
+  in
+  let end_footnote p =
+    match p.p_current_footnote with
+    | None -> p
+    | Some (name, first, lines) ->
+        { p with
+          p_parts = Footnote_part (name, first, List.rev lines) :: p.p_parts
+        ; p_current_footnote = None }
+  in
+  let end_current p = end_footnote (end_paragraph p) in
   let flush cur items =
     match cur with
     | None -> items
-    | Some (level, head, extra) ->
-        let text, footnote_definitions =
-          join_item_parts (head :: List.rev extra)
-        in
-        { level; text; footnote_definitions } :: items
+    | Some pending ->
+        let pending = end_current pending in
+        { level = pending.p_level
+        ; text = pending.p_head
+        ; parts = List.rev pending.p_parts }
+        :: items
+  in
+  let start_footnote p name first =
+    let p = end_current p in
+    { p with p_current_footnote = Some (name, first, []) }
   in
   let go (items, cur) line =
-    if Str_util.trim line = "" then (items, cur)
+    if Str_util.trim line = "" then
+      (items, Option.map end_current cur)
     else
       let n = String.length line in
       let rec lvl i k =
@@ -80,13 +108,41 @@ let items_of_content ~indent_unit content =
       let la = String.length after in
       if la = 1 && after.[0] = '-' then
         (* bare "-" bullet = empty item *)
-        ({ level; text = ""; footnote_definitions = [] } :: flush cur items, None)
+        ( { level
+          ; text = ""
+          ; parts = [] }
+          :: flush cur items
+        , None )
       else if la >= 2 && String.sub after 0 2 = "- " then
+        let head = String.sub after 2 (la - 2) in
+        let text, current_footnote =
+          match footnote_definition_parts head with
+          | Some (name, first) -> ("", Some (name, first, []))
+          | None -> (head, None)
+        in
         ( flush cur items
-        , Some (level, String.sub after 2 (la - 2), []) )
+        , Some
+            { p_level = level
+            ; p_head = text
+            ; p_parts = []
+            ; p_current = []
+            ; p_current_footnote = current_footnote } )
       else
         match cur with
-        | Some (l, h, ex) -> (items, Some (l, h, Str_util.trim after :: ex))
+        | Some p ->
+            let trimmed = Str_util.trim after in
+            (match footnote_definition_parts trimmed with
+             | Some (name, first) -> (items, Some (start_footnote p name first))
+             | None ->
+                 (match p.p_current_footnote with
+                  | Some (name, first, lines) ->
+                      ( items
+                      , Some
+                          { p with
+                            p_current_footnote =
+                              Some (name, first, Str_util.trim after :: lines) } )
+                  | None ->
+                      (items, Some { p with p_current = after :: p.p_current })))
         | None -> (items, cur)
   in
   let items, cur =
@@ -104,7 +160,7 @@ let rec nodes_at depth items =
         let kids, rest' = nodes_at (it.level + 1) rest in
         let siblings, rest'' = nodes_at depth rest' in
         (({ text = it.text
-          ; footnote_definitions = it.footnote_definitions
+          ; parts = it.parts
           ; kids }
           : node)
          :: siblings, rest'')
@@ -375,9 +431,8 @@ let transform_content removals content =
            else transform_inline removals line)
     |> String.concat "\n"
 
-(* mldoc serializes inline footnote references as [name] in OPML, while
-   preserving the source caret in a leading footnote definition. *)
-let opml_inline definitions s =
+(* mldoc serializes inline footnote references as [name] in OPML. *)
+let opml_inline s =
   let n = String.length s in
   let b = Buffer.create n in
   let next_close = Array.make n (-1) in
@@ -386,10 +441,6 @@ let opml_inline definitions s =
     if s.[j] = ']' then last_close := j;
     next_close.(j) <- !last_close
   done;
-  let definition_start = Array.make n false in
-  List.iter
-    (fun pos -> if pos >= 0 && pos < n then definition_start.(pos) <- true)
-    definitions;
   let code_delimiter = ref 0 in
   let backtick_run i =
     let rec len j = if j < n && s.[j] = '`' then len (j + 1) else j - i in
@@ -437,7 +488,6 @@ let opml_inline definitions s =
         && i + 2 < n
         && s.[i] = '['
         && s.[i + 1] = '^'
-        && not definition_start.(i)
       then begin
         let close = next_close.(i + 2) in
         if close > i + 2 then begin
@@ -460,6 +510,51 @@ let opml_inline definitions s =
   emit 0;
   Buffer.contents b
 
+(* cljs block-paragraph prepends a space and each Break_Line contributes
+   another; merge-adjacent-spaces&newlines drops such generated spaces
+   next to literal whitespace in the raw text. *)
+let opml_paragraph lines =
+  let b = Buffer.create 128 in
+  let has_output = ref false in
+  let ends_space = ref false in
+  let pending_space = ref false in
+  let add_space () =
+    if !has_output && not !ends_space then pending_space := true
+  in
+  let add_raw s =
+    if s <> "" then begin
+      if !pending_space && s.[0] <> ' ' then Buffer.add_char b ' ';
+      Buffer.add_string b s;
+      has_output := true;
+      ends_space := s.[String.length s - 1] = ' ';
+      pending_space := false
+    end
+  in
+  pending_space := true;
+  List.iter
+    (fun line ->
+      add_raw (opml_inline line);
+      add_space ())
+    lines;
+  if !pending_space then Buffer.add_char b ' ';
+  Buffer.contents b
+
+let opml_footnote name first lines =
+  let lines =
+    List.filter
+      (fun line -> line <> "")
+      (List.map (fun line -> opml_inline line) (first :: lines))
+  in
+  "[^" ^ name ^ "]: " ^ String.concat " " lines
+
+let opml_parts parts =
+  String.concat ""
+    (List.map
+       (function
+         | Paragraph_part lines -> opml_paragraph lines
+         | Footnote_part (name, first, lines) -> opml_footnote name first lines)
+       parts)
+
 let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
     content =
   let roots =
@@ -474,7 +569,8 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
   let rec node depth (n : node) =
     pad b depth;
     Buffer.add_string b "<outline text=\"";
-    esc_attr b (opml_inline n.footnote_definitions n.text);
+    esc_attr b
+      (opml_inline n.text ^ opml_parts n.parts);
     match n.kids with
     | [] -> Buffer.add_string b "\"/>\n"
     | kids ->
@@ -697,21 +793,17 @@ let inline_html s =
   emit 0;
   Buffer.contents b
 
-let html_footnote_definition (n : node) =
-  if List.mem 0 n.footnote_definitions then begin
-    let close = footnote_definition_close n.text 0 in
-    if close >= 0 then begin
-      let name = String.sub n.text 2 (close - 2) in
-      let len = String.length n.text in
-      let rec content_start i =
-        if i < len && n.text.[i] = ' ' then content_start (i + 1) else i
-      in
-      let start = content_start (close + 2) in
-      Some (name, String.sub n.text start (len - start))
-    end
-    else None
-  end
-  else None
+let html_footnote_content first lines =
+  String.concat "<br/>" (List.map inline_html (first :: lines))
+
+let add_html_footnote b name first lines =
+  Buffer.add_string b "<div>";
+  Buffer.add_string b (html_footnote_content first lines);
+  Buffer.add_string b "<sup id=\"fnd.";
+  esc_attr b name;
+  Buffer.add_string b "\">";
+  esc_text b name;
+  Buffer.add_string b "↩</sup></div>"
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
@@ -722,25 +814,33 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   Buffer.add_string b "<ul>\n";
   let rec node depth (n : node) =
     pad b depth;
-    (match html_footnote_definition n with
-     | Some (name, content) ->
+    (match n.text, n.parts with
+     | "", [ Footnote_part (name, first, lines) ] ->
          Buffer.add_string b "<li>\n";
          pad b (depth + 1);
-         Buffer.add_string b "<div>";
-         Buffer.add_string b (inline_html content);
-         Buffer.add_string b "<sup id=\"fnd.";
-         esc_attr b name;
-         Buffer.add_string b "\">";
-         esc_text b name;
-         Buffer.add_string b "↩</sup></div>\n";
+         add_html_footnote b name first lines;
+         Buffer.add_string b "\n";
          pad b depth;
          Buffer.add_string b "</li>\n"
-     | None ->
+     | _ ->
          let inline = inline_html n.text in
-         if inline = "" then Buffer.add_string b "<li/>\n"
+         if inline = "" && n.parts = [] then Buffer.add_string b "<li/>\n"
          else begin
            Buffer.add_string b "<li>";
            Buffer.add_string b inline;
+           List.iter
+             (function
+               | Paragraph_part lines ->
+                   Buffer.add_string b "<p>";
+                   List.iter
+                     (fun line ->
+                       Buffer.add_string b (inline_html line);
+                       Buffer.add_string b "<br/>")
+                     lines;
+                   Buffer.add_string b "</p>"
+               | Footnote_part (name, first, lines) ->
+                   add_html_footnote b name first lines)
+             n.parts;
            Buffer.add_string b "</li>\n"
          end);
     match n.kids with
