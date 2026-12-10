@@ -175,7 +175,7 @@ let db_collapsable_of_wire (w : Wire.t) : bool =
       String.length k >= String.length p
       && String.sub k 0 (String.length p) = p
     in
-    (pref "logseq.property/" || pref "user.property/")
+    (pref "logseq.property/" || pref "user.property/" || pref "plugin.property.")
     && k <> "logseq.property/created-by-ref"
     && k <> "logseq.property/created-from-property"
   in
