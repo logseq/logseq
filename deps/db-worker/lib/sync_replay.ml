@@ -1473,13 +1473,7 @@ let deleted_template_buffer_save ~repo db save apply =
          = tx_item_block_uuid db target
   | _ -> false
 
-let settled_rebase_keys key original remaining =
-  let settled = Hashtbl.create 16 in
-  List.iter (fun item -> Hashtbl.replace settled (key item) ()) original;
-  List.iter (fun item -> Hashtbl.remove settled (key item)) remaining;
-  settled
-
-let exclude_settled_rebase_items db original remaining resolved =
+let exclude_settled_rebase_items db acknowledged remaining resolved =
   let mutation_key item =
     let entity = tx_item_entity item in
     let entity = Option.fold ~none:entity ~some:(fun uuid -> Wire.Uuid uuid)
@@ -1490,14 +1484,15 @@ let exclude_settled_rebase_items db original remaining resolved =
       | Wire.Keyword name when Ldb.many_attr db name -> item_nth item 3
       | _ -> Wire.Nil in
     entity, attr, value in
-  (* A new retract can carry the current remote value, and a reissued
-     add carries a new transaction stamp. Protect the settled mutation
-     as a whole once every original item for it has a receipt. *)
-  let settled = settled_rebase_keys mutation_key original remaining in
+  (* A previous resolution may already have removed the confirmed
+     datoms. Use the journal receipts to protect those fields again. *)
+  let settled = Hashtbl.create 16 in
+  List.iter (List.iter (fun item -> Hashtbl.replace settled (mutation_key item) ())) acknowledged;
+  List.iter (fun item -> Hashtbl.remove settled (mutation_key item)) remaining;
   List.filter (fun item -> not (Hashtbl.mem settled (mutation_key item))) resolved
 
 (* upload-time rebase: an entry whose stored .tx can't produce a legal
-   wire tx gets ONE semantic re-derive — re-execute its recorded
+   wire tx gets a semantic re-derive — re-execute its recorded
    outliner ops on a throwaway conn seeded from the freshest local base
    and write the resolved tx back. The display keeps showing the stored
    resolution until the echo lands; this only decides whether the entry
@@ -1509,11 +1504,11 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
   | forward_ops -> (
       let db = Conn.db conn in
       let original = tx_items_of local_tx.tx in
-      let acknowledged = lazy (Hashtbl.find_opt (Lazy.force receipts) local_tx.tx_id) in
-      let remaining =
-        lazy (Option.map (fun _ ->
-            unacknowledged_items receipts local_tx.tx_id ~required:[] original)
-          (Lazy.force acknowledged)) in
+      let settled =
+        lazy (Option.map
+            (fun chunks ->
+               chunks, unacknowledged_items receipts local_tx.tx_id ~required:[] original)
+            (Hashtbl.find_opt (Lazy.force receipts) local_tx.tx_id)) in
       let subject item = entity_pos_uuid (tx_item_entity item) in
       let confirmed = Option.map Conn.db (Sync_state.server_conn repo) in
       (* Confirmed state rules out a live target. Earlier operations in
@@ -1532,6 +1527,7 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
       in
       let reports = ref [] in
       let skipped_saves = ref [] in
+      let replayed_ops = ref [] in
       let lid =
         Datascript.listen temp_conn "upload-rebase-collect"
           (fun r -> reports := r :: !reports)
@@ -1554,8 +1550,10 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
                            The template can still place independent copies. *)
                         ()
                     | None, _ ->
+                        let before = !reports in
                         ignore (replay_canonical_outliner_op temp_conn op ~repo
-                                  (Sync_state.rebase_base_db repo)));
+                                  (Sync_state.rebase_base_db repo));
+                        if !reports != before then replayed_ops := op :: !replayed_ops);
                    replay rest
              in
              replay ops);
@@ -1574,15 +1572,16 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
           match resolved with
           | [] -> []
           | _ ->
-              (match Lazy.force remaining with
-               | Some remaining -> exclude_settled_rebase_items db original remaining resolved
+              (match Lazy.force settled with
+               | Some (chunks, remaining) ->
+                   exclude_settled_rebase_items db chunks remaining resolved
                | None -> resolved) in
         let failed_items, failed_ops =
           match !skipped_saves with
           | [] -> [], []
           | saves ->
               let skipped = List.fold_left (fun ids (id, _) -> SSet.add id ids) SSet.empty saves in
-              let pending = Option.value (Lazy.force remaining) ~default:original in
+              let pending = Option.fold ~none:original ~some:snd (Lazy.force settled) in
               let failed, content = List.fold_left (fun (ids, items) item ->
                   match subject item with
                   | Some id when SSet.mem id skipped
@@ -1596,6 +1595,7 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
         | _ ->
             try
               Sync_client_op.update_local_tx_resolved ~failed_saves:(failed_items, failed_ops)
+                ~rebase_ops:(List.rev !replayed_ops)
                 repo local_tx.tx_id (Wire.Array resolved);
               true
             with e ->

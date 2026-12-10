@@ -17,6 +17,7 @@ let client_ops_sql =
   ^ "outliner_op text,"
   ^ "undo_redo text,"
   ^ "forward_outliner_ops text,"
+  ^ "rebase_outliner_ops text,"
   ^ "inverse_outliner_ops text,"
   ^ "inferred_outliner_ops integer,"
   ^ "normalized_tx_data text,"
@@ -78,6 +79,10 @@ let ensure_schema (db : Sqlite.db) =
     Sqlite.transaction db (fun () ->
         Sqlite.exec db ~sql:sync_meta_sql ~bind:[||];
         Sqlite.exec db ~sql:client_ops_sql ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('client_ops') where name = 'rebase_outliner_ops'"
+             ~bind:[||] = [] then
+          Sqlite.exec db ~sql:"alter table client_ops add column rebase_outliner_ops text" ~bind:[||];
         Sqlite.exec db ~sql:upload_fragments_sql ~bind:[||];
         Sqlite.exec db ~sql:upload_fragment_index_sql ~bind:[||];
         Sqlite.exec db ~sql:upload_fragment_cleanup_sql ~bind:[||];
@@ -228,7 +233,8 @@ let write_local_checksum db checksum covered_tx =
     ; text "db-sync/checksum-format"; text checksum_format ]
 
 let settle_pending_tx db id =
-  run db "update client_ops set pending = 0 where kind = 'tx' and tx_id = ?" [ text id ]
+  run db "update client_ops set pending = 0, rebase_outliner_ops = null where kind = 'tx' and tx_id = ?"
+    [ text id ]
 
 let settle_upload_fragment db (id, t) =
   run db
@@ -621,6 +627,7 @@ let upsert_local_tx_entry repo ~(tx_id : string)
      ^ "on conflict(tx_id) do update set created_at = excluded.created_at, pending = excluded.pending, "
      ^ "failed = excluded.failed, outliner_op = excluded.outliner_op, undo_redo = excluded.undo_redo, "
      ^ "forward_outliner_ops = excluded.forward_outliner_ops, inverse_outliner_ops = excluded.inverse_outliner_ops, "
+     ^ "rebase_outliner_ops = null, "
      ^ "inferred_outliner_ops = excluded.inferred_outliner_ops, normalized_tx_data = excluded.normalized_tx_data, "
      ^ "reversed_tx_data = excluded.reversed_tx_data")
     [ Sqlite.Integer (Time.epoch_ms_to_int64 created_at')
@@ -637,17 +644,18 @@ let upsert_local_tx_entry repo ~(tx_id : string)
     ];
   { created_at = created_at'; should_inc_pending = should_inc_pending }
 
-(* After an op-path replay succeeds the resolved, canonical tx replaces
-   the stored one and the forward ops are consumed — later rebuilds,
-   uploads, and confirms all see the same concrete tx data. *)
-let update_local_tx_resolved ?(failed_saves = ([], [])) repo (tx_id : string)
+(* Rebuilding and sending use the resolved datoms. Keep the surviving
+   intent while the row is pending, in case a newer base invalidates
+   those datoms. History continues to use the resolved transaction. *)
+let update_local_tx_resolved ?(failed_saves = ([], [])) ?rebase_ops repo (tx_id : string)
     (normalized_tx_data : Wire.t) : unit =
   let db = store repo in
   let replace () =
     run db
-      "update client_ops set normalized_tx_data = ?, forward_outliner_ops = ? where kind = 'tx' and tx_id = ?"
+      "update client_ops set normalized_tx_data = ?, forward_outliner_ops = ?, rebase_outliner_ops = ? where kind = 'tx' and tx_id = ?"
       [ text (write_transit normalized_tx_data)
       ; text (write_transit (Wire.Array []))
+      ; text_opt (Option.map (fun ops -> write_transit (Wire.Array ops)) rebase_ops)
       ; text tx_id ] in
   match failed_saves with
   | [], _ -> replace ()
@@ -777,11 +785,9 @@ let get_pending_local_txs_in repo (tx_ids : string list) : local_tx_entry list =
            |> List.map row_to_pending_local_tx)
     (chunks [] tx_ids)
 
-(* lean pending row for the upload/replay/confirm/count hot paths:
-   decodes normalized_tx_data eagerly and forward_outliner_ops only on
-   first use — the inverse ops, reversed tx, undo_redo and inferred
-   flags stay on the full local_tx_entry decode (undo/redo, un-apply,
-   history ops, tests). *)
+(* Upload reads the saved rebase ops after resolution and the original
+   forward ops before resolution. History reads the full local_tx_entry
+   and keeps its own view of the forward ops. *)
 type pending_tx_row =
   { tx_id : string
   ; outliner_op : string option
@@ -805,7 +811,7 @@ let row_to_pending_tx_row (r : Sqlite.row) : pending_tx_row =
   | None -> invalid_arg "client_ops tx row missing tx_id"
 
 let pending_tx_row_select =
-  "select tx_id, outliner_op, normalized_tx_data, forward_outliner_ops from client_ops where kind = 'tx'"
+  "select tx_id, outliner_op, normalized_tx_data, coalesce(rebase_outliner_ops, forward_outliner_ops) from client_ops where kind = 'tx'"
 
 let get_pending_tx_rows repo ?(limit : int option) () : pending_tx_row list =
   let sql =
@@ -923,7 +929,7 @@ let mark_failed_txs repo (tx_ids : string list) : int =
   List.iter
     (fun id ->
        run st
-         "update client_ops set pending = 0, failed = 1 where kind = 'tx' and tx_id = ?"
+         "update client_ops set pending = 0, failed = 1, rebase_outliner_ops = null where kind = 'tx' and tx_id = ?"
          [ text id ])
     ids;
   n
@@ -1057,7 +1063,7 @@ let complete_snapshot_publication repo ~graph_id ~receipt =
           match snapshot_publication repo with
           | Some { graph_id = target; phase = Finalizing final }
             when target = graph_id && final.receipt = receipt ->
-            run db "update client_ops set pending = 0 where kind = 'tx' and pending = 2" [];
+            run db "update client_ops set pending = 0, rebase_outliner_ops = null where kind = 'tx' and pending = 2" [];
             reset_local_tx_state db receipt;
             add_all_exists_asset_as_ops repo;
             run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]

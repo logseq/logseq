@@ -41,20 +41,21 @@ theorem exact_acknowledgements_keep_every_edit :
 -- A rebased cardinality-one slot can contain a new retract of the
 -- current value. Its key omits the value and stamp, while determining
 -- whether it is settled still consumes exact acknowledged occurrences.
+-- Use the receipts as evidence even after a rewrite removes the slot.
 def keepRebased {Key Edit : Type} [BEq Key] [BEq Edit] (key : Edit → Key)
     (original acknowledged rebased : List Edit) : List Edit :=
   let pendingKeys := (remaining original acknowledged).map key
-  let originalKeys := original.map key
-  rebased.filter fun edit => !originalKeys.contains (key edit) || pendingKeys.contains (key edit)
+  let receiptKeys := acknowledged.map key
+  rebased.filter fun edit => !receiptKeys.contains (key edit) || pendingKeys.contains (key edit)
 
 theorem settled_key_cannot_be_reissued
     {Key Edit : Type} [BEq Key] [LawfulBEq Key] [BEq Edit]
     (key : Edit → Key) (original acknowledged rebased : List Edit) (k : Key)
-    (wasEdited : k ∈ original.map key)
+    (hasReceipt : k ∈ acknowledged.map key)
     (nothingPending : k ∉ (remaining original acknowledged).map key)
     (edit : Edit) (hasKey : key edit = k) :
     edit ∉ keepRebased key original acknowledged rebased := by
-  simp [keepRebased, hasKey, wasEdited, nothingPending]
+  simp [keepRebased, hasKey, hasReceipt, nothingPending]
 
 theorem pending_key_can_be_reissued
     {Key Edit : Type} [BEq Key] [LawfulBEq Key] [BEq Edit]
@@ -62,6 +63,24 @@ theorem pending_key_can_be_reissued
     (stillPending : key edit ∈ (remaining original acknowledged).map key) :
     edit ∈ keepRebased key original acknowledged rebased ↔ edit ∈ rebased := by
   simp [keepRebased, stillPending]
+
+theorem settled_key_stays_absent_on_a_second_rebase
+    {Key Edit : Type} [BEq Key] [LawfulBEq Key] [BEq Edit]
+    (key : Edit → Key) (original acknowledged first second : List Edit) (k : Key)
+    (hasReceipt : k ∈ acknowledged.map key)
+    (nothingPending : k ∉ (remaining original acknowledged).map key)
+    (edit : Edit) (hasKey : key edit = k) :
+    edit ∉ keepRebased key (keepRebased key original acknowledged first) acknowledged second := by
+  apply settled_key_cannot_be_reissued _ _ _ _ _ hasReceipt _ edit hasKey
+  intro remainingKey
+  obtain ⟨previous, previousPending, previousKey⟩ := List.mem_map.mp remainingKey
+  have remaining_subset (items receipts : List Edit) : remaining items receipts ⊆ items := by
+    induction receipts generalizing items with
+    | nil => exact fun _ h => h
+    | cons first rest ih =>
+      exact fun _ h => List.erase_sublist.subset (ih (items.erase first) h)
+  have survived := remaining_subset (keepRebased key original acknowledged first) acknowledged previousPending
+  exact settled_key_cannot_be_reissued _ _ _ _ _ hasReceipt nothingPending previous previousKey survived
 
 def discardDeletedSave {Subject Edit : Type} [BEq Subject] [BEq Edit]
     (subject : Edit → Subject) (isContent : Edit → Bool) (original acknowledged : List Edit) (saved : Subject)

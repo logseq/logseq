@@ -8922,6 +8922,123 @@ let test_fragment_rebase_keeps_committed_creation_deleted () =
             (Db_sync_checksum.recompute_checksum (Conn.db server))
             (Db_sync_checksum.recompute_checksum (Conn.db confirmed))))
 
+let test_client_ops_schema_preserves_legacy_pending_intent () =
+  let db = Sqlite.open_db ~path:":memory:" in
+  Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+      Sqlite.exec db ~sql:Sync_client_op.client_ops_sql ~bind:[||];
+      Sqlite.exec db ~sql:"alter table client_ops drop column rebase_outliner_ops" ~bind:[||];
+      let id = fresh_uuid () in
+      let save = save_block_op (wire_map [ "block/uuid", Wire.Uuid (fresh_uuid ()) ]) (wire_map []) in
+      Sqlite.exec db
+        ~sql:"insert into client_ops (kind, created_at, pending, tx_id, forward_outliner_ops) values ('tx', 1, 1, ?, ?)"
+        ~bind:[| Sqlite.Text id; Sqlite.Text (Transit_codec.to_string (Wire.Array [ save ])) |];
+      Sync_client_op.ensure_schema db;
+      with_client_ops_db db (fun () ->
+          match Sync_client_op.get_pending_tx_rows test_repo () with
+          | [ row ] ->
+              check "the upgrade preserves the original pending intent"
+                (row.tx_id = id && Lazy.force row.forward_outliner_ops = [ save ])
+          | _ -> Alcotest.fail "expected the existing pending row after upgrade"))
+
+let test_paste_rebases_twice_before_send ~committed_title () =
+  with_remote_upload (fun display confirmed server initial initial_sends grandparent edited parent _ ->
+      let anchor = fresh_uuid () and copy = fresh_uuid () in
+      let uuid = ent_block_uuid in
+      let ref_ id = block_uuid_lookup (Wire.Uuid id) in
+      let page = Option.get (Ldb.ref_ent parent "block/page") in
+      let anchor_eid = Wire.String anchor in
+      let new_anchor =
+        [ db_add anchor_eid "block/uuid" (Wire.Uuid anchor)
+        ; db_add anchor_eid "block/title" (Wire.String "Anchor")
+        ; db_add anchor_eid "block/parent" (ref_ (uuid parent))
+        ; db_add anchor_eid "block/page" (ref_ (uuid page))
+        ; db_add anchor_eid "block/order" (Wire.String "a0")
+        ; db_add anchor_eid "block/created-at" (Wire.Int 1)
+        ; db_add anchor_eid "block/updated-at" (Wire.Int 1) ] in
+      List.iter (fun conn -> ignore (Db_transact.transact conn new_anchor [ "rtc-tx?", Bool true ]))
+        [ display; confirmed; server ];
+      let paste = Outliner_op_construct.op_entry "insert-blocks"
+          [ Wire.Array [ wire_map [ "block/uuid", Wire.Uuid copy; "block/title", Wire.String "Offline paste" ] ]
+          ; Wire.Uuid anchor
+          ; wire_map [ "keep-uuid?", Wire.Bool true; "sibling?", Wire.Bool false ] ] in
+      let ops =
+        if committed_title then
+          [ save_block_op
+              (wire_map [ "block/uuid", Wire.Uuid (uuid edited); "block/title", Wire.String "Original local title" ])
+              (wire_map [])
+          ; paste ]
+        else [ paste ] in
+      ignore (apply_ops display ops (local_tx_meta_with_outliner_op "paste"));
+      let pending = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
+      let client_ops = Sync_state.client_ops_conn test_repo in
+      let journal t op items =
+        journal_uploaded_entry server t (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ()); "outliner-op", Wire.String op
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]) in
+      let delete t target = journal t "delete-blocks" [ db_retract_entity (ref_ target) ] in
+      let title conn id =
+        Option.bind (ent_by_block_uuid (Conn.db conn) id) (fun e -> Ldb.string_value e "block/title") in
+      let limit = !Sync_apply.max_upload_request_datoms in
+      let started, prefix =
+        if committed_title then begin
+          let saved, rest = List.partition
+              (fun item -> Sync_apply.tx_item_entity item = ref_ (uuid edited))
+              (Sync_apply.tx_items_of pending.tx) in
+          Sqlite.exec client_ops
+            ~sql:"update client_ops set normalized_tx_data = ? where tx_id = ?"
+            ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array (saved @ rest))); Sqlite.Text pending.tx_id |];
+          let first =
+            Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := limit) (fun () ->
+                Sync_apply.max_upload_request_datoms := List.length saved;
+                await_unit (Sync_apply.flush_pending test_repo initial);
+                payload_tx_entry (List.hd !initial_sends)) in
+          let accepted = journal_uploaded_entry server 1 first in
+          check "the accepted fragment saves the original title"
+            (title server (uuid edited) = Some "Original local title");
+          let later = journal 2 "save-block"
+              [ db_add (ref_ (uuid edited)) "block/title" (Wire.String "Later remote title") ] in
+          2, [ accepted; later ]
+        end else 0, [] in
+      let client, sent = sent_client () in
+      ignore (Sync_apply.set_upload_stopped test_repo true);
+      Fun.protect ~finally:(fun () -> ignore (Sync_apply.set_upload_stopped test_repo false)) (fun () ->
+          let prepared_parent () =
+            let entries, _, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                (Some display) (Sync_apply.pending_tx_rows test_repo ()) in
+            let items = match entries with
+              | [ entry ] -> Sync_apply.tx_items_of (Option.get (Wire.get "tx-data" entry))
+              | _ -> Alcotest.fail "the offline paste remains uploadable" in
+            List.find_map (fun item ->
+                if Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.tx_item_entity item) = Some copy
+                   && Sync_apply.tx_item_attr item = kw "block/parent" && Sync_apply.tx_item_add item
+                then Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.item_nth item 3)
+                else None) items in
+          pull_journal client (started + 1) (prefix @ [ delete (started + 1) anchor ]);
+          await_task !(client.send_queue);
+          Alcotest.(check (option string)) "first preparation chooses the nearest surviving parent"
+            (Some (uuid parent)) (prepared_parent ());
+          check "history still uses the resolved transaction"
+            (Option.bind (Sync_client_op.history_action_ops_by_tx_id test_repo pending.tx_id)
+               (List.assoc_opt "db-sync/forward-outliner-ops") = Some Wire.Nil);
+          pull_journal client (started + 2) [ delete (started + 2) (uuid parent) ];
+          await_task !(client.send_queue);
+          Alcotest.(check (option string)) "second preparation chooses the surviving grandparent"
+            (Some (uuid grandparent)) (prepared_parent ());
+          ignore (Sync_apply.set_upload_stopped test_repo false);
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let entry = payload_tx_entry (List.hd !sent) in
+          ack_journal client (started + 2) (started + 3) [ journal_uploaded_entry server (started + 3) entry ];
+          check "settlement discards the pending rebase intent"
+            (Sqlite.query client_ops
+               ~sql:"select tx_id from client_ops where tx_id = ? and rebase_outliner_ops is not null"
+               ~bind:[| Sqlite.Text pending.tx_id |] = []);
+          check "the original paste reaches the surviving grandparent"
+            (Option.bind (ent_by_block_uuid (Conn.db server) copy)
+               (fun e -> Option.map uuid (Ldb.ref_ent e "block/parent")) = Some (uuid grandparent));
+          if committed_title then
+            Alcotest.(check (option string)) "repeated rebase keeps the later title after its receipt"
+              (Some "Later remote title") (title server (uuid edited))))
+
 let test_batch_ack_preserves_upload_cycle_drop () =
   with_remote_upload (fun _display confirmed server client sent _parent child1 child2 _c3 ->
       raw_transact_string confirmed [ db_add (Wire.Int child2.id) "block/parent" (Wire.Int child1.id) ];
@@ -19112,6 +19229,12 @@ let () =
             (test_fragment_rebase_preserves_later_remote_edit ~send_first:false Committed_then_deleted)
         ; Alcotest.test_case "offline-rebase-keeps-save-after-local-creation" `Quick
             test_offline_rebase_keeps_save_after_its_local_creation
+        ; Alcotest.test_case "paste-rebases-twice-before-send" `Quick
+            (test_paste_rebases_twice_before_send ~committed_title:false)
+        ; Alcotest.test_case "repeated-paste-rebase-keeps-covered-title" `Quick
+            (test_paste_rebases_twice_before_send ~committed_title:true)
+        ; Alcotest.test_case "client-ops-upgrade-preserves-legacy-pending-intent" `Quick
+            test_client_ops_schema_preserves_legacy_pending_intent
         ; Alcotest.test_case "failed-save-split-rolls-back-with-pending-rewrite" `Quick
             test_failed_save_split_rolls_back_with_pending_rewrite
         ; Alcotest.test_case "fragment-rebase-keeps-committed-creation-deleted" `Quick
