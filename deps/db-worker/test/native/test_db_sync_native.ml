@@ -18004,6 +18004,61 @@ let test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee () =
           check "the acknowledged migration remains settled"
             (Sync_client_op.get_pending_local_tx_ids repo () = [])))
 
+let test_reopen_after_migration_outbox_write_fails () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let graph_id = fresh_uuid () in
+      let heading = "logseq.property/heading" in
+      let heading_is_built_in db =
+        Option.bind (Ldb.ent_of_ref db (Ident heading))
+          (fun e -> Ldb.value e "logseq.property/built-in?") = Some (Bool true)
+      in
+      with_open_cloud_bootstrap_repo repo [] (fun conn ->
+          let ident key = Wire.Array [ kw "db/ident"; kw key ] in
+          raw_transact_string conn
+            [ db_add (ident heading) "logseq.property/built-in?" (Wire.Bool false)
+            ; db_add (ident "logseq.kv/schema-version") "kv/value"
+                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 37 ]) ];
+          Sync_upload.set_graph_sync_metadata repo graph_id false;
+          Sync_client_op.update_graph_uuid repo (Some graph_id);
+          Sync_client_op.update_local_tx repo 1;
+          ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo
+                    (Sync_client_op.get_pending_local_tx_ids repo ()));
+          Sync_client_op.mark_pending_unapply_done repo;
+          check "the old graph needs the built-in property repair"
+            (not (heading_is_built_in (Conn.db conn))));
+      let ops () = Sync_client_op.store repo in
+      Sqlite.exec (ops ()) ~bind:[||]
+        ~sql:{|create trigger fail_migration_repair_enqueue before insert on client_ops
+               when new.kind = 'tx' and new.outliner_op = 'db-migrate'
+                 and exists (select 1 from client_ops where outliner_op = 'db-migrate')
+               begin select raise(abort, 'injected migration repair failure'); end|};
+      let observed_uploads = ref [] in
+      Sync_apply.flush_pending_fn := (fun repo _ ->
+          observed_uploads := List.length (Sync_client_op.get_pending_local_tx_ids repo ()) :: !observed_uploads;
+          Db_worker_effect.pure ());
+      let start_client () =
+        Sync_state.db_sync_client := Some (mk_client ~repo ~graph_id:(Some graph_id) ()) in
+      start_client ();
+      let error = await_error (open_cloud_bootstrap_repo repo []) in
+      check "opening fails at the second migration outbox write"
+        (Regexp.test (Regexp.compile "insert into client_ops.*CONSTRAINT") (Printexc.to_string error));
+      check "the failed write leaves no partial migration in the outbox"
+        (Sync_client_op.get_pending_local_tx_ids repo () = []);
+      check "the active client cannot upload part of the migration"
+        (!observed_uploads = []);
+      Sqlite.exec (ops ()) ~sql:"drop trigger fail_migration_repair_enqueue" ~bind:[||];
+      start_client ();
+      with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "reopening repairs the built-in property"
+            (heading_is_built_in (Conn.db display));
+          let confirmed = Conn.db (Option.get (Sync_state.server_conn repo)) in
+          check "the repair has not modified confirmed state"
+            (not (heading_is_built_in confirmed));
+          check "both migration reports are queued"
+            (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 2);
+          check "uploads only see the complete migration"
+            (!observed_uploads <> [] && List.for_all (( = ) 2) !observed_uploads)))
+
 let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
   with_cloud_bootstrap_repo (fun repo ->
       let with_open opts f = with_open_cloud_bootstrap_repo repo opts f in
@@ -19354,6 +19409,8 @@ let () =
             (test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee:false)
         ; Alcotest.test_case "reopen keeps an encrypted migration out of the confirmed graph" `Quick
             (test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee:true)
+        ; Alcotest.test_case "reopen recovers the complete migration after an outbox write fails" `Quick
+            test_reopen_after_migration_outbox_write_fails
         ; Alcotest.test_case "reopen restores a bootstrap after the outbox write failed" `Quick
             test_reopen_after_bootstrap_enqueue_fails
         ; Alcotest.test_case "reopen deduplicates bootstrap when clearing its intent failed" `Quick

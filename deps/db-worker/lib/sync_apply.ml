@@ -2411,21 +2411,21 @@ let normalized_local_tx_data (tx_report : tx_report) =
   in
   normalized, reversed_datoms
 
-let rec enqueue_local_tx_aux repo (tx_report : tx_report) : string option =
+let rec enqueue_local_tx_aux ~after_commit repo (tx_report : tx_report) : string option =
   let normalized, reversed_datoms = normalized_local_tx_data tx_report in
   match normalized with
   | [] -> None
   | _ -> (
-      match persist_local_tx repo tx_report normalized reversed_datoms with
+      match persist_local_tx ~after_commit repo tx_report normalized reversed_datoms with
       | Some tx_id ->
-          (match !(Sync_state.db_sync_client) with
-           | Some client when client.repo = repo ->
-               enqueue_flush_pending repo client
-           | _ -> ());
+          after_commit (fun () ->
+              match current_client repo with
+              | Some client -> enqueue_flush_pending repo client
+              | None -> ());
           Some tx_id
       | None -> None)
 
-and persist_local_tx repo (tx_report : tx_report) normalized reversed
+and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report : tx_report) normalized reversed
     : string option =
   if not (Sync_state.has_client_ops_conn repo) then None
   else begin
@@ -2468,13 +2468,14 @@ and persist_local_tx repo (tx_report : tx_report) normalized reversed
         ~normalized_tx_data:(Wire.Array normalized)
         ~reversed_tx_data:(Wire.Array reversed) ()
     in
-    (match !Sync_deps.gen_undo_ops with
-     | Some f -> f repo tx_report tx_id
-     | None -> ());
-    if result.should_inc_pending then begin
-      Sync_client_op.adjust_pending_local_tx_count repo 1;
-      broadcast_rtc_state (current_client repo)
-    end;
+    after_commit (fun () ->
+        (match !Sync_deps.gen_undo_ops with
+         | Some f -> f repo tx_report tx_id
+         | None -> ());
+        if result.should_inc_pending then begin
+          Sync_client_op.adjust_pending_local_tx_count repo 1;
+          broadcast_rtc_state (current_client repo)
+        end);
     Some tx_id
   end
 
@@ -2490,7 +2491,7 @@ let persistable_local_tx_meta (tx_meta : tx_meta) : bool =
   && flag "persist-op?" true
   && tx_meta_get "outliner-op" tx_meta <> Some (Keyword "rebase")
 
-let enqueue_local_tx repo (tx_report : tx_report) : unit =
+let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report : tx_report) : unit =
   match Worker_state.datascript_conn repo with
   | None -> ()
   | Some _ ->
@@ -2502,27 +2503,33 @@ let enqueue_local_tx repo (tx_report : tx_report) : unit =
          && not batch_tx_report
          && tx_meta_get "reverse?" tx_meta <> Some (Bool true)
          && tx_report.tx_data <> [] then
-        ignore (enqueue_local_tx_aux repo tx_report)
+        ignore (enqueue_local_tx_aux ~after_commit repo tx_report)
 
-let handle_local_tx_impl repo (tx_report : tx_report) : unit =
+let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
   if tx_report.tx_data <> [] && persistable_local_tx_meta tx_report.tx_meta
      && not !Sync_state.pending_replay
   then begin
-    enqueue_local_tx repo tx_report;
+    enqueue_local_tx ~after_commit repo tx_report;
     Sync_asset_db_listener.generate_asset_ops repo ~db_after:tx_report.db_after
       ~tx_data:tx_report.tx_data;
-    match !(Sync_state.db_sync_client) with
-    | Some client when client.repo = repo -> (
-        let graph_remote =
-          Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?"
-          = Some (Bool true)
-        in
-        if graph_remote then
-          Sync_assets.enqueue_asset_sync repo client
-            ~enqueue_asset_task:Sync_assets.enqueue_asset_task
-            ~current_client
-            ~broadcast_rtc_state:(fun c -> broadcast_rtc_state (Some c)))
-    | _ -> ()
+    after_commit (fun () ->
+        match current_client repo with
+        | Some client when Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" = Some (Bool true) ->
+            Sync_assets.enqueue_asset_sync repo client
+              ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+              ~current_client
+              ~broadcast_rtc_state:(fun c -> broadcast_rtc_state (Some c))
+        | _ -> ())
   end
 
-let () = handle_local_tx_ref := handle_local_tx_impl
+let () = handle_local_tx_ref := handle_local_tx_impl ~after_commit:(fun notify -> notify ())
+
+let handle_migration_tx_batch repo db reports =
+  let notifications = ref [] in
+  let after_commit notify = notifications := notify :: !notifications in
+  (* A version update without its repair report would skip the repair on
+     reopen. An upload must also wait until both reports are durable. *)
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          List.iter (Option.iter (handle_local_tx_impl ~after_commit repo)) reports));
+  List.iter (fun notify -> notify ()) (List.rev !notifications)

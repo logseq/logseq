@@ -307,12 +307,10 @@ let maybe_enqueue_built_in_sync_repair repo conn initial_data_exists =
 (* cljs db-core/handle-migrate-result-local-txs! — each upgrade's
    tx-report is enqueued as a local tx. *)
 let handle_migrate_result_local_txs repo (result : Db_migrate.migrate_result) =
-  List.iter
-    (fun report ->
-       match report with
-       | Some report -> Sync_apply.handle_local_tx repo report
-       | None -> ())
-    result.Db_migrate.upgrade_reports
+  let reports = result.Db_migrate.upgrade_reports in
+  match Sync_state.server_conn repo, Sync_state.client_ops_conn_opt repo with
+  | Some _, Some db -> Sync_apply.handle_migration_tx_batch repo db reports
+  | _ -> List.iter (Option.iter (Sync_apply.handle_local_tx repo)) reports
 
 (* A registered conn is also needed by initialization's sync bookkeeping.
    Only Ready admits the open fast path; Opening callers share its outcome. *)
