@@ -619,6 +619,71 @@ let remove_block_ast_pos (pair : value) : block_ast =
   | Vector (b :: _) | List (b :: _) -> { node = b; meta = no_meta }
   | v -> { node = v; meta = no_meta }
 
+let paragraph_plain s = Vector [ String "Plain"; String s ]
+
+let trim_trailing_spaces s =
+  let n = String.length s in
+  let i = ref n in
+  while !i > 0 && s.[!i - 1] = ' ' do
+    decr i
+  done;
+  String.sub s 0 !i
+
+(* The hosted cljs worker uses the older npm mldoc parser, where markdown
+   "key:: value" continuation lines stay Paragraph nodes. The newer native
+   mldoc parser classifies them as Property_Drawer. Rebuild those paragraphs
+   from the original source span so DB markdown export follows the hosted
+   parser contract instead of the native parser version. *)
+let paragraph_ast_of_source ~(content : string) ~(start_pos : int)
+    ~(end_pos : int) : block_ast =
+  let len = max 0 (min end_pos (String.length content) - start_pos) in
+  let raw = String.sub content start_pos len in
+  let rec loop pos rev_items =
+    if pos >= len then List.rev rev_items
+    else
+      let next =
+        match String.index_from_opt raw pos '\n' with
+        | Some i -> i
+        | None -> len
+      in
+      let line_len = next - pos in
+      let line = String.sub raw pos line_len in
+      let terminated = next < len in
+      let plain, break =
+        if terminated then
+          let trimmed = trim_trailing_spaces line in
+          if String.length trimmed + 1 < line_len then
+            (trimmed, Vector [ String "Hard_Break_Line" ])
+          else (line, Vector [ String "Break_Line" ])
+        else (line, Nil)
+      in
+      let items =
+        match
+          Gp_mldoc.inline_to_edn plain
+            (Gp_mldoc.db_default_config "markdown")
+        with
+        | [] -> [ paragraph_plain plain ]
+        | items -> items
+      in
+      let items =
+        if break = Nil then items else items @ [ break ]
+      in
+      loop (next + 1) (List.rev items @ rev_items)
+  in
+  { node = Vector [ String "Paragraph"; Vector (loop 0 []) ]; meta = no_meta }
+
+let normalize_property_drawer ~(content : string) (pair : value) : block_ast =
+  match pair with
+  | Vector [ Vector (String "Property_Drawer" :: _); pos ]
+  | List [ Vector (String "Property_Drawer" :: _); pos ] -> (
+      match
+        (CV.map_get_int pos "start_pos", CV.map_get_int pos "end_pos")
+      with
+      | Some start_pos, Some end_pos when start_pos >= 0 && end_pos >= start_pos ->
+          paragraph_ast_of_source ~content ~start_pos ~end_pos
+      | _ -> remove_block_ast_pos pair)
+  | _ -> remove_block_ast_pos pair
+
 let properties_block_ast (a : block_ast) : bool =
   fst (pair_of a) = "Properties"
 
