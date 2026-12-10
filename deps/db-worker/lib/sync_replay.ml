@@ -1499,6 +1499,14 @@ let recover_legacy_insert_page pages entry =
        | None -> entry)
   | _ -> entry
 
+let deleted_template_buffer_save ~repo db save apply =
+  match Outliner_op.op_of_entry save, Outliner_op.op_of_entry apply with
+  | Some ("save-block", [ block; _ ]), Some ("apply-template", [ _; target; opts ]) ->
+      replaced_target_deleted ~repo db target opts
+      && Option.bind (Wire.get "block/uuid" block) (tx_item_block_uuid db)
+         = tx_item_block_uuid db target
+  | _ -> false
+
 (* upload-time rebase: an entry whose stored .tx can't produce a legal
    wire tx gets ONE semantic re-derive — re-execute its recorded
    outliner ops on a throwaway conn seeded from the freshest local base
@@ -1528,12 +1536,20 @@ let rebase_pending_entry (repo : string) (conn : conn)
                  (Conn.db temp_conn) items forward_ops
                |> List.map (recover_legacy_insert_page (lazy (insert_pages_by_uuid items)))
              in
-             List.iter
-               (fun op ->
+             let rec replay = function
+               | [] -> ()
+               | save :: (apply :: _ as rest)
+                 when deleted_template_buffer_save ~repo (Conn.db temp_conn) save apply ->
+                   (* The buffer save belongs to the deleted target. The
+                      template can still place its independent copies. *)
+                   replay rest
+               | op :: rest ->
                   ignore
                     (replay_canonical_outliner_op temp_conn op ~repo
-                       (Sync_state.rebase_base_db repo)))
-               ops)
+                       (Sync_state.rebase_base_db repo));
+                   replay rest
+             in
+             replay ops)
        with e ->
          (match e with
           | e when expected_stale_rebase_error e ->

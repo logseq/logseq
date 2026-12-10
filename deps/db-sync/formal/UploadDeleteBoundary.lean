@@ -295,6 +295,15 @@ theorem paste_replays_only_independent_copies
     replacement_does_not_overwrite_its_fallback live ancestors copied target destination deleted placed,
     independent⟩
 
+theorem a_deleted_buffer_save_cannot_block_a_template_fallback
+    (descendants : Nat → Blocks) (live : Blocks) (target destination : Nat) (copied : Blocks)
+    (deleted : target ∉ live) (survives : destination ∈ live) :
+    let save : Entry := { requires := [target] }
+    let insert : Entry := { requires := [destination], creates := copied }
+    applyBatch descendants live [save, insert] = none ∧
+    applyBatch descendants live [insert] = some (copied ++ live) := by
+  simp [applyBatch, hasRefs, applied, deleted, survives]
+
 theorem accepted_create_makes_its_new_target_available
     (descendants : Nat → Blocks) (confirmed : Blocks) (create : Entry) (copy : Nat)
     (ready : hasRefs confirmed create = true) (created : copy ∈ create.creates) :

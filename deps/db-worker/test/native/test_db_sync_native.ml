@@ -18095,7 +18095,7 @@ let test_template_after_concurrent_delete ~delete_template () =
               with_datascript_conns conn (Some ops) prepare)))
 
 let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = false)
-    ?edit_copy ~restart () =
+    ?(editor_save = false) ?edit_copy ~restart () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let template, first, child, sibling, target, _, source, _ =
@@ -18147,7 +18147,7 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
                 (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
                  = Db_sync_checksum.recompute_checksum (Conn.db server))
           | _ ->
-              check "the independent copies and the plain edit can upload together"
+              check "the independent copies and any plain edit can upload together"
                 (List.length entries = (if edit_copy = None then 1 else 2) && dropped = []);
               List.iter (server_apply_entry confirmed) entries);
         check "the remote deletion of the replaced empty block wins"
@@ -18184,13 +18184,26 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
                           [ Wire.Array copied; Wire.Uuid target
                           ; wire_map ["sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true] ] ] ]
                       local_tx_meta)
-                  end else ignore (apply_template_to_empty_target display template target);
+                  end else if editor_save then
+                    ignore (apply_ops display
+                      [ Outliner_op_construct.op_entry "save-block"
+                          [ wire_map ["block/uuid", Wire.Uuid target; "block/title", Wire.String ""]
+                          ; wire_map [] ]
+                      ; Outliner_op_construct.op_entry "apply-template"
+                          [ Wire.Uuid template; Wire.Uuid target
+                          ; wire_map ["replace-empty-target?", Wire.Bool true] ] ]
+                      local_tx_meta)
+                  else ignore (apply_template_to_empty_target display template target);
                   let filled = Option.get (ent_by_block_uuid (Conn.db display) target) in
                   check "the first copied block fills the existing empty block"
                     (Ldb.string_value filled "block/title" = Some "1");
                   let pending = Sync_apply.pending_tx_rows test_repo () in
                   check "only the replacement is pending" (List.length pending = 1);
                   let pending = List.hd pending in
+                  if editor_save then
+                    check "the outbox captures the editor save before applying the template"
+                      (List.filter_map (fun op -> Option.map fst (Outliner_op.op_of_entry op))
+                         (Lazy.force pending.forward_outliner_ops) = ["save-block"; "apply-template"]);
                   let datoms = Sync_apply.tx_items_of pending.tx in
                   copies :=
                     Sync_apply.pending_tx_created_uuids datoms
@@ -18521,6 +18534,8 @@ let () =
             (test_replacement_after_remote_delete ~edit_copy:`Plain ~restart:true)
         ; Alcotest.test_case "reference-edit-of-pasted-copy-after-remote-delete" `Quick
             (test_replacement_after_remote_delete ~paste:true ~edit_copy:`Reference ~restart:true)
+        ; Alcotest.test_case "editor-template-after-replacement-target-deleted" `Quick
+            (test_replacement_after_remote_delete ~editor_save:true ~restart:true)
         ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
             test_logical_outdent_after_remote_parent_move
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick
