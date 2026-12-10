@@ -16,6 +16,7 @@ let filename ms ext =
 
 type node = {
   text : string;
+  paragraphs : string list list;
   footnote_definitions : int list;
   kids : node list;
 }
@@ -23,7 +24,16 @@ type node = {
 type item = {
   level : int;
   text : string;
+  paragraphs : string list list;
   footnote_definitions : int list;
+}
+
+type pending_item = {
+  p_level : int;
+  p_head : string;
+  p_extra : string list;
+  p_paragraphs : string list list;
+  p_current : string list;
 }
 
 let footnote_definition_close s pos =
@@ -57,17 +67,31 @@ let join_item_parts parts =
 
 let items_of_content ~indent_unit content =
   let u = String.length indent_unit in
+  let end_paragraph p =
+    match p.p_current with
+    | [] -> p
+    | current ->
+        { p with
+          p_paragraphs = List.rev current :: p.p_paragraphs
+        ; p_current = [] }
+  in
   let flush cur items =
     match cur with
     | None -> items
-    | Some (level, head, extra) ->
+    | Some pending ->
+        let pending = end_paragraph pending in
         let text, footnote_definitions =
-          join_item_parts (head :: List.rev extra)
+          join_item_parts (pending.p_head :: List.rev pending.p_extra)
         in
-        { level; text; footnote_definitions } :: items
+        { level = pending.p_level
+        ; text
+        ; paragraphs = List.rev pending.p_paragraphs
+        ; footnote_definitions }
+        :: items
   in
   let go (items, cur) line =
-    if Str_util.trim line = "" then (items, cur)
+    if Str_util.trim line = "" then
+      (items, Option.map end_paragraph cur)
     else
       let n = String.length line in
       let rec lvl i k =
@@ -80,13 +104,28 @@ let items_of_content ~indent_unit content =
       let la = String.length after in
       if la = 1 && after.[0] = '-' then
         (* bare "-" bullet = empty item *)
-        ({ level; text = ""; footnote_definitions = [] } :: flush cur items, None)
+        ( { level
+          ; text = ""
+          ; paragraphs = []
+          ; footnote_definitions = [] }
+          :: flush cur items
+        , None )
       else if la >= 2 && String.sub after 0 2 = "- " then
         ( flush cur items
-        , Some (level, String.sub after 2 (la - 2), []) )
+        , Some
+            { p_level = level
+            ; p_head = String.sub after 2 (la - 2)
+            ; p_extra = []
+            ; p_paragraphs = []
+            ; p_current = [] } )
       else
         match cur with
-        | Some (l, h, ex) -> (items, Some (l, h, Str_util.trim after :: ex))
+        | Some p ->
+            let trimmed = Str_util.trim after in
+            if footnote_definition_close trimmed 0 >= 0 then
+              (items, Some { (end_paragraph p) with p_extra = trimmed :: p.p_extra })
+            else
+              (items, Some { p with p_current = after :: p.p_current })
         | None -> (items, cur)
   in
   let items, cur =
@@ -104,6 +143,7 @@ let rec nodes_at depth items =
         let kids, rest' = nodes_at (it.level + 1) rest in
         let siblings, rest'' = nodes_at depth rest' in
         (({ text = it.text
+          ; paragraphs = it.paragraphs
           ; footnote_definitions = it.footnote_definitions
           ; kids }
           : node)
@@ -460,6 +500,38 @@ let opml_inline definitions s =
   emit 0;
   Buffer.contents b
 
+(* cljs block-paragraph prepends a space and each Break_Line contributes
+   another; merge-adjacent-spaces&newlines drops such generated spaces
+   next to literal whitespace in the raw text. *)
+let opml_paragraph lines =
+  let b = Buffer.create 128 in
+  let has_output = ref false in
+  let ends_space = ref false in
+  let pending_space = ref false in
+  let add_space () =
+    if !has_output && not !ends_space then pending_space := true
+  in
+  let add_raw s =
+    if s <> "" then begin
+      if !pending_space && s.[0] <> ' ' then Buffer.add_char b ' ';
+      Buffer.add_string b s;
+      has_output := true;
+      ends_space := s.[String.length s - 1] = ' ';
+      pending_space := false
+    end
+  in
+  pending_space := true;
+  List.iter
+    (fun line ->
+      add_raw (opml_inline [] line);
+      add_space ())
+    lines;
+  if !pending_space then Buffer.add_char b ' ';
+  Buffer.contents b
+
+let opml_paragraphs paragraphs =
+  String.concat "" (List.map opml_paragraph paragraphs)
+
 let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
     content =
   let roots =
@@ -474,7 +546,9 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
   let rec node depth (n : node) =
     pad b depth;
     Buffer.add_string b "<outline text=\"";
-    esc_attr b (opml_inline n.footnote_definitions n.text);
+    esc_attr b
+      (opml_inline n.footnote_definitions n.text
+       ^ opml_paragraphs n.paragraphs);
     match n.kids with
     | [] -> Buffer.add_string b "\"/>\n"
     | kids ->
@@ -737,10 +811,20 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
          Buffer.add_string b "</li>\n"
      | None ->
          let inline = inline_html n.text in
-         if inline = "" then Buffer.add_string b "<li/>\n"
+         if inline = "" && n.paragraphs = [] then Buffer.add_string b "<li/>\n"
          else begin
            Buffer.add_string b "<li>";
            Buffer.add_string b inline;
+           List.iter
+             (fun lines ->
+               Buffer.add_string b "<p>";
+               List.iter
+                 (fun line ->
+                   Buffer.add_string b (inline_html line);
+                   Buffer.add_string b "<br/>")
+                 lines;
+               Buffer.add_string b "</p>")
+             n.paragraphs;
            Buffer.add_string b "</li>\n"
          end);
     match n.kids with
