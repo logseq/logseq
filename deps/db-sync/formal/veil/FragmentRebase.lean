@@ -8,6 +8,7 @@ veil module FragmentRebase
 
 immutable individual protectSettledFields : Bool
 immutable individual skipSettledDeletedSave : Bool
+immutable individual skipUnsentTimestamp : Bool
 
 individual attempted : Bool
 individual accepted : Bool
@@ -20,6 +21,7 @@ individual targetDeleted : Bool
 individual rebased : Bool
 individual tailDropped : Bool
 individual pendingTitle : Bool
+individual pendingTimestamp : Bool
 individual pasted : Bool
 individual overwritten : Bool
 
@@ -35,13 +37,15 @@ after_init {
   rebased := false
   tailDropped := false
   pendingTitle := true
+  pendingTimestamp := true
   pasted := false
   overwritten := false
 }
 
-action sendFragment {
+action sendFragment (leaveTimestampPending : Bool) {
   require connected && !attempted
   attempted := true
+  pendingTimestamp := leaveTimestampPending
 }
 
 action commitFragment {
@@ -76,7 +80,8 @@ action pullAndReopen {
 action resolvePaste {
   require connected && covered && targetDeleted && !rebased
   rebased := true
-  tailDropped := savedBlockDeleted && !(skipSettledDeletedSave && receipt)
+  tailDropped := savedBlockDeleted &&
+    !(skipSettledDeletedSave && receipt && (skipUnsentTimestamp || !pendingTimestamp))
   pendingTitle := !savedBlockDeleted && (!protectSettledFields || !receipt)
 }
 
@@ -90,15 +95,20 @@ safety [the_tail_never_overwrites_a_later_title_after_its_receipt] !overwritten
 safety [an_unconfirmed_live_title_remains_uploadable] (rebased && !receipt && !savedBlockDeleted) → pendingTitle
 safety [a_deleted_settled_save_leaves_the_independent_paste_uploadable]
   (rebased && receipt && savedBlockDeleted) → !tailDropped
+safety [an_unconfirmed_title_on_a_deleted_block_still_needs_the_failure_path]
+  (rebased && !receipt && savedBlockDeleted) → tailDropped
 
 #gen_spec
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { protectSettledFields := false, skipSettledDeletedSave := true } (sequential := true)
+#model_check interpreted {} { protectSettledFields := false, skipSettledDeletedSave := true, skipUnsentTimestamp := true } (sequential := true)
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { protectSettledFields := true, skipSettledDeletedSave := false } (sequential := true)
+#model_check interpreted {} { protectSettledFields := true, skipSettledDeletedSave := false, skipUnsentTimestamp := true } (sequential := true)
 
-#model_check interpreted {} { protectSettledFields := true, skipSettledDeletedSave := true } (sequential := true)
+set_option veil.violationIsError false in
+#model_check interpreted {} { protectSettledFields := true, skipSettledDeletedSave := true, skipUnsentTimestamp := false } (sequential := true)
+
+#model_check interpreted {} { protectSettledFields := true, skipSettledDeletedSave := true, skipUnsentTimestamp := true } (sequential := true)
 
 end FragmentRebase

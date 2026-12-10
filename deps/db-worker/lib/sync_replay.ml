@@ -1514,8 +1514,13 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
             Some (unacknowledged_items receipts local_tx.tx_id ~required:[] original)
           else None) in
       let settled_blocks =
+        (* Saving stamps updated-at independently of the block's content.
+           A timestamp cannot keep a save pending after its block is deleted. *)
+        let save_subject item =
+          if tx_item_attr item = Wire.keyword "block/updated-at" then None
+          else entity_pos_uuid (tx_item_entity item) in
         lazy (Option.map
-          (settled_rebase_keys (fun item -> entity_pos_uuid (tx_item_entity item)) original)
+          (settled_rebase_keys save_subject original)
           (Lazy.force remaining)) in
       let deleted_settled_save db op =
         match Outliner_op.op_of_entry op with
@@ -1554,7 +1559,7 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
                       template can still place its independent copies. *)
                    replay rest
                | save :: rest when deleted_settled_save (Conn.db temp_conn) save ->
-                   (* This save has no pending datoms and the confirmed
+                   (* This save has no pending content and the confirmed
                       graph no longer has its block. Replay the tail. *)
                    replay rest
                | op :: rest ->

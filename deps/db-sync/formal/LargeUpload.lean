@@ -63,19 +63,31 @@ theorem pending_key_can_be_reissued
     edit ∈ keepRebased key original acknowledged rebased ↔ edit ∈ rebased := by
   simp [keepRebased, stillPending]
 
-def skipDeletedSave {Subject Edit : Type} [BEq Subject] [BEq Edit] (subject : Edit → Subject)
-    (original acknowledged : List Edit) (saved : Subject)
+def skipDeletedSave {Subject Edit : Type} [BEq Subject] [BEq Edit]
+    (subject : Edit → Subject) (isContent : Edit → Bool) (original acknowledged : List Edit) (saved : Subject)
     (existsInConfirmed existsInReplay : Bool) : Bool :=
-  !existsInConfirmed && !existsInReplay && (original.map subject).contains saved &&
-    !(remaining original acknowledged |>.map subject).contains saved
+  let originalContent := original.filter isContent
+  let pendingContent := (remaining original acknowledged).filter isContent
+  !existsInConfirmed && !existsInReplay && (originalContent.map subject).contains saved &&
+    !(pendingContent.map subject).contains saved
 
 theorem a_save_with_pending_items_is_not_skipped
     {Subject Edit : Type} [BEq Subject] [LawfulBEq Subject] [BEq Edit]
-    (subject : Edit → Subject) (original acknowledged : List Edit) (saved : Subject)
-    (stillPending : saved ∈ (remaining original acknowledged).map subject)
+    (subject : Edit → Subject) (isContent : Edit → Bool) (original acknowledged : List Edit)
+    (saved : Subject)
+    (stillPending : saved ∈ ((remaining original acknowledged).filter isContent).map subject)
     (existsInConfirmed existsInReplay : Bool) :
-    skipDeletedSave subject original acknowledged saved existsInConfirmed existsInReplay = false := by
+    skipDeletedSave subject isContent original acknowledged saved existsInConfirmed existsInReplay = false := by
   simp [skipDeletedSave, stillPending]
+
+theorem a_deleted_save_with_only_a_timestamp_left_can_be_skipped
+    {Subject Edit : Type} [BEq Subject] [LawfulBEq Subject] [BEq Edit]
+    (subject : Edit → Subject) (isContent : Edit → Bool) (original acknowledged : List Edit)
+    (saved : Subject)
+    (wasEdited : saved ∈ (original.filter isContent).map subject)
+    (noPendingContent : saved ∉ ((remaining original acknowledged).filter isContent).map subject) :
+    skipDeletedSave subject isContent original acknowledged saved false false = true := by
+  simp [skipDeletedSave, wasEdited, noPendingContent]
 
 -- One fragment with a recorded UUID and one later write to the same field.
 -- "Caught up" means the cursor covers the complete server journal, so a
