@@ -1168,6 +1168,7 @@ let apply_history_action repo (tx_id : string) (undo : bool)
                   | Some (Bool b) -> Bool b
                   | _ -> Bool false )
               ; "db-sync/tx-id", Uuid history_tx_id
+              ; "ui/perf-id", String history_tx_id
               ; ( "db-sync/source-tx-id"
                 , match List.assoc_opt "db-sync/source-tx-id" tx_meta with
                   | Some (Uuid s) -> Uuid s
@@ -1197,10 +1198,15 @@ let apply_history_action repo (tx_id : string) (undo : bool)
                                   (replay_canonical_outliner_op c op None))
                              ops')
                         ());
+                   let delta = Db_listener.take_outliner_op_delta (Some history_tx_id) in
+                   ignore (Db_listener.take_outliner_op_perf (Some history_tx_id));
                    Wire.Map
-                     [ Wire.keyword "applied?", Wire.Bool true
-                     ; Wire.keyword "history-tx-id", Wire.Uuid history_tx_id ]
+                     ([ Wire.keyword "applied?", Wire.Bool true
+                      ; Wire.keyword "history-tx-id", Wire.Uuid history_tx_id ]
+                      @ Option.to_list (Option.map (fun delta -> Wire.keyword "delta", delta) delta))
                  with e ->
+                   ignore (Db_listener.take_outliner_op_delta (Some history_tx_id));
+                   ignore (Db_listener.take_outliner_op_perf (Some history_tx_id));
                    let reason = history_action_error_reason e in
                    if not (expected_history_action_error_reason reason) then
                      Worker_log.error "undo-redo-failed"

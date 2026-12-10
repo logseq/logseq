@@ -410,12 +410,13 @@ let on_log (log : Wire.t) =
    landing next to a graph switch — starts sync once. emit! is gated
    on a logged-in user, like cljs. -- *)
 let emit_timeout : int option ref = ref None
+let start_deferred = ref false
 
 (* the auto-start-rtc-if-possible background task: start sync for the
    emitted repo, else the current one — db-sync-start is idempotent and
    no-ops for graphs without a remote id *)
 let start repo =
-  match repo, (Runtime.model ()).Model.repo with
+  if not !start_deferred then match repo, (Runtime.model ()).Model.repo with
   | Some r, _ -> Rtc_ops.start r
   | None, Some r -> Rtc_ops.start r
   | None, None -> ()
@@ -428,6 +429,12 @@ let emit repo =
     emit_timeout :=
       Some (Ui_services.timers_timeout (fun () -> start repo) 50)
   end
+
+let defer_start () =
+  start_deferred := true;
+  fun () ->
+    start_deferred := false;
+    emit None
 
 (* Login writes storage. Notify mounted views on their own schedulers. *)
 let auth_views : int Signal.state list ref = ref []

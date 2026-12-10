@@ -1756,20 +1756,25 @@ let selection_projection ~scope =
   let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
   if scope <> main_scope then None else
   let model = Runtime.model () in
-  let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
-  let sections = List.mapi (fun index page ->
-    {Outliner_projection.section_key = string_of_int index; repository = model.repo;
-      scope; page; is_last = false}) pages in
-  let projection = Outliner_projection.create ~children_of:S.children_of
-      ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
-  Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None)
-      (Outliner_projection.rows projection))
+  let rows = match Outline_viewport_state.current_rows model with
+    | Some rows -> rows
+    | None ->
+        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
+        let sections = List.mapi (fun index page ->
+          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
+            scope; page; is_last = false}) pages in
+        let projection = Outliner_projection.create ~children_of:S.children_of
+            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
+        Outliner_projection.rows projection in
+  Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None) rows)
+
+let flat_uuids_from ~scope = function
+  | Some rows -> List.filter_map (fun row -> row.Outliner_projection.block.Model.block_uuid) rows
+  | None -> List.filter_map (fun b -> b.Model.block_uuid) (S.flat_visible ~scope ())
 
 let flat_uuids () =
   let scope = S.interaction_scope () in
-  match selection_projection ~scope with
-  | Some rows -> List.filter_map (fun row -> row.Outliner_projection.block.Model.block_uuid) rows
-  | None -> List.filter_map (fun b -> b.Model.block_uuid) (S.flat_visible ~scope ())
+  flat_uuids_from ~scope (selection_projection ~scope)
 
 let selection_forest () =
   let model = Runtime.model () in
@@ -1803,22 +1808,26 @@ let selected_snapshot () =
   let selection = S.selected () in
   let seen = ref S.String_set.empty and ordered = ref [] in
   let blocks = ref [] and roots = ref [] in
-  let rec walk under_selected forest =
-    List.iter (fun (b : Model.block) ->
+  let remaining = ref (S.String_set.cardinal selection) in
+  let rec walk under_selected = function
+    | (b : Model.block) :: rest when !remaining > 0 ->
       let selected = match b.block_uuid with
         | Some u -> S.String_set.mem u selection
         | None -> false
       in
       (match b.block_uuid with
        | Some u when selected && not (S.String_set.mem u !seen) ->
+           decr remaining;
            seen := S.String_set.add u !seen;
            ordered := u :: !ordered;
            blocks := b :: !blocks;
            if not under_selected then roots := b :: !roots
        | _ -> ());
-      walk (under_selected || selected) (S.children_of b)) forest
+      if !remaining > 0 then walk (under_selected || selected) (S.children_of b);
+      walk under_selected rest
+    | _ -> ()
   in
-  walk false (selection_forest ());
+  if !remaining > 0 then walk false (selection_forest ());
   let unresolved = S.String_set.diff selection !seen in
   (* Selection membership survives virtualization and transient model reloads. *)
   { selection; scope = S.selection_scope (); roots = List.rev !roots
@@ -1863,8 +1872,7 @@ let anchor_is_page_title anchor =
 (* range anchor..head (inclusive) in visible order; [] when either
    endpoint isn't a visible block (e.g. a journal row's page uuid from a
    co-mounted virt list extending on the same scroller) *)
-let range_between anchor head =
-  let uuids = flat_uuids () in
+let range_between_in uuids anchor head =
   let ia = index_of uuids anchor and ih = index_of uuids head in
   if ia >= 0 && ih >= 0 then
     let lo, hi = (min ia ih, max ia ih) in
@@ -1872,6 +1880,8 @@ let range_between anchor head =
   else if ia < 0 && ih >= 0 && anchor_is_page_title anchor then
     anchor :: List.filteri (fun i _ -> i <= ih) uuids
   else []
+
+let range_between anchor head = range_between_in (flat_uuids ()) anchor head
 
 (* The next keyboard range endpoint is outside the selected row's subtree.
    Returning the remaining siblings lets an exhausted child list ascend. *)
@@ -1889,8 +1899,8 @@ let next_after_subtree ~scope uuid =
   | Some (b :: _) -> Some b
   | Some [] | None -> None
 
-let selection_neighbor ~scope ~selected uuid up =
-  match selection_projection ~scope with
+let selection_neighbor ~scope ~selected projection uuid up =
+  match projection with
   | None -> (if up then S.prev_visible ~scope uuid else next_after_subtree ~scope uuid)
   | Some rows ->
       let matches row = row.Outliner_projection.block.Model.block_uuid = Some uuid in
@@ -1921,7 +1931,12 @@ let extend_selection up =
   match S.anchor () with
   | None -> ()
   | Some anchor -> (
-      let uuids = flat_uuids () in
+      let scope = S.selection_scope () and interaction_scope = S.interaction_scope () in
+      let projection = selection_projection ~scope in
+      let interaction_projection =
+        if S.selection_owner_scope scope = S.selection_owner_scope interaction_scope then projection
+        else selection_projection ~scope:interaction_scope in
+      let uuids = flat_uuids_from ~scope:interaction_scope interaction_projection in
       let visible = S.String_set.of_list uuids in
       let ordered = List.filter
         (fun u -> S.String_set.mem u visible)
@@ -1947,7 +1962,7 @@ let extend_selection up =
              list from the top *)
           match (up, uuids) with
           | false, first :: _ when anchor_is_page_title anchor ->
-              let range = range_between anchor first in
+              let range = range_between_in uuids anchor first in
               S.set (fun st ->
                   { st with
                     S.selected = S.String_set.of_list range
@@ -1962,11 +1977,11 @@ let extend_selection up =
           S.set (fun st ->
               { st with S.selected = S.String_set.remove h sel; action_bar = true })
       | Some h -> (
-          let nbr = selection_neighbor ~scope:(S.selection_scope ()) ~selected:sel h up in
+          let nbr = selection_neighbor ~scope ~selected:sel projection h up in
           match nbr with
           | None ->
               if not up then
-                (match selection_projection ~scope:(S.selection_scope ()) with
+                (match projection with
                  | Some rows ->
                      Option.iter (fun row -> S.set (fun st ->
                        {st with S.selected_footer = row.Outliner_projection.page_uuid}))
@@ -3560,13 +3575,10 @@ let restore_history result =
           | Some before, Some now -> before.S.uuid = now.S.uuid
               && before.S.scope = now.S.scope && before.S.model == now.S.model
           | _ -> false) in
-  let cursors = match Wire.map_get result "editor-cursors" with
-    | Some (Wire.List xs) | Some (Wire.Array xs) -> xs
-    | _ -> [] in
   let undo = Wire.map_get result "undo?" = Some (Wire.Bool true) in
-  match (if undo then cursors else List.rev cursors) with
-  | [] -> Ops.resync_open_editor ~force:true ()
-  | cursor :: _ ->
+  match Ops.history_cursor result with
+  | None -> Ops.resync_open_editor ~force:true ()
+  | Some cursor ->
       S.history_input_before := None;
       S.click_point := None;
       (match Wire.map_get_uuid cursor "block-uuid" with

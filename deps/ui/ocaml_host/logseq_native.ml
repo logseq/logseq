@@ -2133,6 +2133,27 @@ let () =
     | Some previous -> !scale_cell /. previous
   in
   let dpi_scroll_actions = ref [] in
+  let outline_scroll_anchor = ref None in
+  let outline_scroll_actions = ref [] in
+  let restore_outline_scroll store =
+    let anchor = !outline_scroll_anchor in
+    outline_scroll_anchor := None;
+    Option.iter (fun (scroll, row, old_y, scale) ->
+      if scale = !scale_cell && Lui_store.mem store row && Lui_store.mem store scroll then begin
+        let rect = engine_rect row in
+        let drift = rect.Lui_scene.y -. old_y in
+        if rect.h > 0. && Float.abs drift >= 0.5 then begin
+          let offset = Ui.scroll_offset ui scroll in
+          if offset > 0. then begin
+            update_scroll_caps scroll;
+            outline_scroll_actions := Ui.scroll_to ui store scroll (offset +. drift);
+            if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+              Printf.eprintf "[outline-anchor] t=%.3f drift=%.1f applied=%.1f\n%!"
+                (Unix.gettimeofday ()) (drift /. scale)
+                ((Ui.scroll_offset ui scroll -. offset) /. scale)
+          end
+        end
+      end) anchor in
   let restore_dpi_scroll store =
     let ratio = scroll_scale_ratio () in
     previous_scroll_scale := None;
@@ -2482,6 +2503,7 @@ let () =
       let started = perf_s () and before = stat_syncs t and before_steps = stat_steps t in
       sync ?scale ?measure ?text_flow ?image_measure ?hidden ?ctx_anchor ?vport ?anchor_shift ~width ~height t store;
       restore_dpi_scroll store;
+      restore_outline_scroll store;
       Asset_dom.apply_lightbox_wheel_anchor ();
       metrics.layout_ms <- (perf_s () -. started) *. 1000.;
       let runs = stat_syncs t - before in
@@ -6992,6 +7014,9 @@ let () =
     let dpi_actions = List.rev !dpi_scroll_actions in
     dpi_scroll_actions := [];
     apply_actions dpi_actions;
+    let anchor_actions = !outline_scroll_actions in
+    outline_scroll_actions := [];
+    apply_actions anchor_actions;
     (match windowed_nodes store with
      | Some nodes -> emit_window_request nodes None
      | None -> window_geometry := None);
@@ -7001,12 +7026,18 @@ let () =
     fire_viewport_events ~pinned;
     let reveal_actions = ref [] in
     Native_embed.with_entry_lock (fun () ->
-      Lazy_children.update_windows ~height:(float !win_h) ~pinned
+      let scroll = Lui_store.find_identifier store "main-content-container" in
+      let top = match scroll with
+        | Some id -> (engine_rect id).Lui_scene.y /. !scale_cell
+        | None -> 0. in
+      Lazy_children.update_windows ~height:(float !win_h) ~top ~pinned
+        ~anchor:(fun row -> Option.iter (fun id ->
+          outline_scroll_anchor := Some (id, row, (engine_rect row).Lui_scene.y, !scale_cell)) scroll)
         ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
           r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
           (shifted_layout_rect id))
         ~reveal:(fun id ->
-          reveal_actions := List.rev_append (Ui.scroll_show ui store id) !reveal_actions));
+          reveal_actions := List.rev_append (Ui.scroll_show ui store id) !reveal_actions) ());
     apply_actions (List.rev !reveal_actions);
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;

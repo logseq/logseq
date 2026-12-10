@@ -18,11 +18,13 @@ let gesture_context = ref None
 (* the press moved beyond its anchor block — the click the browser still
    dispatches on release must not start an edit *)
 let dragged = ref false
+let drag_head = ref None
 let suppress_click = ref false
 
 let reset_gesture () =
   down := false;
   dragged := false;
+  drag_head := None;
   gesture_context := None
 
 let is_down () =
@@ -202,15 +204,15 @@ let pointermove ev =
                = S.selection_owner_scope (S.selection_scope ()) -> (
             match block_el.Ui_services.attr "data-blockid" with
             | Some uuid when uuid <> anchor || !dragged ->
-                let range = Editor_actions.range_between anchor uuid in
-                if range <> [] then (
-                  if List.length range > 1 then dragged := true;
-                  S.set (fun st ->
-                      {
-                        st with
-                        S.selected = S.String_set.of_list range;
-                        action_bar = false;
-                      }))
+                let head = uuid, (Runtime.model ()).Model.context_revision in
+                if !drag_head <> Some head then begin
+                  let range = Editor_actions.range_between anchor uuid in
+                  if range <> [] then (
+                    drag_head := Some head;
+                    if List.length range > 1 then dragged := true;
+                    S.set (fun st ->
+                        { st with S.selected = S.String_set.of_list range; action_bar = false }))
+                end
             | _ -> ())
         | _ -> ())
     | None -> ()
@@ -234,6 +236,7 @@ let extend_to uuid =
   | Some anchor ->
       let range = Editor_actions.range_between anchor uuid in
       if range <> [] then (
+        drag_head := None;
         if List.length range > 1 then dragged := true;
         S.set (fun st ->
             {

@@ -108,6 +108,9 @@ let boot_mark = Graph.boot_mark
 
 let run ?(on_worker_ready = fun () -> ()) () =
   Editor_actions.after_pending_input (fun () ->
+  let start_sync =
+    if Ui_services.env_native_block_controls () && not (Ui_services.env_publishing ())
+    then Rtc_flows.defer_start () else fun () -> () in
   apply_storage_env ();
   (* emoji-mart: registers <em-emoji> + SearchIndex *)
   Emoji_mart.install ();
@@ -149,18 +152,21 @@ let run ?(on_worker_ready = fun () -> ()) () =
   boot_mark "journal";
   Editor_actions.after_pending_input (fun () ->
   Runtime.send (Action.Boot_graph_ready (repo,config));
-  Graph.build_search_index repo;
   (* initial route resolution (deep link or home) *)
-  Router.resolve ();
+  Router.resolve_initial ~config ~on_ready:(fun () ->
+    boot_mark "initial route ready";
+    start_sync ()) ();
   (* the pre-route hash stays "" until the first navigation, and
      set_location_hash refuses to push "" onto the back stack — so the
      very first in-app nav was un-undoable. Seed the home hash so the
      first nav can go back. *)
   if Ui_services.nav_hash () = "" then
     Ui_services.nav_replace_hash "#/";
+  Graph.build_search_index repo;
   boot_mark "route";
   Js.Promise.resolve ())))
   |> Js.Promise.catch (fun err ->
+         start_sync ();
          Ui_services.log_error ("boot failed", err);
          let message = I18n.t "graph/load-error" in
          Editor_actions.after_pending_input (fun () ->

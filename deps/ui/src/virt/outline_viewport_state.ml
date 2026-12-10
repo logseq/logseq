@@ -285,6 +285,12 @@ let owner state = Option.map (fun native -> native.owner) state.native
    shell is reconciled. Region-only hosts use the same entry point. *)
 let applications : (Lui_runtime.application * t) list ref = ref []
 
+let current_rows (model : Model.t) =
+  List.find_map (fun (_, state) ->
+    if Signal.get state.model == model then
+      Some (Signal.get (Lazy.force state.rows))
+    else None) !applications
+
 let previous_scroller : (string -> unit) option ref = ref None
 
 let register_scroll_target state ctx key scroll =

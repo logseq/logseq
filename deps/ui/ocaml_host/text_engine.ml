@@ -565,9 +565,10 @@ let inline_container_kind kind =
   inline_span_kind kind || inline_extension_container_kind kind
 
 let rec contains_inline_math store id =
+  let kind = Lui_store.kind store id in
   match math_image_source store id with
   | Some (_, false) -> true
-  | _ when inline_container_kind (Lui_store.kind store id) ->
+  | _ when inline_container_kind kind || kind = "link" || kind = "row" ->
       List.exists (contains_inline_math store) (Lui_store.child_ids store id)
   | _ -> false
 
@@ -580,22 +581,8 @@ let is_flow_root store id =
   || num_prop store id "line-clamp" <> None
   || (is_title_flow store id && contains_inline_math store id)
 
-let inline_object_ascent store node height (metrics : Lui_text.metrics) =
-  let centered = (height +. metrics.ascent -. metrics.descent) /. 2. in
-  let ascent =
-    match math_image_source store node with
-    | Some (tex, false) ->
-        (match Native_katex.layout ~tex ~display:false with
-         | Ok layout ->
-             let padded_ascent =
-               Native_katex.raster_pad +. layout.height *. Native_katex.raster_unit ()
-             in
-             height *. padded_ascent /.
-               Native_katex.raster_extent (layout.height +. layout.depth)
-         | Error _ -> centered)
-    | _ -> centered
-  in
-  Float.max 0. (Float.min height ascent)
+let inline_object_ascent height (metrics : Lui_text.metrics) =
+  Float.max 0. (Float.min height ((height +. metrics.ascent -. metrics.descent) /. 2.))
 
 let flow_body t id =
   let store = t.store () in
@@ -654,7 +641,7 @@ let flow_body t id =
         end in
       match atomic with
       | Some (width,height) ->
-        let ascent = inline_object_ascent store node height metrics in
+        let ascent = inline_object_ascent height metrics in
         let margin side=Option.value (num_prop store node ("margin-"^side))
           ~default:(Option.value (num_prop store node "margin-horizontal")
             ~default:(Option.value (num_prop store node "margin") ~default:0.)) in
