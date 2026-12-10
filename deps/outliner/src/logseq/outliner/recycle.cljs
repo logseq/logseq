@@ -324,7 +324,7 @@
      (filter recycled?)
      (mapv (juxt :block/uuid :logseq.property/deleted-at)))))
 
-(defn gc-tx-data
+(defn ^:api gc-tx-data
   [db roots]
   ;; Skip nodes restored or deleted again since GC selected them.
   ;; A new deletion starts a new retention period.
