@@ -1031,6 +1031,75 @@ let valid_text_array object_ =
      | _ -> None)
   | None -> None
 
+let encrypted_package_string value =
+  try
+    match Transit.of_string value with
+    | Transit.Array [ Transit.Binary iv; Transit.Binary encrypted ] ->
+      String.length iv = 12 && String.length encrypted >= 16
+    | _ -> false
+  with _ -> false
+
+let valid_tree_titles json =
+  let rec valid_node value =
+    match Js.Json.decodeObject value with
+    | Some object_ ->
+      let title_valid =
+        match Js.Dict.get object_ "title" with
+        | Some title -> (match Js.Json.decodeString title with Some text -> encrypted_package_string text | None -> false)
+        | None -> false
+      in
+      let children_valid =
+        match Js.Dict.get object_ "children" with
+        | Some children ->
+          (match Js.Json.decodeArray children with
+           | Some nodes -> Array.for_all valid_node nodes
+           | None -> true)
+        | None -> true
+      in
+      title_valid && children_valid
+    | None -> false
+  in
+  valid_node json
+
+let body_has_encrypted_title object_ key =
+  match Js.Dict.get object_ key with
+  | Some value -> (match Js.Json.decodeString value with Some text -> encrypted_package_string text | None -> false)
+  | None -> false
+
+let e2ee_write_valid segments target request =
+  match request.Node_http.http_method, segments with
+  | "POST", [ "assets" ] ->
+    (match query_param target "title" with Some title -> encrypted_package_string title | None -> false)
+  | "POST", [ "block-trees" ]
+  | "POST", [ "capture" ]
+  | "POST", [ "blocks"; _; "children" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       (match Js.Dict.get object_ "blocks" with
+        | Some blocks ->
+          (match Js.Json.decodeArray blocks with
+           | Some values -> Array.length values > 0 && Array.for_all valid_tree_titles values
+           | None -> false)
+        | None -> false)
+     | None -> false)
+  | method_, [ resource ] when
+      method_ = "POST" && List.mem resource [ "pages"; "tags"; "properties"; "tasks" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       body_has_encrypted_title object_ "title"
+       && (resource = "tasks" || body_has_encrypted_title object_ "name")
+     | None -> false)
+  | "PATCH", [ resource; _id ] when List.mem resource [ "pages"; "blocks"; "tags"; "properties" ] ->
+    (match object_of_body request with
+     | Some object_ ->
+       (match Js.Dict.get object_ "title" with
+        | None -> true
+        | Some _ ->
+          body_has_encrypted_title object_ "title"
+          && (resource = "blocks" || body_has_encrypted_title object_ "name"))
+     | None -> false)
+  | _ -> true
+
 let aes_key_of_base64 value =
   let key = Node_buffer.from_base64_string value in
   if Node_buffer.length key = 32 then Some key else None
@@ -1651,6 +1720,9 @@ let handle asset_store store conn broadcast claims graph_id graph_e2ee target re
     else
       (match rest with
        | request_graph_id :: segments when request_graph_id = graph_id ->
-         handle_graph_requests asset_store store conn broadcast claims graph_id graph_e2ee segments target request
+         if graph_e2ee && not (e2ee_write_valid segments target request) then
+           error_response 400 "content must be an encrypted package on e2ee graphs"
+         else
+           handle_graph_requests asset_store store conn broadcast claims graph_id graph_e2ee segments target request
        | _ -> None)
   | _ -> None
