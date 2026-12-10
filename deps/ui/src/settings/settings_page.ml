@@ -1040,8 +1040,11 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
                      ~text:(T.t "keymap/undo") ~on_press:(fun _ ->
                        cancel ();
                        match Keymap_data.save_shortcuts snapshot with
-                       | () -> Runtime.signal_set draft ([], false);
-                           Runtime.signal_set saved (Keymap_data.revision (), None, "")
+                       | () ->
+                           let revision = Keymap_data.revision () in
+                           Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
+                           Runtime.signal_set draft ([], false);
+                           Runtime.signal_set saved (revision, None, "")
                        | exception _ -> Toast.error (T.t "ui/save-changes-error")) []]))
             (Signal.value saved)
         ; divider ~height:1 ~background:"hsl(var(--border))" []
