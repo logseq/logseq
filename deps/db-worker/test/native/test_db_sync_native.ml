@@ -18094,6 +18094,75 @@ let test_template_after_concurrent_delete ~delete_template () =
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) prepare)))
 
+let test_template_replacement_after_remote_delete ?(delete_template = false) ~restart () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let template, first, child, sibling, target, _, source, _ =
+        setup_rebase_apply_template_repro_state ()
+      in
+      let original_target = Option.get (ent_by_block_uuid (Conn.db source) target) in
+      let original_page = Option.get (Ldb.ref_ent original_target "block/page") in
+      let page = ent_block_uuid original_page in
+      let page_title = Ldb.string_value original_page "block/title" in
+      mark_graph_remote source;
+      let copies = ref [] in
+      let prepare () =
+        let display = Option.get (Worker_state.datascript_conn test_repo) in
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+            (Sync_apply.pending_tx_rows test_repo ()) in
+        let confirmed = Option.get (Sync_state.server_conn test_repo) in
+        List.iter (server_apply_entry confirmed) entries;
+        check "the remote deletion of the replaced empty block wins"
+          (ent_by_block_uuid (Conn.db confirmed) target = None);
+        let confirmed_page = Option.get (ent_by_block_uuid (Conn.db confirmed) page) in
+        check "fallback placement preserves the destination page title"
+          (Ldb.string_value confirmed_page "block/title" = page_title);
+        check "the surviving page gives the other copied blocks a valid placement"
+          (List.length entries = 1 && dropped = []);
+        List.iter
+          (fun (uuid, title) ->
+             let block = Option.get (ent_by_block_uuid (Conn.db confirmed) uuid) in
+             check "independently created blocks retain their text and placement"
+               (Ldb.string_value block "block/title" = Some title
+                && Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page))
+          !copies
+      in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  ignore (apply_template_to_empty_target display template target);
+                  let filled = Option.get (ent_by_block_uuid (Conn.db display) target) in
+                  check "the first template block replaces the existing empty block"
+                    (Ldb.string_value filled "block/title" = Some "1");
+                  let pending = Sync_apply.pending_tx_rows test_repo () in
+                  check "only the template application is pending" (List.length pending = 1);
+                  let pending = List.hd pending in
+                  let datoms = Sync_apply.tx_items_of pending.tx in
+                  copies :=
+                    Sync_apply.pending_tx_created_uuids datoms
+                    |> Sync_state.SSet.elements
+                    |> List.filter_map (fun uuid ->
+                        Option.bind (ent_by_block_uuid (Conn.db display) uuid) (fun block ->
+                            match Ldb.string_value block "block/title" with
+                            | Some ("2" | "3" as title) -> Some (uuid, title)
+                            | _ -> None));
+                  check "the other two blocks receive new identities" (List.length !copies = 2);
+                  let deletes =
+                    (if delete_template then [ child; first; sibling; template; target ] else [ target ])
+                    |> List.map (fun uuid -> tx_retract_entity (block_uuid_lookup (Wire.Uuid uuid)))
+                  in
+                  pull_journal (mk_client ()) 1 [ wire_map
+                    [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array deletes)) ] ];
+                  check "the confirmed graph applied the remote deletion"
+                    (ent_by_block_uuid (Conn.db conn) target = None);
+                  if not restart then prepare ()));
+          if restart then
+            with_dbs (fun sql ops ->
+                let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+                with_datascript_conns conn (Some ops) prepare)))
+
 let test_logical_outdent_after_remote_parent_move () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -18372,6 +18441,12 @@ let () =
             (test_template_after_concurrent_delete ~delete_template:false)
         ; Alcotest.test_case "template-deleted-source-with-captured-copy" `Quick
             (test_template_after_concurrent_delete ~delete_template:true)
+        ; Alcotest.test_case "template-replacement-after-remote-delete" `Quick
+            (test_template_replacement_after_remote_delete ~restart:false)
+        ; Alcotest.test_case "template-replacement-after-remote-delete-and-restart" `Quick
+            (test_template_replacement_after_remote_delete ~restart:true)
+        ; Alcotest.test_case "template-replacement-after-both-source-and-target-deleted" `Quick
+            (test_template_replacement_after_remote_delete ~delete_template:true ~restart:true)
         ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
             test_logical_outdent_after_remote_parent_move
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick

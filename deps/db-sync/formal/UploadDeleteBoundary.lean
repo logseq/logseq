@@ -269,6 +269,21 @@ theorem a_deleted_source_removes_only_the_template_link
   have missing : source ∉ live := by simpa using deleted
   simp [replayRecordedTemplate, missing]
 
+def replayTemplateReplacement (live : Blocks) (target : Nat) (ancestors copied : Blocks) :
+    Option (Option Nat × Entry) :=
+  if live.contains target then
+    some (some target, { requires := [target], creates := copied })
+  else
+    (recordedTemplateCopy live ancestors copied).map (fun entry => (none, entry))
+
+theorem replacement_does_not_overwrite_its_fallback
+    (live ancestors copied : Blocks) (target destination : Nat)
+    (deleted : target ∉ live)
+    (placed : recordedInsertParent live ancestors = some destination) :
+    replayTemplateReplacement live target ancestors copied =
+      some (none, { requires := [destination], creates := copied }) := by
+  simp [replayTemplateReplacement, recordedTemplateCopy, deleted, placed]
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor

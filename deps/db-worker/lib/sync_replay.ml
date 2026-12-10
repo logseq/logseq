@@ -610,8 +610,22 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
   | "apply-template", [ template_id; target_id; opts ] ->
       let opts = opts_wire_map opts in
       let sibling = Outliner_op.opt_bool opts "sibling?" in
+      let replace_empty = Outliner_op.opt_bool opts "replace-empty-target?" in
+      let replacement_deleted =
+        replace_empty
+        && Option.exists (fun uuid ->
+            (* The confirmed graph distinguishes a remote delete from an
+               outbox operation that only hides the target in the editor. *)
+            let missing db = Outliner_op.entity_of_uuid db uuid = None in
+            missing db && Option.exists (fun base -> missing (Conn.db base)) (Sync_state.server_conn repo))
+          (tx_item_block_uuid db target_id)
+      in
+      let placement_opts =
+        if replace_empty && not replacement_deleted then Cljs_map.dissoc opts placement_ancestors_key
+        else opts
+      in
       let resolved =
-        rebase_resolve_target_and_sibling ~repo ~opts db rebase_db_before
+        rebase_resolve_target_and_sibling ~repo ~opts:placement_opts db rebase_db_before
           target_id ~page_root_fallback:sibling sibling
       in
       let invalid reason =
@@ -631,38 +645,50 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
              | Some uuid -> uuid
              | None -> invalid "missing-template-or-target-uuid"
            in
-           let replace_empty = Outliner_op.opt_bool opts "replace-empty-target?" in
+           let keep_replacement = replace_empty && not replacement_deleted in
            let template_blocks =
              Option.fold ~none:[] ~some:Wire.as_seq (Wire.get "template-blocks" opts)
              |> List.mapi (fun idx block ->
-                 let block = sanitize_template_block db rebase_db_before block in
-                 let provenance = "logseq.property/used-template" in
-                 let from_source =
-                   match Option.bind (Wire.get provenance block) entity_pos_uuid with
-                   | Some uuid -> uuid = template_uuid
-                   | None -> idx = 0
-                 in
-                 let block =
-                   if template = None && from_source then Cljs_map.dissoc block provenance else block
-                 in
-                 if replace_empty && idx = 0 && not (wire_truthy (Wire.get "block/uuid" block)) then
-                   Cljs_map.assoc block "block/uuid" (Wire.Uuid target_uuid)
-                 else block)
-             |> List.filter (fun block -> wire_truthy (Wire.get "block/uuid" block))
+                 (* The first item edited the old target. The remaining
+                    items are copies with their own identities. *)
+                 if idx = 0 && replacement_deleted then None
+                 else
+                   let block = sanitize_template_block db rebase_db_before block in
+                   let provenance = "logseq.property/used-template" in
+                   let from_source =
+                     match Option.bind (Wire.get provenance block) entity_pos_uuid with
+                     | Some uuid -> uuid = template_uuid
+                     | None -> idx = 0
+                   in
+                   let block =
+                     if template = None && from_source then Cljs_map.dissoc block provenance else block
+                   in
+                   if wire_truthy (Wire.get "block/uuid" block) then Some block
+                   else if idx = 0 && keep_replacement then
+                     Some (Cljs_map.assoc block "block/uuid" (Wire.Uuid target_uuid))
+                   else None)
+             |> List.filter_map Fun.id
            in
            (* The outbox contains the applied copy. A live template is needed
               only when replay must retrieve the source blocks. *)
-           if template = None && template_blocks = [] then invalid "missing-template-blocks";
-           let opts = Cljs_map.dissoc_list opts [ placement_ancestors_key; "template-blocks" ] in
-           let opts = Cljs_map.assoc opts "sibling?" (Wire.Bool sibling) in
-           let opts = match template_blocks with
-             | [] -> opts
-             | _ -> Cljs_map.assoc opts "template-blocks" (Wire.Array template_blocks)
-           in
-           ignore (Outliner_op.apply_ops conn
-             (Wire.Array [ Outliner_op_construct.op_entry "apply-template"
-                [ Wire.Uuid template_uuid; Wire.Uuid target_uuid; opts ] ])
-             (Wire.kw_map [ "gen-undo-ops?", Wire.Bool false ]));
+           if replacement_deleted && template_blocks = [] then ()
+           else begin
+             if template = None && template_blocks = [] then invalid "missing-template-blocks";
+             let opts = Cljs_map.dissoc_list opts [ placement_ancestors_key; "template-blocks" ] in
+             let opts = Cljs_map.assoc opts "sibling?" (Wire.Bool sibling) in
+             let opts =
+               if replacement_deleted then Cljs_map.assoc opts "replace-empty-target?" (Wire.Bool false)
+               else opts
+             in
+             let opts = match template_blocks with
+               | [] -> opts
+               | _ -> Cljs_map.assoc opts "template-blocks" (Wire.Array template_blocks)
+             in
+             ignore (Outliner_op.apply_ops conn
+               (Wire.Array [ Outliner_op_construct.op_entry "apply-template"
+                  [ Wire.Uuid template_uuid; Wire.Uuid target_uuid; opts ] ])
+               (Wire.kw_map [ "gen-undo-ops?", Wire.Bool false ]));
+           end;
            None
        | _ -> invalid "missing-template-or-target-block")
   | "move-blocks", [ ids; target_id; opts ] -> (

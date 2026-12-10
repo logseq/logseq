@@ -2350,9 +2350,7 @@ let placement_ancestors_key = "db-sync/insert-ancestors"
 let remember_placement_ancestors ~before ~after entry =
   match Outliner_op.op_of_entry entry with
   | Some (("insert-blocks" | "move-blocks" | "apply-template") as op, [ source; target; opts ])
-    when op = "insert-blocks"
-         || (Wire.get "sibling?" opts = Some (Wire.Bool true)
-             && (op <> "apply-template" || Wire.get "replace-empty-target?" opts <> Some (Wire.Bool true))) ->
+    when op = "insert-blocks" || Wire.get "sibling?" opts = Some (Wire.Bool true) ->
       let ancestors =
         let find db uuid = Outliner_op.entity_of_uuid db uuid in
         Option.bind (entity_pos_uuid target) (fun uuid ->
