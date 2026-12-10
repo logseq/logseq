@@ -8343,7 +8343,9 @@ let test_pending_op_not_written_to_server_conn () =
 
 (* Exercise the same sanitize/transact/journal boundary as server ingest. *)
 let journal_uploaded_entry server t entry =
-  let op = wire_get_str "outliner-op" entry in
+  let op = match Wire.get "outliner-op" entry with
+    | Some (Wire.Keyword op | Wire.String op) -> Some op
+    | _ -> None in
   let delete = op = Some "delete-blocks" || op = Some "delete-page" in
   let items =
     uploaded_tx_of entry
@@ -8354,7 +8356,10 @@ let journal_uploaded_entry server t entry =
          ~retract_touched_descendants:delete
     |> List.map Ds_wire.transit_of_value
   in
-  let report = Db_transact.transact server items [ "op", Keyword "apply-client-tx" ] in
+  let migration_flags =
+    if op = Some "db-migrate" then Sync_apply.migration_tx_flags else [] in
+  let report = Db_transact.transact server items
+      (("op", Keyword "apply-client-tx") :: migration_flags) in
   let journal = match report with
     | Some r -> Sync_apply.normalize_tx_data r.db_after r.db_before r.tx_data
     | None -> []
@@ -17924,8 +17929,8 @@ let open_cloud_bootstrap_repo ?before_restore repo opts =
   Endpoint_lifecycle.create_or_open_db ?before_restore
     [ Wire.String repo; Wire.kw_map (("close-other-db?", Wire.Bool false) :: opts) ]
 
-let with_open_cloud_bootstrap_repo repo opts f =
-  ignore (await_task (open_cloud_bootstrap_repo repo opts));
+let with_open_cloud_bootstrap_repo ?before_restore repo opts f =
+  ignore (await_task (open_cloud_bootstrap_repo ?before_restore repo opts));
   Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
     ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
 
@@ -18058,6 +18063,112 @@ let test_reopen_after_migration_outbox_write_fails () =
             (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 2);
           check "uploads only see the complete migration"
             (!observed_uploads <> [] && List.for_all (( = ) 2) !observed_uploads)))
+
+let test_three_clients_catch_up_to_split_migration ~e2ee () =
+  with_cloud_bootstrap_repo (fun writer ->
+      let interrupted = writer ^ "-interrupted" in
+      let late = writer ^ "-late" in
+      let graph_id = fresh_uuid () in
+      let heading = "logseq.property/heading" in
+      let heading_is_built_in db =
+        Option.bind (Ldb.ent_of_ref db (Ident heading))
+          (fun entity -> Ldb.value entity "logseq.property/built-in?") = Some (Bool true)
+      in
+      let bind repo =
+        Sync_client_op.update_graph_uuid repo (Some graph_id);
+        Sync_client_op.update_local_tx repo 1;
+        Sync_client_op.mark_pending_unapply_done repo
+      in
+      let source = with_open_cloud_bootstrap_repo writer [] (fun conn ->
+          let ident key = Wire.Array [ kw "db/ident"; kw key ] in
+          raw_transact_string conn
+            [ db_add (ident heading) "logseq.property/built-in?" (Wire.Bool false)
+            ; db_add (ident "logseq.kv/schema-version") "kv/value"
+                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 37 ]) ];
+          Sync_upload.set_graph_sync_metadata writer graph_id e2ee;
+          ignore (Sync_apply.mark_pending_txs_false ~rebuild:false writer
+                    (Sync_client_op.get_pending_local_tx_ids writer ()));
+          bind writer;
+          let db = Conn.db conn in
+          Datascript.conn_from_datoms ~schema:(Datascript.schema db)
+            (List.of_seq (Datascript.datoms db Eavt ()))) in
+      let server = Datascript.conn_from_db (Conn.db source) in
+      let apply repo rows =
+        let decoded = List.map (fun row ->
+            Cljs_map.assoc row "tx-data" (read_transit_str (str_field "tx" row))) rows in
+        let client = mk_client ~repo ~graph_id:(Some graph_id) () in
+        let first = Option.get (Sync_client_op.get_local_tx repo) in
+        let journal = Sync_replay.journal_target repo client ~first ~last:(first + List.length rows) in
+        await_unit (Sync_replay.apply_remote_txs ~journal repo client decoded)
+      in
+      let upload position entry =
+        let tx = Option.get (Wire.get "tx-data" entry) in
+        journal_uploaded_entry server position
+          (Cljs_map.assoc entry "tx" (Wire.String (Transit_codec.to_string tx)))
+      in
+      let uploads repo display =
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo (Some display)
+            (Sync_client_op.get_pending_tx_rows repo ()) in
+        check "migration upload preparation keeps all entries" (dropped = []);
+        entries
+      in
+      let with_old_replica repo f =
+        (* Start from the same pre-migration graph without generating a
+           local upgrade before the receiver can consume the journal. *)
+        with_open_cloud_bootstrap_repo repo
+          ~before_restore:(fun sql -> ignore (persist_journal_test_graph sql source))
+          [ "sync-download-graph?", Wire.Bool true ] (fun display ->
+            bind repo;
+            f display)
+      in
+      let version_row = with_open_cloud_bootstrap_repo writer [] (fun display ->
+          match uploads writer display with
+          | [ version; repair ] ->
+              let row = upload 2 version in
+              apply writer [ row ];
+              check "the version receipt leaves the repair queued"
+                (Sync_client_op.get_pending_local_tx_ids writer () = [ str_field "tx-id" repair ]);
+              row
+          | _ -> Alcotest.fail "expected a version entry and a separate built-in repair") in
+      with_old_replica interrupted (fun display ->
+          apply interrupted [ version_row ];
+          check "the first receiver has the version but still awaits the repair"
+            (Sync_client_op.get_local_tx interrupted = Some 2
+             && not (heading_is_built_in (Conn.db display))));
+      let check_complete repo display =
+        check "the replica reaches the complete journal prefix"
+          (Sync_client_op.get_local_tx repo = Some 3);
+        check "the server commits the property repair"
+          (heading_is_built_in (Conn.db server));
+        let confirmed = Conn.db (Option.get (Sync_state.server_conn repo)) in
+        check "the replica applies the repair to confirmed state"
+          (heading_is_built_in confirmed);
+        check "the replica displays the repaired property"
+          (heading_is_built_in (Conn.db display));
+        check "the replica agrees with the server checksum"
+          (Sync_client_op.get_local_checksum repo =
+           Some (Db_sync_checksum.recompute_checksum (Conn.db server)));
+        check "the migration has no remaining local operations"
+          (Sync_client_op.get_pending_local_tx_ids repo () = [])
+      in
+      with_old_replica late (fun late_display ->
+          let repair_row = with_open_cloud_bootstrap_repo writer [] (fun display ->
+              match uploads writer display with
+              | [ repair ] ->
+                  check "the sender replays the repair before it resumes uploading"
+                    (heading_is_built_in (Conn.db display));
+                  let row = upload 3 repair in
+                  apply writer [ row ];
+                  check_complete writer display;
+                  row
+              | _ -> Alcotest.fail "expected exactly the original repair after reopening") in
+          with_open_cloud_bootstrap_repo interrupted [] (fun display ->
+              check "reopening at the version prefix does not enqueue a duplicate migration"
+                (Sync_client_op.get_pending_local_tx_ids interrupted () = []);
+              apply interrupted [ repair_row ];
+              check_complete interrupted display);
+          apply late [ version_row; repair_row ];
+          check_complete late late_display))
 
 let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
   with_cloud_bootstrap_repo (fun repo ->
@@ -19411,6 +19522,10 @@ let () =
             (test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee:true)
         ; Alcotest.test_case "reopen recovers the complete migration after an outbox write fails" `Quick
             test_reopen_after_migration_outbox_write_fails
+        ; Alcotest.test_case "three clients catch up to a split plaintext migration" `Quick
+            (test_three_clients_catch_up_to_split_migration ~e2ee:false)
+        ; Alcotest.test_case "three clients catch up to a split encrypted migration" `Quick
+            (test_three_clients_catch_up_to_split_migration ~e2ee:true)
         ; Alcotest.test_case "reopen restores a bootstrap after the outbox write failed" `Quick
             test_reopen_after_bootstrap_enqueue_fails
         ; Alcotest.test_case "reopen deduplicates bootstrap when clearing its intent failed" `Quick

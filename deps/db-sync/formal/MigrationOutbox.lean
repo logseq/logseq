@@ -39,4 +39,43 @@ theorem atomicWriteRecoversBothReports (boundary : WriteBoundary) :
     reopen (interruptedWrite true boundary) = complete := by
   cases boundary <;> decide
 
+/- Three clients share a journal. Each receiver can see the version
+   either before the repair or in the same pull as the repair. -/
+namespace SharedJournal
+
+structure Replica where
+  cursor : Nat
+  versionInstalled : Bool
+  repairInstalled : Bool
+  repairPending : Bool
+  deriving DecidableEq
+
+def old : Replica := ⟨1, false, false, false⟩
+def origin : Replica := { old with repairPending := true }
+
+def pullVersion (replica : Replica) : Replica :=
+  { replica with cursor := 2, versionInstalled := true }
+
+def pullRepair (replica : Replica) : Replica :=
+  { replica with cursor := 3, repairInstalled := true, repairPending := false }
+
+def reopen (replica : Replica) : Replica :=
+  if replica.versionInstalled then replica else { replica with repairPending := true }
+
+def pullComplete (replica : Replica) : Replica := pullRepair (pullVersion replica)
+
+theorem versionReceiptDoesNotRetireRepair :
+    (reopen (pullVersion origin)).repairPending = true := by decide
+
+theorem receiverWaitsForTheRepair :
+    (reopen (pullVersion old)).repairInstalled = false ∧
+    (reopen (pullVersion old)).repairPending = false := by decide
+
+theorem fullPullAndRestartedPrefixConverge :
+    pullRepair (reopen (pullVersion origin)) = pullComplete old ∧
+    pullRepair (reopen (pullVersion old)) = pullComplete old ∧
+    pullComplete old = ⟨3, true, true, false⟩ := by decide
+
+end SharedJournal
+
 end Logseq.MigrationOutbox
