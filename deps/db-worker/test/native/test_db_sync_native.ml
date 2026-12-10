@@ -12210,6 +12210,28 @@ let test_upload_preparation_encrypts_snapshot_titles_and_names () =
             (Db_sync_checksum.recompute_checksum db =
              Db_sync_checksum.recompute_checksum (Conn.db source))))
 
+let test_legacy_e2ee_snapshot_preserves_transit_shaped_plaintext () =
+  preserve_state (fun () ->
+      Sync_crypt.init ();
+      let source, _, _, child, _, _ = setup_parent_child () in
+      raw_transact_string source
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool true ] ];
+      let key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let uuid = ent_block_uuid child in
+      List.iter (fun title ->
+          raw_transact_string source [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title) ];
+          let db = Conn.db source in
+          let target = Datascript.create_conn ~schema:(Datascript.schema db) () in
+          let datoms = List.of_seq (Seq.map Ds_wire.transit_of_datom (Datascript.datoms db Eavt ())) in
+          await_unit (Sync_download.import_datoms_batch target key true datoms);
+          let restored = Option.get (ent_by_block_uuid (Conn.db target) uuid) in
+          Alcotest.(check (option string)) ("preserved legacy title " ^ title)
+            (Some title) (Ldb.string_value restored "block/title"))
+        [ "0"; "true"; "null"; "[1,2]"; {|"quoted"|}; {|{"title":1}|}; "普通标题" ];
+      let wrong_key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let ciphertext = await_task (Sync_crypt.encrypt_text_value_impl key "0") in
+      ignore (await_error (Sync_crypt.decrypt_text_value_impl wrong_key ciphertext)))
+
 (* cljs upload-large-title-encrypts-transit-payload-test *)
 let test_upload_large_title_encrypts_transit_payload () =
   preserve_state (fun () ->
@@ -18191,6 +18213,9 @@ let () =
         ; Alcotest.test_case
             "upload-preparation-encrypts-snapshot-titles-and-names" `Quick
             test_upload_preparation_encrypts_snapshot_titles_and_names
+        ; Alcotest.test_case
+            "legacy-e2ee-snapshot-preserves-transit-shaped-plaintext" `Quick
+            test_legacy_e2ee_snapshot_preserves_transit_shaped_plaintext
         ; Alcotest.test_case
             "upload-large-title-encrypts-transit-payload" `Quick
             test_upload_large_title_encrypts_transit_payload

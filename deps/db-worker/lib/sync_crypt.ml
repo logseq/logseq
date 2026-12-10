@@ -406,7 +406,7 @@ let decrypt_text_impl (aes_key : Wire.t) (v : Wire.t) : string t =
 let decrypt_text_if_encrypted_impl (aes_key : Wire.t) (v : Wire.t) :
     string option t =
   match Wire.as_seq v with
-  | _ :: _ :: _ -> map Option.some (decrypt_text_impl aes_key v)
+  | [ Wire.Binary _; Wire.Binary _ ] -> map Option.some (decrypt_text_impl aes_key v)
   | _ -> pure None
 
 let encrypt_text_fn : (Wire.t -> string -> Wire.t t) ref = ref encrypt_text_impl
@@ -1523,15 +1523,14 @@ let decrypt_text_value_impl aes_key (value : string) : Wire.t t =
       match transit_read_safe value with
       | None -> pure (str value)
       | Some decoded ->
-          bind (!decrypt_text_if_encrypted_fn aes_key decoded) (fun maybe ->
-              let value = match maybe with Some s -> str s | None -> decoded in
-              let value' =
-                match value with
-                | Wire.String s ->
-                    (match transit_read_safe s with Some w -> w | None -> value)
-                | _ -> value
-              in
-              pure value'))
+          map
+            (function
+              (* Older E2EE snapshots could contain literal plaintext.
+                 Only interpret Transit inside an authenticated envelope. *)
+              | None -> str value
+              | Some plaintext ->
+                  Option.value (transit_read_safe plaintext) ~default:(str plaintext))
+            (!decrypt_text_if_encrypted_fn aes_key decoded))
 
 let encrypt_text_value_fn : (Wire.t -> string -> string t) ref =
   ref encrypt_text_value_impl
