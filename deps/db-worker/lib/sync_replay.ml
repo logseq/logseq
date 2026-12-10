@@ -1278,6 +1278,8 @@ let pending_tx_ids (local_txs : Sync_client_op.local_tx_entry list) =
 (* ---- transact-remote-txs! ---- *)
 
 
+exception Journal_missing_block of string
+
 let transact_remote_txs
     ?(repo : string = "") (conn : conn)
     (remote_txs : Wire.t list) () : (Wire.t list * tx_report option) list =
@@ -1349,7 +1351,9 @@ let transact_remote_txs
                   [ "outliner-op", remote_op
                   ; "error", Printexc.to_string e
                   ; "tx-items", items_dump ];
-                raise e)
+                match e with
+                | Db_transact.Missing_block_ref uuid -> raise (Journal_missing_block uuid)
+                | _ -> raise e)
         in
         let results' =
           match tx_data with

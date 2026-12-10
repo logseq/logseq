@@ -679,7 +679,12 @@ let stream_snapshot_row_batches ?(gzip_encoded = false) ?expected_rows read_fn b
   step ();
   done_task
 
-type repair_basis = { conn : conn; generation : string; cursor : int; is_current : unit -> bool }
+type repair_basis =
+  { conn : conn
+  ; generation : string
+  ; cursor : int
+  ; through : int
+  ; is_current : unit -> bool }
 
 let require_repair_basis repo graph_id basis =
   if not (basis.is_current ())
@@ -898,7 +903,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
                  (match repair with
                   | None -> Db_worker_effect.pure None
                   | Some basis ->
-                      if verified_checksum = None || remote_tx < basis.cursor then
+                      if verified_checksum = None || remote_tx < basis.through then
                         failwith "Snapshot repair requires a verified current snapshot";
                       let ids = Sync_state.with_graph_access (fun () ->
                           require_repair_basis repo graph_id basis;
@@ -991,7 +996,7 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
 let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee =
   download_snapshot ~fresh repo graph_id graph_e2ee
 
-let repair_graph ?(is_current = fun () -> true) repo =
+let repair_graph ?through ?(is_current = fun () -> true) repo =
   let graph_id, graph_e2ee, basis = Sync_state.with_graph_access (fun () ->
       let open Sync_client_op in
       match Sync_state.server_conn repo, Sync_util.get_graph_id repo with
@@ -999,7 +1004,9 @@ let repair_graph ?(is_current = fun () -> true) repo =
           (match get_graph_uuid repo, get_local_tx repo, snapshot_publication repo with
            | Some local_graph_id, Some cursor, None when local_graph_id = graph_id ->
                let generation = journal_generation repo in
-               graph_id, Db_sync_checksum.get_graph_rtc_e2ee (Conn.db conn), { conn; generation; cursor; is_current }
+               let through = max cursor (Option.value through ~default:cursor) in
+               graph_id, Db_sync_checksum.get_graph_rtc_e2ee (Conn.db conn),
+               { conn; generation; cursor; through; is_current }
            | _ -> failwith "Snapshot repair requires a published graph")
       | _ -> failwith "Snapshot repair requires an open remote graph") in
   download_snapshot ~repair:basis ~fresh:false repo graph_id graph_e2ee

@@ -541,31 +541,35 @@ let start repo : unit Db_worker_effect.t =
         ; "base", Option.value base ~default:"" ];
       Db_worker_effect.pure ()
 
-let repair_upload_base repo (client : Sync_state.client) =
+let repair_confirmed_base ?through repo (client : Sync_state.client) =
   let generation = !(client.conn_gen) in
   let is_current () = client_is_active client && !(client.conn_gen) = generation in
   if not (is_current ()) then Db_worker_effect.pure ()
   else
-    Db_worker_effect.catch
-      (Db_worker_effect.pure () >>= fun () ->
-       Worker_log.warn "db-sync/repair-upload-base" [ "repo", repo ];
-       Sync_download.repair_graph ~is_current repo >>= fun _ ->
-       Sync_state.with_graph_access (fun () ->
-           (* Installing the replacement closes the previous client.
-              Preserve a session started while the graph was reopening. *)
-           if !Sync_state.db_sync_client = None then start repo
-           else Db_worker_effect.pure ()))
-      (fun error ->
-         Sync_state.with_graph_access (fun () ->
-             if is_current () then begin
-               Sync_util.set_last_sync_error client error;
-               match client.ws with
-               | Some ws -> Sync_state.ws_endpoint_close ws
-               | None -> Db_worker_effect.pure ()
-             end else Db_worker_effect.pure ())
-         >>= fun () -> Db_worker_effect.error error)
+    Db_worker_effect.pure () >>= fun () ->
+    Worker_log.warn "db-sync/repair-confirmed-base" [ "repo", repo ];
+    Sync_download.repair_graph ?through ~is_current repo >>= fun _ ->
+    Sync_state.with_graph_access (fun () ->
+        (* Installing the replacement closes the previous client.
+           Preserve a session started while the graph was reopening. *)
+        if !Sync_state.db_sync_client = None then start repo
+        else Db_worker_effect.pure ())
 
-let () = Sync_apply.flush_pending_fn := Sync_apply.flush_pending ~repair:repair_upload_base
+let repair_upload_base repo (client : Sync_state.client) =
+  let generation = !(client.conn_gen) in
+  Db_worker_effect.catch (repair_confirmed_base repo client) (fun error ->
+      Sync_state.with_graph_access (fun () ->
+          if client_is_active client && !(client.conn_gen) = generation then begin
+            Sync_util.set_last_sync_error client error;
+            match client.ws with
+            | Some ws -> Sync_state.ws_endpoint_close ws
+            | None -> Db_worker_effect.pure ()
+          end else Db_worker_effect.pure ())
+      >>= fun () -> Db_worker_effect.error error)
+
+let () =
+  Sync_deps.repair_confirmed_base := Some repair_confirmed_base;
+  Sync_apply.flush_pending_fn := Sync_apply.flush_pending ~repair:repair_upload_base
 
 (* enqueue-local-tx! / handle-local-tx! *)
 let enqueue_local_tx repo tx_report = Sync_apply.enqueue_local_tx repo tx_report

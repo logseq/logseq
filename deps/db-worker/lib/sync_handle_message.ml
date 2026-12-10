@@ -519,7 +519,7 @@ let handle_journal_ok
             invalid_window ()
         | _ -> ());
        (match remote_txs with
-        | [] -> Db_worker_effect.pure ()
+        | [] -> Db_worker_effect.pure true
         | _ ->
           (match Worker_state.datascript_conn repo with
            | Some conn ->
@@ -568,23 +568,39 @@ let handle_journal_ok
           >>= fun remote_txs' ->
           Db_worker_effect.catch
             (Sync_replay.apply_remote_txs ~journal ~prune_receipts:(Option.is_none head)
-               repo client remote_txs')
+               repo client remote_txs' >>= fun () -> Db_worker_effect.pure true)
             (fun e ->
                Worker_log.error
                  "apply-remote-tx"
                  [ "repo", repo; "error", Printexc.to_string e ];
-               Db_worker_effect.error e))
-       >>= fun () ->
-       Sync_state.with_graph_access (fun () ->
-           if Sync_replay.journal_target_is_current repo client journal then begin
-             on_finished ();
-             (* Pull again if the server head moved while this page was in flight. *)
-             request_next remote_tx_n;
-             broadcast_rtc_state client;
-             verify_sync_checksum repo client remote_tx_n remote_tx_n remote_checksum (context ~repo ~typ ());
-             Sync_apply.enqueue_flush_pending repo client;
-             Sync_util.clear_last_sync_error client
-           end);
+               match e with
+               | Sync_replay.Journal_missing_block _ when typ = "pull/ok" ->
+                   Sync_state.with_graph_access (fun () ->
+                       if Sync_replay.journal_target_is_current repo client journal
+                          && Option.equal Sync_state.same_ws_endpoint socket client.ws
+                          && Sync_client_op.get_local_tx repo = Some local_tx_n
+                       then begin
+                         (* The pull delivered its page. Its deadline must not
+                            close the socket while the snapshot is downloading. *)
+                         on_finished ();
+                         let repair = Sync_deps.require "repair_confirmed_base"
+                             Sync_deps.repair_confirmed_base in
+                         repair ~through:remote_tx_n repo client
+                       end else Db_worker_effect.pure ())
+                   >>= fun () -> Db_worker_effect.pure false
+               | _ -> Db_worker_effect.error e))
+       >>= fun applied ->
+       if applied then
+         Sync_state.with_graph_access (fun () ->
+             if Sync_replay.journal_target_is_current repo client journal then begin
+               on_finished ();
+               (* Pull again if the server head moved while this page was in flight. *)
+               request_next remote_tx_n;
+               broadcast_rtc_state client;
+               verify_sync_checksum repo client remote_tx_n remote_tx_n remote_checksum (context ~repo ~typ ());
+               Sync_apply.enqueue_flush_pending repo client;
+               Sync_util.clear_last_sync_error client
+             end);
        Db_worker_effect.pure ())
       (fun error ->
          Sync_state.with_graph_access (fun () ->

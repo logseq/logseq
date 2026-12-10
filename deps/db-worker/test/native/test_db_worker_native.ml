@@ -815,7 +815,8 @@ let test_redownload_preserves_existing_graph failure () =
           (Sync_client_op.get_local_checksum repo = Some checksum)
       end)
 
-let test_repair_preserves_unsent_edits ?(automatic = false) ~encrypted ~fail_client_ops () =
+let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position = 3)
+    ~encrypted ~fail_client_ops () =
   with_repo_env (fun () ->
       let repo = "snapshot-repair-" ^ Uuid_gen.uuid () in
       let graph_id = Uuid_gen.uuid () in
@@ -884,6 +885,7 @@ let test_repair_preserves_unsent_edits ?(automatic = false) ~encrypted ~fail_cli
       let base = "https://sync.example.test" in
       Worker_state.set_db_sync_config (Wire.kw_map [ "http-base", Wire.String base ]);
       let receipt_requests = ref 0 in
+      let snapshot_requests = ref 0 in
       Sync_deps.fetch_json := Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
           if url = base ^ "/sync/" ^ graph_id ^ "/snapshot/download" then
             Db_worker_effect.pure (Wire.kw_map [ "t", Wire.Int 2; "url", Wire.String (base ^ "/fixture") ])
@@ -898,8 +900,13 @@ let test_repair_preserves_unsent_edits ?(automatic = false) ~encrypted ~fail_cli
               ; "receipts", Wire.Array [ receipt accepted_id; receipt fragment_id ] ])
           end);
       Sync_deps.http_send_stream := Some (fun _ on_response ->
+          incr snapshot_requests;
+          if trigger = `Journal then
+            check "the failed pull's deadline has ended before the repair stream"
+              (Option.exists (fun client -> Sync_state.pending_pull_since client = None)
+                 !Sync_state.db_sync_client);
           let next = ref (Some frame) in
-          on_response 200 [ "x-snapshot-t", "3"; "x-snapshot-checksum", digest;
+          on_response 200 [ "x-snapshot-t", string_of_int snapshot_position; "x-snapshot-checksum", digest;
                             "x-snapshot-row-count", string_of_int (List.length rows) ]
             (fun () -> let chunk = !next in next := None; Db_worker_effect.pure chunk));
       Sync_deps.fetch_graph_aes_key_for_download := Some (fun _ _ -> Db_worker_effect.pure key);
@@ -921,19 +928,47 @@ let test_repair_preserves_unsent_edits ?(automatic = false) ~encrypted ~fail_cli
                 && List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 3);
              Sqlite.exec (ops ()) ~bind:[||] ~sql:"drop trigger repair_failed";
              open_graph ()
-           end else if automatic then begin
+           end else if trigger <> `Manual then begin
              let client = Sync_state.new_client repo in
              client.graph_id <- Some graph_id;
              client.ws <- Some (Sync_state.fake_ws ~ready_state:1
                ~on_send:(fun message -> Alcotest.fail ("unexpected socket send: " ^ message))
                ~on_close:(fun () -> ()) ());
              let previous_client = !Sync_state.db_sync_client in
-             Fun.protect ~finally:(fun () -> Sync_state.db_sync_client := previous_client)
+             let previous_key = !Sync_deps.ensure_graph_aes_key in
+             Fun.protect ~finally:(fun () ->
+                 Sync_state.db_sync_client := previous_client;
+                 Sync_deps.ensure_graph_aes_key := previous_key)
                (fun () ->
                   Sync_state.db_sync_client := Some client;
+                  let message =
+                    match trigger with
+                    | `Upload ->
+                        Wire.kw_map [ "type", Wire.String "hello"; "t", Wire.Int 1;
+                                      "checksum", Wire.String digest ]
+                    | `Journal ->
+                        Sync_state.note_journal_request client (Pull 1);
+                        let confirmed = Option.get (Sync_state.server_conn repo) in
+                        let target = Option.get (entity (Conn.db confirmed)
+                          (Lookup_ref ("block/uuid", Uuid settled_page))) in
+                        ignore (Db_tx.transact confirmed (Outliner_recycle.recycle_blocks_tx_data
+                          (Conn.db confirmed) [ target ] ~now_ms:(Time.epoch_ms 1L) ()));
+                        check "the legacy purge removes the block from the confirmed graph"
+                          (Outliner_recycle.gc confirmed ());
+                        Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
+                            Db_worker_effect.pure (if encrypted then key else Wire.Nil));
+                        let tx = Wire.Array [ Wire.Array
+                          [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid settled_page ];
+                            kw "block/title"; Wire.String "Newer server edit"; Wire.Int 536870913 ] ] in
+                        let tx = if encrypted then await (Sync_crypt.encrypt_tx_data key tx) else tx in
+                        let row = Wire.kw_map [ "t", Wire.Int 2;
+                            "tx", Wire.String (Transit_codec.to_string tx) ] in
+                        Wire.kw_map [ "type", Wire.String "pull/ok"; "t", Wire.Int 2;
+                                      "head-t", Wire.Int 3; "txs", Wire.Array [ row ] ]
+                    | `Manual -> assert false
+                  in
                   await (Sync_handle_message.handle_message_effect repo client
-                    (Json_codec.encode (Wire.kw_map
-                      [ "type", Wire.String "hello"; "t", Wire.Int 1; "checksum", Wire.String digest ])));
+                    (Json_codec.encode message));
                   await !(client.send_queue))
            end else ignore (await (repair ()));
            let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
@@ -960,10 +995,21 @@ let test_repair_preserves_unsent_edits ?(automatic = false) ~encrypted ~fail_cli
                 && Sync_client_op.get_local_checksum repo = Some digest
                 && Db_sync_checksum.recompute_checksum (Conn.db confirmed) = digest)
            in
-           assert_repaired ();
-           reopen ();
-           assert_repaired ();
-           check "reopen finishes from the durable receipt record" (!receipt_requests = 1)))
+           if snapshot_position = 1 then begin
+             check "an older snapshot does not replace the confirmed graph"
+               (Option.exists (fun live -> entity (Conn.db live)
+                  (Lookup_ref ("block/uuid", Uuid settled_page)) = None) (Sync_state.server_conn repo));
+             check "an older snapshot leaves the cursor and outbox in place"
+               (Sync_client_op.get_local_tx repo = Some 1
+                && List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 3);
+             check "the older snapshot is fetched but its receipts are not"
+               (!snapshot_requests = 1 && !receipt_requests = 0)
+           end else begin
+             assert_repaired ();
+             reopen ();
+             assert_repaired ();
+             check "reopen finishes from the durable receipt record" (!receipt_requests = 1)
+           end))
 
 let test_redownload_ignores_inflight_journal ~before_commit () =
   with_repo_env (fun () ->
@@ -1650,7 +1696,14 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "encrypted-snapshot-repair-recovers-its-outbox-commit" `Quick
       (test_repair_preserves_unsent_edits ~encrypted:true ~fail_client_ops:true)
   ; Alcotest.test_case "divergent-upload-repairs-before-invalidating-the-outbox" `Quick
-      (test_repair_preserves_unsent_edits ~automatic:true ~encrypted:true ~fail_client_ops:false)
+      (test_repair_preserves_unsent_edits ~trigger:`Upload ~encrypted:true ~fail_client_ops:false)
+  ; Alcotest.test_case "missing-journal-block-repairs-while-server-is-ahead" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Journal ~encrypted:false ~fail_client_ops:false)
+  ; Alcotest.test_case "encrypted-missing-journal-block-repairs-while-server-is-ahead" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Journal ~encrypted:true ~fail_client_ops:false)
+  ; Alcotest.test_case "journal-repair-rejects-a-snapshot-before-the-failed-window" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Journal ~snapshot_position:1
+         ~encrypted:false ~fail_client_ops:false)
   ; Alcotest.test_case "snapshot-replacement-fences-decrypting-journal" `Quick
       (test_redownload_ignores_inflight_journal ~before_commit:true)
   ; Alcotest.test_case "snapshot-replacement-fences-hydrating-journal" `Quick

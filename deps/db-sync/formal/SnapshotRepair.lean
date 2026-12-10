@@ -80,4 +80,21 @@ theorem restart_after_the_outbox_commit_preserves_new_edits
     settleOnOpen generation generation pending receipts = pending := by
   simp [settleOnOpen]
 
+/- The journal-triggered repair can advance the checkpoint only if the
+   verified snapshot covers both the old cursor and the failed window. -/
+def coversRepair (verified : Bool) (cursor failedThrough position : Nat) : Prop :=
+  verified = true ∧ max cursor failedThrough ≤ position
+
+theorem repair_covers_the_failed_window (verified : Bool)
+    (cursor failedThrough position : Nat)
+    (installable : coversRepair verified cursor failedThrough position) :
+    verified = true ∧ cursor ≤ position ∧ failedThrough ≤ position := by
+  exact ⟨installable.1, Nat.le_trans (Nat.le_max_left _ _) installable.2,
+    Nat.le_trans (Nat.le_max_right _ _) installable.2⟩
+
+theorem verified_covering_snapshot_can_repair (cursor failedThrough position : Nat)
+    (coversCursor : cursor ≤ position) (coversWindow : failedThrough ≤ position) :
+    coversRepair true cursor failedThrough position := by
+  exact ⟨rfl, Nat.max_le.mpr ⟨coversCursor, coversWindow⟩⟩
+
 end Logseq.SnapshotRepair

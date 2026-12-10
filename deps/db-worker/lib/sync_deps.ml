@@ -179,6 +179,10 @@ let canonical_blocks_fn :
 
 (* ---- lifecycle endpoints owned by other packages ---- *)
 
+let repair_confirmed_base :
+    (?through:int -> string -> Sync_state.client -> unit Db_worker_effect.t) option ref =
+  ref None
+
 (* thread-api/db-sync-close-db : repo -> unit *)
 let close_db : (string -> unit Db_worker_effect.t) option ref = ref None
 
