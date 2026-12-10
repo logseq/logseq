@@ -593,6 +593,7 @@ let rec inline_html s =
     i + String.length sub <= n
     && String.sub s i (String.length sub) = sub
   in
+  let has_unescaped sub i = has sub i && not (escaped s i) in
   let find_from sub j =
     let ls = String.length sub in
     let rec go k =
@@ -711,11 +712,11 @@ let rec inline_html s =
           true
         end
         else if has "`" i then raw_tag "`" "`" "<code>" "</code>"
-        else if has "**" i then nested_tag "**" "**" "<b>" "</b>"
-        else if has "__" i then nested_tag "__" "__" "<b>" "</b>"
-        else if has "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
-        else if has "++" i then nested_tag "++" "++" "<ins>" "</ins>"
-        else if has "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
+        else if has_unescaped "**" i then nested_tag "**" "**" "<b>" "</b>"
+        else if has_unescaped "__" i then nested_tag "__" "__" "<b>" "</b>"
+        else if has_unescaped "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
+        else if has_unescaped "++" i then nested_tag "++" "++" "<ins>" "</ins>"
+        else if has_unescaped "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
               Buffer.add_string b "<a>[[";
@@ -776,8 +777,8 @@ let rec inline_html s =
               Buffer.add_string b "}}</code>")
         else if has "_{" i then raw_tag "_{" "}" "<sub>" "</sub>"
         else if has "^{" i then raw_tag "^{" "}" "<sup>" "</sup>"
-        else if s.[i] = '*' then nested_tag "*" "*" "<i>" "</i>"
-        else if s.[i] = '_' then nested_tag "_" "_" "<i>" "</i>"
+        else if s.[i] = '*' && not (escaped s i) then nested_tag "*" "*" "<i>" "</i>"
+        else if s.[i] = '_' && not (escaped s i) then nested_tag "_" "_" "<i>" "</i>"
         else if s.[i] = '#' && i + 1 < n && is_word s.[i + 1] then begin
           let j = ref (i + 1) in
           while !j < n && is_word s.[!j] do incr j done;
@@ -791,8 +792,18 @@ let rec inline_html s =
         else false
       in
       if not step then begin
-        esc_text b (String.make 1 s.[i]);
-        emit (i + 1)
+        if
+          s.[i] = '\\' && i + 1 < n
+          && List.mem s.[i + 1]
+               [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\' ]
+        then begin
+          esc_text b (String.make 1 s.[i + 1]);
+          emit (i + 2)
+        end
+        else begin
+          esc_text b (String.make 1 s.[i]);
+          emit (i + 1)
+        end
       end
     end
   in
