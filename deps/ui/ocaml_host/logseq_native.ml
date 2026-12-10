@@ -4335,14 +4335,20 @@ let () =
         | Some "cp__cmdk-search-only-clear" -> key = Input.Return
         | _ -> false)
   in
+  let keymap_search_escape key =
+    key = Input.Escape
+    && Lui_query.data_attr store (dom_key_target ()) "data-keymap-search"
+       = Some "true"
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
     (* Cmd+K handles result navigation, activation and Escape before the
-       native search field and dialog defaults. *)
+       native search field and dialog defaults. The keymap search input owns
+       Escape in the shared keymap handler before the native input default. *)
     else if cmdk_activation key || sidebar_search_keydown key mods
-            || overlay_editor_escape key mods then true
+            || overlay_editor_escape key mods || keymap_search_escape key then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
