@@ -457,7 +457,9 @@ let ac_popover (st : S.t) : t =
                    (match a.S.editor with
                     | Some { Editor_state.scope = "quick-add"; _ } ->
                         At_target { x; y; owner = "quick-add" }
-                    | _ -> At (x, y))
+                    | Some editor ->
+                        At_target { x; y; owner = "editor-edit-block-" ^ editor.Editor_state.uuid }
+                    | None -> At (x, y))
                | None -> At (0., 0.))
              vs)
      ~available_height:(reactive

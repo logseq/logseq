@@ -2027,6 +2027,20 @@ and table_many_text_values_view ctx row : t =
       (fun value -> not (D.empty_placeholder_p value))
       (D.value_elems (D.row_value row))
   in
+  let close_popup_edit () =
+    let prefix = "property-value-" ^ ctx.owner_key ^ "-" in
+    match Editor_state.editing () with
+    | Some editing when String.starts_with ~prefix editing.Editor_state.scope ->
+        Editor_actions.exit_edit ~select:false
+    | _ ->
+        (match !active_editor with
+         | Some (block_uuid, active_ident, _)
+           when block_uuid = ctx.block_uuid && active_ident = ident ->
+             (* The modal host consumes the outside press before the scalar
+                input can blur. Closing this popup is the commit boundary. *)
+             !close_editor ()
+         | _ -> ())
+  in
   let activate () =
     (match List.find_map D.ref_uuid values with
      | Some value_uuid ->
@@ -2038,10 +2052,12 @@ and table_many_text_values_view ctx row : t =
         let (_, _, anchor_width, _) = anchor.Ui_services.rect () in
         let width = max 160 (int_of_float anchor_width - 18) in
         ignore
-          (Properties_popup.open_anchored ~padding:4 ~width:(width + 16) anchor
-             (column ~width ~max_width:width ~min_width:0 ~padding_vertical:2
-                ~style_class:"ls-table-block"
-                [ view ~table_view:false ~hover:None ctx row ]))
+          (Properties_popup.open_anchored ~modal:true ~padding:4 ~width:(width + 16) anchor
+             (Lui_elements.scoped (fun popup_context ->
+                Signal.on_dispose popup_context.Lui_ui.ui_scope close_popup_edit;
+                column ~width ~max_width:width ~min_width:0 ~padding_vertical:2
+                  ~style_class:"ls-table-block"
+                  [ view ~table_view:false ~hover:None ctx row ])))
     | None -> ()
   in
   let comma () =

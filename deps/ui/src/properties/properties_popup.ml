@@ -52,7 +52,7 @@ let virtual_anchor_for_id identifier =
    "ui__popover-content", "ls-property-dropdown"). Returns the
    view-overlay key. *)
 let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_source
-    ?anchor_owner
+    ?anchor_owner ?(modal = false)
     ?(anchor_alignment = `start) ?(fill_available = false)
     ?anchor_offset:anchor_offset_override
     ?anchor_alignment_offset:anchor_alignment_offset_override
@@ -81,6 +81,11 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
       ?width ?padding ~background:"hsl(var(--popover))"
       ~foreground:(if role = `menu then "inherit" else "hsl(var(--popover-foreground))")
       ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
+      (* Master's as-mask table editor swallows the press that dismisses it. *)
+      ?data_attrs:(if modal then
+                     Some [ "data-overlay-modal", "true"
+                          ; "data-dismiss-on-backdrop", "true" ]
+                   else None)
       ~available_height:(Float.max avail 120.)
       ~transition:Ui_components.popover_transition
       ~on_dismiss:(fun _ -> S.remove_view_overlay key)
@@ -119,7 +124,7 @@ let measure_anchor ~is_current (anchor : Ui_services.el) f =
   go 4
 
 let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) ?anchor_offset
-    ?anchor_alignment_offset ?(anchor_alignment = `start) ?fill_available ~right
+    ?anchor_alignment_offset ?(anchor_alignment = `start) ?fill_available ?modal ~right
     (anchor : Ui_services.el) content =
   let key = next_key () in
   incr S.overlay_generation;
@@ -160,14 +165,14 @@ let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) 
           x +. anchor_alignment_offset, y +. h +. anchor_offset
       in
       open_at_key ~key ?role ~cls ?width ?padding ~anchor_alignment ?fill_available
-        ?anchor_source ?anchor_owner ~anchor_offset
+        ?anchor_source ?anchor_owner ?modal ~anchor_offset
         ~anchor_alignment_offset ~right ~x ~y content);
   key
 
 let open_anchored ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
-    ?anchor_alignment ?fill_available anchor content =
+    ?anchor_alignment ?fill_available ?modal anchor content =
   open_from_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
-    ?anchor_alignment ?fill_available
+    ?anchor_alignment ?fill_available ?modal
     ~right:false anchor content
 
 (* submenu positioning: at the anchor's right edge, top-aligned
