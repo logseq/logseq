@@ -524,7 +524,11 @@
            ["first-child" ["c"] "a" "a" ["c" "a1" "a2"]]
            ["last-child" ["c"] "a" "a" ["a1" "a2" "c"]]
            ["first-child" ["c"] "page1" "page1" ["c" "a" "b"]]
-           ["last-child" ["a"] "page1" "page1" ["b" "c" "a"]]]]
+           ["last-child" ["a"] "page1" "page1" ["b" "c" "a"]]
+           ["last-child" ["a" "c"] "page1" "page1" ["b" "a" "c"]]
+           ["last-child" ["b" "c"] "page1" "page1" ["a" "b" "c"]]
+           ["last-child" ["a1" "a2"] "a" "a" ["a1" "a2"]]
+           ["first-child" ["a" "c"] "page1" "page1" ["a" "c" "b"]]]]
     (testing (str "move " moved " " position " " target)
       (let [conn (nested-outline-conn)
             lookup (fn [title]
