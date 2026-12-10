@@ -113,6 +113,27 @@ theorem retry_after_pull_failure_applies_the_uncovered_row :
     pendingGraphRows before (journal.drop 1) = [.deleteBlock] ∧
     after.graphPrefix = 2 ∧ after.processedPrefix = 2 := by decide
 
+/- The connection watchdog and the request deadline measure different
+   events. Unrelated messages refresh only the connection clock. -/
+def pullExpired (sentAt : Option Nat) (now timeout : Nat) : Bool :=
+  match sentAt with
+  | none => false
+  | some sent => decide (sent + timeout ≤ now)
+
+def shouldReconnect (sentAt : Option Nat) (lastMessage now idleLimit pullLimit : Nat) : Bool :=
+  decide (lastMessage + idleLimit ≤ now) || pullExpired sentAt now pullLimit
+
+theorem unrelated_message_does_not_hide_an_expired_pull (sent lastMessage now idleLimit pullLimit : Nat)
+    (expired : sent + pullLimit ≤ now) :
+    shouldReconnect (some sent) lastMessage now idleLimit pullLimit = true := by
+  simp [shouldReconnect, pullExpired, expired]
+
+theorem a_returned_page_clears_the_pull_deadline (now idleLimit pullLimit : Nat)
+    (positive : 0 < idleLimit) :
+    shouldReconnect none now now idleLimit pullLimit = false := by
+  simp only [shouldReconnect, pullExpired, Bool.or_false, decide_eq_false_iff_not]
+  omega
+
 namespace PowerLoss
 
 structure State where

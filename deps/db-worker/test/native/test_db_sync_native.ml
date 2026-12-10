@@ -775,7 +775,7 @@ let mk_client ?(graph_id = Some "graph-1") ?(ws : Sync_state.ws_endpoint option)
   c.graph_id <- graph_id;
   c.ws <- ws;
   c.inflight := inflight;
-  c.pending_pull_since := pending_pull_since;
+  Option.iter (Sync_state.note_pending_pull c) pending_pull_since;
   c.online_users := online_users;
   c.ws_state := ws_state;
   c
@@ -2723,7 +2723,7 @@ let test_tx_reject_stale_dedupes_pull_request () =
                  && Wire.get "since" m = Some (Wire.Int 0)
              | _ -> false);
           check "pending-pull-since 0"
-            (!(client.pending_pull_since) = Some 0)))
+            (Sync_state.pending_pull_since client = Some 0)))
 
 (* cljs changed-message-dedupes-pull-request-test *)
 let test_changed_message_dedupes_pull_request () =
@@ -2748,7 +2748,7 @@ let test_changed_message_dedupes_pull_request () =
                  && Wire.get "since" m = Some (Wire.Int 3)
              | _ -> false);
           check "pending-pull-since 3"
-            (!(client.pending_pull_since) = Some 3)))
+            (Sync_state.pending_pull_since client = Some 3)))
 
 (* cljs pull-ok-clears-pending-pull-request-marker-test *)
 let test_pull_ok_clears_pending_pull_request_marker () =
@@ -2761,7 +2761,7 @@ let test_pull_ok_clears_pending_pull_request_marker () =
       let client = mk_client ~pending_pull_since:(Some 3) () in
       with_local_tx 3 (fun () ->
           Sync_handle_message.handle_message test_repo client raw_message;
-          check "marker cleared" (!(client.pending_pull_since) = None)))
+          check "marker cleared" (Sync_state.pending_pull_since client = None)))
 
 (* 5f6e3a4cd9: cljs tx-item-ref-block-uuids inspects positions 1 and 3 on
    ANY vector — a short op like [:db/retractEntity [:block/uuid u]] carries
@@ -2883,7 +2883,7 @@ let test_hello_clears_pending_pull_marker () =
           with_hello_redefs (fun () ->
               Sync_handle_message.handle_message test_repo client
                 raw_message;
-              check "marker cleared" (!(client.pending_pull_since) = None))))
+              check "marker cleared" (Sync_state.pending_pull_since client = None))))
 
 (* cljs hello-checksum-mismatch-logs-warning-test *)
 let test_hello_checksum_mismatch_logs_warning () =
@@ -8744,10 +8744,10 @@ let test_batch_ack_skips_overlapping_pull_rows () =
         ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
             [ db_retract_entity (block_uuid_lookup (entity_block_uuid child1)) ])) ] in
       let first = journal_uploaded_entry server 1 delete_entry in
-      client.pending_pull_since := Some 0;
+      Sync_state.note_pending_pull client 0;
       ack_journal client 0 1 [ first ];
       check "ACK confirms the first prefix" (Sync_client_op.get_local_tx test_repo = Some 1);
-      check "ACK leaves the outstanding pull marker" (!(client.pending_pull_since) = Some 0);
+      check "ACK leaves the outstanding pull marker" (Sync_state.pending_pull_since client = Some 0);
       let second_entry = wire_map
         [ "tx", Wire.String (Transit_codec.to_string (Wire.Array
             [ db_add (block_uuid_lookup (entity_block_uuid child2)) "block/title" (Wire.String "next remote edit") ])) ] in
@@ -8789,7 +8789,7 @@ let test_batch_ack_missing_prefix_pulls_without_applying () =
       ack_journal client 1 2 [ row ];
       check "missing prefix keeps confirmed snapshot" (Datascript.db confirmed == before);
       check "missing prefix keeps cursor" (Sync_client_op.get_local_tx test_repo = Some 0);
-      check "missing prefix requests the journal" (!(client.pending_pull_since) = Some 0);
+      check "missing prefix requests the journal" (Sync_state.pending_pull_since client = Some 0);
       check "pull starts at confirmed cursor"
         (List.exists (fun message -> Wire.get "type" message = Some (Wire.String "pull")
             && Wire.get "since" message = Some (Wire.Int 0)) !sent))
@@ -8830,7 +8830,65 @@ let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
       check "failed ACK keeps confirmed snapshot" (Datascript.db confirmed == before);
       check "failed ACK keeps cursor" (Sync_client_op.get_local_tx test_repo = Some 0);
       check "failed ACK records error" (!(client.last_sync_error) <> None);
-      check "failed ACK requests recovery" (!(client.pending_pull_since) = Some 0))
+      check "failed ACK requests recovery" (Sync_state.pending_pull_since client = Some 0))
+
+let test_pull_watchdog_ignores_unrelated_traffic () =
+  with_remote_upload (fun _display confirmed _server client _sent _parent _child _c2 _c3 ->
+      let ws = Option.get client.ws in
+      let watchdog = ref None in
+      let watchdog_tick () = (Option.get !watchdog) () in
+      let dispatch message =
+        await_unit (Sync_handle_message.handle_message_effect test_repo client (msg_json message))
+      in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ tick ->
+          watchdog := Some tick;
+          { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () -> Sync_client.stop_client client; Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_client.close_stale_ws_loop client ws "wss://sync.test/graph";
+          watchdog_tick ();
+          check "the watchdog leaves an idle socket open" (Sync_state.ws_endpoint_ready_state ws = 1);
+          dispatch [ "type", Wire.String "hello"; "t", Wire.Int 1 ];
+          check "a pull is outstanding at zero" (Sync_state.pending_pull_since client = Some 0);
+          dispatch [ "type", Wire.String "pong" ];
+          Sync_client.touch_last_ws_message client;
+          let original = Conn.db confirmed in
+          watchdog_tick ();
+          check "a fresh pull does not expire"
+            (Sync_state.ws_endpoint_ready_state ws = 1);
+          Sync_client.close_stale_ws_loop ~pull_timeout_ms:0 client ws "wss://sync.test/graph";
+          watchdog_tick ();
+          check "an unanswered pull expires even when other messages arrive"
+            (Sync_state.ws_endpoint_ready_state ws = 3);
+          check "timeout preserves the known graph and cursor"
+            (Conn.db confirmed == original && Sync_client_op.get_local_tx test_repo = Some 0);
+          let replacement = fake_ws () in
+          let tick_old_socket = Option.get !watchdog in
+          client.ws <- Some replacement;
+          tick_old_socket ();
+          check "the old timer leaves a replacement socket open"
+            (Sync_state.ws_endpoint_ready_state replacement = 1);
+          dispatch [ "type", Wire.String "hello"; "t", Wire.Int 1 ];
+          pull_journal client 1 [ empty_journal_row 1 ];
+          Sync_client.close_stale_ws_loop ~pull_timeout_ms:0 client replacement "wss://sync.test/graph";
+          watchdog_tick ();
+          check "a covered pull has no timeout"
+            (Sync_state.pending_pull_since client = None
+             && Sync_client_op.get_local_tx test_repo = Some 1
+             && Sync_state.ws_endpoint_ready_state replacement = 1);
+          let blocked_send, resolve = Db_worker_effect.wait () in
+          client.send_queue := blocked_send;
+          Sync_handle_message.request_pull client 1;
+          let sent_on_new_socket = ref false in
+          client.ws <- Some (fake_ws ~on_send:(fun _ -> sent_on_new_socket := true) ());
+          Db_worker_effect.wakeup resolve ();
+          await_task !(client.send_queue);
+          check "a queued pull belongs to the socket that requested it"
+            (not !sent_on_new_socket && Sync_state.pending_pull_since client = None)))
 
 let test_pull_reconnects_after_transient_key_failure ~replace_socket () =
   with_remote_upload (fun _display confirmed server client sent _parent child _c2 _c3 ->
@@ -8845,7 +8903,7 @@ let test_pull_reconnects_after_transient_key_failure ~replace_socket () =
         await_task !(client.send_queue)
       in
       hello ();
-      check "the first pull starts at zero" (!(client.pending_pull_since) = Some 0);
+      check "the first pull starts at zero" (Sync_state.pending_pull_since client = Some 0);
       let first_socket = Option.get client.ws in
       let failed_key, resolver = Db_worker_effect.wait () in
       Sync_deps.graph_e2ee := Some (fun _ -> true);
@@ -17614,6 +17672,8 @@ let () =
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo
+        ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick
+            test_pull_watchdog_ignores_unrelated_traffic
         ; Alcotest.test_case "transient-key-failure-reconnects-pull" `Quick
             (test_pull_reconnects_after_transient_key_failure ~replace_socket:false)
         ; Alcotest.test_case "old-pull-failure-keeps-replacement-socket" `Quick

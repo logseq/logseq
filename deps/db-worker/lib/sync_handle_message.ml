@@ -35,9 +35,6 @@ let update_user_presence (client : Sync_state.client) (user_id : string)
 let get_user_uuid () : string option =
   Sync_auth.get_user_uuid (Sync_state.id_token ())
 
-let send (ws : Sync_state.ws_endpoint) (message : Wire.t) : unit =
-  ignore (Sync_transport.send ws message)
-
 let ws_open = Sync_transport.ws_open
 
 
@@ -95,22 +92,19 @@ let request_pull (client : Sync_state.client) (since : int) : unit =
   match client.ws with
   | Some ws when ws_open ws ->
       enqueue_send_task client (fun () ->
-           match client.ws with
-           | Some ws when ws_open ws ->
-               let pending = !(client.pending_pull_since) in
-               if pending = None || Option.get pending > since then begin
-                 client.pending_pull_since := Some since;
-                 send ws
-                   (Wire.Map
-                      [ Wire.keyword "type", Wire.String "pull"
-                      ; Wire.keyword "since", Wire.Int since ])
-               end;
-               Db_worker_effect.pure ()
-           | _ -> Db_worker_effect.pure ())
+          Sync_state.with_graph_access (fun () ->
+              let on_request_socket =
+                Option.exists (Sync_state.same_ws_endpoint ws) client.ws in
+              let already_pending =
+                Option.exists (fun pending -> pending <= since) (Sync_state.pending_pull_since client) in
+              if on_request_socket && ws_open ws && not already_pending then begin
+                Sync_state.note_pending_pull client since;
+                Sync_transport.send ws
+                  (Wire.Map
+                     [ Wire.keyword "type", Wire.String "pull"
+                     ; Wire.keyword "since", Wire.Int since ])
+              end else Db_worker_effect.pure ()))
   | _ -> ()
-
-let clear_pending_pull (client : Sync_state.client) =
-  client.pending_pull_since := None
 
 let pending_local_tx repo : bool =
   Sync_client_op.get_pending_local_tx_count repo > 0
@@ -298,7 +292,7 @@ let handle_hello repo (client : Sync_state.client) local_tx remote_tx
     remote_checksum =
   (* a hello means a fresh handshake — any pull issued on the previous
      socket can no longer be answered, so release the request_pull dedup *)
-  clear_pending_pull client;
+  Sync_state.clear_pending_pull client;
   let remote_tx_n =
     match remote_tx with
     | Wire.Nil -> 0
@@ -605,7 +599,7 @@ let handle_journal_ok
              end else Db_worker_effect.pure ()))
 
 let handle_pull_ok repo client local_tx remote_tx remote_checksum message =
-  clear_pending_pull client;
+  Sync_state.clear_pending_pull client;
   handle_journal_ok ~typ:"pull/ok" repo client local_tx remote_tx remote_checksum message
 
 let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checksum message

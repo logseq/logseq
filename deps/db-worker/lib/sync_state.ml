@@ -74,6 +74,11 @@ let same_ws_endpoint (a : ws_endpoint) (b : ws_endpoint) : bool =
   | Fake_ws x, Fake_ws y -> x == y
   | _ -> false
 
+type pull_request =
+  { since : int
+  ; sent_at : Time.monotonic_ms
+  }
+
 type client =
   { repo : string
   ; mutable ws : ws_endpoint option
@@ -81,7 +86,7 @@ type client =
   ; send_queue : unit Db_worker_effect.t ref
   ; receive_queue : unit Db_worker_effect.t ref
   ; asset_queue : unit Db_worker_effect.t ref
-  ; pending_pull_since : int option ref
+  ; pending_pull : pull_request option ref
   ; inflight : string list ref
   ; discarded_overlay_tx_ids : string list ref (* partial rejects awaiting projection rebuild *)
   ; upload_request : upload_request option ref
@@ -103,7 +108,7 @@ let new_client repo : client =
   ; send_queue = ref (Db_worker_effect.pure ())
   ; receive_queue = ref (Db_worker_effect.pure ())
   ; asset_queue = ref (Db_worker_effect.pure ())
-  ; pending_pull_since = ref None
+  ; pending_pull = ref None
   ; inflight = ref []
   ; discarded_overlay_tx_ids = ref []
   ; upload_request = ref None
@@ -115,6 +120,14 @@ let new_client repo : client =
   ; ws_state = ref "closed"
   ; conn_gen = ref 0
   }
+
+let pending_pull_since (client : client) =
+  Option.map (fun request -> request.since) !(client.pending_pull)
+
+let note_pending_pull (client : client) since =
+  client.pending_pull := Some { since; sent_at = Time.monotonic_now () }
+
+let clear_pending_pull (client : client) = client.pending_pull := None
 
 (* worker-state/*db-sync-client — a single active client *)
 let db_sync_client : client option ref = ref None
