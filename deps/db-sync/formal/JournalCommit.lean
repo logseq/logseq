@@ -134,6 +134,23 @@ theorem a_returned_page_clears_the_pull_deadline (now idleLimit pullLimit : Nat)
   simp only [shouldReconnect, pullExpired, Bool.or_false, decide_eq_false_iff_not]
   omega
 
+/- Native retries and journal timeouts use elapsed time. The real-time clock
+   may receive a signed correction while a request is pending. -/
+def calendarDeadlineReached (elapsed timeout : Nat) (calendarCorrection : Int) : Bool :=
+  decide ((elapsed : Int) + calendarCorrection ≥ (timeout : Int))
+
+theorem calendar_backstep_can_hide_timeout :
+    pullExpired (some 0) 120 120 = true ∧
+    calendarDeadlineReached 120 120 (-3600000) = false := by decide
+
+theorem calendar_forward_step_can_expire_early :
+    pullExpired (some 0) 35 120 = false ∧
+    calendarDeadlineReached 35 120 3600000 = true := by decide
+
+theorem elapsed_time_decides_timeout (start now timeout : Nat) :
+    pullExpired (some start) now timeout = true ↔ start + timeout ≤ now := by
+  simp [pullExpired]
+
 namespace PowerLoss
 
 structure State where
