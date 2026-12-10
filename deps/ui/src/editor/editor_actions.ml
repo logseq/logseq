@@ -1108,7 +1108,7 @@ let apply_indent_outdent ?parent_original uuids indent =
    | Some e, None -> S.note_editor_start_pos_from_arrow e.S.model.Edit_model.caret
    | _ -> ());
   let opts = Ops.current_history_opts (Wire.Map []) in
-  let cfg = (Runtime.model ()).Model.graph_config in
+  let* cfg = Sdk_config.read_config (Runtime.repo ()) in
   let logical =
     match Wire.get cfg "editor/logical-outdenting?" with
     | None -> false
