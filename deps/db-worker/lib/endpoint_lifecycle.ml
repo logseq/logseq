@@ -455,10 +455,25 @@ let initialize_db ~ensure_open ~before_restore args =
                         | _ -> None)
                      ()
                  in
-                 Some
-                   (Datascript.transact_conn conn tx
-                      ~tx_meta:[ "initial-db?", Datascript.Bool true ])
+                 let seed () =
+                   Datascript.transact_conn conn tx ~tx_meta:[ "initial-db?", Datascript.Bool true ]
+                 in
+                 Some (if creating_remote_graph then
+                         Sync_journal_store.with_durable_write db seed
+                       else seed ())
                else None
+             in
+             let enqueued_bootstrap =
+               match initial_tx_report, Sync_state.client_ops_conn_opt repo with
+               | Some report, Some ops when creating_remote_graph ->
+                   (* The local seed is needed on reopen. Queue its first
+                      journal entry and the decision to retain the seed together. *)
+                   Sync_journal_store.with_durable_write ops (fun () ->
+                       Sqlite.transaction ops (fun () ->
+                           Sync_apply.handle_local_tx repo report;
+                           Sync_client_op.mark_pending_unapply_done repo));
+                   true
+               | _ -> false
              in
              (* cljs (when-not sync-download-graph?
                 (let [migrate-result (db-migrate/migrate conn)] ...)
@@ -478,7 +493,8 @@ let initialize_db ~ensure_open ~before_restore args =
              (* cljs (when initial-tx-report (db-sync/handle-local-tx! repo
                 initial-tx-report)). *)
              (match initial_tx_report with
-              | Some report -> Sync_apply.handle_local_tx repo report
+              | Some report when not enqueued_bootstrap -> Sync_apply.handle_local_tx repo report
+              | Some _ -> ()
               | None -> ());
              (* cljs (db-sync/reconcile-local-checksum! repo conn) — conn
                 stays the server conn for remote graphs (checksums track

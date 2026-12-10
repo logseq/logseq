@@ -16575,6 +16575,45 @@ let test_sync_start_ignores_a_remote_graph_with_the_same_name () =
           check "RTC stays unbound when the only match is the graph name"
             (await_task (Sync_client.resolve_start_graph_id test_repo) = None)))
 
+let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
+  preserve_state (fun () ->
+      let original_dir = Sys.getenv "LOGSEQ_WORKER_DB_DIR" in
+      let directory = Filename.temp_file "logseq-cloud-bootstrap-" "" in
+      Sys.remove directory;
+      Unix.mkdir directory 0o700;
+      Unix.putenv "LOGSEQ_WORKER_DB_DIR" directory;
+      let rec remove_tree path =
+        if Sys.is_directory path then begin
+          Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+          Unix.rmdir path
+        end else Sys.remove path
+      in
+      let repo = "logseq_db_cloud-bootstrap-" ^ fresh_uuid () in
+      let with_open opts f =
+        ignore (await_task (Endpoint_lifecycle.create_or_open_db
+          [ Wire.String repo; Wire.kw_map (("close-other-db?", Wire.Bool false) :: opts) ]));
+        Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
+          ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
+      in
+      let page_id = fresh_uuid () in
+      let pending = ref [] in
+      Fun.protect (fun () ->
+          with_open [ "creating-remote-graph?", Wire.Bool true ] (fun display ->
+              check "the pending outbox contains the graph bootstrap"
+                (Sync_client_op.get_pending_local_tx_ids repo () <> []);
+              page_create display "Offline page in a new cloud graph" ~uuid:page_id ();
+              pending := Sync_client_op.get_pending_local_tx_ids repo ();
+              check "the bootstrap and the page are queued" (List.length !pending >= 2));
+          with_open [] (fun display ->
+              let reopened_ids = Sync_client_op.get_pending_local_tx_ids repo () in
+              check "reopen keeps the original bootstrap and the offline page queued"
+                (List.for_all (fun id -> List.mem id reopened_ids) !pending);
+              check "the offline page is visible after reopening"
+                (Option.is_some (ent_by_block_uuid (Conn.db display) page_id))))
+        ~finally:(fun () ->
+          Unix.putenv "LOGSEQ_WORKER_DB_DIR" original_dir;
+          remove_tree directory))
+
 let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -17273,7 +17312,9 @@ let () =
         ; Alcotest.test_case "reopen resumes an empty cloud graph after losing its creation response" `Quick
             (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:false)
         ; Alcotest.test_case "RTC retries lost empty graph creation before connecting" `Quick
-            (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:true) ] )
+            (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:true)
+        ; Alcotest.test_case "reopen a new cloud graph with its bootstrap still queued" `Quick
+            test_reopen_a_new_cloud_graph_with_a_pending_bootstrap ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             (test_retryable_reject_preserves_dependent_edits
