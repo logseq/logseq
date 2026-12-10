@@ -1173,10 +1173,8 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
       | None -> None
     with _ -> None
   in
-  (* e-key -> uuid for entities this entry creates — a
-     [:db/add e :block/uuid u] item. The server has no prior state for
-     such an entity, so when one of its items is dropped as unresolvable
-     the whole entry must fail rather than land a partial shell *)
+  (* Index entities this entry creates so a dropped dependency cannot
+     leave the server with a partially initialized block. *)
   let created_e_keys : (string, string) Hashtbl.t = Hashtbl.create 8 in
   List.iter
     (fun item ->
@@ -1417,17 +1415,14 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
            | _ -> Some item)
         rewritten
   in
-  (* an entity this entry creates cannot land partially — the verbatim
-     model has no prior state for it, so a structure ref that resolves
-     nowhere means the whole create is unapplyable. Fail the entry: the
-     uploader reports it missing-block-entity, the client marks it
-     failed and unapplies it — the same convergence the real server's
-     strict transact produces via entity-id/missing. Letting the rest
-     of the entity land would materialize an invalid shell instead *)
+  (* block/refs is an index of references in the title. A deleted
+     target removes the index entry while the title and block survive.
+     Keep the existing guard for other unresolved parts of a create. *)
   List.iter
     (fun item ->
        match item with
-       | Wire.Array (_ :: e :: _) | Wire.List (_ :: e :: _) -> (
+       | Wire.Array (_ :: e :: _) | Wire.List (_ :: e :: _)
+         when tx_item_attr item <> Wire.keyword "block/refs" -> (
            match
              Hashtbl.find_opt created_e_keys (Transit_codec.to_string e)
            with

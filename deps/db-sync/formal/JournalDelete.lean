@@ -68,6 +68,36 @@ theorem offline_status_then_remote_delete_converges :
     client.cursorCoversDelete = true ∧ client.hasBlock = false ∧
       client.pendingDone = false ∧ showsDone client = false := by decide
 
+/- An inserted note is a separate entity from the old block it references.
+   Its contents and location do not require that reference to survive.
+   Location flags describe the upload after any hierarchy repair. -/
+structure PendingInsert where
+  parentLive : Bool
+  pageLive : Bool
+  referencedBlockLive : Bool
+  title : String
+
+structure UploadInsert where
+  title : String
+  includeReference : Bool
+  deriving DecidableEq
+
+def prepareInsert (requireReference : Bool) (edit : PendingInsert) : Option UploadInsert :=
+  if edit.parentLive && edit.pageLive && (!requireReference || edit.referencedBlockLive) then
+    some ⟨edit.title, edit.referencedBlockLive⟩
+  else none
+
+theorem old_prepare_loses_a_valid_insert :
+    prepareInsert true ⟨true, true, false, "new note"⟩ = none := by decide
+
+theorem deleted_reference_does_not_lose_the_note (title : String) :
+    prepareInsert false ⟨true, true, false, title⟩ = some ⟨title, false⟩ := by rfl
+
+theorem insert_still_requires_its_location (edit : PendingInsert)
+    (lostLocation : edit.parentLive = false ∨ edit.pageLive = false) :
+    prepareInsert false edit = none := by
+  rcases lostLocation with h | h <;> simp [prepareInsert, h]
+
 #print axioms trace_preserves_cursor_coverage
 #print axioms deleted_block_cannot_reappear
 

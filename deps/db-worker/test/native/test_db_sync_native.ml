@@ -16344,6 +16344,58 @@ let test_cleanup_keeps_unsynced_failed_edits () =
                   Hashtbl.replace Sync_state.client_ops_conns test_repo ops;
                 Sqlite.close reopened)) ~finally:(fun () -> Sys.remove path)))
 
+let test_upload_keeps_insert_with_deleted_ref_target () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn, ops, parent, target, _, _ = setup_parent_child () in
+      let page = Option.get (Ldb.ref_ent parent "block/page") in
+      let block_uuid = fresh_uuid () and target_uuid = ent_block_uuid target in
+      let title = "Keep this note ((" ^ target_uuid ^ "))" in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          ignore (await_task (Endpoint_transaction.transact
+            [ Wire.String test_repo
+            ; Wire.Array [ wire_map
+                  [ "block/uuid", Wire.Uuid block_uuid
+                  ; "block/title", Wire.String title
+                  ; "block/parent", Wire.Int parent.id
+                  ; "block/page", Wire.Int page.id
+                  ; "block/order", Wire.String (Db_order.gen_key_from_max ())
+                  ; "block/created-at", Wire.Int 1
+                  ; "block/updated-at", Wire.Int 1
+                  ; "block/refs", Wire.Array [ Wire.Int target.id ] ] ]
+            ; local_tx_meta ]));
+          let pending = List.hd (Sync_apply.pending_txs test_repo ()) in
+          let target_ref = block_uuid_lookup (Wire.Uuid target_uuid) in
+          let has_ref = List.exists (fun item ->
+              Sync_apply.item_nth item 2 = kw "block/refs"
+              && Sync_apply.item_nth item 3 = target_ref) in
+          check "the outbox records a reference to the other block"
+            (has_ref (Sync_apply.tx_items_of pending.tx));
+          await_unit (Sync_replay.apply_remote_tx test_repo (mk_client ())
+              [ Wire.Array [ kw "db/retractEntity"; target_ref ] ]);
+          let server = Option.get (Sync_state.server_conn test_repo) in
+          check "the reference target is gone on the confirmed graph"
+            (ent_by_block_uuid (Conn.db server) target_uuid = None);
+          let live = Option.get (Worker_state.datascript_conn test_repo) in
+          let entries, _, drops = Sync_apply.prepare_upload_tx_entries
+              ~repo:test_repo ~server_db:(Conn.db server) (Some live)
+              (Sync_apply.pending_tx_rows test_repo ()) in
+          check "the new block stays eligible for upload" (drops = [] && List.length entries = 1);
+          let items = Sync_apply.tx_items_of (Option.get (Wire.get "tx-data" (List.hd entries))) in
+          check "the upload omits the stale reference and keeps the original title"
+            (not (has_ref items) && List.exists (fun item ->
+                Sync_apply.item_nth item 2 = kw "block/title"
+                && Sync_apply.item_nth item 3 = Wire.String title) items);
+          let receiving = Datascript.conn_from_db (Conn.db server) in
+          ignore (Db_transact.transact receiving items []);
+          let inserted = Option.get (ent_by_block_uuid (Conn.db receiving) block_uuid) in
+          check "the receiver keeps the note at the original location"
+            (Ldb.string_value inserted "block/title" = Some title
+             && Option.map (fun (e : entity) -> e.id) (Ldb.ref_ent inserted "block/parent") = Some parent.id
+             && Option.map (fun (e : entity) -> e.id) (Ldb.ref_ent inserted "block/page") = Some page.id
+             && Ldb.ref_ents inserted "block/refs" = [])))
+
 let test_upload_rebase_missing_property_ref_keeps_content_and_tail () =
   preserve_state (fun () ->
       let conn, ops, parent, child, _, _ = setup_parent_child () in
@@ -18341,6 +18393,8 @@ let () =
             test_hello_clears_pending_pull_marker
         ; Alcotest.test_case "tx-item-ref-block-uuids-short-ops-test"
             `Quick test_tx_item_ref_block_uuids_short_ops
+        ; Alcotest.test_case "upload-keeps-insert-with-deleted-ref-target" `Quick
+            test_upload_keeps_insert_with_deleted_ref_target
         ; Alcotest.test_case "upload-rebase-missing-property-ref-keeps-content-and-tail" `Quick
             test_upload_rebase_missing_property_ref_keeps_content_and_tail
         ; Alcotest.test_case "prepare-upload-drops-deep-missing-refs-test"
