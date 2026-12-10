@@ -3,6 +3,7 @@
             [cljs.test :refer [async deftest is testing]]
             [clojure.string :as string]
             [datascript.core :as d]
+            [logseq.db :as ldb]
             [logseq.db-sync.checksum :as sync-checksum]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
@@ -157,6 +158,43 @@
         (is (= 1 (:t response)))
         (is (= "committed before response failed"
                (:block/title (d/entity @(storage/open-conn sql) [:block/uuid block-uuid]))))))))
+
+(deftest first-journal-batch-uses-the-encrypted-cloud-graph-checksum-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [self #js {:sql sql :env #js {"DB" #js {}}}
+                  block-uuid (random-uuid)
+                  entry {:tx-id (random-uuid) :outliner-op :save-block
+                         :tx (protocol/tx->transit [{:block/uuid block-uuid
+                                                      :block/name "ciphertext-name"
+                                                      :block/title "ciphertext-title"}])}
+                  request (js/Request. "http://localhost/sync/graph-1/tx/batch"
+                                       #js {:method "POST"
+                                            :body (js/JSON.stringify
+                                                   (clj->js {:t-before 0
+                                                             :txs [(update entry :tx-id str)]}))})]
+              (p/with-redefs [common/<d1-all (fn [_db _query & [graph-id]]
+                                               (is (= "graph-1" graph-id))
+                                               (p/resolved #js [#js {:graph_ready_for_use 1
+                                                                      :graph_e2ee 1}]))
+                              ws/broadcast! (fn [& _] nil)]
+                (p/let [response (sync-handler/handle-http self request)
+                        raw (.text response)
+                        ack (js->clj (js/JSON.parse raw) :keywordize-keys true)]
+                  (is (= 200 (.-status response)))
+                  (is (= "tx/batch/ok" (:type ack)))
+                  (is (= 1 (:t ack)))
+                  (is (= 1 (count (storage/fetch-tx-since sql 0))))
+                  (let [restored (storage/open-conn sql)
+                        report (d/with @restored [[:db/add [:block/uuid block-uuid]
+                                                    :block/title "other-ciphertext"]])]
+                    (is (true? (ldb/get-graph-rtc-e2ee? @restored)))
+                    (is (= (:checksum ack)
+                           (sync-checksum/recompute-checksum @restored)
+                           (sync-checksum/recompute-checksum (:db-after report))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
 
 (deftest journal-retains-client-tx-id-after-reopening-test
   (with-memory-sql
@@ -4195,8 +4233,8 @@
          (let [self #js {:env #js {"DB" :db}
                          :sql (empty-sql)}
                {:keys [request url]} (request-url "/sync/graph-1/pull?graph-id=graph-1&since=0")]
-           (-> (p/with-redefs [index/<graph-ready-for-use? (fn [_db _graph-id]
-                                                             (p/resolved false))]
+           (-> (p/with-redefs [index/<graph-sync-settings (fn [_db _graph-id]
+                                                            (p/resolved {:graph-ready-for-use? false}))]
                  (p/let [resp (sync-handler/handle {:self self
                                                     :request request
                                                     :url url
@@ -4219,8 +4257,8 @@
                                    "LOGSEQ_SYNC_ASSETS" bucket}
                          :sql (empty-sql)}
                {:keys [request url]} (request-url)]
-           (-> (p/with-redefs [index/<graph-ready-for-use? (fn [_db _graph-id]
-                                                             (p/resolved false))]
+           (-> (p/with-redefs [index/<graph-sync-settings (fn [_db _graph-id]
+                                                            (p/resolved {:graph-ready-for-use? false}))]
                  (p/let [resp (sync-handler/handle {:self self
                                                     :request request
                                                     :url url

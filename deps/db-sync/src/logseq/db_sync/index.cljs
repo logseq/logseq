@@ -450,15 +450,15 @@
       (p/let [results (.batch db #js [insert membership lookup])]
         (boolean (seq (common/get-sql-rows (aget results 2))))))))
 
-(defn <graph-ready-for-use?
+(defn <graph-sync-settings
   [db graph-id]
   (when (string? graph-id)
     (p/let [result (common/<d1-all db
-                                   "select graph_ready_for_use from graphs where graph_id = ?"
-                                   graph-id)
-            rows (common/get-sql-rows result)
-            row (first rows)]
-      (graph-ready-for-use-sql->bool (some-> row (aget "graph_ready_for_use"))))))
+                                   "select graph_ready_for_use, graph_e2ee from graphs where graph_id = ?"
+                                   graph-id)]
+      (when-let [row (first (common/get-sql-rows result))]
+        {:graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))
+         :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))}))))
 
 (defn <graph-e2ee?
   [db graph-id]

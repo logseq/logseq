@@ -134,6 +134,19 @@ theorem absent_digest_and_equal_cursor_do_not_identify_the_snapshot :
       emptyGraph.graphDigest ≠ publishedGraph.graphDigest := by
   exact ⟨⟨0, (0, 0), none⟩, ⟨0, (1, 0), none⟩, rfl, rfl, by decide⟩
 
+/- E2EE digests exclude title and name tuples. The online client knows
+   the graph's mode from binding. An empty server must learn the same mode
+   from the graph index before applying the first journal batch. -/
+def contentDigest (encrypted : Bool) (structureDigest textDigest : Digest) : Digest :=
+  if encrypted then structureDigest else plus structureDigest textDigest
+
+theorem encrypted_first_batch_previously_disagreed :
+    contentDigest true (0, 0) (0, 0) ≠ contentDigest false (0, 0) (1, 0) := by decide
+
+theorem encrypted_first_batch_has_one_checksum (structureDigest clearText cipherText : Digest) :
+    contentDigest true structureDigest clearText =
+      contentDigest true structureDigest cipherText := rfl
+
 def publishDigest (current : Nat) (cached : Option Digest) (observed : Nat)
     (incoming : Option Digest) : Option Digest :=
   match incoming with

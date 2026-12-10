@@ -164,6 +164,25 @@
           true)
       false)))
 
+(defn- initialize-empty-graph-e2ee! [^js self]
+  ;; The graph index already knows the mode. The bootstrap journal was
+  ;; produced before the client attached that metadata to its graph.
+  (when (and (nil? (snapshot-upload-phase self))
+             (zero? (t-now self)))
+    (ensure-conn! self)
+    (let [conn (.-conn self)
+          before @conn]
+      (when-not (true? (ldb/get-graph-rtc-e2ee? before))
+        (try
+          (storage/with-sql-transaction!
+            (.-sql self)
+            #(d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
+                                :kv/value true}]
+                          {:db-sync/skip-tx-log? true}))
+          (catch :default error
+            (reset! conn before)
+            (throw error)))))))
+
 (defn <ready-for-sync?
   [^js self graph-id]
   (case (snapshot-upload-phase self)
@@ -178,8 +197,13 @@
                              {:graph-id graph-id :error error})
                    false))))
     (if-let [db (some-> self .-env (aget "DB"))]
-      (p/let [graph-ready-for-use? (index/<graph-ready-for-use? db graph-id)]
-        (not= false graph-ready-for-use?))
+      (p/let [{:keys [graph-ready-for-use? graph-e2ee?]} (index/<graph-sync-settings db graph-id)]
+        (let [ready? (and (not= false graph-ready-for-use?)
+                          (snapshot-upload-finished? self)
+                          (not (.-admin-reset-task self)))]
+          (when (and ready? graph-e2ee?)
+            (initialize-empty-graph-e2ee! self))
+          ready?))
       (p/resolved true))))
 
 (defn- import-snapshot-rows!
