@@ -666,11 +666,11 @@ let keymap_recorder st : t =
     ~on_dismiss:(fun _ -> keymap_close_recorder st)
     [
       column ~gap:0 ~min_width:0
-        ~on_press_detail:(fun _ -> keymap_focus_recorder ())
         [
           text ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
             ~padding_horizontal:16 ~padding_vertical:8
             ~foreground:"var(--lx-gray-11)"
+            ~on_press_detail:(fun _ -> keymap_focus_recorder ())
             ~value:(I18n.t "keymap/keystroke-filter")
             [];
           row ~cross:`center ~gap:8 ~min_height:40 ~padding_horizontal:16
