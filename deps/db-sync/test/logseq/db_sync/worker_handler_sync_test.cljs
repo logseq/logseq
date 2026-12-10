@@ -2027,6 +2027,36 @@
                 (p/catch (fn [error] (is false (str error))))
                 (p/finally done))))))))
 
+(deftest first-stream-anchors-a-legacy-published-snapshot-test
+  (async done
+    (with-memory-sql-async
+      (fn [sql]
+        (let [conn (storage/open-conn sql)
+              _ (d/transact! conn [{:block/uuid (random-uuid)
+                                    :block/name "legacy" :block/title "Legacy"}]
+                             {:db-sync/skip-tx-log? true})
+              _ (storage/set-meta! sql :snapshot-uploading? false)
+              checksum (sync-checksum/recompute-checksum @conn)
+              self #js {:sql sql :schema-ready true
+                        :env #js {"DB_SYNC_SNAPSHOT_STREAM_GZIP" "false"}}
+              {:keys [request]} (request-url "/sync/graph-1/snapshot/stream")]
+          (is (nil? (storage/get-checksum sql)))
+          (-> (p/let [response (sync-handler/handle-http self request)
+                      payload (.arrayBuffer response)
+                      rows (snapshot/finalize-framed-buffer (js/Uint8Array. payload))]
+                (is (= 200 (.-status response)))
+                (is (= "0" (.get (.-headers response) "x-snapshot-t")))
+                (is (= checksum (.get (.-headers response) "x-snapshot-checksum")))
+                (is (= checksum (storage/get-checksum sql)))
+                (with-memory-sql
+                  (fn [downloaded-sql]
+                    (storage/init-schema! downloaded-sql)
+                    (#'sync-handler/import-snapshot-rows! downloaded-sql "kvs" rows)
+                    (is (= checksum (sync-checksum/recompute-checksum
+                                     @(storage/open-conn downloaded-sql)))))))
+              (p/catch (fn [error] (is false (str error))))
+              (p/finally done)))))))
+
 (deftest snapshot-download-uses-gzip-encoding-when-compression-supported-test
   (async done
          (let [sql (empty-sql)

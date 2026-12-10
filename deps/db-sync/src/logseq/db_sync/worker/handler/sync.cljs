@@ -1006,8 +1006,9 @@
           ;; The digest, journal head and pinned index are read in one turn.
           (let [t (t-now self)
                 _ (maybe-collect-index-rows! self t)
+                checksum (or (storage/get-checksum (.-sql self))
+                             (current-checksum self))
                 {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
-                checksum (storage/get-checksum (.-sql self))
                 gzip? (and (snapshot-stream-gzip-enabled? self)
                            (exists? js/CompressionStream))
                 stream (cond-> (snapshot-export-stream self snapshot-index)
