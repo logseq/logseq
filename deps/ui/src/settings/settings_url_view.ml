@@ -212,11 +212,7 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
                     ~text:(T.t "settings.sync-server/reset")
                     ~disabled:(reactive (fun value -> value) (Signal.value saving))
                     ~on_press:(fun _ -> reset ())
-                    [])
-                ; Ui_components.button ~key:(key ^ "-cancel") ~variant:`outline ~size:`sm
-                    ~text:(T.t "ui/cancel")
-                    ~disabled:(reactive (fun value -> value) (Signal.value saving))
-                    ~on_press:(fun _ -> Dialogs_state.close_named key) [] ])
+                    []) ])
           ]
       ]
   in
