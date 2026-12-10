@@ -723,8 +723,8 @@
       [:restore-recycled [(stable-block-uuid db root-id)]])
 
     :recycle-delete-permanently
-    (let [[root-id] args]
-      [:recycle-delete-permanently [(stable-block-uuid db root-id)]])
+    (let [[root-id & stamp] args]
+      [:recycle-delete-permanently (into [(stable-block-uuid db root-id)] stamp)])
 
     :upsert-property
     (let [[property-id schema opts] args

@@ -675,6 +675,10 @@
                                               :schema {:type :string
                                                        :hide? true
                                                        :public? false}}
+     :logseq.property.recycle/deletion-id {:title "Recycle deletion ID"
+                                           :schema {:type :string
+                                                    :hide? true
+                                                    :public? false}}
      :logseq.property.reaction/emoji-id {:title "Reaction emoji"
                                          :schema {:type :string
                                                   :public? false

@@ -457,6 +457,20 @@
                 (assoc ::sqlite-export/imported-data? true))]
     options))
 
+(defn- prepare-recycle-op
+  [db [op [id opts] :as op-entry] batch-opts]
+  (case op
+    :recycle-delete-permanently
+    [op [id (outliner-recycle/deletion-stamp (d/entity db [:block/uuid id]))]]
+
+    (:delete-page :delete-blocks)
+    (let [opts (merge opts (select-keys batch-opts [:now-ms :deletion-id :deleted-by-uuid :cut?]))]
+      (if (or (= op :delete-page) (:cut? opts))
+        [op [id (outliner-recycle/deletion-options opts)]]
+        op-entry))
+
+    op-entry))
+
 (defn apply-ops!
   [conn ops opts]
   (validate-ops! ops)
@@ -467,8 +481,9 @@
     (ldb/batch-transact-with-temp-conn!
      conn (dissoc opts' :additional-tx :transact-opts :current-block)
      (fn [temp-conn _tx-data]
-       (doseq [[op args :as op-entry] ops]
-         (let [result (apply-op! temp-conn opts' *result op-entry)
+       (doseq [requested-op ops]
+         (let [[op args :as op-entry] (prepare-recycle-op @temp-conn requested-op opts')
+               result (apply-op! temp-conn opts' *result op-entry)
                [_ [blocks target-id insert-opts]] (first (get-in result [:tx-meta :outliner-ops]))
                op-entry (case op
                           :upsert-property (let [[_ schema property-opts] args]

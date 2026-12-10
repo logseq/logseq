@@ -80,18 +80,20 @@
   1. today page content is truncated but the page itself can't be deleted
   2. properties and tags will be hard retracted
   3. other pages will be moved to Recycle"
-  [conn page-uuid & {:keys [persist-op? rename? error-handler deleted-by-uuid now-ms skip-ref-title-rewrite?]
+  [conn page-uuid & {:keys [persist-op? rename? error-handler skip-ref-title-rewrite?]
                      :or {persist-op? true
-                          error-handler (fn [{:keys [msg]}] (js/console.error msg))}}]
+                          error-handler (fn [{:keys [msg]}] (js/console.error msg))}
+                     :as opts}]
   (assert (uuid? page-uuid) (str ::delete! " wrong page-uuid: " (if page-uuid page-uuid "nil")))
   (when page-uuid
     (when-let [page (d/entity @conn [:block/uuid page-uuid])]
-      (let [tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
+      (let [delete-opts (outliner-recycle/deletion-options
+                         (select-keys opts [:deleted-by-uuid :now-ms :deletion-id]))
+            tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
                              {:outliner-op :delete-page
                               :deleted-page (:block/title page)
                               :persist-op? persist-op?}
-                             [:delete-page [page-uuid {:deleted-by-uuid deleted-by-uuid
-                                                       :now-ms now-ms}]])
+                             [:delete-page [page-uuid delete-opts]])
                       rename?
                       (assoc :source-outliner-op :rename-page)
                       skip-ref-title-rewrite?
@@ -114,9 +116,11 @@
             (ldb/transact! conn tx-data tx-meta)
             true)
 
+          (outliner-recycle/deletion-stamp page)
+          nil
+
           :else
-          (let [tx-data (outliner-recycle/recycle-page-tx-data @conn page {:deleted-by-uuid deleted-by-uuid
-                                                                            :now-ms now-ms})]
+          (let [tx-data (outliner-recycle/recycle-page-tx-data @conn page delete-opts)]
             (ldb/transact! conn tx-data tx-meta)
             true))))))
 

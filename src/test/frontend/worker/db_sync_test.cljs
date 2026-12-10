@@ -4786,6 +4786,115 @@
             (is (false? (:applied? result)))
             (is (= :unsupported-history-action (:reason result)))))))))
 
+(defn- setup-cut-recycle
+  []
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Origin"}
+                :blocks [{:block/title "Parent"
+                          :build/children [{:block/title "Child"
+                                            :build/children [{:block/title "Attachment"
+                                                              :build/tags #{:logseq.class/Asset}
+                                                              :build/properties {:logseq.property.asset/type "pdf"
+                                                                                 :logseq.property.asset/checksum "abc"
+                                                                                 :logseq.property.asset/size 42}}]}]}]}
+               {:page {:block/title "Index"} :blocks [{:block/title "Entry"}]}])]
+    {:conn conn
+     :page-id (:block/uuid (ldb/get-page @conn "Origin"))
+     :child-id (:block/uuid (db-test/find-block-by-content @conn "Child"))
+     :asset-id (:block/uuid (db-test/find-block-by-content @conn "Attachment"))
+     :entry-id (:block/uuid (db-test/find-block-by-content @conn "Entry"))}))
+
+(deftest restore-cut-subtree-when-origin-is-unavailable-test
+  (doseq [purge-first? [false true]]
+    (let [{:keys [conn page-id child-id asset-id]} (setup-cut-recycle)
+          child-ref [:block/uuid child-id]
+          asset-ref [:block/uuid asset-id]
+          purge [[:recycle-delete-permanently [page-id]]]]
+      (apply-ops! conn [[:delete-blocks [[child-id] {:cut? true}]]
+                        [:delete-page [page-id {}]]] {})
+      (when purge-first?
+        (apply-ops! conn purge {}))
+      (is (true? (apply-ops! conn [[:restore-recycled [child-id]]] {})))
+      (let [child (d/entity @conn child-ref)]
+        (is (false? (ldb/recycled? child)))
+        (is (= "Recovered blocks" (-> child :block/page :block/title)))
+        (is (= (-> child :block/page :block/uuid)
+               (-> (d/entity @conn asset-ref) :block/page :block/uuid))))
+      (when-not purge-first?
+        (apply-ops! conn purge {}))
+      (is (some? (d/entity @conn asset-ref)))
+      (is (= child-id (-> (d/entity @conn asset-ref) :block/parent :block/uuid))))))
+
+(deftest stale-recycle-purges-preserve-a-new-deletion-at-the-same-time-test
+  (doseq [gc? [false true]]
+    (let [conn (db-test/create-conn-with-blocks [{:page {:block/title "Topic"}}])
+          id (:block/uuid (ldb/get-page @conn "Topic"))
+          ref [:block/uuid id]
+          now-ms 100000
+          delete [[:delete-page [id {:now-ms now-ms}]]]
+          _ (apply-ops! conn delete {})
+          remote (d/conn-from-db @conn)
+          remote-txs (atom [])]
+      (d/listen! remote ::capture
+                 (fn [report]
+                   (swap! remote-txs conj
+                          {:tx-data (:normalized-tx-data (sync-apply/normalize-rebased-pending-tx report))})))
+      (with-datascript-conns conn (new-client-ops-db)
+        (fn []
+          (if gc?
+            (outliner-recycle/gc! conn {:now-ms (+ now-ms (* 31 24 3600 1000))})
+            (apply-ops! conn [[:recycle-delete-permanently [id]]] local-tx-meta))
+          (is (nil? (d/entity @conn ref)))
+          (is (= 1 (count (#'sync-apply/pending-txs test-repo))))
+          (is (true? (outliner-recycle/restore! remote id)))
+          (is (true? (apply-ops! remote delete {})))
+          (sync-apply/apply-remote-txs! test-repo nil @remote-txs)
+          (is (= now-ms (:logseq.property/deleted-at (d/entity @conn ref))))
+          (is (empty? (#'sync-apply/pending-txs test-repo))))))))
+
+(deftest recycle-retention-survives-rebase-of-an-offline-deletion-test
+  (doseq [cut? [false true]]
+    (let [{:keys [conn page-id child-id entry-id]} (setup-cut-recycle)
+          root-id (if cut? child-id page-id)
+          root-ref [:block/uuid root-id]
+          entry-ref [:block/uuid entry-id]
+          start 100000
+          expiry (+ start (* 31 24 3600 1000))
+          delete-op (if cut?
+                      [:delete-blocks [[child-id] {:cut? true}]]
+                      [:delete-page [page-id {}]])]
+      (with-datascript-conns conn (new-client-ops-db)
+        (fn []
+          (with-redefs [common-util/time-ms (constantly start)]
+            (apply-ops! conn [delete-op] local-tx-meta))
+          (is (= start (:logseq.property/deleted-at (d/entity @conn root-ref))))
+          (is (true? (outliner-recycle/gc! conn {:now-ms expiry})))
+          (is (nil? (d/entity @conn root-ref)))
+          (with-redefs [common-util/time-ms (constantly expiry)]
+            (#'sync-apply/apply-remote-tx! test-repo nil [[:db/add entry-ref :block/title "Remote edit"]]))
+          (is (= "Remote edit" (:block/raw-title (d/entity @conn entry-ref))))
+          (is (nil? (d/entity @conn root-ref))))))))
+
+(deftest redo-page-delete-creates-a-new-recycle-record-test
+  (let [conn (db-test/create-conn-with-blocks [{:page {:block/title "Topic"}}])
+        id (:block/uuid (ldb/get-page @conn "Topic"))
+        ref [:block/uuid id]
+        stamp #(outliner-recycle/deletion-stamp (d/entity @conn ref))]
+    (with-datascript-conns conn (new-client-ops-db)
+      (fn []
+        (with-redefs [common-util/time-ms (constantly 100000)]
+          (apply-ops! conn [[:delete-page [id {}]]] local-tx-meta)
+          (let [original (stamp)
+                tx-id (:tx-id (first (#'sync-apply/pending-txs test-repo)))]
+            (is (:applied? (sync-apply/apply-history-action! test-repo tx-id true {})))
+            (is (:applied? (sync-apply/apply-history-action! test-repo tx-id false {:redo? true})))
+            (let [[deleted-at deletion-id :as redone] (stamp)]
+              (is (= (first original) deleted-at))
+              (is (not= (second original) deletion-id))
+              (#'sync-apply/replay-canonical-outliner-op!
+               conn [:recycle-delete-permanently [id original]] nil)
+              (is (= redone (stamp))))))))))
+
 (deftest recycle-gc-rebases-over-a-title-only-edit-test
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "Topic"}}
@@ -4805,16 +4914,24 @@
         (is (seq (#'sync-apply/pending-txs test-repo)))))))
 
 (deftest replay-restore-after-a-remote-restore-keeps-the-namespace-test
-  (let [conn (db-test/create-conn-with-blocks [])
-        [_ child-uuid] (outliner-page/create! conn "Parent/Child" {:split-namespace? true})
-        child-ref [:block/uuid child-uuid]
-        parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)
-        restore-op [:restore-recycled [child-ref]]]
-    (outliner-page/delete! conn child-uuid)
-    (#'sync-apply/replay-canonical-outliner-op! conn restore-op nil)
-    (is (= parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)))
-    (#'sync-apply/replay-canonical-outliner-op! conn restore-op nil)
-    (is (= parent-id (-> (d/entity @conn child-ref) :block/parent :db/id)))))
+  (doseq [recycle-ancestor? [false true]]
+    (let [conn (db-test/create-conn-with-blocks [])
+          [_ child-uuid] (outliner-page/create! conn "Ancestor/Parent/Child" {:split-namespace? true})
+          child-ref [:block/uuid child-uuid]
+          page-parent (:block/parent (d/entity @conn child-ref))
+          parent-id (:db/id page-parent)
+          ancestor-uuid (-> page-parent :block/parent :block/uuid)
+          restore-op [:restore-recycled [child-ref]]]
+      (outliner-page/delete! conn child-uuid)
+      (when recycle-ancestor?
+        (outliner-page/delete! conn ancestor-uuid))
+      (#'sync-apply/replay-canonical-outliner-op! conn restore-op nil)
+      (#'sync-apply/replay-canonical-outliner-op! conn restore-op nil)
+      (is (false? (ldb/recycled? (d/entity @conn child-ref))))
+      (when recycle-ancestor?
+        (is (nil? (:block/parent (d/entity @conn child-ref))))
+        (outliner-recycle/restore! conn ancestor-uuid))
+      (is (= parent-id (-> (d/entity @conn child-ref) :block/parent :db/id))))))
 
 (deftest replay-recycle-delete-permanently-removes-recycled-page-test
   (testing "replay should permanently delete a recycled page subtree"
@@ -4829,7 +4946,9 @@
       (is (true? (ldb/recycled? (d/entity @conn [:block/uuid page-uuid]))))
       (is (some? (#'sync-apply/replay-canonical-outliner-op!
                   conn
-                  [:recycle-delete-permanently [[:block/uuid page-uuid]]]
+                  [:recycle-delete-permanently
+                   [[:block/uuid page-uuid]
+                    (outliner-recycle/deletion-stamp (d/entity @conn [:block/uuid page-uuid]))]]
                   nil)))
       (is (nil? (d/entity @conn [:block/uuid page-uuid])))
       (is (nil? (d/entity @conn [:block/uuid child-uuid]))))))
@@ -4850,7 +4969,9 @@
       (is (true? (ldb/recycled? (d/entity @conn [:block/uuid parent-uuid]))))
       (is (some? (#'sync-apply/replay-canonical-outliner-op!
                   conn
-                  [:recycle-delete-permanently [[:block/uuid parent-uuid]]]
+                  [:recycle-delete-permanently
+                   [[:block/uuid parent-uuid]
+                    (outliner-recycle/deletion-stamp (d/entity @conn [:block/uuid parent-uuid]))]]
                   nil)))
       (is (nil? (d/entity @conn [:block/uuid parent-uuid])))
       (is (nil? (d/entity @conn [:block/uuid child-uuid]))))))
@@ -4862,7 +4983,7 @@
           missing-uuid (random-uuid)]
       (is (nil? (#'sync-apply/replay-canonical-outliner-op!
                  conn
-                 [:recycle-delete-permanently [[:block/uuid missing-uuid]]]
+                 [:recycle-delete-permanently [[:block/uuid missing-uuid] [100000 (str (random-uuid))]]]
                  nil))))))
 
 (deftest apply-history-action-replays-set-block-property-from-tx-data-with-raw-uuid-id-test

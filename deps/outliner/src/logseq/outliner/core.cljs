@@ -1499,7 +1499,8 @@
   |--------|-------------|
   | `:cut?` | Recycle selections containing assets so existing references survive the move. |"
   [db blocks {:keys [cut? skip-ref-title-rewrite?] :as opts}]
-  (let [top-level-blocks (filter-top-level-blocks db blocks delete-covers-selected-ancestor?)
+  (let [blocks (if cut? (remove outliner-recycle/deletion-stamp blocks) blocks)
+        top-level-blocks (filter-top-level-blocks db blocks delete-covers-selected-ancestor?)
         non-consecutive? (and (> (count top-level-blocks) 1) (seq (ldb/get-non-consecutive-blocks db top-level-blocks)))
         top-level-blocks* (get-top-level-blocks top-level-blocks non-consecutive?)
         top-level-blocks (remove outliner-validate/built-in-entity? top-level-blocks*)
@@ -1868,7 +1869,9 @@
           (delete-blocks @conn blocks opts))]
   (defn delete-blocks!
     [conn blocks opts]
-    (op-transact! :delete-blocks f conn blocks opts)))
+    (op-transact! :delete-blocks f conn blocks
+                  (cond-> opts
+                    (:cut? opts) outliner-recycle/deletion-options))))
 
 (defn move-blocks!
   [conn blocks target-block opts]
