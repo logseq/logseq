@@ -207,6 +207,23 @@ theorem notification_without_digest_clears_previous_revision
     publishDigest current cached observed none = none := by
   simp [publishDigest, changed]
 
+/- A reference's numeric entity ID is scoped to one replica. The journal
+   must carry the target's identity, even for refs defined only in schema. -/
+def replayReference (usesSchema : Bool) (sourceEid target : Nat)
+    (uuidAt : Nat → Option Nat) (eidOf : Nat → Nat) : Option Nat :=
+  uuidAt (if usesSchema then eidOf target else sourceEid)
+
+theorem legacy_reference_can_lose_the_target_at_the_same_cursor :
+    let uuidAt := fun eid => if eid = 3 then some 11 else none
+    replayReference false 2 11 uuidAt (fun _ => 3) = none ∧
+      replayReference true 2 11 uuidAt (fun _ => 3) = some 11 := by decide
+
+theorem portable_reference_preserves_the_checksum_input
+    (sourceEid target : Nat) (uuidAt : Nat → Option Nat) (eidOf : Nat → Nat)
+    (resolves : uuidAt (eidOf target) = some target) :
+    replayReference true sourceEid target uuidAt eidOf = some target := by
+  simpa [replayReference] using resolves
+
 #print axioms confirmed_prefix_checksum
 #print axioms noop_preserves_checksum
 

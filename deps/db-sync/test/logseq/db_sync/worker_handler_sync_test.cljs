@@ -1684,6 +1684,38 @@
   (with-redefs [ws/broadcast! (fn [& _] nil)]
     (sync-handler/handle-tx-batch! self nil entries t-before)))
 
+(deftest journal-replays-built-in-refs-on-a-replica-with-different-eids-test
+  (doseq [encrypted? [false true]]
+    (testing (str "encrypted? " encrypted?)
+      (with-memory-sql
+        (fn [sql]
+          (let [conn (storage/open-conn sql)
+                self #js {:sql sql :conn conn :schema-ready true}
+                replica (d/create-conn db-schema/schema)
+                page (random-uuid)
+                block (random-uuid)
+                mode {:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value encrypted?}
+                entry {:tx-id (random-uuid) :outliner-op :insert-blocks
+                       :tx (protocol/tx->transit
+                            [{:db/id -1 :block/uuid page :block/name "sync-page" :block/title "Page"}
+                             {:block/uuid block :block/title "Block" :block/order "a0"
+                              :block/page -1 :block/parent -1 :block/created-at 1}])}]
+            (d/transact! conn [mode] {:db-sync/skip-tx-log? true})
+            (d/transact! replica [mode {:db/ident :local-only/eid}])
+            (is (nil? (d/entity @conn :block/parent)))
+            (is (= "tx/batch/ok" (:type (apply-batch-with-t! self 0 [entry]))))
+            (let [rows (storage/fetch-tx-since sql 0)
+                  get-page-id (fn [db] (:db/id (d/entity db [:block/uuid page])))]
+              (is (= [1] (mapv :t rows)))
+              (d/transact! replica (protocol/transit->tx (:tx (first rows))))
+              (is (not= (get-page-id @conn) (get-page-id @replica)))
+              (let [replayed (d/entity @replica [:block/uuid block])]
+                (is (= page (get-in replayed [:block/parent :block/uuid])))
+                (is (= page (get-in replayed [:block/page :block/uuid])))
+                (is (= 1 (:block/created-at replayed))))
+              (is (= (storage/get-checksum sql)
+                     (sync-checksum/recompute-checksum @replica))))))))))
+
 (defn- assert-server-checksum-step!
   [sql conn prev-t prev-checksum response label]
   (let [stored-checksum (storage/get-checksum sql)
