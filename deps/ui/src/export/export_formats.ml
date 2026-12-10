@@ -133,6 +133,32 @@ let esc_attr b s =
 
 let pad b n = Buffer.add_string b (String.make (2 * n) ' ')
 
+let escaped s pos =
+  let rec count i acc =
+    if i >= 0 && s.[i] = '\\' then count (i - 1) (acc + 1) else acc
+  in
+  (count (pos - 1) 0 land 1) = 1
+
+let inline_math_close s pos =
+  let n = String.length s in
+  if
+    pos + 2 < n && s.[pos] = '$' && s.[pos + 1] <> '$'
+    && s.[pos + 1] <> ' ' && not (escaped s pos)
+  then begin
+    let rec close i =
+      if i >= n then -1
+      else if
+        s.[i] = '$' && not (escaped s i)
+        && (i + 1 >= n || s.[i + 1] <> '$')
+        && (i = pos + 1 || s.[i - 1] <> '$')
+      then i
+      else close (i + 1)
+    in
+    let close = close (pos + 1) in
+    if close > pos + 1 && s.[close - 1] <> ' ' then close else -1
+  end
+  else -1
+
 (* mldoc serializes inline footnote references as [name] in OPML, while
    preserving the source caret in a leading footnote definition. *)
 let opml_inline definitions s =
@@ -153,6 +179,23 @@ let opml_inline definitions s =
     let rec len j = if j < n && s.[j] = '`' then len (j + 1) else j - i in
     len i
   in
+  let ensure_math_space () =
+    if
+      Buffer.length b > 0
+      && Buffer.nth b (Buffer.length b - 1) <> ' '
+    then Buffer.add_char b ' '
+  in
+  let skip_spaces i =
+    let rec scan j = if j < n && s.[j] = ' ' then scan (j + 1) else j in
+    scan i
+  in
+  let emit_math pos =
+    let close = inline_math_close s pos in
+    ensure_math_space ();
+    Buffer.add_substring b s pos (close - pos + 1);
+    Buffer.add_char b ' ';
+    skip_spaces (close + 1)
+  in
   let rec emit i =
     if i < n then begin
       if s.[i] = '`' then begin
@@ -161,6 +204,17 @@ let opml_inline definitions s =
         else if run = !code_delimiter then code_delimiter := 0;
         Buffer.add_substring b s i run;
         emit (i + run)
+      end
+      else if !code_delimiter = 0 && inline_math_close s i >= 0 then
+        emit (emit_math i)
+      else if s.[i] = ' ' then begin
+        let next = skip_spaces i in
+        if !code_delimiter = 0 && inline_math_close s next >= 0 then
+          emit (emit_math next)
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
       end
       else if
         !code_delimiter = 0
@@ -283,6 +337,7 @@ let inline_html s =
       || wrapped_start_at "**" "**" i || wrapped_start_at "__" "__" i
       || wrapped_start_at "~~" "~~" i || wrapped_start_at "++" "++" i
       || wrapped_start_at "^^" "^^" i || wrapped_start_at "$$" "$$" i
+      || inline_math_close s i >= 0
       || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
       || wrapped_start_at "^{" "}" i || wrapped_start_at "`" "`" i
       || wrapped_start_at "*" "*" i || wrapped_start_at "_" "_" i
@@ -325,6 +380,14 @@ let inline_html s =
               Buffer.add_string b "<span>$$";
               esc inner;
               Buffer.add_string b "$$</span>")
+        else if inline_math_close s i >= 0 then begin
+          let close = inline_math_close s i in
+          Buffer.add_string b "<span>$";
+          esc_text b (String.sub s (i + 1) (close - i - 1));
+          Buffer.add_string b "$</span>";
+          continue (close + 1);
+          true
+        end
         else if has "`" i then raw_tag "`" "`" "<code>" "</code>"
         else if has "**" i then raw_tag "**" "**" "<b>" "</b>"
         else if has "__" i then raw_tag "__" "__" "<b>" "</b>"
