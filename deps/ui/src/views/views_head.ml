@@ -636,7 +636,7 @@ let groupable_columns inst =
   then (Views_table.page_column ()) :: cols
   else cols
 
-let gallery_custom_size inst view : t = Lui_elements.scoped (fun ctx ->
+let gallery_custom_size inst view cancel_persist_ref : t = Lui_elements.scoped (fun ctx ->
   let width, height = Wr.gallery_dimensions view in
   let width = Signal.state ctx.Lui_ui.ui_scheduler width in
   let height = Signal.state ctx.Lui_ui.ui_scheduler height in
@@ -651,8 +651,25 @@ let gallery_custom_size inst view : t = Lui_elements.scoped (fun ctx ->
         (Signal.get_state width) (Signal.get_state height)
         (fun () -> refresh inst)
   in
-  let persist_debounced = Ui_services.timers_debounce 300 in
-  let schedule_persist () = persist_debounced persist in
+  let pending_persist = ref None in
+  let cancel_persist () =
+    match !pending_persist with
+    | Some timer ->
+        Ui_services.timers_clear_timeout timer;
+        pending_persist := None
+    | None -> ()
+  in
+  cancel_persist_ref := cancel_persist;
+  let schedule_persist () =
+    cancel_persist ();
+    pending_persist :=
+      Some
+        (Ui_services.timers_timeout
+           (fun () ->
+             pending_persist := None;
+             persist ())
+           300)
+  in
   let slider_row label draft =
     column ~gap:8
       [ row ~main:`space_between ~cross:`center ~gap:12
@@ -695,6 +712,7 @@ let gallery_menu_items inst =
     let display_selection = ref display in
     let after () = if current () then refresh inst in
     let size = Option.bind s.V.view_ent (fun view -> view.Wr.vgallery_size) in
+    let cancel_custom_size_persist = ref (fun () -> ()) in
     [ P.MSub (I.t "view.gallery/display-properties",
         List.map (fun c -> P.MCheck (c.V.c_name, List.mem c.V.c_id display,
           fun checked ->
@@ -714,12 +732,14 @@ let gallery_menu_items inst =
                   ~current:(request_current inst.V.gallery_asset_request) after)) cover_columns) ])
     @ [ P.MSub (I.t "view.gallery/card-size",
         [ P.MCheckGroup ("gallery-card-size", I.t "view.gallery/default-size", size = None || size = Some "default",
-            fun checked -> if checked then
-              Views_db.set_gallery_card_size s.V.view_uuid "default" after)
+            fun checked -> if checked then begin
+              !cancel_custom_size_persist ();
+              Views_db.set_gallery_card_size s.V.view_uuid "default" after end)
         ; P.MCheckGroup ("gallery-card-size", I.t "view.gallery/compact-size", size = Some "compact",
-            fun checked -> if checked then
-              Views_db.set_gallery_card_size s.V.view_uuid "compact" after)
-        ; P.MCustom (gallery_custom_size inst s.V.view_ent) ]) ]
+            fun checked -> if checked then begin
+              !cancel_custom_size_persist ();
+              Views_db.set_gallery_card_size s.V.view_uuid "compact" after end)
+        ; P.MCustom (gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
 
 let rec show_more_menu inst =
   match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with
