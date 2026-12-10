@@ -1329,7 +1329,7 @@ let () =
       ignore (Datascript.transact_conn_string conn
         "[{:db/ident :logseq.kv/graph-remote? :kv/value true}
           {:db/ident :logseq.kv/graph-initial-schema-version :kv/value {:major 65 :minor 27}}]");
-      Endpoint_lifecycle.maybe_enqueue_built_in_sync_repair repo conn None true;
+      Endpoint_lifecycle.maybe_enqueue_built_in_sync_repair repo conn true;
       check "graphs created before 65.28 still queue the built-in repair"
         (Sync_client_op.get_pending_local_tx_ids repo () = [Endpoint_lifecycle.built_in_sync_repair_tx_id]))
 

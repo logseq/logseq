@@ -17929,6 +17929,81 @@ let with_open_cloud_bootstrap_repo repo opts f =
   Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
     ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
 
+let test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let page = fresh_uuid () in
+      let graph_id = fresh_uuid () in
+      let old_title = "Journal before schema upgrade" in
+      let title db =
+        Option.bind (ent_by_block_uuid db page) (fun e -> Ldb.string_value e "block/title") in
+      let confirmed_db () = Conn.db (Option.get (Sync_state.server_conn repo)) in
+      let day = 20241216 in
+      let checksum, repaired_title =
+        with_open_cloud_bootstrap_repo repo [] (fun conn ->
+            page_create conn old_title ~uuid:page ();
+            let page_ref = Wire.Array [ kw "block/uuid"; Wire.Uuid page ] in
+            let ident key = Wire.Array [ kw "db/ident"; kw key ] in
+            ignore (Db_transact.transact conn
+                      [ db_add page_ref "block/journal-day" (Wire.Int day)
+                      ; db_add page_ref "block/tags" (ident "logseq.class/Journal")
+                      ; db_add (ident "logseq.kv/schema-version") "kv/value"
+                          (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 37 ]) ]
+                      [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+            Sync_upload.set_graph_sync_metadata repo graph_id e2ee;
+            Sync_client_op.update_graph_uuid repo (Some graph_id);
+            Sync_client_op.update_local_tx repo 1;
+            ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo
+                      (Sync_client_op.get_pending_local_tx_ids repo ()));
+            Sync_client_op.mark_pending_unapply_done repo;
+            let db = Conn.db conn in
+            check "the persisted journal has the old title" (title db = Some old_title);
+            (Db_sync_checksum.recompute_checksum db,
+             Ldb.journal_title_of_day day (Ldb.journal_title_format db)))
+      in
+      let migration_ids = with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "the server cursor remains at the old journal position"
+            (Sync_client_op.get_local_tx repo = Some 1);
+          check "the migration has not changed the confirmed journal title"
+            (title (confirmed_db ()) = Some old_title);
+          check "the checksum still covers the old journal position"
+            (Sync_client_op.get_local_checksum repo = Some checksum);
+          check "the local journal already shows the repaired title"
+            (title (Conn.db display) = Some repaired_title);
+          let ids = Sync_client_op.get_pending_local_tx_ids repo () in
+          check "the migration is queued for upload" (ids <> []);
+          ids)
+      in
+      with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "reopening still leaves the confirmed journal intact"
+            (title (confirmed_db ()) = Some old_title);
+          check "reopening replays the migration into the display"
+            (title (Conn.db display) = Some repaired_title);
+          check "reopening does not enqueue another migration"
+            (Sync_client_op.get_pending_local_tx_ids repo () = migration_ids);
+          let uploads, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo (Some display)
+              (Sync_client_op.get_pending_tx_rows repo ()) in
+          check "all migration entries can be uploaded"
+            (dropped = [] && List.map (str_field "tx-id") uploads = migration_ids);
+          let rows = List.mapi (fun index entry ->
+              Cljs_map.assoc entry "t" (Wire.Int (index + 2))) uploads in
+          let last = 1 + List.length rows in
+          let client = mk_client ~repo ~graph_id:(Some graph_id) () in
+          let journal = Sync_replay.journal_target repo client ~first:1 ~last in
+          await_unit (Sync_replay.apply_remote_txs ~journal repo client rows);
+          check "the journal acknowledges the pending migration"
+            (Sync_client_op.get_pending_local_tx_ids repo () = []);
+          check "the cursor advances to the confirmed migration"
+            (Sync_client_op.get_local_tx repo = Some last);
+          check "the confirmed checksum describes the migrated graph"
+            (Sync_client_op.get_local_checksum repo =
+             Some (Db_sync_checksum.recompute_checksum (confirmed_db ()))));
+      with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "the acknowledged title survives reopen"
+            (title (confirmed_db ()) = Some repaired_title
+             && title (Conn.db display) = Some repaired_title);
+          check "the acknowledged migration remains settled"
+            (Sync_client_op.get_pending_local_tx_ids repo () = [])))
+
 let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
   with_cloud_bootstrap_repo (fun repo ->
       let with_open opts f = with_open_cloud_bootstrap_repo repo opts f in
@@ -19275,6 +19350,10 @@ let () =
             (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:true)
         ; Alcotest.test_case "reopen a new cloud graph with its bootstrap still queued" `Quick
             test_reopen_a_new_cloud_graph_with_a_pending_bootstrap
+        ; Alcotest.test_case "reopen keeps a plaintext migration out of the confirmed graph" `Quick
+            (test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee:false)
+        ; Alcotest.test_case "reopen keeps an encrypted migration out of the confirmed graph" `Quick
+            (test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee:true)
         ; Alcotest.test_case "reopen restores a bootstrap after the outbox write failed" `Quick
             test_reopen_after_bootstrap_enqueue_fails
         ; Alcotest.test_case "reopen deduplicates bootstrap when clearing its intent failed" `Quick

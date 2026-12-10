@@ -1386,23 +1386,31 @@ let replay_pending_entry receipts repo (conn : conn)
           List.map (resolve_temp_id ~replay_created db) tx_data
           |> drop_cycle_parent_edges db
         in
-        ignore
-          (Db_transact.transact conn tx_data
-             [ ( "outliner-op"
-               , match local_tx.outliner_op with
-                 | Some o -> Keyword o
-                 | None -> Nil )
-             ; (* recorded tx-data already carries the original tx's
-                  pipeline effects — skip re-running them *)
-                "db-sync/replayed-tx-data?", Bool true ])
+        let migration_flags =
+          match local_tx.outliner_op with
+          | Some "db-migrate" -> Sync_apply.migration_tx_flags
+          | _ -> []
+        in
+        let tx_meta =
+          [ ( "outliner-op"
+            , match local_tx.outliner_op with
+              | Some op -> Keyword op
+              | None -> Nil )
+          ; "db-sync/replayed-tx-data?", Bool true ]
+          @ migration_flags
+        in
+        ignore (Db_transact.transact conn tx_data tx_meta)
   | [] -> ()
 
 (* Replays the pending queue verbatim, in order. An entry that can't
    land whole on the current base defers — it stays pending and the
    upload-time rebase pass decides whether its ops still produce a tx.
    Nothing here marks entries failed, so a single pass suffices. *)
-let replay_pending_txs ?receipts repo (conn : conn) : unit =
-  let pending = pending_tx_rows repo () in
+let replay_pending_txs ?receipts ?tx_ids repo (conn : conn) : unit =
+  let pending =
+    match tx_ids with
+    | Some ids -> Sync_client_op.get_pending_tx_rows_in repo ids
+    | None -> pending_tx_rows repo () in
   Sync_state.replayed_pending_count :=
     !Sync_state.replayed_pending_count + List.length pending;
   if pending <> [] then begin
@@ -2270,7 +2278,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
    drive checksum and the synthesized jump report explicitly.
    ~unapply_pending:false is for the initial-upload split: the snapshot
    includes the current pending content, so those forward datoms stay. *)
-let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
+let split_off_server_if_remote ?(unapply_pending = true) ?(listen = true) repo : unit =
   match Worker_state.datascript_conn repo with
   | None -> ()
   | Some conn ->
@@ -2305,7 +2313,7 @@ let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
            if unapply_pending then unapply_persisted_pending_txs repo conn;
            let display = display_conn_from_server (Conn.db conn) in
            Worker_state.set_datascript_conn repo display;
-           Db_listener.listen_db_changes repo display;
+           if listen then Db_listener.listen_db_changes repo display;
            if had_pipeline then Outliner_db_pipeline.add_listener display;
            replay_pending_txs repo display
          with exn ->
@@ -2789,9 +2797,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
            then [ "with-local-changes?", Bool true ]
            else [ "without-local-changes?", Bool true ])
         @ (if db_migrate then
-             [ "db-migrate?", Bool true
-             ; "outliner-op", Keyword "db-migrate"
-             ; "skip-validate-db?", Bool true ]
+             ("outliner-op", Keyword "db-migrate") :: Sync_apply.migration_tx_flags
            else [])
       in
       let remote_tx_results = ref [] in

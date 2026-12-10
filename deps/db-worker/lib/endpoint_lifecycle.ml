@@ -263,7 +263,7 @@ let built_in_sync_repair_tx_data () : Wire.t list =
     items
 
 (* cljs db-core/enqueue-built-in-sync-repair! *)
-let enqueue_built_in_sync_repair repo =
+let enqueue_built_in_sync_repair repo conn =
   match Sync_client_op.get_local_tx_entry repo built_in_sync_repair_tx_id with
   | Some _ -> ()
   | None ->
@@ -278,12 +278,13 @@ let enqueue_built_in_sync_repair repo =
           ~reversed_tx_data:(Wire.Array []) ()
       in
       if result.Sync_client_op.should_inc_pending then
-        Sync_client_op.adjust_pending_local_tx_count repo 1
+        Sync_client_op.adjust_pending_local_tx_count repo 1;
+      if Sync_state.server_conn repo <> None then
+        Sync_replay.replay_pending_txs ~tx_ids:[ built_in_sync_repair_tx_id ] repo conn
 
 (* cljs db-core/maybe-enqueue-built-in-sync-repair! *)
-let maybe_enqueue_built_in_sync_repair repo conn migrate_result
-    initial_data_exists =
-  if migrate_result = None && initial_data_exists then begin
+let maybe_enqueue_built_in_sync_repair repo conn initial_data_exists =
+  if initial_data_exists then begin
     let db = Datascript.db conn in
     match Ldb.get_key_value db "logseq.kv/graph-remote?" with
     | Some (Datascript.Bool true) ->
@@ -299,7 +300,7 @@ let maybe_enqueue_built_in_sync_repair repo conn migrate_result
                    { Db_schema.sv_major = 65; sv_minor = Some 28 } < 0
                with Invalid_argument _ | Failure _ -> true)
         in
-        if needs_repair then enqueue_built_in_sync_repair repo
+        if needs_repair then enqueue_built_in_sync_repair repo conn
     | _ -> ()
   end
 
@@ -510,21 +511,6 @@ let initialize_db ~ensure_open ~before_restore args =
                 Also support creating a remote graph from an existing or imported graph. *)
              (if creating_remote_graph && Sync_client_op.get_local_tx repo = None
               then Sync_client_op.update_local_tx repo 0);
-             (* cljs (when-not sync-download-graph?
-                (let [migrate-result (db-migrate/migrate conn)] ...)
-                (transaction-handler/maybe-run-recycle-gc! conn)) — both
-                gated: a sync-download open hands an empty conn to the
-                importer, and the recycle-gc upsert would allocate eid 1
-                before the imported datoms arrive. *)
-             (if not sync_download then begin
-                (match Db_migrate.migrate conn with
-                 | Some result ->
-                     handle_migrate_result_local_txs repo result
-                 | None ->
-                     maybe_enqueue_built_in_sync_repair repo conn None
-                       initial_data_exists);
-                ()
-              end);
              (* cljs (when initial-tx-report (db-sync/handle-local-tx! repo
                 initial-tx-report)). *)
              Option.iter (Sync_apply.handle_local_tx repo) initial_tx_report;
@@ -532,18 +518,19 @@ let initialize_db ~ensure_open ~before_restore args =
                 stays the server conn for remote graphs (checksums track
                 confirmed state) *)
              Sync_client.reconcile_local_checksum repo conn;
-             (* remote graphs split here: conn becomes the server conn
-                (confirmed state only); datascript_conn becomes the
-                storage-less display projection replaying pending ops. *)
-             Sync_replay.split_off_server_if_remote repo;
-             (if not sync_download then Endpoint_transaction.maybe_run_recycle_gc repo);
-             (* the split helper already moved the listener onto the
-                display conn when it swapped; only a non-remote conn
-                still needs it attached here *)
-             (if Sync_state.server_conn repo = None then
-                Db_listener.listen_db_changes repo conn);
+             (* Run local migrations on the display projection and enqueue the
+                reports before attaching its normal transaction listener. *)
+             Sync_replay.split_off_server_if_remote ~listen:false repo;
              match Worker_state.datascript_conn repo with
              | Some conn ->
+                 (* Sync downloads open an empty store for the snapshot importer. *)
+                 (if not sync_download then begin
+                    (match Db_migrate.migrate conn with
+                     | Some result -> handle_migrate_result_local_txs repo result
+                     | None -> maybe_enqueue_built_in_sync_repair repo conn initial_data_exists);
+                    Endpoint_transaction.maybe_run_recycle_gc repo
+                  end);
+                 Db_listener.listen_db_changes repo conn;
                  Db_worker_effect.pure
                    (Wire.Map
                       [

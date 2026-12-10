@@ -370,6 +370,9 @@ let tx_meta_outliner_op (tx_meta : tx_meta) : value option =
       | Some (Bool true) -> Some (Keyword "db-migrate")
       | _ -> None)
 
+let migration_tx_flags : tx_meta =
+  [ "db-migrate?", Bool true; "skip-validate-db?", Bool true ]
+
 let apply_tx_meta (remote_tx : Wire.t) : tx_meta =
   let outliner_op =
     match Wire.get "outliner-op" remote_tx with
@@ -388,9 +391,7 @@ let apply_tx_meta (remote_tx : Wire.t) : tx_meta =
     | None -> base
   in
   match outliner_op with
-  | Some "db-migrate" ->
-      with_op
-      @ [ "db-migrate?", Bool true; "skip-validate-db?", Bool true ]
+  | Some "db-migrate" -> with_op @ migration_tx_flags
   | _ -> with_op
 
 let perf_time_ms () = Time.monotonic_now ()
