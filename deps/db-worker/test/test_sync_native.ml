@@ -883,6 +883,59 @@ let () =
         ~finally:clear_sync_hooks)
     [ "1"; "-1" ]
 
+let () =
+  let repo = "snapshot-checksum-replacement" in
+  let graph_id = fresh_uuid () in
+  let download_headers = ref [ "x-snapshot-t", "12"; "x-snapshot-checksum", "0000000000000001" ] in
+  Sync_deps.fetch_json :=
+    Some (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+      Db_worker_effect.pure
+        (Wire.Map [ kw "t", Wire.Int 11
+                  ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+  Sync_deps.http_send_stream :=
+    Some (fun _req on_response -> on_response 200 !download_headers (read_blank_snapshot ()));
+  Fun.protect
+    ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo; clear_sync_hooks ())
+    (fun () ->
+       set_sync_config "https://sync.example.test";
+       set_auth_token ();
+       ignore (await (Endpoint_lifecycle.create_or_open_db
+         [ Wire.String repo
+         ; Wire.kw_map [ "creating-remote-graph?", Wire.Bool true
+                       ; "close-other-db?", Wire.Bool false ] ]));
+       let old_graph = Worker_state.datascript_conn repo in
+       let pending = Sync_client_op.get_pending_local_tx_ids repo () in
+       let error = await_error (Sync_download.download_graph_by_id repo graph_id false) in
+       check "a complete snapshot with the wrong checksum is rejected"
+         (Wire.get "error-message" (Sync_util.ex_data error) = Some (Wire.String "snapshot checksum mismatch"));
+       check "a rejected snapshot preserves the graph and its outbox"
+         (Option.equal ( == ) old_graph (Worker_state.datascript_conn repo)
+          && pending <> [] && pending = Sync_client_op.get_pending_local_tx_ids repo ()
+          && Sync_client_op.get_local_tx repo = Some 0);
+       List.iter (fun headers ->
+           download_headers := headers;
+           let error = await_error (Sync_download.download_graph_by_id repo graph_id false) in
+           check "an invalid or unbound snapshot checksum is rejected before replacing the graph"
+             (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "fetch-snapshot-stream")
+              && Option.equal ( == ) old_graph (Worker_state.datascript_conn repo)
+              && pending = Sync_client_op.get_pending_local_tx_ids repo ()))
+         [ [ "x-snapshot-t", "12"; "x-snapshot-checksum", "not hex" ]
+         ; [ "x-snapshot-checksum", "0000000000000000" ] ];
+       download_headers := [ "x-snapshot-t", "12"; "x-snapshot-checksum", "0000000000000000" ];
+       let result = await (Sync_download.download_graph_by_id repo graph_id false) in
+       check "an accepted checksum covers the position from the stream"
+         (Wire.get "remote-tx" result = Some (Wire.Int 12)
+          && Sync_client_op.get_local_tx repo = Some 12
+          && Sync_client_op.get_local_checksum repo = Some "0000000000000000"
+          && Sync_client_op.get_local_checksum_covered_tx repo =
+             Option.map (fun conn -> (Conn.db conn).max_tx) (Worker_state.datascript_conn repo));
+       Endpoint_lifecycle.close_db_aux repo;
+       ignore (await (Endpoint_lifecycle.create_or_open_db
+         [ Wire.String repo; Wire.kw_map [ "close-other-db?", Wire.Bool false ] ]));
+       check "reopening retains the verified checksum and journal position"
+         (Sync_client_op.get_local_tx repo = Some 12
+          && Sync_client_op.get_local_checksum repo = Some "0000000000000000"))
+
 (* ---- assets_test.cljs ---- *)
 
 let () =

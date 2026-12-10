@@ -217,7 +217,17 @@ let rewind_local_tx repo ~applied =
 let journal_generation repo =
   Option.value (get_meta (store repo) "journal-generation") ~default:""
 
-let install_snapshot_checkpoint repo ~graph_id ~generation ~t =
+let checksum_format = "2"
+
+let write_local_checksum db checksum covered_tx =
+  run db
+    "insert into sync_meta (key, value) values (?, ?), (?, ?), (?, ?)
+     on conflict(key) do update set value = excluded.value"
+    [ text "db-sync/checksum"; text checksum
+    ; text "db-sync/checksum-covered-tx"; text (string_of_int covered_tx)
+    ; text "db-sync/checksum-format"; text checksum_format ]
+
+let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum =
   let db = store repo in
   (* Keep the successful replacement's outbox reset recoverable. If the
      graph's install marker survives this commit, reopening must not wipe
@@ -231,7 +241,9 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t =
             run db "delete from sync_meta" [];
             set_meta db "graph-uuid" graph_id;
             set_meta db "journal-generation" generation;
-            set_meta db "local-tx" (string_of_int t)));
+            set_meta db "local-tx" (string_of_int t);
+            Option.iter (fun (checksum, covered_tx) ->
+                write_local_checksum db checksum covered_tx) verified_checksum));
   Worker_state.drop_pending_local_tx_count repo
 
 let reset_local_tx_state db generation =
@@ -250,18 +262,11 @@ let reset_local_tx repo =
    to the client-ops sqlite file, separate from the graph store, so
    process death between the two writes leaves it stale; the covered
    commit lets graph open detect that and recompute. *)
-let checksum_format = "2"
-
 let has_current_checksum_format repo =
   get_meta (store repo) "db-sync/checksum-format" = Some checksum_format
 
 let update_local_checksum repo checksum covered_tx =
-  run (store repo)
-    "insert into sync_meta (key, value) values (?, ?), (?, ?), (?, ?)
-     on conflict(key) do update set value = excluded.value"
-    [ text "db-sync/checksum"; text checksum
-    ; text "db-sync/checksum-covered-tx"; text (string_of_int covered_tx)
-    ; text "db-sync/checksum-format"; text checksum_format ]
+  write_local_checksum (store repo) checksum covered_tx
 
 let get_local_checksum repo = get_meta (store repo) "db-sync/checksum"
 

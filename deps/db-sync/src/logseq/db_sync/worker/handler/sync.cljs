@@ -963,9 +963,11 @@
       (p/let [ready? (<ready-for-sync? self graph-id)]
         (if-not ready?
           (http/error-response "graph not ready" 409)
+          ;; The digest, journal head and pinned index are read in one turn.
           (let [t (t-now self)
                 _ (maybe-collect-index-rows! self t)
                 {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
+                checksum (storage/get-checksum (.-sql self))
                 gzip? (and (snapshot-stream-gzip-enabled? self)
                            (exists? js/CompressionStream))
                 stream (cond-> (snapshot-export-stream self snapshot-index)
@@ -974,7 +976,9 @@
                 row-count (+ (count metadata-rows) (count node-addresses))
                 headers (cond-> {"content-type" snapshot-content-type}
                           gzip?
-                          (assoc "content-encoding" snapshot-content-encoding))]
+                          (assoc "content-encoding" snapshot-content-encoding)
+                          checksum
+                          (assoc "x-snapshot-checksum" checksum))]
             (js/Response. stream
                           #js {:status 200
                                :headers (js/Object.assign

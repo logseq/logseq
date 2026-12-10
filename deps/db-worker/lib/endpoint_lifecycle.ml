@@ -391,10 +391,11 @@ let initialize_db ~ensure_open ~before_restore args =
            ignore (Endpoint_search.get_search_db repo);
            let finish () : Wire.t Db_worker_effect.t =
              Graph_store.create_kvs_table db;
-             Option.iter (fun install -> install db) before_restore;
+             let verified_checksum = Option.bind before_restore (fun install -> install db) in
              (match Sync_journal_store.pending_snapshot_install db with
               | Some (graph_id, generation, t) ->
-                  Sync_client_op.install_snapshot_checkpoint repo ~graph_id ~generation ~t;
+                  Sync_client_op.install_snapshot_checkpoint repo ~graph_id ~generation ~t
+                    ~verified_checksum;
                   Option.iter Search_index.truncate_table
                     (Worker_state.sqlite_conn_of repo Worker_state.Search);
                   Search_index.truncate_vector_index (Worker_state.vector_index repo);

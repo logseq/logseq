@@ -16650,6 +16650,7 @@ let with_cloud_bootstrap_repo f =
           remove_tree directory))
 
 let open_cloud_bootstrap_repo ?before_restore repo opts =
+  let before_restore = Option.map (fun inject db -> inject db; None) before_restore in
   Endpoint_lifecycle.create_or_open_db ?before_restore
     [ Wire.String repo; Wire.kw_map (("close-other-db?", Wire.Bool false) :: opts) ]
 

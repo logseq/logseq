@@ -168,6 +168,34 @@ theorem mode_repair_can_only_install_its_captured_digest (captured current : Rep
   · exact ⟨by assumption, Option.some.inj committed⟩
   · cases committed
 
+/- The metadata request can precede a new write. The stream binds its
+   pinned image's digest to its own journal position. -/
+structure LocalSnapshot where
+  head : Nat
+  graphDigest : Digest
+  outbox : List Nat
+
+def acceptSnapshot (checkStream : Bool) (before : LocalSnapshot)
+    (streamHead : Nat) (advertised rebuilt : Digest) : LocalSnapshot :=
+  if !checkStream || advertised == rebuilt then
+    ⟨streamHead, rebuilt, []⟩
+  else before
+
+theorem legacy_snapshot_can_claim_an_unverified_head :
+    let installed := acceptSnapshot false ⟨0, (0, 0), [1]⟩ 2 (1, 0) (0, 0)
+    installed.head = 2 ∧ installed.graphDigest ≠ (1, 0) := by decide
+
+theorem mismatched_snapshot_keeps_the_graph_cursor_and_outbox
+    (before : LocalSnapshot) (streamHead : Nat) (advertised rebuilt : Digest) (h : advertised ≠ rebuilt) :
+    acceptSnapshot true before streamHead advertised rebuilt = before := by
+  simp [acceptSnapshot, h]
+
+theorem verified_snapshot_uses_its_bound_head
+    (before : LocalSnapshot) (streamHead : Nat) (checksum : Digest) :
+    let installed := acceptSnapshot true before streamHead checksum checksum
+    installed.head = streamHead ∧ installed.graphDigest = checksum := by
+  simp [acceptSnapshot]
+
 def publishDigest (current : Nat) (cached : Option Digest) (observed : Nat)
     (incoming : Option Digest) : Option Digest :=
   match incoming with

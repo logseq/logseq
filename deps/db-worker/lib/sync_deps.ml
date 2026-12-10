@@ -193,7 +193,9 @@ let create_or_open_db :
     (string -> Wire.t -> Wire.t Db_worker_effect.t) option ref =
   ref None
 
-let open_snapshot : (string -> (Sqlite.db -> unit) -> Wire.t Db_worker_effect.t) option ref =
+(* An install can return the verified checksum and the DataScript commit it covers. *)
+let open_snapshot :
+    (string -> (Sqlite.db -> (string * int) option) -> Wire.t Db_worker_effect.t) option ref =
   ref None
 
 (* thread-api/db-sync-rehydrate-large-titles : repo graph-id -> unit *)

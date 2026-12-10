@@ -559,7 +559,17 @@ let build_downloaded_graph graph_id graph_e2ee aes_key rows_db target_db =
   replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
   Worker_db_fix.heal_instant_values conn;
   set_graph_sync_metadata conn graph_id graph_e2ee;
-  Db_worker_effect.pure ()
+  Db_worker_effect.pure (Conn.db conn)
+
+let verify_snapshot_checksum db expected =
+  Option.map (fun expected ->
+      let actual = Db_sync_checksum.recompute_checksum db in
+      if actual <> expected then
+        raise (Sync_util.ex_info "snapshot checksum mismatch"
+                 [ Wire.Keyword "expected-checksum", Wire.String expected
+                 ; Wire.Keyword "actual-checksum", Wire.String actual ]);
+      actual, db.max_tx)
+    expected
 
 let rtc_download_log payload =
   Sync_log_and_state.add_rtc_log "rtc.log/download" payload
@@ -733,6 +743,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                     , Option.value v ~default:Wire.Nil ])
          in
          let remote_tx = ref metadata_tx in
+         let snapshot_checksum = ref None in
          stage := "prepare-e2ee";
          fetch_import_key repo graph_id graph_e2ee >>= fun aes_key ->
          stage := "fetch-snapshot-stream";
@@ -770,13 +781,14 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                    ; Wire.Keyword "graph-uuid", Wire.String graph_id
                    ; Wire.Keyword "message"
                    , Wire.String "Start downloading graph snapshot" ]);
+              let stream_position = header "x-snapshot-t" in
               (if status < 200 || status >= 300 then
                 Db_worker_effect.error
                   (Sync_util.ex_info "snapshot download failed"
                      [ Wire.Keyword "repo", Wire.String repo
                      ; Wire.Keyword "status", Wire.Int status ])
               else
-                match header "x-snapshot-t" with
+                match stream_position with
                 | None -> Db_worker_effect.pure metadata_tx
                 | Some value ->
                     (match parse_count value with
@@ -789,6 +801,16 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                               ; Wire.Keyword "remote-tx", Wire.String value ])))
               >>= fun position ->
               remote_tx := position;
+              (match header "x-snapshot-checksum" with
+               | None -> Db_worker_effect.pure ()
+               | Some checksum when Option.is_some stream_position && Db_sync_checksum.valid_checksum checksum ->
+                   snapshot_checksum := Some (String.lowercase_ascii checksum);
+                   Db_worker_effect.pure ()
+               | Some _ ->
+                   Db_worker_effect.error
+                     (Sync_util.ex_info "invalid snapshot checksum or missing stream journal position"
+                        [ Wire.Keyword "repo", Wire.String repo ]))
+              >>= fun () ->
               (match header "x-snapshot-row-count" with
                | None -> Db_worker_effect.pure None
                | Some value ->
@@ -842,13 +864,16 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
               Db_worker_effect.finally
                 (Db_worker_effect.pure () >>= fun () ->
                  build_downloaded_graph graph_id graph_e2ee aes_key db candidate
-                 >>= fun () ->
+                 >>= fun downloaded ->
+                 stage := "verify-snapshot";
+                 let verified_checksum = verify_snapshot_checksum downloaded !snapshot_checksum in
                  stage := "install-snapshot";
                  check_target () >>= fun () ->
                  opening_fresh_db := fresh;
                  let open_snapshot = Sync_deps.require "open_snapshot" Sync_deps.open_snapshot in
-                 open_snapshot repo
-                   (install_snapshot ~source:candidate ~graph_id ~generation ~t:!remote_tx))
+                 open_snapshot repo (fun target ->
+                     install_snapshot ~source:candidate ~graph_id ~generation ~t:!remote_tx target;
+                     verified_checksum))
                 (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
               >>= fun _ ->
               opening_fresh_db := false;
