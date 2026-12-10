@@ -123,7 +123,7 @@ let validate_page_parent (report : Datascript.tx_report) =
   in
   if bad then failwith "Page can't have block as parent"
 
-let apply_tx_ops ?(map_orders=[]) store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops =
+let apply_tx_ops ?on_applied ?(map_orders=[]) store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops =
   Node_sqlite.exec store.Graph_store.db "begin immediate";
   try
     let tx_ops = Tx_sanitize.sanitize db_before input_tx_ops ~outliner_op:entry.outliner_op |> remove_temp_block_data in
@@ -144,6 +144,9 @@ let apply_tx_ops ?(map_orders=[]) store conn (entry : Tx_payload.tx_entry) db_be
             let report = Datascript.transact_conn conn chunk in
             validate_page_parent report;
             logical_tx_data := !logical_tx_data @ report.tx_data;
+            (match on_applied with
+             | Some hook -> hook report.Datascript.db_before report.db_after report.tx_data
+             | None -> ());
             ignore (append_report ~update_checksum:false ~map_orders store entry report)
           in
           List.iter apply_chunk (Tx_chunk.chunks db_before entry.outliner_op tx_ops);
@@ -156,6 +159,9 @@ let apply_tx_ops ?(map_orders=[]) store conn (entry : Tx_payload.tx_entry) db_be
         end else begin
           let report = Datascript.transact_conn conn tx_ops in
           validate_page_parent report;
+          (match on_applied with
+           | Some hook -> hook report.Datascript.db_before report.db_after report.tx_data
+           | None -> ());
           append_report ~map_orders store entry report
         end
       end
@@ -180,22 +186,22 @@ let apply_tx_ops ?(map_orders=[]) store conn (entry : Tx_payload.tx_entry) db_be
       raise (Entry_apply_failed (error, missing_block_uuids))
     end
 
-let apply_entry store conn (entry : Tx_payload.tx_entry) =
+let apply_entry ?on_applied store conn (entry : Tx_payload.tx_entry) =
   let db_before = Datascript.conn_db conn in
   let input_tx_ops =
     try Tx_payload.tx_ops_of_transit entry.tx with
     | error -> raise (Payload_decode_failed error)
   in
-  apply_tx_ops ~map_orders:(Tx_payload.map_orders_of_transit entry.tx) store conn entry db_before input_tx_ops
+  apply_tx_ops ?on_applied ~map_orders:(Tx_payload.map_orders_of_transit entry.tx) store conn entry db_before input_tx_ops
 
-let apply_entries store entries =
+let apply_entries ?on_applied store entries =
   let conn = Graph_store.conn store in
   let rec loop remaining committed successful =
     match remaining with
     | [] -> committed, List.rev successful
     | entry :: rest ->
       (try
-         let applied = apply_entry store conn entry in
+         let applied = apply_entry ?on_applied store conn entry in
          let successful =
            match entry.tx_id with
            | Some tx_id -> tx_id :: successful

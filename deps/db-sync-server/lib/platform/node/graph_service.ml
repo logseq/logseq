@@ -282,7 +282,7 @@ let step_order graph event =
   graph.order_state <- transition.next;
   transition
 
-let handle_tx_batch graph registry ?sender request =
+let handle_tx_batch graph registry ?sender ?account request =
   match Tx_payload.parse_batch (Node_buffer.to_utf8_string request.Node_http.body) with
   | None -> bad_request "invalid tx"
   | Some batch ->
@@ -310,7 +310,15 @@ let handle_tx_batch graph registry ?sender request =
         | None -> error_response 500 "server error")
      | Some _ ->
        (try
-          let committed_count, _successful = Tx_pipeline.apply_entries graph.store batch.txs in
+          let on_applied =
+            match account with
+            | Some account ->
+              Some (fun db_before db_after tx_data ->
+                let events = Discussion_push.event_routes db_before db_after tx_data account in
+                Discussion_push.queue_events registry.index_store graph.graph_id account events)
+            | None -> None
+          in
+          let committed_count, _successful = Tx_pipeline.apply_entries ?on_applied graph.store batch.txs in
           ignore
             (step_order graph
                (Machine.Batch_finished { request_id; committed_entries = committed_count }));
@@ -422,7 +430,7 @@ let snapshot_download registry graph request =
      ^ (if registry.snapshot_gzip then ",\"content-encoding\":\"gzip\"" else "")
      ^ "}")
 
-let handle_sync registry graph_id tail request =
+let handle_sync registry graph_id tail ?account request =
   let graph = get_or_create registry graph_id in
   match request.Node_http.http_method, tail with
   | "GET", "/health" -> json_response 200 {|{"ok":true}|}
@@ -447,7 +455,7 @@ let handle_sync registry graph_id tail request =
     graph.order_state <- Result.get_ok (Machine.initial ());
     json_response 200 {|{"ok":true}|}
   | "POST", "/snapshot/upload" -> snapshot_upload registry graph request
-  | "POST", "/tx/batch" -> handle_tx_batch graph registry request
+  | "POST", "/tx/batch" -> handle_tx_batch graph registry ?account request
   | "GET", "/snapshot/stream" ->
     if Graph_store.snapshot_uploading graph.store
        || not (Index_store.graph_ready_for_use registry.index_store graph_id)
@@ -635,7 +643,12 @@ let handle_ws_message registry graph socket raw =
     if since < 0 then Node_ws.send socket (json_error "invalid since")
     else Node_ws.send socket (response_json_string (pull_response graph since))
   | Some "tx/batch" ->
-    let response = handle_tx_batch graph registry ~sender:socket { http_method = "POST"; target = "/tx/batch"; headers = Js.Dict.empty (); body = Node_buffer.from_string text } in
+    let socket_account =
+      match List.find_opt (fun (candidate, _) -> candidate == socket) registry.presence with
+      | Some (_, (user_id, _, _, _, _)) -> Some user_id
+      | None -> None
+    in
+    let response = handle_tx_batch graph registry ~sender:socket ?account:socket_account { http_method = "POST"; target = "/tx/batch"; headers = Js.Dict.empty (); body = Node_buffer.from_string text } in
     let body = response_json_string response in
     Node_ws.send socket body
   | _ -> Node_ws.send socket (json_error "invalid request")
@@ -1311,7 +1324,15 @@ let handle registry request =
       (match handle_personal_access_tokens registry request (path_of_target request.target) with
        | Some response -> response
        | None ->
-      if String.length (path_of_target request.target) >= 8
+      if path_of_target request.target = Discussion_push.device_path
+      then
+        (match auth_claims registry request with
+         | Some claims ->
+           (match Discussion_push.handle_register registry.index_store claims request with
+            | Some response -> response
+            | None -> not_found)
+         | None -> error_response 401 "unauthorized")
+      else if String.length (path_of_target request.target) >= 8
          && String.sub (path_of_target request.target) 0 8 = "/assets/"
       then handle_assets registry request
       else
@@ -1322,7 +1343,7 @@ let handle registry request =
          else
            (match authenticated_user registry request with
             | Some user_id when Index_store.has_access registry.index_store graph_id user_id ->
-              handle_sync registry graph_id tail request
+              handle_sync registry graph_id tail ~account:user_id request
             | Some _ -> error_response 403 "forbidden"
             | None -> error_response 401 "unauthorized")
        | None -> not_found)))

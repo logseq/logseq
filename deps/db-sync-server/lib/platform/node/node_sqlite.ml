@@ -39,3 +39,5 @@ external row_string : row -> string -> string = "" [@@mel.get_index]
 external row_string_opt : row -> string -> string Js.nullable = "" [@@mel.get_index]
 
 let string_option row key = Js.Nullable.toOption (row_string_opt row key)
+
+external run_variadic : statement -> 'a array -> run_result = "run" [@@mel.send] [@@mel.variadic]

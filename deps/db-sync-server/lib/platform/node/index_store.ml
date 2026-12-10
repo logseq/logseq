@@ -29,6 +29,11 @@ let open_index data_dir =
     ; "create index if not exists idx_users_email on users (email)"
     ; "create index if not exists idx_personal_access_tokens_user_created_at on personal_access_tokens (user_id, created_at desc)"
     ; "create index if not exists idx_personal_access_tokens_graph_id on personal_access_tokens (graph_id)"
+    ; "create table if not exists discussion_push_devices (installation_id TEXT primary key, user_id TEXT not null, platform TEXT not null check (platform in ('apns', 'apns-sandbox', 'fcm')), token TEXT not null, updated_at INTEGER not null, comments INTEGER not null default 1 check (comments in (0, 1)), reactions INTEGER not null default 1 check (reactions in (0, 1)), unique (platform, token))"
+    ; "create index if not exists discussion_push_devices_by_user on discussion_push_devices (user_id, updated_at)"
+    ; "create table if not exists discussion_push_outbox (graph_id TEXT not null, event_id TEXT not null, recipient_id TEXT not null, sender_id TEXT not null, created_at INTEGER not null, next_attempt_at INTEGER not null, attempts INTEGER not null default 0, event_kind TEXT check (event_kind in ('comment', 'reaction')), sender_name TEXT, avatar_url TEXT, reaction_glyph TEXT, comment_preview TEXT, primary key (graph_id, event_id, recipient_id))"
+    ; "create index if not exists discussion_push_due on discussion_push_outbox (next_attempt_at)"
+    ; "create index if not exists discussion_push_sender on discussion_push_outbox (sender_id, created_at)"
     ];
   { db }
 
