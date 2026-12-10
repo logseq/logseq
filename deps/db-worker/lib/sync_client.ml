@@ -10,7 +10,7 @@ let reconnect_max_delay_ms = 30000
 let reconnect_jitter_ms = 250
 let ws_stale_kill_interval_ms = 60_000
 let ws_stale_timeout_ms = 600_000
-let pull_response_timeout_ms = 120_000
+let journal_response_timeout_ms = 120_000
 
 let fail_fast = Sync_util.fail_fast
 
@@ -314,43 +314,47 @@ and attach_ws_handlers repo (client : Sync_state.client)
    OCaml Web_socket spec delivers all events through a single on_event
    callback. *)
 
-and close_stale_ws_loop ?(pull_timeout_ms = pull_response_timeout_ms)
+and close_stale_ws_loop ?(response_timeout_ms = journal_response_timeout_ms)
     (client : Sync_state.client) (ws : Sync_state.ws_endpoint) (url : string) : unit =
   clear_stale_ws_loop_timer client;
   let timer =
     Timers.set_interval ws_stale_kill_interval_ms (fun () ->
         Sync_state.with_graph_access (fun () ->
-            if client_is_active client && Option.exists (Sync_state.same_ws_endpoint ws) client.ws then
-              if ws_open ws then begin
-                let now = Time.monotonic_now () in
-                let stale_ms = Time.diff_monotonic_ms !(client.last_ws_message_ts) now in
-                match !(client.pending_pull) with
-                | Some request
-                  when Time.diff_monotonic_ms request.sent_at now >= float_of_int pull_timeout_ms ->
-                    Worker_log.warn "db-sync/pull-response-timeout"
-                      [ "repo", client.repo; "since", string_of_int request.since ];
-                    Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
-                | _ when stale_ms >= float_of_int ws_stale_timeout_ms ->
-                    Worker_log.warn "db-sync/ws-stale-timeout"
-                      [ "repo", client.repo; "stale-ms", string_of_float stale_ms ];
-                    Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
-                | _ -> ()
-              end else if List.mem (ready_state ws) [ 2; 3 ] then begin
-                Worker_log.warn "db-sync/ws-stale-closed"
-                  [ "repo", client.repo; "ready-state", string_of_int (ready_state ws) ];
-                clear_stale_ws_loop_timer client;
-                clear_inflight client;
-                update_online_users client [];
-                set_ws_state client "closed";
-                schedule_reconnect client.repo client url "stale-closed"
-              end))
+            if client_is_active client && Option.exists (Sync_state.same_ws_endpoint ws) client.ws then begin
+              let state = ready_state ws in
+              let now = Time.monotonic_now () in
+              let stale_ms = Time.diff_monotonic_ms !(client.last_ws_message_ts) now in
+              match !(client.pending_journal_request) with
+              | Some request
+                when state < 2
+                     && Time.diff_monotonic_ms request.sent_at now >= float_of_int response_timeout_ms ->
+                  let event, fields = match request.kind with
+                    | Hello -> "db-sync/hello-response-timeout", []
+                    | Pull since -> "db-sync/pull-response-timeout", [ "since", string_of_int since ]
+                  in
+                  Worker_log.warn event (("repo", client.repo) :: fields);
+                  Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
+              | _ when state = 1 && stale_ms >= float_of_int ws_stale_timeout_ms ->
+                  Worker_log.warn "db-sync/ws-stale-timeout"
+                    [ "repo", client.repo; "stale-ms", string_of_float stale_ms ];
+                  Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
+              | _ when state = 2 || state = 3 ->
+                  Worker_log.warn "db-sync/ws-stale-closed"
+                    [ "repo", client.repo; "ready-state", string_of_int state ];
+                  clear_stale_ws_loop_timer client;
+                  clear_inflight client;
+                  update_online_users client [];
+                  set_ws_state client "closed";
+                  schedule_reconnect client.repo client url "stale-closed"
+              | _ -> ()
+            end))
   in
   client.stale_kill_timer := Some timer
 
 and stop_client (client : Sync_state.client) : unit =
   clear_stale_ws_loop_timer client;
   ignore (Sync_apply.clear_upload_response_timeout client);
-  Sync_state.clear_pending_pull client;
+  Sync_state.clear_journal_request client;
   clear_reconnect_timer client.reconnect;
   (* cljs detach-ws-handlers! — invalidate this ws's handlers so the close
      event (which still fires, no detach on the OCaml ws surface) can't
@@ -422,7 +426,8 @@ and connect repo (client : Sync_state.client) (url : string)
                       Sync_state.with_graph_access (fun () ->
                           (* A successful socket open does not mean writes work.
                              Reset backoff only after the graph and outbox catch up. *)
-                          if is_current () && Sync_client_op.get_pending_local_tx_count repo = 0
+                          if is_current () && not (Sync_state.awaiting_hello client)
+                             && Sync_client_op.get_pending_local_tx_count repo = 0
                              && Sync_client_op.get_local_tx repo = Sync_apply.latest_remote_tx repo
                           then reset_reconnect client);
                       Db_worker_effect.pure ())
@@ -440,7 +445,7 @@ and connect repo (client : Sync_state.client) (url : string)
                     keeping the pending pull permanently suppresses
                     every later request_pull (since <= pending is deduped),
                     freezing local_tx advancement after the reconnect *)
-                 Sync_state.clear_pending_pull client;
+                 Sync_state.clear_journal_request client;
                  update_online_users client [];
                  set_ws_state client "closed";
                  schedule_reconnect repo client url "close")
@@ -458,6 +463,7 @@ and connect repo (client : Sync_state.client) (url : string)
           else begin
             (* Resolve durable coverage before the socket can request a pull. *)
             Sync_replay.recover_journal_cursor repo client;
+            Sync_state.note_journal_request client Hello;
             !websocket_connect_fn ~url:(Sync_transport.append_token url (Some token')) ~on_event
             >>= fun ws ->
             let endpoint = Sync_state.Real_ws ws in

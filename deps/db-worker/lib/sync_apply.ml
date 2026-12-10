@@ -2281,6 +2281,7 @@ let flush_pending repo (client : Sync_state.client) : unit Db_worker_effect.t =
   let upload_stopped_state = upload_stopped repo in
   let ready =
     conn <> None
+    && not (Sync_state.awaiting_hello client)
     && local_tx = remote_tx
     && inflight = [] && !(client.upload_request) = None
     && ws_open_state && online

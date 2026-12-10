@@ -775,7 +775,7 @@ let mk_client ?(graph_id = Some "graph-1") ?(ws : Sync_state.ws_endpoint option)
   c.graph_id <- graph_id;
   c.ws <- ws;
   c.inflight := inflight;
-  Option.iter (Sync_state.note_pending_pull c) pending_pull_since;
+  Option.iter (fun since -> Sync_state.note_journal_request c (Pull since)) pending_pull_since;
   c.online_users := online_users;
   c.ws_state := ws_state;
   c
@@ -8744,7 +8744,7 @@ let test_batch_ack_skips_overlapping_pull_rows () =
         ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
             [ db_retract_entity (block_uuid_lookup (entity_block_uuid child1)) ])) ] in
       let first = journal_uploaded_entry server 1 delete_entry in
-      Sync_state.note_pending_pull client 0;
+      Sync_state.note_journal_request client (Pull 0);
       ack_journal client 0 1 [ first ];
       check "ACK confirms the first prefix" (Sync_client_op.get_local_tx test_repo = Some 1);
       check "ACK leaves the outstanding pull marker" (Sync_state.pending_pull_since client = Some 0);
@@ -8832,6 +8832,69 @@ let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
       check "failed ACK records error" (!(client.last_sync_error) <> None);
       check "failed ACK requests recovery" (Sync_state.pending_pull_since client = Some 0))
 
+let test_hello_watchdog_and_journal_admission () =
+  with_remote_upload (fun display confirmed _server client sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      let tick = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ f -> tick := Some f; { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          let url = "wss://sync.test/graph" in
+          let connect () =
+            ignore (Sync_client.connect test_repo client url (Some "test-token"));
+            let ws = fake_ws ~on_send:(fun raw -> sent := Json_codec.parse raw :: !sent) () in
+            client.ws <- Some ws;
+            (Option.get !on_event) Web_socket.Open;
+            ws
+          in
+          let has_sent typ = List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String typ)) !sent in
+          client.ws <- None;
+          let ws = connect () in
+          check "the new socket sends hello" (has_sent "hello" && Sync_state.awaiting_hello client);
+          let receive = Option.get !on_event in
+          let before = Conn.db confirmed in
+          client.reconnect := { attempt = 2; timer = None };
+          receive (Web_socket.Message (msg_json [ "type", Wire.String "pong" ]));
+          await_task !(client.receive_queue);
+          check "unrelated traffic keeps reconnect backoff"
+            ((!(client.reconnect)).attempt = 2);
+          raw_transact_string display
+            [ db_add (Wire.Int child.id) "block/title" (Wire.String "pending while the socket opens") ];
+          await_unit (Sync_apply.flush_pending test_repo client);
+          check "a cached remote cursor cannot authorize an upload before hello" (not (has_sent "tx/batch"));
+          receive (Web_socket.Message (msg_json [ "type", Wire.String "changed"; "t", Wire.Int 1 ]));
+          await_task !(client.receive_queue);
+          await_task !(client.send_queue);
+          check "a change notice does not replace hello" (not (has_sent "pull"));
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws url;
+          (Option.get !tick) ();
+          check "an unanswered hello expires on an otherwise active socket"
+            (Sync_state.ws_endpoint_ready_state ws = 3);
+          check "expiry preserves confirmed state and the outbox"
+            (Sync_client_op.get_local_tx test_repo = Some 0 && Conn.db confirmed == before
+             && Sync_client_op.get_pending_local_tx_count test_repo = 1);
+          let replacement = connect () in
+          let receive = Option.get !on_event in
+          receive (Web_socket.Message (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 0 ]));
+          await_task !(client.receive_queue);
+          await_task !(client.send_queue);
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client replacement url;
+          (Option.get !tick) ();
+          check "a valid hello keeps the replacement open and releases its upload"
+            (not (Sync_state.awaiting_hello client) && Sync_state.ws_endpoint_ready_state replacement = 1
+             && has_sent "tx/batch")))
+
 let test_pull_watchdog_ignores_unrelated_traffic () =
   with_remote_upload (fun _display confirmed _server client _sent _parent _child _c2 _c3 ->
       let ws = Option.get client.ws in
@@ -8860,7 +8923,7 @@ let test_pull_watchdog_ignores_unrelated_traffic () =
           watchdog_tick ();
           check "a fresh pull does not expire"
             (Sync_state.ws_endpoint_ready_state ws = 1);
-          Sync_client.close_stale_ws_loop ~pull_timeout_ms:0 client ws "wss://sync.test/graph";
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws "wss://sync.test/graph";
           watchdog_tick ();
           check "an unanswered pull expires even when other messages arrive"
             (Sync_state.ws_endpoint_ready_state ws = 3);
@@ -8874,7 +8937,7 @@ let test_pull_watchdog_ignores_unrelated_traffic () =
             (Sync_state.ws_endpoint_ready_state replacement = 1);
           dispatch [ "type", Wire.String "hello"; "t", Wire.Int 1 ];
           pull_journal client 1 [ empty_journal_row 1 ];
-          Sync_client.close_stale_ws_loop ~pull_timeout_ms:0 client replacement "wss://sync.test/graph";
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client replacement "wss://sync.test/graph";
           watchdog_tick ();
           check "a covered pull has no timeout"
             (Sync_state.pending_pull_since client = None
@@ -17672,6 +17735,8 @@ let () =
             (test_reopen_after_lost_fragment_ack Committed_then_deleted)
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
             test_failed_pull_does_not_confirm_journal_echo
+        ; Alcotest.test_case "hello-watchdog-and-journal-admission" `Quick
+            test_hello_watchdog_and_journal_admission
         ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick
             test_pull_watchdog_ignores_unrelated_traffic
         ; Alcotest.test_case "transient-key-failure-reconnects-pull" `Quick

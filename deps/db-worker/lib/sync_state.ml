@@ -74,8 +74,10 @@ let same_ws_endpoint (a : ws_endpoint) (b : ws_endpoint) : bool =
   | Fake_ws x, Fake_ws y -> x == y
   | _ -> false
 
-type pull_request =
-  { since : int
+type journal_request_kind = Hello | Pull of int
+
+type journal_request =
+  { kind : journal_request_kind
   ; sent_at : Time.monotonic_ms
   }
 
@@ -86,7 +88,7 @@ type client =
   ; send_queue : unit Db_worker_effect.t ref
   ; receive_queue : unit Db_worker_effect.t ref
   ; asset_queue : unit Db_worker_effect.t ref
-  ; pending_pull : pull_request option ref
+  ; pending_journal_request : journal_request option ref
   ; inflight : string list ref
   ; discarded_overlay_tx_ids : string list ref (* partial rejects awaiting projection rebuild *)
   ; upload_request : upload_request option ref
@@ -108,7 +110,7 @@ let new_client repo : client =
   ; send_queue = ref (Db_worker_effect.pure ())
   ; receive_queue = ref (Db_worker_effect.pure ())
   ; asset_queue = ref (Db_worker_effect.pure ())
-  ; pending_pull = ref None
+  ; pending_journal_request = ref None
   ; inflight = ref []
   ; discarded_overlay_tx_ids = ref []
   ; upload_request = ref None
@@ -121,13 +123,25 @@ let new_client repo : client =
   ; conn_gen = ref 0
   }
 
+let awaiting_hello (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Hello; _ } -> true
+  | _ -> false
+
 let pending_pull_since (client : client) =
-  Option.map (fun request -> request.since) !(client.pending_pull)
+  match !(client.pending_journal_request) with
+  | Some { kind = Pull since; _ } -> Some since
+  | _ -> None
 
-let note_pending_pull (client : client) since =
-  client.pending_pull := Some { since; sent_at = Time.monotonic_now () }
+let note_journal_request (client : client) kind =
+  client.pending_journal_request := Some { kind; sent_at = Time.monotonic_now () }
 
-let clear_pending_pull (client : client) = client.pending_pull := None
+let clear_journal_request (client : client) = client.pending_journal_request := None
+
+let clear_pending_pull (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Pull _; _ } -> clear_journal_request client
+  | _ -> ()
 
 (* worker-state/*db-sync-client — a single active client *)
 let db_sync_client : client option ref = ref None

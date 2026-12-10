@@ -90,15 +90,16 @@ let parse_transit (value : Wire.t) (context : Wire.t) : Wire.t =
 
 let request_pull (client : Sync_state.client) (since : int) : unit =
   match client.ws with
-  | Some ws when ws_open ws ->
+  | Some ws when ws_open ws && not (Sync_state.awaiting_hello client) ->
       enqueue_send_task client (fun () ->
           Sync_state.with_graph_access (fun () ->
               let on_request_socket =
                 Option.exists (Sync_state.same_ws_endpoint ws) client.ws in
               let already_pending =
                 Option.exists (fun pending -> pending <= since) (Sync_state.pending_pull_since client) in
-              if on_request_socket && ws_open ws && not already_pending then begin
-                Sync_state.note_pending_pull client since;
+              if on_request_socket && ws_open ws
+                 && not (Sync_state.awaiting_hello client) && not already_pending then begin
+                Sync_state.note_journal_request client (Pull since);
                 Sync_transport.send ws
                   (Wire.Map
                      [ Wire.keyword "type", Wire.String "pull"
@@ -290,14 +291,12 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
 
 let handle_hello repo (client : Sync_state.client) local_tx remote_tx
     remote_checksum =
-  (* a hello means a fresh handshake — any pull issued on the previous
-     socket can no longer be answered, so release the request_pull dedup *)
-  Sync_state.clear_pending_pull client;
   let remote_tx_n =
     match remote_tx with
     | Wire.Nil -> 0
     | t -> require_position t (context ~repo ~typ:"hello" ())
   in
+  Sync_state.clear_journal_request client;
   verify_sync_checksum repo client (Option.value local_tx ~default:0)
     remote_tx_n remote_checksum (context ~repo ~typ:"hello" ());
   broadcast_rtc_state client;

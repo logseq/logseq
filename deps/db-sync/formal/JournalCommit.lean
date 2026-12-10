@@ -151,6 +151,23 @@ theorem elapsed_time_decides_timeout (start now timeout : Nat) :
     pullExpired (some start) now timeout = true ↔ start + timeout ≤ now := by
   simp [pullExpired]
 
+/- An open socket can receive presence before its journal handshake. Only
+   the hello establishes the head used to decide whether a client may upload. -/
+def mayUpload (confirmedHello : Bool) (localCursor remoteCursor : Nat) : Bool :=
+  confirmedHello && decide (localCursor = remoteCursor)
+
+theorem cached_position_does_not_authorize_an_upload (t : Nat) :
+    mayUpload false t t = false := by rfl
+
+theorem successful_handshake_allows_upload_at_the_confirmed_head (t : Nat) :
+    mayUpload true t t = true := by simp [mayUpload]
+
+theorem expired_hello_is_independent_of_other_traffic
+    (sent lastMessage now idleLimit helloLimit : Nat)
+    (expired : sent + helloLimit ≤ now) :
+    shouldReconnect (some sent) lastMessage now idleLimit helloLimit = true :=
+  unrelated_message_does_not_hide_an_expired_pull sent lastMessage now idleLimit helloLimit expired
+
 namespace PowerLoss
 
 structure State where
