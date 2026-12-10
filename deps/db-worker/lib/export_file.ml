@@ -610,19 +610,18 @@ and node_to_lines db (e : entity) level ~(opts : tree_opts) ~(ctx : context)
       node_children ~open_blocks_only:opts.open_blocks_only e
     end
   in
-  (* cljs recurses with literal {:init-level (inc level)} — heading-to-
-     list?, link, include-page-properties? reset for descendants;
-     include-properties? picks its :or default true. open_blocks_only
-     stays: the OCaml walk prunes collapsed subtrees lazily, where
-     cljs pre-filters the pulled tree once via
-     remove-collapsed-descendants. *)
+  (* cljs recurses with (dissoc opts :link :include-page-properties?)
+     plus {:init-level (inc level)}; include-properties? therefore carries
+     into descendants. open_blocks_only stays: the OCaml walk prunes
+     collapsed subtrees lazily, where cljs pre-filters the pulled tree once
+     via remove-collapsed-descendants. *)
   let child_opts =
     { init_level = Some (level + 1)
     ; link = false
     ; include_page_properties = false
     ; open_blocks_only = opts.open_blocks_only
     ; heading_to_list = false
-    ; include_properties = true
+    ; include_properties = opts.include_properties
     }
   in
   (match content with Some c -> [ c ] | None -> [])
