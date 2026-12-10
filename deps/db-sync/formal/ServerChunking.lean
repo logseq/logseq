@@ -148,4 +148,60 @@ theorem root_first_cut_leaves_a_child_without_its_page :
     ⟨by decide, by decide⟩
   exact absurd (show 0 < 1 by decide) (h 1 0 childLive ⟨rfl, rfl⟩).2
 
+-- Expansion reads the authoritative reverse parent index. Every discovered
+-- block is queued or visited, including all children of any visited block.
+structure Expansion where
+  queued : Nat → Prop
+  visited : Nat → Prop
+
+def discovered (s : Expansion) (id : Nat) : Prop := s.queued id ∨ s.visited id
+
+def frontierCovers (roots : Nat → Prop) (childOf : Nat → Nat → Prop) (s : Expansion) : Prop :=
+  (∀ id, roots id → discovered s id) ∧
+  (∀ parent child, s.visited parent → childOf parent child → discovered s child)
+
+def scan (childOf : Nat → Nat → Prop) (s : Expansion) (id : Nat) : Expansion :=
+  ⟨fun child => (s.queued child ∧ child ≠ id) ∨ childOf id child,
+   fun seen => seen = id ∨ s.visited seen⟩
+
+theorem roots_cover_initial_frontier (roots : Nat → Prop) (childOf : Nat → Nat → Prop) :
+    frontierCovers roots childOf ⟨roots, fun _ => False⟩ := by
+  simp [frontierCovers, discovered]
+
+theorem scan_preserves_frontier {roots : Nat → Prop} {childOf : Nat → Nat → Prop}
+    {s : Expansion} (covered : frontierCovers roots childOf s) (id : Nat) :
+    frontierCovers roots childOf (scan childOf s id) := by
+  have retained (x : Nat) (found : discovered s x) : discovered (scan childOf s id) x := by
+    rcases found with inQueue | seen
+    · by_cases same : x = id
+      · exact Or.inr (Or.inl same)
+      · exact Or.inl (Or.inl ⟨inQueue, same⟩)
+    · exact Or.inr (Or.inr seen)
+  refine ⟨fun x root => retained x (covered.1 x root), ?_⟩
+  intro parent child seen edge
+  rcases seen with same | previous
+  · exact Or.inl (Or.inr (same ▸ edge))
+  · exact retained child (covered.2 parent child previous edge)
+
+inductive UnderRoot (roots : Nat → Prop) (childOf : Nat → Nat → Prop) : Nat → Prop where
+  | root {id : Nat} : roots id → UnderRoot roots childOf id
+  | descendant {parent child : Nat} :
+      UnderRoot roots childOf parent → childOf parent child → UnderRoot roots childOf child
+
+theorem finished_expansion_includes_every_descendant
+    {roots : Nat → Prop} {childOf : Nat → Nat → Prop} {s : Expansion}
+    (covered : frontierCovers roots childOf s) (done : ∀ id, ¬ s.queued id)
+    {id : Nat} (under : UnderRoot roots childOf id) : s.visited id := by
+  induction under with
+  | root root => exact (covered.1 _ root).resolve_left (done _)
+  | descendant _ edge visitedParent =>
+      exact (covered.2 _ _ visitedParent edge).resolve_left (done _)
+
+theorem empty_search_misses_a_live_child :
+    ¬ frontierCovers (· = 0) (fun parent child => parent = 0 ∧ child = 1)
+      ⟨fun _ => False, (· = 0)⟩ := by
+  intro covered
+  have child := covered.2 0 1 rfl ⟨rfl, rfl⟩
+  simp [discovered] at child
+
 end ServerChunking

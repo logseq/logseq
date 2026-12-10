@@ -72,6 +72,29 @@
   (when-not condition
     (throw (js/Error. message))))
 
+(defn- assert-large-subtree-deletion!
+  [^js self page-uuid block-uuids]
+  (let [conn (.-conn self)
+        sql (.-sql self)
+        page-ref [:block/uuid page-uuid]
+        child-ref [:block/uuid (first block-uuids)]
+        parent-ref [:block/uuid (peek block-uuids)]]
+    (d/transact! conn [{:db/ident :logseq.kv/db-type :kv/value "db"}
+                       [:db/add child-ref :block/parent parent-ref]])
+    (let [before (storage/get-t sql)
+          entry {:tx (protocol/tx->transit [[:db/retractEntity page-ref]])
+                 :tx-id (random-uuid)
+                 :outliner-op :delete-page}
+          result (with-redefs [ws/broadcast! (fn [& _] nil)]
+                   (sync-handler/handle-tx-batch! self nil [entry] before))]
+      (assert! (= "tx/batch/ok" (:type result))
+               (str "expected stale page deletion to succeed, got " (:reason result)))
+      (assert! (= (+ before 5) (:t result)) "expected the expanded deletion to use five chunks")
+      (assert! (not-any? #(d/entity @conn [:block/uuid %]) (conj block-uuids page-uuid))
+               "expected the page and every descendant to be deleted")
+      (assert! (= (:checksum result) (sync-checksum/recompute-checksum @conn))
+               "expanded deletion checksum differs from a full graph recompute"))))
+
 (defn- run-large-op-memory-test!
   [{:keys [skip-final-store? skip-validation?]}]
   (with-memory-sql
@@ -131,7 +154,8 @@
         (assert! (= @tx-report-count (count (storage/fetch-tx-since sql t-before)))
                  "expected large tx chunks to be persisted as visible tx log entries")
         (assert! (sample-blocks-present? @conn block-uuids)
-                 "expected sampled large tx blocks to be persisted")))))
+                 "expected sampled large tx blocks to be persisted")
+        (assert-large-subtree-deletion! self page-uuid block-uuids)))))
 
 (defn- run-client-split-large-op-memory-test!
   [{:keys [serial?]}]

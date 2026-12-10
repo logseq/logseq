@@ -1,7 +1,6 @@
 (ns logseq.db-sync.tx-sanitize
   (:require [clojure.set :as set]
             [datascript.core :as d]
-            [logseq.db :as ldb]
             [logseq.db.common.delete-blocks :as delete-blocks]
             [logseq.db.frontend.entity-util :as entity-util]
             [logseq.db.frontend.kv-entity :as kv-entity]))
@@ -280,6 +279,18 @@
               title-updates))
       tx-data)))
 
+(defn- block-subtree-ids
+  [db roots]
+  (loop [pending (into [] (filter #(:block/uuid (d/entity db %))) roots)
+         seen #{}]
+    (if-let [id (peek pending)]
+      (let [remaining (pop pending)]
+        (if (contains? seen id)
+          (recur remaining seen)
+          (recur (into remaining (map :e) (d/datoms db :avet :block/parent id))
+                 (conj seen id))))
+      seen)))
+
 (defn sanitize-tx
   ([db tx-data]
    (sanitize-tx db tx-data nil))
@@ -307,12 +318,7 @@
                                    (when (retract-entity-op? item)
                                      (entity-ref->eid db (second item)))))
                            set)
-         descendant-retract-eids (->> retract-eids
-                                      (mapcat (fn [eid]
-                                                (let [entity (d/entity db eid)]
-                                                  (when (:block/uuid entity)
-                                                    (ldb/get-block-full-children-ids db eid)))))
-                                      set)
+         descendant-retract-eids (block-subtree-ids db retract-eids)
          preserved-eids (cond-> retract-eids
                           (not retract-touched-descendants?)
                           (into (keep (partial touched-entity-eid db)) tx-data*))
