@@ -1,0 +1,7 @@
+(melange.emit
+ (target avet_probe_melange)
+ (modules avet_probe)
+ (module_systems (commonjs js))
+ (preprocess
+  (pps melange.ppx))
+ (libraries logseq_db_sync_server logseq_db_sync_server_node))
