@@ -1268,6 +1268,17 @@ let () =
     ~finally:(fun () ->
       Sync_assets.download_remote_asset_fn := prev_download)
 
+let () =
+  let repo = "repo-legacy-built-in-repair" in
+  with_client_ops_db repo (fun _ ->
+      let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      ignore (Datascript.transact_conn_string conn
+        "[{:db/ident :logseq.kv/graph-remote? :kv/value true}
+          {:db/ident :logseq.kv/graph-initial-schema-version :kv/value {:major 65 :minor 27}}]");
+      Endpoint_lifecycle.maybe_enqueue_built_in_sync_repair repo conn None true;
+      check "graphs created before 65.28 still queue the built-in repair"
+        (Sync_client_op.get_pending_local_tx_ids repo () = [Endpoint_lifecycle.built_in_sync_repair_tx_id]))
+
 (* ---- built-in sync repair tx-data shape (cljs parity) ---- *)
 (* cljs db-core/built-in-sync-repair-tx-data ground truth (cljs replay output):
    [idents; repeat-type(a0); closed-values(a1..a3); default-patch(a4);

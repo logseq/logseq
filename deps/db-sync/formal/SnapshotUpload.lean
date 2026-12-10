@@ -364,6 +364,32 @@ theorem attaching_empty_graph_binds_zero_to_the_reserved_graph (client : EmptyGr
     (attachEmptyGraph client acknowledged).cursor = some 0 := by
   simp [attachEmptyGraph, same]
 
+inductive BootstrapEntry where
+  | legacyRepair
+  | schema
+  | edit
+  deriving DecidableEq
+
+def bootstrapUploads (createdWithRepairItems legacyScheduler : Bool) : List BootstrapEntry :=
+  (if legacyScheduler || !createdWithRepairItems then [.legacyRepair] else []) ++ [.schema, .edit]
+
+/-- The legacy repair already refers to the Property class. The initial
+    schema entry is the first entry that creates that class on an empty server. -/
+def missingBootstrapDependency : List BootstrapEntry → Bool
+  | .schema :: _ => false
+  | .legacyRepair :: _ => true
+  | .edit :: _ => true
+  | [] => false
+
+theorem legacy_repair_can_run_before_its_schema :
+    missingBootstrapDependency (bootstrapUploads true true) = true := by decide
+
+theorem a_graph_created_with_the_repair_items_sends_its_schema_first :
+    missingBootstrapDependency (bootstrapUploads true false) = false := by decide
+
+theorem older_graphs_still_get_their_repair :
+    BootstrapEntry.legacyRepair ∈ bootstrapUploads false false := by decide
+
 #print axioms writes_require_publication
 #print axioms unfinished_upload_retries_all_pending
 

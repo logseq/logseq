@@ -283,12 +283,25 @@ let enqueue_built_in_sync_repair repo =
 (* cljs db-core/maybe-enqueue-built-in-sync-repair! *)
 let maybe_enqueue_built_in_sync_repair repo conn migrate_result
     initial_data_exists =
-  if migrate_result = None && initial_data_exists then
-    match
-      Ldb.get_key_value (Datascript.db conn) "logseq.kv/graph-remote?"
-    with
-    | Some (Datascript.Bool true) -> enqueue_built_in_sync_repair repo
+  if migrate_result = None && initial_data_exists then begin
+    let db = Datascript.db conn in
+    match Ldb.get_key_value db "logseq.kv/graph-remote?" with
+    | Some (Datascript.Bool true) ->
+        (* All repair items have been included in new graphs since 65.28.
+           The fixed timestamp would otherwise put the repair before the
+           initial schema transaction in a newly created cloud graph. *)
+        let needs_repair =
+          match Ldb.get_key_value db "logseq.kv/graph-initial-schema-version" with
+          | None -> true
+          | Some version ->
+              (try
+                 Db_schema.compare_schema_version (Db_schema.parse_schema_version version)
+                   { Db_schema.sv_major = 65; sv_minor = Some 28 } < 0
+               with Invalid_argument _ | Failure _ -> true)
+        in
+        if needs_repair then enqueue_built_in_sync_repair repo
     | _ -> ()
+  end
 
 (* cljs db-core/handle-migrate-result-local-txs! — each upgrade's
    tx-report is enqueued as a local tx. *)

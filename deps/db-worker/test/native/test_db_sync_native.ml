@@ -16608,6 +16608,8 @@ let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
               let reopened_ids = Sync_client_op.get_pending_local_tx_ids repo () in
               check "reopen keeps the original bootstrap and the offline page queued"
                 (List.for_all (fun id -> List.mem id reopened_ids) !pending);
+              check "a current bootstrap does not queue the legacy repair ahead of its own schema"
+                (not (List.mem Endpoint_lifecycle.built_in_sync_repair_tx_id reopened_ids));
               check "the offline page is visible after reopening"
                 (Option.is_some (ent_by_block_uuid (Conn.db display) page_id))))
         ~finally:(fun () ->
