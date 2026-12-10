@@ -1535,7 +1535,9 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
        (match object_string object_ "title" with
         | Some title when title <> "" ->
           (match apply_ops claims store broadcast [ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ] "semantic-update-tag" with
-           | None -> response 200 (tag_json db eid)
+           | None ->
+             let ident = match string_attr db eid "db/ident" with Some value -> json_string value | None -> "null" in
+             response 200 ("{\"uuid\":" ^ json_string tag_id ^ ",\"ident\":" ^ ident ^ ",\"title\":" ^ json_string title ^ "}")
            | Some message -> error_response 400 message)
         | _ -> error_response 400 "invalid tag-id or title")
      | None, _ -> error_response 404 "not found"

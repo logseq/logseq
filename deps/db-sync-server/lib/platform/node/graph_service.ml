@@ -739,15 +739,15 @@ let admin_token_valid registry request =
 let graph_json (graph : Index_store.graph) =
   "{"
   ^ String.concat ","
-      [ json_field "graph-id" (json_string graph.graph_id)
+      [ json_field "role" (json_nullable_string graph.role)
+      ; json_field "updated-at" (json_nullable_timestamp graph.updated_at)
       ; json_field "graph-name" (json_nullable_string graph.graph_name)
       ; json_field "schema-version" (json_nullable_string graph.schema_version)
-      ; json_field "graph-e2ee?" (if graph.graph_e2ee then "true" else "false")
+      ; json_field "invited-by" (json_nullable_string graph.invited_by)
+      ; json_field "graph-id" (json_string graph.graph_id)
       ; json_field "graph-ready-for-use?" (if graph.graph_ready_for_use then "true" else "false")
       ; json_field "created-at" (json_nullable_timestamp graph.created_at)
-      ; json_field "updated-at" (json_nullable_timestamp graph.updated_at)
-      ; json_field "role" (json_nullable_string graph.role)
-      ; json_field "invited-by" (json_nullable_string graph.invited_by)
+      ; json_field "graph-e2ee?" (if graph.graph_e2ee then "true" else "false")
       ]
   ^ "}"
 
@@ -824,12 +824,14 @@ let handle_graphs_index registry request parts =
          let member_id = object_string object_ "user-id" in
          let email = object_string object_ "email" in
          let role = match object_string object_ "role" with Some role -> role | None -> "member" in
-         let resolved_id = match member_id with Some id -> Some id | None -> Option.bind email (Index_store.user_id_by_email registry.index_store) in
-         (match resolved_id with
-          | None -> bad_request "user not found"
-          | Some resolved_id ->
-            Index_store.upsert_member registry.index_store ~graph_id ~user_id:resolved_id ~role ~invited_by:user_id;
-            json_response 200 "{\"ok\":true}"))
+         if member_id = None && email = None then bad_request "invalid body"
+         else
+           let resolved_id = match member_id with Some id -> Some id | None -> Option.bind email (Index_store.user_id_by_email registry.index_store) in
+           (match resolved_id with
+            | None -> bad_request "user not found"
+            | Some resolved_id ->
+              Index_store.upsert_member registry.index_store ~graph_id ~user_id:resolved_id ~role ~invited_by:user_id;
+              json_response 200 "{\"ok\":true}"))
   | "PUT", [ "graphs"; graph_id; "members"; member_id ], Some user_id ->
     if not (Index_store.is_manager registry.index_store graph_id user_id) then error_response 403 "forbidden"
     else
