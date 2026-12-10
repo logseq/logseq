@@ -7110,13 +7110,6 @@ let test_rapid_enter_burst_rebuild_cost () =
             in
             let accepted, t = server_upload_bang server local_t entries in
             if accepted then begin
-              (* mirror the upload-ack path: acked ids move to
-                 discarded_overlay_tx_ids until the projection rebuilds *)
-              client.discarded_overlay_tx_ids :=
-                row.Sync_client_op.tx_id :: !(client.discarded_overlay_tx_ids);
-              ignore
-                (Sync_apply.mark_pending_txs_false ~rebuild:false repo_a
-                   [ row.Sync_client_op.tx_id ]);
               let echo = server_pull_entries server local_t in
               await_unit
                 (Sync_replay.apply_remote_txs repo_a client echo);

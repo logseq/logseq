@@ -2592,7 +2592,7 @@ let fact_reflected_on_display (display_db : db) (item : Wire.t) : bool =
    journaled items against the server db.
 
    A tx-id is only confirmable while its overlay still sits on the
-   display: pending entries and ack-discarded overlays qualify; anything
+   display: pending entries and overlays awaiting rebuild qualify; anything
    else — foreign txs, failed entries whose overlay was already dropped,
    retransmitted echoes of long-confirmed txs — forces the rebuild path. *)
 let verbatim_confirm_batch repo ~(server_db : db) ~(display_db : db)
@@ -2756,13 +2756,13 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
       let local_txs = pending_tx_rows repo () in
       let pending_ids = Sync_state.SSet.of_list
           (List.map (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id) local_txs) in
-      let confirmed_ids =
-        List.filter_map (fun tx ->
+      let journal_ids =
+        List.fold_left (fun ids tx ->
             match Wire.get "tx-id" tx with
-            | Some (Wire.Uuid id | Wire.String id) when Sync_state.SSet.mem id pending_ids -> Some id
-            | _ -> None) remote_txs
-        |> List.sort_uniq String.compare
+            | Some (Wire.Uuid id | Wire.String id) -> Sync_state.SSet.add id ids
+            | _ -> ids) Sync_state.SSet.empty remote_txs
       in
+      let confirmed_ids = Sync_state.SSet.inter pending_ids journal_ids in
       let recovered, graph_rows = split_applied_journal journal remote_txs in
       let db_migrate = remote_txs_db_migrate graph_rows in
       let tx_meta =
@@ -2779,7 +2779,12 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
       let remote_tx_results = ref [] in
       try
         let conflicts =
-          remote_sync_conflicts (Conn.db display_conn) local_txs remote_txs
+          let unconfirmed =
+            if Sync_state.SSet.is_empty confirmed_ids then local_txs
+            else List.filter (fun (tx : Sync_client_op.pending_tx_row) ->
+                not (Sync_state.SSet.mem tx.tx_id confirmed_ids)) local_txs
+          in
+          remote_sync_conflicts (Conn.db display_conn) unconfirmed remote_txs
         in
         if conflicts <> [] then begin
           Sync_client_op.add_sync_conflicts repo conflicts;
@@ -2861,16 +2866,11 @@ let apply_remote_txs_once ?journal ~prune_receipts repo (client : Sync_state.cli
           Sync_client_op.confirm_upload_fragments ~prune:prune_receipts repo ~through receipts;
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
-        ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo confirmed_ids);
-        (* Include overlays removed by ACK/reject as well as surviving
+        ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo (Sync_state.SSet.elements confirmed_ids));
+        (* Include overlays removed by rejection as well as surviving
            pending rows: an empty/sanitized journal can omit their entities. *)
-        let removed_ids = List.fold_left
-            (fun acc tx ->
-               match Wire.get "tx-id" tx with
-               | Some (Wire.Uuid id | Wire.String id) -> id :: acc
-               | _ -> acc)
-            !(client.discarded_overlay_tx_ids) remote_txs
-          |> Sync_state.SSet.of_list in
+        let removed_ids = List.fold_left (fun ids id -> Sync_state.SSet.add id ids)
+            journal_ids !(client.discarded_overlay_tx_ids) in
         let jump_tx_data =
           match tx_report with
           | Some r -> r.tx_data

@@ -637,11 +637,8 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
       message
   else (
     ignore (Sync_apply.clear_upload_response_timeout client);
-    (* Acceptance removes this upload's overlay. The ACK's journal, including
-     fragments and server corrections, is the only confirmed graph data. *)
-    client.discarded_overlay_tx_ids
-    := List.rev_append !(client.inflight) !(client.discarded_overlay_tx_ids);
-    ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo !(client.inflight));
+    (* Acceptance releases the socket request. Keep the edits in the outbox
+       until their journal receipts have landed on the confirmed graph. *)
     client.inflight := [];
     broadcast_rtc_state client;
     if local_n < before_n || needs_journal

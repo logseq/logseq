@@ -2018,7 +2018,9 @@ let with_pull_ok_prelude (f : unit -> 'a) : 'a =
     Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
   f ()
 
-let empty_journal_row t = wire_map [ "t", Wire.Int t; "tx", Wire.String "[]" ]
+let empty_journal_row ?tx_id t =
+  wire_map ([ "t", Wire.Int t; "tx", Wire.String "[]" ]
+            @ Option.to_list (Option.map (fun id -> "tx-id", Wire.String id) tx_id))
 
 (* cljs pull-ok-with-older-remote-tx-is-ignored-test *)
 let test_pull_ok_with_older_remote_tx_is_ignored () =
@@ -8096,31 +8098,29 @@ let test_tx_batch_ok_removes_acked_pending_txs () =
                pending_before;
           Sync_handle_message.handle_message test_repo client raw;
           check "inflight cleared" (!(client.inflight) = []);
-          check "pending cleared"
-            (Sync_apply.pending_txs test_repo () = []);
+          let tx_id = (List.hd pending_before).tx_id in
+          check "pending until journal receipt" (Sync_apply.pending_txs test_repo () = pending_before);
           (* journal truth: local-tx advances only when the journal echo
              lands — the batch-ok requests a pull of the own window *)
           Sync_handle_message.handle_message test_repo client
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-               ; "txs", Wire.Array [ empty_journal_row 1 ] ]);
+               ; "txs", Wire.Array [ empty_journal_row ~tx_id 1 ] ]);
           check "local tx 1"
-            (Sync_client_op.get_local_tx test_repo = Some 1)))
+            (Sync_client_op.get_local_tx test_repo = Some 1 && Sync_apply.pending_txs test_repo () = [])))
 
 (* cljs tx-batch-ok-broadcasts-cleared-pending-state-test *)
 let test_tx_batch_ok_broadcasts_cleared_pending_state () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let client = mk_client () in
-      let raw =
-        msg_json
-          [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0; "txs", Wire.Array []; "t", Wire.Int 1 ]
-      in
       with_datascript_conns conn (Some ops) (fun () ->
           page_create conn "Ack Page" ~uuid:(fresh_uuid ()) ();
-          client.inflight
-          := List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
-               (Sync_apply.pending_txs test_repo ());
+          let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
+          client.inflight := [ tx_id ];
+          let raw = msg_json
+              [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0; "t", Wire.Int 1
+              ; "txs", Wire.Array [ empty_journal_row ~tx_id 1 ] ] in
           with_broadcast_capture (fun broadcasts ->
               Sync_handle_message.handle_message test_repo client raw;
               let rtc_bcasts =
@@ -8157,14 +8157,14 @@ let test_tx_batch_ok_removes_only_inflight_acked_pending_txs () =
           client.inflight := [ acked_tx_id ];
           Sync_handle_message.handle_message test_repo client raw;
           check "inflight cleared" (!(client.inflight) = []);
+          Sync_handle_message.handle_message test_repo client
+            (msg_json
+               [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
+               ; "txs", Wire.Array [ empty_journal_row ~tx_id:acked_tx_id 1 ] ]);
           check "unacked stays"
             (List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
                (Sync_apply.pending_txs test_repo ())
              = [ unacked_tx_id ]);
-          Sync_handle_message.handle_message test_repo client
-            (msg_json
-               [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-               ; "txs", Wire.Array [ empty_journal_row 1 ] ]);
           check "local tx 1"
             (Sync_client_op.get_local_tx test_repo = Some 1)))
 
@@ -8196,13 +8196,13 @@ let test_tx_batch_ok_does_not_anchor_remote_checksum () =
           Sync_log_and_state.rtc_log := Wire.Nil;
           Sync_handle_message.handle_message test_repo client raw;
           check "inflight cleared" (!(client.inflight) = []);
-          check "pending cleared"
-            (Sync_apply.pending_txs test_repo () = []);
+          let tx_id = (List.hd pending_before).tx_id in
+          check "pending until journal receipt" (Sync_apply.pending_txs test_repo () = pending_before);
           Sync_handle_message.handle_message test_repo client
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
                ; "checksum", Wire.String remote_checksum
-               ; "txs", Wire.Array [ empty_journal_row 1 ] ]);
+               ; "txs", Wire.Array [ empty_journal_row ~tx_id 1 ] ]);
           check "local tx 1"
             (Sync_client_op.get_local_tx test_repo = Some 1);
           check "local checksum stays"
@@ -8795,11 +8795,14 @@ let test_batch_ack_missing_prefix_pulls_without_applying () =
             && Wire.get "since" message = Some (Wire.Int 0)) !sent))
 
 let test_batch_ack_without_inline_journal_requests_pull () =
-  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+  with_remote_upload (fun display confirmed server client sent _parent first_child child _c3 ->
       let confirmed_before = Conn.db confirmed in
+      raw_transact_string display [ db_add (Wire.Int first_child.id) "block/title" (Wire.String "accepted first edit") ];
       raw_transact_string display [ db_add (Wire.Int child.id) "block/title" (Wire.String "accepted upload") ];
       await_unit (Sync_apply.flush_pending test_repo client);
-      let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
+      let rows = Wire.as_seq (Option.get (Wire.get "txs" (List.hd !sent))) in
+      let first = journal_uploaded_entry server 1 (List.nth rows 0) in
+      let last = journal_uploaded_entry server 2 (List.nth rows 1) in
       ack_journal client 0 2 [];
       await_task !(client.send_queue);
       check "acceptance alone leaves the cursor and confirmed graph unchanged"
@@ -8809,13 +8812,18 @@ let test_batch_ack_without_inline_journal_requests_pull () =
       check "the deferred journal is requested from the applied cursor"
         (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
                                && Wire.get "since" msg = Some (Wire.Int 0)) !sent);
-      pull_journal ~head:2 client 1 [ row ];
+      pull_journal ~head:2 client 1 [ first ];
       await_task !(client.send_queue);
       check "the prefix advances only to the first page" (Sync_client_op.get_local_tx test_repo = Some 1);
-      pull_journal client 2 [ empty_journal_row 2 ];
+      check "the accepted edit stays visible while its journal page is outstanding"
+        (Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db display) (ent_block_uuid child)))
+           "block/title" = Some "accepted upload");
+      check "the outbox still covers the accepted edit until journal replay"
+        (List.length (Sync_apply.pending_txs test_repo ()) = 1);
+      pull_journal client 2 [ last ];
       await_task !(client.send_queue);
       check "the terminal page brings the cursor to the accepted position"
-        (Sync_client_op.get_local_tx test_repo = Some 2);
+        (Sync_client_op.get_local_tx test_repo = Some 2 && Sync_apply.pending_txs test_repo () = []);
       check "client and server graph checksums agree"
         (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
          = Db_sync_checksum.recompute_checksum (Conn.db server)))
@@ -9245,7 +9253,8 @@ let test_tx_batch_ok_applies_op_to_server_conn () =
                  , Wire.Array
                      [ wire_map
                          [ "t", Wire.Int 1
-                         ; "tx", Wire.String echo_tx ] ] ) ]);
+                         ; "tx", Wire.String echo_tx
+                         ; "tx-id", Wire.String (List.hd pending).tx_id ] ] ) ]);
           check "pending cleared" (Sync_apply.pending_txs test_repo () = []);
           check "server conn has edit"
             (Ldb.value

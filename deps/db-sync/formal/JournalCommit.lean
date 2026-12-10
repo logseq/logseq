@@ -313,6 +313,42 @@ theorem trace_safe (g : OpenGraph) (events : List Event) (h : safe g) :
 
 end Replacement
 
+namespace UploadReceipt
+
+structure LocalEdit where
+  pending : Bool
+  installed : Bool
+
+inductive Event where
+  | acceptUpload
+  | installPage (containsReceipt : Bool)
+
+def step (e : LocalEdit) : Event → LocalEdit
+  | .acceptUpload => e
+  | .installPage true => ⟨false, true⟩
+  | .installPage false => e
+
+def Visible (e : LocalEdit) : Prop := e.pending || e.installed
+
+theorem early_ack_can_hide_edit (e : LocalEdit) (missing : e.installed = false) :
+    ¬ Visible (step { e with pending := false } (.installPage false)) := by
+  simp [step, Visible, missing]
+
+theorem accepted_edit_stays_visible (e : LocalEdit) (trace : List Event)
+    (visible : Visible e) : Visible (trace.foldl step e) := by
+  induction trace generalizing e with
+  | nil => exact visible
+  | cons event rest ih =>
+    apply ih
+    cases event with
+    | acceptUpload => exact visible
+    | installPage receipt =>
+      cases receipt
+      · exact visible
+      · simp [step, Visible]
+
+end UploadReceipt
+
 #print axioms trace_safe
 #print axioms recovery_never_replays_an_applied_row
 
