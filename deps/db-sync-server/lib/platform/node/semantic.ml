@@ -120,6 +120,7 @@ let rec hidden_entity ?(depth=0) db eid =
 
 let asset_entity db eid = Option.is_some (string_attr db eid "logseq.property.asset/type")
 let property_entity db eid = has_class db eid "logseq.class/Property"
+let entity_exists db eid = Option.is_some (uuid_attr db eid "block/uuid")
 let tag_entity db eid = has_class db eid "logseq.class/Tag"
 let page_entity db eid = has_class db eid "logseq.class/Page" || has_class db eid "logseq.class/Journal"
 
@@ -200,21 +201,21 @@ let paginated_json db target key entities json_of =
   let valid_time raw =
     match raw with
     | None -> true
-    | Some value -> (match int_of_string_opt value with Some _ -> true | None -> false)
+    | Some value -> Option.is_some (Int64.of_string_opt value)
   in
   let time_value key =
     match query_param target key with
-    | Some value -> int_of_string_opt value
+    | Some value -> (match Int64.of_string_opt value with Some v -> Some (Int64.to_float v) | None -> None)
     | None -> None
   in
   let after_time_filters eid =
     let created_after = time_value "created-after" in
     let updated_after = time_value "updated-after" in
     (match created_after with
-     | Some cutoff -> (match number_attr db eid "block/created-at" with Some value -> value > float_of_int cutoff | None -> false)
+     | Some cutoff -> (match number_attr db eid "block/created-at" with Some value -> value > cutoff | None -> false)
      | None -> true)
     && (match updated_after with
-        | Some cutoff -> (match number_attr db eid "block/updated-at" with Some value -> value > float_of_int cutoff | None -> false)
+        | Some cutoff -> (match number_attr db eid "block/updated-at" with Some value -> value > cutoff | None -> false)
         | None -> true)
   in
   let raw_cursor = query_param target "cursor" in
@@ -248,14 +249,14 @@ let paginated_indexed_json ?(entity_filter = fun _ -> true) db target key attr t
     | None -> Some 50
     | Some raw -> (match int_of_string_opt raw with Some value when value > 0 -> Some (min value 200) | _ -> None)
   in
-  let valid_time raw = match raw with None -> true | Some value -> Option.is_some (int_of_string_opt value) in
-  let time_value key = match query_param target key with Some value -> int_of_string_opt value | None -> None in
+  let valid_time raw = match raw with None -> true | Some value -> Option.is_some (Int64.of_string_opt value) in
+  let time_value key = match query_param target key with Some value -> (match Int64.of_string_opt value with Some v -> Some (Int64.to_float v) | None -> None) | None -> None in
   let after_time_filters eid =
     (match time_value "created-after" with
-     | Some cutoff -> (match number_attr db eid "block/created-at" with Some value -> value > float_of_int cutoff | None -> false)
+     | Some cutoff -> (match number_attr db eid "block/created-at" with Some value -> value > cutoff | None -> false)
      | None -> true)
     && (match time_value "updated-after" with
-        | Some cutoff -> (match number_attr db eid "block/updated-at" with Some value -> value > float_of_int cutoff | None -> false)
+        | Some cutoff -> (match number_attr db eid "block/updated-at" with Some value -> value > cutoff | None -> false)
         | None -> true)
   in
   let raw_cursor = query_param target "cursor" in
@@ -1298,21 +1299,20 @@ let handle_graph_requests asset_store store conn broadcast claims graph_id graph
     (match require_uuid page_id with
      | Some eid when page_entity db eid && not (hidden_entity db eid) -> response 200 (block_json db 0 eid)
      | _ -> error_response 404 "not found")
-  | "PATCH", [ "pages"; page_id ] | "PATCH", [ "blocks"; page_id ] ->
+  | "PATCH", [ ("pages" | "blocks") as kind_plural; page_id ] ->
+    let kind = if kind_plural = "pages" then "page" else "block" in
     (match require_uuid page_id, object_of_body request with
      | Some eid, Some object_ ->
        (match object_string object_ "title" with
-        | Some title when title <> "" ->
+        | Some title when title <> "" && entity_exists db eid ->
           (match apply_ops claims store broadcast ([ Add (Entity_id eid, "block/title", String title); Add (Entity_id eid, "block/updated-at", Int64 (now_ms ())) ]
            @ if page_entity db eid then [ Add (Entity_id eid, "block/name", String (String.lowercase_ascii title)) ] else []) "semantic-update-block" with
            | None ->
-             let kind = if page_entity db eid then "page" else "block" in
              let order_field = if kind = "page" then ",\"order\":null" else "" in
              response 200 ("{\"uuid\":" ^ json_string page_id ^ ",\"kind\":" ^ json_string kind ^ ",\"title\":" ^ json_string title ^ order_field ^ "}")
            | Some message -> error_response 400 message)
-        | _ -> error_response 400 "invalid title")
-     | None, _ -> error_response 404 "not found"
-     | _ -> error_response 400 "invalid body")
+        | _ -> error_response 400 ("invalid " ^ kind ^ "-id or title"))
+     | _ -> error_response 400 ("invalid " ^ kind ^ "-id or title"))
   | "DELETE", [ "pages"; page_id ] | "DELETE", [ "blocks"; page_id ] ->
     (match require_uuid page_id with
      | Some eid ->
