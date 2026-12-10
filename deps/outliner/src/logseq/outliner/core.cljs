@@ -1896,8 +1896,9 @@
   doesn't apply: \"before\" or \"after\" a page or a property value. A block
   placed next to a property value would become a value of that property.
 
-  `moving-ids` are the :db/ids of blocks being moved. \"before\" skips them when
-  looking for the left sibling, since they leave their place."
+  `moving-ids` are the :db/ids of blocks being moved. \"before\" and
+  \"last-child\" skip them when looking for the block to place the moved blocks
+  next to, since they leave their place."
   ([db target-block position]
    (resolve-position db target-block position #{}))
   ([db target-block position moving-ids]
@@ -1916,7 +1917,16 @@
        "after" (when-not no-siblings?
                  [target {:sibling? true}])
        "first-child" [target {:sibling? false :top? true}]
-       "last-child" [target {:sibling? false :bottom? true}]))))
+       "last-child" (let [children (ldb/sort-by-order (:block/_parent target))]
+                      (if (contains? moving-ids (:db/id (last children)))
+                        ;; The current last child is moved too: place the
+                        ;; blocks after the last child that stays.
+                        (if-let [anchor (->> (reverse children)
+                                             (remove #(contains? moving-ids (:db/id %)))
+                                             first)]
+                          [anchor {:sibling? true}]
+                          [target {:sibling? false :top? true}])
+                        [target {:sibling? false :bottom? true}]))))))
 
 (defn move-blocks-up-down!
   [conn blocks up?]
