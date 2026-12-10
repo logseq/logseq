@@ -64,6 +64,11 @@ let value_attr (v : value) (a : string) : value option =
 let large_title_object_datoms (db : db) : datom Seq.t =
   datoms db Aevt ~a:large_title_object_attr ()
 
+let has_title_placeholder db eid =
+  match Db_sync_checksum.first_datom_v db eid "block/title" with
+  | None | Some (String "") -> true
+  | _ -> false
+
 let find_large_title_object_eid (db : db) (obj : value) : entity_id option =
   (* cljs (= obj (:v datom)) — map equality is entry-order-insensitive,
      so compare normalized values *)
@@ -238,7 +243,6 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
   match conn with
   | None -> Db_worker_effect.pure ()
   | Some conn -> (
-      let db = Conn.db conn in
       let graph_id =
         match graph_id with
         | Some g -> g
@@ -262,7 +266,10 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
             (* cljs distinct — first-occurrence order *)
             |> Sync_state.distinct_by Fun.id
         | None ->
-            large_title_object_datoms db
+            let confirmed = Option.value (Sync_state.confirmed_conn repo) ~default:conn in
+            let confirmed_db = Conn.db confirmed in
+            large_title_object_datoms confirmed_db
+            |> Seq.filter (fun (d : datom) -> has_title_placeholder confirmed_db d.e)
             |> Seq.filter_map (fun (d : datom) ->
                    let obj_wire = Ds_wire.transit_of_value d.v in
                    match large_title_object_wire_of obj_wire with
@@ -335,8 +342,7 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                             if Option.exists
                                  (fun current -> Util.value_equal (Util.normalize_value current) obj_value)
                                  (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
-                               && List.mem (Db_sync_checksum.first_datom_v db eid "block/title")
-                                    [ None; Some (String "") ]
+                               && has_title_placeholder db eid
                             then Some eid
                             else None)
                       in

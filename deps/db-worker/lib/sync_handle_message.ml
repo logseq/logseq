@@ -307,6 +307,7 @@ let handle_hello repo (client : Sync_state.client) local_tx remote_tx
   Sync_assets.enqueue_asset_sync repo client
     ~enqueue_asset_task:Sync_assets.enqueue_asset_task ~current_client
     ~broadcast_rtc_state;
+  Sync_replay.resume_journal_titles repo client;
   Worker_log.info "db-sync/handle-hello"
     [ ("empty-inflight?", string_of_bool (!(client.inflight) = []))
     ; ("online?", string_of_bool (Sync_state.online ()))

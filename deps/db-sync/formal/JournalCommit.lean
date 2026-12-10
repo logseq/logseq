@@ -405,6 +405,15 @@ theorem late_title_cannot_replace_new_object (s : State) (old replacement : Nat)
     finishDownload (nextPage false s replacement) old = nextPage false s replacement := by
   simp [nextPage, finishDownload, Ne.symm changed]
 
+def resumeOnHello (s : State) : Option Nat :=
+  if s.hydrated then none else some s.object
+
+theorem hello_recovers_an_unfinished_title_at_the_same_cursor (s : State)
+    (placeholder : s.hydrated = false) :
+    ∃ object, resumeOnHello s = some object ∧
+      (finishDownload s object).hydrated = true ∧ (finishDownload s object).cursor = s.cursor := by
+  exact ⟨s.object, by simp [resumeOnHello, placeholder, finishDownload]⟩
+
 end TitleHydration
 
 #print axioms trace_safe

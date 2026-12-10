@@ -8927,6 +8927,58 @@ let test_journal_catchup_does_not_wait_for_title_download () =
              && Db_sync_checksum.recompute_checksum (Conn.db confirmed)
                 = Db_sync_checksum.recompute_checksum (Conn.db server))))
 
+let test_reconnect_recovers_unresolved_journal_title () =
+  with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
+      let base = "https://sync.test" in
+      let graph_id = Option.get client.graph_id in
+      let title = String.make 5100 't' ^ " recovered" in
+      let uuid = ent_block_uuid child in
+      let subject = block_uuid_lookup (Wire.Uuid uuid) in
+      let asset = fresh_uuid () in
+      let attr = Sync_large_title.large_title_object_attr in
+      let obj = Wire.Map
+          ((kw "title-checksum", Wire.String (Db_sync_checksum.title_checksum title))
+           :: Wire.as_map (Sync_large_title.large_title_object_wire asset "txt")) in
+      let row = journal_uploaded_entry server 1 (wire_map
+          [ "tx", Wire.String (Transit_codec.to_string (Wire.Array
+              [ db_add subject "block/title" (Wire.String ""); db_add subject attr obj ])) ]) in
+      let held, release = Db_worker_effect.wait () in
+      let downloads = ref 0 in
+      let response = { Native_test_hooks.status = 200; headers = []; body = title } in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      Native_test_hooks.install_http
+        ~send:(fun (request : Native_test_hooks.http_req) ->
+          check "only the unresolved title is fetched"
+            (request.method_ = "GET" && request.url = Sync_large_title.asset_url base graph_id asset "txt");
+          incr downloads;
+          if !downloads = 1 then held else Db_worker_effect.pure response)
+        ~send_binary:(fun _ -> Alcotest.fail "plaintext title uses a text request");
+      Fun.protect ~finally:(fun () ->
+          if Db_worker_effect.is_pending held then Db_worker_effect.wakeup release response;
+          Native_test_hooks.restore_http ()) (fun () ->
+          let current_title c =
+            Option.bind (ent_by_block_uuid (Conn.db c) uuid) (fun e -> Ldb.string_value e "block/title") in
+          pull_journal client 1 [ row ];
+          check "the journal cursor commits while the first title request is suspended"
+            (!downloads = 1 && Sync_client_op.get_local_tx test_repo = Some 1
+             && current_title confirmed = Some "");
+          Sync_client.stop_client client;
+          Db_worker_effect.wakeup release response;
+          await_task !(client.asset_queue);
+          check "the old request leaves the durable placeholder in place"
+            (current_title confirmed = Some "");
+          let replacement = mk_client ~graph_id:(Some graph_id) ~ws:(fake_ws ()) () in
+          let checksum = Db_sync_checksum.recompute_checksum (Conn.db server) in
+          Sync_state.db_sync_client := Some replacement;
+          await_unit (Sync_handle_message.handle_message_effect test_repo replacement
+            (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 1; "checksum", Wire.String checksum ]));
+          await_task !(replacement.asset_queue);
+          check "the next hello restores the title from its durable object"
+            (!downloads = 2 && current_title confirmed = Some title && current_title display = Some title);
+          check "title recovery preserves the cursor and checksum"
+            (Sync_client_op.get_local_tx test_repo = Some 1
+             && Db_sync_checksum.recompute_checksum (Conn.db confirmed) = checksum)))
+
 let test_reconnect_fences_a_decrypting_journal () =
   with_remote_upload (fun _display confirmed server client _sent _parent child _c2 _c3 ->
       let original_connect = !Sync_client.websocket_connect_fn in
@@ -18644,6 +18696,8 @@ let () =
             test_failed_pull_does_not_confirm_journal_echo
         ; Alcotest.test_case "journal-catchup-does-not-wait-for-title-download" `Quick
             test_journal_catchup_does_not_wait_for_title_download
+        ; Alcotest.test_case "reconnect-recovers-unresolved-journal-title" `Quick
+            test_reconnect_recovers_unresolved_journal_title
         ; Alcotest.test_case "reconnect-fences-a-decrypting-journal" `Quick
             test_reconnect_fences_a_decrypting_journal
         ; Alcotest.test_case "reconnect-fences-a-preparing-encrypted-upload" `Quick

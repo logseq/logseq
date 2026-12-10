@@ -2524,6 +2524,29 @@ let finish_apply_remote_txs ~is_current repo (client : Sync_state.client)
         (Sync_assets.download_remote_assets_if_missing repo graph_id candidates)
   | _ -> Db_worker_effect.pure ()
 
+let enqueue_journal_enrichment repo (client : Sync_state.client) run =
+  Sync_state.enqueue_catching client.asset_queue run ~on_error:(fun error ->
+      Worker_log.error "db-sync/journal-asset-download-failed"
+        [ "repo", repo; "error", Printexc.to_string error ];
+      Db_worker_effect.pure ())
+
+let resume_journal_titles repo (client : Sync_state.client) =
+  match client.graph_id, Sync_state.confirmed_conn repo with
+  | Some _, Some confirmed ->
+      let generation = !(client.conn_gen) in
+      let is_current () =
+        !(client.conn_gen) = generation
+        && Option.exists (( == ) confirmed) (Sync_state.confirmed_conn repo)
+      in
+      (* A prior connection can cover a row before its title arrives. Its
+         confirmed object remains enough to resume the download on hello. *)
+      enqueue_journal_enrichment repo client (fun () ->
+          Sync_state.with_graph_access (fun () ->
+              if is_current () then
+                rehydrate_large_titles ~is_current repo ~tx_data:None ~graph_id:client.graph_id
+              else Db_worker_effect.pure ()))
+  | _ -> ()
+
 (* A journal batch whose rows are all own echoes carrying exactly the
    stored pending facts leaves the display projection already equal to
    server-state ⊕ pending-overlay — the replay would emit an empty delta
@@ -2961,10 +2984,7 @@ let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state
        | Some run, Some _ ->
            (* Rows and cursor are already committed. File downloads use the
               asset queue so the socket can request and apply the next page. *)
-           Sync_state.enqueue_catching client.asset_queue run ~on_error:(fun error ->
-               Worker_log.error "db-sync/journal-asset-download-failed"
-                 [ "repo", repo; "error", Printexc.to_string error ];
-               Db_worker_effect.pure ());
+           enqueue_journal_enrichment repo client run;
            Db_worker_effect.pure ()
        | Some run, None -> run ()
        | None, _ -> Db_worker_effect.pure ())
