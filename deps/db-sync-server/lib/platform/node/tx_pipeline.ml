@@ -203,6 +203,7 @@ let apply_entries store entries =
          in
          loop rest (if applied then committed + 1 else committed) successful
        with
+       | Tx_apply_failed _ as error -> raise error
        | Entry_apply_failed (error, missing_block_uuids) ->
          let message = Printexc.to_string error in
          let retryable =
