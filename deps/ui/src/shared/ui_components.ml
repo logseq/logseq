@@ -887,7 +887,7 @@ let form_desc ~key ~value : t =
    the same content box on every host. Trailing controls remain in row flow. *)
 let search_row ~key ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
     ?pad_right ?background ?focus_background ?line_height ?(focus_shadow = "none") ?(borderless = false) ?(trailing = []) ?autofocus
-    ?clear_label ?on_clear ?on_appear ?on_focus_within ?input_opacity_signal ?input_identifier ~placeholder ~text_signal:text ~on_text () : t =
+    ?clear_label ?on_clear ?on_appear ?on_focus_within ?input_opacity_signal ?input_identifier ?input_data_attrs ~placeholder ~text_signal:text ~on_text () : t =
   let input_opacity element = match input_opacity_signal with
     | None -> element
     | Some value -> Ui_parts.float_prop P.Opacity ~value_signal:value element in
@@ -930,6 +930,7 @@ let search_row ~key ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
                ?style_class:
                  (Option.map (fun _ -> "ls-search-with-clear") clear_label)
                ?accessibility_identifier:input_identifier
+               ?data_attrs:input_data_attrs
                ~placeholder ?autofocus ~text_signal:text ~on_input []));
           with_props
             [

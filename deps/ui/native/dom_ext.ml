@@ -23,7 +23,8 @@ let num_prop name j = Js.Json.decodeNumber (prop name j)
 
 (* ---------- events ---------- *)
 
-let document_el : element = Js.Json.JObject []
+let document_el : element =
+  Js.Json.JObject [ ("#ref", Js.Json.JNumber 0.) ]
 
 let add_document_listener (name : string) (f : event -> unit)
     (capture : bool) : unit =

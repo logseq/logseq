@@ -840,6 +840,7 @@ let keymap_controls ?editing ?identifier ?on_appear ?search_identifier st =
                 ~clear_label:(I18n.t "keymap/clear-search")
                 ~on_clear:S.focus_keymap_search
                 ?input_identifier:search_identifier
+                ~input_data_attrs:[ "data-keymap-search", "true" ]
                 ~on_text:(fun query ->
                   Runtime.signal_set st
                     {

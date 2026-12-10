@@ -1544,6 +1544,13 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      | None -> ())
   | "focus" ->
     (match target with
+     | Some id when List.mem id (Lui_store.root_ids e.store) ->
+       (* The document/body placeholder resolves to the store root for
+          measurement. Focusing it has browser body semantics instead:
+          no native control remains focused. *)
+       Ui.set_focused ~kbd:false e.ui e.store 0;
+       Dom_ext.note_active_node 0;
+       e.focused_text_input 0
      | Some id when id <> 0 ->
        let pill_control = Lui_query.data_attr e.store id "data-bottom-row-nav" = Some "true" in
        let table_cell = Lui_query.data_attr e.store id "data-table-keyboard-nav" = Some "true" in
