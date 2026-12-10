@@ -584,15 +584,35 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
   Buffer.contents b
 
 let normalize_macro_arguments arguments =
-  if String.contains arguments ',' then
-    arguments |> String.split_on_char ',' |> List.map Str_util.trim
-    |> String.concat ","
+  if String.contains arguments ',' then begin
+    let len = String.length arguments in
+    let pieces = ref [] in
+    let start = ref 0 in
+    let bracket_depth = ref 0 in
+    let in_quote = ref false in
+    let i = ref 0 in
+    while !i < len do
+      let c = arguments.[!i] in
+      if c = '"' && not (escaped arguments !i) then in_quote := not !in_quote
+      else if not !in_quote then begin
+        if c = '[' then incr bracket_depth
+        else if c = ']' && !bracket_depth > 0 then decr bracket_depth
+        else if c = ',' && !bracket_depth = 0 then begin
+          pieces := String.sub arguments !start (!i - !start) :: !pieces;
+          start := !i + 1
+        end
+      end;
+      incr i
+    done;
+    pieces := String.sub arguments !start (len - !start) :: !pieces;
+    !pieces |> List.rev |> List.map Str_util.trim |> String.concat ","
+  end
   else arguments
 
 (* Inline markdown-subset -> html, on already-escaped text — bold,
    italic, strike, mark, ins, code, links, page refs, tags, sub/sup,
    latex spans. Approximates cljs export-helper's mldoc inline walk. *)
-let rec inline_html ?(parse_macros = true) s =
+let rec inline_html s =
   let n = String.length s in
   let b = Buffer.create (n + 64) in
   let has sub i =
@@ -781,7 +801,7 @@ let rec inline_html ?(parse_macros = true) s =
           end
           else false
         end
-        else if parse_macros && has "{{" i then
+        else if has "{{" i then
           wrapped "{{" "}}" (fun inner ->
               let inner = Str_util.trim inner in
               let len = String.length inner in
@@ -893,8 +913,8 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                    Buffer.add_string b "<p>";
                    List.iter
                      (fun line ->
-                       Buffer.add_string b
-                         (inline_html ~parse_macros:(not !in_fence) line);
+                       if !in_fence then esc_text b line
+                       else Buffer.add_string b (inline_html line);
                        Buffer.add_string b "<br/>";
                        if fence_marker line then in_fence := not !in_fence)
                      lines;
