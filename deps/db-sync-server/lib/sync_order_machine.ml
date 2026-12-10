@@ -49,6 +49,10 @@ type init_error = unit
 
 let initial () = Ok { current_t = 0; active = None; pending = []; snapshot_uploading = false }
 
+(* rehydrates the reducer at the revision the store already persisted *)
+let initial_at current_t =
+  if current_t < 0 then Error () else Ok { current_t; active = None; pending = []; snapshot_uploading = false }
+
 let validate state request =
   if state.snapshot_uploading then Error Snapshot_upload_in_progress
   else if request.t_before < 0 then Error Invalid_t_before

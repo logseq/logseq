@@ -48,6 +48,7 @@ type config = unit
 type init_error = unit
 
 val initial : config -> (t, init_error) result
+val initial_at : int -> (t, init_error) result
 val step : t -> input_event -> transition
 val show_input_event : input_event -> string
 val show : t -> string
