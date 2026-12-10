@@ -142,6 +142,48 @@ let () =
                    (fun decoded -> Fest.equal decoded payload Fest.expect)
                    (Sync_crypt.decrypt_uint8array_impl (Wire.Binary key) encrypted))))))
 
+let () =
+  Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
+    let repo = "logseq_db_asset-handoff" in
+    let before = "0180a55d-0000-7000-0000-000000000010" in
+    let after = "0180a55d-0000-7000-0000-000000000011" in
+    let graph id =
+      let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      Sync_download.set_graph_sync_metadata conn id false;
+      conn in
+    let source = graph before and replacement = graph after in
+    let snapshot = Transit_codec.to_string
+        (Ds_wire.transit_of_serializable_db (Datascript.serializable (Datascript.Conn.db replacement))) in
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let previous_self = browser_self in
+    let restore () =
+      set_browser_process browser_global previous_process;
+      set_browser_pfs browser_global previous_pfs;
+      set_browser_self browser_global previous_self;
+      Worker_state.drop_datascript_conn repo
+    in
+    let started, signal_started = Db_worker_effect.wait () in
+    let completion, finish = Db_worker_effect.wait () in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_self browser_global (Js.Undefined.return
+      [%mel.obj { postMessage = (fun _payload -> ()) }]);
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun _path -> Js.Promise.resolve [%mel.obj { size = 0.; type_ = "dir" }]);
+        writeFile = (fun _path _payload -> Db_worker_effect.wakeup signal_started ();
+                     promise_of_task completion) }]);
+    Worker_state.set_datascript_conn repo source;
+    let write = Sync_assets.write_asset_bytes repo "image" "png" "pending bytes" in
+    let run = Db_worker_effect.bind started (fun () ->
+        let reset = Dispatcher.invoke "thread-api/reset-db" [ Wire.String repo; Wire.String snapshot ] in
+        let waited = Db_worker_effect.is_pending reset in
+        let original_was_open = Sync_util.get_graph_id repo = Some before in
+        Db_worker_effect.wakeup finish ();
+        Db_worker_effect.bind write (fun () -> Db_worker_effect.map (fun _ ->
+            Fest.equal waited true Fest.expect;
+            Fest.equal original_was_open true Fest.expect;
+            Fest.equal (Sync_util.get_graph_id repo = Some after) true Fest.expect) reset)) in
+    promise_finally (promise_of_task run) (fun [@u] () -> restore ()))
+
 let contains haystack needle =
   match Js.String.indexOf ~search:needle haystack with
   | -1 -> false

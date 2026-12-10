@@ -729,7 +729,9 @@ let create_or_open_db ?before_restore args =
                         if Graph_dir.same_repo repo other then acc else other :: acc)
                      open_states []
                    |> List.iter close_db_aux;
-                 initialize_db ~ensure_open ~before_restore args)
+                 Sync_assets.after_asset_writes repo (fun () ->
+                     ensure_open ();
+                     initialize_db ~ensure_open ~before_restore args))
            in
            Db_worker_effect.on_any initialization
              (fun value ->
@@ -774,7 +776,7 @@ let close_db_handler reason args =
   | Wire.String repo :: _ ->
       cancel_ui_requests reason repo;
       close_db_aux repo;
-      Db_worker_effect.pure Wire.nil
+      Sync_assets.after_asset_writes repo (fun () -> Db_worker_effect.pure Wire.nil)
   | _ -> invalid_arg "close-db expects repo"
 
 let () =
@@ -836,33 +838,34 @@ let () =
              clears the repo dir's contents but keeps the dir itself —
              the graph-lifecycle admission check requires the graph dir
              to exist. *)
-          (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
-           else
-             Db_worker_effect.bind
-               (File_sys.readdir (db_dir repo))
-               (fun entries ->
-                 let search_db = Endpoint_search.search_db_path repo in
-                 Db_worker_effect.map
-                   (fun _ -> ())
-                   (Db_worker_effect.all
-                      (List.map
-                         (fun entry ->
-                           File_sys.remove (Filename.concat (db_dir repo) entry))
-                         entries
-                       @ List.map remove_file_if_present
-                           [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))))
-          |> Db_worker_effect.map (fun () ->
-             if broadcast_deletion then
-               Broadcast.to_clients ~kind:"local-graph-gone"
-                 ~transit_payload:
-                   (Transit_codec.to_string
-                      (Wire.Array
-                         [ Wire.Keyword "local-graph-gone"
-                         ; Wire.Map
-                             [ (Wire.Keyword "repo", Wire.String repo) ] ]));
-             if broadcast_deletion || background_cleanup then
-               Lifecycle_hooks.local_graph_deleted repo;
-             Wire.nil))
+          Sync_assets.after_asset_writes repo (fun () ->
+              (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
+               else
+                 Db_worker_effect.bind
+                   (File_sys.readdir (db_dir repo))
+                   (fun entries ->
+                     let search_db = Endpoint_search.search_db_path repo in
+                     Db_worker_effect.map
+                       (fun _ -> ())
+                       (Db_worker_effect.all
+                          (List.map
+                             (fun entry ->
+                               File_sys.remove (Filename.concat (db_dir repo) entry))
+                             entries
+                           @ List.map remove_file_if_present
+                               [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))))
+              |> Db_worker_effect.map (fun () ->
+                 if broadcast_deletion then
+                   Broadcast.to_clients ~kind:"local-graph-gone"
+                     ~transit_payload:
+                       (Transit_codec.to_string
+                          (Wire.Array
+                             [ Wire.Keyword "local-graph-gone"
+                             ; Wire.Map
+                                 [ (Wire.Keyword "repo", Wire.String repo) ] ]));
+                 if broadcast_deletion || background_cleanup then
+                   Lifecycle_hooks.local_graph_deleted repo;
+                 Wire.nil)))
       | _ -> invalid_arg "unsafe-unlink-db expects repo")
 
 (* :thread-api/release-access-handles [repo] — closes any active import
@@ -893,38 +896,39 @@ let () =
         | Wire.Nil :: _ | [] -> ""
         | _ -> invalid_arg "repo arg"
       in
-      (match Worker_state.datascript_conn repo with
-       | None -> Db_worker_effect.pure Wire.nil
-       | Some conn ->
-           (match Option.bind (List.nth_opt args 1) Wire.as_string with
-            | Some transit ->
-                let sdb =
-                  Ds_wire.serializable_db_of_transit (Transit_codec.of_string transit)
-                in
-                let new_db = Datascript.from_serializable sdb in
-                (* cljs swaps the old conn's eavt storage onto the new db so
-                   kvs persistence keeps writing to the same sqlite file. On
-                   remote graphs the durable base is the server conn — reset
-                   it first, then the display (its own storage wrapper keeps
-                   it non-persistent), so the reset can't be silently
-                   reverted by the next rebuild. *)
-                let reset_to (conn' : Datascript.conn) : unit =
-                  let new_db' =
-                    match Datascript.storage (Datascript.db conn') with
-                    | Some st -> { new_db with storage_ref = Some st }
-                    | None -> new_db
-                  in
-                  ignore
-                    (Datascript.reset_conn
-                       ~tx_meta:[ "reset-conn!", Bool true ]
-                       conn' new_db')
-                in
-                (match Sync_state.server_conn repo with
-                 | Some server_conn -> reset_to server_conn
-                 | None -> ());
-                reset_to conn;
-                Db_worker_effect.pure Wire.nil
-            | None -> Db_worker_effect.pure Wire.nil)))
+      Sync_assets.after_asset_writes repo (fun () ->
+          match Worker_state.datascript_conn repo with
+          | None -> Db_worker_effect.pure Wire.nil
+          | Some conn ->
+              (match Option.bind (List.nth_opt args 1) Wire.as_string with
+               | Some transit ->
+                   let sdb =
+                     Ds_wire.serializable_db_of_transit (Transit_codec.of_string transit)
+                   in
+                   let new_db = Datascript.from_serializable sdb in
+                   (* cljs swaps the old conn's eavt storage onto the new db so
+                      kvs persistence keeps writing to the same sqlite file. On
+                      remote graphs the durable base is the server conn — reset
+                      it first, then the display (its own storage wrapper keeps
+                      it non-persistent), so the reset can't be silently
+                      reverted by the next rebuild. *)
+                   let reset_to (conn' : Datascript.conn) : unit =
+                     let new_db' =
+                       match Datascript.storage (Datascript.db conn') with
+                       | Some st -> { new_db with storage_ref = Some st }
+                       | None -> new_db
+                     in
+                     ignore
+                       (Datascript.reset_conn
+                          ~tx_meta:[ "reset-conn!", Bool true ]
+                          conn' new_db')
+                   in
+                   (match Sync_state.server_conn repo with
+                    | Some server_conn -> reset_to server_conn
+                    | None -> ());
+                   reset_to conn;
+                   Db_worker_effect.pure Wire.nil
+               | None -> Db_worker_effect.pure Wire.nil)))
 
 (* :thread-api/gc-graph [repo] — handler/maintenance.cljs: a missing or
    unopened repo resolves nil; the graph-last-gc-at tx goes through the

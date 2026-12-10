@@ -1483,7 +1483,7 @@ let () =
            let label = if e2ee then "encrypted" else "plain" in
            let uploader = "native-asset-uploader-" ^ label in
            let receiver = "native-asset-receiver-" ^ label in
-           let asset_id = fresh_uuid () in
+           let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
            let key = Wire.Binary (String.init 32 Char.chr) in
            let previous_key = !Sync_deps.ensure_graph_aes_key in
            Sync_crypt.init ();
@@ -1491,10 +1491,7 @@ let () =
            List.iter
              (fun repo ->
                 let conn = asset_conn ~checksum asset_id in
-                ignore
-                  (Datascript.transact_conn_string conn
-                     (Printf.sprintf
-                        "[{:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value %b}]" e2ee));
+                Sync_download.set_graph_sync_metadata conn graph_id e2ee;
                 Worker_state.set_datascript_conn repo conn)
              [ uploader; receiver ];
            set_sync_config base;
@@ -1505,9 +1502,9 @@ let () =
                 try
                   await (Asset_store.write_bytes ~repo:uploader ~name:(asset_id ^ ".png") payload);
                   await_network
-                    (Sync_assets.upload_remote_asset uploader (Some "graph") asset_id
+                    (Sync_assets.upload_remote_asset uploader (Some graph_id) asset_id
                        (Some "png") (Some checksum));
-                  let uploaded = Hashtbl.find stored ("/assets/graph/" ^ asset_id ^ ".png") in
+                  let uploaded = Hashtbl.find stored ("/assets/" ^ graph_id ^ "/" ^ asset_id ^ ".png") in
                   if e2ee then begin
                     check "encrypted asset upload is nonempty ciphertext"
                       (String.length uploaded > String.length payload && uploaded <> payload);
@@ -1515,15 +1512,14 @@ let () =
                       (await (Sync_crypt.decrypt_uint8array_impl key (Transit_codec.of_string uploaded)) = payload)
                   end else check "plain asset upload preserves bytes" (uploaded = payload);
                   await_network
-                    (Sync_assets.download_remote_asset_impl receiver (Some "graph") asset_id (Some "png"));
-                  Worker_state.drop_datascript_conn receiver;
-                  check (label ^ " asset downloads and reopens in another client")
+                    (Sync_assets.download_remote_asset_impl receiver (Some graph_id) asset_id (Some "png"));
+                  check (label ^ " asset downloads to another client")
                     (await (Asset_store.read_bytes ~repo:receiver ~name:(asset_id ^ ".png")) = payload);
                   let missing_id = fresh_uuid () in
                   let failure =
                     try
                       await_network
-                        (Sync_assets.download_remote_asset_impl receiver (Some "graph") missing_id (Some "png"));
+                        (Sync_assets.download_remote_asset_impl receiver (Some graph_id) missing_id (Some "png"));
                       None
                     with exn -> Some exn
                   in
@@ -1573,7 +1569,7 @@ let () =
 let () =
   let repo = "native-asset-download-with-pending-edit" in
   let asset_id = fresh_uuid () in
-  let graph_id = "graph" in
+  let graph_id = fresh_uuid () in
   let name = asset_id ^ ".png" in
   let path = "/assets/" ^ graph_id ^ "/" ^ name in
   let before_get requested_path =
@@ -1586,7 +1582,9 @@ let () =
   with_asset_server ~before_get (fun base stored ->
       with_client_ops_db repo (fun _ ->
           let checksum = await (Crypto.sha256_hex "remote bytes") in
-          Worker_state.set_datascript_conn repo (asset_conn ~checksum asset_id);
+          let conn = asset_conn ~checksum asset_id in
+          Sync_download.set_graph_sync_metadata conn graph_id false;
+          Worker_state.set_datascript_conn repo conn;
           Hashtbl.replace stored path "remote bytes";
           let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
           let previous_config = Worker_state.db_sync_config () in
@@ -1610,12 +1608,13 @@ let () =
 let () =
   List.iter (fun changed_during_get ->
       let repo = if changed_during_get then "native-asset-download-raced-edit" else "native-asset-download-mismatched-bytes" in
-      let asset_id = fresh_uuid () in
+      let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
       let name = asset_id ^ ".png" in
-      let path = "/assets/graph/" ^ name in
+      let path = "/assets/" ^ graph_id ^ "/" ^ name in
       let original = "original bytes" in
       let edited = "new local bytes" in
       let conn = asset_conn ~checksum:(await (Crypto.sha256_hex original)) asset_id in
+      Sync_download.set_graph_sync_metadata conn graph_id false;
       let before_get requested_path =
         if changed_during_get && requested_path = path then begin
           await (Asset_store.write_bytes ~repo ~name edited);
@@ -1635,7 +1634,7 @@ let () =
              set_auth_token ();
              Hashtbl.replace stored path (if changed_during_get then original else "wrong remote bytes");
              let download () =
-               await_network (Sync_assets.download_remote_asset_impl repo (Some "graph") asset_id (Some "png"))
+               await_network (Sync_assets.download_remote_asset_impl repo (Some graph_id) asset_id (Some "png"))
              in
              let rejected =
                try download (); false
@@ -1652,6 +1651,90 @@ let () =
                check "a correct retry after a checksum mismatch is saved"
                  (await (Asset_store.read_bytes ~repo ~name) = original)
              end))) [false; true]
+
+let () =
+  List.iter (fun encrypted ->
+      List.iter (fun (change, label) ->
+          let graph = fresh_uuid () and asset_id = fresh_uuid () in
+          let repo = "native-asset-download-" ^ label ^ (if encrypted then "-e2ee" else "-plain") in
+          let name = asset_id ^ ".png" in
+          let path = "/assets/" ^ graph ^ "/" ^ name in
+          let payload = "bytes belonging to the original graph" in
+          let checksum = await (Crypto.sha256_hex payload) in
+          let original = asset_conn ~checksum asset_id in
+          let replacement =
+            match change with
+            | `Replace -> asset_conn (fresh_uuid ())
+            | `Reopen | `Delete -> asset_conn ~checksum asset_id
+          in
+          Sync_download.set_graph_sync_metadata original graph encrypted;
+          Sync_download.set_graph_sync_metadata replacement
+            (if change = `Replace then fresh_uuid () else graph) encrypted;
+          let previous_config = Worker_state.db_sync_config () in
+          let previous_key = !Sync_deps.ensure_graph_aes_key in
+          let key = Wire.Binary (String.init 32 Char.chr) in
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
+          Worker_state.set_datascript_conn repo original;
+          let before_get requested_path =
+            if requested_path = path then
+              Sync_state.with_graph_access (fun () ->
+                  match change with
+                  | `Replace | `Reopen -> Worker_state.set_datascript_conn repo replacement
+                  | `Delete -> ignore (Datascript.transact_conn original
+                      [ RetractEntity (Lookup_ref ("block/uuid", Uuid asset_id)) ]))
+          in
+          Fun.protect
+            ~finally:(fun () ->
+              Worker_state.drop_datascript_conn repo;
+              Worker_state.set_db_sync_config previous_config;
+              Sync_deps.ensure_graph_aes_key := previous_key)
+            (fun () -> with_asset_server ~before_get (fun base stored ->
+                 set_sync_config base;
+                 set_auth_token ();
+                 let body = if encrypted then
+                     Transit_codec.to_string (await (Sync_crypt.encrypt_uint8array_impl key payload))
+                   else payload in
+                 Hashtbl.replace stored path body;
+                 let rejected = try
+                     await_network (Sync_assets.download_remote_asset_impl repo (Some graph) asset_id (Some "png"));
+                     false
+                   with Dispatcher.Exn_info _ -> true in
+                 check ("a late response leaves no file after " ^ label)
+                   (rejected && not (await (Asset_store.exists ~repo ~name))))))
+        [ `Replace, "graph replacement"; `Reopen, "graph reopen"; `Delete, "asset deletion" ])
+    [ false; true ]
+
+let () =
+  let repo = "native-asset-download-retry-after-reopen" in
+  let graph = fresh_uuid () and asset = fresh_uuid () in
+  let previous_download = !Sync_assets.download_remote_asset_fn in
+  let old_fetch, cancel_old = Db_worker_effect.wait () in
+  let new_fetch, finish_new = Db_worker_effect.wait () in
+  let fetches = ref 0 in
+  Sync_assets.download_remote_asset_fn := (fun _ _ _ _ ->
+      incr fetches;
+      if !fetches = 1 then old_fetch else new_fetch);
+  let open_conn () =
+    let conn = asset_conn asset in
+    Sync_download.set_graph_sync_metadata conn graph false;
+    Worker_state.set_datascript_conn repo conn
+  in
+  let download () = Sync_assets.download_remote_asset_if_missing repo graph asset "png" in
+  Fun.protect
+    ~finally:(fun () ->
+      Sync_assets.download_remote_asset_fn := previous_download;
+      Worker_state.drop_datascript_conn repo)
+    (fun () ->
+       open_conn ();
+       let old = download () in
+       open_conn ();
+       let current = download () in
+       check "a reopened graph starts a fresh asset download" (!fetches = 2 && old != current);
+       Db_worker_effect.reject cancel_old (Failure "old download cancelled");
+       ignore (await_error old);
+       check "late cancellation cannot clear the current download reservation" (download () == current);
+       Db_worker_effect.wakeup finish_new ();
+       check "the current download completes after the old download is cancelled" (await current))
 
 (* ---- summary ---- *)
 
