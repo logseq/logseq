@@ -295,6 +295,22 @@ theorem paste_replays_only_independent_copies
     replacement_does_not_overwrite_its_fallback live ancestors copied target destination deleted placed,
     independent⟩
 
+theorem accepted_create_makes_its_new_target_available
+    (descendants : Nat → Blocks) (confirmed : Blocks) (create : Entry) (copy : Nat)
+    (ready : hasRefs confirmed create = true) (created : copy ∈ create.creates) :
+    ∃ after, applyBatch descendants confirmed [create] = some after ∧ copy ∈ after := by
+  exact ⟨applied descendants confirmed create, by simp [applyBatch, ready],
+    List.mem_append_left _ created⟩
+
+theorem an_edit_of_a_recovered_copy_can_rebase_after_confirmation :
+    let confirmed := [1]
+    let create : Entry := { requires := [1], creates := [3] }
+    let edit : Entry := { requires := [3, 2] }
+    hasRefs (predicted confirmed create) edit = false ∧
+    applyBatch (fun _ => []) confirmed [create] = some [3, 1] ∧
+    applyBatch (fun _ => []) [3, 1] [{ edit with requires := [3] }] = some [3, 1] :=
+  by decide
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor

@@ -18094,7 +18094,8 @@ let test_template_after_concurrent_delete ~delete_template () =
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) prepare)))
 
-let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = false) ~restart () =
+let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = false)
+    ?edit_copy ~restart () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let template, first, child, sibling, target, _, source, _ =
@@ -18106,12 +18107,49 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
       let page_title = Ldb.string_value original_page "block/title" in
       mark_graph_remote source;
       let copies = ref [] in
+      let deleted_ref = block_uuid_lookup (Wire.Uuid target) in
+      let edited_title = function
+        | `Plain -> "Edited copy"
+        | `Reference -> "Edited copy ((" ^ target ^ "))"
+      in
       let prepare () =
         let display = Option.get (Worker_state.datascript_conn test_repo) in
         let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
             (Sync_apply.pending_tx_rows test_repo ()) in
         let confirmed = Option.get (Sync_state.server_conn test_repo) in
-        List.iter (server_apply_entry confirmed) entries;
+        (match edit_copy with
+          | Some `Reference ->
+              check "the unresolved edit waits for the create receipt"
+                (List.length entries = 1 && dropped = []);
+              let server = Datascript.conn_from_db (Conn.db confirmed) in
+              let client = mk_client () in
+              let apply_receipt t entry =
+                let uploaded = wire_map
+                    [ "tx-id", Option.get (Wire.get "tx-id" entry)
+                    ; "tx", Wire.String (Transit_codec.to_string (Option.get (Wire.get "tx-data" entry))) ]
+                in
+                pull_journal client t [journal_uploaded_entry server t uploaded]
+              in
+              apply_receipt 2 (List.hd entries);
+              check "the create receipt leaves the dependent edit pending"
+                (Sync_client_op.get_local_tx test_repo = Some 2
+                 && List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+              let rebased, dropped, _ =
+                Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                  (Worker_state.datascript_conn test_repo) (Sync_apply.pending_tx_rows test_repo ())
+              in
+              check "the dependent edit rebases on the confirmed copy"
+                (List.length rebased = 1 && dropped = []);
+              apply_receipt 3 (List.hd rebased);
+              check "both edits have durable receipts"
+                (Sync_client_op.get_local_tx test_repo = Some 3 && Sync_apply.pending_tx_rows test_repo () = []);
+              check "the confirmed copy agrees with the server at the same cursor"
+                (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+                 = Db_sync_checksum.recompute_checksum (Conn.db server))
+          | _ ->
+              check "the independent copies and the plain edit can upload together"
+                (List.length entries = (if edit_copy = None then 1 else 2) && dropped = []);
+              List.iter (server_apply_entry confirmed) entries);
         check "the remote deletion of the replaced empty block wins"
           (ent_by_block_uuid (Conn.db confirmed) target = None);
         let confirmed_page = Option.get (ent_by_block_uuid (Conn.db confirmed) page) in
@@ -18119,13 +18157,17 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
           (Ldb.string_value confirmed_page "block/title" = page_title);
         check "only a surviving original source has the replacement text"
           (count_blocks_by_title confirmed "1" = if delete_template then 0 else 1);
-        check "the surviving page gives the other copied blocks a valid placement"
-          (List.length entries = 1 && dropped = []);
         List.iter
           (fun (uuid, title) ->
              let block = Option.get (ent_by_block_uuid (Conn.db confirmed) uuid) in
+             let actual = Ldb.string_value block "block/title" in
              check "independently created blocks retain their text and placement"
-               (Ldb.string_value block "block/title" = Some title
+               ((match edit_copy with
+                 | Some edit when title = "2" ->
+                   actual = Some (edited_title edit)
+                   && not (List.exists (fun ref_ -> ent_block_uuid ref_ = target)
+                            (Ldb.ref_ents block "block/refs"))
+                 | _ -> actual = Some title)
                 && Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page))
           !copies
       in
@@ -18159,6 +18201,22 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
                             | Some ("2" | "3" as title) -> Some (uuid, title)
                             | _ -> None));
                   check "the other two blocks receive new identities" (List.length !copies = 2);
+                  Option.iter (fun edit ->
+                      let uuid, _ = List.find (fun (_, title) -> title = "2") !copies in
+                      let refs = if edit = `Reference then [deleted_ref] else [] in
+                      ignore (apply_ops display
+                        [ Wire.Array [ kw "save-block"; Wire.Array
+                            [ wire_map [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String (edited_title edit)
+                                       ; "block/refs", Wire.Array refs ]
+                            ; wire_map [] ] ] ] local_tx_meta);
+                      let rows = Sync_apply.pending_tx_rows test_repo () in
+                      check "the edit is queued after the operation that created its target" (List.length rows = 2);
+                      if edit = `Reference then
+                        check "the edit carries a reference to the original empty block"
+                          (List.exists (fun item ->
+                               Sync_apply.item_nth item 2 = kw "block/refs"
+                               && Sync_apply.item_nth item 3 = deleted_ref)
+                             (Sync_apply.tx_items_of (List.nth rows 1).tx))) edit_copy;
                   let deletes =
                     (if delete_template then [ child; first; sibling; template; target ] else [ target ])
                     |> List.map (fun uuid -> tx_retract_entity (block_uuid_lookup (Wire.Uuid uuid)))
@@ -18459,6 +18517,10 @@ let () =
             (test_replacement_after_remote_delete ~delete_template:true ~restart:true)
         ; Alcotest.test_case "ordinary-paste-after-replaced-target-deleted" `Quick
             (test_replacement_after_remote_delete ~paste:true ~restart:true)
+        ; Alcotest.test_case "plain-edit-of-template-copy-after-remote-delete" `Quick
+            (test_replacement_after_remote_delete ~edit_copy:`Plain ~restart:true)
+        ; Alcotest.test_case "reference-edit-of-pasted-copy-after-remote-delete" `Quick
+            (test_replacement_after_remote_delete ~paste:true ~edit_copy:`Reference ~restart:true)
         ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
             test_logical_outdent_after_remote_parent_move
         ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick

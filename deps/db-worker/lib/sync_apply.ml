@@ -1869,15 +1869,25 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
              (* Prerequisites missing from the current server base are
                 required even if they were uploaded before. *)
              Some (unacknowledged ~required:generated items)
-         | None ->
-             missing_entity_tx_ids := e.tx_id :: !missing_entity_tx_ids;
-             None
+         | None -> None
     in
     let rec prepare_prefix prepared = function
       | [] -> List.rev prepared
       | entry :: rest -> (
           match prepare_entry entry with
-          | None -> prepare_prefix prepared rest
+          | None ->
+              (* A prepared create can give this edit a usable rebase
+                 target once its journal receipt has been applied. *)
+              if not (SSet.is_empty !created_delta)
+                 && List.exists
+                      (fun item -> List.exists (fun uuid -> SSet.mem uuid !created_delta)
+                          (tx_item_ref_block_uuids item))
+                      (tx_items_of entry.tx)
+              then List.rev prepared
+              else begin
+                missing_entity_tx_ids := entry.tx_id :: !missing_entity_tx_ids;
+                prepare_prefix prepared rest
+              end
           | Some items ->
               let wire =
                 Wire.Map
