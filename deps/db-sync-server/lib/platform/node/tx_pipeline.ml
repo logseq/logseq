@@ -119,10 +119,7 @@ let validate_page_parent (report : Datascript.tx_report) =
   in
   if bad then failwith "Page can't have block as parent"
 
-let apply_entry store conn (entry : Tx_payload.tx_entry) =
-  let db_before = Datascript.conn_db conn in
-  let input_tx_ops = Tx_payload.tx_ops_of_transit entry.tx in
-  let missing_block_uuids = missing_lookup_block_uuids db_before input_tx_ops in
+let apply_tx_ops store conn (entry : Tx_payload.tx_entry) db_before input_tx_ops =
   Node_sqlite.exec store.Graph_store.db "begin immediate";
   try
     let tx_ops = Tx_sanitize.sanitize db_before input_tx_ops ~outliner_op:entry.outliner_op |> remove_temp_block_data in
@@ -137,21 +134,21 @@ let apply_entry store conn (entry : Tx_payload.tx_entry) =
         in
         let tx_ops = expanded_tx_ops @ cleanup_tx_ops in
         if entry.outliner_op <> Some "db-migrate" && List.length tx_ops >= Tx_chunk.max_items then begin
-        let previous_checksum = Graph_store.get_checksum store in
-        let logical_tx_data = ref [] in
-        let apply_chunk chunk =
-          let report = Datascript.transact_conn conn chunk in
-          validate_page_parent report;
-          logical_tx_data := !logical_tx_data @ report.tx_data;
-          ignore (append_report ~update_checksum:false store entry report)
-        in
-        List.iter apply_chunk (Tx_chunk.chunks db_before entry.outliner_op tx_ops);
-        let checksum_items = Checksum.items_of_datoms !logical_tx_data in
-        let checksum =
-          Checksum.update previous_checksum db_before (Datascript.conn_db conn) checksum_items
-        in
-        Graph_store.set_checksum store checksum;
-        true
+          let previous_checksum = Graph_store.get_checksum store in
+          let logical_tx_data = ref [] in
+          let apply_chunk chunk =
+            let report = Datascript.transact_conn conn chunk in
+            validate_page_parent report;
+            logical_tx_data := !logical_tx_data @ report.tx_data;
+            ignore (append_report ~update_checksum:false store entry report)
+          in
+          List.iter apply_chunk (Tx_chunk.chunks db_before entry.outliner_op tx_ops);
+          let checksum_items = Checksum.items_of_datoms !logical_tx_data in
+          let checksum =
+            Checksum.update previous_checksum db_before (Datascript.conn_db conn) checksum_items
+          in
+          Graph_store.set_checksum store checksum;
+          true
         end else begin
           let report = Datascript.transact_conn conn tx_ops in
           validate_page_parent report;
@@ -164,6 +161,7 @@ let apply_entry store conn (entry : Tx_payload.tx_entry) =
   with
   | error ->
     Datascript.Conn.update_db conn (fun _ -> db_before);
+    let missing_block_uuids = missing_lookup_block_uuids db_before input_tx_ops in
     let message = Printexc.to_string error in
     let stale_inferred_tx =
       (entry.outliner_op = Some "rebase" || entry.outliner_op = Some "fix")
@@ -177,6 +175,11 @@ let apply_entry store conn (entry : Tx_payload.tx_entry) =
       (try Node_sqlite.exec store.Graph_store.db "rollback" with _ -> ());
       raise (Entry_apply_failed (error, missing_block_uuids))
     end
+
+let apply_entry store conn (entry : Tx_payload.tx_entry) =
+  let db_before = Datascript.conn_db conn in
+  let input_tx_ops = Tx_payload.tx_ops_of_transit entry.tx in
+  apply_tx_ops store conn entry db_before input_tx_ops
 
 let apply_entries store entries =
   let conn = Graph_store.conn store in

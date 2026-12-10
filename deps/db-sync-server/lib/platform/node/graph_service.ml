@@ -961,6 +961,46 @@ let handle_assets registry request =
          json_response 200 "{\"ok\":true}"
        | _ -> error_response 405 "method not allowed")
 
+
+let handle_semantic_surface registry request =
+  let path = path_of_target request.Node_http.target in
+  if not (String.length path >= 14 && String.sub path 0 14 = "/api/v1/graphs") then None
+  else
+    match auth_claims registry request with
+    | None -> Some (error_response 401 "unauthorized")
+    | Some ({ Auth.sub = Some user_id; _ } as claims) ->
+      let parts = String.split_on_char '/' path |> List.filter (fun value -> value <> "") in
+      (match parts with
+       | [ "api"; "v1"; "graphs" ] when request.http_method = "GET" ->
+         let graphs =
+           Index_store.list_graphs registry.index_store user_id
+           |> List.filter (fun graph ->
+                match claims.Auth.pat_graph_id with
+                | Some graph_id -> graph_id = graph.Index_store.graph_id
+                | None -> true)
+         in
+         let graph_json (graph : Index_store.graph) =
+           "{" ^ String.concat ","
+             [ json_field "graph-id" (json_string graph.graph_id)
+             ; json_field "graph-name" (json_nullable_string graph.graph_name)
+             ; json_field "graph-e2ee?" (if graph.graph_e2ee then "true" else "false")
+             ] ^ "}"
+         in
+         Some (json_response 200 ("{\"graphs\":[" ^ String.concat "," (List.map graph_json graphs) ^ "]}"))
+       | "api" :: "v1" :: "graphs" :: graph_id :: _ ->
+         if (match claims.pat_graph_id with Some allowed -> allowed <> graph_id | None -> false) then
+           Some (error_response 403 "forbidden")
+         else if not (Index_store.has_access registry.index_store graph_id user_id) then
+           Some (error_response 403 "forbidden")
+         else begin
+           let graph = get_or_create registry graph_id in
+           let conn = Graph_store.conn graph.store in
+           let broadcast () = broadcast_changed registry graph in
+           Semantic.handle registry graph.store conn broadcast claims graph_id request.Node_http.target request
+         end
+       | _ -> Some not_found)
+    | Some _ -> Some (error_response 401 "unauthorized")
+
 let handle registry request =
   if request.Node_http.target = "/health" && request.http_method = "GET" then
     json_response 200 {|{"ok":true}|}
@@ -970,6 +1010,9 @@ let handle registry request =
     match handle_index_surface registry request with
     | Some response -> response
     | None ->
+      (match handle_semantic_surface registry request with
+       | Some response -> response
+       | None ->
       (match handle_personal_access_tokens registry request (path_of_target request.target) with
        | Some response -> response
        | None ->
@@ -987,4 +1030,4 @@ let handle registry request =
               handle_sync registry graph_id tail request
             | Some _ -> error_response 403 "forbidden"
             | None -> error_response 401 "unauthorized")
-       | None -> not_found))
+       | None -> not_found)))
