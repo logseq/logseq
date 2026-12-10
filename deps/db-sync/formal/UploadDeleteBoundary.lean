@@ -171,6 +171,31 @@ theorem preserved_pending_placement_after_restart :
     resolveAncestor live (fun _ => none) 3 2 = none ∧
       recordedInsertParent live recorded = some 1 := by decide
 
+inductive UploadDecision where
+  | catchUp
+  | repair
+  | prepare (entries : List Entry)
+
+def decideUpload (localCursor remoteCursor : Nat) (checksumMatches : Bool)
+    (confirmed : Blocks) (pending : List Entry) : UploadDecision :=
+  if localCursor ≠ remoteCursor then .catchUp
+  else if !checksumMatches then .repair
+  else .prepare (preparePrefix confirmed pending)
+
+theorem same_cursor_with_different_checksum_defers_preparation
+    (cursor : Nat) (confirmed : Blocks) (pending : List Entry) :
+    decideUpload cursor cursor false confirmed pending = .repair := by
+  simp [decideUpload]
+
+theorem verified_replacement_resumes_the_upload
+    (cursor : Nat) (serverBlocks : Blocks) (pending : List Entry)
+    (descendants : Nat → Blocks) :
+    ∃ entries after,
+      decideUpload cursor cursor true serverBlocks pending = .prepare entries ∧
+      applyBatch descendants serverBlocks entries = some after := by
+  obtain ⟨after, applied⟩ := prepared_prefix_does_not_fail_lookup descendants serverBlocks pending
+  exact ⟨preparePrefix serverBlocks pending, after, by simp [decideUpload], applied⟩
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor

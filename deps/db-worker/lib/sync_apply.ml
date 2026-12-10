@@ -29,6 +29,26 @@ let latest_remote_tx repo : int option =
 let latest_remote_checksum repo : string option =
   Hashtbl.find_opt repo_latest_remote_checksum repo
 
+let confirmed_base_mismatch repo =
+  match Sync_client_op.get_local_tx repo, latest_remote_tx repo,
+        latest_remote_checksum repo, Sync_state.server_conn repo with
+  | Some local, Some remote, Some checksum, Some conn
+    when local = remote && Db_sync_checksum.valid_checksum checksum ->
+      let db = Conn.db conn in
+      let expected = String.lowercase_ascii checksum in
+      let local = Sync_client_op.get_local_checksum repo in
+      if local = Some expected
+         && Sync_client_op.has_current_checksum_format repo
+         && Sync_client_op.get_local_checksum_covered_tx repo = Some db.max_tx
+      then false
+      else
+        (* Recompute before replacing a graph. A stale incremental digest
+           can be repaired without replacing any blocks. *)
+        let actual = Db_sync_checksum.recompute_checksum db in
+        Sync_client_op.update_local_checksum repo actual db.max_tx;
+        actual <> expected
+  | _ -> false
+
 let repo_upload_stopped : (string, bool) Hashtbl.t = Hashtbl.create 7
 let upload_response_timeout_ms = 120_000
 
@@ -2175,10 +2195,11 @@ let send_tx_batch (client : Sync_state.client)
        ; Wire.keyword "txs", Wire.Array payload ])
 
 (* cljs <upload-pending-batch! *)
-let upload_pending_batch repo (client : Sync_state.client) (conn : conn)
+let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
     ws (local_tx : int option) : unit Db_worker_effect.t =
   match pending_tx_rows repo ~limit:50 () with
   | [] -> Db_worker_effect.pure ()
+  | _ when confirmed_base_mismatch repo -> repair repo client
   | batch ->
       let generation = !(client.conn_gen) in
       let graph_id = Option.value client.graph_id ~default:"" in
@@ -2253,7 +2274,11 @@ let upload_pending_batch repo (client : Sync_state.client) (conn : conn)
                end);
            Db_worker_effect.pure ())
 
-let flush_pending repo (client : Sync_state.client) : unit Db_worker_effect.t =
+let flush_pending ?(repair = fun repo _ ->
+    Db_worker_effect.error
+      (Sync_util.ex_info "Confirmed graph checksum differs from server"
+         [ Wire.keyword "repo", Wire.String repo ])) repo
+    (client : Sync_state.client) : unit Db_worker_effect.t =
   let inflight = !(client.inflight) in
   let local_tx = Sync_client_op.get_local_tx repo in
   let remote_tx = Hashtbl.find_opt repo_latest_remote_tx repo in
@@ -2297,12 +2322,12 @@ let flush_pending repo (client : Sync_state.client) : unit Db_worker_effect.t =
     Db_worker_effect.pure ()
   end else
     match conn, ws with
-    | Some conn, Some ws -> upload_pending_batch repo client conn ws local_tx
+    | Some conn, Some ws -> upload_pending_batch ~repair repo client conn ws local_tx
     | _ -> Db_worker_effect.pure ()
 
 (* test hook — cljs tests rebind flush-pending! to a no-op to isolate
    message handlers (hello/pull-ok) from the upload path. *)
-let flush_pending_fn = ref flush_pending
+let flush_pending_fn = ref (flush_pending ?repair:None)
 
 let enqueue_flush_pending repo (client : Sync_state.client) : unit =
   let generation = !(client.conn_gen) in

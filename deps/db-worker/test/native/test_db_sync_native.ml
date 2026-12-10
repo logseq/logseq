@@ -17206,6 +17206,36 @@ let test_reopen_reanchors_legacy_recycle_checksum ~lost_write () =
   check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted:false;
   check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted:true
 
+let test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      let flags = [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool encrypted ] ] in
+      raw_transact_string confirmed flags;
+      raw_transact_string server flags;
+      raw_transact_string display
+        [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String "Offline title") ];
+      let queued = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      check "ordinary edit is queued" (List.length queued = 1);
+      List.iter (fun conn ->
+          let target = Option.get (ent_by_block_uuid (Conn.db conn) uuid) in
+          ignore (Db_tx.transact conn
+            (Outliner_recycle.recycle_blocks_tx_data (Conn.db conn) [ target ] ~now_ms:(Time.epoch_ms 1L) ())))
+        [ confirmed; server ];
+      check "the legacy client purges the expired block locally" (Outliner_recycle.gc confirmed ());
+      check "the server still has a target for the edit"
+        (ent_by_block_uuid (Conn.db confirmed) uuid = None
+         && Option.is_some (ent_by_block_uuid (Conn.db server) uuid));
+      let remote = Db_sync_checksum.recompute_checksum (Conn.db server) in
+      Sync_client.reconcile_local_checksum test_repo confirmed;
+      check "the stored local digest describes the purged graph"
+        (Sync_client_op.get_local_checksum test_repo <> Some remote);
+      await_unit (Sync_handle_message.handle_message_effect test_repo client
+        (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 0; "checksum", Wire.String remote ]));
+      await_task !(client.send_queue);
+      check "an equal cursor with a different graph keeps the old outbox"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = queued);
+      check "no upload is prepared on the divergent base" (!sent = []))
+
 let test_sync_start_ignores_a_remote_graph_with_the_same_name () =
   preserve_state (fun () ->
       let conn, ops, _, _, _, _ = setup_parent_child () in
@@ -18123,6 +18153,10 @@ let () =
             test_cleanup_keeps_unsynced_failed_edits
         ; Alcotest.test_case "persistent-rejection-backs-off" `Quick
             test_repeated_rejections_preserve_reconnect_backoff
+        ; Alcotest.test_case "hello-keeps-edit-on-divergent-plaintext-base" `Quick
+            (test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted:false)
+        ; Alcotest.test_case "hello-keeps-edit-on-divergent-encrypted-base" `Quick
+            (test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted:true)
         ; Alcotest.test_case "lost-ack-keeps-later-remote-edit" `Quick
             test_lost_ack_journal_confirms_before_pending_overlay
         ; Alcotest.test_case "restart-before-graph-checkpoint" `Quick

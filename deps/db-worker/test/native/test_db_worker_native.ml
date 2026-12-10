@@ -815,7 +815,7 @@ let test_redownload_preserves_existing_graph failure () =
           (Sync_client_op.get_local_checksum repo = Some checksum)
       end)
 
-let test_repair_preserves_unsent_edits ~encrypted ~fail_client_ops () =
+let test_repair_preserves_unsent_edits ?(automatic = false) ~encrypted ~fail_client_ops () =
   with_repo_env (fun () ->
       let repo = "snapshot-repair-" ^ Uuid_gen.uuid () in
       let graph_id = Uuid_gen.uuid () in
@@ -868,6 +868,7 @@ let test_repair_preserves_unsent_edits ~encrypted ~fail_client_ops () =
         String (if encrypted then await (Sync_crypt.encrypt_text_value_impl key title) else title) in
       ignore (transact_conn candidate
         [ Add (Lookup_ref ("block/uuid", Uuid settled_page), "block/title", snapshot_title "Newer server edit")
+        ; Add (Lookup_ref ("block/uuid", Uuid settled_page), "block/order", String "a4")
         ; Add (Lookup_ref ("block/uuid", Uuid tail_page), "block/title", snapshot_title "After the fragment") ]);
       let digest = Db_sync_checksum.recompute_checksum (Conn.db candidate) in
       let rows =
@@ -920,6 +921,20 @@ let test_repair_preserves_unsent_edits ~encrypted ~fail_client_ops () =
                 && List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 3);
              Sqlite.exec (ops ()) ~bind:[||] ~sql:"drop trigger repair_failed";
              open_graph ()
+           end else if automatic then begin
+             let client = Sync_state.new_client repo in
+             client.graph_id <- Some graph_id;
+             client.ws <- Some (Sync_state.fake_ws ~ready_state:1
+               ~on_send:(fun message -> Alcotest.fail ("unexpected socket send: " ^ message))
+               ~on_close:(fun () -> ()) ());
+             let previous_client = !Sync_state.db_sync_client in
+             Fun.protect ~finally:(fun () -> Sync_state.db_sync_client := previous_client)
+               (fun () ->
+                  Sync_state.db_sync_client := Some client;
+                  await (Sync_handle_message.handle_message_effect repo client
+                    (Json_codec.encode (Wire.kw_map
+                      [ "type", Wire.String "hello"; "t", Wire.Int 1; "checksum", Wire.String digest ])));
+                  await !(client.send_queue))
            end else ignore (await (repair ()));
            let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
            let assert_repaired () =
@@ -1634,6 +1649,8 @@ let cases : unit Alcotest.test_case list =
       (test_repair_preserves_unsent_edits ~encrypted:false ~fail_client_ops:false)
   ; Alcotest.test_case "encrypted-snapshot-repair-recovers-its-outbox-commit" `Quick
       (test_repair_preserves_unsent_edits ~encrypted:true ~fail_client_ops:true)
+  ; Alcotest.test_case "divergent-upload-repairs-before-invalidating-the-outbox" `Quick
+      (test_repair_preserves_unsent_edits ~automatic:true ~encrypted:true ~fail_client_ops:false)
   ; Alcotest.test_case "snapshot-replacement-fences-decrypting-journal" `Quick
       (test_redownload_ignores_inflight_journal ~before_commit:true)
   ; Alcotest.test_case "snapshot-replacement-fences-hydrating-journal" `Quick
