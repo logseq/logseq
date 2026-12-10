@@ -309,11 +309,90 @@ let hidden_tag_ident (ident : string) : bool =
        ; "logseq.class/Code-block"; "logseq.class/Quote-block"
        ; "logseq.class/Math-block"; "logseq.class/Pdf-annotation" ]
 
+(* Editing focus changes affect at most two row occurrences (the old and new
+   editor). A per-row map over the global editing target still dirties every
+   mounted row just to recompute the same false value, so occurrences share
+   row-local boolean states and one bridge republishes only the transition
+   endpoints. *)
+type editing_occurrence_entry =
+  { occurrence_state : bool Signal.state
+  ; mutable occurrence_users : int
+  }
+
+type editing_occurrence_registry =
+  { occurrence_scheduler : Signal.scheduler
+  ; occurrence_target : (string * string) option Signal.signal
+  ; occurrence_entries : (string * string, editing_occurrence_entry) Hashtbl.t
+  ; mutable occurrence_previous : (string * string) option
+  ; occurrence_subscription : Signal.subscription option ref
+  }
+
+let editing_occurrence_registries : editing_occurrence_registry list ref = ref []
+
+let editing_occurrence_registry scheduler target =
+  match List.find_opt (fun registry ->
+      registry.occurrence_scheduler == scheduler && registry.occurrence_target == target)
+      !editing_occurrence_registries with
+  | Some registry -> registry
+  | None ->
+      let registry =
+        { occurrence_scheduler = scheduler
+        ; occurrence_target = target
+        ; occurrence_entries = Hashtbl.create 64
+        ; occurrence_previous = Signal.get target
+        ; occurrence_subscription = ref None
+        }
+      in
+      let publish key value =
+        match Hashtbl.find_opt registry.occurrence_entries key with
+        | Some entry -> Signal.set entry.occurrence_state value
+        | None -> ()
+      in
+      registry.occurrence_subscription :=
+        Some
+          (Signal.subscribe ~emit_initial:false target (fun next ->
+            let previous = registry.occurrence_previous in
+            if previous <> next then begin
+              Option.iter (fun key -> publish key false) previous;
+              Option.iter (fun key -> publish key true) next;
+              registry.occurrence_previous <- next
+            end));
+      editing_occurrence_registries := registry :: !editing_occurrence_registries;
+      registry
+
 let editing_occurrence ctx ~scope uuid =
-  let own signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
-  let target = Some (uuid, scope) in
-  own (Signal.cutoff Bool.equal
-    (own (Signal.map ((=) target) (S.editing_target_sig ()))))
+  let scheduler = ctx.Lui_ui.ui_scheduler in
+  let target = S.editing_target_sig () in
+  let registry = editing_occurrence_registry scheduler target in
+  let key = (uuid, scope) in
+  let entry =
+    match Hashtbl.find_opt registry.occurrence_entries key with
+    | Some entry ->
+        entry.occurrence_users <- entry.occurrence_users + 1;
+        entry
+    | None ->
+        let entry =
+          { occurrence_state =
+              Signal.state scheduler (registry.occurrence_previous = Some (uuid, scope))
+          ; occurrence_users = 1
+          }
+        in
+        Hashtbl.replace registry.occurrence_entries key entry;
+        entry
+  in
+  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+    entry.occurrence_users <- entry.occurrence_users - 1;
+    if entry.occurrence_users = 0 then begin
+      Hashtbl.remove registry.occurrence_entries key;
+      Signal.dispose_signal (Signal.value entry.occurrence_state);
+      if Hashtbl.length registry.occurrence_entries = 0 then begin
+        Option.iter Signal.dispose_subscription !(registry.occurrence_subscription);
+        registry.occurrence_subscription := None;
+        editing_occurrence_registries :=
+          List.filter (fun current -> current != registry) !editing_occurrence_registries
+      end
+    end);
+  Signal.value entry.occurrence_state
 
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
@@ -591,21 +670,26 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
                                      ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
                                  else Ui_components.block_bullet_color
                                in
-                               Ui_parts.string_prop Lui_protocol.BorderColorValue
-                                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-                                   (* the original ring follows the bullet color: gray when idle,
-                                      thread color on the active path *)
-                                   if config.Plugin_protocol.threading_enabled && List.mem uuid chain then
-                                     color_of config chain
-                                   else Ui_components.block_bullet_ring)
-                                   threading active_chain)
-                                 (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                                     ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-                                       (* the original paints the whole bullet in the
-                                          thread color on the active path *)
-                                       color_of config chain)
-                                       threading active_chain)
-                                     bullet_el)
+                               reactive
+                                 (fun (config : Plugin_protocol.bullet_threading_config) ->
+                                   if not config.Plugin_protocol.threading_enabled then bullet_el
+                                   else
+                                     Ui_parts.string_prop Lui_protocol.BorderColorValue
+                                       ~value:(reactive (fun chain ->
+                                         (* the original ring follows the bullet color: gray when idle,
+                                            thread color on the active path *)
+                                         if List.mem uuid chain then
+                                           color_of config chain
+                                         else Ui_components.block_bullet_ring)
+                                         active_chain)
+                                       (Ui_parts.string_prop Lui_protocol.BackgroundValue
+                                           ~value:(reactive (fun chain ->
+                                             (* the original paints the whole bullet in the
+                                                thread color on the active path *)
+                                             color_of config chain)
+                                             active_chain)
+                                           bullet_el))
+                                 threading
                            | _ -> bullet_el))
                 ])))
   in
@@ -631,29 +715,32 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
     | Some threading, Some active_chain
       when (not flat) && depth > 0 && not b.Model.block_is_page ->
         reactive
-          (fun (config : Plugin_protocol.bullet_threading_config) chain ->
+          (fun (config : Plugin_protocol.bullet_threading_config) ->
             if not config.Plugin_protocol.threading_enabled then Logseq_el.nothing
             else
-              let width =
-                Float.max 1. (Option.value config.Plugin_protocol.threading_width ~default:1.) in
-              let color =
-                if List.mem uuid chain then
-                  Option.value config.Plugin_protocol.threading_color
-                    ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                else "var(--lx-gray-04-alpha, var(--ls-guideline-color))" in
-              Ui_components.with_props
-                [ Ui_components.Prop.position `absolute
-                ; Ui_components.Prop.inset_left (-1.)
-                ; Ui_components.Prop.inset_top 0.
-                ; Ui_components.Prop.pointer_enabled false ]
-                (Lui_elements.paint ~key:("elbow-" ^ uuid) ~width:28 ~height:14
-                   ~ops:[ Lui_elements.stroke_path
-                            ~commands:[ Move_to (1., 0.); Line_to (1., 2.)
-                                      ; Cubic_to (1., 7.52, 6.52, 12., 11., 12.)
-                                      ; Line_to (26., 12.) ]
-                            ~color ~width ~cap:`round ~join:`round ]
-                   []))
-          threading active_chain
+              reactive
+                (fun chain ->
+                  let width =
+                    Float.max 1. (Option.value config.Plugin_protocol.threading_width ~default:1.) in
+                  let color =
+                    if List.mem uuid chain then
+                      Option.value config.Plugin_protocol.threading_color
+                        ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
+                    else "var(--lx-gray-04-alpha, var(--ls-guideline-color))" in
+                  Ui_components.with_props
+                    [ Ui_components.Prop.position `absolute
+                    ; Ui_components.Prop.inset_left (-1.)
+                    ; Ui_components.Prop.inset_top 0.
+                    ; Ui_components.Prop.pointer_enabled false ]
+                    (Lui_elements.paint ~key:("elbow-" ^ uuid) ~width:28 ~height:14
+                       ~ops:[ Lui_elements.stroke_path
+                                ~commands:[ Move_to (1., 0.); Line_to (1., 2.)
+                                          ; Cubic_to (1., 7.52, 6.52, 12., 11., 12.)
+                                          ; Line_to (26., 12.) ]
+                                ~color ~width ~cap:`round ~join:`round ]
+                       []))
+                active_chain)
+          threading
     | _ -> Logseq_el.nothing
   in
   Ui_components.with_props [ Ui_components.Prop.position `relative ]
@@ -1196,27 +1283,31 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ?(depth = 0) ~
     && Render_inline.plain_text ~allow_newlines:true resolved_title <> None
   in
   let right_items =
-    [ Properties_area.block_right_chips ~scope ~uuid ]
-    @
     if Comments.is_comments_area b then
       [ spacer ~key:("tags-" ^ uuid) [] ]
     else if b.Model.block_tags <> [] then
       [ tags_el uuid b ]
     else []
   in
+  let right_data = Properties_area.block_right_data_signal ctx uuid in
   let right_side =
-    if right_items = [] then []
-    else
-      [ row ~key:("br-" ^ key)
-          ~style_class:"ls-block-right"
-          ~gap:4 ~cross:`center
-          ~data_attrs:
-            [ ( "style"
-              , "flex-shrink:0;\
+    [ reactive
+        ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
+          (a.right = []) = (b.right = []))
+        (fun (d : Properties_state.area_data) ->
+          if d.right = [] && right_items = [] then Logseq_el.nothing
+          else
+            row ~key:("br-" ^ key)
+              ~style_class:"ls-block-right"
+              ~gap:4 ~cross:`center
+              ~data_attrs:
+                [ ( "style"
+                  , "flex-shrink:0;\
                  position:relative;\
                  align-self:flex-start" )
-            ]
-          right_items ]
+                ]
+              (Properties_area.block_right_chips ~scope ~uuid :: right_items))
+        right_data ]
   in
   let block_line =
     row ~key:("row-" ^ key)

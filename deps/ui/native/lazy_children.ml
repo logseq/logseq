@@ -196,7 +196,6 @@ type window_bounds =
   { start : float
   ; stop : float
   ; visible_stop : float
-  ; width : float
   ; revision : int
   ; pinned : string list }
 
@@ -239,8 +238,9 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let previous_row_count = ref 0 in
   let last_page_request = ref None in
   let requested = Signal.state ctx.ui_scheduler None in
+  let initial_stop = max 500. (Ui_services.dom_viewport_height () *. 1.25) in
   let bounds = Signal.state ctx.ui_scheduler
-    {start=0.; stop=500.; visible_stop=500.; width=0.; revision=0; pinned=[]} in
+    {start=0.; stop=initial_stop; visible_stop=initial_stop; revision=0; pinned=[]} in
   (* Export is a deliberate whole-document materialization, not viewport
      scrolling. The normal path caps fresh mounts per frame so fast scrolls
      stay responsive; export must not inherit that cap or rows beyond the
@@ -377,6 +377,12 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                root));
         node)) ]) in
   let contains id = Outliner_projection.contains (Signal.get source) id in
+  let estimate_of_id id =
+    match Outliner_projection.indexed_row (Signal.get source) id with
+    | Some {row; _} -> Some (estimate_height row)
+    | None -> None
+  in
+  let measured_width = ref 0. in
   on_window_target ctx (fun id ->
     if contains id then begin
       Signal.set requested (Some id);
@@ -402,23 +408,33 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
       | None -> false
       | Some (y,width,list_height) when width > 0. ->
           let previous = Signal.get_state bounds in
-          let width_changed = width <> previous.width in
-          if width_changed then Hashtbl.clear measured;
-          let changed = ref width_changed and pinned_keys = ref [] in
+          let previous_width = !measured_width in
+          let width_changed = width <> previous_width in
+          let invalidate_width = width_changed && previous_width <> 0. in
+          if width_changed then measured_width := width;
+          if invalidate_width then Hashtbl.clear measured;
+          let changed = ref invalidate_width and pinned_keys = ref [] in
           Hashtbl.iter (fun id row ->
             let row = canonical row in
             if pinned row then pinned_keys := id :: !pinned_keys;
             match rect_of row with
-            | Some (_,w,h) when w>0. && Float.is_finite h && h>=0. && not width_changed ->
-                (* A width change invalidates every height — re-measuring
-                   in this same pass would immediately reinsert rects
-                   laid out against the old width and defeat the drop.
-                   Mounted rows report fresh heights on the next pass. *)
+            | Some (_,w,h) when w>0. && Float.is_finite h && h>=0. ->
+                (* A resize first drops every offscreen measurement. Rows
+                   still mounted have just been laid out at the current width,
+                   so their fresh heights may be kept in the same pass. *)
                 (match Hashtbl.find_opt measured id with
-                 | Some previous when previous = h -> ()
-                 | _ ->
+                 | Some previous_height when previous_height = h -> ()
+                 | previous_value ->
                      Hashtbl.replace measured id h;
-                     changed := true)
+                     let correction_changed =
+                       match previous_value with
+                       | Some _ -> true
+                       | None ->
+                           match estimate_of_id id with
+                           | Some estimate -> h <> estimate
+                           | None -> false
+                     in
+                     if correction_changed then changed := true)
             | _ -> ()) mounted;
           (* Keep a preload band on both sides. Scroll translation is
              applied at paint time, so rows already inside the window
@@ -430,15 +446,15 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
              invalidated the retained fragments around the list and
              scene rebuild saturated the main thread — fast scrolling
              painted white. The frame reports logical coordinates. *)
-          let margin = Float.max 512. (height *. 3.) in
+          let margin = Float.max 128. (height *. 0.25) in
           let start = max 0. (-. y -. margin) and stop = max 0. (height -. y +. margin) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
           let half = margin *. 0.5 in
-          let viewport_visible_start = -. y in
+          let viewport_visible_start = max 0. (-. y) in
           let band_consumed =
-            previous.revision = 0
-            || (viewport_visible_start -. previous.start) < half
+            (previous.start > 0.
+                && (viewport_visible_start -. previous.start) < half)
             || (previous.stop -. visible_stop) < half
             || viewport_visible_start < previous.start
             || visible_stop > previous.stop in
@@ -448,7 +464,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             Printf.eprintf "[wev] t=%.2f y=%.0f consumed=%b changed=%b rev=%d\n%!"
               (Unix.gettimeofday ()) y band_consumed !changed previous.revision;
           if bounds_changed then begin
-            Signal.set bounds {start; stop; visible_stop; width; pinned; revision=previous.revision + 1};
+            Signal.set bounds {start; stop; visible_stop; pinned; revision=previous.revision + 1};
             if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
               Printf.eprintf "[win] t=%.2f rev=%d start=%.0f stop=%.0f vstart=%.0f vstop=%.0f y=%.0f h=%.0f mounted=%d\n%!"
                 (Unix.gettimeofday ()) (previous.revision + 1) start stop viewport_visible_start visible_stop y list_height (Hashtbl.length mounted)

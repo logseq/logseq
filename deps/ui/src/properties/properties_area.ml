@@ -843,6 +843,9 @@ let block_left_chips ~page_title ~scope ~uuid : t =
 (* right chips: .positioned-properties.block-right inside
    .ls-block-right (cljs block-positioned-properties :block-right —
    e.g. the task priority pill) *)
+let block_right_data_signal context uuid =
+  Signal.value (block_state context uuid)
+
 let block_right_chips ~scope ~uuid : t =
  Lui_elements.scoped (fun context ->
   let key = block_key uuid in

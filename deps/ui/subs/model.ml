@@ -93,6 +93,9 @@ type block =
   ; block_db_collapsable : bool
     (* cljs db-collapsable?: entity carries property keys other than
        internal created-* ones (logseq.property/query etc.) *)
+  ; block_has_reactions : bool
+    (* block.temp/reactions is present in page-tree wires but is reverse-ref
+       data, so property/tag inference must not treat it as collapsable *)
   ; block_ls_type : string option (* logseq.property/ls-type *)
     (* pdf annotation props — on Pdf-annotation child blocks *)
   ; block_hl_type : string option (* logseq.property.pdf/hl-type *)
@@ -407,6 +410,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_asset_align = None
   ; block_is_query = false
   ; block_db_collapsable = false
+  ; block_has_reactions = false
   ; block_ls_type = None
   ; block_hl_type = None
   ; block_hl_page = None

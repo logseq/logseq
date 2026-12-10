@@ -337,8 +337,8 @@ let take_text_group ~gstart ~gend ~glyph_array events events_ref =
               if i >= gend then x0, y0, x1, y1
               else
                 let g = glyph_array.(i) in
-                let gx1 = g.Lui_scene.gx +. g.gw and gy1 = g.gy +. g.gh in
-                bounds (i + 1) (Float.min x0 g.gx) (Float.min y0 g.gy)
+                let gx1 = g.Lui_scene.gbox.gx +. g.gbox.gw and gy1 = g.gbox.gy +. g.gbox.gh in
+                bounds (i + 1) (Float.min x0 g.gbox.gx) (Float.min y0 g.gbox.gy)
                   (Float.max x1 gx1) (Float.max y1 gy1)
             in
             if gend <= gstart then false

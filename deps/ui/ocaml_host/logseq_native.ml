@@ -1754,6 +1754,7 @@ let () =
   let renderer_cell = ref renderer and gl_live_cell = ref gl_live in
   let blit_cell = ref blit and gctx_cell = ref gctx in
   let cached_overlay = ref None in
+  let cached_theme_below = ref None in
   (* Caret blink — the idle loop toggles [caret_blink_on] at the shared
      overlay's 500 ms cadence; a changed caret key (move/input) resets
      the phase to visible and re-arms the deadline. *)
@@ -1805,21 +1806,30 @@ let () =
                          s.Lui_scene.glyphs <- glyphs;
                          s.Lui_scene.width <- width
                      | _ ->
-                         s.Lui_scene.glyphs <- List.rev retained_glyphs;
                          (* The theme scene (wallpaper/veil) paints below
                             every application op; the overlay cache key
                             carries the theme generation, so a generation
                             or mode swap recomputes it. *)
+                         let theme_key =
+                           (s.Lui_scene.width, s.Lui_scene.height,
+                            !Theme_vars.generation, Theme_vars.current_dark ())
+                         in
                          let below =
-                           Theme_scene.scene_ops
-                             ~width:(float_of_int s.Lui_scene.width)
-                             ~height:(float_of_int s.Lui_scene.height)
-                             (Ui_theme.snapshot
-                                (if Theme_vars.current_dark () then Ui_theme.Dark
-                                 else Ui_theme.Light)).scene
+                           match !cached_theme_below with
+                           | Some (previous, ops) when previous = theme_key -> ops
+                           | _ ->
+                               let ops =
+                                 Theme_scene.scene_ops
+                                   ~width:(float_of_int s.Lui_scene.width)
+                                   ~height:(float_of_int s.Lui_scene.height)
+                                   (Ui_theme.snapshot
+                                      (if Theme_vars.current_dark () then Ui_theme.Dark
+                                       else Ui_theme.Light)).scene
+                               in
+                               cached_theme_below := Some (theme_key, ops);
+                               ops
                          in
                          s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ !paint_metrics s;
-                         Host_interaction.seal_overlay s;
                          Lui_scene.touch s;
                          cached_overlay := Some
                            (retained_ops, retained_glyphs, key, s.Lui_scene.ops,
@@ -6948,6 +6958,10 @@ let () =
     let layout_ms = if metrics.layout_count > layout_before then metrics.layout_ms else 0. in
     Renderer_metrics.record_phase metrics Scene_build
       (max 0. (metrics.paint_ms -. layout_ms -. metrics.render_ms));
+    (* Hit geometry, viewport bookkeeping and cursor state do not feed the
+       pixels just rendered. Publish them after the swap so structural input
+       reaches the screen before paying this metadata cost. *)
+    if !gl_live_cell then Sdl.gl_swap_window !win;
     let populate_started = perf_s () in
     populate_rects ();
     (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
@@ -6973,7 +6987,6 @@ let () =
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
     Renderer_metrics.record_phase metrics Geometry metrics.populate_ms;
-    if !gl_live_cell then Sdl.gl_swap_window !win;
     (* Re-assert after AppKit's end-of-frame titlebar layout. *)
     push_titlebar_insets ();
     Ui.frame_done ui;

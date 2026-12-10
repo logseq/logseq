@@ -134,8 +134,14 @@ let hidden_ref_id_pred_with db (id : entity_id)
     ~(hidden_eid : entity_id option -> bool)
     ?(is_class : bool option)
     ?(entity_ident : attr option option)
+    ?(alias_ids : entity_id list option)
     () : entity_id option -> bool =
-  let page_ids = Int_set.of_list (id :: get_block_alias_ids db id) in
+  let alias_ids =
+    match alias_ids with
+    | Some ids -> ids
+    | None -> get_block_alias_ids db id
+  in
+  let page_ids = Int_set.of_list (id :: alias_ids) in
   let entity_ident, class_ids =
     match is_class, entity_ident with
     | Some ic, Some ident ->
@@ -227,16 +233,30 @@ let hidden_ref_pred db (id : entity_id) : entity -> bool =
 
 (* common-initial-data/get-block-refs-count (no limit — the cljs callers
    here never pass one) *)
-let get_block_refs_count db (id : entity_id) : int =
-  let with_alias = dedupe_ids (id :: get_block_alias_ids db id) in
-  let hidden_ref = hidden_ref_id_pred db id in
+let get_block_refs_count_with_alias_ids db (id : entity_id) alias_ids : int =
+  let with_alias = dedupe_ids (id :: alias_ids) in
+  let hidden_ref = ref None in
+  let hidden_ref () =
+    match !hidden_ref with
+    | Some pred -> pred
+    | None ->
+        let pred =
+          hidden_ref_id_pred_with db id ~hidden_eid:(hidden_eid_pred db)
+            ~alias_ids ()
+        in
+        hidden_ref := Some pred;
+        pred
+  in
   List.fold_left
     (fun total alias_id ->
-       List.fold_left
-         (fun n (d : datom) -> if hidden_ref (Some d.e) then n else n + 1)
+       Seq.fold_left
+         (fun n (d : datom) -> if (hidden_ref ()) (Some d.e) then n else n + 1)
          total
-         (List.of_seq (datoms db Avet ~a:"block/refs" ~v:(Ref alias_id) ())))
+         (datoms db Avet ~a:"block/refs" ~v:(Ref alias_id) ()))
     0 with_alias
+
+let get_block_refs_count db (id : entity_id) : int =
+  get_block_refs_count_with_alias_ids db id (get_block_alias_ids db id)
 
 (* common-initial-data/get-block-children-ids (include-collapsed-children?
    defaults true; our callers always use the default) *)

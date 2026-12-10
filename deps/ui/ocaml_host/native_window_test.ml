@@ -483,7 +483,9 @@ let software_scene_replay ~tiled path duration =
   let frame = ref 0 and peak = ref 0 in
   while Unix.gettimeofday () -. started < duration do
     scene.glyphs <- List.map (fun (glyph : Lui_scene.glyph) ->
-      {glyph with gy=glyph.gy -. float (!frame mod 10)}) glyphs;
+      { glyph with
+        gbox = { glyph.gbox with gy = glyph.gbox.gy -. float (!frame mod 10) } })
+      glyphs;
     Lui_scene.touch scene;
     let before = Unix.gettimeofday () in
     upload_seconds := 0.;

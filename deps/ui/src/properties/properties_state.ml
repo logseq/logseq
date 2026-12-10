@@ -262,6 +262,7 @@ type area =
   ; a_state : area_data Signal.state
   ; a_fetch : unit -> unit Js.Promise.t
   ; a_scheduler : Signal.scheduler
+  ; a_primed : bool
   }
 
 let areas : (string, area) Hashtbl.t = Hashtbl.create 16
@@ -309,6 +310,9 @@ let area_data_of_block_wire block_w : area_data =
       { empty_area_data with left; right; below; rows; hidden }
   | _ -> empty_area_data
 
+let prime_empty_block_areas uuids =
+  List.iter (fun uuid -> prime_area ("block:" ^ uuid) empty_area_data) uuids
+
 (* pre-mount priming for the load pipeline: one batched get-blocks
    render-data call for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)
@@ -337,16 +341,20 @@ let area_state (context : Lui_ui.ui_context) ~key
      multi-scheduler host) must never combine a stale entry's state
      into the new scheduler's reactive graph *)
   let create () =
-    let initial =
+    let initial, freshly_primed =
       match Hashtbl.find_opt primed key with
-      | Some data -> Hashtbl.remove primed key; data
-      | None -> empty_area_data
+      | Some data -> Hashtbl.remove primed key; data, true
+      | None -> empty_area_data, false
     in
     let st = Signal.state context.Lui_ui.ui_scheduler initial in
     { a_consumers = 0
     ; a_state = st
-    ; a_fetch = (fun () -> fetch (fun d -> Runtime.signal_set st d))
+    ; a_fetch =
+        (fun () ->
+          fetch (fun d ->
+            if Runtime.signal_get st <> d then Runtime.signal_set st d))
     ; a_scheduler = context.Lui_ui.ui_scheduler
+    ; a_primed = freshly_primed
     }
   in
   let a =
@@ -368,7 +376,7 @@ let area_state (context : Lui_ui.ui_context) ~key
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
       a.a_consumers <- a.a_consumers - 1;
       if a.a_consumers = 0 then Hashtbl.remove areas key);
-  if a.a_consumers = 1 then ignore (guarded a.a_fetch);
+  if a.a_consumers = 1 && not a.a_primed then ignore (guarded a.a_fetch);
   a.a_state
 
 let refresh_key key =
