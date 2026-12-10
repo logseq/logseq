@@ -573,11 +573,14 @@ let create_page claims store broadcast title =
 
 
 let random_ident_suffix () =
+  (* upstream shape: one letter from non-int-char-range followed by seven
+     nano-id characters *)
   let alphabet = "_-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" in
+  let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" in
   let hex = Node_crypto.random_hex 8 in
+  let byte index = int_of_string ("0x" ^ String.sub hex (index * 2) 2) land 63 in
   String.init 8 (fun index ->
-    let byte = int_of_string ("0x" ^ String.sub hex (index * 2) 2) in
-    alphabet.[byte land 63])
+    if index = 0 then letters.[(byte index) mod 52] else alphabet.[(byte index) land 63])
 
 let normalize_ident_name value =
   let value =
@@ -631,6 +634,31 @@ let normalized_cardinality = function
   | "many" | "db.cardinality/many" -> "db.cardinality/many"
   | _ -> "db.cardinality/one"
 
+(* upstream db-order/*max-key: process-global atom tracking generated order
+   keys only; existing graph contents are never scanned. *)
+let max_key_atom = ref None
+
+let reset_max_key key =
+  match key with
+  | None -> ()
+  | Some k ->
+    (match !max_key_atom with
+     | None -> max_key_atom := Some k
+     | Some current when compare k current > 0 -> max_key_atom := Some k
+     | Some _ -> ())
+
+let gen_order_key () =
+  let key = Logseq_db_sync_server.Order_key.generate_key_between !max_key_atom None in
+  reset_max_key (Some key);
+  key
+
+let gen_order_keys n start finish =
+  let keys = Logseq_db_sync_server.Order_key.generate_n_keys_between start finish n in
+  (match keys with
+   | [] -> ()
+   | _ -> reset_max_key (Some (List.nth keys (List.length keys - 1))));
+  keys
+
 let graph_max_order db =
   entity_ids db
   |> List.filter_map (fun eid -> string_attr db eid "block/order")
@@ -641,7 +669,7 @@ let create_property_tx db title property_type cardinality =
   let ident = create_ident db "user.property" title in
   let now = now_ms () in
   let cardinality = normalized_cardinality cardinality in
-  let order = Logseq_db_sync_server.Order_key.generate_key_between (graph_max_order db) None in
+  let order = gen_order_key () in
   uuid, ident,
   Entity
     { db_id = Some (Temp_id uuid)
@@ -762,7 +790,7 @@ let property_has_closed_values db property_eid =
 let property_value_block_tx db block property_eid url =
   let uuid = Index_store.random_uuid () in
   let now = now_ms () in
-  let order = Logseq_db_sync_server.Order_key.generate_key_between (graph_max_order db) None in
+  let order = gen_order_key () in
   let page = match ref_attr db block "block/page" with Some page -> Some page | None -> None in
   uuid,
   Entity
@@ -823,7 +851,7 @@ let child_order_bounds db parent prepend =
     (match List.rev children with child :: _ -> string_attr db child "block/order" | [] -> None), None
 
 let insertion_orders count start finish =
-  Logseq_db_sync_server.Order_key.generate_n_keys_between start finish count
+  gen_order_keys count start finish
 
 let valid_uuid_string value =
   let hex char = (char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F') in
