@@ -196,6 +196,23 @@ theorem verified_replacement_resumes_the_upload
   obtain ⟨after, applied⟩ := prepared_prefix_does_not_fail_lookup descendants serverBlocks pending
   exact ⟨preparePrefix serverBlocks pending, after, by simp [decideUpload], applied⟩
 
+def afterMissingBlockReject (localCursor rejectCursor : Nat)
+    (rejected : Entry) (pending : List Entry) : List Entry :=
+  if localCursor < rejectCursor then pending else pending.filter (· != rejected)
+
+theorem a_rejection_beyond_the_cursor_keeps_the_pending_queue
+    (localCursor rejectCursor : Nat) (rejected : Entry) (pending : List Entry)
+    (h : localCursor < rejectCursor) :
+    afterMissingBlockReject localCursor rejectCursor rejected pending = pending := by
+  simp [afterMissingBlockReject, h]
+
+theorem an_insert_can_resume_with_a_surviving_ancestor :
+    let insert := { requires := [2], creates := [3] : Entry }
+    afterMissingBlockReject 1 2 insert [insert] = [insert] ∧
+    recordedInsertParent [0, 1] [2, 1, 0] = some 1 ∧
+    applyBatch (fun _ => []) [0, 1] [{ insert with requires := [1] }] = some [3, 0, 1] :=
+  by decide
+
 #print axioms prepared_prefix_does_not_fail_lookup
 #print axioms resolved_ancestor_is_live
 #print axioms recorded_insert_parent_is_nearest_survivor

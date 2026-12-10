@@ -16549,7 +16549,7 @@ let test_stamps_on_missing_entities_are_dropped () =
       in
       check "sanitize output" (result = expected))
 
-let test_partial_reject_pulls_accepted_prefix () =
+let test_partial_reject_pulls_accepted_prefix ~missing_block () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let conn, ops, parent, child1, child2, child3 = setup_parent_child () in
@@ -16585,11 +16585,12 @@ let test_partial_reject_pulls_accepted_prefix () =
             (expect_reject_error (fun () ->
                  Sync_handle_message.handle_message test_repo client
                    (msg_json
-                      [ "type", Wire.String "tx/reject"
+                      ([ "type", Wire.String "tx/reject"
                       ; "reason", Wire.String "db transact failed"
                       ; "t", Wire.Int 2
                       ; "success-tx-ids", Wire.Array [ Wire.String accepted.tx_id; Wire.String accepted_later.tx_id ]
-                      ; "failed-tx-id", Wire.String rejected.tx_id ])));
+                      ; "failed-tx-id", Wire.String rejected.tx_id ]
+                      @ if missing_block then [ "missing-block-uuids", Wire.Array [ Wire.Uuid child1_uuid ] ] else []))));
           await_task !(client.send_queue);
           check "accepted prefix requests pull from original watermark"
             (List.exists (fun m ->
@@ -16606,28 +16607,40 @@ let test_partial_reject_pulls_accepted_prefix () =
             wire_map [ "t", Wire.Int t; "tx-id", Wire.String edit.tx_id
                      ; "tx", Wire.String (Transit_codec.to_string edit.tx) ]
           in
+          let tail_ids = (if missing_block then [ rejected.tx_id ] else []) @ [ tail.tx_id ] in
+          let upload_frames () =
+            List.filter (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent
+          in
           pull_journal ~head:2 client 1 [ receipt 1 accepted ];
           check "local prefix catches up" (Sync_client_op.get_local_tx test_repo = Some 1);
           check "accepted edit reaches confirmed state"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db conn) parent_uuid))
                "block/title" = Some (String "accepted title"));
-          check "rejected edit removed after echo"
+          let expected_title = if missing_block then Some (String "rejected title") else child1_title in
+          check "the visible title reflects the rejection's disposition"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db display) child1_uuid))
-               "block/title" = child1_title);
+               "block/title" = expected_title);
           check "accepted edit on the next page remains visible"
             (Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db display) child3_uuid))
                "block/title" = Some "accepted later title");
           check "accepted edit remains queued until its receipt"
-            (Sync_client_op.get_pending_local_tx_ids test_repo () = [ accepted_later.tx_id; tail.tx_id ]);
+            (Sync_client_op.get_pending_local_tx_ids test_repo () = accepted_later.tx_id :: tail_ids);
+          await_unit (Sync_apply.flush_pending test_repo client);
+          check "a partial receipt does not open another upload" (upload_frames () = []);
           pull_journal client 2 [ receipt 2 accepted_later ];
           check "terminal receipt confirms the second accepted edit"
-            (Sync_client_op.get_pending_local_tx_ids test_repo () = [ tail.tx_id ]);
+            (Sync_client_op.get_pending_local_tx_ids test_repo () = tail_ids);
           check "unprocessed tail remains visible"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db display) child2_uuid))
                "block/title" = Some (String "pending tail"));
           await_unit (Sync_apply.flush_pending test_repo client);
-          check "tail resumes uploading"
-            (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent)))
+          check "upload retries the remaining entries from the accepted prefix"
+            (match upload_frames () with
+             | [ frame ] ->
+                 Wire.get "t-before" frame = Some (Wire.Int 2)
+                 && List.map (fun tx -> str_field "tx-id" tx)
+                      (Wire.as_seq (Option.get (Wire.get "txs" frame))) = tail_ids
+             | _ -> false)))
 
 let test_uuid_text_title_uploads () =
   preserve_state (fun () ->
@@ -18249,7 +18262,9 @@ let () =
         ; Alcotest.test_case "encrypted-identical-name-add-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/name" ~same_text:true ~add_first:true)
         ; Alcotest.test_case "partial-reject-pulls-accepted-prefix" `Quick
-            test_partial_reject_pulls_accepted_prefix
+            (test_partial_reject_pulls_accepted_prefix ~missing_block:false)
+        ; Alcotest.test_case "partial-missing-block-reject-keeps-recoverable-edit" `Quick
+            (test_partial_reject_pulls_accepted_prefix ~missing_block:true)
         ; Alcotest.test_case "uuid-text-title-uploads" `Quick test_uuid_text_title_uploads
         ; Alcotest.test_case "upload-rebase-after-one-window" `Quick
             (test_upload_rebase_after_remote_windows 1)

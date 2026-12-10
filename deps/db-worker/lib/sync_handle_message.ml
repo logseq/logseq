@@ -174,10 +174,9 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
    | None -> fail_fast "db-sync/missing-field"
                (context ~repo ~typ:"tx/reject" ~field:"reason" ())
    | _ -> ());
-  (match remote_t with
-   | Some t ->
-       ignore (require_position t (context ~repo ~typ:"tx/reject" ()))
-   | None -> ());
+  let remote_position =
+    Option.map (fun t -> require_position t (context ~repo ~typ:"tx/reject" ())) remote_t
+  in
   (match success_tx_ids with
    | Some ids ->
        require_seq ids (context ~repo ~typ:"tx/reject" ~field:"success-tx-ids" ());
@@ -201,12 +200,19 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
               (context ~repo ~typ:"tx/reject" ~field:"missing-block-uuids" ()))
          (seq_items uuids)
    | None -> ());
-  (* Keep the rejected edit available for repair if the graphs disagree. *)
+  let missing_block = Option.exists (fun ids -> seq_items ids <> []) missing_block_uuids in
+  let needs_prefix = missing_block &&
+    match local_tx, remote_position with
+    | Some local, Some remote -> local < remote
+    | _ -> false
+  in
+  (* Catch up a partially accepted batch before preparing the rejected edit again.
+     At the same cursor, a confirmed checksum difference needs snapshot repair. *)
   let retryable = Wire.get "retryable" message = Some (Wire.Bool true)
-    || (Option.exists (fun ids -> seq_items ids <> []) missing_block_uuids
-        && Option.bind remote_t Db_sync_coerce.journal_position_opt = local_tx
+    || (missing_block && remote_position = local_tx
         && Sync_apply.confirmed_base_mismatch repo)
   in
+  let permanent = not (retryable || needs_prefix) in
   (match reason with
    | Some (Wire.String "stale") ->
        request_pull client (Option.value local_tx ~default:0)
@@ -266,10 +272,10 @@ let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
        if success_tx_ids <> None || failed_tx_id <> None then
          (* Accepted edits stay pending until their receipts are applied. *)
          (match failed_entry with
-          | Some (_, id) when not retryable ->
+          | Some (_, id) when permanent ->
               ignore (Sync_apply.mark_failed_txs repo [ id ])
           | _ -> ())
-       else if not retryable then
+       else if permanent then
          Sync_apply.fail_pending_txs repo (List.rev_append inflight (List.map snd fragment_parents));
        client.inflight := [];
        if retryable then begin
