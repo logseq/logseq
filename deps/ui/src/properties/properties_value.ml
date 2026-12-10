@@ -751,10 +751,6 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
           let off = (Ui_services.get ()).dom.subscribe_window_event "keydown" on_key in
           Signal.on_unmount edit_context.Lui_ui.ui_scope (fun () -> live := false);
           Signal.on_dispose edit_context.Lui_ui.ui_scope off;
-          (* A modal popup can be removed without delivering a blur event when
-             its host consumes the outside press. Commit the mounted input on
-             disposal so that close still has master's submit-on-blur effect. *)
-          Signal.on_dispose edit_context.Lui_ui.ui_scope commit;
           (Ui_components.text_field ~height:28 ~padding_vertical:0
             ~autofocus:true ~submit_on_blur:true
             ~accessibility_identifier:field_id
@@ -2036,7 +2032,14 @@ and table_many_text_values_view ctx row : t =
     match Editor_state.editing () with
     | Some editing when String.starts_with ~prefix editing.Editor_state.scope ->
         Editor_actions.exit_edit ~select:false
-    | _ -> ()
+    | _ ->
+        (match !active_editor with
+         | Some (block_uuid, active_ident, _)
+           when block_uuid = ctx.block_uuid && active_ident = ident ->
+             (* The modal host consumes the outside press before the scalar
+                input can blur. Closing this popup is the commit boundary. *)
+             !close_editor ()
+         | _ -> ())
   in
   let activate () =
     (match List.find_map D.ref_uuid values with
