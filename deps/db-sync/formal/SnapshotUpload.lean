@@ -280,6 +280,34 @@ theorem delivered_retry_can_publish_staged_rows (g : StagedSnapshot) (receipt : 
     (finishStaged g receipt).phase = .published ∧ (finishStaged g receipt).receipt = some receipt := by
   simp [finishStaged, allowsUpload, phase, head, complete]
 
+/- The claimed checksum is optional. If present, it must agree with the
+   digest of the staged rows. A prepared receipt always carries that digest. -/
+def legacySnapshotChecksum (computed : Nat) (claimed : Option Nat) : Option Nat :=
+  some (claimed.getD computed)
+
+def verifySnapshotChecksum (computed : Nat) (claimed : Option Nat) : Option Nat :=
+  if claimed.isNone || claimed == some computed then some computed else none
+
+theorem legacy_stores_a_digest_different_from_the_graph :
+    legacySnapshotChecksum 1 (some 0) = some 0 := rfl
+
+theorem agreeing_or_absent_checksum_can_publish (computed : Nat) :
+    verifySnapshotChecksum computed (some computed) = some computed ∧
+      verifySnapshotChecksum computed none = some computed := by
+  simp [verifySnapshotChecksum]
+
+theorem prepared_checksum_matches_the_graph (computed published : Nat)
+    (claimed : Option Nat) (prepared : verifySnapshotChecksum computed claimed = some published) :
+    published = computed := by
+  unfold verifySnapshotChecksum at prepared
+  split at prepared
+  · exact (Option.some.inj prepared).symm
+  · cases prepared
+
+theorem mismatched_checksum_cannot_prepare (computed claimed : Nat) (h : claimed ≠ computed) :
+    verifySnapshotChecksum computed (some claimed) = none := by
+  simp [verifySnapshotChecksum, h]
+
 structure UploadAttempt where
   number : Nat
   receipt : Nat

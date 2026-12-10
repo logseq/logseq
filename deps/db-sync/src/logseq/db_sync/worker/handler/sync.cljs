@@ -75,16 +75,6 @@
 (defn snapshot-upload-finished? [^js self]
   (not (contains? #{"true" "publishing"} (snapshot-upload-phase self))))
 
-(defn- anchor-snapshot-checksum! [^js self checksum]
-  (let [sql (.-sql self)
-        checksum (or (not-empty checksum)
-                     (storage/get-checksum sql)
-                     (do
-                       (ensure-conn! self)
-                       (sync-checksum/recompute-checksum @(.-conn self))))]
-    (storage/set-initial-checksum! sql checksum)
-    checksum))
-
 (defn current-checksum [^js self]
   (ensure-conn! self)
   (let [sql (.-sql self)]
@@ -94,7 +84,9 @@
         (when (and (= "false" (snapshot-upload-phase self))
                    (zero? (storage/get-t sql))
                    (storage/snapshot-index-complete? sql))
-          (anchor-snapshot-checksum! self nil)))))
+          (let [checksum (sync-checksum/recompute-checksum @(.-conn self))]
+            (storage/set-initial-checksum! sql checksum)
+            checksum)))))
 
 (defn- maybe-collect-index-rows! [^js self t]
   (let [previous-t (or (.-last-kvs-collection-t self) 0)
@@ -166,7 +158,8 @@
 (defn- <complete-snapshot-publication!
   [^js self graph-id]
   (p/let [_ (<set-graph-ready-for-use! self graph-id true)]
-    (if (= "publishing" (snapshot-upload-phase self))
+    (if (and (not (.-admin-reset-task self))
+             (= "publishing" (snapshot-upload-phase self)))
       (do (storage/set-meta! (.-sql self) snapshot-uploading-meta-key false)
           true)
       false)))
@@ -936,7 +929,7 @@
                                   content-encoding
                                   (assoc :content-encoding content-encoding)))))))))
 
-(defn- handle-sync-admin-reset
+(defn- <reset-graph-storage!
   [^js self]
   (let [^js state (.-state self)
         ^js storage (.-storage state)
@@ -959,6 +952,15 @@
           (set! (.-schema-ready self) true)
           (set! (.-conn self) nil)
           (http/json-response :sync/admin-reset {:ok true}))))))
+
+(defn- handle-sync-admin-reset [^js self]
+  (or (.-admin-reset-task self)
+      (do
+        (when-let [^js validation (.-snapshot-checksum-validation self)]
+          (.abort validation))
+        (let [task (p/do! (<reset-graph-storage! self))]
+          (set! (.-admin-reset-task self) task)
+          (p/finally task #(set! (.-admin-reset-task self) nil))))))
 
 (defn- handle-sync-tx-batch
   [^js self request]
@@ -1004,6 +1006,40 @@
         (string/includes? message "string or blob too big")
         (string/includes? message "statement too long"))))
 
+(defn- <finish-snapshot-upload!
+  [^js self graph-id {:keys [checksum receipt]} count]
+  (let [sql (.-sql self)
+        ;; Restore from the final staged rows. A rejected finalization can
+        ;; be retried with different rows under the same receipt.
+        conn (storage/open-conn sql)
+        validation (js/AbortController.)]
+    (set! (.-snapshot-checksum-validation self) validation)
+    (-> (p/let [computed (sync-checksum/<recompute-checksum @conn (.-signal validation))]
+          (cond
+            (or (nil? computed)
+                (.-aborted (.-signal validation))
+                (not= "true" (snapshot-upload-phase self)))
+            (http/error-response "snapshot publication interrupted" 409)
+
+            (and (seq checksum) (not= (string/lower-case checksum) computed))
+            (http/bad-request "snapshot checksum mismatch")
+
+            :else
+            (do
+              (storage/with-sql-transaction!
+                sql
+                (fn []
+                  (storage/set-initial-checksum! sql computed)
+                  (when receipt
+                    (storage/set-meta! sql snapshot-upload-receipt-key receipt))
+                  (storage/set-meta! sql snapshot-uploading-meta-key "publishing")))
+              (set! (.-conn self) conn)
+              (p/let [published? (<complete-snapshot-publication! self graph-id)]
+                (if published?
+                  (http/json-response :sync/snapshot-upload {:ok true :count count})
+                  (http/error-response "snapshot publication interrupted" 409))))))
+        (p/finally #(set! (.-snapshot-checksum-validation self) nil)))))
+
 (defn- receive-snapshot-upload!
   [^js self graph-id stream {:keys [reset? finished? checksum encoding receipt attempt]}]
   (let [phase (snapshot-upload-phase self)
@@ -1011,6 +1047,9 @@
         staging-receipt (storage/get-meta sql snapshot-staging-receipt-key)
         staging-attempt (parse-int (storage/get-meta sql snapshot-staging-attempt-key))]
     (cond
+      (.-admin-reset-task self)
+      (http/error-response "graph reset in progress" 409)
+
       (or (= "false" phase) (pos? (storage/get-t sql)))
       (http/error-response "snapshot already published" 409)
 
@@ -1037,22 +1076,18 @@
                   (set! (.-conn self) nil)
                   (<set-graph-ready-for-use! self graph-id false))
               count (import-snapshot-stream! sql (maybe-decompress-stream stream encoding))]
-        (if (and finished? (not (storage/snapshot-index-complete? sql)))
+        (cond
+          (.-admin-reset-task self)
+          (http/error-response "graph reset in progress" 409)
+
+          (not finished?)
+          (http/json-response :sync/snapshot-upload {:ok true :count count})
+
+          (not (storage/snapshot-index-complete? sql))
           (http/bad-request "incomplete snapshot index")
-          (p/let [published? (if finished?
-                               (do
-                                 (storage/with-sql-transaction!
-                                   sql
-                                   (fn []
-                                     (anchor-snapshot-checksum! self checksum)
-                                     (when receipt
-                                       (storage/set-meta! sql snapshot-upload-receipt-key receipt))
-                                     (storage/set-meta! sql snapshot-uploading-meta-key "publishing")))
-                                 (<complete-snapshot-publication! self graph-id))
-                               true)]
-            (if published?
-              (http/json-response :sync/snapshot-upload {:ok true :count count})
-              (http/error-response "snapshot publication interrupted" 409))))))))
+
+          :else
+          (<finish-snapshot-upload! self graph-id {:checksum checksum :receipt receipt} count))))))
 
 (defn- snapshot-upload-receipt [^js url]
   (when-let [receipt (.get (.-searchParams url) "receipt")]

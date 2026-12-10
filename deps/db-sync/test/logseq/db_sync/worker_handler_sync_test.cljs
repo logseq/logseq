@@ -2404,6 +2404,72 @@
           [(into metadata-rows (mapcat #(storage/snapshot-node-page sql [%] 1024)) node-addresses)
            (sync-checksum/recompute-checksum @conn)])))))
 
+(deftest snapshot-checksum-mismatch-keeps-the-graph-unpublished-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [[rows checksum] (test-snapshot)
+                  self #js {:sql sql}
+                  ready (atom false)
+                  receipt (random-uuid)
+                  base (str "http://localhost/sync/graph-1/snapshot/upload?finished=true&receipt=" receipt)
+                  upload (fn [reset? claimed rows]
+                           (let [url (js/URL. (str base "&reset=" reset? "&checksum=" claimed))
+                                 body (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
+                                 request (js/Request. url #js {:method "POST" :body body})]
+                             (sync-handler/handle-http self request)))]
+              (p/with-redefs [sync-handler/<set-graph-ready-for-use!
+                              (fn [_self _graph-id ready?]
+                                (reset! ready ready?)
+                                (p/resolved true))]
+                (p/let [rejected (upload true "0000000000000000" rows)]
+                  (is (= 400 (.-status rejected)))
+                  (is (false? @ready))
+                  (is (nil? (storage/get-checksum sql)))
+                  (is (nil? (storage/get-meta sql :snapshot-upload-receipt)))
+                  (is (= 0 (storage/get-t sql)))
+                  (p/let [accepted (upload false (string/upper-case checksum) [])]
+                    (is (= 200 (.-status accepted)))
+                    (is (true? @ready))
+                    (is (= checksum (:checksum (sync-handler/pull-response self 0))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest reset-during-snapshot-checksum-validation-cancels-publication-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [[rows checksum] (test-snapshot)
+                  self #js {:sql sql :state #js {:storage #js {} :getWebSockets (fn [] #js [])}}
+                  started (p/deferred)
+                  finish-validation (p/deferred)
+                  ready (atom false)
+                  body (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
+                  upload (js/Request. (str "http://localhost/snapshot/upload?graph-id=fixture"
+                                           "&reset=true&finished=true&checksum=" checksum)
+                                      #js {:method "POST" :body body})
+                  reset (js/Request. "http://localhost/admin/reset" #js {:method "DELETE"})]
+              (p/with-redefs [sync-checksum/<recompute-checksum
+                              (fn [_db signal]
+                                (p/resolve started signal)
+                                finish-validation)
+                              sync-handler/<set-graph-ready-for-use!
+                              (fn [_self _graph-id ready?]
+                                (reset! ready ready?)
+                                (p/resolved true))]
+                (let [pending (sync-handler/handle-http self upload)]
+                  (p/let [^js signal started
+                          reset-response (sync-handler/handle-http self reset)]
+                    (is (= 200 (.-status reset-response)))
+                    (is (true? (.-aborted signal)))
+                    (p/resolve finish-validation checksum)
+                    (p/let [upload-response pending]
+                      (is (= 409 (.-status upload-response)))
+                      (is (false? @ready))
+                      (is (nil? (storage/get-checksum sql))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
 (deftest published-snapshot-without-checksum-is-anchored-test
   (async done
     (-> (with-memory-sql-async
@@ -3268,7 +3334,7 @@
          (-> (with-memory-sql-async
               (fn [sql]
                 (let [conn (storage/open-conn sql)
-                      checksum "1be70518babe8784"
+                      checksum (sync-checksum/recompute-checksum @conn)
                       self #js {:sql sql :conn conn :schema-ready true}
                       request (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload?reset=false&finished=true&checksum=" checksum)
                                            #js {:method "POST" :body (js/Uint8Array. 0)})]

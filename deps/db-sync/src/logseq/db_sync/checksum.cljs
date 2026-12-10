@@ -1,7 +1,8 @@
 (ns logseq.db-sync.checksum
   (:require [clojure.set :as set]
             [datascript.core :as d]
-            [logseq.db :as ldb]))
+            [logseq.db :as ldb]
+            [promesa.core :as p]))
 
 (def ^:private fnv-offset 2166136261)
 (def ^:private djb-offset 5381)
@@ -205,14 +206,6 @@
   [(add-step sum-fnv fnv)
    (add-step sum-djb djb)])
 
-(defn- db-checksum-tuples
-  [db e2ee?]
-  (let [tag-eids (page-tag-eids db)]
-    (->> (d/datoms db :avet :block/uuid)
-         (mapcat (fn [{:keys [e]}]
-                   (when (checksum-eligible-entity? db tag-eids e)
-                     (entity-checksum-tuples db e e2ee?)))))))
-
 (defn- tx-item-eids
   [db-before db-after tx-item]
   (if-let [eid (:e tx-item)]
@@ -406,15 +399,40 @@
         (recur (dec n) (op state digest))
         state))))
 
-(defn recompute-checksum
-  [db]
+(defn- checksum-entity-step [db]
   (let [e2ee? (ldb/get-graph-rtc-e2ee? db)
-        tuples (db-checksum-tuples db e2ee?)]
-    (->> tuples
-         (reduce (fn [checksum-state tuple]
-                   (add-digest checksum-state (tuple-digest tuple)))
-                 [0 0])
-         state->checksum)))
+        tag-eids (page-tag-eids db)]
+    (fn [state {:keys [e]}]
+      (if (checksum-eligible-entity? db tag-eids e)
+        (reduce (fn [acc tuple] (add-digest acc (tuple-digest tuple)))
+                state
+                (entity-checksum-tuples db e e2ee?))
+        state))))
+
+(defn recompute-checksum [db]
+  (state->checksum
+   (reduce (checksum-entity-step db) [0 0] (d/datoms db :avet :block/uuid))))
+
+(def ^:private checksum-entities-per-batch 512)
+
+(defn <recompute-checksum
+  "Fold the snapshot in bounded batches so index nodes accessed through
+   weak refs can be collected between turns. Return nil if cancelled."
+  [db ^js signal]
+  (let [step (checksum-entity-step db)]
+    (p/loop [remaining (seq (d/datoms db :avet :block/uuid))
+             state [0 0]]
+      (when-not (.-aborted signal)
+        (let [[remaining state] (loop [remaining remaining
+                                       state state
+                                       budget checksum-entities-per-batch]
+                                  (if (and remaining (pos? budget))
+                                    (recur (next remaining) (step state (first remaining)) (dec budget))
+                                    [remaining state]))]
+          (if remaining
+            (p/let [_ (p/delay 0)]
+              (p/recur remaining state))
+            (state->checksum state)))))))
 
 (defn recompute-checksum-diagnostics
   [db]
