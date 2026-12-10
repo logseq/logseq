@@ -233,14 +233,14 @@ let content_to_ast ~(content : string) : Export_common_impl.block_ast list =
     |> List.filter (fun a -> not (Export_common_impl.properties_block_ast a))
 
 (* cljs block-ast — single block rendered at init-level 1 then parsed. *)
-let block_ast_resolver db ~(ctx : Export_file.context) (block_uuid : string)
-    : Export_common_impl.block_ast list =
+let block_ast_resolver db ~(ctx : Export_file.context) ~open_blocks_only
+    ~include_properties (block_uuid : string) : Export_common_impl.block_ast list =
   match List.nth_opt (Ldb.get_block_and_children db block_uuid) 0 with
   | None -> []
   | Some root ->
       let content =
         Export_file.tree_to_file_content db root
-          ~opts:{ Export_file.default_tree_opts with init_level = Some 1 }
+          ~opts:{ Export_file.default_tree_opts with init_level = Some 1; open_blocks_only; include_properties }
           ~ctx
       in
       content_to_ast ~content
@@ -248,7 +248,7 @@ let block_ast_resolver db ~(ctx : Export_file.context) (block_uuid : string)
 (* cljs block-children-content — follows :block/link, renders the whole
    subtree (open-blocks-only drops collapsed descendants). *)
 let block_children_ast_resolver db ~(ctx : Export_file.context) ~open_blocks_only
-    (block_uuid : string) : Export_common_impl.block_ast list =
+    ~include_properties (block_uuid : string) : Export_common_impl.block_ast list =
   match List.nth_opt (Ldb.get_block_and_children db block_uuid) 0 with
   | None -> []
   | Some block ->
@@ -262,15 +262,16 @@ let block_children_ast_resolver db ~(ctx : Export_file.context) ~open_blocks_onl
                  { Export_file.default_tree_opts with
                    init_level = Some 1
                  ; link = link <> None
-                 ; open_blocks_only }
+                 ; open_blocks_only
+                 ; include_properties }
                ~ctx
            in
            content_to_ast ~content
        | _ -> [])
 
 (* cljs page-ast — page's children content. *)
-let page_ast_resolver db ~(ctx : Export_file.context) (page_name : string)
-    : Export_common_impl.block_ast list =
+let page_ast_resolver db ~(ctx : Export_file.context) ~open_blocks_only
+    ~include_properties (page_name : string) : Export_common_impl.block_ast list =
   match Ldb.get_page db (String page_name) with
   | None -> []
   | Some page ->
@@ -278,7 +279,7 @@ let page_ast_resolver db ~(ctx : Export_file.context) (page_name : string)
        | Some (Uuid u) ->
            let content =
              Export_file.block_to_content db ~block_uuid:u
-               ~opts:Export_file.default_tree_opts ~ctx
+               ~opts:{ Export_file.default_tree_opts with open_blocks_only; include_properties } ~ctx
            in
            content_to_ast ~content
        | _ -> [])
@@ -286,10 +287,11 @@ let page_ast_resolver db ~(ctx : Export_file.context) (page_name : string)
 
 (* Resolver bundle shared by single-block and whole-graph markdown export. *)
 let export_resolvers db ~(ctx : Export_file.context) ~open_blocks_only
-    : Export_common_impl.resolvers =
-  { block_ast = block_ast_resolver db ~ctx
-  ; block_children_ast = block_children_ast_resolver db ~ctx ~open_blocks_only
-  ; page_ast = page_ast_resolver db ~ctx }
+    ~include_properties : Export_common_impl.resolvers =
+  { block_ast = block_ast_resolver db ~ctx ~open_blocks_only ~include_properties
+  ; block_children_ast =
+      block_children_ast_resolver db ~ctx ~open_blocks_only ~include_properties
+  ; page_ast = page_ast_resolver db ~ctx ~open_blocks_only ~include_properties }
 
 (* cljs export-blocks-as-format — :markdown -> export-text/export-helper;
    anything else throws the same ex-info. *)
@@ -318,7 +320,9 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
   let content = Clj_value.map_get export_data "content" in
   let format_v = Clj_value.map_get export_data "format" in
   let ctx = context_of_value content_config_v in
-  let resolvers = export_resolvers db ~ctx ~open_blocks_only in
+  let resolvers =
+    export_resolvers db ~ctx ~open_blocks_only ~include_properties
+  in
   (match format_type with
    | Keyword "markdown" ->
        Export_text_impl.export_helper ~resolvers
@@ -348,7 +352,9 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
 let export_all_markdown_files (db : db) (options_v : value) :
     (string * string) list =
   let ctx = context_of_value options_v in
-  let resolvers = export_resolvers db ~ctx ~open_blocks_only:false in
+  let resolvers =
+    export_resolvers db ~ctx ~open_blocks_only:false ~include_properties:true
+  in
   get_all_page_content db options_v
   |> List.map (fun (title, content) ->
       let title = Option.value ~default:"" title in
