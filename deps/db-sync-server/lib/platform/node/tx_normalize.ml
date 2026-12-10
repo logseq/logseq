@@ -145,6 +145,12 @@ let cljs_hash_number value =
   let result = value mod modulus in
   if result < 0 then result + modulus else result
 
+let cljs_hash_number64 value =
+  let modulus = Int64.of_int 2147483647 in
+  let result = Int64.rem value modulus in
+  let result = if Int64.compare result Int64.zero < 0 then Int64.add result modulus else result in
+  Int64.to_int result
+
 let mix_collection_hash hash_basis count =
   hash_basis
   |> i32
@@ -159,7 +165,7 @@ let rec cljs_hash_value = function
   | Nil -> 0
   | Bool true -> 1231
   | Bool false -> 1237
-  | Int64 value -> cljs_hash_number (Int64.to_int value)
+  | Int64 value -> cljs_hash_number64 value
   | Float value -> cljs_hash_number (int_of_float value)
   | Ref value -> cljs_hash_number value
   | String value -> cljs_hash_string value
