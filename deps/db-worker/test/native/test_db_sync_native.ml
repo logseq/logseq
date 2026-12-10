@@ -8643,7 +8643,7 @@ let test_reopen_after_lost_fragment_ack outcome () =
                      (Db_sync_checksum.recompute_checksum (Conn.db server))
                      (Db_sync_checksum.recompute_checksum (Conn.db display))))))
 
-let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr outcome () =
+let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_first = true) outcome () =
   with_remote_upload (fun display confirmed server client sent parent edited target _ ->
       let edited_uuid = ent_block_uuid edited and target_uuid = ent_block_uuid target in
       let copied_uuid = fresh_uuid () in
@@ -8704,20 +8704,24 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr outcome ()
       let limit = !Sync_apply.max_upload_request_datoms in
       Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := limit) (fun () ->
           Sync_apply.max_upload_request_datoms := List.length first_items;
-          let title_is_pending = first_save_attr = Some "block/updated-at" in
+          let title_is_pending = not send_first || first_save_attr = Some "block/updated-at" in
           let original_title = title server edited_uuid in
-          await_unit (Sync_apply.flush_pending test_repo client);
-          let title_fragment = payload_tx_entry (List.hd !sent) in
-          check "the title uses a distinct fragment UUID"
-            (wire_get_str "tx-id" title_fragment <> Some pending.tx_id);
           let t, accepted =
-            if outcome <> Not_committed then
-              let row = journal_uploaded_entry server 1 title_fragment in
-              Alcotest.(check (option string)) "the first fragment applies only its fields"
-                (if title_is_pending then original_title else Some "Local title")
-                (title server edited_uuid);
-              1, [ row ]
-            else 0, [] in
+            if not send_first then 0, []
+            else begin
+              await_unit (Sync_apply.flush_pending test_repo client);
+              let title_fragment = payload_tx_entry (List.hd !sent) in
+              check "the title uses a distinct fragment UUID"
+                (wire_get_str "tx-id" title_fragment <> Some pending.tx_id);
+              if outcome = Not_committed then 0, []
+              else begin
+                let row = journal_uploaded_entry server 1 title_fragment in
+                Alcotest.(check (option string)) "the first fragment applies only its fields"
+                  (if title_is_pending then original_title else Some "Local title")
+                  (title server edited_uuid);
+                1, [ row ]
+              end
+            end in
           check "the paste is still unsent" (ent_by_block_uuid (Conn.db server) copied_uuid = None);
           (* Disconnect with no reply. The journal distinguishes an
              acceptance from an upload that never committed. *)
@@ -8770,6 +8774,53 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr outcome ()
                 (Sync_client_op.get_pending_local_tx_ids test_repo () = [])
             end
           end))
+
+let test_offline_rebase_keeps_save_after_its_local_creation () =
+  with_remote_upload (fun display confirmed server client sent _ host target _ ->
+      let saved = fresh_uuid () and copied = fresh_uuid () in
+      let target_uuid = ent_block_uuid target in
+      let find conn uuid = ent_by_block_uuid (Conn.db conn) uuid in
+      let block uuid title =
+        wire_map [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ] in
+      let insert blocks target opts =
+        Outliner_op_construct.op_entry "insert-blocks"
+          [ Wire.Array blocks; Wire.Uuid target
+          ; wire_map (("keep-uuid?", Wire.Bool true) :: opts) ] in
+      List.iter (fun conn ->
+          ignore (Datascript.transact_conn conn ~tx_meta:[ "rtc-tx?", Bool true ]
+            [ Add (Lookup_ref ("block/uuid", Uuid target_uuid), "block/title", String "") ]))
+        [ display; confirmed; server ];
+      ignore (apply_ops display
+        [ insert [ block saved "New block" ] (ent_block_uuid host) []
+        ; save_block_op (block saved "Edited after creation") (wire_map [])
+        ; insert [ block (fresh_uuid ()) "Replacement"; block copied "Independent copy" ]
+            target_uuid [ "sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true ] ]
+        (local_tx_meta_with_outliner_op "paste"));
+      check "the save initially targets a locally created block"
+        (find confirmed saved = None
+         && Option.bind (find display saved) (fun e -> Ldb.string_value e "block/title")
+            = Some "Edited after creation");
+      check "the editor operations share an outbox row"
+        (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+      let deletion = journal_uploaded_entry server 1 (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ()); "outliner-op", Wire.String "delete-blocks"
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+              [ db_retract_entity (block_uuid_lookup (Wire.Uuid target_uuid)) ])) ]) in
+      pull_journal client 1 [ deletion ];
+      await_task !(client.send_queue);
+      let entry =
+        match !sent with
+        | [ message ] -> payload_tx_entry message
+        | _ -> Alcotest.fail "the rebased edit must remain uploadable" in
+      ack_journal client 1 2 [ journal_uploaded_entry server 2 entry ];
+      check "the rebase keeps the save on the earlier creation"
+        (Option.bind (find server saved) (fun e -> Ldb.string_value e "block/title")
+         = Some "Edited after creation");
+      check "the independent paste survives"
+        (Option.bind (find server copied) (fun e -> Ldb.string_value e "block/title")
+         = Some "Independent copy");
+      check "the save stays out of the failed queue"
+        (Sync_client_op.get_failed_local_tx_count test_repo = 0))
 
 let test_failed_save_split_rolls_back_with_pending_rewrite () =
   preserve_state (fun () ->
@@ -19057,6 +19108,10 @@ let () =
         ; Alcotest.test_case "fragment-rebase-retains-an-unsent-title-on-deleted-block" `Quick
             (test_fragment_rebase_preserves_later_remote_edit ~first_save_attr:"block/updated-at"
                Committed_then_deleted)
+        ; Alcotest.test_case "offline-rebase-retains-an-unsent-title-without-a-receipt" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit ~send_first:false Committed_then_deleted)
+        ; Alcotest.test_case "offline-rebase-keeps-save-after-local-creation" `Quick
+            test_offline_rebase_keeps_save_after_its_local_creation
         ; Alcotest.test_case "failed-save-split-rolls-back-with-pending-rewrite" `Quick
             test_failed_save_split_rolls_back_with_pending_rewrite
         ; Alcotest.test_case "fragment-rebase-keeps-committed-creation-deleted" `Quick

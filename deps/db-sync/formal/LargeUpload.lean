@@ -100,6 +100,11 @@ theorem archived_save_contains_exactly_the_pending_content_of_deleted_blocks
       edit ∈ remaining original acknowledged ∧ isDeletedContent edit = true := by
   simp [archivedSaveItems]
 
+theorem archive_without_receipts_keeps_all_unresolved_content
+    {Edit : Type} [BEq Edit] (isDeletedContent : Edit → Bool) (original : List Edit) :
+    archivedSaveItems isDeletedContent original [] = original.filter isDeletedContent := by
+  simp [archivedSaveItems, remaining]
+
 -- One fragment with a recorded UUID and one later write to the same field.
 -- "Caught up" means the cursor covers the complete server journal, so a
 -- pull cannot miss the fragment's row, even when the ACK is lost.

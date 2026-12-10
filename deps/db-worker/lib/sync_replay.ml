@@ -1515,22 +1515,16 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
             unacknowledged_items receipts local_tx.tx_id ~required:[] original)
           (Lazy.force acknowledged)) in
       let subject item = entity_pos_uuid (tx_item_entity item) in
-      let acknowledged_blocks =
-        lazy (Option.fold ~none:SSet.empty
-          ~some:(List.fold_left
-            (List.fold_left (fun blocks item ->
-                Option.fold ~none:blocks ~some:(fun uuid -> SSet.add uuid blocks) (subject item)))
-            SSet.empty)
-          (Lazy.force acknowledged)) in
-      let deleted_acknowledged_save db op =
+      let confirmed = Option.map Conn.db (Sync_state.server_conn repo) in
+      (* Confirmed state rules out a live target. Earlier operations in
+         this rebase can still create one on the temporary connection. *)
+      let missing_save_target db op =
         match Outliner_op.op_of_entry op with
         | Some ("save-block", [ block; _ ]) ->
             (match Option.bind (Wire.get "block/uuid" block) entity_pos_uuid with
-             | Some uuid when SSet.mem uuid (Lazy.force acknowledged_blocks)
-                 && Outliner_op.entity_of_uuid db uuid = None
+             | Some uuid when Outliner_op.entity_of_uuid db uuid = None
                  && Option.exists (fun confirmed ->
-                     Outliner_op.entity_of_uuid (Conn.db confirmed) uuid = None)
-                      (Sync_state.confirmed_conn repo) -> Some uuid
+                     Outliner_op.entity_of_uuid confirmed uuid = None) confirmed -> Some uuid
              | _ -> None)
         | _ -> None in
       let temp_conn =
@@ -1553,7 +1547,7 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
              let rec replay = function
                | [] -> ()
                | op :: rest ->
-                   (match deleted_acknowledged_save (Conn.db temp_conn) op, rest with
+                   (match missing_save_target (Conn.db temp_conn) op, rest with
                     | Some uuid, _ -> skipped_saves := (uuid, op) :: !skipped_saves
                     | None, apply :: _ when deleted_template_buffer_save ~repo (Conn.db temp_conn) op apply ->
                         (* The buffer save belongs to the deleted target.
@@ -1588,7 +1582,7 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
           | [] -> [], []
           | saves ->
               let skipped = List.fold_left (fun ids (id, _) -> SSet.add id ids) SSet.empty saves in
-              let pending = Option.get (Lazy.force remaining) in
+              let pending = Option.value (Lazy.force remaining) ~default:original in
               let failed, content = List.fold_left (fun (ids, items) item ->
                   match subject item with
                   | Some id when SSet.mem id skipped
