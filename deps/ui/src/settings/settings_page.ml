@@ -956,25 +956,27 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
     Keymap_data.row_with_shortcut ~mac:(Ui_services.env_is_mac ()) r
       (Keymap_data.effective_shortcut id)
   in
-  let persist message f =
+  let persist ?(undo=true) message f =
     cancel ();
     match f () with
     | snapshot ->
         let revision = Keymap_data.revision () in
         Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
         Runtime.signal_set draft ([], false);
-        Runtime.signal_set saved (revision, Some snapshot, message)
+        Runtime.signal_set saved
+          (revision, (if undo then Some snapshot else None), message)
     | exception _ -> Toast.error (T.t "ui/save-changes-error")
   in
   let accept () =
     let keys, _ = Runtime.signal_get draft in
     let value = String.concat " " keys in
     if keys <> [] && not (Keymap_data.already_bound id value) then
-      let peers = (Keymap_data.binding_conflicts id value).exact in
-      let message = if peers = [] then T.t "keymap/shortcut-added"
+      let conflicts = Keymap_data.binding_conflicts id value in
+      let message = if conflicts.exact = [] then T.t "keymap/shortcut-added"
         else T.t1 "keymap/reassigned-from"
-          (String.concat ", " (List.map keymap_label peers)) in
-      persist message (fun () -> Keymap_data.reassign_binding id value)
+          (String.concat ", " (List.map keymap_label conflicts.exact)) in
+      persist ~undo:(conflicts.exact <> [] || conflicts.prefix <> [])
+        message (fun () -> Keymap_data.reassign_binding id value)
   in
   let record ev =
     let strokes, evaluated = Runtime.signal_get draft in

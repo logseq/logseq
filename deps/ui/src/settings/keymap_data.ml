@@ -419,7 +419,7 @@ let coactive a b =
 type conflicts = { exact : row list; prefix : row list; cross_context : row list }
 
 let binding_conflicts id binding =
-  let rows = current_items () |> unique_rows in
+  let rows = dispatch_items () |> unique_rows in
   let group = handler (List.find (fun row -> command_id row.title = id) rows) in
   let same_context other =
     group = other || (group = "pdf" && other = "global-prevent-default")
