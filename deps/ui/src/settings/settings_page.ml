@@ -718,6 +718,19 @@ let keymap_recorder st : t =
                            ];
                        ]);
                 ];
+              if_
+                ~test:
+                  (reactive
+                     (fun model -> model.km_keys <> [])
+                     (Signal.value st))
+                (row ~key:"remove-filter-hint" ~cross:`center ~gap:4
+                   [
+                     text ~font_size:"0.75rem" ~line_height:"16px"
+                       ~foreground:"var(--lx-gray-11)"
+                       ~value:(I18n.t "keymap/hint-remove")
+                       [];
+                     keymap_recorded_keys ["backspace"];
+                   ]);
               text ~font_size:"0.75rem" ~line_height:"16px"
                 ~foreground:"var(--lx-gray-11)"
                 ~value:(I18n.t "keymap/hint-close")
