@@ -54,6 +54,30 @@ theorem stale_download_counterexample_to_unconditional_write :
     Title.hydrated oldAsset 18 ≠ current ∧ hydrate id current oldAsset 18 = current := by
   decide
 
+/- The local repository carries the encryption flag. The remote graph ID
+   selects the key and the asset URL. These names can differ. -/
+def titleKey (isEncrypted : String → Bool) (keyByGraph : String → Option Nat)
+    (repo graphId : String) : Option Nat :=
+  if isEncrypted repo then keyByGraph graphId else none
+
+theorem graph_id_in_repo_slot_loses_key :
+    let encrypted := fun name => name == "local-repo"
+    let keys := fun name => if name == "remote-graph" then some 7 else none
+    titleKey encrypted keys "remote-graph" "remote-graph" = none ∧
+      titleKey encrypted keys "local-repo" "remote-graph" = some 7 := by decide
+
+theorem encrypted_title_selects_remote_key
+    (isEncrypted : String → Bool) (keyByGraph : String → Option Nat) (repo graphId : String)
+    (encrypted : isEncrypted repo = true) :
+    titleKey isEncrypted keyByGraph repo graphId = keyByGraph graphId := by
+  simp [titleKey, encrypted]
+
+theorem plaintext_title_ignores_remote_key
+    (isEncrypted : String → Bool) (keyByGraph : String → Option Nat) (repo graphId : String)
+    (plaintext : isEncrypted repo = false) :
+    titleKey isEncrypted keyByGraph repo graphId = none := by
+  simp [titleKey, plaintext]
+
 #print axioms hydration_preserves_digest
 #print axioms stale_download_cannot_replace_newer_title
 

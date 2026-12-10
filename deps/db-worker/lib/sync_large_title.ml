@@ -231,7 +231,8 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
     ~(tx_data : Wire.t list option)
     ~(download_fn : repo:string -> graph_id:string -> obj:Wire.t ->
        aes_key:Wire.t -> string Db_worker_effect.t)
-    ~(graph_e2ee : unit -> bool) ~(ensure_graph_aes_key : string -> Wire.t Db_worker_effect.t)
+    ~(graph_e2ee : unit -> bool)
+    ~(ensure_graph_aes_key : graph_id:string -> Wire.t Db_worker_effect.t)
     ~(conn : conn option)
     : unit Db_worker_effect.t =
   match conn with
@@ -273,7 +274,7 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
       | [] -> Db_worker_effect.pure ()
       | _ ->
           (if graph_e2ee () then
-             ensure_graph_aes_key graph_id >>= fun k ->
+             ensure_graph_aes_key ~graph_id >>= fun k ->
              (match k with
               | Wire.Nil ->
                   Sync_util.fail_fast "db-sync/missing-field"

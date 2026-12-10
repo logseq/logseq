@@ -12611,7 +12611,7 @@ let test_rehydrate_large_title () =
                     ~tx_data:(Some tx_data)
                     ~download_fn
                     ~graph_e2ee:(fun () -> false)
-                    ~ensure_graph_aes_key:(fun _ ->
+                    ~ensure_graph_aes_key:(fun ~graph_id:_ ->
                       Db_worker_effect.pure Wire.Nil)
                     ~conn:(Some conn));
                check "download called with obj"
@@ -12622,6 +12622,48 @@ let test_rehydrate_large_title () =
                check "title rehydrated"
                  (Ldb.value block' "block/title"
                   = Some (String "rehydrated-title"))))
+
+let test_rehydrate_large_title_with_graph_key ~encrypted () =
+  preserve_state (fun () ->
+      Sync_crypt.init ();
+      let conn, _, _, child, _, _ = setup_parent_child () in
+      let graph_id = fresh_uuid () in
+      let asset_id = fresh_uuid () in
+      let title = String.make 5000 'x' ^ "同步" in
+      let key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let body = if encrypted then await_task (Sync_crypt.encrypt_text_value_impl key title) else title in
+      let e = Wire.Int child.id in
+      let ref_attr = Sync_large_title.large_title_object_attr in
+      let object_ref = Sync_large_title.large_title_object_wire asset_id "txt" in
+      let placeholder = [ db_add e "block/title" (Wire.String ""); db_add e ref_attr object_ref ] in
+      raw_transact_string conn
+        ([ wire_map [ "db/ident", kw "logseq.kv/graph-uuid"; "kv/value", Wire.Uuid graph_id ]
+         ; wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool encrypted ] ]
+         @ placeholder);
+      let base = "https://sync.test" in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      let check_request (request : Native_test_hooks.http_req) =
+        check "fetch the object in the synced graph"
+          (request.method_ = "GET" && request.url = Sync_large_title.asset_url base graph_id asset_id "txt")
+      in
+      Native_test_hooks.install_http
+        ~send:(fun request ->
+          check "plaintext titles use a text response" (not encrypted);
+          check_request request;
+          Db_worker_effect.pure { Native_test_hooks.status = 200; headers = []; body })
+        ~send_binary:(fun request ->
+          check "encrypted titles use a byte response" encrypted;
+          check_request request;
+          Db_worker_effect.pure body);
+      if encrypted then Hashtbl.replace Sync_crypt.graph_aes_keys graph_id key;
+      Fun.protect ~finally:(fun () ->
+          Hashtbl.remove Sync_crypt.graph_aes_keys graph_id;
+          Native_test_hooks.restore_http ()) (fun () ->
+          with_datascript_conns conn None (fun () ->
+              await_unit (Sync_apply.rehydrate_large_titles_from_db test_repo graph_id);
+              let restored = Option.get (Ldb.ent_of_id (Conn.db conn) child.id) in
+              Alcotest.(check (option string)) "restore the original title"
+                (Some title) (Ldb.string_value restored "block/title"))))
 
 let test_large_title_download_keeps_newer_inline_edit () =
   preserve_state (fun () ->
@@ -12641,7 +12683,7 @@ let test_large_title_download_keeps_newer_inline_edit () =
             (Sync_large_title.rehydrate_large_titles test_repo
                ~graph_id:(Some "graph-1") ~tx_data:(Some items) ~download_fn
                ~graph_e2ee:(fun () -> false)
-               ~ensure_graph_aes_key:(fun _ -> Db_worker_effect.pure Wire.Nil)
+               ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
                ~conn:(Some conn));
           let updated = Option.get (Ldb.ent_of_id (Conn.db conn) child.id) in
           Alcotest.(check (option string)) "late asset does not overwrite inline edit"
@@ -12726,7 +12768,7 @@ let test_rehydrate_large_title_tempid () =
                     ~tx_data:(Some tx_data)
                     ~download_fn
                     ~graph_e2ee:(fun () -> false)
-                    ~ensure_graph_aes_key:(fun _ ->
+                    ~ensure_graph_aes_key:(fun ~graph_id:_ ->
                       Db_worker_effect.pure Wire.Nil)
                     ~conn:(Some conn));
                check "download called with obj"
@@ -12833,7 +12875,7 @@ let test_rehydrate_dual_conn_remote_graph () =
                ~tx_data:(Some tx_data)
                ~download_fn
                ~graph_e2ee:(fun () -> false)
-               ~ensure_graph_aes_key:(fun _ ->
+               ~ensure_graph_aes_key:(fun ~graph_id:_ ->
                  Db_worker_effect.pure Wire.Nil)
                ~conn:(Some display));
           let server_confirmed =
@@ -17745,7 +17787,11 @@ let () =
             test_offloaded_title_checksum_survives_hydration
         ; Alcotest.test_case "snapshot-checksum-matches-offloaded-title" `Quick
             (test_upload_after_local_edits_stores_and_sends_full_checksum
-               ~title:(String.make 4101 'a')) ] )
+               ~title:(String.make 4101 'a'))
+        ; Alcotest.test_case "rehydrate-encrypted-title-with-graph-key" `Quick
+            (test_rehydrate_large_title_with_graph_key ~encrypted:true)
+        ; Alcotest.test_case "rehydrate-plaintext-title-without-key" `Quick
+            (test_rehydrate_large_title_with_graph_key ~encrypted:false) ] )
     ; ( "snapshot-outbox"
       , [ Alcotest.test_case "edits-after-snapshot-stay-pending" `Quick
             (test_upload_after_local_edits_stores_and_sends_full_checksum

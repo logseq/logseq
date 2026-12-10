@@ -260,8 +260,8 @@ let rehydrate_large_titles ?is_current repo ~(tx_data : Wire.t list option)
        | Some conn ->
            Sync_deps.require "graph_e2ee" Sync_deps.graph_e2ee (Conn.db conn)
        | None -> false)
-    ~ensure_graph_aes_key:(fun repo ->
-      Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo None)
+    ~ensure_graph_aes_key:(fun ~graph_id ->
+      Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo (Some graph_id))
     ~conn:(Worker_state.datascript_conn repo)
     ~download_fn:(fun ~repo ~graph_id ~obj ~aes_key ->
        Sync_large_title.download_large_title ~repo ~graph_id ~obj ~aes_key
