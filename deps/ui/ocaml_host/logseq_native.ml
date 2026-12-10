@@ -1680,7 +1680,7 @@ let () =
         [ "llvmpipe"; "softpipe"; "swrast"; "software" ]
     | None -> false
   in
-  let use_software_gl_fallback () =
+  let use_software_gl_fallback =
     (* Mesa's software GL rasterizes the full scene on every small UI
        mutation; the CPU renderer's damage path is substantially cheaper. *)
     Option.is_some gctx && env <> "gl" && env <> "opengl" && software_gl_renderer ()
@@ -1732,7 +1732,7 @@ let () =
           match gctx with
           | None ->
             unavailable_renderer "No OpenGL context"
-          | Some _ when use_software_gl_fallback () ->
+          | Some _ when use_software_gl_fallback ->
             log "renderer: lui_raster+blit (software OpenGL fallback)";
             create_cpu_renderer ()
           | Some _ -> (
@@ -1748,6 +1748,7 @@ let () =
               | Error m ->
                 unavailable_renderer ("lui_gl.init failed: " ^ m)))
   in
+  let frame_vsync = vsync && not use_software_gl_fallback in
   Daemon_client.boot_mark "renderer ready";
   let paint_metrics = ref (fun (_ : Lui_scene.t) -> []) in
   let renderer_cell = ref renderer and gl_live_cell = ref gl_live in
@@ -7531,7 +7532,7 @@ let () =
     if not dirty && not retry then metrics.input_at <- None;
     let retry_input = can_present && pending_input_presentation () in
     let render_at = perf_s () in
-    let frame_due = Renderer_metrics.frame_due ~vsync
+    let frame_due = Renderer_metrics.frame_due ~vsync:frame_vsync
       ~deadline:!frame_deadline ~now:render_at in
     let present_interaction = Option.is_some metal && can_present
       && render_at -. !last_presentation_input < 0.75 in
@@ -7741,7 +7742,7 @@ let () =
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
         ignore (wait_event_timeout timeout)
-    | None when not vsync ->
+    | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
         let remaining = !frame_deadline -. now in
         (* Process mailbox and input wakeups immediately, retaining the current
