@@ -11886,6 +11886,8 @@ let test_historical_nil_refs_recovered_on_rebase () =
   check "both missing targets are materialized from the historical metadata"
     (List.mem (Wire.Uuid first) recovered_uuids
      && List.mem (Wire.Uuid second) recovered_uuids);
+  check "the explicitly unlinked target is not materialized"
+    (not (List.mem (Wire.Uuid removed) recovered_uuids));
   let malformed =
     Cljs_map.dissoc_list block [ Outliner_op_construct.rebase_refs_key ]
   in
@@ -18110,7 +18112,7 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
       let deleted_ref = block_uuid_lookup (Wire.Uuid target) in
       let edited_title = function
         | `Plain -> "Edited copy"
-        | `Reference -> "Edited copy ((" ^ target ^ "))"
+        | `Reference -> "Edited copy " ^ Db_content.page_ref target
       in
       let prepare () =
         let display = Option.get (Worker_state.datascript_conn test_repo) in
@@ -18160,15 +18162,19 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
         List.iter
           (fun (uuid, title) ->
              let block = Option.get (ent_by_block_uuid (Conn.db confirmed) uuid) in
-             let actual = Ldb.string_value block "block/title" in
-             check "independently created blocks retain their text and placement"
-               ((match edit_copy with
-                 | Some edit when title = "2" ->
-                   actual = Some (edited_title edit)
-                   && not (List.exists (fun ref_ -> ent_block_uuid ref_ = target)
-                            (Ldb.ref_ents block "block/refs"))
-                 | _ -> actual = Some title)
-                && Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page))
+             let expected_title =
+               match title, edit_copy with
+               | "2", Some `Reference -> "Edited copy 1"
+               | "2", Some `Plain -> edited_title `Plain
+               | _ -> title
+             in
+             Alcotest.(check (option string)) "each copy retains its title"
+               (Some expected_title) (Ldb.string_value block "block/title");
+             check "each copy keeps its fallback placement"
+               (Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page);
+             check "no copy still refers to the deleted block"
+               (not (List.exists (fun ref_ -> ent_block_uuid ref_ = target)
+                       (Ldb.ref_ents block "block/refs"))))
           !copies
       in
       with_journal_files (fun with_dbs ->
@@ -18216,12 +18222,20 @@ let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = fa
                   check "the other two blocks receive new identities" (List.length !copies = 2);
                   Option.iter (fun edit ->
                       let uuid, _ = List.find (fun (_, title) -> title = "2") !copies in
-                      let refs = if edit = `Reference then [deleted_ref] else [] in
+                      let fields = [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String (edited_title edit) ] in
+                      let fields =
+                        if edit = `Reference then
+                          (* The editor sends the reference's summary with the parsed title. *)
+                          let ref_ = wire_map
+                              [ "db/id", Wire.Int filled.id; "block/uuid", Wire.Uuid target
+                              ; "block/title", Wire.String (Ldb.string_value filled "block/title" |> Option.get) ]
+                          in
+                          ("block/refs", Wire.List [ ref_ ]) :: fields
+                        else fields
+                      in
                       ignore (apply_ops display
                         [ Wire.Array [ kw "save-block"; Wire.Array
-                            [ wire_map [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String (edited_title edit)
-                                       ; "block/refs", Wire.Array refs ]
-                            ; wire_map [] ] ] ] local_tx_meta);
+                            [ wire_map fields; wire_map [] ] ] ] local_tx_meta);
                       let rows = Sync_apply.pending_tx_rows test_repo () in
                       check "the edit is queued after the operation that created its target" (List.length rows = 2);
                       if edit = `Reference then

@@ -317,7 +317,8 @@ theorem an_edit_of_a_recovered_copy_can_rebase_after_confirmation :
     let edit : Entry := { requires := [3, 2] }
     hasRefs (predicted confirmed create) edit = false ∧
     applyBatch (fun _ => []) confirmed [create] = some [3, 1] ∧
-    applyBatch (fun _ => []) [3, 1] [{ edit with requires := [3] }] = some [3, 1] :=
+    applyBatch (fun _ => []) [3, 1] [{ edit with requires := [3] }] = some [3, 1] ∧
+    applyBatch (fun _ => []) [3, 1] [{ requires := [3], creates := [2] }] = some [2, 3, 1] :=
   by decide
 
 #print axioms prepared_prefix_does_not_fail_lookup

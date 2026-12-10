@@ -9,6 +9,7 @@ veil module PendingCopyEdit
 
 immutable individual waitForCreate : Bool
 immutable individual splitCreate : Bool
+immutable individual recreateDeletedRef : Bool
 individual connected : Bool
 individual creatorPending : Bool
 individual editPending : Bool
@@ -19,6 +20,7 @@ individual prefixConfirmed : Bool
 individual serverHasCopy : Bool
 individual confirmedHasCopy : Bool
 individual editApplied : Bool
+individual deletedRefRevived : Bool
 
 after_init {
   connected := true
@@ -31,6 +33,7 @@ after_init {
   serverHasCopy := false
   confirmedHasCopy := false
   editApplied := false
+  deletedRefRevived := false
 }
 
 action createOffline {
@@ -82,6 +85,7 @@ action rebaseAndApplyEdit {
   require connected && confirmedHasCopy && editPending
   editPending := false
   editApplied := true
+  deletedRefRevived := recreateDeletedRef
 }
 
 action disconnect {
@@ -99,14 +103,18 @@ safety [the_linked_edit_is_preserved] !deleted || editPending || editApplied
 safety [an_earlier_receipt_keeps_the_creation_pending] !prefixConfirmed || confirmedHasCopy || creatorPending
 safety [confirming_the_copy_requires_its_journal_row] !confirmedHasCopy || serverHasCopy
 safety [the_edit_uses_a_confirmed_copy] !editApplied || confirmedHasCopy
+safety [a_rewritten_link_does_not_revive_its_deleted_block] !deletedRefRevived
 
 #gen_spec
 
 set_option veil.violationIsError false in
-#model_check interpreted {} { waitForCreate := false, splitCreate := false } (sequential := true)
+#model_check interpreted {} { waitForCreate := false, splitCreate := false, recreateDeletedRef := false } (sequential := true)
 
-#model_check interpreted {} { waitForCreate := true, splitCreate := false } (sequential := true)
+set_option veil.violationIsError false in
+#model_check interpreted {} { waitForCreate := true, splitCreate := false, recreateDeletedRef := true } (sequential := true)
 
-#model_check interpreted {} { waitForCreate := true, splitCreate := true } (sequential := true)
+#model_check interpreted {} { waitForCreate := true, splitCreate := false, recreateDeletedRef := false } (sequential := true)
+
+#model_check interpreted {} { waitForCreate := true, splitCreate := true, recreateDeletedRef := false } (sequential := true)
 
 end PendingCopyEdit
