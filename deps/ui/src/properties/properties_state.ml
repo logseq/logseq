@@ -204,12 +204,56 @@ let overlay_open () = !overlays <> [] || view_overlay_open ()
 
 (* ---------- hidden-property visibility ---------- *)
 
-(* `p a` is master's global show-empty-and-hidden-properties command. It
-   controls worker visibility only; the panel's chevron is a separate,
-   per-block disclosure state. *)
-let show_hidden = ref false
+module String_set = Stdlib.Set.Make (String)
 
-let toggle_hidden () = show_hidden := not !show_hidden
+type show_empty_mode =
+  | Show_empty_global
+  | Show_empty_blocks
+
+type show_empty_state =
+  { se_mode : show_empty_mode
+  ; se_ids : String_set.t
+  ; se_show : bool
+  }
+
+let empty_show_empty =
+  { se_mode = Show_empty_global; se_ids = String_set.empty; se_show = false }
+
+(* `p a` is master's show-empty-and-hidden-properties command. Without
+   editing or selected blocks it is global; otherwise it captures that
+   block set and applies only to those blocks. The panel chevron remains
+   a separate per-block disclosure state. *)
+let show_empty = ref empty_show_empty
+
+let show_empty_enabled uuid =
+  let s = !show_empty in
+  s.se_show
+  && (s.se_mode = Show_empty_global || String_set.mem uuid s.se_ids)
+
+let toggle_hidden ?(selected = []) ?editing () =
+  let ids = List.fold_right String_set.add selected String_set.empty in
+  let ids =
+    match editing with
+    | Some uuid when uuid <> "" -> String_set.add uuid ids
+    | _ -> ids
+  in
+  let cur = !show_empty in
+  if not (String_set.is_empty ids) then
+    let show =
+      match cur.se_mode with
+      | Show_empty_global -> true
+      | Show_empty_blocks when not (String_set.equal cur.se_ids ids) -> true
+      | Show_empty_blocks -> not cur.se_show
+    in
+    show_empty := { se_mode = Show_empty_blocks; se_ids = ids; se_show = show }
+  else
+    let show =
+      match cur.se_mode with
+      | Show_empty_blocks -> true
+      | Show_empty_global -> not cur.se_show
+    in
+    show_empty :=
+      { se_mode = Show_empty_global; se_ids = String_set.empty; se_show = show }
 
 let hidden_rows_visible : (string, bool) Hashtbl.t = Hashtbl.create 16
 let hidden_rows_version_state : int Signal.state option ref = ref None
@@ -282,7 +326,15 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
    Consumed once by the first area_state creation for the key. *)
 let primed : (string, bool * area_data) Hashtbl.t = Hashtbl.create 16
 
-let prime_area key data = Hashtbl.replace primed key (!show_hidden, data)
+let primed_key_uuid key =
+  let prefix = "block:" in
+  let len = String.length prefix in
+  if String.length key >= len && String.sub key 0 len = prefix then
+    String.sub key len (String.length key - len)
+  else key
+
+let prime_area key data =
+  Hashtbl.replace primed key (show_empty_enabled (primed_key_uuid key), data)
 
 (* cljs properties' drops icon/query/class-properties from the visible
    panel rows *)
@@ -320,7 +372,9 @@ let prime_block_areas uuids : unit Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve ()
   | _ ->
-      let* pairs = D.render_data_batch ~show_hidden:!show_hidden uuids in
+      let* pairs =
+        D.render_data_batch ~show_hidden_for:show_empty_enabled uuids
+      in
       List.iter
         (fun (uuid, block_w) ->
           match block_w with
@@ -343,7 +397,8 @@ let area_state (context : Lui_ui.ui_context) ~key
   let create () =
     let initial, freshly_primed =
       match Hashtbl.find_opt primed key with
-      | Some (primed_hidden, data) when primed_hidden = !show_hidden ->
+      | Some (primed_hidden, data)
+        when primed_hidden = show_empty_enabled (primed_key_uuid key) ->
           Hashtbl.remove primed key;
           data, true
       | Some _ ->

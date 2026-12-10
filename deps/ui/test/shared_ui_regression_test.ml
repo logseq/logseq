@@ -750,15 +750,38 @@ let configured_popup_ownership () =
       Runtime.editor_popup_open := false)
       [`Unchanged; `Epoch; `Scope; `Input; `Source; `Caret; `Popup; `Autocomplete; `Repo; `Route]) [false;true])
 
+let hidden_property_scope () =
+  let previous = !Properties_state.show_empty in
+  Fun.protect ~finally:(fun () -> Properties_state.show_empty := previous) (fun () ->
+    Properties_state.show_empty := Properties_state.empty_show_empty;
+    Properties_state.toggle_hidden ();
+    check "Global hidden-property command applies to every block"
+      (Properties_state.show_empty_enabled "block-a"
+       && Properties_state.show_empty_enabled "block-b");
+    Properties_state.toggle_hidden ();
+    check "A second global hidden-property command hides the rows again"
+      (not (Properties_state.show_empty_enabled "block-a"));
+    Properties_state.toggle_hidden ~selected:["block-a"] ();
+    check "A selection-scoped hidden-property command applies only to that block"
+      (Properties_state.show_empty_enabled "block-a"
+       && not (Properties_state.show_empty_enabled "block-b"));
+    Properties_state.toggle_hidden ~selected:["block-a"] ();
+    check "Repeating a selection-scoped command hides the same block again"
+      (not (Properties_state.show_empty_enabled "block-a"));
+    Properties_state.toggle_hidden ~editing:"block-b" ();
+    check "An editing hidden-property command captures the editing block"
+      (Properties_state.show_empty_enabled "block-b"
+       && not (Properties_state.show_empty_enabled "block-a")))
+
 let page_disclosure ~registry ~profile =
   let previous_flush = !Runtime.app_flush in
-  let previous_hidden = !Properties_state.show_hidden in
+  let previous_hidden = !Properties_state.show_empty in
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
-    Properties_state.show_hidden := previous_hidden;
+    Properties_state.show_empty := previous_hidden;
     Runtime.app_flush := previous_flush) (fun () ->
-    Properties_state.show_hidden := false;
+    Properties_state.show_empty := Properties_state.empty_show_empty;
     List.iter (fun is_tag ->
       Editor_state.st := None; Editor_state.field_sigs_opt := None;
       let uuid = if is_tag then "disclosure-tag" else "disclosure-journal" in
@@ -1538,6 +1561,7 @@ let bottom_pills_commit ~profile ~finish =
         done_ ()) 0)) 0)) 0)
 
 let run_views ~registry ~profile ~finish =
+  hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
   preview_block_spacing ~registry ~profile;
