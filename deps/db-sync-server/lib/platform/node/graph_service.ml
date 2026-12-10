@@ -147,6 +147,75 @@ let pull_response graph since =
   in
   json_response 200 ("{" ^ String.concat "," fields ^ "}")
 
+
+let diagnostic_value_json db value =
+  match value with
+  | Datascript.Uuid uuid -> json_string uuid
+  | Datascript.Ref target ->
+    (match Checksum.get_block_uuid db target with
+     | Some uuid -> json_string uuid
+     | None -> "null")
+  | Datascript.String value -> json_string value
+  | Datascript.Int64 value -> Int64.to_string value
+  | Datascript.Float value -> Printf.sprintf "%.0f" value
+  | Datascript.Bool value -> if value then "true" else "false"
+  | Datascript.Nil -> "null"
+  | value -> json_string (Checksum.string_of_checksum_value value)
+
+let diagnostic_first_value db eid attr =
+  match List.of_seq (Datascript.datoms db Datascript.Eavt ~e:eid ~a:attr ()) with
+  | datom :: _ -> Some datom.v
+  | [] -> None
+
+let checksum_diagnostics_response graph =
+  let conn = Graph_store.conn graph.store in
+  let db = Datascript.conn_db conn in
+  let e2ee = Checksum.graph_rtc_e2ee db in
+  let attrs = Checksum.relevant_attrs e2ee in
+  let eids =
+    List.of_seq (Datascript.datoms db Datascript.Eavt ())
+    |> List.filter (fun (datom : Datascript.datom) -> List.mem datom.a attrs)
+    |> List.map (fun (datom : Datascript.datom) -> datom.e)
+    |> List.fold_left (fun acc eid -> if List.mem eid acc then acc else eid :: acc) []
+    |> List.rev
+  in
+  let block_json eid =
+    let field attr =
+      match diagnostic_first_value db eid attr with
+      | Some value -> [ json_field attr (diagnostic_value_json db value) ]
+      | None -> []
+    in
+    "{"
+    ^ String.concat ","
+        (List.concat
+           [ field "block/uuid"
+           ; field "block/parent"
+           ; field "block/page"
+           ; field "block/order"
+           ; (if e2ee then [] else field "block/title")
+           ; (if e2ee then [] else field "block/name")
+           ])
+    ^ "}"
+  in
+  let blocks =
+    eids
+    |> List.filter (Checksum.checksum_eligible db)
+    |> List.sort (fun left right ->
+         compare
+           (Option.value ~default:"" (Checksum.get_block_uuid db left))
+           (Option.value ~default:"" (Checksum.get_block_uuid db right)))
+    |> List.map block_json
+  in
+  json_response 200
+    ("{"
+     ^ String.concat ","
+         [ json_field "checksum" (json_string (Checksum.recompute db))
+         ; json_field "e2ee?" (if e2ee then "true" else "false")
+         ; json_field "attrs" ("[" ^ String.concat "," (List.map json_string (List.sort compare attrs)) ^ "]")
+         ; json_field "blocks" ("[" ^ String.concat "," blocks ^ "]")
+         ]
+     ^ "}")
+
 let parse_int value =
   try int_of_string value with _ -> -1
 
@@ -334,6 +403,11 @@ let handle_sync registry graph_id tail request =
         | Some raw -> parse_int raw
       in
       if since < 0 then bad_request "invalid since" else pull_response graph since
+  | "GET", "/checksum/diagnostics" ->
+    if Graph_store.snapshot_uploading graph.store
+       || not (Index_store.graph_ready_for_use registry.index_store graph_id)
+    then error_response 409 "graph not ready"
+    else checksum_diagnostics_response graph
   | "DELETE", "/admin/reset" ->
     Graph_store.reset graph.store;
     graph.order_state <- Result.get_ok (Machine.initial ());
