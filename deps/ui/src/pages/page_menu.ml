@@ -151,8 +151,17 @@ let page_items (p : Model.page) =
       [item "copy-url" (I18n.t "page/copy-url") (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
   let public = if Platform.desktop then Option.to_list (Option.map public_item p.page_uuid) else [] in
-  fav @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
-  @ plugin_items
+  (* cljs header.cljs: a zoomed block is not a page entity, so only the
+     favorite/publish fallback entries belong in its page menu. *)
+  let zoomed_block =
+    match (Runtime.model ()).Model.route with
+    | Model.Block_zoom _ -> true
+    | _ -> false
+  in
+  if zoomed_block then fav @ publish_page
+  else
+    fav @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
+    @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)
 let mask_email email =
