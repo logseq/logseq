@@ -10,6 +10,6 @@
 (source
  (fetch
   (url
-   git+https://github.com/logseq/rrbvec.git#dd5ce904f91d53235b5136f7a771f3f074c3971d)))
+   git+https://github.com/logseq/rrbvec.git#e1477948b50e6d8d44f9af4222e3cfa201fcd20b)))
 
 (dev)
