@@ -864,10 +864,14 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                            (Render_inline.parse ?self:uuid
                               ~display_math_row:`Text_width ~hard_breaks:true title)
                    in
-                   Ui_components.with_props [Ui_components.Prop.cursor `text]
-                     (Ui_parts.pressable ~on_press:(fun _ -> activate ())
-                       (column ~grow:1. ~min_width:0 ~min_height:20
-                          ~main:`center ~data_attrs [content]))
+                   Ui_components.with_props
+                     [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400;
+                      Ui_components.Prop.cursor `text]
+                     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0
+                        ~text_alignment:`start ~label:title ~style_class:"pv-scalar"
+                        ~main:`start ~min_height:20 ~padding:0
+                        ~foreground:"var(--ls-primary-text-color)" ~data_attrs
+                        ~on_press:(fun _ -> activate ()) [content])
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
