@@ -60,6 +60,122 @@ let footnote_definition_parts s =
     in
     Some (name, first)
 
+(* mldoc represents a leading markdown ATX marker as a Heading node whose
+   title no longer contains the hashes or separating whitespace. *)
+let strip_heading_marker s =
+  let n = String.length s in
+  let rec hashes i = if i < n && s.[i] = '#' then hashes (i + 1) else i in
+  let count = hashes 0 in
+  let is_blank c = c = ' ' || c = '\t' in
+  let rec blanks i = if i < n && is_blank s.[i] then blanks (i + 1) else i in
+  if count > 0 && (count = n || is_blank s.[count]) then
+    let start = blanks count in
+    String.sub s start (n - start)
+  else s
+
+let org_block_begin line =
+  let len = String.length line in
+  let rec text_start i =
+    if i < len && (line.[i] = ' ' || line.[i] = '\t') then text_start (i + 1)
+    else i
+  in
+  let start = text_start 0 in
+  let start, bullet_head =
+    if
+      start + 1 < len && line.[start] = '-' && line.[start + 1] = ' '
+    then (text_start (start + 2), true)
+    else (start, false)
+  in
+  let prefix = "#+begin_" in
+  let prefix_len = String.length prefix in
+  if start + prefix_len <= len then begin
+    let candidate =
+      String.lowercase_ascii (String.sub line start prefix_len)
+    in
+    if candidate = prefix then begin
+      let rec name_stop i =
+        if
+          i < len
+          && ((line.[i] >= 'a' && line.[i] <= 'z')
+              || (line.[i] >= 'A' && line.[i] <= 'Z')
+              || line.[i] = '_' || line.[i] = '-')
+        then name_stop (i + 1)
+        else i
+      in
+      let stop = name_stop (start + prefix_len) in
+      if stop > start + prefix_len then
+        Some
+          ( String.lowercase_ascii
+              (String.sub line (start + prefix_len) (stop - start - prefix_len))
+          , bullet_head )
+      else None
+    end
+    else None
+  end
+  else None
+
+let org_block_end name line =
+  let marker = "#+end_" ^ name in
+  let trimmed = String.lowercase_ascii (Str_util.trim line) in
+  trimmed = marker
+  || (String.length trimmed > String.length marker
+      && String.sub trimmed 0 (String.length marker) = marker
+      &&
+      match trimmed.[String.length marker] with
+      | ' ' | '\t' -> true
+      | _ -> false)
+
+let ignored_org_block name =
+  not (List.mem name [ "quote"; "src"; "example" ])
+
+(* cljs export ignores CommentBlock, Custom, Export and related mldoc block
+   forms. Keep the bullet itself when the opening marker is the block head. *)
+let strip_ignored_org_blocks content =
+  let lines = Array.of_list (String.split_on_char '\n' content) in
+  let count = Array.length lines in
+  let removals = Array.make count false in
+  let replace_with_bullet = Array.make count false in
+  let rec scan i =
+    if i < count then begin
+      match org_block_begin lines.(i) with
+      | Some (name, bullet_head) when ignored_org_block name -> (
+          let rec find_close j =
+            if j >= count then -1
+            else if org_block_end name lines.(j) then j
+            else find_close (j + 1)
+          in
+          match find_close (i + 1) with
+          | -1 -> scan (i + 1)
+          | close ->
+              removals.(i) <- true;
+              replace_with_bullet.(i) <- bullet_head;
+              for j = i + 1 to close do
+                removals.(j) <- true
+              done;
+              scan (close + 1))
+      | _ -> scan (i + 1)
+    end
+  in
+  scan 0;
+  let kept = ref [] in
+  for i = count - 1 downto 0 do
+    if removals.(i) then begin
+      if replace_with_bullet.(i) then begin
+        let line = lines.(i) in
+        let len = String.length line in
+        let rec bullet_end j =
+          if j < len && (line.[j] = ' ' || line.[j] = '\t') then bullet_end (j + 1)
+          else if j + 1 < len && line.[j] = '-' && line.[j + 1] = ' ' then j + 1
+          else j
+        in
+        let stop = bullet_end 0 in
+        kept := String.sub line 0 stop :: !kept
+      end
+    end
+    else kept := lines.(i) :: !kept
+  done;
+  String.concat "\n" !kept
+
 let items_of_content ~indent_unit content =
   let u = String.length indent_unit in
   let end_paragraph p =
@@ -126,7 +242,7 @@ let items_of_content ~indent_unit content =
         let text, current_footnote =
           match footnote_definition_parts head with
           | Some (name, first) -> ("", Some (name, first, []))
-          | None -> (head, None)
+          | None -> (strip_heading_marker head, None)
         in
         ( flush cur items
         , Some
@@ -1602,8 +1718,10 @@ let opml_paragraph lines =
   pending_space := true;
   List.iter
     (fun line ->
-      add_raw (opml_inline line);
-      add_space ())
+      if Str_util.trim line <> "" then begin
+        add_raw (opml_inline line);
+        add_space ()
+      end)
     lines;
   if !pending_space then Buffer.add_char b ' ';
   Buffer.contents b
@@ -1641,7 +1759,7 @@ let opml_structured_paragraph ?head lines =
         | Html_hr_segment | Html_latex_segment _ -> true)
       segments
   in
-  if not structured then opml_paragraph lines
+  if not structured then opml_paragraph (List.map rtrim lines)
   else begin
     let render_segment = function
       | Html_fence_segment (_, fence_lines) -> String.concat " " fence_lines
@@ -1710,7 +1828,8 @@ let head_fence_consumed head parts =
 let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
     content =
   let roots =
-    tree_of_content ~indent_unit (transform_content removals content)
+    tree_of_content ~indent_unit
+      (transform_content removals (strip_ignored_org_blocks content))
     |> keep_only_level level
   in
   let b = Buffer.create 1024 in
@@ -1725,18 +1844,6 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
       if head_fence_consumed n.text n.parts then "" else opml_inline n.text
     in
     let parts_text = opml_parts ~head:n.text n.parts in
-    let parts_text =
-      let head_len = String.length n.text in
-      let hard_break_head =
-        head_len >= 2
-        && n.text.[head_len - 1] = ' '
-        && n.text.[head_len - 2] = ' '
-      in
-      let parts_len = String.length parts_text in
-      if hard_break_head && parts_len > 0 && parts_text.[parts_len - 1] = ' ' then
-        String.sub parts_text 0 (parts_len - 1)
-      else parts_text
-    in
     let text = head_text ^ parts_text in
     let text = if final_block && n.kids = [] then drop_last_space text else text in
     esc_attr b text;
@@ -2089,7 +2196,8 @@ let add_html_footnote b name first lines =
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
-    tree_of_content ~indent_unit (transform_content removals content)
+    tree_of_content ~indent_unit
+      (transform_content removals (strip_ignored_org_blocks content))
     |> keep_only_level level
   in
   let b = Buffer.create 1024 in
@@ -2228,7 +2336,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
         | segments -> Some segments)
     | _ -> None
   in
-  let rec node depth (n : node) =
+  let rec node depth final_block (n : node) =
     pad b depth;
     (match n.text, n.parts with
      | "", [ Footnote_part (name, first, lines) ] ->
@@ -2249,7 +2357,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                  (match segment with
                   | Html_text_segment lines ->
                       add_text_paragraph
-                        ~boundary:(segment_index + 1 < segment_count)
+                        ~boundary:(segment_index + 1 < segment_count || not final_block)
                         lines
                   | Html_fence_segment (language, lines) ->
                       add_fence language lines
@@ -2274,7 +2382,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                    | Paragraph_part lines ->
                        add_html_segments
                          (split_html_line_segments lines)
-                         (part_index + 1 < part_count || n.kids <> [])
+                         (part_index + 1 < part_count || n.kids <> [] || not final_block)
                    | Footnote_part (name, first, lines) ->
                        add_html_footnote b name first lines)
                  n.parts;
@@ -2285,10 +2393,14 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
     | kids ->
         pad b depth;
         Buffer.add_string b "<ul>\n";
-        List.iter (node (depth + 1)) kids;
+        let last_index = List.length kids - 1 in
+        List.iteri
+          (fun index kid -> node (depth + 1) (final_block && index = last_index) kid)
+          kids;
         pad b depth;
         Buffer.add_string b "</ul>\n"
   in
-  List.iter (node 1) roots;
+  let last_index = List.length roots - 1 in
+  List.iteri (fun index root -> node 1 (index = last_index) root) roots;
   Buffer.add_string b "</ul>";
   Buffer.contents b
