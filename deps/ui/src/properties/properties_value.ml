@@ -783,6 +783,16 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
             [])))
      ]))
 
+let contains_substring s pat =
+  let n = String.length s and m = String.length pat in
+  let rec matches i j =
+    j = m || (String.unsafe_get s (i + j) = String.unsafe_get pat j && matches i (j + 1))
+  in
+  let rec scan i =
+    i + m <= n && (matches i 0 || scan (i + 1))
+  in
+  scan 0
+
 let text_editor_scope ctx ident =
   "property-value-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident
 
@@ -856,6 +866,10 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                | None -> initial in
              let content =
                if title <> "" then
+                   (* Cloze answers are hidden visually; never expose the raw
+                      answer as the button's accessible label. *)
+                   let label =
+                     if contains_substring title "{{cloze" then None else Some title in
                    let content =
                      match Render_inline.plain_text ~allow_newlines:true title with
                      | Some value -> text ~value ~white_space:`pre_wrap []
@@ -868,8 +882,8 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                      [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400;
                       Ui_components.Prop.white_space `pre_wrap; Ui_components.Prop.user_select `text;
                       Ui_components.Prop.cursor `text]
-                     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0
-                        ~text_alignment:`start ~label:title ~style_class:"pv-scalar"
+                     (Ui_components.button ?label ~text:"" ~variant:`ghost ~grow:1.0
+                        ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:20 ~padding:0
                         ~foreground:"var(--ls-primary-text-color)" ~data_attrs
                         ~on_press:(fun _ -> activate ()) [content])
