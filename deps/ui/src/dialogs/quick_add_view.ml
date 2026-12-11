@@ -42,9 +42,12 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
         [ row ~gap:10 ~cross:`center
             [title; box ~padding_horizontal:8 ~padding_vertical:3 ~corner_radius:6
                 ~background:"var(--lx-gray-03, hsl(var(--muted)))" [graph]]
-        ; Ui_components.icon_button ~key:"qa-close" ~variant:`ghost ~size:`icon
-            ~width:28 ~height:28 ~icon:(`app "x") ~label:(U.t "ui/close")
-            ~on_press:(fun _ -> Dialogs_state.close_named "quick-add") [] ]
+        ; Ui_components.with_props
+            [ Ui_components.Prop.focus_shadow "none"
+            ; Ui_components.Prop.focus_within_background "hsl(var(--accent))" ]
+            (Ui_components.icon_button ~key:"qa-close" ~variant:`ghost ~size:`icon
+               ~width:28 ~height:28 ~icon:(`app "x") ~label:(U.t "ui/close")
+               ~on_press:(fun _ -> Dialogs_state.close_named "quick-add") []) ]
       else [title; graph])
   in
   let editor =
