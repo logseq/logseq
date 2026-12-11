@@ -2139,7 +2139,19 @@ let rec inline_html s =
         else false
       in
       let step =
-        if has "$$" i then
+        if has "@@html:" i then begin
+          let prefix_len = String.length "@@html:" in
+          let close = find_from "@@" (i + prefix_len) in
+          if close > i + prefix_len then begin
+            (* HTML export snippets intentionally contribute their raw HTML
+               payload, matching hosted master's Export_Snippet output. *)
+            Buffer.add_substring b s i (close + 2 - i);
+            continue (close + 2);
+            true
+          end
+          else false
+        end
+        else if has "$$" i then
           wrapped "$$" "$$" (fun inner ->
               Buffer.add_string b "<span>$$";
               esc inner;
