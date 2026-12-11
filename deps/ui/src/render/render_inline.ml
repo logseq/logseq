@@ -2408,8 +2408,11 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
                        (Option.value alias_label ~default:target,
                         target_start, target_end) )
              | None ->
+                 let label_content = parse ~refs ~self ~table ?query_function label in
                  Some
-                   ( external_link ~label url (parse ~refs ~self ~table ?query_function label)
+                   ( (* The link accepts standard children. A transparent row
+                        keeps rich label nodes inside the clickable link. *)
+                     external_link ~label url [row ~display:`contents label_content]
                    , k + 1 - i
                    , Rs_atomic ((if label = "" then url else label), "ed-link") ))
         | _ -> None)

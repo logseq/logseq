@@ -105,7 +105,7 @@ let effective_collapsed_cv ~scope uuid default (v : S.collapse_view) =
 
 let row_attrs_of ~scope ~depth ~editable uuid (b : Model.block)
     (v : S.collapse_view) =
-  let has_children = S.children_of b <> [] in
+  let can_fold = S.can_fold_block b in
   let embed = b.Model.block_original <> None in
   (* the row's DOM id is the kind's accessibility-identifier — it stays
      out of data_attrs so the id prop owns it *)
@@ -117,10 +117,10 @@ let row_attrs_of ~scope ~depth ~editable uuid (b : Model.block)
   ; ("data-comments-area"
     , string_of_bool (Comments.is_comments_area b))
   ; ("data-block-format", "markdown")
-  ; ("data-haschild", string_of_bool has_children)
+  ; ("data-haschild", string_of_bool can_fold)
   ; ( "data-collapsed"
     , string_of_bool
-        (has_children
+        (can_fold
          && effective_collapsed_cv ~scope uuid b.block_default_collapsed v) )
   ; ("data-db-collapsable", string_of_bool b.Model.block_db_collapsable)
   ; (* cljs level = render depth (config :level, 0 at page root), not the
@@ -427,9 +427,9 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
     | None -> S.has_siblings_on_both_sides ~scope uuid
   in
   let heading = block_heading_lvl b in
+  let can_fold = S.can_fold_block b in
   let heading_attrs =
-    ( "data-has-children"
-    , string_of_bool (b.block_children <> []) )
+    ("data-has-children", string_of_bool can_fold)
     ::
     (match heading with
     | Some lvl -> [ ("data-heading", string_of_int lvl) ]
@@ -449,13 +449,12 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
        | Some hover -> hover
        | None -> invalid_arg "Native block controls require row hover state")
   in
-  let has_children = S.children_of b <> [] in
   (* the web reveals the fold caret only on row hover through the
      lui-core.css [data-has-children] rule; style-less backends use the
      row-wide hover signal for the same visibility contract *)
   let caret_shown c hovered =
     (c && (order_list || Ui_services.env_publishing ()))
-    || (Ui_services.env_native_block_controls () && has_children && hovered)
+    || (Ui_services.env_native_block_controls () && can_fold && hovered)
   in
   (* #dot-<uuid> + data-blockid/draggable on the bullet ride data_attrs
      and accessibility-identifier on the box (e2e target + imperative
@@ -529,7 +528,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
   in
   let collapse_control =
     let native = Ui_services.env_native_block_controls () in
-    if native && not has_children then
+    if native && not can_fold then
       (* Leaf rows can never expand. Keep the control column width without
          paying for a link, two visibility wrappers and an icon that are
          always invisible in the native outliner. *)
@@ -1421,7 +1420,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
     ; (* cljs custom-query* — the live query shell sits below
          .block-main-container, not inside the title row. A collapsed
          block never mounts it: folding a query stops it executing. *)
-      (if Render.is_query_block b || Render.is_cards_block b then
+      (if S.has_query_body b then
          Lui_elements.scoped (fun ctx ->
            if_
              ~test:(Logseq_el.own ctx
@@ -1520,15 +1519,20 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?(flat = false) ~
           (Logseq_el.own ctx
              (Signal.map
                 (fun (b : Model.block) ->
-                  Render.is_query_block b || Render.is_cards_block b
+                  S.has_query_body b
                   || (match extras with
                       | Some extras -> Option.is_some (extras.below_block b)
                       | None -> false))
                 bs))
         (reactive (fun (b : Model.block) ->
            column
-             ((if Render.is_query_block b || Render.is_cards_block b then
-                 [Render.query_below_el ?page_title (Option.get b.block_uuid)] else [])
+             ((if S.has_query_body b then
+                 let uuid = Option.get b.block_uuid in
+                 [ if_ ~test:(reactive (fun v ->
+                       not (effective_collapsed_cv ~scope uuid b.block_default_collapsed v))
+                       (S.collapse_sig ()))
+                     (Render.query_below_el ?page_title uuid) ]
+               else [])
               @ (match extras with None -> []
                  | Some extras -> Option.to_list (extras.below_block b)))) bs)
     ]

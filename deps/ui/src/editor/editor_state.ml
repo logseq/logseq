@@ -642,6 +642,12 @@ let children_of (b : Model.block) =
       List.filter (fun (c : Model.block) -> c.Model.block_uuid <> Some cover) kids
   | None -> kids
 
+let has_query_body (b : Model.block) =
+  List.mem "logseq.class/Query" b.block_tag_idents
+  || List.mem "logseq.class/Cards" b.block_tag_idents
+
+let can_fold_block b = children_of b <> [] || has_query_body b
+
 let rendered_block ~scope (b : Model.block) =
   match b.block_link, b.block_embed_children with
   | Some _, [target] ->

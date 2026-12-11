@@ -114,12 +114,12 @@ let get_block_children db (block : entity) ~(all : bool)
    --------------------------------------------------------------- *)
 
 (* block-property-keys minus block/tags empty *)
-let plain_render_block db (block : entity) : bool =
-  Display_properties.block_property_keys db block
+let plain_render_block ~cache db (block : entity) : bool =
+  Display_properties.block_property_keys ~cache db block
   |> List.filter (fun k -> k <> "block/tags")
   |> ( = ) []
 
-let block_positioned_properties_map db (block : entity) : Wire.t =
+let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
   Wire.Map
     (List.map
        (fun (position, idents) ->
@@ -127,13 +127,10 @@ let block_positioned_properties_map db (block : entity) : Wire.t =
          , Wire.Array
              (List.filter_map
                 (fun ident ->
-                  match entity db (Ident ident) with
-                  | Some p ->
-                      Some (Property_maps.display_property_map db p)
-                  | None -> None)
+                  Display_properties.display_property_map ~cache db ident)
                 idents) ))
        (Render_snapshot.block_positioned_property_idents_by_position
-          ~cache:(Render_snapshot.new_batch_cache ())
+          ~cache
           ~tag_ids:(Render_snapshot.tag_ids_of db block.id)
           ~own_property_ids:
             (Render_snapshot.direct_block_property_ids db block.id)
@@ -153,20 +150,20 @@ let empty_render_display_properties =
     ; (Wire.keyword "description-property", Wire.Nil)
     ; (Wire.keyword "class-properties-property", Wire.Nil) ]
 
-let display_properties_render_ctx db (block : entity)
+let display_properties_render_ctx ~cache db (block : entity)
     ~show_empty_and_hidden_properties : Wire.t =
-  Display_properties.display_properties db block ~gallery_view:false
+  Display_properties.display_properties ~cache db block ~gallery_view:false
     ~page_title:false ~sidebar_properties:false ~tag_dialog:false
     ~publishing:false ~state_hide_empty_properties:false
     ~show_empty_and_hidden_properties
 
-let assoc_base_render_data db (block : entity) (block_map : Wire.t) : Wire.t =
+let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wire.t =
   let m =
     Plain_value.assoc "block.temp/reactions" (block_reactions db block.id)
       (Wire.as_map block_map)
   in
   let m =
-    if plain_render_block db block then
+    if plain_render_block ~cache db block then
       m
       |> Plain_value.assoc "block.temp/positioned-properties"
            (Wire.Map [])
@@ -176,18 +173,18 @@ let assoc_base_render_data db (block : entity) (block_map : Wire.t) : Wire.t =
   in
   Wire.Map m
 
-let assoc_render_property_data db (block : entity)
+let assoc_render_property_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
-  let plain = plain_render_block db block in
+  let plain = plain_render_block ~cache db block in
   Wire.Map
     (Wire.as_map block_map
      |> Plain_value.assoc "block.temp/positioned-properties"
           (if plain then Wire.Map []
-           else block_positioned_properties_map db block)
+           else block_positioned_properties_map ~cache db block)
      |> Plain_value.assoc "block.temp/display-properties"
           (if plain then empty_render_display_properties
            else
-            display_properties_render_ctx db block
+            display_properties_render_ctx ~cache db block
               ~show_empty_and_hidden_properties)
      |> Plain_value.assoc "block.temp/reactions"
           (block_reactions db block.id))
@@ -209,14 +206,14 @@ let bidirectional_properties_wire (groups : Ldb.bidirectional_group list) :
                     g.entities) ) ])
        groups)
 
-let assoc_root_render_data db (block : entity)
+let assoc_root_render_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
   Wire.Map
     (Wire.as_map
-       (assoc_render_property_data db block ~show_empty_and_hidden_properties
+       (assoc_render_property_data ~cache db block ~show_empty_and_hidden_properties
           block_map)
      |> Plain_value.assoc "block.temp/page-display-properties"
-          (Display_properties.display_properties db block
+          (Display_properties.display_properties ~cache db block
              ~gallery_view:false ~page_title:true
              ~sidebar_properties:false ~tag_dialog:false ~publishing:false
              ~state_hide_empty_properties:false
@@ -290,7 +287,8 @@ type gb_opts =
 
 let bool_opt w = match w with Some (Wire.Bool b) -> Some b | _ -> None
 
-let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
+let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
+    (id_or_page_name : value) (opts : gb_opts) :
     Wire.t =
   match resolve_block_entity db id_or_page_name with
   | None -> Wire.Nil
@@ -333,11 +331,11 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
                let child_map =
                  match opts.gb_render_data with
                  | Some true ->
-                     assoc_render_property_data db child
+                     assoc_render_property_data ~cache db child
                        ~show_empty_and_hidden_properties:
                          opts.gb_show_empty_and_hidden_properties
                        child_map_base
-                 | Some false -> assoc_base_render_data db child child_map_base
+                 | Some false -> assoc_base_render_data ~cache db child child_map_base
                  | None -> child_map_base
                in
                if opts.gb_include_property_block then child_map
@@ -347,7 +345,7 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
                     |> Plain_value.assoc "block.temp/property-keys"
                          (Wire.Array
                             (List.map Wire.keyword
-                               (Display_properties.block_property_keys db
+                               (Display_properties.block_property_keys ~cache db
                                   child)))
                     |> Plain_value.assoc "block.temp/has-children?"
                          (Wire.Bool (block_has_children db child.id)))))
@@ -394,23 +392,23 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
               (Plain_value.assoc "block.temp/property-keys"
                  (Wire.Array
                     (List.map Wire.keyword
-                       (Display_properties.block_property_keys db block)))
+                       (Display_properties.block_property_keys ~cache db block)))
                  (Wire.as_map merged))
       in
       let block_map =
         if opts.gb_root_render_data then
-          assoc_root_render_data db block
+          assoc_root_render_data ~cache db block
             ~show_empty_and_hidden_properties:
               opts.gb_show_empty_and_hidden_properties
             block_map_base
         else
           match opts.gb_render_data with
           | Some true ->
-              assoc_render_property_data db block
+              assoc_render_property_data ~cache db block
                 ~show_empty_and_hidden_properties:
                   opts.gb_show_empty_and_hidden_properties
                 block_map_base
-          | Some false -> assoc_base_render_data db block block_map_base
+          | Some false -> assoc_base_render_data ~cache db block block_map_base
           | None -> block_map_base
       in
       let block' =
@@ -658,6 +656,7 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
   | None -> None
   | Some conn ->
       let db = Datascript.db conn in
+      let cache = Render_snapshot.new_batch_cache () in
       let request_list =
         match requests with
         | Wire.Array xs | Wire.List xs | Wire.Set xs -> xs
@@ -676,7 +675,7 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
               | None -> Nil
             in
             let result =
-              get_block_and_children db id'
+              get_block_and_children ~cache db id'
                 (match opts with
                  | Some o -> opts_of_wire o
                  | None -> opts_of_wire (Wire.Map []))

@@ -193,6 +193,10 @@ let title_editor (page : Model.page) : t =
   let frame =
     Signal.state ctx.Lui_ui.ui_scheduler Edit_input.empty_frame
   in
+  let read_model () = Runtime.signal_get model_st in
+  let refresh_frame () =
+    ignore (Editor_actions.refresh_editor_frame uuid (read_model ()) frame)
+  in
   let click = (Runtime.model ()).Model.title_edit_click in
   let placing_click = ref (Option.is_some click) in
   S.set_standalone_editor (Some (uuid, page.Model.page_title));
@@ -205,12 +209,9 @@ let title_editor (page : Model.page) : t =
         (match Editor_actions.click_offset uuid (uuid, x, y) with
          | Some offset ->
              placing_click := false;
-             let model = Runtime.signal_get model_st in
-             let model = Edit_model.select model ~anchor:offset ~focus:offset in
-             Runtime.signal_set model_st model;
-             Option.iter (fun conduit ->
-               Runtime.signal_set frame (Edit_input.measure conduit model))
-               (Editor_sink.conduit uuid);
+             Runtime.signal_set model_st
+               (Edit_model.select (read_model ()) ~anchor:offset ~focus:offset);
+             refresh_frame ();
              Editor_sink.select_range uuid offset offset
          | None -> ())
     | _ -> ()
@@ -291,9 +292,8 @@ let title_editor (page : Model.page) : t =
     ; focused = (fun b -> S.focused_block := (if b then Some uuid else None))
     ; menu = (fun _ -> ()) }
   in
-  let read_model () = Runtime.signal_get model_st in
   let update_model apply =
-    let conduit = Option.value (Editor_sink.conduit uuid) ~default:Edit_input.no_conduit in
+    let conduit = Editor_actions.conduit_of uuid in
     let m = read_model () in
     let m' = apply conduit m in
     if m' != m then begin
@@ -302,17 +302,12 @@ let title_editor (page : Model.page) : t =
       (* Flush before measuring the updated text and selection. *)
       Runtime.flush ()
     end;
-    let m2 =
-      match conduit.Edit_input.line_ranges () with
-      | rs when Editor_actions.measured_partitions m'.Edit_model.source rs ->
-          Edit_model.set_lines m' rs
-      | _ -> m'
-    in
+    let m2 = Editor_actions.refresh_lines m' conduit in
     if m2 != m' then begin
       Signal.update model_st (fun _ -> m2);
       Runtime.flush ()
     end;
-    Signal.update frame (fun _ -> Edit_input.measure conduit m2)
+    refresh_frame ()
   in
   let on_input ev =
     (match ev with Edit_input.Focus | Edit_input.Blur -> () | _ -> placing_click := false);
@@ -325,6 +320,7 @@ let title_editor (page : Model.page) : t =
     ; update_model = (fun update ->
         placing_click := false;
         update_model (fun _ -> update))
+    ; refresh_frame
     ; input = on_input }
   in
   let id = "editor-edit-block-" ^ uuid in

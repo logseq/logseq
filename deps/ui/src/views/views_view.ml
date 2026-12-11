@@ -656,7 +656,8 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
               finish (fun s ->
                 { s with V.data; blocks; columns; asset_class; all_props
                 ; table_offset = Option.map (fun _ -> table_offset) table_rows
-                ; props_loaded = state.V.props_loaded || table_rows = None
+                ; props_loaded = state.V.props_loaded
+                                 || (table_rows = None && not (ref_kind inst))
                 ; loading = false; view_error = None
                 ; items_count; fetch_limit = limit; ref_pages_count; query_idents })
                 collapse
@@ -694,14 +695,21 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
              in
              fetch_blocks ~merge:(row_offset > 0) ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids uuids blocks_loaded;
-             let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
-             fetch_props state ~reload ~fresh ~on_error (fun all_props ->
-               fetch_column_properties inst ~fresh ~on_error all_props
-                 (fun ~asset_class props ->
-                   let state = { state with V.query_idents; all_props; asset_class } in
-                   let columns = Views_table.build_columns ~state inst props in
-                   columns_ready := Some (all_props, asset_class, columns);
-                   commit ())))
+             let columns_loaded all_props ~asset_class props =
+               let state = { state with V.query_idents; all_props; asset_class } in
+               let columns = Views_table.build_columns ~state inst props in
+               columns_ready := Some (all_props, asset_class, columns);
+               commit ()
+             in
+             if ref_kind inst then
+               (* Reference views have fixed columns. Their first window does
+                  not need the graph's property catalog. *)
+               columns_loaded state.V.all_props ~asset_class:false []
+             else
+               let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
+               fetch_props state ~reload ~fresh ~on_error (fun all_props ->
+                 fetch_column_properties inst ~fresh ~on_error all_props
+                   (columns_loaded all_props)))
   in
   if built_in then begin
     let repo = Db.repo () in
@@ -924,16 +932,14 @@ let configured_query ~(page : Model.page) query : t =
   V.update inst (fun s -> {s with V.qsrc=Edn.to_string query;is_advanced=true;
     display_type=(if W.get query "table-view?"=Some (W.Bool true) then "table" else "list");
     group_by=None});
-  (* configured journal queries execute eagerly, collapsed or not, like
-     Master: the header carries the live result count and empty queries
-     hide entirely, both of which require the query to have run. The
-     folded-must-not-query rule applies to outliner query blocks inside
-     the windowed native list — these config queries live in the journal
-     footer outside that window. *)
+  (* Configured journal queries supply the header count even while
+     collapsed. Outliner query blocks have a separate folding lifecycle. *)
   let refresh () =
-    if Ui_effect.alive ctx.Lui_ui.ui_scope then
+    if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
+      Ui_services.perf_mark "query:configured-journal";
       Views_query.run ~page_title:page.page_title ~built_in:true inst
-        (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst) in
+        (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst)
+    end in
   refresh_ref := refresh;
   let refresh_pending = ref false in
   let schedule_refresh () =
@@ -942,7 +948,7 @@ let configured_query ~(page : Model.page) query : t =
       ignore (Js.Promise.(resolve () |> then_ (fun () ->
         refresh_pending := false; refresh (); resolve ())))
     end in
-  let sub = Runtime.on_sync (fun _ -> refresh ()) in
+  let sub = Runtime.on_sync (fun _ -> schedule_refresh ()) in
   ignore (Signal.own ctx.Lui_ui.ui_scope
     (Signal.subscribe ~emit_initial:false (Runtime.model_signal ()) (fun model ->
       if model.Model.context_revision <> !(inst.V.data_context_revision) then

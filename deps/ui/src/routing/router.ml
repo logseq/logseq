@@ -84,12 +84,12 @@ let route_anchor () = Ui_services.nav_hash_query_param "anchor"
    cljs wait-for-anchor-element! *)
 let jump_to_anchor = Navigation_reveal.jump
 
-let fetch_blocks ?(source_repo = repo ()) ?prime
+let fetch_blocks ?(source_repo = repo ())
     ?(current =
         let context = Runtime.model () in
         fun () -> Outliner_ops.context_current context)
     ?publish_collapsed (p : Model.page) =
-  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ?prime ?publish_collapsed source_repo p in
+  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ?publish_collapsed source_repo p in
   Js.Promise.resolve
     { p with
       Model.page_blocks = Model.merge_blocks p.Model.page_blocks blocks
@@ -161,6 +161,7 @@ let journals_chunk = 2
 let journals_has_more = ref true
 let journals_loading_more = ref false
 let journals_loading_origin : Runtime.reload_origin option ref = ref None
+let pending_navigation = ref None
 
 (* The page renderer prepares its view windows without a router dependency
    on the views implementation. *)
@@ -176,7 +177,8 @@ type journal_request =
 let journal_current request =
   match request.origin.Runtime.reload_route with
   | Model.Home | Model.Journals ->
-      Runtime.reload_origin_current
+      !pending_navigation = None
+      && Runtime.reload_origin_current
         { request.origin with Runtime.reload_generation = request.generation }
   | _ -> false
 
@@ -397,11 +399,12 @@ let load_more_journals () : unit Js.Promise.t =
      end;
      Js.Promise.resolve ())
     |> Js.Promise.catch (fun e ->
-           if journal_current request then begin
+           if !journals_loading_origin = Some origin then begin
              journals_loading_more := false;
-             journals_loading_origin := None;
-             Ui_services.log_error ("load_more_journals failed", e)
+             journals_loading_origin := None
            end;
+           if journal_current request then
+             Ui_services.log_error ("load_more_journals failed", e);
            Js.Promise.resolve ())
     end
 
@@ -445,8 +448,8 @@ let stale_page (p : Model.page) () =
   | Some c -> c.Model.page_uuid <> p.Model.page_uuid
   | None -> true
 
-let hydrate_page ~source_repo ~current ?prime ?publish_collapsed summary =
-  let blocks = fetch_blocks ~source_repo ~current ?prime ?publish_collapsed summary in
+let hydrate_page ~source_repo ~current ?publish_collapsed summary =
+  let blocks = fetch_blocks ~source_repo ~current ?publish_collapsed summary in
   let tags = Outliner_ops.resolve_page_tags source_repo summary in
   let parents = match summary.Model.page_uuid with
     | Some uuid -> Outliner_ops.fetch_page_parents source_repo uuid
@@ -643,9 +646,8 @@ let load_route route =
       ignore (!Runtime.reload_current_view ())
   | _ -> ()
 
-(* Hash events can repeat for the same pending request. A page hash can
-   also resolve to a zoomed block, and Home can resolve to a configured page. *)
-let pending_navigation = ref None
+(* A page hash can resolve to a zoomed block, and Home can resolve to a
+   configured page. *)
 let resolved_hash = ref None
 let initial_route_ready = ref (fun () -> ())
 
@@ -741,16 +743,14 @@ let navigate ?boot_config ?sidebar_page requested =
     else commit route result (fun () -> ()) in
   let missing route = commit_static route (Some Action.Page_load_failed) in
   let page route summary =
-    (* On a sidebar click, the mounted page can load secondary queries,
-       positioned properties and linked refs after the outline is ready. *)
-    let prime = sidebar_page = None in
-    let views =
-      if prime || summary.Model.page_is_tag || summary.Model.page_is_property then
-        !prepare_views ~current route [summary]
-      else Js.Promise.resolve (fun () -> ()) in
-    let* page = hydrate_page ~current ~source_repo ~prime ~publish_collapsed summary in
+    let properties = Properties_state.prepare_page_area summary in
+    let views = !prepare_views ~current route [summary] in
+    let* page = hydrate_page ~current ~source_repo ~publish_collapsed summary in
+    let* publish_properties = properties in
     let* publish_views = views in
-    commit route (Some (Action.Page_loaded page)) publish_views
+    commit route (Some (Action.Page_loaded page)) (fun () ->
+        publish_properties ();
+        publish_views ())
   in
   let page_info ref_v =
     let* info = Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String source_repo) ref_v in

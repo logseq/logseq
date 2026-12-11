@@ -491,10 +491,17 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
            within their own row height — without this segment the line breaks
            between the parent bullet bottom and the first child row top *)
         (let depth = List.length initial.ancestors in
-         if initial.block.Model.block_children = [] then spacer ~key:"pc-conn-none" []
-         else
-           let own_uuid = initial.block.Model.block_uuid in
-           Ui_components.with_props
+         let own_uuid = initial.block.Model.block_uuid in
+         if_ ~test:(reactive (fun row collapse ->
+             let row = block_of_row row in
+             S.children_of row.block <> []
+             && match row.block.block_uuid with
+                | Some uuid ->
+                    not (S.effective_collapsed_in_view ~scope:row.scope
+                           uuid row.block.block_default_collapsed collapse)
+                | None -> not row.block.block_default_collapsed)
+             source (S.collapse_sig ()))
+           (Ui_components.with_props
              [ Ui_components.Prop.position `absolute
              (* starts around the bullet centerline like the original —
                 10px poked out above the ring, 16px started below it *)
@@ -525,7 +532,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                      else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
                      threading active_chain)
                    (box ~key:"parent-child-connector" ~width:1
-                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])))))
+                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)
