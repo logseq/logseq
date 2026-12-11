@@ -54,30 +54,24 @@ let controller ~repo ~path : t =
   let draft_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let load_st = Signal.state ctx.Lui_ui.ui_scheduler Ui_effect.Loading in
   let last_saved = ref "" in
-  let pending_save = ref None in
+  let last_enqueued = ref "" in
   let save_serial = ref 0 in
   let on_edit s = Runtime.signal_set draft_st s in
   let commit_content content =
-    let supersedes_pending =
-      match !pending_save with
-      | Some pending -> pending <> content
-      | None -> false
-    in
-    if (content <> !last_saved || supersedes_pending) && !pending_save <> Some content then
+    if content <> !last_enqueued then
       match save_request repo path content with
       | None -> ()
       | Some write ->
           incr save_serial;
           let serial = !save_serial in
-          pending_save := Some content;
+          last_enqueued := content;
           ignore
             (write
              |> Js.Promise.then_ (fun _ ->
-                    if !pending_save = Some content then pending_save := None;
                     if serial = !save_serial then last_saved := content;
                     Js.Promise.resolve ())
              |> Js.Promise.catch (fun error ->
-                    if !pending_save = Some content then pending_save := None;
+                    if serial = !save_serial then last_enqueued := !last_saved;
                     Ui_services.log_error ("File save failed", error);
                     Js.Promise.resolve ()))
   in
@@ -93,7 +87,8 @@ let controller ~repo ~path : t =
       (match w with
        | Wire.String s ->
            Runtime.signal_set draft_st s;
-           last_saved := s
+           last_saved := s;
+           last_enqueued := s
        | _ -> ());
       Runtime.signal_set load_st (Ui_effect.Ready ());
       (* flush is deferred (scheduled, not synchronous): the textarea
