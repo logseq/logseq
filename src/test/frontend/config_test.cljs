@@ -88,6 +88,10 @@
   (is (contains? (common-config/img-formats) :jxl))
   (is (contains? config/image-formats :jxl)))
 
+(deftest production-web-app-url-is-the-stable-app-origin
+  (is (= "https://app.logseq.com" config/production-web-app-url))
+  (is (not= "https://logseq.com" config/production-web-app-url)))
+
 (deftest get-export-css-path-is-absolute-disk-path
   (with-redefs [config/get-repo-dir (constantly "/graphs/demo")]
     (is (= "/graphs/demo/logseq/export.css"
