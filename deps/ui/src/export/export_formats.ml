@@ -1065,14 +1065,24 @@ let cookie_at s i =
     in
     let first_end = digits (i + 1) in
     if first_end > i + 1 && first_end < n then begin
+      let linked_label stop =
+        stop < n && s.[stop] = '('
+        && (match String.index_from_opt s (stop + 1) ')' with
+            | Some _ -> true
+            | None -> false)
+      in
       if s.[first_end] = '%' && first_end + 1 < n && s.[first_end + 1] = ']'
-      then Some (first_end + 2)
+      then
+        let stop = first_end + 2 in
+        if linked_label stop then None else Some stop
       else if s.[first_end] = '/' then begin
         let second_end = digits (first_end + 1) in
         if
           second_end > first_end + 1 && second_end < n
           && s.[second_end] = ']'
-        then Some (second_end + 1)
+        then
+          let stop = second_end + 1 in
+          if linked_label stop then None else Some stop
         else None
       end
       else None
