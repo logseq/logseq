@@ -12,6 +12,7 @@ module E = Db_worker_effect
 let invoke_mu = Mutex.create ()
 let invoke_available = Condition.create ()
 let invoke_busy = ref false
+let invoke_waiting_for_sync = ref false
 let graph_access_mu = Mutex.create ()
 let graph_access_owner = Atomic.make None
 
@@ -33,7 +34,8 @@ let finish_invocation () =
   Mutex.lock invoke_mu;
   last_activity := Time.monotonic_now ();
   invoke_busy := false;
-  Condition.signal invoke_available;
+  invoke_waiting_for_sync := false;
+  Condition.broadcast invoke_available;
   Mutex.unlock invoke_mu
 
 (* OCaml 5 keeps swept pools mapped until compaction, even when the
@@ -64,18 +66,53 @@ let release_idle_heap () =
         ; "duration-ms", string_of_float
             (Time.diff_monotonic_ms started (Time.monotonic_now ())) ]
 
-let serialize (f : 'a -> 'b E.t) : 'a -> 'b E.t =
+let serialize ?(local_read = false) ?(sync_wait = fun _ -> false)
+    (f : 'a -> 'b E.t) : 'a -> 'b E.t =
   fun arg ->
     Mutex.lock invoke_mu;
-    while !invoke_busy do Condition.wait invoke_available invoke_mu done;
-    invoke_busy := true;
+    while !invoke_busy && not (local_read && !invoke_waiting_for_sync) do
+      Condition.wait invoke_available invoke_mu
+    done;
+    let exclusive = not !invoke_busy in
+    if exclusive then invoke_busy := true;
     Mutex.unlock invoke_mu;
-    match
-      (try `Task (with_graph_access (fun () -> f arg)) with exn -> `Err exn)
-    with
-    | `Task task ->
-        E.finally task (fun () -> finish_invocation (); E.pure ())
-    | `Err exn -> finish_invocation (); raise exn
+    if not exclusive then with_graph_access (fun () -> f arg)
+    else
+      match with_graph_access (fun () ->
+          let yields_to_reads = sync_wait arg in
+          f arg, yields_to_reads) with
+      | task, yields_to_reads ->
+          if yields_to_reads && E.is_pending task then begin
+            Mutex.protect invoke_mu (fun () ->
+                invoke_waiting_for_sync := true;
+                Condition.broadcast invoke_available)
+          end;
+          E.finally task (fun () -> finish_invocation (); E.pure ())
+      | exception exn -> finish_invocation (); raise exn
+
+(* These navigation endpoints read the committed graph. Let them acquire
+   graph access while sync waits for the network, without admitting edits
+   or lifecycle calls into an unfinished operation. *)
+let local_page_read = function
+  | "thread-api/get-page-route-info" | "thread-api/get-block-page-info"
+  | "thread-api/get-page-blocks-tree" | "thread-api/get-blocks"
+  | "thread-api/get-case-page" | "thread-api/get-block-parents"
+  | "thread-api/get-block-property-areas" | "thread-api/get-display-properties"
+  | "thread-api/get-bidirectional-properties" | "thread-api/get-render-snapshots"
+  | "thread-api/get-latest-journals" | "thread-api/get-view-data"
+  | "thread-api/get-date-scheduled-or-deadlines"
+  | "thread-api/get-file-content" | "thread-api/pull" | "thread-api/pull-many" -> true
+  | _ -> false
+
+let sync_can_yield (meth, args) =
+  match meth with
+  | "thread-api/db-sync-list-remote-graphs" -> true
+  | "thread-api/db-sync-start" -> (
+      match Transit_codec.of_string args with
+      | Wire.Array (Wire.String repo :: _) | Wire.List (Wire.String repo :: _) ->
+          Endpoint_lifecycle.graph_ready repo
+      | _ -> false)
+  | _ -> false
 
 let with_download_lock run =
   (* The worker can outlive its window. Hold the lock here until replay and
@@ -195,7 +232,7 @@ let () =
              (fun args -> with_download_lock (fun () -> Worker_core.invoke method_str args))
              args_transit
        | _ ->
-           serialize
+           serialize ~local_read:(local_page_read method_str) ~sync_wait:sync_can_yield
              (fun (m, a) -> Worker_core.invoke m a)
              (method_str, args_transit));
   Db_worker_node.remote_invoke_binary_fn :=

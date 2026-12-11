@@ -3394,27 +3394,15 @@ let test_views_query () =
   (* query_value_block *)
   let parent =
     wmap
-      [ "logseq.property/query", wmap [ "block/uuid", Wire.Uuid "qb" ]
-      ; ( "block/children"
-        , Wire.Array
-            [ wmap [ "block/uuid", Wire.Uuid "qb" ]
-            ; wmap [ "block/uuid", Wire.Uuid "other" ] ] ) ]
+      [ "logseq.property/query", wmap
+          [ "block/uuid", Wire.Uuid "qb"; "block/title", Wire.String "(task Todo)" ] ]
   in
-  check "query value block"
+  check "query source is read through the property even without descendants"
     (match Views_query.query_value_block parent with
-     | Some b -> Wire.map_get_uuid b "block/uuid" = Some "qb"
+     | Some b -> Wire.map_get_string b "block/title" = Some "(task Todo)"
      | None -> false);
   check "query value missing"
-    (Views_query.query_value_block
-       (wmap [ "logseq.property/query", wmap [ "block/uuid", Wire.Uuid "qb" ] ])
-     = None);
-  check "query value bare uuid"
-    (Views_query.query_value_block
-       (wmap
-          [ "logseq.property/query", Wire.Uuid "qb"
-          ; "block/children"
-          , Wire.Array [ wmap [ "block/uuid", Wire.Uuid "qb" ] ] ])
-     <> None)
+    (Views_query.query_value_block (wmap []) = None)
 
 (* ---- views_table ---- *)
 

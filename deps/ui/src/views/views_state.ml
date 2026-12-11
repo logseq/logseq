@@ -476,6 +476,12 @@ let ctx_of ?state inst : W.t =
         in
         base @ [ W.kw "all-pages-table?", W.Bool true
                ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 4))) ]
+    | "class-objects", None when s.display_type = "table" && Ui_services.env_paints_caret () ->
+        let chrome_height = Outliner_projection.estimated_heading_height +. 66. in
+        let n =
+          (Ui_services.dom_viewport_height () -. chrome_height) /. 33.
+          |> max 1. |> ceil |> int_of_float |> min 1000 in
+        base @ [ (W.kw "initial-row-count", W.Int (max n s.fetch_limit)) ]
     | ("all-pages" | "class-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.

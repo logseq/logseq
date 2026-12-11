@@ -51,7 +51,7 @@ let merge_tokens new_id_token access_token =
         | Some a -> [ (Wire.keyword "auth/access-token", Wire.String a) ]
         | None -> [])
   in
-  Worker_state.merge_state (Wire.Map pairs)
+  Sync_state.with_graph_access (fun () -> Worker_state.merge_state (Wire.Map pairs))
 
 (* handler.user/<ensure-id&access-token! *)
 let ensure_id_and_access_token () : unit Db_worker_effect.t =

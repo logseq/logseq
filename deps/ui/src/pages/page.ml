@@ -892,7 +892,7 @@ let journal_references_view (p : Model.page) : t =
   | Some uuid -> references_view ~page_uuid:uuid ~has_refs:true ()
 
 let () =
-  Router.prepare_views := (fun ~current route pages ->
+  Router.prepare_views := (fun ~current ?(linked_references = true) route pages ->
     let repo = Runtime.repo () in
     let open Promise_ext in
     let prepare (page : Model.page) =
@@ -900,14 +900,15 @@ let () =
       | None -> []
       | Some uuid when not page.page_recycled ->
           let owner = Wire.Uuid uuid in
-          let refs = Views_view.prepare ~current ~owner ~kind:Views_state.KLinkedRefs in
+          let refs = if linked_references then
+              [Views_view.prepare ~current ~owner ~kind:Views_state.KLinkedRefs] else [] in
           (match route with
-           | Model.Home | Model.Journals -> [refs]
+           | Model.Home | Model.Journals -> refs
            | _ when page.page_is_tag ->
-               [refs; Views_view.prepare ~current ~owner ~kind:(Views_state.KTagPage uuid)]
+               Views_view.prepare ~current ~owner ~kind:(Views_state.KTagPage uuid) :: refs
            | _ when page.page_is_property ->
-               [refs; Views_view.prepare ~current ~owner ~kind:(Views_state.KPropertyPage uuid)]
-           | _ -> [refs])
+               Views_view.prepare ~current ~owner ~kind:(Views_state.KPropertyPage uuid) :: refs
+           | _ -> refs)
       | Some _ -> [] in
     let views = match route with
       | Model.All_pages ->

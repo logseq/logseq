@@ -1416,6 +1416,14 @@ let many_dates_view ~jump_target ~hover ctx row : t =
       (List.mapi (fun index value -> index, value) values)
       @ [date_view ~jump_target ~hover ctx (D.row_with_value row W.Nil)])
 
+let table_ref_values chips =
+  match chips with
+  | [] -> []
+  | _ ->
+      [text ~min_width:0 ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden
+         (List.concat (List.mapi (fun index chip ->
+              if index = 0 then [chip] else [text ~value:", " []; chip]) chips))]
+
 (* chips of the current refs — click navigates to the page *)
 let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ?on_activate row : t list =
@@ -1467,18 +1475,20 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
           let uuid_attrs = match D.ref_uuid r with
             | Some uuid -> ["data-uuid",uuid]
             | None -> [] in
-          Lui_elements.row ~cross:`center ~gap:4 ~height:20 ~padding_vertical:0
-            ~padding_horizontal:0 ~corner_radius:6 ~display:`inline_flex
+          Lui_elements.row ~cross:`center
             ~style_class:"select-item block-tag"
             ~data_attrs:(["data-tag-title",title]
               @ (match D.ref_uuid r with Some uuid -> ["data-tag-uuid",uuid] | None -> []))
-            [Ui_components.tag_link_appearance
+            [Ui_components.tag_link_appearance @@
+             Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
                 "data-ref",String.lowercase_ascii title] @ uuid_attrs) [])]
+        else if table_view then
+          link ~style_class:"page-ref" ~text:((if class_p then "#" else "") ^ title)
+            ~on_press:navigate []
         else
           let chip = Ui_components.button ~variant:`secondary ~size:`sm
-            ?height:(if table_view then Some 24 else None)
             ~text:((if class_p then "#" else "") ^ title)
             ~on_press:navigate [] in
           if D.row_ident row = Some "block/tags" then
@@ -1492,7 +1502,9 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
     | chip :: rest ->
         chip :: box ~opacity:0.5 ~margin_left:(-4) [text ~value:"," []] :: separated rest
   in
-  if D.row_many row && D.row_type row <> "asset" then separated chips else chips
+  if table_view then table_ref_values chips
+  else if D.row_many row && D.row_type row <> "asset" then separated chips
+  else chips
 
 (* multi-toggle extends picker — stays open across picks *)
 let extends_view ?(table_view = false) ~jump_target ctx row : t =

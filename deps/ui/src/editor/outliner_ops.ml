@@ -501,24 +501,25 @@ let resolve_embed_ref_counts repo blocks =
       block_children = apply b.block_children}) blocks in
   Js.Promise.resolve (apply blocks)
 
-let rec fill_embed_children repo ancestors collapsed
+let rec fill_embed_children ?(current = fun () -> true) repo ancestors collapsed
     (blocks : Model.block list) : Model.block list Js.Promise.t =
   (* siblings fetch their children/embed trees in parallel —
      Promise.all preserves list order; the ancestors set still guards
      self-embed loops *)
   let item_p (b : Model.block) =
     let children_p =
-      fill_embed_children repo ancestors collapsed
+      fill_embed_children ~current repo ancestors collapsed
         b.Model.block_children
     in
     let embed_p =
       match b.Model.block_link with
-      | Some link_id when not (List.mem link_id ancestors) ->
+      | Some link_id when current () && not (List.mem link_id ancestors) ->
           let* w =
             Runtime.invoke3 "thread-api/get-page-blocks-tree"
               (Wire.String repo) (Wire.Int link_id) Wire.Nil
           in
           check_loader_result w;
+          if not (current ()) then Js.Promise.resolve [] else begin
           collapsed := collect_collapsed !collapsed w;
           let blocks = Decode.blocks_of_wire w in
           let* roots =
@@ -543,8 +544,10 @@ let rec fill_embed_children repo ancestors collapsed
                 Js.Promise.resolve [{root with Model.block_children = blocks;
                   block_default_collapsed = false}]
           in
+          if not (current ()) then Js.Promise.resolve [] else
           let* roots = resolve_embed_ref_counts repo roots in
-          fill_embed_children repo (link_id :: ancestors) collapsed roots
+          fill_embed_children ~current repo (link_id :: ancestors) collapsed roots
+          end
       | _ -> Js.Promise.resolve []
     in
     let* a = Js.Promise.all [| children_p; embed_p |] in
@@ -587,7 +590,17 @@ let tag_hidden blk =
   | _ -> false
 
 (* (db-id, (title, ident, hidden, uuid, icon)) per tag entity *)
-let tag_titles repo ids : (int * (string * string * bool * string * Node_icon.t option)) list Js.Promise.t =
+let tag_metadata blk =
+  match Wire.map_get_int blk "db/id", Wire.map_get_string blk "block/title" with
+  | Some id, Some title ->
+      let ident = match Wire.get blk "db/ident" with
+        | Some (Wire.Keyword ident | Wire.String ident) -> ident
+        | _ -> "" in
+      Some (id, (title, ident, tag_hidden blk,
+        Option.value (Wire.map_get_uuid blk "block/uuid") ~default:"", Node_icon.own blk))
+  | _ -> None
+
+let tag_titles repo ids =
   let* w =
     Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
       (Wire.Array
@@ -608,31 +621,23 @@ let tag_titles repo ids : (int * (string * string * bool * string * Node_icon.t 
   in
   check_loader_result w;
   Js.Promise.resolve
-    (List.filter_map
-       (fun pair ->
-         let blk =
-           match Wire.block_of_pair pair with
-           | Some b -> b
-           | None -> Wire.Nil
-         in
-         match
-           ( Wire.map_get_int blk "db/id"
-           , Wire.map_get_string blk "block/title" )
-         with
-         | Some id, Some t ->
-             Some
-               ( id
-               , ( t
-                 , (match Wire.get blk "db/ident" with
-                    | Some (Wire.Keyword s) | Some (Wire.String s) ->
-                        s
-                    | _ -> "")
-                 , tag_hidden blk
-                 , Option.value (Wire.map_get_uuid blk "block/uuid")
-                     ~default:""
-                 , Node_icon.own blk ) )
-         | _ -> None)
+    (List.filter_map (fun pair -> Option.bind (Wire.block_of_pair pair) tag_metadata)
        (Wire.elems w))
+
+let tag_titles_from_tree tree =
+  let tags = Hashtbl.create 16 in
+  let get_elems w key = Option.fold ~none:[] ~some:Wire.elems (Wire.get w key) in
+  let rec collect block =
+    List.iter (fun tag ->
+      match Wire.get tag "logseq.property.class/hide-from-node", tag_metadata tag with
+      | Some (Wire.Bool _), Some (id, metadata) -> Hashtbl.replace tags id metadata
+      | _ -> ()) (get_elems block "block/tags");
+    List.iter collect (get_elems block "block/children") in
+  List.iter collect (Wire.elems tree);
+  fun repo ids ->
+    let known, missing = List.partition (Hashtbl.mem tags) ids in
+    let* titles = if missing = [] then Js.Promise.resolve [] else tag_titles repo missing in
+    Js.Promise.resolve (List.map (fun id -> id, Hashtbl.find tags id) known @ titles)
 
 let resolve_block_tags_for ?(load_titles = tag_titles) repo (blocks : Model.block list) :
     Model.block list Js.Promise.t =
@@ -848,6 +853,13 @@ let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
         else (ns, us))
       ([], []) toks
   in
+  let cache = Render_inline.repo_cache repo in
+  let uuids = List.filter (fun uuid -> not (Hashtbl.mem cache.c_uuid_meta uuid)) uuids in
+  let names = List.filter (fun name ->
+      match Hashtbl.find_opt cache.c_name_uuid name with
+      | Some "" -> false
+      | Some uuid -> not (Hashtbl.mem cache.c_uuid_meta uuid)
+      | None -> true) names in
   let props =
     Wire.Map
       [ ( Wire.Keyword "properties"
@@ -870,6 +882,7 @@ let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
   in
   match reqs with
   | [] -> Js.Promise.resolve ()
+  | _ when not (current ()) -> Js.Promise.resolve ()
   | _ ->
       (let* w =
          Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
@@ -891,18 +904,20 @@ let blocks_of_tree_wire_for ~current ?(plain = false)
     ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
     repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
-  if plain then resolve_block_tags_for (Some repo) (Decode.blocks_of_wire blocks_w)
+  let load_titles = tag_titles_from_tree blocks_w in
+  if plain then resolve_block_tags_for ~load_titles (Some repo) (Decode.blocks_of_wire blocks_w)
   else
     let collapsed = ref S.String_set.empty in
     collapsed := collect_collapsed !collapsed blocks_w;
     let decoded = Decode.blocks_of_wire blocks_w in
-    let* () = prefetch_anchor_refs_for ~current repo decoded in
-    let* blocks =
-      fill_embed_children repo (ancestors_of p) collapsed decoded
-    in
-    if current () then publish_collapsed ~current !collapsed;
-    resolve_block_tags_for (Some repo)
-      (Decode.view_blocks ~library:p.Model.page_is_library blocks)
+    let refs = prefetch_anchor_refs_for ~current repo decoded in
+    let* blocks = fill_embed_children ~current repo (ancestors_of p) collapsed decoded in
+    let* () = refs in
+    if not (current ()) then Js.Promise.resolve blocks else begin
+      publish_collapsed ~current !collapsed;
+      resolve_block_tags_for ~load_titles (Some repo)
+        (Decode.view_blocks ~library:p.Model.page_is_library blocks)
+    end
 
 let blocks_of_tree_wire ?plain repo p blocks_w =
   let context = Runtime.model () in
@@ -914,14 +929,17 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
 let prime_queries_hook : (string list -> unit Js.Promise.t) ref =
   ref (fun _ -> Js.Promise.resolve ())
 
-let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p : Model.page) =
+let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
+    ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
          (Option.value p.Model.page_uuid ~default:p.Model.page_title))
       Wire.Nil
   in
+  if not (current ()) then Js.Promise.resolve [] else
   let* blocks = blocks_of_tree_wire_for ~current ~plain ?publish_collapsed repo p v in
+  if not (current ()) then Js.Promise.resolve [] else
   let blocks = Model.page_outliner_blocks p blocks in
   (* prime positioned-property data (task status/priority chips) before
      the caller publishes — first paint carries the icons instead of
@@ -933,8 +951,7 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
           match b.Model.block_uuid with
           | Some u ->
               ( u
-              , b.Model.block_db_collapsable || b.Model.block_tag_ids <> []
-                || b.Model.block_has_reactions )
+              , Properties_state.block_needs_area b )
               :: acc
           | None -> acc
         in
@@ -953,6 +970,14 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
      rows. Prime them locally and reserve worker round-trips for blocks
      that can actually carry property chips. *)
   if current () then Properties_state.prime_empty_block_areas plain_uuids;
+  let render_data_uuids =
+    if not initial_viewport then render_data_uuids
+    else
+      let visible, _ = Outliner_projection.initial_page_window
+          ~height:(Ui_services.dom_viewport_height ()) {p with Model.page_blocks = blocks} in
+      List.filter_map (fun block ->
+        if Properties_state.block_needs_area block then block.Model.block_uuid else None) visible
+  in
   (* Await the batch before publishing so first paint carries positioned
      property chips instead of mounting empty and repainting a frame later. *)
   let* () = Properties_state.prime_block_areas ~current render_data_uuids in
@@ -973,7 +998,11 @@ let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p :
         collect_queries acc b.Model.block_children)
       acc bs
   in
-  let* () = if Sys.getenv_opt "LOGSEQ_NO_PRIME" = Some "1" then Js.Promise.resolve () else !prime_queries_hook (collect_queries [] blocks) in
+  let* () =
+    if current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1" then
+      !prime_queries_hook (collect_queries [] blocks)
+    else Js.Promise.resolve ()
+  in
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =

@@ -427,6 +427,19 @@ let area_data_of_block_wire block_w : area_data =
 let prime_empty_block_areas uuids =
   List.iter (fun uuid -> prime_area ("block:" ^ uuid) empty_area_data) uuids
 
+let block_needs_area (block : Model.block) =
+  block.block_db_collapsable || block.block_tag_ids <> [] || block.block_has_reactions
+
+let block_area_primed uuid = Option.is_some (primed_area ("block:" ^ uuid))
+
+let await_block_area uuid =
+  let repo = Runtime.repo () in
+  let show_hidden = show_empty_enabled uuid in
+  let* wire = D.block_render_data ~show_hidden uuid in
+  if Runtime.repo () = repo && show_empty_enabled uuid = show_hidden then
+    prime_area ("block:" ^ uuid) (area_data_of_block_wire wire);
+  Js.Promise.resolve ()
+
 (* pre-mount priming for the load pipeline: one batched get-blocks
    render-data call for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)

@@ -240,7 +240,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let previous_row_count = ref 0 in
   let last_page_request = ref None in
   let requested = Signal.state ctx.ui_scheduler None in
-  let initial_stop = max 500. (Ui_services.dom_viewport_height () *. 1.25) in
+  let initial_stop = Outliner_projection.initial_viewport_stop (Ui_services.dom_viewport_height ()) in
   let bounds = Signal.state ctx.ui_scheduler
     {start=0.; stop=initial_stop; visible_stop=initial_stop; revision=0; pinned=[]} in
   (* Export is a deliberate whole-document materialization, not viewport

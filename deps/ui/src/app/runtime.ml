@@ -15,6 +15,7 @@ let read_model : (unit -> Model.t) ref = ref (fun () -> Model.initial)
 let model () = !read_model ()
 
 let model_source : Model.t Signal.signal option ref = ref None
+let app_scheduler : Signal.scheduler option ref = ref None
 
 let model_signal () =
   match !model_source with

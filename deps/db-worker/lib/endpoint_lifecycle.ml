@@ -550,6 +550,7 @@ let remove_file_if_present path =
             if is_dir then Db_worker_effect.pure () else File_sys.remove path))
 
 let close_db_aux repo =
+  Outliner_tree.clear_page_tree_cache ();
   let opening_resolver =
     match Hashtbl.find_opt open_states repo with
     | Some (Opening (_, resolver)) -> Some resolver
@@ -635,6 +636,11 @@ let schema_result conn =
   Wire.Map
     [ Wire.Keyword "schema",
       Ds_wire.transit_of_schema (Datascript.schema (Datascript.db conn)) ]
+
+let graph_ready repo =
+  match Hashtbl.find_opt open_states repo with
+  | Some Ready -> Option.is_some (Worker_state.datascript_conn repo)
+  | _ -> false
 
 let create_or_open_db args =
   match args with

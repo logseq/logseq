@@ -522,10 +522,47 @@ let block_render_data ~show_hidden uuid =
         rd_scheduled := true;
         ignore (Ui_services.timers_timeout rd_flush 0)))
 
-(* direct batch variant for the load pipeline: one get-blocks
-   render-data call for a known uuid set, resolved as (uuid, wire)
-   pairs. Unlike [block_render_data] this is awaited before publish —
-   no timer deferral. *)
+let unpack_property_areas wire =
+  let fields key value =
+    match W.get value key with
+    | Some (W.Map fields) -> fields
+    | _ -> invalid_arg ("Missing property area " ^ key)
+  in
+  let props = Hashtbl.create 32 in
+  List.iter (fun (ident, property) -> Hashtbl.replace props ident property)
+    (fields "properties" wire);
+  let property ident =
+    match Hashtbl.find_opt props ident with
+    | Some property -> property
+    | None -> invalid_arg "Missing property area definition"
+  in
+  let rows = function
+    | W.Array rows ->
+        W.Array (List.map (function
+          | W.Map fields -> W.Map (List.map (function
+              | W.Keyword "property", ident -> W.Keyword "property", property ident
+              | field -> field) fields)
+          | _ -> invalid_arg "Invalid property area row") rows)
+    | _ -> invalid_arg "Invalid property area rows"
+  in
+  let positioned = function
+    | W.Array idents -> W.Array (List.map property idents)
+    | _ -> invalid_arg "Invalid positioned property area"
+  in
+  List.map
+    (function
+      | W.Uuid uuid, W.Map area ->
+          uuid, W.Map (List.map (function
+            | (W.Keyword "block.temp/positioned-properties" as key), W.Map groups ->
+                key, W.Map (List.map (fun (position, group) -> position, positioned group) groups)
+            | (W.Keyword "block.temp/display-properties" as key), W.Map groups ->
+                key, W.Map (List.map (fun (section, group) -> section, rows group) groups)
+            | field -> field) area)
+      | _ -> invalid_arg "Invalid block property area")
+    (fields "areas" wire)
+
+(* This batch is awaited before route publication. Definitions shared by
+   many rows travel once, then each local row uses the same definition. *)
 let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
@@ -537,7 +574,7 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
          itself, which a promise catch cannot see *)
       (try
          (let* w =
-            invoke "get-blocks"
+            invoke "get-block-property-areas"
               [ repo ()
               ; W.Array
                   (List.map
@@ -546,21 +583,13 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
                          [ (W.String "id", W.Uuid u)
                          ; ( W.String "opts"
                            , W.Map
-                               [ (W.Keyword "render-data?", W.Bool true)
-                               ; (W.Keyword "render-data-only?", W.Bool true)
-                               ; ( W.Keyword "show-empty-and-hidden-properties?"
+                               [ ( W.Keyword "show-empty-and-hidden-properties?"
                                  , W.Bool (show_hidden_for u) ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]
           in
-          Js.Promise.resolve
-            (List.filter_map
-               (fun pair ->
-                 Option.map
-                   (fun u -> (u, rd_result_of_pair pair))
-                   (rd_pair_uuid pair))
-               (W.elems w)))
+          Js.Promise.resolve (unpack_property_areas w))
          |> Js.Promise.catch (fun e ->
                 Ui_services.log_error ("render-data batch prime failed", e);
                 Js.Promise.resolve [])

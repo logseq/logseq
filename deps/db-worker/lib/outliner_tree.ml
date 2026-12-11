@@ -46,9 +46,34 @@ let block_reactions db (block_id : entity_id) : Wire.t =
    pulled maps; emits transit-ready wire maps. cljs opt
    :keep-block-tx-id? keeps :block/tx-id on each emitted map
    (default drops it). *)
-let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false)
+let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summary
     ~(db : db) ~(root : pulled_entity option) ~(root_id : entity_id)
     (blocks : pulled_entity list) : Wire.t list =
+  let summarize = Option.value ref_summary ~default:(Plain_value.ref_value_summary db) in
+  let tag_summaries = Hashtbl.create 16 in
+  let summarize_tag id =
+    match Hashtbl.find_opt tag_summaries id with
+    | Some tag -> tag
+    | None ->
+        let hidden_from_node = match Ldb.ent_of_id db id with
+          | Some tag -> Ldb.truthy (Ldb.value tag "logseq.property.class/hide-from-node")
+          | None -> false in
+        let tag = Wire.Map
+            ((Wire.keyword "logseq.property.class/hide-from-node", Wire.Bool hidden_from_node)
+             :: Wire.as_map (summarize id)) in
+        Hashtbl.add tag_summaries id tag;
+        tag
+  in
+  let authors = Hashtbl.create 8 in
+  let author_wire id =
+    match Hashtbl.find_opt authors id with
+    | Some author -> author
+    | None ->
+        let author = Option.map Ds_wire.transit_of_pulled (pull_string db
+            "[:db/id :block/uuid :block/title :logseq.property.user/avatar]" (Entity_id id)) in
+        Hashtbl.add authors id author;
+        author
+  in
   let drop_tx_id pairs =
     if keep_block_tx_id then pairs else drop_key "block/tx-id" pairs
   in
@@ -59,8 +84,9 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false)
     List.map
       (fun (k, v) ->
         match (k, v) with
-        | ( Wire.Keyword ("block/tags" | "block/refs")
+        | ( Wire.Keyword ("block/tags" | "block/refs" as kind)
           , (Wire.Set xs | Wire.List xs | Wire.Array xs) ) ->
+            let summarize = if kind = "block/tags" then summarize_tag else summarize in
             ( k
             , Wire.List
                 (List.map
@@ -72,9 +98,9 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false)
                            |> List.assoc_opt (Wire.keyword "db/id")
                          with
                          | Some (Wire.Int id) ->
-                             Plain_value.ref_value_summary db id
+                             summarize id
                          | Some (Wire.Int64 id) ->
-                             Plain_value.ref_value_summary db
+                             summarize
                                (Datascript.Util.int64_to_int_exn
                                   "block/tags db/id" id)
                          | _ -> t)
@@ -87,12 +113,7 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false)
                   Some (Datascript.Util.int64_to_int_exn "comment author db/id" id)
               | _ -> None in
             (match id with
-             | Some id ->
-                 k, (match pull_string db
-                     "[:db/id :block/uuid :block/title :logseq.property.user/avatar]"
-                     (Entity_id id) with
-                   | Some author -> Ds_wire.transit_of_pulled author
-                   | None -> v)
+             | Some id -> k, Option.value (author_wire id) ~default:v
              | None -> k, v)
         | _ -> (k, v))
       pairs
@@ -168,7 +189,7 @@ let db_id_stub (v : Wire.t) : entity_id option =
   | Wire.Map [ (Wire.Keyword "db/id", Wire.Int id) ] -> Some id
   | _ -> None
 
-let rec expand_property_refs (db : db) (w : Wire.t) : Wire.t =
+let rec expand_property_refs summarize (w : Wire.t) : Wire.t =
   match w with
   | Wire.Map pairs ->
       Wire.Map
@@ -176,12 +197,12 @@ let rec expand_property_refs (db : db) (w : Wire.t) : Wire.t =
            (fun (k, v) ->
              match db_id_stub v with
              | Some id when is_property_key k ->
-                 (k, Plain_value.ref_value_summary db id)
-             | _ -> (k, expand_property_refs db v))
+                 (k, summarize id)
+             | _ -> (k, expand_property_refs summarize v))
            pairs)
-  | Wire.Array xs -> Wire.Array (List.map (expand_property_refs db) xs)
-  | Wire.List xs -> Wire.List (List.map (expand_property_refs db) xs)
-  | Wire.Set xs -> Wire.Set (List.map (expand_property_refs db) xs)
+  | Wire.Array xs -> Wire.Array (List.map (expand_property_refs summarize) xs)
+  | Wire.List xs -> Wire.List (List.map (expand_property_refs summarize) xs)
+  | Wire.Set xs -> Wire.Set (List.map (expand_property_refs summarize) xs)
   | _ -> w
 
 (* cljs update-block-content: stored titles keep [[uuid]] id-refs and
@@ -238,6 +259,33 @@ let page_blocks_vec_tree (db : db) (blocks : pulled_entity list)
       List.find_opt (fun p -> p.pulled_id = page.id) blocks
     else None
   in
-  vec_tree_data ~include_root ~db ~root ~root_id:page.id blocks
+  let summaries = Hashtbl.create 32 in
+  let ref_summary id =
+    match Hashtbl.find_opt summaries id with
+    | Some summary -> summary
+    | None ->
+        let summary = Plain_value.ref_value_summary db id in
+        Hashtbl.add summaries id summary;
+        summary
+  in
+  vec_tree_data ~include_root ~ref_summary ~db ~root ~root_id:page.id blocks
   |> wire_display_titles db
-  |> List.map (expand_property_refs db)
+  |> List.map (expand_property_refs ref_summary)
+
+(* A recent route can reuse its tree for the exact same database snapshot.
+   Reference titles and reaction maps are part of the tree, so any graph
+   transaction invalidates these entries, even if it touched another page. *)
+let page_tree_cache : (db * (entity_id * Wire.t) list) option ref = ref None
+
+let clear_page_tree_cache () = page_tree_cache := None
+
+let cached_page_tree (db : db) page_id build =
+  let entries = match !page_tree_cache with
+    | Some (previous, entries) when previous == db -> entries
+    | _ -> [] in
+  match List.assoc_opt page_id entries with
+  | Some tree -> tree
+  | None ->
+      let tree = build () in
+      page_tree_cache := Some (db, (page_id, tree) :: List.take 7 entries);
+      tree

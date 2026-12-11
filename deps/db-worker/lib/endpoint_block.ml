@@ -173,19 +173,23 @@ let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wir
   in
   Wire.Map m
 
+let render_property_parts ~cache db (block : entity)
+    ~show_empty_and_hidden_properties =
+  let plain = plain_render_block ~cache db block in
+  if plain then Wire.Map [], empty_render_display_properties
+  else
+    block_positioned_properties_map ~cache db block,
+    display_properties_render_ctx ~cache db block ~show_empty_and_hidden_properties
+
 let assoc_render_property_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
-  let plain = plain_render_block ~cache db block in
+  let positioned, display =
+    render_property_parts ~cache db block ~show_empty_and_hidden_properties
+  in
   Wire.Map
     (Wire.as_map block_map
-     |> Plain_value.assoc "block.temp/positioned-properties"
-          (if plain then Wire.Map []
-           else block_positioned_properties_map ~cache db block)
-     |> Plain_value.assoc "block.temp/display-properties"
-          (if plain then empty_render_display_properties
-           else
-            display_properties_render_ctx ~cache db block
-              ~show_empty_and_hidden_properties)
+     |> Plain_value.assoc "block.temp/positioned-properties" positioned
+     |> Plain_value.assoc "block.temp/display-properties" display
      |> Plain_value.assoc "block.temp/reactions"
           (block_reactions db block.id))
 
@@ -226,14 +230,19 @@ let assoc_root_render_data ~cache db (block : entity)
 (* Render-data priming needs property values, but not titles, ordering,
    list metadata or other derived forward-entity fields. Scan the entity
    slice once and keep only identity plus property attributes. *)
-let render_data_block_map db (block : entity) : Wire.t =
-  let keep a = a = "block/uuid" || Plain_value.db_property_pred a in
+let render_data_block_map
+    ?(keep = fun a -> a = "block/uuid" || Plain_value.db_property_pred a)
+    ?cache
+    db (block : entity) : Wire.t =
+  let to_plain = match cache with
+    | None -> Plain_value.attribute_value_to_plain db
+    | Some cache -> Render_snapshot.property_value_to_plain ~cache db in
   let m =
     Seq.fold_left
       (fun acc (d : datom) ->
         if not (keep d.a) then acc
         else
-          let v = Plain_value.attribute_value_to_plain db d.a d.v in
+          let v = to_plain d.a d.v in
           if Ldb.many_attr db d.a then
             match Plain_value.map_get d.a acc with
             | Some (Wire.Array xs) -> Plain_value.assoc d.a (Wire.Array (v :: xs)) acc
@@ -359,18 +368,18 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
              large pages. *)
           render_data_block_map db block
         else
-          let direct =
-            Property_maps.entity_direct_map db block
-              [ "db/id"; "db/ident"; "block/uuid"; "block/name"; "block/tags" ]
-          in
           let forward =
             Plain_value.entity_forward_map db block
               ~properties:opts.gb_properties
               ~include_derived:(not opts.gb_include_property_block)
+              ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
           in
           let merged =
-            Wire.Map
-              (wire_merge (Wire.as_map direct) (Wire.as_map forward))
+            if opts.gb_properties = [] then forward
+            else
+              let direct = Property_maps.entity_direct_map db block
+                  [ "db/id"; "db/ident"; "block/uuid"; "block/name"; "block/tags" ] in
+              Wire.Map (wire_merge (Wire.as_map direct) (Wire.as_map forward))
           in
           let merged =
             if
@@ -381,7 +390,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
               Wire.Map
                 (Plain_value.assoc "block/properties"
                    (Wire.Map
-                      (Display_properties.display_properties_for_block db
+                      (Display_properties.display_properties_for_block ~cache db
                          block))
                    (Wire.as_map merged))
             else merged
@@ -651,6 +660,87 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
   ; gb_render_data_only = wire_bool "render-data-only?" opts
   }
 
+(* The page loader needs property rows and positioned values. Share the
+   property definitions across that response instead of sending a copy with
+   every block and every row. *)
+let pack_property_areas db requests =
+  let cache = Render_snapshot.new_batch_cache () in
+  let properties = Hashtbl.create 32 in
+  let pack_property property =
+    match Wire.get "db/ident" property with
+    | Some (Wire.Keyword _ as ident) ->
+        Hashtbl.replace properties ident property;
+        ident
+    | _ -> invalid_arg "Block property area contains a property without an ident"
+  in
+  let map_array f = function
+    | Wire.Array xs -> Wire.Array (List.map f xs)
+    | _ -> invalid_arg "Invalid block property area rows"
+  in
+  let pack_row = function
+    | Wire.Map row ->
+        Wire.Map (List.map (function
+          | Wire.Keyword "property", property ->
+              Wire.keyword "property", pack_property property
+          | field -> field) row)
+    | _ -> invalid_arg "Invalid block property area row"
+  in
+  let pack_block block ~show_empty_and_hidden_properties =
+    let positioned, display =
+      render_property_parts ~cache db block ~show_empty_and_hidden_properties
+    in
+    let positioned_idents = Hashtbl.create 8 in
+    let pack_positioned group =
+      map_array (fun property ->
+          let ident = pack_property property in
+          Hashtbl.replace positioned_idents ident ();
+          ident) group
+    in
+    let groups =
+      List.map (fun (position, group) -> position, pack_positioned group)
+        (Wire.as_map positioned)
+    in
+    let display =
+      Wire.as_map display |> List.filter_map (function
+        | (Wire.Keyword ("full-properties" | "hidden-properties") as key), rows ->
+            Some (key, map_array pack_row rows)
+        | _ -> None)
+    in
+    let values =
+      if Hashtbl.length positioned_idents = 0 then []
+      else
+        render_data_block_map ~cache db block
+          ~keep:(fun key -> Hashtbl.mem positioned_idents (Wire.keyword key))
+        |> Wire.as_map
+        |> List.filter (fun (key, _) -> key <> Wire.keyword "db/id")
+    in
+    Wire.Map
+      ((Wire.keyword "block.temp/positioned-properties", Wire.Map groups)
+       :: (Wire.keyword "block.temp/display-properties", Wire.Map display)
+       :: values)
+  in
+  let areas =
+    List.filter_map (fun request ->
+      match Wire.get "id" request, Wire.get "opts" request with
+      | Some (Wire.Uuid uuid as id), Some opts ->
+          let show_empty_and_hidden_properties =
+            wire_bool "show-empty-and-hidden-properties?" opts in
+          Option.map (fun block ->
+            id, Plain_value.with_explicit_ref_fields_recursive
+                  (pack_block block ~show_empty_and_hidden_properties))
+            (resolve_block_entity db (Uuid uuid))
+      | _ -> invalid_arg "Invalid block property area request") requests
+  in
+  let properties =
+    Hashtbl.fold (fun ident property entries ->
+        (ident, Plain_value.with_explicit_ref_fields_recursive property) :: entries)
+      properties []
+    |> List.sort (fun (a, _) (b, _) -> compare a b)
+  in
+  Wire.Map
+    [ Wire.keyword "areas", Wire.Map areas
+    ; Wire.keyword "properties", Wire.Map properties ]
+
 let get_blocks_response repo (requests : Wire.t) : Wire.t option =
   match Worker_state.datascript_conn repo with
   | None -> None
@@ -759,6 +849,19 @@ let get_blocks args =
      | None -> Wire.nil)
 
 let () = Dispatcher.register "thread-api/get-blocks" get_blocks
+
+let get_block_property_areas args =
+  let repo = match arg args 0 with
+    | Some (Wire.String repo) -> repo
+    | _ -> invalid_arg "Missing block property area graph" in
+  let requests = match arg args 1 with
+    | Some (Wire.Array requests) -> requests
+    | _ -> invalid_arg "Missing block property area requests" in
+  Db_worker_effect.pure (match Worker_state.datascript_conn repo with
+    | Some conn -> pack_property_areas (Datascript.db conn) requests
+    | None -> Wire.Nil)
+
+let () = Dispatcher.register "thread-api/get-block-property-areas" get_block_property_areas
 
 (* ---------------------------------------------------------------
    membership machinery (shared with the render-resource engine)

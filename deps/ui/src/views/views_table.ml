@@ -523,26 +523,19 @@ let prop_cell ~blk (c : V.column) : t =
          the implicit Page class is hidden *)
       let items = visible_multi_values c xs in
       let item_els =
-        List.concat
-          (List.mapi
-             (fun i x ->
+        List.map
+          (fun x ->
             let t_ = Wr.prop_text x in
             if c.V.c_id = "block/tags" then
               (* cljs select-item -> page-cp {:tag?}:
                  .block-tag[data-tag-uuid] chip wrapping
                  a.relative.tag[data-ref][data-uuid][draggable] — the
                  delegated context menu reads the chip attrs, click
-                 readers the anchor's; siblings join on a
-                 span.opacity-50.-ml-1 "," separator *)
-              (if i > 0 then
-                 [ box ~margin_left:(-8) ~opacity:0.5 [ text ~value:"," [] ] ]
-               else [])
-              @ [ (let tuuid =
+                 readers the anchor's attrs. *)
+              (let tuuid =
                    Option.value (Wr.ref_uuid x) ~default:""
                  in
-                 row ~cross:`center ~gap:4 ~padding_vertical:2
-                   ~padding_horizontal:6 ~corner_radius:6
-                   ~display:`inline_flex
+                 row ~cross:`center
                    ~style_class:"select-item block-tag"
                    ~data_attrs:
                      ([ ("data-tag-title", t_) ]
@@ -557,10 +550,9 @@ let prop_cell ~blk (c : V.column) : t =
                           @ if tuuid <> ""
                             then [ ("data-uuid", tuuid) ]
                             else [])
-                       [])) ]) ]
+                       [])) ])
             else
-              (if i > 0 then [ text ~value:"," [] ] else [])
-              @ [ box
+              box
                     [ Ui_components.with_props
                         [ Ui_components.Prop.position `relative ]
                         (link ~style_class:"page-ref" ~text:t_
@@ -570,15 +562,16 @@ let prop_cell ~blk (c : V.column) : t =
                            @ (match Wr.ref_uuid x with
                               | Some u -> [ ("data-uuid", u) ]
                               | None -> []))
-                        []) ] ])
-             items)
+                        []) ])
+          items
       in
       inner_cell
         [ box ~style_class:"property-value-inner" ~min_width:0
             [ Ui_components.with_props
                 [ Ui_components.Prop.cursor `pointer ]
                 (row ~cross:`center ~grow:1. ~gap:4 ~min_width:0
-                   ~style_class:"jtrigger multi-values" item_els) ] ]
+                   ~style_class:"jtrigger multi-values"
+                   (Properties_value.table_ref_values item_els)) ] ]
   | W.Bool b when c.V.c_type = "checkbox" ->
       inner_cell [ Ui_components.checkbox ~checked:b ~disabled:true [] ]
   | v -> inner_cell [ text ~value:(fmt_cell_value c v) [] ]

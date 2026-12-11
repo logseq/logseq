@@ -26,6 +26,13 @@ let render_basis_rev (db : db) : int =
 (* per-batch memo tables — every lookup below depends only on
    (db, attr/eid), and one render-snapshots call re-reads the same
    property/schema/tag entities for every row *)
+type display_property_policy =
+  { private_builtin : bool
+  ; in_panel : bool
+  ; hidden : bool
+  ; hide_empty : bool
+  }
+
 type batch_cache =
   { ref_cache : Block_breadcrumb.cache
   ; attr_schema : (attr, value_type option * cardinality option) Hashtbl.t
@@ -37,6 +44,8 @@ type batch_cache =
       (entity_id list, Outliner_property.block_classes_properties)
       Hashtbl.t
   ; display_property_maps : (entity_id, Wire.t) Hashtbl.t
+  ; plain_property_refs : (attr * value, Wire.t) Hashtbl.t
+  ; display_property_policies : (attr, display_property_policy option) Hashtbl.t
   ; tag_class_page : (entity_id list, bool) Hashtbl.t
   ; entity_ident : (entity_id, string option) Hashtbl.t
   ; sort_keys : (entity_id, value option * string) Hashtbl.t
@@ -51,6 +60,8 @@ let new_batch_cache () : batch_cache =
   ; positioned_meta = Hashtbl.create 31
   ; classes_props = Hashtbl.create 31
   ; display_property_maps = Hashtbl.create 31
+  ; plain_property_refs = Hashtbl.create 63
+  ; display_property_policies = Hashtbl.create 31
   ; tag_class_page = Hashtbl.create 31
   ; entity_ident = Hashtbl.create 63
   ; sort_keys = Hashtbl.create 63
@@ -119,6 +130,17 @@ let ident_entity ~cache (db : db) (a : attr) : entity option =
       let e = entity db (Ident a) in
       Hashtbl.replace cache.ident_entity a e;
       e
+
+let property_value_to_plain ~cache db attr = function
+  | (Ref _ | Int64 _ | Float _) as value when Ldb.ref_attr db attr ->
+      let key = attr, value in
+      (match Hashtbl.find_opt cache.plain_property_refs key with
+       | Some plain -> plain
+       | None ->
+           let plain = Plain_value.attribute_value_to_plain db attr value in
+           Hashtbl.add cache.plain_property_refs key plain;
+           plain)
+  | value -> Plain_value.attribute_value_to_plain db attr value
 
 (* cljs block-revision — missing tx-id reads as 0; non-integer values
    pass through so valid-revision? rejects them downstream *)

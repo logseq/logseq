@@ -460,10 +460,11 @@ and connect repo (client : Sync_state.client) (url : string)
                set_ws_state updated "closed";
                schedule_reconnect repo updated url "close")
       >>= fun ws ->
-      let endpoint = Sync_state.Real_ws ws in
-      updated.ws <- Some endpoint;
-      close_stale_ws_loop updated endpoint url;
-      Db_worker_effect.pure updated
+      Sync_state.with_graph_access (fun () ->
+          let endpoint = Sync_state.Real_ws ws in
+          updated.ws <- Some endpoint;
+          close_stale_ws_loop updated endpoint url;
+          Db_worker_effect.pure updated)
 
 let stop () : unit Db_worker_effect.t =
   (match !Sync_state.db_sync_client with
@@ -498,7 +499,7 @@ let rec resolve_start_graph_id repo : string option Db_worker_effect.t =
         in
         match remote_graph_id with
         | Some id when id <> "" ->
-            ensure_client_graph_uuid repo id;
+            Sync_state.with_graph_access (fun () -> ensure_client_graph_uuid repo id);
             Db_worker_effect.pure (Some id)
         | _ -> Db_worker_effect.pure None)
 
@@ -520,7 +521,7 @@ let start repo : unit Db_worker_effect.t =
   match base with
   | Some base when base <> "" ->
       resolve_start_graph_id repo
-      >>= fun graph_id' -> (
+      >>= fun graph_id' -> Sync_state.with_graph_access (fun () ->
       if graph_id' = None || graph_id' = Some "" then begin
         Worker_log.info "db-sync/start-skipped"
           [ "repo", repo; "graph-id", Option.value graph_id' ~default:""
@@ -561,14 +562,16 @@ let start repo : unit Db_worker_effect.t =
            in
            resolve_ws_token ()
            >>= fun token ->
-           connect repo connected url token
+           Sync_state.with_graph_access (fun () -> connect repo connected url token)
            >>= fun connected' ->
-           Db_worker_effect.pure
-             (Sync_state.db_sync_client := Some connected'))
+           Sync_state.with_graph_access (fun () ->
+               Sync_state.db_sync_client := Some connected';
+               Db_worker_effect.pure ()))
           (fun () ->
-             if !start_inflight_target = Some start_target then
-               Db_worker_effect.pure (start_inflight_target := None)
-             else Db_worker_effect.pure ())
+             Sync_state.with_graph_access (fun () ->
+                 if !start_inflight_target = Some start_target then
+                   start_inflight_target := None;
+                 Db_worker_effect.pure ()))
       end)
   | _ ->
       Worker_log.info "db-sync/start-skipped"

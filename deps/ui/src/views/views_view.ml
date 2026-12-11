@@ -433,7 +433,7 @@ let collapsed_updates_for_list_rows row_uuids blocks =
   !add, !rem
 
 (* Hydrate the requested window without publishing any intermediate state. *)
-let fetch_blocks ?(merge = false) ?(fresh = fun () -> true)
+let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?(on_error = fun () -> ())
     ?(finally = fun () -> ()) (state : V.vstate) ~list_row_uuids uuids f =
   let rec references acc = function
@@ -473,7 +473,7 @@ let fetch_blocks ?(merge = false) ?(fresh = fun () -> true)
       if merge then copy_blocks state.V.blocks
       else Hashtbl.create (max 16 (List.length uuids))
     in
-    Db.get_blocks uuids ~metadata:true
+    Db.get_blocks uuids ~metadata
       ~children_for:(fun uuid ->
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
@@ -693,7 +693,10 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                    | _ -> [] in
                  rows, rows @ Views_query.collect_uuids state.V.query_view headers
              in
-             fetch_blocks ~merge:(row_offset > 0) ~fresh ~on_error ~finally
+             let metadata = match inst.V.kind with
+               | V.KTagPage _ | V.KPropertyPage _ -> state.V.display_type <> "table"
+               | _ -> true in
+             fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids uuids blocks_loaded;
              let columns_loaded all_props ~asset_class props =
                let state = { state with V.query_idents; all_props; asset_class } in
@@ -705,11 +708,16 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                (* Reference views have fixed columns. Their first window does
                   not need the graph's property catalog. *)
                columns_loaded state.V.all_props ~asset_class:false []
-             else
-               let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
-               fetch_props state ~reload ~fresh ~on_error (fun all_props ->
-                 fetch_column_properties inst ~fresh ~on_error all_props
-                   (columns_loaded all_props)))
+             else match inst.V.kind with
+               | V.KTagPage _ ->
+                   (* Class object views get column definitions from the class. *)
+                   fetch_column_properties inst ~fresh ~on_error state.V.all_props
+                     (columns_loaded state.V.all_props)
+               | _ ->
+                   let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
+                   fetch_props state ~reload ~fresh ~on_error (fun all_props ->
+                     fetch_column_properties inst ~fresh ~on_error all_props
+                       (columns_loaded all_props)))
   in
   if built_in then begin
     let repo = Db.repo () in
@@ -1733,10 +1741,9 @@ let () =
   install_ops ();
   Outliner_ops.prime_queries_hook :=
     (fun uuids ->
-      match uuids with
-      | [] -> Js.Promise.resolve ()
-      | _ ->
-          let sched = Signal.scheduler () in
+      match uuids, !Runtime.app_scheduler with
+      | [], _ | _, None -> Js.Promise.resolve ()
+      | _, Some sched ->
           let open Promise_ext in
           let* _ =
             Js.Promise.all

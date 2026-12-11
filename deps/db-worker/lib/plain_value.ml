@@ -370,7 +370,7 @@ let db_property_pred (a : attr) : bool =
 
 (* entity-forward-map *)
 let entity_forward_map ?(properties : attr list option)
-    ?(exclude_attrs : attr list option) ?(include_derived : bool option)
+    ?(exclude_attrs : attr list option) ?(include_derived : bool option) ?value_to_plain
     db (e : entity) : Wire.t =
   let include_derived = Option.value include_derived ~default:true in
   let exclude_attrs = Option.value exclude_attrs ~default:[] in
@@ -390,13 +390,13 @@ let entity_forward_map ?(properties : attr list option)
     | Some t -> Some t
     | None -> Ldb.value e "block/name"
   in
-  let list_type = order_list_type e in
   let all_datoms = List.of_seq (datoms db Eavt ~e:e.id ()) in
   let datoms = List.filter (fun (d : datom) -> keep d.a) all_datoms in
+  let value_to_plain = Option.value value_to_plain ~default:(attribute_value_to_plain db) in
   let m =
     List.fold_left
       (fun acc (d : datom) ->
-        let v' = attribute_value_to_plain db d.a d.v in
+        let v' = value_to_plain d.a d.v in
         if Ldb.many_attr db d.a then
           match map_get d.a acc with
           | Some (Wire.Array xs) -> assoc d.a (Wire.Array (xs @ [ v' ])) acc
@@ -434,8 +434,8 @@ let entity_forward_map ?(properties : attr list option)
     | None -> m
   in
   let m =
-    match include_derived, list_type with
-    | true, Some lt ->
+    match if include_derived then order_list_type e else None with
+    | Some lt ->
         let idx =
           match order_list_index e lt with
           | Some idx -> idx
