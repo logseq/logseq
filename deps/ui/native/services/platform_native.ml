@@ -369,6 +369,9 @@ let clipboard_write_payload fields =
 let clipboard_write_text text =
   clipboard_write_payload ["text",`String text]
 
+let clipboard_write_rich_text ~text ~html =
+  clipboard_write_payload ["text",`String text; "html",`String html]
+
 let base64_encode input =
   let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
   let output = Buffer.create (((String.length input + 2) / 3) * 4) in

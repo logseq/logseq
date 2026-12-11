@@ -257,8 +257,12 @@ let opt_change (st : S.t Signal.state) f =
   Runtime.flush ();
   regen st
 
-let clipboard_write (s : string) : unit Js.Promise.t =
-  Host.clipboard_write s; Js.Promise.resolve ()
+let clipboard_write ~(fmt : S.fmt) (s : string) : unit Js.Promise.t =
+  match fmt with
+  | S.Html ->
+      Subs_state.promise_of_task
+        (Platform.clipboard_write_rich_text ~text:s ~html:s)
+  | _ -> Host.clipboard_write s; Js.Promise.resolve ()
 
 let copied_flash (st : S.t Signal.state) p =
   (let* _ = p in
@@ -274,7 +278,7 @@ let copied_flash (st : S.t Signal.state) p =
 (* cljs :on-click #(copy-to-clipboard content) — e2e reads the textarea *)
 let copy (st : S.t Signal.state) =
   match (S.cur st).content with
-  | Some c -> copied_flash st (clipboard_write c)
+  | Some c -> copied_flash st (clipboard_write ~fmt:(S.cur st).fmt c)
   | None -> ()
 
 (* same platform binary clipboard path as PDF area copy *)

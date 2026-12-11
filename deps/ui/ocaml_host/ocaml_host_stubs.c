@@ -6247,10 +6247,11 @@ static void SDLCALL logseq_block_clipboard_cleanup(void *userdata) {
 #endif
 
 CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
-    value html_v, value logseq_v, value require_rich_v) {
+    value html_v, value logseq_v, value require_rich_v, value include_logseq_v) {
 #ifdef __linux__
-  CAMLparam4(text_v, html_v, logseq_v, require_rich_v);
+  CAMLparam5(text_v, html_v, logseq_v, require_rich_v, include_logseq_v);
   bool require_rich = Bool_val(require_rich_v);
+  bool include_logseq = Bool_val(include_logseq_v);
   SDL_Window *window = require_rich ? SDL_GetKeyboardFocus() : NULL;
   if (require_rich && !window) CAMLreturn(Val_false);
   const value items[] = {text_v, html_v, logseq_v};
@@ -6269,9 +6270,11 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   for (size_t i = 0; i < SDL_arraysize(items); ++i)
     memcpy(payload->data + offsets[i], String_val(items[i]),
            offsets[i + 1] - offsets[i]);
+  size_t mime_count = include_logseq
+    ? SDL_arraysize(logseq_block_clipboard_mimes) : 4;
   bool offered = SDL_SetClipboardData(logseq_block_clipboard_data,
     logseq_block_clipboard_cleanup, payload, logseq_block_clipboard_mimes,
-    SDL_arraysize(logseq_block_clipboard_mimes));
+    mime_count);
   /* Wayland window sync round-trips the SDL connection. Let the initial
      offer, SDL's source check, and any resulting cancellation arrive before
      acknowledging a rich write that may be followed by deleting cut blocks. */
@@ -6284,6 +6287,7 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   (void)html_v;
   (void)logseq_v;
   (void)require_rich_v;
+  (void)include_logseq_v;
   return Val_false;
 #endif
 }
