@@ -54,40 +54,32 @@ let controller ~repo ~path : t =
   let draft_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let load_st = Signal.state ctx.Lui_ui.ui_scheduler Ui_effect.Loading in
   let last_saved = ref "" in
-  let last_enqueued = ref "" in
+  let pending_save = ref None in
   let save_serial = ref 0 in
-  let write_tail = ref (Js.Promise.resolve ()) in
   let on_edit s = Runtime.signal_set draft_st s in
-  let run_write serial content =
-    try
-      match save_request repo path content with
-      | None -> Js.Promise.resolve ()
-      | Some write ->
-          write
-          |> Js.Promise.then_ (fun _ ->
-                 last_saved := content;
-                 Js.Promise.resolve ())
-          |> Js.Promise.catch (fun error ->
-                 if serial = !save_serial then last_enqueued := !last_saved;
-                 Ui_services.log_error ("File save failed", error);
-                 Js.Promise.resolve ())
-    with error ->
-      if serial = !save_serial then last_enqueued := !last_saved;
-      Ui_services.log_error ("File save failed", error);
-      Js.Promise.resolve ()
-  in
   let commit_content content =
-    (* Native worker invokes are concurrent HTTP requests; keep this
-       editor's writes in commit order so a revert cannot overtake the
-       write it reverts. *)
-    if content <> !last_enqueued && valid_file_content path content then begin
-      incr save_serial;
-      let serial = !save_serial in
-      last_enqueued := content;
-      write_tail :=
-        (!write_tail
-         |> Js.Promise.then_ (fun () -> run_write serial content))
-    end
+    let supersedes_pending =
+      match !pending_save with
+      | Some pending -> pending <> content
+      | None -> false
+    in
+    if (content <> !last_saved || supersedes_pending) && !pending_save <> Some content then
+      match save_request repo path content with
+      | None -> ()
+      | Some write ->
+          incr save_serial;
+          let serial = !save_serial in
+          pending_save := Some content;
+          ignore
+            (write
+             |> Js.Promise.then_ (fun _ ->
+                    if !pending_save = Some content then pending_save := None;
+                    if serial = !save_serial then last_saved := content;
+                    Js.Promise.resolve ())
+             |> Js.Promise.catch (fun error ->
+                    if !pending_save = Some content then pending_save := None;
+                    Ui_services.log_error ("File save failed", error);
+                    Js.Promise.resolve ()))
   in
   let commit_current () =
     commit_content (Signal.get (Signal.value draft_st))
@@ -101,8 +93,7 @@ let controller ~repo ~path : t =
       (match w with
        | Wire.String s ->
            Runtime.signal_set draft_st s;
-           last_saved := s;
-           last_enqueued := s
+           last_saved := s
        | _ -> ());
       Runtime.signal_set load_st (Ui_effect.Ready ());
       (* flush is deferred (scheduled, not synchronous): the textarea
