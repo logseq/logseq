@@ -897,29 +897,31 @@ let choices_pane_view m hover : t =
        | _ -> [])
     @ (match m.owner_is_tag, m.owner_id, cid with
        | true, Some owner_id, Some cid ->
-           [ Ui_components.menu_item
-               ~text:(I18n.t1 "property/hide-for-tag" m.owner_title)
-               ~checked:owner_excluded ~selection_placement:`leading
-               ~on_press:(fun _ ->
-                 let write =
-                   if owner_excluded then
-                     D.delete_property_value ~block_uuid:m.owner_uuid
-                       ~ident:"logseq.property/choice-exclusions"
-                       ~value:(W.Int cid)
-                   else
-                     D.set_block_property ~block_uuid:m.owner_uuid
-                       ~ident:"logseq.property/choice-exclusions"
-                       ~value:(W.Int cid)
-                 in
-                 ignore
-                   (let* result = write in
-                    Outliner_ops.check_loader_result result;
-                    fetch_choice_scope_context m context scope_ctx_st;
-                    close ();
-                    refresh ();
-                    Js.Promise.resolve ()))
-               []
-           ]
+           (if scoped_ids = [] then
+              [ Ui_components.menu_item
+                  ~text:(I18n.t1 "property/hide-for-tag" m.owner_title)
+                  ~checked:owner_excluded ~selection_placement:`leading
+                  ~on_press:(fun _ ->
+                    let write =
+                      if owner_excluded then
+                        D.delete_property_value ~block_uuid:m.owner_uuid
+                          ~ident:"logseq.property/choice-exclusions"
+                          ~value:(W.Int cid)
+                      else
+                        D.set_block_property ~block_uuid:m.owner_uuid
+                          ~ident:"logseq.property/choice-exclusions"
+                          ~value:(W.Int cid)
+                    in
+                    ignore
+                      (let* result = write in
+                       Outliner_ops.check_loader_result result;
+                       fetch_choice_scope_context m context scope_ctx_st;
+                       close ();
+                       refresh ();
+                       Js.Promise.resolve ()))
+                  []
+              ]
+            else [])
            @ (if owner_scoped then
                 [ Ui_components.menu_item
                     ~text:
