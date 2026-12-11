@@ -801,6 +801,7 @@ let choices_pane_view m hover : t =
       in
       let target = ref None in
       let active = ref false in
+      let started_at = Ui_services.time_now () in
       let settle () =
         finish_drag ();
         hover.set_child None;
@@ -808,7 +809,7 @@ let choices_pane_view m hover : t =
       in
       let cancel () = settle () in
       let move (event : Ui_services.ev) =
-        if event.buttons land 1 = 0 then cancel ()
+        if event.buttons land 1 = 0 && Ui_services.time_now () -. started_at > 100. then cancel ()
         else if !active || Float.abs (event.y -. detail.y) >= 5. then (
           active := true;
           let next = hit event in
@@ -909,9 +910,13 @@ let choices_pane_view m hover : t =
                        ~ident:"logseq.property/choice-exclusions"
                        ~value:(W.Int cid)
                  in
-                 ignore write;
-                 S.refresh_all ();
-                 close ())
+                 ignore
+                   (let* result = write in
+                    Outliner_ops.check_loader_result result;
+                    fetch_choice_scope_context m context scope_ctx_st;
+                    close ();
+                    refresh ();
+                    Js.Promise.resolve ()))
                []
            ]
            @ (if owner_scoped then
