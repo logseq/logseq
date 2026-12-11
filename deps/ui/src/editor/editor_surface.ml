@@ -19,7 +19,7 @@ open Lui_elements
 
 module S = Editor_state
 
-let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
+let mount ?(cls = "") ?owner ?left_gutter ?typography uuid scope : t =
  Lui_elements.scoped (fun ctx ->
   let accepts (e : S.editing) =
     e.S.uuid = uuid && e.S.scope = scope
@@ -84,7 +84,7 @@ let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
                     e.S.model.caret)
           | _ -> ())));
   let editor =
-    Edit_view.view_with_scope ~scope:(Some scope) ~model:model_sig
+    Edit_view.view_with_scope ?typography ~scope:(Some scope) ~model:model_sig
         ~frame:(Signal.value (frame)) ~block_id:uuid ~cls
         ~on_input:(fun input ->
           match owner, !epoch, S.editing () with
@@ -93,7 +93,7 @@ let mount ?(cls = "") ?owner ?left_gutter uuid scope : t =
             when not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope)
               && accepts live && mounted == live.S.epoch && owner#current ->
               !(S.surface_input) frame uuid input
-          | _ -> ())
+          | _ -> ()) ()
   in
   let editor_with_gutter =
     match left_gutter with

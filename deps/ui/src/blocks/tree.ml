@@ -156,6 +156,13 @@ let block_heading_lvl (b : Model.block) =
       | Some (lvl, _) -> Some lvl
       | None -> None)
 
+let block_heading_tag b = Option.map (fun level -> "h" ^ string_of_int level) (block_heading_lvl b)
+
+let positioned_properties_line b =
+  match block_heading_tag b with
+  | Some tag -> Render.heading_first_line_height tag, Render.heading_top_margin tag
+  | None -> 24, 0
+
 (* Library keeps default page controls as bullets; explicit, inherited
    and PDF icons remain visible. Type precedence is shared with search. *)
 let node_icon ~(library : bool) (b : Model.block) : Model.icon option =
@@ -936,7 +943,8 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
                              b))       ]
          ]))
 
-let editor_el ?(cls = "") uuid scope : t = Editor_surface.mount ~cls uuid scope
+let editor_el ?(cls = "") ?typography uuid scope : t =
+  Editor_surface.mount ~cls ?typography uuid scope
 
 let content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
   (* cljs puts .block-content-wrapper only around display content;
@@ -1015,16 +1023,15 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
                 content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid b
           | _ ->
               if editing && editable then
-                (* cljs styles the editor textarea uniline-block.hN —
-                   carry the heading level so the edit surface keeps the
-                   read-mode geometry instead of collapsing to 16/24 *)
-                let cls =
-                  match block_heading_lvl b with
-                  | Some lvl ->
-                      " uniline-block h" ^ string_of_int lvl
-                  | None -> ""
-                in
-                editor_el ~cls uuid scope
+                (match block_heading_tag b with
+                 | Some tag ->
+                     editor_el ~cls:(" uniline-block " ^ tag)
+                       ~typography:(Render.heading_typography_props tag) uuid scope
+                 | None ->
+                     let editor = editor_el uuid scope in
+                     if b.block_display_type <> Some "quote" && Render.quote_body b.block_title <> None
+                     then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
+                     else editor)
               else content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid b))
     editing
 
@@ -1335,6 +1342,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
     else []
   in
   let right_data = Properties_area.block_right_data_signal ctx uuid in
+  let line_height, line_offset = positioned_properties_line b in
   let right_side =
     [ reactive
         ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
@@ -1344,7 +1352,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
           else
             row ~key:("br-" ^ key)
               ~style_class:"ls-block-right"
-              ~min_height:24 ~gap:4 ~cross:`center
+              ~min_height:line_height ~margin_top:line_offset ~gap:4 ~cross:`center
               ~data_attrs:
                 [ ( "style"
                   , "flex-shrink:0;\
@@ -1360,6 +1368,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
       ~grow:1. ~gap:4 ~cross:`start
       ~min_width:0
       ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
+           ~first_line:(Some (line_height, line_offset))
        ; (if Comments.is_comments_area b then
             Comments.area_view uuid b
           else
@@ -1756,6 +1765,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
   in
   let key = block_key b in
   let has_children = b.block_children <> [] in
+  let line_height, line_offset = positioned_properties_line b in
   let narrow, measure_width =
     if b.block_tags = [] then Signal.constant ctx.ui_scheduler false, None
     else
@@ -1813,10 +1823,16 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
                                     ?on_frame:measure_width
                                     [ row ~gap:4 ~grow:1. ~min_width:0 ~cross:`start
                                         [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
+                                            ~first_line:(Some (line_height, line_offset))
                                         ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b ]
-                                    ; row ~key:("br-" ^ key)
+                                    ; Ui_parts.int_prop Lui_protocol.MinHeight
+                                        ~value:(reactive (fun narrow -> if narrow then 24 else line_height) narrow)
+                                      (Ui_parts.int_prop Lui_protocol.MarginTop
+                                        ~value:(reactive (fun narrow -> if narrow then 0 else line_offset) narrow)
+                                      (row ~key:("br-" ^ key)
                                         ~style_class:"ls-block-right"
-                                        ~min_height:24 ~min_width:0 ~shrink:0. ~gap:4 ~cross:`start
+                                        ~min_width:0 ~shrink:0. ~gap:4
+                                        ~cross:(if line_height = 24 then `start else `center)
                                         ~data_attrs:
                                           [ ( "style"
                                             , "flex-shrink:0;\
@@ -1829,7 +1845,7 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
                                           Properties_area.block_right_chips ~scope:"reference"
                                             ~uuid
                                         ; tags_el uuid b
-                                        ]
+                                        ]))
                                     ]
                                 ])
                             ]

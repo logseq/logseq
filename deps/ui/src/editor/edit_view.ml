@@ -824,7 +824,7 @@ let standalone_input block_id =
 let intercept_standalone_input : (string -> Edit_input.event -> bool) ref =
   ref (fun _ _ -> false)
 
-let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
+let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography : t =
  Lui_elements.custom (fun context parent ->
   let on_input ev =
     if !intercept_standalone_input block_id ev then () else on_input ev
@@ -866,7 +866,9 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
     own context (Signal.map (fun m -> StringValue m.Edit_model.source) model)
   in
   let comp_s = own context (Signal.map composition_prop model) in
-  let editor = Lui_elements.mount context ?parent (column ~style_class:("block-editor" ^ cls) ~grow:1. []) in
+  let editor = Lui_elements.mount context ?parent
+    (Ui_components.with_props typography
+       (column ~style_class:("block-editor" ^ cls) ~grow:1. ~min_width:0 [])) in
   (* An empty source still has a first line for the caret. *)
   let first_line = own context (Signal.map List.hd lines_s) in
   let following_lines = own context (Signal.map List.tl lines_s) in
@@ -891,15 +893,15 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
       | _ -> ())) standalone;
   editor)
 
-let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls =
-  render ~scope ~standalone:None ~model ~frame ~block_id ~on_input ~cls
+let view_with_scope ?(typography = []) ~scope ~model ~frame ~block_id ~on_input ~cls () =
+  render ~scope ~standalone:None ~model ~frame ~block_id ~on_input ~cls ~typography
 
 (* Standalone inputs, including page-title drafts, do not borrow the global
    outliner edit session. Its editor surface supplies an explicit scope. *)
 let view ~model ~frame ~block_id ~on_input ~cls : t =
-  render ~scope:None ~standalone:None ~model ~frame ~block_id ~on_input ~cls
+  render ~scope:None ~standalone:None ~model ~frame ~block_id ~on_input ~cls ~typography:[]
 
 let standalone_view ~model ~standalone ~frame ~block_id ~on_input ~cls : t =
  Lui_elements.scoped (fun _ ->
   let standalone = Some standalone in
-  (render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls))
+  (render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography:[]))
