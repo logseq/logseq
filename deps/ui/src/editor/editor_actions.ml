@@ -338,11 +338,11 @@ and retry_focus () =
        range remounts the row so focus can land *)
     if !focus_attempts = 1 || !focus_attempts mod 10 = 5 then
       (match !S.pending_focus with
-       | Some request ->
+       | Some request when request.S.focus_reveal_row ->
            (* flat stream keys are the block's own uuid — no more
               top-level key like the nested list had *)
            !(S.scroll_key_into_view) request.S.focus_uuid
-       | None -> ());
+       | Some _ | None -> ());
     schedule_focus_retry (retry_delay_ms !focus_attempts)
   end
   else if waiting_for_click then (
@@ -398,7 +398,7 @@ and set_caret uuid pos =
    one pass per UI flush; the retry loop rides the same entry point *)
 let focus_pending () = apply_focus ()
 
-let make_focus_request ?click ?owner uuid caret =
+let make_focus_request ?click ?owner ?(reveal_row = true) uuid caret =
   let owner = match owner with
     | Some _ -> owner
     | None when S.ready () ->
@@ -408,7 +408,8 @@ let make_focus_request ?click ?owner uuid caret =
     | None -> None
   in
   { S.focus_uuid = uuid; focus_caret = caret; focus_armed_ms = !S.last_edit_input_ms
-  ; focus_input_seq = !S.edit_input_seq; focus_click = click; focus_owner = owner }
+  ; focus_input_seq = !S.edit_input_seq; focus_reveal_row = reveal_row && Option.is_none click
+  ; focus_click = click; focus_owner = owner }
 
 let arm_focus ?(schedule = true) request =
   S.pending_focus := Some request;
@@ -697,6 +698,9 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
         Some (ms, x, y), read_hit
     | _ -> None, None
   in
+  (* A pointer hit already identifies a visible title. Revealing the enclosing
+     virtual row can scroll its query results into view before focus lands. *)
+  let reveal_row = Option.is_none click in
   let rec enter () =
   clear_pending_blur ();
   if (match S.editing () with Some e -> e.S.uuid = uuid && e.S.scope = scope | None -> false)
@@ -759,7 +763,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
             S.history_input_before := None;
             arm_focus ~schedule:false
-              (make_focus_request ?click ~owner:(scope, editing.S.epoch) uuid caret);
+              (make_focus_request ?click ~owner:(scope, editing.S.epoch) ~reveal_row uuid caret);
             S.set (fun st ->
                 { st with
                   S.editing = Some editing
@@ -779,7 +783,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
                    | Some request when focus_owned request e ->
                        if Option.is_some request.S.focus_click then apply_focus ()
                        else arm_focus request
-                   | None when Option.is_none click -> request_focus uuid e.S.model.Edit_model.caret
+                   | None when reveal_row -> request_focus uuid e.S.model.Edit_model.caret
                    | None -> ()
                    | Some _ -> ())
               | _ -> ())
