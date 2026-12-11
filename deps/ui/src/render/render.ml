@@ -48,9 +48,6 @@ let heading_font_size tag =
   | "h6" -> "0.75rem"
   | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
 
-let heading_line_height tag =
-  match tag with "h1" | "h2" -> "1.38em" | "h3" -> "1.15em" | _ -> "1.5"
-
 (* Web draws the h1/h2 rule as border-bottom from the stylesheet. Native
    cannot consume that rule, so use the same inset-shadow hairline idiom
    as the other shared one-pixel separators. The raw web twin does not
@@ -60,9 +57,14 @@ let heading_rule_shadow =
   "inset 0 -1px 0 0 var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)))"
 
 let heading_has_rule tag = tag = "h1" || tag = "h2"
+let heading_top_margin tag = if heading_has_rule tag then 4 else 0
 
 (* Compact block headings keep a full 24px box even when the line is shorter. *)
 let compact_heading_min_height = 24
+
+let heading_line_height tag =
+  if heading_has_rule tag then "1.38em"
+  else Printf.sprintf "%dpx" compact_heading_min_height
 
 let heading_rule_bottom_padding () =
   (* Reserve the layout space of Web's 1px border when painting an inset rule. *)
@@ -78,11 +80,16 @@ let heading_font_size_px tag =
   | "h6" -> 12.
   | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
 
+let heading_line_height_px tag =
+  if heading_has_rule tag then heading_font_size_px tag *. 1.38
+  else Float.of_int compact_heading_min_height
+
+let heading_first_line_height tag =
+  Float.round (heading_line_height_px tag) |> Int.of_float
+
 let heading_ext_props tag =
   let size = heading_font_size_px tag in
-  let line_height =
-    size *. (match tag with "h1" | "h2" -> 1.38 | "h3" -> 1.15 | _ -> 1.5)
-  in
+  let line_height = heading_line_height_px tag in
   [ ("font-size", Lui_protocol.FloatValue size)
   ; ("font-weight", Lui_protocol.IntValue 600)
   ; ("line-height", Lui_protocol.FloatValue line_height)
@@ -90,7 +97,7 @@ let heading_ext_props tag =
   ; ("cross", Lui_protocol.StringValue "center")
   ; ("flex-wrap", Lui_protocol.StringValue "wrap") ]
   @ if heading_has_rule tag then
-      [ ("margin-top", Lui_protocol.StringValue "4")
+      [ ("margin-top", Lui_protocol.StringValue (string_of_int (heading_top_margin tag)))
       ; ("margin-bottom", Lui_protocol.StringValue "8")
       ; ("padding-bottom", Lui_protocol.StringValue
            (string_of_int (heading_rule_bottom_padding ())))
@@ -104,7 +111,7 @@ let heading_typography_props tag =
   [ Ui_components.Prop.font_size font_size
   ; Ui_components.Prop.font_weight 600
   ; Ui_components.Prop.line_height (heading_line_height tag)
-  ; Ui_components.Prop.margin_top (if heading_has_rule tag then 4 else 0)
+  ; Ui_components.Prop.margin_top (heading_top_margin tag)
   ; Ui_components.Prop.margin_bottom (if heading_has_rule tag then 8 else 0)
   ; Ui_components.Prop.padding_bottom
       (if heading_has_rule tag then heading_rule_bottom_padding () else 0) ]
@@ -491,6 +498,21 @@ let query_below_el ?page_title uuid =
 
 (* consecutive lines starting with '>' form a mldoc Quote — cljs
    [:blockquote.ls-blockquote (markup-elements-cp config l)] *)
+let quote_surface ?key children =
+  let open Ui_components in
+  with_props
+    [ Prop.position `relative
+    ; Prop.padding_left 20; Prop.padding_right 16; Prop.padding_vertical 8
+    ; Prop.background "var(--ls-page-blockquote-bg-color, var(--lx-gray-04))"
+    ; Prop.foreground "var(--ls-page-blockquote-color)" ]
+    (column ?key ~grow:1. ~min_width:0 ~margin_vertical:8
+      (with_props
+        [ Prop.position `absolute; Prop.inset_left 0.; Prop.inset_top 0.
+        ; Prop.inset_bottom 0.; Prop.pointer_enabled false ]
+        (box ~key:"quote-border" ~width:4
+           ~background:"var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)))"
+           []) :: children))
+
 let quote_line_body l =
   let l = String.trim l in
   let b = String.sub l 1 (String.length l - 1) in
@@ -499,10 +521,10 @@ let quote_line_body l =
   else b
 
 let quote_el ~self lines : t =
-  D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
-    ~attrs:[ ("data-style", "padding:8px 16px;border-left:4px solid var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)));background:var(--ls-page-blockquote-bg-color, var(--lx-gray-04, var(--ls-secondary-background-color)));margin:8px 0") ]
-    (Render_inline.parse ~self
-       (String.concat "\n" (List.map quote_line_body lines)))
+  quote_surface
+    [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
+        (Render_inline.parse ~self
+           (String.concat "\n" (List.map quote_line_body lines))) ]
 
 (* consecutive lines starting with '|' form a mldoc Table; a row of
    ---/: cells is a rule — a rule right after row 1 makes it the header
@@ -729,11 +751,11 @@ let quote_body s =
 
 let quote_el ~self ?query_function body : t =
   D.el ~key:("qbody-" ^ self) ~tag:"div" ~style_class:"block-body"
-    [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
-        ~attrs:[ ("data-style", "padding:8px 16px;border-left:4px solid var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)));background:var(--ls-page-blockquote-bg-color, var(--lx-gray-04, var(--ls-secondary-background-color)));margin:8px 0") ]
+    [ quote_surface
+      [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
         [ D.el ~tag:"div" ~style_class:"is-paragraph"
             (Render_inline.parse ~self ?query_function ~display_math_row:`Text_width
-               ~hard_breaks:true body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ]
+               ~hard_breaks:true body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ] ]
 
 (* markdown pipe table — cljs markup renders
    .table-wrapper.classic-table.force-visible-scrollbar.markdown-table >

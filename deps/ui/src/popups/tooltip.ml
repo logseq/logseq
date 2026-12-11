@@ -233,21 +233,14 @@ let tip_view (tip : tip) : t =
     | Some binding -> words binding |> List.map (fun stroke ->
         String.contains stroke '+', Keymap_record.keycaps stroke)
     | None -> words tip.tip_keys |> List.map (fun key -> false, [key]) in
-  let keycap ~boxed key value =
-    Ui_components.keycap ~key ~boxed ~glow:false ~min_slot:20 ~value in
   let combo key keys =
-    Ui_components.shortcut_combo ~key ~glow:false ~natural_height:true
-      (List.mapi (fun index value ->
-        (if index = 0 then [] else [Ui_components.keycap_separator
-          ~key:("separator-" ^ string_of_int index)])
-        @ [keycap ~boxed:false ("key-" ^ string_of_int index) value]) keys
-       |> List.concat) in
+    Ui_components.shortcut_keycaps ~key ~style:`combo ~glow:false
+      ~natural_height:true keys in
   let shortcut = match groups with
     | [true, keys] -> combo "keys" keys
     | groups when List.for_all (fun (combo, _) -> not combo) groups ->
-        Ui_components.shortcut_separate ~key:"keys" ~glow:false
-          (List.concat_map snd groups |> List.mapi (fun index value ->
-            keycap ~boxed:true ("key-" ^ string_of_int index) value))
+        Ui_components.shortcut_keycaps ~key:"keys" ~style:`separate ~glow:false
+          (List.concat_map snd groups)
     | groups ->
         Ui_components.shortcut_chord ~key:"keys"
           (List.mapi (fun index (_, keys) ->

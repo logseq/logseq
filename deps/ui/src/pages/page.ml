@@ -749,7 +749,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                        ~data_attrs:[ ("style", "width:100%") ]
                                     [ (if List.mem "logseq.class/Task" page.page_tag_idents then
                                          Properties_area.block_left_chips
-                                           ~page_title:true ~scope:(scope_of_route m.route) ~uuid
+                                           ~page_title:true ~first_line:None ~scope:(scope_of_route m.route) ~uuid
                                        else Logseq_el.nothing)
                                     ; box ~key:"pt-inner2" ~grow:1.
                                         ~style_class:"block-content-or-editor-inner"

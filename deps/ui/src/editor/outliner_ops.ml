@@ -1327,7 +1327,7 @@ let release_save save =
     Hashtbl.remove autosave_revisions (save.context.repo, save.uuid);
   notify_saves save.context.repo
 
-let save_pending_result ?current save =
+let save_pending_result ?current ?(refresh_quick_add = true) save =
   if not (save_current save) then Js.Promise.resolve None else
   let previous = Hashtbl.find_opt submitted_saves save.context.repo in
   let release_queue = ref (fun () -> ()) in
@@ -1368,6 +1368,17 @@ let save_pending_result ?current save =
                 { st with S.editing = Some { e with S.base = save.title } }
             | _ -> st)
     end;
+    let* () =
+      match accepted, result, save.editor with
+      | true, Some _, Some editor when refresh_quick_add && editor.S.scope = "quick-add"
+           && save.context.repo = (Runtime.model ()).Model.repo
+           && Dialogs_state.is_open "quick-add" ->
+          Quick_add_state.refresh ()
+          |> Js.Promise.catch (fun error ->
+               Ui_services.log_error ("Quick add refresh failed", error);
+               Js.Promise.resolve ())
+      | _ -> Js.Promise.resolve ()
+    in
     Js.Promise.resolve (if accepted then result else None)
   in
   let write = match previous with
@@ -1381,8 +1392,8 @@ let save_pending_result ?current save =
   finish ();
   Js.Promise.resolve result
 
-let save_pending ?current save =
-  let* _ = save_pending_result ?current save in
+let save_pending ?current ?refresh_quick_add save =
+  let* _ = save_pending_result ?current ?refresh_quick_add save in
   Js.Promise.resolve ()
 
 let cancel_pending_save () =
@@ -1952,8 +1963,6 @@ let save_committed ?(after = fun () -> ()) save =
   match result, owner with
   | Some _, Some owner when save_editor_current save
       && refresh_current ~owner save.context ->
-      if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
-        Quick_add_state.reload ();
       let* () = refresh_via_delta ~owner result in
       let* () = require_refresh_success owner in
       if refresh_current ~owner save.context && save_editor_matches save then after ();

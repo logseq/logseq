@@ -419,25 +419,8 @@ let editor_pane ctx =
    outer shui-shortcut-chord (cljs chord-sequence-keys); stroke groups
    are visual only so they are not read as alternative bindings. *)
 let keymap_stroke_combo ~key stroke =
-  let keys = Keymap_record.keycaps stroke in
-  Ui_components.shortcut_combo ~key:(key ^ "sc") ~glow:true
-    (List.concat
-       (List.mapi
-          (fun i k ->
-            (if i > 0 then
-               [ Ui_components.keycap_separator
-                   ~key:(key ^ "s" ^ string_of_int i) ]
-             else [])
-            @ [
-                Ui_components.keycap
-                  ~key:(key ^ "k" ^ string_of_int i)
-                  ~boxed:false ~glow:true ~min_slot:20
-                  ~value:
-                    (if k = Cmdk_view.g_opt () then
-                       Cmdk_view.print_shortcut_key (Cmdk_host.services ()) k
-                     else k);
-              ])
-          keys))
+  Ui_components.shortcut_keycaps ~key:(key ^ "sc") ~style:`combo
+    (Keymap_record.keycaps stroke)
 
 let keymap_binding ~key (b : Keymap_data.binding) =
   let open Keymap_data in
@@ -470,35 +453,9 @@ let keymap_binding ~key (b : Keymap_data.binding) =
             row ~key:(key ^ "d") ~cross:`center
               ~data_attrs:[ ("data-shortcut-binding", b.data) ]
               [
-                (let cells =
-                   List.concat
-                     (List.mapi
-                        (fun i k ->
-                          (if i > 0 && b.kind = "combo" then
-                             [
-                               Ui_components.keycap_separator
-                                 ~key:(key ^ "s" ^ string_of_int i);
-                             ]
-                           else [])
-                          @ [
-                              Ui_components.keycap
-                                ~key:(key ^ "k" ^ string_of_int i)
-                                ~boxed:(b.kind = "separate") ~glow:true
-                                ~min_slot:20
-                                ~value:
-                                  (if k = Cmdk_view.g_opt () then
-                                     Cmdk_view.print_shortcut_key
-                                       (Cmdk_host.services ()) k
-                                   else k);
-                            ])
-                        b.keys)
-                 in
-                 if b.kind = "combo" then
-                   Ui_components.shortcut_combo ~key:(key ^ "sc") ~glow:true
-                     cells
-                 else
-                   Ui_components.shortcut_separate ~key:(key ^ "sc") ~glow:false
-                     cells);
+                Ui_components.shortcut_keycaps ~key:(key ^ "sc")
+                  ~style:(if b.kind = "combo" then `combo else `separate) b.keys;
+
               ];
           ];
       ]
@@ -939,6 +896,9 @@ let keymap_th ~key ~collapsed ~on_press label =
 let keymap_editor st editing (r : Keymap_data.row) : t =
  Lui_elements.scoped (fun ctx ->
   let id = Keymap_data.command_id r.title in
+  let global_capture = id = Keymap_data.quick_capture_id in
+  let valid_shortcut value =
+    not global_capture || Option.is_some (Keymap_data.quick_capture_hotkey value) in
   let draft = Signal.state ctx.Lui_ui.ui_scheduler ([], false) in
   let saved = Signal.state ctx.ui_scheduler (Keymap_data.revision (), None, "") in
   let timer = ref None in
@@ -971,12 +931,13 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
   let accept () =
     let keys, _ = Runtime.signal_get draft in
     let value = String.concat " " keys in
-    if keys <> [] && not (Keymap_data.already_bound id value) then
+    if keys <> [] && valid_shortcut value && not (Keymap_data.already_bound id value) then
       let conflicts = Keymap_data.binding_conflicts id value in
-      let message = if conflicts.exact = [] then T.t "keymap/shortcut-added"
+      let message = if conflicts.exact = [] then
+          T.t (if global_capture then "keymap/shortcut-updated" else "keymap/shortcut-added")
         else T.t1 "keymap/reassigned-from"
           (String.concat ", " (List.map keymap_label conflicts.exact)) in
-      persist ~undo:(conflicts.exact <> [] || conflicts.prefix <> [])
+      persist ~undo:(global_capture || conflicts.exact <> [] || conflicts.prefix <> [])
         message (fun () -> Keymap_data.reassign_binding id value)
   in
   let record ev =
@@ -999,7 +960,7 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
     else match Keymap_record.key ev with
       | None -> ()
       | Some key ->
-          let keys = if evaluated then [key] else strokes @ [key] in
+          let keys = if global_capture || evaluated then [key] else strokes @ [key] in
           if List.length keys <= 5 then begin
             cancel ();
             Runtime.signal_set draft (keys, false);
@@ -1034,13 +995,16 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
                           |> List.filter (fun value -> not (Keymap_data.same_binding value binding.data)) in
                         Keymap_data.apply_binding_changes [id, Keymap_data.binding_value bindings])) [] ])
               (current ()).bindings)) (Signal.value saved)
-        ; text ~value:(T.t "keymap/press-a-shortcut") []
+        ; text ~value:(T.t (if global_capture then "keymap/press-a-global-shortcut"
+                            else "keymap/press-a-shortcut")) []
         ; reactive (fun (strokes, _) -> keymap_recorded_keys ~wrap:true strokes)
             (Signal.value draft)
         ; reactive (fun (strokes, _) ->
             let value = String.concat " " strokes in
             column ~gap:4 ~min_width:0
-              ((if Keymap_data.already_bound id value then
+              (if strokes <> [] && not (valid_shortcut value) then
+                 [text ~value:(T.t "keymap/invalid-global-shortcut") []]
+               else ((if Keymap_data.already_bound id value then
                   [text ~value:(T.t "keymap/already-bound") []]
                 else []) @
                (let conflicts = Keymap_data.binding_conflicts id value in
@@ -1051,7 +1015,7 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
                     [text ~value:(T.t "keymap/deactivates-chord") [];
                      text ~value:(keymap_label peer) []]) conflicts.prefix
                 @ List.map (fun row ->
-                  text ~value:(T.t1 "keymap/also-used-for-action" (keymap_label row)) []) conflicts.cross_context)))
+                  text ~value:(T.t1 "keymap/also-used-for-action" (keymap_label row)) []) conflicts.cross_context))))
             (Signal.value draft)
         ; reactive (fun (_, snapshot, message) ->
             row ~gap:8 ~min_width:0 ~flex_wrap:`wrap
@@ -1833,9 +1797,23 @@ module Account_settings = struct
             end
           in
           let key_line key_value =
-            row ~gap:8
-              [text ~as_:`Code ~grow:1. ~min_width:0 ~value:key_value [];
-               button (key "copy-key") (fun () -> Ui_services.clipboard_copy key_value)]
+            row ~gap:8 ~cross:`start
+              [text ~as_:`Code ~grow:1. ~min_width:0 ~value:key_value
+                 ~font_family:"MonoLisa, 'Fira Code', Monaco, Menlo, Consolas, 'COURIER NEW', monospace"
+                 ~font_size:"0.75rem" ~line_height:"1.45"
+                 ~background:"var(--lx-gray-06, var(--ls-page-inline-code-bg-color, var(--rx-gray-05)))"
+                 ~foreground:"var(--lx-gray-11, var(--ls-page-inline-code-color, var(--rx-gray-11)))"
+                 ~padding_vertical:3 ~padding_horizontal:5 ~corner_radius:3
+                 ~data_attrs:["style", "overflow-wrap:anywhere;word-break:break-all"] [];
+               Ui_components.button ~variant:`outline ~size:`sm ~text:(key "copy-key")
+                 ~on_press:(fun _ -> Ui_services.clipboard_copy key_value) []]
+          in
+          let action_link value action =
+            Ui_components.with_props
+              [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.;
+               Ui_components.Prop.cursor `pointer]
+              (text ~font_size:"0.875rem" ~line_height:"1.25rem" ~value
+                 ~on_press:(fun _ -> action ()) [])
           in
           let reveal_dialog : t =
            Lui_elements.scoped (fun dialog_ctx ->
@@ -1917,7 +1895,7 @@ module Account_settings = struct
                              caption (T.t "encryption/cloud-password")] in
                      column ~gap:12 (explanatory @
                        (match mode with
-                        | `Default -> [row [button (key "reset-password") (fun () -> change `Reset)]; status_line]
+                        | `Default -> [row [action_link (key "reset-password") (fun () -> change `Reset)]; status_line]
                         | `Reset | `Forgot ->
                             (if mode = `Reset then [secret (key "current-password") current] else [])
                             @ [secret (key "set-new-password") password; status_line;
@@ -1926,7 +1904,7 @@ module Account_settings = struct
                                  ~disabled:(reactive (fun value busy -> String.trim value = "" || busy)
                                      (Signal.value password) (Signal.value pending))
                                  ~on_press:(fun _ -> submit mode) []]
-                            @ (if mode = `Reset then [row [button (key "forgot-password-question")
+                            @ (if mode = `Reset then [row [action_link (key "forgot-password-question")
                                  (fun () -> change `Forgot)]] else [])))) (Signal.value mode)])
             (Signal.value keys)
       | _ -> spacer []

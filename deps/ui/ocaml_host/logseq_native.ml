@@ -35,6 +35,35 @@ external native_titlebar_insets : int -> int -> float * float * float
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
+external supports_quick_capture_key : string -> bool = "logseq_native_supports_quick_capture_key"
+external register_quick_capture : int -> string -> bool = "logseq_native_register_quick_capture"
+external unregister_quick_capture : unit -> unit = "logseq_native_unregister_quick_capture"
+external show_quick_capture : int -> unit = "logseq_native_show_quick_capture"
+external activate_quick_capture : int -> unit = "logseq_native_activate_quick_capture"
+
+let quick_capture_event = 0x4c535143
+
+type capture_child =
+  { pid : int
+  ; repo : string
+  ; mutable control : Unix.file_descr option
+  }
+
+let request_capture_close child =
+  let control = child.control in
+  child.control <- None;
+  Option.iter Unix.close control
+
+let quick_capture_repo =
+  let rec find i =
+    if i >= Array.length Sys.argv then None
+    else if Sys.argv.(i) <> "--quick-capture" then find (i + 1)
+    else if not Host_platform.is_macos || i + 1 >= Array.length Sys.argv
+            || Sys.argv.(i + 1) = "" then
+      invalid_arg "Quick capture requires a macOS host and a graph"
+    else Some Sys.argv.(i + 1)
+  in
+  find 1
 
 external native_ax_window : int -> nativeint = "logseq_native_ax_window"
 
@@ -1367,8 +1396,17 @@ let () =
     | Some x, Some y -> Some (x, y)
     | _ -> None
   in
-  let width = Option.value width_override ~default:1440
-  and height = Option.value height_override ~default:900 in
+  let capture_window = Option.is_some quick_capture_repo in
+  let global_capture = Host_platform.is_macos && not capture_window in
+  let capture_hotkey = Atomic.make None in
+  if global_capture then begin
+    Keymap_data.quick_capture_support := Some supports_quick_capture_key;
+    Keymap_data.on_shortcuts_changed := (fun () ->
+      Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ());
+      Bridge.wakeup ())
+  end;
+  let width = Option.value width_override ~default:(if capture_window then 570 else 1440)
+  and height = Option.value height_override ~default:(if capture_window then 220 else 900) in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
     | None -> if Host_platform.is_macos then "cocoa" else if Sys.win32 then "cpu" else "" in
@@ -1451,9 +1489,11 @@ let () =
     Domain.spawn
       (fun () ->
         Virt_list.enable_table_windows ();
-        Native_embed.initialize ?prefers_dark Host_platform.platform_code 0
+        Native_embed.initialize ?prefers_dark ?quick_capture_repo Host_platform.platform_code 0
           {|{"paintsCaret":true}|})
   in
+  if capture_window then
+    sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
        display its candidate list. SDL reads the hint during initialization. *)
@@ -1468,7 +1508,8 @@ let () =
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.doublebuffer 1);
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
-    let base = if Sys.win32 then Sdl.Window.(base + hidden) else base in
+    let base = if capture_window then Sdl.Window.(base + borderless + hidden)
+               else if Sys.win32 then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -1592,12 +1633,14 @@ let () =
      server never routes clicks to it. raise_window re-keys the window;
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
-  Sdl.raise_window !win;
-  native_activate ();
-  native_titlebar_blend ();
+  if not capture_window then begin
+    Sdl.raise_window !win;
+    native_activate ();
+    native_titlebar_blend ()
+  end;
   if Host_platform.is_macos then
     native_metal_noanim (Sdl.get_window_id !win);
-  if Host_platform.is_macos then native_install_menus ();
+  if Host_platform.is_macos && not capture_window then native_install_menus ();
   let drawable () =
     if software_window then Sdl.get_window_size !win
     else Sdl.get_window_size_in_pixels !win
@@ -3570,17 +3613,33 @@ let () =
       quit_preparing := true;
       Host.enqueue (fun () ->
         ignore
-          (Js.Promise.then_
-             (fun () ->
-                quit := true;
-                Js.Promise.resolve ())
-             (Native_embed.prepare_window_close ())
+          (Native_embed.prepare_window_close ()
+           |> Js.Promise.then_ (fun () -> quit := true; Js.Promise.resolve ())
            |> Js.Promise.catch (fun error ->
                 quit_preparing := false;
-                warn "window close preparation failed: %s" (Printexc.to_string error);
+                warn "Window close preparation failed: %s" (Printexc.to_string error);
+                if capture_window then begin
+                  if not (Dialogs_state.is_open "quick-add") then
+                    Dialogs_state.open_ "quick-add";
+                  Toast.error (I18n.t "ui/save-changes-error")
+                end;
                 Js.Promise.resolve ())))
     end
   in
+  let capture_close_requested = Atomic.make false in
+  if capture_window && Array.mem "--capture-parent-pipe" Sys.argv then
+    ignore (Thread.create (fun () ->
+      (* EOF requests the same save-and-close path as closing the window. *)
+      let byte = Bytes.create 1 in
+      let rec wait () =
+        match Unix.read Unix.stdin byte 0 1 with
+        | 0 -> Atomic.set capture_close_requested true; Bridge.wakeup ()
+        | _ -> wait ()
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+        | exception Unix.Unix_error (error, operation, _) ->
+            warn "Quick capture control failed: %s: %s" operation (Unix.error_message error)
+      in
+      wait ()) ());
   let last_online = ref None in
   let next_network_check = ref 0. in
   let poll_network now =
@@ -5363,6 +5422,14 @@ let () =
          if dismissed then invalidate_component_paint ()
      | _ -> ());
     match input with
+    | Input.Key_down (Input.Escape, mods, false)
+      when capture_window && mods = Input.mods_none
+           && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+           && (Ui.ime ui).Lui_ime.marked_text = ""
+           && not (Keyboard_capture.active ()) ->
+        on_component_input ();
+        request_quit ();
+        []
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
            && Asset_dom.zoom_lightbox_by_wheel ~capture_anchor:capture_lightbox_wheel_anchor dy ->
@@ -5558,6 +5625,138 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
+  let last_focused_repo = ref None in
+  let record_capture_graph () =
+    let repo = if !window_has_focus then (Runtime.model ()).Model.repo else None in
+    if repo <> !last_focused_repo then begin
+      last_focused_repo := repo;
+      Option.iter (fun repo -> Platform_native.local_storage_set "ls-last-repo" repo) repo
+    end
+  in
+  let capture_child = ref None in
+  let pending_capture_repo = ref None in
+  let reap_capture_child () =
+      match !capture_child with
+      | Some child ->
+          (match Unix.waitpid [Unix.WNOHANG] child.pid with
+           | 0, _ -> ()
+           | _, status ->
+               request_capture_close child;
+               capture_child := None;
+               if status <> Unix.WEXITED 0 && Option.is_some !pending_capture_repo then begin
+                 pending_capture_repo := None;
+                 warn "Quick capture exited before confirming the graph switch"
+               end)
+      | None -> ()
+  in
+  let spawn_capture_child repo =
+    let hash = "#/?graph-repo=" ^ Ui_services.uri_encode_component repo in
+    (* Share the graph daemon, but keep each window's input FIFO private. *)
+    let env = Unix.environment () |> Array.to_list
+      |> List.filter (fun value ->
+        not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
+      |> Array.of_list in
+    let child_input, control = Unix.pipe ~cloexec:true () in
+    let pid =
+      try Fun.protect ~finally:(fun () -> Unix.close child_input) (fun () ->
+        Host_requests.spawn_native_window ~env ~stdin:child_input Sys.executable_name
+          ["--initial-hash"; hash; "--quick-capture"; repo; "--capture-parent-pipe"])
+      with error -> Unix.close control; raise error in
+    capture_child := Some {pid; repo; control = Some control}
+  in
+  let open_capture_window () =
+    let local_repo = (Runtime.model ()).Model.repo in
+    let repo = if !window_has_focus then local_repo else
+        Platform_native.with_state_lock (fun () ->
+          Platform_native.reload_state_unlocked ();
+          match Platform_native.local_storage_get "ls-last-repo" with
+          | Some _ as recent -> recent
+          | None -> local_repo) in
+    reap_capture_child ();
+    Option.iter (fun repo ->
+      match !capture_child with
+      | Some {pid; repo = existing; control = Some _} when existing = repo ->
+          activate_quick_capture pid
+      | Some child ->
+          pending_capture_repo := Some repo;
+          if Option.is_some child.control then request_capture_close child
+          else activate_quick_capture child.pid
+      | None ->
+          pending_capture_repo := None;
+          spawn_capture_child repo) repo
+  in
+  let continue_capture_switch () =
+    if not !quit_preparing && Option.is_some !pending_capture_repo then begin
+      reap_capture_child ();
+      if Option.is_none !capture_child then begin
+        let repo = !pending_capture_repo in
+        pending_capture_repo := None;
+        Option.iter spawn_capture_child repo
+      end
+    end
+  in
+  let capture_registered = ref None in
+  (* A single window per profile owns the system registration. The shared
+     preference file lets another window change the binding or take over. *)
+  let capture_lock = if global_capture then begin
+      let directory = Platform_native.app_support_dir () in
+      Platform_native.mkdir_p directory;
+      Some (Unix.openfile (Filename.concat directory "quick-capture.lock")
+        [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600)
+    end else None in
+  let owns_capture_lock = ref false in
+  let capture_preferences = ref None in
+  let next_capture_poll = ref 0. in
+  let capture_failure = ref None in
+  let sync_capture_hotkey now =
+    Option.iter (fun descriptor ->
+      let poll = now >= !next_capture_poll in
+      if poll then begin
+        next_capture_poll := now +. 0.5;
+        if not !owns_capture_lock then begin
+          match Unix.lockf descriptor Unix.F_TLOCK 0 with
+          | () -> owns_capture_lock := true
+          | exception Unix.Unix_error ((Unix.EACCES | Unix.EAGAIN), _, _) -> ()
+        end;
+        let stamp path =
+          match Unix.stat path with
+          | state -> Some state.Unix.st_ino
+          | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None in
+        let preferences = Some (stamp (Platform_native.state_file ()),
+                               stamp (Platform_native.deferred_preferences_file ())) in
+        if preferences <> !capture_preferences then begin
+          capture_preferences := preferences;
+          Native_embed.with_entry_lock (fun () ->
+            Platform_native.with_state_lock Platform_native.reload_state_unlocked;
+            Keymap_data.reload_shortcuts ();
+            Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ()))
+        end
+      end;
+      if !owns_capture_lock then begin
+        let desired = Atomic.get capture_hotkey in
+        if !capture_failure <> desired then capture_failure := None;
+        let target = if !window_has_focus && Keyboard_capture.active () then None else desired in
+        if target <> !capture_registered && (poll || !capture_failure = None) then begin
+          unregister_quick_capture ();
+          capture_registered := None;
+          match target with
+          | Some {Keymap_data.modifiers; key} ->
+              if register_quick_capture modifiers key then begin
+                capture_registered := target;
+                capture_failure := None;
+                Daemon_client.boot_mark "Quick capture hotkey registered"
+              end else if !capture_failure <> target then begin
+                capture_failure := target;
+                warn "Unable to register the macOS Quick Capture hotkey";
+                Host.enqueue (fun () ->
+                  Toast.error (I18n.t "keymap/global-shortcut-unavailable"))
+              end
+          | _ -> ()
+        end
+      end) capture_lock
+  in
+  let capture_dialog_seen = ref false in
+  let capture_visible = ref false in
   let native_popup_seen = ref 0 in
   let present_native_popup_menu ~use_native_popup_menus =
     if use_native_popup_menus && !window_has_focus then begin
@@ -5624,6 +5823,12 @@ let () =
         (match event.kind with
          | Sdl.Event.User code when code = Bridge.wakeup_event_code ->
              Bridge.note_wakeup_event_consumed ()
+         | Sdl.Event.User code when code = quick_capture_event
+             && Option.is_some !capture_registered
+             && not (!window_has_focus && Keyboard_capture.active ()) ->
+             (try open_capture_window () with
+              | Unix.Unix_error (error, operation, _) ->
+                  warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error))
          | _ -> ());
         (match event.kind with
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
@@ -7081,7 +7286,7 @@ let () =
     | Some ("" | "0") | None -> false
     | Some _ -> true
   in
-  let raises_left = ref 3 in
+  let raises_left = ref (if capture_window then 0 else 3) in
   (* (focused id, caret, shadow, rect x/y/w) of the last caret push.
      Unchanged frames skip Input.Caret so a focused field does not
      dirty the painter every tick. *)
@@ -7420,6 +7625,10 @@ let () =
     previous_loop := Some t0;
     Lui_shell.pump ();
     poll_network t0;
+    if Atomic.exchange capture_close_requested false then request_quit ();
+    (try continue_capture_switch () with Unix.Unix_error (error, operation, _) ->
+      warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error));
+    sync_capture_hotkey t0;
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
     (* First raise_window call blocks ~70ms on macOS; defer the
@@ -7445,6 +7654,18 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
+    if capture_window then begin
+      let opened = Dialogs_state.is_open "quick-add" in
+      if opened then capture_dialog_seen := true
+      else if !capture_dialog_seen then request_quit ();
+      if not !capture_visible &&
+         (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
+      then begin
+        capture_visible := true;
+        Sdl.show_window !win;
+        show_quick_capture (Sdl.get_window_id !win)
+      end
+    end else if Host_platform.is_macos then record_capture_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
@@ -7964,6 +8185,8 @@ let () =
           if Float.is_finite deadline then
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
+        let timeout = if Option.is_some !pending_capture_repo then min timeout 50
+          else if global_capture then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
@@ -7988,6 +8211,10 @@ let () =
   Host_images.dispose images;
   Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
+  Option.iter request_capture_close !capture_child;
+  Option.iter (fun descriptor ->
+    unregister_quick_capture ();
+    Unix.close descriptor) capture_lock;
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
   Logseq_codemirror.dispose_mounted ();
