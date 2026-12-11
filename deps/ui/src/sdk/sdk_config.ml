@@ -227,7 +227,7 @@ let config_schema_errors entries =
       | Some _ -> [ ":" ^ name ^ " should be " ^ expected ])
     rules
 
-let validate_config config =
+let validate_config_schema config =
   match config with
   | Wire.Map entries ->
       (match duplicate_key config with
@@ -237,6 +237,11 @@ let validate_config config =
            | [] -> config
            | errors -> raise (Config_schema_error errors))
   | _ -> invalid_arg "Graph configuration must be an EDN map"
+
+(* Runtime config loading keeps the pre-existing validation surface:
+   malformed EDN and invalid start-of-week values fail fast, while the
+   extended schema rules remain a pre-write editor gate. *)
+let validate_config config = ignore (start_of_week config); config
 
 (* Graph preferences number Monday as zero; host calendar weekdays start at Sunday. *)
 let calendar_week_starts_on () =
@@ -253,11 +258,10 @@ let report_config_error ?(path = config_path) = function
   | Invalid_argument _ -> Toast.error (I18n.t1 "file.config/invalid-title" path)
   | error -> raise error
 
-(* Reading config stays permissive so an existing bad file cannot block
-   graph access. Schema validation is only the pre-write editor gate. *)
-let parse_config content = Edn.parse content
+let parse_config content = validate_config (Edn.parse content)
 
-let validate_config_content content = validate_config (Edn.parse content)
+let validate_config_content content =
+  validate_config_schema (validate_config (Edn.parse content))
 
 let note_file_saved repo path content =
   if path=config_path then
