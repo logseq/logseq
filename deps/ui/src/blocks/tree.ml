@@ -1030,7 +1030,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
        ; Ui_components.Prop.padding_left (if priv then 4 else 8)
        ; Ui_components.Prop.padding_right 4
        ; ( Ui_components.Prop.hover_background "var(--lx-gray-03)" ) ]
-       (row ~key:("tag-" ^ key) ~cross:`center
+       (row ~key:("tag-" ^ key) ~cross:`center ~shrink:0.
           ~style_class:"block-tag"
           ~on_pointer_enter:enter ~on_pointer_leave:leave
           ~data_attrs:
@@ -1041,7 +1041,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
             ; ( "style"
               , "display:inline-flex" )
             ]
-    [ row ~key:("tc-" ^ key) ~cross:`center
+    [ row ~key:("tc-" ^ key) ~cross:`center ~shrink:0.
         [ (* the # and the remove-x stack — the x overlays the # and
              contributes no flow width *)
           stack ~key:("hx-" ^ key)
@@ -1102,7 +1102,8 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
             (* a.tag is an inline text run on the web — it never wraps
                mid-word inside the chip; the child text gets the tag
                color itself — the anchor's accent doesn't cascade *)
-            [ text ~key:"ts" ~value:tag ~white_space:`nowrap
+            [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
+                ~text_overflow:`ellipsis ~overflow:`hidden
                 ~foreground:Ui_components.tag_link_foreground [] ]))
         ] ])))
 
@@ -1137,12 +1138,14 @@ let tags_el uuid (b : Model.block) : t =
   match visible with
   | [] -> Logseq_el.nothing
   | tags ->
-      row ~key:("tags-" ^ uuid) ~gap:4 ~style_class:"block-tags"
-        (List.mapi
-           (fun i (tag, tuuid, ident, dbid) ->
-             tag_chip ~key:(uuid ^ "-" ^ string_of_int i) ~owner_uuid:uuid
-               ~tag ~tuuid ~ident ~dbid)
-           tags)
+      let chips variant =
+        List.mapi (fun i (tag, tuuid, ident, dbid) ->
+          tag_chip ~key:(uuid ^ "-" ^ variant ^ "-" ^ string_of_int i)
+            ~owner_uuid:uuid ~tag ~tuuid ~ident ~dbid) tags in
+      view_that_fits ~key:("tags-" ^ uuid) ~orientation:`horizontal
+        ~min_height:24 ~max_width:256 ~style_class:"block-tags"
+        [ row ~key:"tags-inline" ~gap:4 ~cross:`center ~shrink:0. (chips "inline")
+        ; row ~key:"tags-wrapped" ~gap:4 ~cross:`center ~flex_wrap:`wrap (chips "wrapped") ]
 
 
 
@@ -1707,6 +1710,19 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
   in
   let key = block_key b in
   let has_children = b.block_children <> [] in
+  let narrow, measure_width =
+    if b.block_tags = [] then Signal.constant ctx.ui_scheduler false, None
+    else
+      let viewport = Ui_services.viewport_width_signal
+        ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+      let narrower_column = Signal.state ctx.ui_scheduler false in
+      let narrow = Logseq_el.own ctx (Signal.map2 (fun viewport column ->
+        viewport <= 600. || column) viewport (Signal.value narrower_column)) in
+      narrow, Some (fun (frame : Lui_event_payloads.frame) ->
+        if frame.width > 0. then begin
+          let value = frame.width <= 600. in
+          if Signal.get_state narrower_column <> value then Runtime.signal_set narrower_column value
+        end) in
   let row_hover =
     if Ui_services.env_native_block_controls () then
       Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
@@ -1732,23 +1748,28 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
           Runtime.flush ()) row_hover)
         ~data_attrs:(heading_attrs b)
         [ control_wrap ?hover:row_hover ~editing ~on_toggle ~siblings ~depth ~scope:collapse_scope ~collapse_scope ~library uuid b
-        ; column ~key:("col-" ^ key) ~grow:1.
-            [ column ~key:("col2-" ^ key)
-                [ row ~key:("bmc-" ^ key)
+        ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
+            [ column ~key:("col2-" ^ key) ~min_width:0
+                [ row ~key:("bmc-" ^ key) ~min_width:0
                      ~gap:8
-                    [ column ~key:("col3-" ^ key) ~grow:1.
+                    [ column ~key:("col3-" ^ key) ~grow:1. ~min_width:0
                         [ content_wrap key b
                             [ Ui_components.with_props [Ui_components.Prop.padding_right 4]
                               (column ~key:("cei-" ^ key) ~grow:1. ~min_width:0
                                 ~style_class:"block-content-or-editor-inner"
                                 [ row ~key:("row-" ^ key)
                                     ~style_class:"block-row"
-                                    ~grow:1. ~gap:4 ~cross:`start
-                                    [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
-                                    ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b
+                                    ~grow:1. ~min_width:0 ~gap:4
+                                    ~cross:`stretch
+                                    ~orientation:(reactive (fun narrow ->
+                                      if narrow then `vertical else `horizontal) narrow)
+                                    ?on_frame:measure_width
+                                    [ row ~gap:4 ~grow:1. ~min_width:0 ~cross:`start
+                                        [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
+                                        ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b ]
                                     ; row ~key:("br-" ^ key)
                                         ~style_class:"ls-block-right"
-                                        ~min_height:24 ~gap:4 ~cross:`center
+                                        ~min_height:24 ~min_width:0 ~shrink:0. ~gap:4 ~cross:`start
                                         ~data_attrs:
                                           [ ( "style"
                                             , "flex-shrink:0;\
