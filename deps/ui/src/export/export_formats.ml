@@ -95,7 +95,15 @@ let items_of_content ~indent_unit content =
   in
   let go (items, cur) line =
     if Str_util.trim line = "" then
-      (items, Option.map end_current cur)
+      (match cur with
+       | Some p ->
+           let p =
+             match p.p_current_footnote with
+             | Some _ -> end_footnote p
+             | None -> p
+           in
+           (items, Some { p with p_current = "" :: p.p_current })
+       | None -> (items, cur))
     else
       let n = String.length line in
       let rec lvl i k =
@@ -887,6 +895,16 @@ let add_html_footnote b name first lines =
   esc_text b name;
   Buffer.add_string b "↩</sup></div>"
 
+let rtrim line =
+  let len = String.length line in
+  let rec last i =
+    if i >= 0 && (line.[i] = ' ' || line.[i] = '\t' || line.[i] = '\r') then
+      last (i - 1)
+    else i
+  in
+  let stop = last (len - 1) in
+  String.sub line 0 (stop + 1)
+
 let fence_marker line =
   let line = Str_util.trim line in
   let len = String.length line in
@@ -927,18 +945,36 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
          else begin
            Buffer.add_string b "<li>";
            Buffer.add_string b inline;
+           let part_count = List.length n.parts in
            let in_fence = ref (fence_marker n.text) in
-           List.iter
-             (function
+           List.iteri
+             (fun part_index part ->
+               match part with
                | Paragraph_part lines ->
                    Buffer.add_string b "<p>";
+                   let pending_breaks = ref 0 in
+                   let seen_text = ref false in
                    List.iter
                      (fun line ->
-                       if !in_fence then esc_text b line
-                       else Buffer.add_string b (inline_html line);
-                       Buffer.add_string b "<br/>";
+                       if line = "" then incr pending_breaks
+                       else begin
+                         if !seen_text then Buffer.add_string b "<br/>";
+                         for _ = 1 to !pending_breaks do
+                           Buffer.add_string b "<br/>"
+                         done;
+                         pending_breaks := 0;
+                         seen_text := true;
+                         if !in_fence then esc_text b (rtrim line)
+                         else Buffer.add_string b (inline_html (rtrim line))
+                       end;
                        if fence_marker line then in_fence := not !in_fence)
                      lines;
+                   if part_index + 1 < part_count then begin
+                     if !seen_text then Buffer.add_string b "<br/>";
+                     for _ = 1 to !pending_breaks do
+                       Buffer.add_string b "<br/>"
+                     done
+                   end;
                    Buffer.add_string b "</p>"
                | Footnote_part (name, first, lines) ->
                    add_html_footnote b name first lines)
