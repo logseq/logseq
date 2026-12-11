@@ -315,6 +315,11 @@ let dialog ?key ?(gap=16) ?(padding=24) ?padding_horizontal ?padding_vertical
     ?(width=dialog_width) ?(content_sized=false) ?style_class ?data_attrs
     ?text ?description ?on_dismiss children : t =
  Lui_elements.custom (fun ctx parent ->
+  let attrs = Option.value data_attrs ~default:[] in
+  let data_attrs =
+    if Option.is_some on_dismiss && not (List.mem_assoc "data-dismiss-on-backdrop" attrs) then
+      Some (("data-dismiss-on-backdrop", "true") :: attrs)
+    else data_attrs in
   let element = with_props
     (List.filter_map Fun.id
           [ Option.map Prop.padding_top padding_top
