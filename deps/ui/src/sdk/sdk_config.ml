@@ -66,8 +66,8 @@ let effective_config graph =
 
 let start_of_week config =
   match config with
-  | Wire.Map _ ->
-      (match Wire.get config "start-of-week" with
+  | Wire.Map entries ->
+      (match List.assoc_opt (Wire.Keyword "start-of-week") entries with
        | None -> 6
        | Some (Wire.Int day) when day>=0 && day<=6 -> day
        | Some _ -> invalid_arg "Graph start-of-week must be an integer between zero and six")
