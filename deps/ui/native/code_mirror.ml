@@ -86,6 +86,6 @@ let open_lang_picker uuid =
         ~languages:(languages ()) ~on_choose:(pick_lang uuid)
   | None -> ()
 
-(* file route: no native CodeMirror — the plain textarea stays the editor
-   (its on_input already persists via file_view's debounced save) *)
-let attach_file_editor ~on_change:_ () = fun () -> ()
+(* file route: CM5 is web-only; logseq-codemirror owns the native editor
+   surface and its blur submit contract. *)
+let attach_file_editor ~on_change:_ ~on_commit:_ () = fun () -> ()

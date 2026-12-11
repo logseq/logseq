@@ -2,33 +2,46 @@
    graph file in a code editor (the settings "Edit config.edn" /
    "Edit custom.css" links land here).
 
-   Content loads via thread-api/get-file-content; edits write back
-   through the raw file/path transact (debounced like cljs
-   set-file-content). The editor surface is the same vendored
-   CodeMirror 5 the code blocks use (mount_file — no block wiring). *)
+   Content loads via thread-api/get-file-content. Like master's file-route
+   CodeMirror, typing only updates the draft; the file is validated and
+   written when the editor commits on blur or Escape. *)
 
 open Lui_elements
 
+let valid_file_content path content =
+  if path <> Sdk_config.config_path then true
+  else
+    match Sdk_config.validate_config_content content with
+    | _ -> true
+    | exception (Edn.Parse_error _ | Invalid_argument _ | Sdk_config.Config_duplicate_key _ | Sdk_config.Config_schema_error _ as error) ->
+        Sdk_config.report_config_error error;
+        false
+
 (* cljs set-file-content / config write shape: the file entity needs
    block/uuid + timestamps to pass transact validation *)
-let save repo path content =
-  let now_ms = Int64.of_float (Js.Date.now ()) in
-  ignore
-    (Runtime.invoke "thread-api/transact"
-       [ Wire.String repo
-       ; Wire.Array
-           [ Wire.Map
-               [ (Wire.kw "block/uuid",
-                  Wire.Uuid (Ui_services.env_random_uuid ()))
-               ; (Wire.kw "file/path", Wire.String path)
-               ; (Wire.kw "file/content", Wire.String content)
-               ; (Wire.kw "file/created-at", Wire.Date_ms now_ms)
-               ; (Wire.kw "file/last-modified-at", Wire.Date_ms now_ms) ] ]
-       ; Wire.Nil
-       ; Wire.Nil ]
-     |> Js.Promise.then_ (fun _ ->
-            Sdk_config.note_file_saved repo path content;
-            Js.Promise.resolve ()))
+let save_request repo path content =
+  if not (valid_file_content path content) then None
+  else begin
+    let now_ms = Int64.of_float (Js.Date.now ()) in
+    Some
+      (Runtime.invoke "thread-api/transact"
+         [ Wire.String repo
+         ; Wire.Array
+             [ Wire.Map
+                 [ (Wire.kw "block/uuid",
+                    Wire.Uuid (Ui_services.env_random_uuid ()))
+                 ; (Wire.kw "file/path", Wire.String path)
+                 ; (Wire.kw "file/content", Wire.String content)
+                 ; (Wire.kw "file/created-at", Wire.Date_ms now_ms)
+                 ; (Wire.kw "file/last-modified-at", Wire.Date_ms now_ms) ] ]
+         ; Wire.Nil
+         ; Wire.Nil ]
+       |> Js.Promise.then_ (fun _ ->
+              Sdk_config.note_file_saved repo path content;
+              Js.Promise.resolve ()))
+  end
+
+let save repo path content = ignore (save_request repo path content)
 
 (* util/get-file-ext: text after the last dot *)
 let file_ext path =
@@ -38,14 +51,32 @@ let file_ext path =
 
 let controller ~repo ~path : t =
  Lui_elements.scoped (fun ctx ->
-  let content_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
+  let draft_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let load_st = Signal.state ctx.Lui_ui.ui_scheduler Ui_effect.Loading in
-  let debounced = Ui_services.timers_debounce 500 in
-  (* save is controller-owned: a pending debounced write still lands
-     after the view unmounts *)
-  let on_edit s =
-    if Ui_effect.alive ctx.Lui_ui.ui_scope then
-      debounced (fun () -> save repo path s)
+  let last_saved = ref "" in
+  let last_enqueued = ref "" in
+  let save_serial = ref 0 in
+  let on_edit s = Runtime.signal_set draft_st s in
+  let commit_content content =
+    if content <> !last_enqueued then
+      match save_request repo path content with
+      | None -> ()
+      | Some write ->
+          incr save_serial;
+          let serial = !save_serial in
+          last_enqueued := content;
+          ignore
+            (write
+             |> Js.Promise.then_ (fun _ ->
+                    if serial = !save_serial then last_saved := content;
+                    Js.Promise.resolve ())
+             |> Js.Promise.catch (fun error ->
+                    if serial = !save_serial then last_enqueued := !last_saved;
+                    Ui_services.log_error ("File save failed", error);
+                    Js.Promise.resolve ()))
+  in
+  let commit_current () =
+    commit_content (Signal.get (Signal.value draft_st))
   in
   Ui_effect.task ~scope:ctx.Lui_ui.ui_scope
     (Subs_state.task_of_promise
@@ -54,15 +85,22 @@ let controller ~repo ~path : t =
           (Wire.String path)))
     ~ok:(fun w ->
       (match w with
-       | Wire.String s -> Runtime.signal_set content_st s
+       | Wire.String s ->
+           Runtime.signal_set draft_st s;
+           last_saved := s;
+           last_enqueued := s
        | _ -> ());
       Runtime.signal_set load_st (Ui_effect.Ready ());
       (* flush is deferred (scheduled, not synchronous): the textarea
          mounts on the next tick, so query it after that tick and hand
-         it to CodeMirror once the lazy core chunk lands *)
+         it to CodeMirror once the lazy core chunk lands. On native this
+         attach is a no-op because logseq-codemirror owns the surface. *)
       ignore
         (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 (fun () ->
-             let dispose = Code_mirror.attach_file_editor ~on_change:on_edit () in
+             let dispose =
+               Code_mirror.attach_file_editor ~on_change:on_edit
+                 ~on_commit:commit_content ()
+             in
              Signal.on_dispose ctx.Lui_ui.ui_scope dispose)))
     ~error:(fun e ->
       Runtime.signal_set load_st (Ui_effect.Failed e));
@@ -85,14 +123,11 @@ let controller ~repo ~path : t =
                   ~style_class:"code-editor"
                   ~grow:1.
                   ~data_attrs:[ ("style", "width:100%") ]
-                  [ textarea ~key:"fe" ~style_class:"ls-file-textarea"
-                      ~grow:1.
-                      ~data_attrs:[ ("data-lang", ext) ]
-                      ~text:(Signal.get (Signal.value content_st))
-                      ~on_input:(fun ev ->
-                        match ev with
-                        | s -> on_edit s)
-                      [] ]
+                  [ Logseq_codemirror.file_editor ~key:"fe" ~uuid:path
+                      ~lang:ext
+                      ~value:(Signal.get (Signal.value draft_st))
+                      ~id:"ls-file-editor" ~style_class:"ls-file-textarea"
+                      ~on_input:on_edit ~on_commit:commit_current () ]
               ]
         | Ui_effect.Failed e ->
             row ~key:"ec" ~style_class:"extensions__code" ~grow:1.

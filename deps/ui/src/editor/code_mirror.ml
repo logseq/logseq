@@ -749,7 +749,7 @@ let dispose_file owner =
     | None -> ()
   end
 
-let mount_file ~owner ~on_change textarea =
+let mount_file ~owner ~on_change ~on_commit textarea =
   let lang =
     normalize_lang
       (Option.value (D.el_get_attr textarea "data-lang") ~default:"")
@@ -765,8 +765,15 @@ let mount_file ~owner ~on_change textarea =
         end
     | _ -> ()
   in
+  let commit c =
+    match current_file_instance owner c with
+    | Some _ ->
+        publish c;
+        on_commit (get_value c)
+    | None -> ()
+  in
   let extra_keys =
-    Js.Dict.fromList [ ("Esc", publish) ]
+    Js.Dict.fromList [ ("Esc", commit) ]
   in
   let opts =
     Js.Dict.fromList
@@ -793,7 +800,7 @@ let mount_file ~owner ~on_change textarea =
       | Some st ->
           st.composition_live <- false;
           cancel_composition st;
-          publish c
+          commit c
       | None -> ());
   on_dom_event c "keydown" (fun c ev ->
       match current_file_instance owner c with
@@ -836,22 +843,22 @@ let mount_file ~owner ~on_change textarea =
                 Js.Promise.resolve ()))
   | None -> ()
 
-let mount_file_async ~owner ~on_change el =
+let mount_file_async ~owner ~on_change ~on_commit el =
   ignore
     (ensure_core ()
      |> Js.Promise.then_ (fun () ->
             if owner.file_live && D.el_is_connected el then
-              mount_file ~owner ~on_change el;
+              mount_file ~owner ~on_change ~on_commit el;
             Js.Promise.resolve ()))
 
 (* file_view calls this after the flush that mounts its textarea;
-   native has no CodeMirror so its twin is a no-op *)
-let attach_file_editor ~on_change () =
+   native has no CM5 adapter so its twin is a no-op *)
+let attach_file_editor ~on_change ~on_commit () =
   Option.iter dispose_file !file_instance;
   let owner = { file_live = true; file_editor = None } in
   file_instance := Some owner;
   (match D.el_query D.document_el ".ls-file-page .code-editor textarea" with
-   | Some el -> mount_file_async ~owner ~on_change el
+   | Some el -> mount_file_async ~owner ~on_change ~on_commit el
    | None -> ());
   fun () -> dispose_file owner
 

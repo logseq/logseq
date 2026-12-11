@@ -3596,21 +3596,22 @@ let () =
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
-  let capture_closing = ref false in
-  let close_window () =
-    if not capture_window then quit := true
-    else if not !capture_closing then begin
-      capture_closing := true;
+  let quit_preparing = ref false in
+  let request_quit () =
+    if not !quit_preparing then begin
+      quit_preparing := true;
       Host.enqueue (fun () ->
         ignore
           (Native_embed.prepare_window_close ()
            |> Js.Promise.then_ (fun () -> quit := true; Js.Promise.resolve ())
            |> Js.Promise.catch (fun error ->
-                capture_closing := false;
-                warn "Quick capture close failed: %s" (Printexc.to_string error);
-                if not (Dialogs_state.is_open "quick-add") then
-                  Dialogs_state.open_ "quick-add";
-                Toast.error (I18n.t "ui/save-changes-error");
+                quit_preparing := false;
+                warn "Window close preparation failed: %s" (Printexc.to_string error);
+                if capture_window then begin
+                  if not (Dialogs_state.is_open "quick-add") then
+                    Dialogs_state.open_ "quick-add";
+                  Toast.error (I18n.t "ui/save-changes-error")
+                end;
                 Js.Promise.resolve ())))
     end
   in
@@ -3805,7 +3806,7 @@ let () =
       Dom_ext.note_active_node id;
       focused_text_input id
     | Ime_rect r -> set_ime_rect r
-    | Quit -> close_window ()
+    | Quit -> request_quit ()
   and apply_actions acts = List.iter apply_action acts
   and push_titlebar_insets () =
     (* Re-apply every call: AppKit resets traffic lights on layout.
@@ -5392,7 +5393,7 @@ let () =
            && (Ui.ime ui).Lui_ime.marked_text = ""
            && not (Keyboard_capture.active ()) ->
         on_component_input ();
-        close_window ();
+        request_quit ();
         []
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
@@ -5868,7 +5869,7 @@ let () =
             | converted, _ -> converted
         in
         let input =
-          if Atomic.get renderer_reload_pending then
+          if Atomic.get renderer_reload_pending || !quit_preparing then
             match input with
             | Some (Input.Move _ | Input.Button_down _ | Input.Button_up _
                    | Input.Wheel _ | Input.Wheel_mods _ | Input.Key_down _
@@ -7591,7 +7592,7 @@ let () =
     if capture_window then begin
       let opened = Dialogs_state.is_open "quick-add" in
       if opened then capture_dialog_seen := true
-      else if !capture_dialog_seen then close_window ();
+      else if !capture_dialog_seen then request_quit ();
       if not !capture_visible &&
          (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
       then begin
