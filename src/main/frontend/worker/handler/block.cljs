@@ -44,10 +44,6 @@
       :else
       nil)))
 
-(defn- block-has-children?
-  [db block-id]
-  (some? (first (d/datoms db :avet :block/parent block-id))))
-
 (def ^:private canonical-block-excluded-attrs
   #{:block/children
     :block/properties
@@ -95,6 +91,30 @@
   [db eid attr]
   (when-let [datom (first (d/datoms db :eavt eid attr))]
     (:v datom)))
+
+(defn- hidden-membership-child?
+  "Property-value and closed-value blocks are parented to their owner but are
+   not outline children. Same filter as :block/_parent and membership-row."
+  [db child-id]
+  (or (some? (eavt-scalar db child-id :logseq.property/created-from-property))
+      (some? (eavt-scalar db child-id :block/closed-value-property))))
+
+(defn- block-has-children?
+  [db block-id]
+  (boolean
+   (some (fn [{:keys [e]}]
+           (not (hidden-membership-child? db e)))
+         (d/datoms db :avet :block/parent block-id))))
+
+(defn- block-has-property-value-children?
+  "Parented property-value / closed-value blocks. Outline-only has-children?
+   ignores these, but Backspace merge still needs them so it does not drop
+   Text/URL/query values when joining across a parent boundary."
+  [db block-id]
+  (boolean
+   (some (fn [{:keys [e]}]
+           (hidden-membership-child? db e))
+         (d/datoms db :avet :block/parent block-id))))
 
 (defn- block-revision
   [db eid]
@@ -636,7 +656,9 @@
                    (assoc :block.temp/refs-count (common-initial-data/get-block-refs-count db (:db/id block)))
                    (not include-property-block?)
                    (assoc :block.temp/has-children?
-                          (block-has-children? db (:db/id block))))]
+                          (block-has-children? db (:db/id block))
+                          :block.temp/has-property-value-children?
+                          (block-has-property-value-children? db (:db/id block))))]
       (cond-> {:block block'}
         children?
         (assoc :children children')))))

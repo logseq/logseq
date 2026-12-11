@@ -214,6 +214,10 @@
   (boolean (or (seq (worker-children block))
                (:block.temp/has-children? block))))
 
+(defn- worker-has-property-value-children?
+  [block]
+  (boolean (:block.temp/has-property-value-children? block)))
+
 (defn- block-with-worker-children
   [block result]
   (if-let [loaded-block (some-> result worker-block-with-children)]
@@ -230,7 +234,8 @@
        (not (comments-model/protected-comment-block? source-block))
        (not (comments-model/protected-comment-block? target-block))
        (or (= (block-parent-id source-block) (block-parent-id target-block))
-           (not (worker-has-children? source-block)))))
+           (not (or (worker-has-children? source-block)
+                    (worker-has-property-value-children? source-block))))))
 
 (declare save-block-aux! save-current-block! <left-sibling-or-parent escape-editing)
 

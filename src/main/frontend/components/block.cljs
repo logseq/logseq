@@ -2507,7 +2507,11 @@
                      (when (and (state/developer-mode?) (.-metaKey event))
                        (js/console.debug "[block config]==" config)))}
         [:span {:class (if (or (and control-show? (or collapsed? collapsable?))
-                               (and collapsed? (or order-list? config/publishing? (util/mobile?))))
+                               (and collapsed? (or order-list? config/publishing? (util/mobile?)))
+                               ;; Query results are not outline children, so
+                               ;; haschild stays false; mobile still needs a
+                               ;; visible control to collapse an expanded query.
+                               (and fold-button-right? collapsable? (:logseq.property/query block)))
                          "control-show cursor-pointer"
                          "control-hide")}
          (ui/rotating-arrow collapsed?)]])
