@@ -1014,7 +1014,7 @@ let choices_pane_view m hover : t =
       in
       let uuid = Option.get (D.entity_uuid_of choice) in
       row ~gap:0 ~cross:`center ~data_attrs:["data-choice-id", uuid; "data-choice-list", list_id]
-        [ Ui_components.icon_button ~icon:(`app "grip-vertical") ~variant:`ghost ~size:`sm
+        [ Ui_components.icon_button ~icon:(`app "grip-vertical") ~variant:`ghost ~size:`sm ~width:28
             ~label:(I18n.t "property/drag-to-reorder") ~on_pointer_down:(drag uuid)
             ~disabled:(Ui_services.env_publishing ()) []
         ; icon_control ~on_chosen:change_icon hover ~label:(I18n.t "property/set-icon") icon
