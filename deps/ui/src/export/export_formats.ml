@@ -640,25 +640,61 @@ let parse_date_token token =
   | _ -> None
 
 let parse_time_token token =
-  match String.split_on_char ':' token with
-  | [ hour; minute ] when digit_string hour && digit_string minute ->
-      Some (int_of_string hour, int_of_string minute)
-  | _ -> None
+  try
+    Scanf.sscanf token "%d:%d" (fun hour minute -> Some (hour, minute))
+  with _ -> None
+
+let parse_repetition_token token =
+  let len = String.length token in
+  if len < 2 || (token.[0] <> '+' && token.[0] <> '.') then None
+  else begin
+    let kind, start =
+      if token.[1] <> '+' then ("+", 1)
+      else if token.[0] = '+' then ("++", 2)
+      else (".", 2)
+    in
+    if start >= len || not (digit_string (String.make 1 token.[start])) then
+      None
+    else begin
+      let rec digits_stop j =
+        if j < len && token.[j] >= '0' && token.[j] <= '9' then
+          digits_stop (j + 1)
+        else j
+      in
+      let stop = digits_stop start in
+      if stop < len then
+        let n = int_of_string (String.sub token start (stop - start)) in
+        let duration = token.[stop] in
+        if List.mem duration [ 'h'; 'd'; 'w'; 'm'; 'y' ] then
+          Some (Printf.sprintf "%s%d%c" kind n duration)
+        else None
+      else None
+    end
+  end
 
 let normalize_timestamp_body body =
   match split_words body with
-  | date_token :: wday :: rest -> (
+  | date_token :: wday :: rest
+    when String.for_all
+           (fun c ->
+             (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+           wday -> (
       match parse_date_token date_token with
       | Some (year, month, day) -> (
-          let time, repetition =
-            match rest with
-            | time_token :: repetition when String.contains time_token ':' ->
-                (parse_time_token time_token, repetition)
-            | _ -> (None, rest)
-          in
-          match time, rest with
-          | None, time_token :: _ when String.contains time_token ':' -> None
+          match rest with
+          | _ :: _ :: _ :: _ -> None
           | _ ->
+              let time, repetition =
+                match rest with
+                | [] -> (None, None)
+                | [ token ] ->
+                    if token <> "" && (token.[0] = '+' || token.[0] = '.') then
+                      (None, parse_repetition_token token)
+                    else (parse_time_token token, None)
+                | [ time_token; repetition_token ] ->
+                    (parse_time_token time_token, parse_repetition_token repetition_token)
+                | _ -> (None, None)
+              in
               let time =
                 match time with
                 | Some (hour, minute) -> Printf.sprintf " %02d:%02d" hour minute
@@ -666,8 +702,8 @@ let normalize_timestamp_body body =
               in
               let repetition =
                 match repetition with
-                | [] -> ""
-                | parts -> " " ^ String.concat " " parts
+                | Some repetition -> " " ^ repetition
+                | None -> ""
               in
               Some
                 (Printf.sprintf "%d-%02d-%02d %s%s%s" year month day wday
