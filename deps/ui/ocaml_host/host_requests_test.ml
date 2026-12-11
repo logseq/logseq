@@ -7606,13 +7606,27 @@ let () =
               expect "Native keystroke filter does not own keyboard recording"
                 (Keyboard_capture.active () && count_class "shortcut-filter-popover" = 1);
               let key name primary =
+                let target =
+                  match
+                    List.find_opt
+                      (fun id -> has_class id "shortcut-filter-popover")
+                      (Lui_store.preorder store)
+                  with
+                  | Some id ->
+                      [
+                        ("nodeId", Js.Json.JNumber (float_of_int id));
+                        ("target", Native_embed.ext_snapshot (Lui_app.runtime app) id);
+                      ]
+                  | None -> []
+                in
                 Platform.emit_event "keydown"
                   (Js.Json.JObject
-                     [
-                       ("key", Js.Json.JString name);
-                       ("metaKey", Js.Json.JBoolean (primary && Ui_services.env_is_mac ()));
-                       ("ctrlKey", Js.Json.JBoolean (primary && not (Ui_services.env_is_mac ())));
-                     ])
+                     (target
+                      @ [
+                          ("key", Js.Json.JString name);
+                          ("metaKey", Js.Json.JBoolean (primary && Ui_services.env_is_mac ()));
+                          ("ctrlKey", Js.Json.JBoolean (primary && not (Ui_services.env_is_mac ())));
+                        ]))
               in
               let before_empty_dismissal = Gc.allocated_bytes () in
               key "Escape" false;
@@ -14346,6 +14360,7 @@ let () = with_test_entry (fun () ->
       | "thread-api/get-render-snapshots" -> map []
       | "thread-api/get-display-properties" ->
           Wire.Map [Wire.Keyword "full-properties", Wire.List []]
+      | "thread-api/get-class-properties" | "thread-api/get-bidirectional-properties" -> Wire.Array []
       | _ -> failwith ("Unexpected class-membership request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
@@ -14751,7 +14766,8 @@ let () = with_test_entry (fun () ->
         let glyphs name=List.filter_map (fun id ->
           if Lui_store.kind store id="icon" then
             Option.map (fun name -> id,name) (Lui_store.string_prop store id "name")
-          else if Lui_store.ext_id store id=Some "logseq-em-emoji" then
+          else if Lui_store.ext_id store id=Some "logseq-em-emoji"
+               || Lui_store.string_prop store id "style-class"=Some "ui__icon" then
             Option.map (fun text -> id,"emoji:"^text) (Lui_store.string_prop store id "text")
           else None) (subtree (root name)) in
         List.iter (fun (label,wire,search_icons,recent_icons,tree_icons,library_icons,color) ->
