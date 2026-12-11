@@ -11,6 +11,7 @@ let reconnect_jitter_ms = 250
 let ws_stale_kill_interval_ms = 60_000
 let ws_stale_timeout_ms = 600_000
 let journal_response_timeout_ms = 120_000
+let ws_connect_timeout_ms = 60_000
 
 let fail_fast = Sync_util.fail_fast
 
@@ -298,6 +299,10 @@ and close_stale_ws_loop ?(response_timeout_ms = journal_response_timeout_ms)
               let now = Time.monotonic_now () in
               let stale_ms = Time.diff_monotonic_ms !(client.last_ws_message_ts) now in
               match !(client.pending_journal_request) with
+              | _ when state = 0 && stale_ms >= float_of_int ws_connect_timeout_ms ->
+                  Worker_log.warn "db-sync/ws-connect-timeout"
+                    [ "repo", client.repo; "stale-ms", string_of_float stale_ms ];
+                  Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
               | Some request
                 when state < 2
                      && Time.diff_monotonic_ms request.sent_at now >= float_of_int response_timeout_ms ->
@@ -430,17 +435,28 @@ and connect repo (client : Sync_state.client) (url : string)
           else begin
             (* Resolve durable coverage before the socket can request a pull. *)
             Sync_replay.recover_journal_cursor repo client;
+            touch_last_ws_message client;
             Sync_state.note_journal_request client Hello;
-            !websocket_connect_fn ~url:(Sync_transport.append_token url (Some token')) ~on_event
-            >>= fun ws ->
-            let endpoint = Sync_state.Real_ws ws in
-            Sync_state.with_graph_access (fun () ->
-                if is_current () then begin
-                  client.ws <- Some endpoint;
-                  close_stale_ws_loop client endpoint url;
-                  Db_worker_effect.pure client
-                end
-                else Sync_state.ws_endpoint_close endpoint >>= fun () -> Db_worker_effect.pure client)
+            Db_worker_effect.catch
+              (Db_worker_effect.pure () >>= fun () ->
+               !websocket_connect_fn ~url:(Sync_transport.append_token url (Some token')) ~on_event
+               >>= fun ws ->
+               let endpoint = Sync_state.Real_ws ws in
+               Sync_state.with_graph_access (fun () ->
+                   if is_current () then begin
+                     client.ws <- Some endpoint;
+                     close_stale_ws_loop client endpoint url;
+                     Db_worker_effect.pure client
+                   end
+                   else Sync_state.ws_endpoint_close endpoint >>= fun () -> Db_worker_effect.pure client))
+              (fun error ->
+                 Sync_state.with_graph_access (fun () ->
+                     if is_current () && client_is_active client then begin
+                       Worker_log.warn "db-sync/ws-connect-failed"
+                         [ "repo", repo; "error", Printexc.to_string error ];
+                       connection_closed client url "connect-failed"
+                     end);
+                 Db_worker_effect.pure client)
           end)
 
 let stop_current () =
@@ -496,7 +512,9 @@ let start repo : unit Db_worker_effect.t =
           ; "base", base; "reason", "client-op-not-ready" ];
         Db_worker_effect.pure ()
       end
-      else if Some start_target = !start_inflight_target then
+      else
+      let () = Option.iter (Sync_assets.resume_pending_snapshot_assets repo) graph_id' in
+      if Some start_target = !start_inflight_target then
         Db_worker_effect.pure ()
       else if active_client_for current repo graph_id' then (
         broadcast_rtc_state current;
@@ -578,7 +596,10 @@ let request_asset_download repo asset_uuid =
   Sync_apply.request_asset_download repo asset_uuid
 
 let download_missing_assets repo graph_id =
-  Sync_assets.download_missing_remote_assets repo graph_id
+  if Sync_platform.desktop_owner () then begin
+    Sync_assets.resume_pending_snapshot_assets repo graph_id;
+    Db_worker_effect.pure Wire.Nil
+  end else Sync_assets.download_missing_remote_assets repo graph_id
 
 let retry_asset_upload repo : unit Db_worker_effect.t =
   (match current_client repo with

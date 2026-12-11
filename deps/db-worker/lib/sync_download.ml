@@ -54,6 +54,7 @@ type import_state =
   ; graph_id : string
   ; import_id : string
   ; mutable rows_db : Sqlite.db option
+  ; mutable rows_opening : Sqlite.db Db_worker_effect.t option
   ; repo : string
   ; total_datoms : int option
   }
@@ -84,11 +85,10 @@ let is_stale_import (e : exn) : bool =
   | _ -> false
 
 let close_import_rows_db repo rows_db : unit Db_worker_effect.t =
-  (* cljs close-import-state!: try/catch around close, p/catch around
-     remove-storage-pool! *)
-  (match rows_db with
-   | Some db -> (try Sqlite.close db with _ -> ())
-   | None -> ());
+  Option.iter (fun db ->
+      try Sqlite.close db with error ->
+        Worker_log.warn "db-sync/close-import-db-failed"
+          [ "error", Printexc.to_string error ]) rows_db;
   if Sqlite.pooled_runtime () then
     (* the rows file lives inside the download-import pool —
        remove-storage-pool! drops the whole pool *)
@@ -101,22 +101,27 @@ let close_import_rows_db repo rows_db : unit Db_worker_effect.t =
     if exists then File_sys.remove path else Db_worker_effect.pure ()
 
 let close_import_state (state : import_state) =
-  close_import_rows_db state.repo state.rows_db
+  (match state.rows_opening with
+   | Some opening ->
+       Db_worker_effect.catch
+         (opening >>= fun db -> Db_worker_effect.pure (Some db))
+         (fun _ -> Db_worker_effect.pure None)
+   | None -> Db_worker_effect.pure state.rows_db)
+  >>= fun rows_db ->
+  close_import_rows_db state.repo rows_db
 
 let close_import_state_for_repo repo : unit Db_worker_effect.t =
   match !import_state with
   | Some state when state.repo = repo ->
-      close_import_state state >>= fun () ->
       import_state := None;
-      Db_worker_effect.pure ()
+      close_import_state state
   | _ -> Db_worker_effect.pure ()
 
 let clear_import_state import_id : unit Db_worker_effect.t =
   match !import_state with
   | Some state when state.import_id = import_id ->
-      close_import_state state >>= fun () ->
       import_state := None;
-      Db_worker_effect.pure ()
+      close_import_state state
   | _ -> Db_worker_effect.pure ()
 
 (* ---------- rows sqlite (temp kvs for streamed snapshot rows) ---------- *)
@@ -276,7 +281,8 @@ let snapshot_import_batch_size = 10000
 
 let missing_snapshot_root = Failure "snapshot is missing its DataScript root"
 
-let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms rows_db
+let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms
+    ?(check_current = fun () -> ()) rows_db
     : unit Db_worker_effect.t =
   let source_conn =
     match Common_sqlite.restore_storage_conn (Graph_store.storage rows_db) with
@@ -286,7 +292,7 @@ let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms rows
   let remaining = ref (snapshot_datoms_in_import_order source_conn) in
   let done_task, done_resolver = Db_worker_effect.wait () in
   let rec step imported_datoms =
-    match !remaining with
+    match check_current (); !remaining with
     | [] -> Db_worker_effect.wakeup done_resolver ()
     | _ ->
         let rec take acc rem n =
@@ -307,6 +313,7 @@ let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms rows
            Db_worker_effect.sleep 0.)
           (fun () -> step imported_datoms)
           (fun e -> Db_worker_effect.reject done_resolver e)
+    | exception error -> Db_worker_effect.reject done_resolver error
   in
   step 0;
   done_task
@@ -409,6 +416,7 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms ()
      in
      (match !import_state with
       | Some state ->
+          import_state := None;
           close_import_state state >>= fun () -> close_db_f state.repo
       | None -> Db_worker_effect.pure ())
      >>= fun () ->
@@ -431,6 +439,7 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms ()
              ; graph_id
              ; import_id
              ; rows_db = None
+             ; rows_opening = None
              ; repo
              ; total_datoms };
          Db_worker_effect.pure
@@ -448,11 +457,20 @@ let import_rows_chunk (rows : (int * string * string option) list)
      (match state.rows_db with
       | Some _ -> Db_worker_effect.pure ()
       | None ->
-          create_import_rows_db state.repo >>= fun rows_db ->
-          (match !import_state with
-           | Some s when s.import_id = import_id ->
-               s.rows_db <- Some rows_db
-           | _ -> ());
+          let opening =
+            match state.rows_opening with
+            | Some opening -> opening
+            | None ->
+                let opening = Db_worker_effect.pure () >>= fun () ->
+                  create_import_rows_db state.repo
+                in
+                state.rows_opening <- Some opening;
+                opening
+          in
+          opening >>= fun rows_db ->
+          let state = import_state_of "" graph_id import_id in
+          state.rows_db <- Some rows_db;
+          state.rows_opening <- None;
           Db_worker_effect.pure ())
      >>= fun () ->
      let state = import_state_of "" graph_id import_id in
@@ -474,10 +492,30 @@ let import_rows_chunk (rows : (int * string * string option) list)
 let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t =
   Db_worker_effect.catch
     (let state = import_state_of repo graph_id import_id in
-     (match state.rows_db with
+     let check_current () = ignore (import_state_of repo graph_id import_id) in
+     (match state.rows_opening with
+      | Some opening -> opening >>= fun rows_db -> Db_worker_effect.pure (Some rows_db)
+      | None -> Db_worker_effect.pure state.rows_db)
+     >>= fun rows_db ->
+     check_current ();
+     (match rows_db with
       | Some rows_db ->
-          replay_imported_rows ~conn:state.conn ~graph_id ~graph_e2ee:state.graph_e2ee
-            ~aes_key:state.aes_key ?total_datoms:state.total_datoms rows_db
+          let flags = Db_tx.flags_of state.conn in
+          let skip_store = flags.skip_store in
+          flags.skip_store <- true;
+          Db_worker_effect.finally
+            (Db_worker_effect.pure () >>= fun () ->
+             replay_imported_rows ~conn:state.conn ~graph_id ~graph_e2ee:state.graph_e2ee
+               ~aes_key:state.aes_key ?total_datoms:state.total_datoms ~check_current rows_db
+             >>= fun () ->
+             check_current ();
+             (match Datascript.storage (Conn.db state.conn) with
+              | Some storage ->
+                  ignore (Datascript.reset_schema state.conn (Datascript.schema (Conn.db state.conn)));
+                  Datascript.store_tail storage []
+              | None -> ());
+             Db_worker_effect.pure ())
+            (fun () -> flags.skip_store <- skip_store; Db_worker_effect.pure ())
       | None -> Db_worker_effect.pure ())
      >>= fun () ->
      (* cljs graph validate reuses the live conn (create-or-open-db
@@ -939,6 +977,10 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
               complete_datoms_import ~save_cursor:false repo graph_id remote_tx
           | None -> Db_worker_effect.error missing_snapshot_root)
          >>= fun () ->
+         if Sync_platform.desktop_owner () then
+           Sync_state.with_graph_access (fun () ->
+               Sync_client_op.mark_snapshot_assets_pending repo graph_id;
+               Sync_assets.resume_pending_snapshot_assets repo graph_id);
          rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"

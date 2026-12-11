@@ -42,19 +42,22 @@ let get_matched_ids (content : string) : string list =
 
 (* block-content-refs — ref block ids from title content *)
 let block_content_refs (db : db) (block : entity) : entity_id list =
-  let content =
-    match Ldb.string_value block "block/raw-title" with
-    | Some s -> Some s
-    | None -> Ldb.string_value block "block/title"
-  in
-  match content with
-  | Some c ->
-      get_matched_ids c
-      |> List.filter_map (fun id ->
-          Option.map
-            (fun (e : entity) -> e.id)
-            (entity db (Lookup_ref ("block/uuid", Uuid id))))
-  | None -> []
+  match Ldb.value block "logseq.property.node/display-type" with
+  | Some (Keyword ("code" | "math")) -> []
+  | _ ->
+      let content =
+        match Ldb.string_value block "block/raw-title" with
+        | Some s -> Some s
+        | None -> Ldb.string_value block "block/title"
+      in
+      match content with
+      | Some c ->
+          get_matched_ids c
+          |> List.filter_map (fun id ->
+              Option.map
+                (fun (e : entity) -> e.id)
+                (entity db (Lookup_ref ("block/uuid", Uuid id))))
+      | None -> []
 
 (* get-journal-day-from-long — journal entity for an epoch-ms value *)
 let get_journal_day_from_long (db : db) (v : value) : entity_id option =

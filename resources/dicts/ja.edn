@@ -1863,7 +1863,6 @@
  :sync/download-error "グラフをダウンロードできませんでした。詳細はログを確認してください。"
  :sync/downloading "ダウンロード中..."
  :sync/downloading-graph "{1}をダウンロード中..."
- :sync/failed-local-changes-warning "一部のローカル変更を同期できませんでした。復旧データはこのデバイスに保存されています。"
  :sync/graph-count-exceed-limit "グラフ数が上限を超えています"
  :sync/invitation-sent "招待を送信しました"
  :sync/last-synced-time-label "最終同期日時：{1}"
@@ -1897,8 +1896,10 @@
  :sync.personal-access-token/expiration "有効期限"
  :sync.personal-access-token/graph "グラフ"
  :sync.personal-access-token/no-graphs "同期されたグラフがありません。"
+ :sync.personal-access-token/no-owned-graphs "所有している同期グラフがありません。"
  :sync.personal-access-token/permission "権限"
  :sync.personal-access-token/request-error "パーソナルアクセストークンのリクエストに失敗しました。もう一度お試しください。"
+ :sync.personal-access-token/retry-list "トークンの読み込みを再試行"
  :sync.personal-access-token/revoke "取り消し"
  :sync.personal-access-token/revoke-confirm "このパーソナルアクセストークンを取り消しますか？この操作は元に戻せません。"
 

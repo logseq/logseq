@@ -526,6 +526,59 @@ let test_pending_save_order (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_fast_switch_waits_for_submitted_text (h : host) =
+  let* () = settle h 40 in
+  stage_page h [Test_check.block "b1" "old"; Test_check.block "b2" "second"];
+  set_editing ~uuid:"b1" ~buffer:"first edit" ~caret:10 ~base:"old";
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let release = ref None in
+  let submitted = ref [] in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
+      match name, args with
+      | "thread-api/apply-outliner-ops", [_; W.Array operations; _]
+        when List.exists (fun op -> op_name op = "save-block") operations ->
+          submitted := !submitted @ operations;
+          if List.exists (wire_has "first edit") operations then
+            Js.Promise.make (fun ~resolve ~reject:_ ->
+                release := Some (fun () ->
+                    ignore (let* result = worker.Worker_client.invoke_fn name args in
+                      resolve result [@u];
+                      Js.Promise.resolve ())))
+          else worker.Worker_client.invoke_fn name args
+      | _ -> worker.Worker_client.invoke_fn name args) };
+  let first = A.commit_result "b1" "first edit" in
+  let rec wait_for_submit remaining =
+    if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
+    else let* () = h.wait_ms 10 in wait_for_submit (remaining - 1)
+  in
+  let* () = wait_for_submit 40 in
+  set_editing ~uuid:"b2" ~buffer:"edit on second" ~caret:14 ~base:"second";
+  let second = A.commit_result "b2" "edit on second" in
+  set_editing ~uuid:"b1" ~buffer:"latest edit" ~caret:11 ~base:"first edit";
+  let latest = A.commit_result "b1" "latest edit" in
+  let undo = Ops.undo () in
+  let* () = h.wait_ms 20 in
+  S.prune_overrides ["b1"];
+  check "an older render delta preserves the latest submitted title"
+    (S.title_for "b1" "old" = "latest edit");
+  check "later block edits wait for the older worker write"
+    (List.length !submitted = 1);
+  check "undo waits for accepted edits"
+    (not (List.mem "thread-api/undo-redo-undo" !calls));
+  Option.iter (fun finish -> finish ()) !release;
+  let* () = first in
+  let* () = second in
+  let* () = latest in
+  let* () = undo in
+  check "the database receives the latest title after the earlier edit"
+    (match !submitted with
+     | [a; b; c] -> wire_has "first edit" a && wire_has "edit on second" b && wire_has "latest edit" c
+     | _ -> false);
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_suggestion_selection_commits_pending_save (h : host) =
   let* () = settle h 40 in
   let source = "前缀 [图谱别名]([[Project Atlas]])" in
@@ -4313,6 +4366,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in
   let* () = test_pending_save_order h in
+  let* () = test_fast_switch_waits_for_submitted_text h in
   let* () = test_suggestion_selection_commits_pending_save h in
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in

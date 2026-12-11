@@ -10,7 +10,7 @@ type t =
   | Server of Server_command.action
   | Sync of Sync.action
   | Auth of Auth_command.action
-  | Agent of Agent.action
+  | Bot of Bot.action
   | Doctor of Doctor.action
   | Debug of Debug.action
   | Skill of Skill.action

@@ -734,24 +734,18 @@ let remote_asset_download_candidates db : (string * string) list =
          | ( [ _; Result_value (Uuid asset_uuid)
              ; Result_value (String asset_type) ]
            , Some eid ) ->
-             (match entity db (Entity_id eid) with
-              | Some ent ->
-                  let external_url =
-                    match
-                      Ldb.value ent "logseq.property.asset/external-url"
-                    with
-                    | Some (String s) -> s
-                    | _ -> ""
-                  in
-                  if external_url = "" then
-                    Some (asset_uuid, asset_type)
-                  else None
-              | None -> None)
+             let external_url =
+               datoms db Eavt ~e:eid ~a:"logseq.property.asset/external-url" ()
+               |> Seq.exists (fun datom -> match datom.v with
+                    | String url -> url <> ""
+                    | _ -> false)
+             in
+             if external_url then None else Some (asset_uuid, asset_type)
          | _ -> None)
   |> List.sort (fun (a, _) (b, _) -> compare a b)
 
 (* download-remote-assets-if-missing! *)
-let download_remote_assets_if_missing_impl repo graph_id candidates :
+let download_asset_batch ~parallelism repo graph_id candidates :
     Wire.t Db_worker_effect.t =
   (* cljs: filter -> distinct -> (sort-by (juxt uuid type)) —
      distinct preserves first-occurrence order, sort is stable *)
@@ -788,7 +782,7 @@ let download_remote_assets_if_missing_impl repo graph_id candidates :
         >>= worker
     | None -> Db_worker_effect.pure ()
   in
-  let n = min remote_asset_download_parallelism (List.length candidates) in
+  let n = min parallelism total in
   Db_worker_effect.all (List.init n (fun _ -> worker ())) >>= fun _ ->
   Db_worker_effect.pure
     (Wire.Map
@@ -796,6 +790,10 @@ let download_remote_assets_if_missing_impl repo graph_id candidates :
        ; Wire.Keyword "downloaded", Wire.Int !downloaded
        ; Wire.Keyword "skipped-existing", Wire.Int !skipped_existing
        ; Wire.Keyword "failed", Wire.Int !failed ])
+
+let download_remote_assets_if_missing_impl repo graph_id candidates =
+  download_asset_batch ~parallelism:remote_asset_download_parallelism
+    repo graph_id candidates
 
 let remote_asset_download_candidates_for_eids db eids =
   List.filter_map
@@ -827,10 +825,11 @@ let download_remote_assets_if_missing repo graph_id candidates =
 
 (* download-missing-remote-assets! *)
 let download_missing_remote_assets_impl repo graph_id : Wire.t Db_worker_effect.t =
-  match Worker_state.datascript_conn repo with
-  | Some conn ->
-      !download_remote_assets_if_missing_fn repo graph_id
-        (remote_asset_download_candidates (Conn.db conn))
+  let candidates = Sync_state.with_graph_access (fun () ->
+      Option.map (fun conn -> remote_asset_download_candidates (Conn.db conn))
+        (Worker_state.datascript_conn repo)) in
+  match candidates with
+  | Some candidates -> download_asset_batch ~parallelism:4 repo graph_id candidates
   | None ->
       Db_worker_effect.error
         (Sync_util.ex_info "datascript connection not found"
@@ -842,3 +841,37 @@ let download_missing_remote_assets_fn =
 
 let download_missing_remote_assets repo graph_id =
   !download_missing_remote_assets_fn repo graph_id
+
+let snapshot_asset_downloads = Hashtbl.create 4
+
+let resume_pending_snapshot_assets repo graph_id =
+  let key = repo, graph_id in
+  let reserved = Sync_state.with_graph_access (fun () ->
+      if not (Sync_platform.desktop_owner ()) || graph_id = ""
+         || not (Sync_state.has_client_ops_conn repo)
+         || Hashtbl.mem snapshot_asset_downloads key
+         || Sync_client_op.pending_snapshot_assets repo <> Some graph_id
+      then false
+      else (Hashtbl.add snapshot_asset_downloads key (); true))
+  in
+  if reserved then
+    ignore (Timers.set_timeout 0 (fun () ->
+        Db_worker_effect.async (fun () ->
+            let download =
+              Db_worker_effect.pure () >>= fun () ->
+              download_missing_remote_assets repo graph_id >>= fun result ->
+              Sync_state.with_graph_access (fun () ->
+                  if Wire.get "failed" result = Some (Wire.Int 0)
+                     && Sync_state.has_client_ops_conn repo
+                  then Sync_client_op.clear_pending_snapshot_assets repo graph_id);
+              Db_worker_effect.pure ()
+            in
+            Db_worker_effect.finally
+              (Db_worker_effect.catch download (fun error ->
+                   Worker_log.warn "db-sync/background-asset-download-failed"
+                     [ "repo", repo; "error", Printexc.to_string error ];
+                   Db_worker_effect.pure ()))
+              (fun () ->
+                 Sync_state.with_graph_access (fun () ->
+                     Hashtbl.remove snapshot_asset_downloads key);
+                 Db_worker_effect.pure ()))))

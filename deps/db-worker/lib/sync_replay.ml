@@ -2803,7 +2803,9 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
            then [ "with-local-changes?", Bool true ]
            else [ "without-local-changes?", Bool true ])
         @ (if db_migrate then
-             ("outliner-op", Keyword "db-migrate") :: Sync_apply.migration_tx_flags
+             [ "db-migrate?", Bool true
+             ; "outliner-op", Keyword "db-migrate"
+             ; "transact-remote?", Bool true ]
            else [])
       in
       let remote_tx_results = ref [] in

@@ -513,6 +513,7 @@ let test_import_finalize_cleans_temp_state () =
           ; graph_id
           ; import_id
           ; rows_db = Some rows_db
+          ; rows_opening = None
           ; repo
           ; total_datoms = None };
       ignore
@@ -1636,6 +1637,7 @@ let test_release_access_handles () =
           ; graph_id = "g"
           ; import_id = "imp-1"
           ; rows_db = None
+          ; rows_opening = None
           ; repo
           ; total_datoms = None };
       check "release-access-handles nil"

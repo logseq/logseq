@@ -1420,6 +1420,11 @@ let worker_handler name args : W.t =
       W.Nil)
   | "thread-api/get-block-parent" ->
       W.Map [ W.Keyword "block/uuid", W.Uuid sdk_parent_u ]
+  | "thread-api/get-block-sibling" ->
+      (match args with
+       | [_; W.Array [W.Keyword "block/uuid"; W.Uuid uuid]; W.Keyword "left"]
+         when uuid = sdk_u2 -> ent_for sdk_parent_u
+       | _ -> W.Nil)
   | "thread-api/api-list-tags" ->
       W.List [ W.Map [ W.Keyword "block/title", W.String "TagOne" ] ]
   | "thread-api/api-get-page-data" -> W.Nil
@@ -1989,14 +1994,14 @@ let test_sdk_api () =
         ; W.Uuid sdk_u2
         ; W.Map [ W.Keyword "sibling?", W.Bool false ] ]
         (sdk_op_args "move-blocks"));
-  sdk_expect "sdk move_block before moves to parent top"
+  sdk_expect "sdk move_block moves immediately before a target with a left sibling"
     (Sdk_write.move_block (jstr sdk_u1) (jstr sdk_u2)
        (jobj [ "before", Js.Json.boolean true ]) null)
     (fun _ ->
       List.mem
         [ W.Array [ W.Uuid sdk_u1 ]
         ; W.Uuid sdk_parent_u
-        ; W.Map [ W.Keyword "top?", W.Bool true ] ]
+        ; W.Map [ W.Keyword "sibling?", W.Bool true ] ]
         (sdk_op_args "move-blocks"));
   (* tags *)
   sdk_expect "sdk add_block_tag validates then applies"

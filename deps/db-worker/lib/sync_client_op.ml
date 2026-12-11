@@ -186,6 +186,16 @@ let set_meta db k v =
     "insert into sync_meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value"
     [ text k; text v ]
 
+let pending_snapshot_assets repo =
+  get_meta (store repo) "pending-snapshot-assets"
+
+let mark_snapshot_assets_pending repo graph_id =
+  set_meta (store repo) "pending-snapshot-assets" graph_id
+
+let clear_pending_snapshot_assets repo graph_id =
+  run (store repo) "delete from sync_meta where key = ? and value = ?"
+    [ text "pending-snapshot-assets"; text graph_id ]
+
 let update_graph_uuid repo graph_uuid =
   match graph_uuid with
   | None -> invalid_arg "update-graph-uuid: nil uuid"

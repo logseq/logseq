@@ -5531,6 +5531,52 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
+  let use_native_popup_menus = Ui_services.env_component_menus () in
+  let native_popup_seen = ref 0 in
+  let present_native_popup_menu () =
+    if use_native_popup_menus && !window_has_focus then begin
+      let menu = Ui.overlay_top ui in
+      if menu <> !native_popup_seen then begin
+        native_popup_seen := menu;
+        let x, y = Ui.pointer ui in
+        let x, y = match Lui_store.parent store menu with
+          | Some parent when Lui_store.kind store parent = "menu-trigger" ->
+              let rect = shifted_rect parent in
+              rect.Lui_scene.x /. !scale_cell, (rect.y +. rect.h) /. !scale_cell
+          | _ ->
+              let x, y = if Lui_store.string_prop store menu "anchor" <> None then
+                  let rect = shifted_rect menu in
+                  rect.Lui_scene.x /. !scale_cell, rect.y /. !scale_cell
+                else x, y in
+              let coordinate name fallback = match Lui_store.prop store menu name with
+                | Some (Lui_protocol.FloatValue value) -> value
+                | Some (Lui_protocol.IntValue value) -> float value
+                | _ -> fallback in
+              coordinate "x" x, coordinate "y" y in
+        Option.iter (fun spec ->
+            let selected = Host_requests.popup_native_menu spec in
+            let trigger_owned = Lui_overlay.trigger_owned store menu in
+            if trigger_owned then Ui.dismiss_menu_on_outside_press ui store [];
+            if selected <> -1 then begin
+              let modifiers = Host_requests.native_menu_selected_modifiers () in
+              let detail : Lui_protocol.pointer_detail =
+                { x; y; modifiers; button = 0;
+                  target_class = Option.value ~default:""
+                    (Lui_store.string_prop store selected "style-class") } in
+              let press_detail = Lui_protocol.PressDetail (selected, detail) in
+              if Lui_query.event_supported store selected press_detail then
+                apply_action (Dispatch press_detail);
+              let press = Lui_protocol.Press selected in
+              if Lui_query.event_supported store selected press then
+                apply_action (Dispatch press)
+            end;
+            if not trigger_owned && Lui_query.event_supported store menu (Lui_protocol.Dismiss menu) then
+              apply_action (Dispatch (Lui_protocol.Dismiss menu));
+            host_req_repaint := true)
+          (Host_interaction.native_menu_spec store menu ~x ~y)
+      end
+    end
+  in
   let dropped_files = ref [] in
   let drain_events ~open_link_block_menu () =
     let handle_event ~injected e =
@@ -7569,6 +7615,7 @@ let () =
               (linux_editor_model keyboard_focus));
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if drain_accessibility_actions () then last_busy := t0;
+    present_native_popup_menu ();
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)

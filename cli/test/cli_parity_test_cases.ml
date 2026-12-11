@@ -395,73 +395,6 @@ let resolve_config ?(env = [||]) globals =
 
 let mode_text (Output.Mode.Packed mode) = Output.Mode.to_string mode
 
-let agent_task_entity ?(uuid = Some "11111111-1111-4111-8111-111111111111")
-    ?(tags = [| "logseq.class/Task" |]) ?(status = Some "todo")
-    ?(assignees = [| "build-host" |]) ?session_id () =
-  let tag_values =
-    tags |> Vec.of_array
-    |> Vec.map (fun ident ->
-        Edn_util.map_vec
-          (Vec.of_array
-             [|
-               (Edn_util.keyword "db/ident", Edn_util.keyword ident);
-               (Edn_util.keyword "block/title", Edn_util.string "Task");
-             |]))
-  in
-  let assignee_values =
-    assignees |> Vec.of_array
-    |> Vec.map (fun title ->
-        Edn_util.map_vec
-          (Vec.of_array
-             [| (Edn_util.keyword "block/title", Edn_util.string title) |]))
-  in
-  let fields =
-    Vec.of_array
-      [|
-        (Edn_util.keyword "db/id", Edn_util.int64 42L);
-        (Edn_util.keyword "block/title", Edn_util.string "Ship the CLI bridge");
-        (Edn_util.keyword "block/tags", Edn_util.vector_vec tag_values);
-        ( Edn_util.keyword "logseq.property/assignee",
-          Edn_util.vector_vec assignee_values );
-      |]
-  in
-  let fields =
-    match uuid with
-    | Some uuid ->
-        Vec.push_front fields
-          (Edn_util.keyword "block/uuid", Edn_util.string uuid)
-    | None -> fields
-  in
-  let fields =
-    match status with
-    | Some status ->
-        Vec.push_front fields
-          ( Edn_util.keyword "logseq.property/status",
-            Edn_util.map_vec
-              (Vec.of_array
-                 [|
-                   ( Edn_util.keyword "db/ident",
-                     Edn_util.keyword ("logseq.property/status." ^ status) );
-                 |]) )
-    | None -> fields
-  in
-  let fields =
-    match session_id with
-    | Some session_id ->
-        Vec.push_front fields
-          ( Edn_util.keyword "logseq.property.agent/session-id",
-            Edn_util.string session_id )
-    | None -> fields
-  in
-  Entity.of_value (Edn_util.map_vec fields)
-
-let routable_reason_text = function
-  | Agent.Missing_stable_uuid -> "missing-stable-uuid"
-  | Missing_task_tag -> "missing-task-tag"
-  | Not_todo -> "not-todo"
-  | Assignee_mismatch -> "assignee-mismatch"
-  | Already_routed -> "already-routed"
-
 let () =
   test "CLI parity output modes parse and mark structured modes" (fun () ->
       let mode_name = function
@@ -7422,63 +7355,6 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "CLI parity agent name resolves config hostname and invalid blanks"
-    (fun () ->
-      let with_raw raw =
-        { (config ()) with Cli_config.raw_file_config = Some raw }
-      in
-      expect_equal "configured agent" "bridge-a"
-        (expect_ok "configured agent"
-           (Agent.resolve_agent_name
-              (with_raw
-                 (Edn_util.map
-                    [
-                      ( Edn_util.keyword "agent-name",
-                        Edn_util.string " bridge-a " );
-                    ]))
-              (Some "fallback-host")));
-      expect_equal "hostname fallback" "fallback-host"
-        (expect_ok "hostname fallback"
-           (Agent.resolve_agent_name (config ()) (Some "fallback-host")));
-      expect_error_code "blank configured agent" ":agent-name-invalid"
-        (Agent.resolve_agent_name
-           (with_raw
-              (Edn_util.map
-                 [ (Edn_util.keyword "agent-name", Edn_util.string "   ") ]))
-           (Some "fallback-host"));
-      let platform_hostname =
-        expect_ok "missing hostname falls back to platform hostname"
-          (Agent.resolve_agent_name (config ()) (Some ""))
-      in
-      expect_bool "platform hostname non-empty" true
-        (String.trim platform_hostname <> ""));
-
-  test "CLI parity agent task routing returns explicit non-routable reasons"
-    (fun () ->
-      (match
-         Agent.routable_task_decision (agent_task_entity ())
-           ~agent_name:"build-host"
-       with
-      | Agent.Routable -> pass
-      | Not_routable reason ->
-          fail_test ("expected routable, got " ^ routable_reason_text reason));
-      let expect_reason name expected entity =
-        match Agent.routable_task_decision entity ~agent_name:"build-host" with
-        | Agent.Not_routable reason ->
-            expect_equal name expected (routable_reason_text reason)
-        | Routable -> fail_test (name ^ ": expected non-routable")
-      in
-      expect_reason "missing uuid" "missing-stable-uuid"
-        (agent_task_entity ~uuid:None ());
-      expect_reason "missing task tag" "missing-task-tag"
-        (agent_task_entity ~tags:[||] ());
-      expect_reason "done status" "not-todo"
-        (agent_task_entity ~status:(Some "done") ());
-      expect_reason "assignee mismatch" "assignee-mismatch"
-        (agent_task_entity ~assignees:[| "other-host" |] ());
-      expect_reason "already routed" "already-routed"
-        (agent_task_entity ~session_id:"codex-1" ()));
-
   test "CLI parity parse covers additional command option surfaces" (fun () ->
       let list_node =
         expect_parse_ok "list node"
@@ -7654,8 +7530,8 @@ let () =
           expect_equal "graph password" "secret"
             (expect_some "graph password" opts.e2ee_password)
       | _ -> fail_test "expected graph create");
-      expect_parse_error_code "unknown agent subcommand" ":unknown-command"
-        [| "agent"; "bridge"; "list" |];
+      expect_parse_error_code "unknown bot subcommand" ":unknown-command"
+        [| "bot"; "list" |];
       expect_parse_error_code "unknown option" ":invalid-options"
         [| "server"; "cleanup"; "--graph"; "demo"; "--unknown"; "x" |]);
 

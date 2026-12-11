@@ -4036,14 +4036,15 @@ let test_migrate_65_35_removes_file_graph_attributes () =
   check "migration is idempotent"
     (Db_migrate.migrate ~target_version:(Db_schema.parse_schema_version (String "65.35")) conn = None)
 
-let test_migrate_65_38_repairs_journal_names () =
+let test_migrate_repairs_journals () =
   let conn = Db_test_util.create_conn () in
   ignore (Datascript.transact_conn_string conn
     "[{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 36}}
       {:db/ident :logseq.class/Journal :logseq.property.journal/title-format \"dd.MM.yyyy\"}
       {:block/uuid #uuid \"11111111-1111-1111-1111-111111111111\"
        :block/title \"2024-01-01\" :block/name \"2024-01-01\"
-       :block/journal-day 20240101 :block/tags :logseq.class/Journal}
+       :block/journal-day 20240101 :block/tags :logseq.class/Journal
+       :block/updated-at 1704100000000}
       {:block/uuid #uuid \"22222222-2222-2222-2222-222222222222\"
        :block/title \"2024-01-02\" :block/name \"2024-01-02\"
        :block/journal-day 20240102 :block/tags :logseq.class/Journal}
@@ -4053,9 +4054,9 @@ let test_migrate_65_38_repairs_journal_names () =
   check "migration runs on a graph at 65.36" (Db_migrate.migrate conn <> None);
   let db = Datascript.db conn in
   let version = Option.get (Datascript.entity db (Ident "logseq.kv/schema-version")) in
-  check "migration advances to 65.38"
+  check "migration advances to 65.39"
     (Option.map Db_schema.parse_schema_version (Ldb.value version "kv/value")
-     = Some (Db_schema.parse_schema_version (String "65.38")));
+     = Some (Db_schema.parse_schema_version (String "65.39")));
   let check_page uuid title name =
     let page = Option.get (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid))) in
     check ("retains correct journal title and name for " ^ uuid)
@@ -4072,6 +4073,10 @@ let test_migrate_65_38_repairs_journal_names () =
   check "the journal remains addressable by its day"
     (uuid (Ldb.get_journal_page_by_day db 20240102)
      = Some "22222222-2222-2222-2222-222222222222");
+  check "missing journal created-at is backfilled from updated-at"
+    (Option.bind (Ldb.get_journal_page_by_day db 20240101)
+        (fun journal -> Ldb.value journal "block/created-at")
+     = Some (Int64 1704100000000L));
   check "migration is idempotent" (Db_migrate.migrate conn = None)
 
 let () =
@@ -4111,7 +4116,7 @@ let () =
     ; "render-affected-keys", Test_render_affected_keys_native.cases
     ; "master-migrations",
       [ Alcotest.test_case "migrate-65-35-removes-file-graph-attributes" `Quick test_migrate_65_35_removes_file_graph_attributes
-      ; Alcotest.test_case "migrate-65-38-repairs-journal-names" `Quick test_migrate_65_38_repairs_journal_names ]
+      ; Alcotest.test_case "migrate-repairs-journals" `Quick test_migrate_repairs_journals ]
     ; "db-worker", Test_db_worker_native.cases
     ; "platform", Test_platform_native.cases
     ; "search-benchmark", Test_search_benchmark_native.cases

@@ -2999,7 +2999,12 @@ let block_entries () =
   ; Ci_sub (U.t "context-menu/set-icon", Sub_picker Picker_icon)
   ; Ci_sep
   ; Ci_item (U.t "block/copy-ref", None, "copy-ref")
-  ; Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
+  ]
+  @ (if Ui_services.env_native_block_controls () then
+       [Ci_item (U.t "block/copy-url", None, "copy-block-url")]
+     else [])
+  @ [
+    Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
   ; Ci_item (U.t "editor/cut", Some ("meta+x", [ mod_; "X" ]), "cut")
   ; Ci_item (U.t "editor/delete-selection", Some ("delete", [ "Delete" ]), "delete")
   ; Ci_sep
@@ -3134,7 +3139,7 @@ let icon_of_cmd = function
   | "copy" | "edit-copy" -> "copy"
   | "edit-paste" -> "clipboard"
   | "edit-select-all" -> "select-all"
-  | "copy-ref" -> "link"
+  | "copy-ref" | "copy-block-url" -> "link"
   | "copy-export-as" -> "export"
   | "open-in-sidebar" -> "layout-sidebar-right"
   | "add-comment" -> "message-circle-plus"

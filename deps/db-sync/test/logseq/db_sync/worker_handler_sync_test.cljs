@@ -557,7 +557,7 @@
                        body (json-body response)]
                  (is (= 500 (.-status response)))
                  (is (= "server error" (:error body)))
-                 (is (string? (:debug-message body))))
+                 (is (= #{:error} (set (keys body)))))
                (p/then (fn [] (done)))
                (p/catch (fn [error]
                           (is false (str "handle-http rejected: " error))

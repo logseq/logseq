@@ -21,15 +21,16 @@ let write_binary = write_text
 
 let exists path = wrap (fun () -> Sys.file_exists path)
 
+let rec ensure_dir path =
+  if path <> "" && path <> "/" && not (Sys.file_exists path) then begin
+    ensure_dir (Filename.dirname path);
+    try Unix.mkdir path 0o755 with
+    | Unix.Unix_error (Unix.EEXIST, _, _) when Sys.is_directory path -> ()
+  end else if path <> "" && not (Sys.is_directory path) then
+    raise (Sys_error (path ^ ": not a directory"))
+
 let mkdir_p path =
-  wrap (fun () ->
-      let rec mkdir path =
-        if path <> "" && path <> "/" && not (Sys.file_exists path) then begin
-          mkdir (Filename.dirname path);
-          Unix.mkdir path 0o755
-        end
-      in
-      mkdir path)
+  wrap (fun () -> ensure_dir path)
 
 let readdir path = wrap (fun () -> Array.to_list (Sys.readdir path))
 
@@ -52,17 +53,14 @@ let write_text_atomic path contents =
         Filename.concat dir
           ("." ^ Filename.basename path ^ ".tmp-" ^ Uuid_gen.uuid ())
       in
-      let rec mkdir p =
-        if p <> "" && p <> "/" && not (Sys.file_exists p) then begin
-          mkdir (Filename.dirname p);
-          Unix.mkdir p 0o755
-        end
-      in
-      mkdir dir;
-      let oc = open_out_bin tmp in
-      output_string oc contents;
-      close_out oc;
-      Unix.rename tmp path)
+      ensure_dir dir;
+      Fun.protect ~finally:(fun () ->
+          try Sys.remove tmp with Sys_error _ -> ()) (fun () ->
+          let oc = open_out_bin tmp in
+          Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
+              output_string oc contents;
+              close_out oc);
+          Unix.rename tmp path))
 
 type file_stat = {
   mtime_ms : Time.epoch_ms option;

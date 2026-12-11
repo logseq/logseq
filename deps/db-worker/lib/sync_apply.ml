@@ -363,12 +363,14 @@ let inferred_outliner_ops (tx_meta : tx_meta) : bool =
   && List.assoc_opt "outliner-op" tx_meta <> Some (Keyword "batch-import-edn")
 
 let tx_meta_outliner_op (tx_meta : tx_meta) : value option =
-  match List.assoc_opt "outliner-op" tx_meta with
-  | Some _ as op -> op
-  | None -> (
-      match List.assoc_opt "db-migrate?" tx_meta with
-      | Some (Bool true) -> Some (Keyword "db-migrate")
-      | _ -> None)
+  match List.assoc_opt "original-outliner-op" tx_meta with
+  | Some (Keyword ("fix" | "db-migrate")) as op -> op
+  | _ ->
+      match List.assoc_opt "outliner-op" tx_meta with
+      | Some _ as op -> op
+      | None when List.assoc_opt "db-migrate?" tx_meta = Some (Bool true) ->
+          Some (Keyword "db-migrate")
+      | None -> None
 
 let migration_tx_flags : tx_meta =
   [ "db-migrate?", Bool true; "skip-validate-db?", Bool true ]
