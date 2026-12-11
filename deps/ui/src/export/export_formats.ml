@@ -1615,22 +1615,65 @@ let rtrim line =
   let stop = last (len - 1) in
   String.sub line 0 (stop + 1)
 
-let fence_marker line =
+type html_line_segment =
+  | Html_text_segment of string list
+  | Html_fence_segment of string option * string list
+
+let fence_open line =
   let line = Str_util.trim line in
   let len = String.length line in
-  let run_len c =
-    let rec go i = if i < len && line.[i] = c then go (i + 1) else i in
-    go 0
-  in
-  if len >= 3 && line.[0] = '`' then begin
-    let run = run_len '`' in
-    run >= 3
-    &&
-    let rest = Str_util.trim (String.sub line run (len - run)) in
-    not (String.contains rest '`')
+  if len >= 3 && (String.sub line 0 3 = "```" || String.sub line 0 3 = "~~~")
+  then begin
+    let info = Str_util.trim (String.sub line 3 (len - 3)) in
+    let language =
+      match String.split_on_char ' ' info |> List.filter (fun part -> part <> "") with
+      | first :: _ -> Some first
+      | [] -> None
+    in
+    Some (line.[0], language)
   end
-  else if len >= 3 && line.[0] = '~' then run_len '~' >= 3
-  else false
+  else None
+
+let fence_close marker line =
+  let line = Str_util.trim line in
+  let len = String.length line in
+  len >= 3
+  &&
+  let rec scan i = i = len || (line.[i] = marker && scan (i + 1)) in
+  scan 0
+
+let split_html_line_segments lines =
+  let rec collect_content marker acc lines =
+    match lines with
+    | [] -> None
+    | line :: rest ->
+        if fence_close marker line then Some (List.rev acc, rest)
+        else collect_content marker (line :: acc) rest
+  in
+  let flush_text text segments =
+    match text with
+    | [] -> segments
+    | text -> Html_text_segment (List.rev text) :: segments
+  in
+  let rec scan text segments lines =
+    match lines with
+    | [] -> List.rev (flush_text text segments)
+    | line :: rest -> (
+        match fence_open line with
+        | Some (marker, language) -> (
+            match collect_content marker [] rest with
+            | Some (content, after_close) ->
+                let segments = flush_text text segments in
+                scan []
+                  (Html_fence_segment (language, content) :: segments)
+                  after_close
+            | None -> scan (line :: text) segments rest)
+        | None -> scan (line :: text) segments rest)
+  in
+  scan [] [] lines
+
+let has_fence_segment segments =
+  List.exists (function Html_fence_segment _ -> true | _ -> false) segments
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
@@ -1639,6 +1682,68 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   in
   let b = Buffer.create 1024 in
   Buffer.add_string b "<ul>\n";
+  let add_text_paragraph ~boundary lines =
+    Buffer.add_string b "<p>";
+    let pending_breaks = ref 0 in
+    let seen_text = ref false in
+    List.iter
+      (fun line ->
+        if line = "" then incr pending_breaks
+        else begin
+          if !seen_text then Buffer.add_string b "<br/>";
+          for _ = 1 to !pending_breaks do
+            Buffer.add_string b "<br/>"
+          done;
+          pending_breaks := 0;
+          seen_text := true;
+          Buffer.add_string b (inline_html (rtrim line))
+        end)
+      lines;
+    if boundary then begin
+      if !seen_text then Buffer.add_string b "<br/>";
+      for _ = 1 to !pending_breaks do
+        Buffer.add_string b "<br/>"
+      done
+    end;
+    Buffer.add_string b "</p>"
+  in
+  let add_fence language lines =
+    Buffer.add_string b "<pre";
+    (match language with
+     | Some language ->
+         Buffer.add_string b " data-lang=\"";
+         esc_attr b language;
+         Buffer.add_string b "\""
+     | None -> ());
+    Buffer.add_string b ">";
+    List.iter
+      (fun line ->
+        if Str_util.trim line = "" then Buffer.add_string b "  "
+        else html_text b (rtrim line);
+        Buffer.add_string b "\n")
+      lines;
+    Buffer.add_string b "</pre>"
+  in
+  let add_html_segments segments trailing_boundary =
+    let segment_count = List.length segments in
+    List.iteri
+      (fun segment_index segment ->
+        match segment with
+        | Html_text_segment lines ->
+            add_text_paragraph
+              ~boundary:(segment_index + 1 < segment_count || trailing_boundary)
+              lines
+        | Html_fence_segment (language, lines) -> add_fence language lines)
+      segments
+  in
+  let head_fence_segments text parts =
+    match fence_open text, parts with
+    | Some _, [ Paragraph_part lines ] -> (
+        match split_html_line_segments (text :: lines) with
+        | Html_fence_segment _ :: _ as segments -> Some segments
+        | _ -> None)
+    | _ -> None
+  in
   let rec node depth (n : node) =
     pad b depth;
     (match n.text, n.parts with
@@ -1649,48 +1754,44 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
          Buffer.add_string b "\n";
          pad b depth;
          Buffer.add_string b "</li>\n"
-     | _ ->
-         let inline = inline_html n.text in
-         if inline = "" && n.parts = [] then Buffer.add_string b "<li/>\n"
-         else begin
-           Buffer.add_string b "<li>";
-           Buffer.add_string b inline;
-           let part_count = List.length n.parts in
-           let in_fence = ref (fence_marker n.text) in
-           List.iteri
-             (fun part_index part ->
-               match part with
-               | Paragraph_part lines ->
-                   Buffer.add_string b "<p>";
-                   let pending_breaks = ref 0 in
-                   let seen_text = ref false in
-                   List.iter
-                     (fun line ->
-                       if line = "" then incr pending_breaks
-                       else begin
-                         if !seen_text then Buffer.add_string b "<br/>";
-                         for _ = 1 to !pending_breaks do
-                           Buffer.add_string b "<br/>"
-                         done;
-                         pending_breaks := 0;
-                         seen_text := true;
-                         if !in_fence then html_text b (rtrim line)
-                         else Buffer.add_string b (inline_html (rtrim line))
-                       end;
-                       if fence_marker line then in_fence := not !in_fence)
-                     lines;
-                   if part_index + 1 < part_count then begin
-                     if !seen_text then Buffer.add_string b "<br/>";
-                     for _ = 1 to !pending_breaks do
-                       Buffer.add_string b "<br/>"
-                     done
-                   end;
-                   Buffer.add_string b "</p>"
-               | Footnote_part (name, first, lines) ->
-                   add_html_footnote b name first lines)
-             n.parts;
-           Buffer.add_string b "</li>\n"
-         end);
+     | _ -> (
+         match head_fence_segments n.text n.parts with
+         | Some segments ->
+             Buffer.add_string b "<li>\n";
+             let segment_count = List.length segments in
+             List.iteri
+               (fun segment_index segment ->
+                 pad b (depth + 1);
+                 (match segment with
+                  | Html_text_segment lines ->
+                      add_text_paragraph
+                        ~boundary:(segment_index + 1 < segment_count)
+                        lines
+                  | Html_fence_segment (language, lines) ->
+                      add_fence language lines);
+                 Buffer.add_string b "\n")
+               segments;
+             pad b depth;
+             Buffer.add_string b "</li>\n"
+         | None ->
+             let inline = inline_html n.text in
+             if inline = "" && n.parts = [] then Buffer.add_string b "<li/>\n"
+             else begin
+               Buffer.add_string b "<li>";
+               Buffer.add_string b inline;
+               let part_count = List.length n.parts in
+               List.iteri
+                 (fun part_index part ->
+                   match part with
+                   | Paragraph_part lines ->
+                       add_html_segments
+                         (split_html_line_segments lines)
+                         (part_index + 1 < part_count)
+                   | Footnote_part (name, first, lines) ->
+                       add_html_footnote b name first lines)
+                 n.parts;
+               Buffer.add_string b "</li>\n"
+             end));
     match n.kids with
     | [] -> ()
     | kids ->
