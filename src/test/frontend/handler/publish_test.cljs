@@ -38,6 +38,27 @@
           (p/catch (fn [error] (is false (str error))))
           (p/finally done)))))
 
+(deftest asset-meta-header-keeps-non-latin1-title-test
+  (async done
+    (let [title "Screenshot 2026-12-08 at 5.53.46\u202fPM \ud83d\udcf7"
+          sent-meta (atom nil)]
+      (-> (p/with-redefs [config/publish-api-base (constantly "https://publish.example")
+                          js/fetch (fn [_ opts]
+                                     ;; Building Headers applies fetch's Latin-1 check on header values.
+                                     (reset! sent-meta (.get (js/Headers. (.-headers opts)) "x-asset-meta"))
+                                     (p/resolved (js/Response. nil #js {:status 200})))]
+            (publish-handler/<upload-raw-asset! "token"
+                                                {:graph "graph"
+                                                 :asset_uuid "asset"
+                                                 :asset_type "png"
+                                                 :title title}
+                                                "image/png"
+                                                ""))
+          (p/then (fn [_]
+                    (is (= title (.-title (js/JSON.parse @sent-meta))))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))
+
 (deftest upload-custom-publish-assets-reads-files-through-worker-test
   (async done
     (let [repo "logseq_db_publish_worker"
