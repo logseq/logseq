@@ -1797,9 +1797,23 @@ module Account_settings = struct
             end
           in
           let key_line key_value =
-            row ~gap:8
-              [text ~as_:`Code ~grow:1. ~min_width:0 ~value:key_value [];
-               button (key "copy-key") (fun () -> Ui_services.clipboard_copy key_value)]
+            row ~gap:8 ~cross:`start
+              [text ~as_:`Code ~grow:1. ~min_width:0 ~value:key_value
+                 ~font_family:"MonoLisa, 'Fira Code', Monaco, Menlo, Consolas, 'COURIER NEW', monospace"
+                 ~font_size:"0.75rem" ~line_height:"1.45"
+                 ~background:"var(--lx-gray-06, var(--ls-page-inline-code-bg-color, var(--rx-gray-05)))"
+                 ~foreground:"var(--lx-gray-11, var(--ls-page-inline-code-color, var(--rx-gray-11)))"
+                 ~padding_vertical:3 ~padding_horizontal:5 ~corner_radius:3
+                 ~data_attrs:["style", "overflow-wrap:anywhere;word-break:break-all"] [];
+               Ui_components.button ~variant:`outline ~size:`sm ~text:(key "copy-key")
+                 ~on_press:(fun _ -> Ui_services.clipboard_copy key_value) []]
+          in
+          let action_link value action =
+            Ui_components.with_props
+              [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.;
+               Ui_components.Prop.cursor `pointer]
+              (text ~font_size:"0.875rem" ~line_height:"1.25rem" ~value
+                 ~on_press:(fun _ -> action ()) [])
           in
           let reveal_dialog : t =
            Lui_elements.scoped (fun dialog_ctx ->
@@ -1881,7 +1895,7 @@ module Account_settings = struct
                              caption (T.t "encryption/cloud-password")] in
                      column ~gap:12 (explanatory @
                        (match mode with
-                        | `Default -> [row [button (key "reset-password") (fun () -> change `Reset)]; status_line]
+                        | `Default -> [row [action_link (key "reset-password") (fun () -> change `Reset)]; status_line]
                         | `Reset | `Forgot ->
                             (if mode = `Reset then [secret (key "current-password") current] else [])
                             @ [secret (key "set-new-password") password; status_line;
@@ -1890,7 +1904,7 @@ module Account_settings = struct
                                  ~disabled:(reactive (fun value busy -> String.trim value = "" || busy)
                                      (Signal.value password) (Signal.value pending))
                                  ~on_press:(fun _ -> submit mode) []]
-                            @ (if mode = `Reset then [row [button (key "forgot-password-question")
+                            @ (if mode = `Reset then [row [action_link (key "forgot-password-question")
                                  (fun () -> change `Forgot)]] else [])))) (Signal.value mode)])
             (Signal.value keys)
       | _ -> spacer []
