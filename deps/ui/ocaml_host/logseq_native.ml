@@ -1400,6 +1400,17 @@ let () =
    else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
+  Platform.text_width_hook := (fun ~font_family ~font_size labels ->
+    let size =
+      Option.bind (Theme_vars.resolve_value font_size) Text_engine.parse_len
+      |> Option.value ~default:16. in
+    let families =
+      match Theme_vars.resolve_value font_family with
+      | Some family -> String.split_on_char ',' family |> List.map String.trim
+      | None -> ["Inter"] in
+    let font = Lui_text.create ~families ~weight:400 ~size () in
+    Some (List.fold_left (fun width label ->
+      max width (fst (Lui_text.measure font label))) 0. labels));
   (* Portable theme generations register their font assets per file while
      active; the package store owns the lifecycle, the platform owns the
      font system. *)

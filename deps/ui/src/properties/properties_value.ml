@@ -1317,7 +1317,7 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
   let open_picker () =
     Properties_popup.toggle_value anchor_id (fun ~key ~generation:_ ->
       let dismiss () = S.remove_view_overlay key in
-      S.push_view_overlay context ~key
+      S.push_view_overlay ~transient:true context ~key
         ~view:(date_picker_pop ~anchor_target:anchor_id ctx ~ident ~is_datetime ~value
           ~on_dismiss:dismiss) ~on_escape:(fun () -> ()));
     Runtime.flush ()

@@ -3,10 +3,10 @@
 
 open Lui_elements
 
-let font_family ~apple () =
-  let font = Settings_state.current_editor_font () in
-  Settings_state.editor_font_family ~apple
-    (if font.fglobal then font.ftype else "default")
+let () =
+  Ui_components.before_modal_mount := (fun () ->
+    Properties_state.close_transient_view_overlays ();
+    Editor_actions.blur_commit ())
 
 let view _context model_source _send : t =
  Lui_elements.scoped (fun ctx ->
@@ -23,7 +23,9 @@ let view _context model_source _send : t =
   Rtc_flows.bind_editor_presence ctx model_source;
   ignore (Outline_viewport_state.ensure ctx model_source);
   (Ui_parts.string_prop Lui_protocol.FontFamily
-     ~value:(reactive (fun _ -> font_family ~apple:(Lui_ui.host ctx = Lui_protocol.SwiftUIHost) ()) (Settings_state.signal ()))
+     ~value:(reactive (fun _ ->
+       Settings_state.application_font_family ~apple:(Lui_ui.host ctx = Lui_protocol.SwiftUIHost) ())
+       (Settings_state.signal ()))
      (Ui_components.with_props
         [
           Ui_components.Prop.foreground Ui_theme.application_foreground;

@@ -5211,7 +5211,7 @@ let run_views ~registry ~profile ~finish =
   let close_escape_owner () =
     incr dismissed;
     Properties_state.remove_view_overlay "escape-owner" in
-  ignore (Properties_state.push_view_overlay_ctxfree ~key:"escape-owner"
+  ignore (Properties_state.push_view_overlay_ctxfree ~transient:true ~key:"escape-owner"
     ~on_escape:close_escape_owner
     ~view:(Lui_elements.popover ~role:`dialog
       ~target:(Anchor {side=`below; source=Parent; align=`start; offset=0.; align_offset=0.})
