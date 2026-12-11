@@ -978,8 +978,12 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
       List.filter_map (fun block ->
         if Properties_state.block_needs_area block then block.Model.block_uuid else None) visible
   in
-  (* Await the batch before publishing so first paint carries positioned
-     property chips instead of mounting empty and repainting a frame later. *)
+  let render_data_uuids =
+    match p.Model.page_uuid with
+    | Some uuid when not plain && List.mem "logseq.class/Task" p.page_tag_idents ->
+        uuid :: render_data_uuids
+    | _ -> render_data_uuids in
+  (* Await the batch for both the task title and its initially visible blocks. *)
   let* () = Properties_state.prime_block_areas ~current render_data_uuids in
   (* query blocks: warm the shared query instances in the same pipeline
      so first paint carries results. Collapsed query blocks are skipped —

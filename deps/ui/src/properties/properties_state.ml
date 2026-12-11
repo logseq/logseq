@@ -468,6 +468,21 @@ let prime_block_areas ~current uuids : unit Js.Promise.t =
         pairs;
       Js.Promise.resolve ()
 
+let prime_block_tree_areas ~current blocks =
+  let rec collect (plain, rich) (block : Model.block) =
+    let plain, rich = match block.block_uuid with
+      | Some uuid when block_needs_area block -> plain, uuid :: rich
+      | Some uuid -> uuid :: plain, rich
+      | None -> plain, rich in
+    if block.block_default_collapsed then plain, rich
+    else List.fold_left collect (plain, rich) block.block_children in
+  let plain, rich = List.fold_left collect ([], []) blocks in
+  if current () then begin
+    List.iter (fun uuid ->
+      if not (block_area_primed uuid) then prime_area ("block:" ^ uuid) empty_area_data) plain;
+    prime_block_areas ~current rich
+  end else Js.Promise.resolve ()
+
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
    republishes into the same signal *)

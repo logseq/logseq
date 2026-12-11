@@ -474,18 +474,22 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
       else Hashtbl.create (max 16 (List.length uuids))
     in
     let breadcrumbs = V.Sset.of_list breadcrumb_uuids in
+    let fail () = finally (); on_error () in
     Db.get_blocks uuids ~metadata ~breadcrumb_for:(fun uuid -> V.Sset.mem uuid breadcrumbs)
       ~children_for:(fun uuid ->
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
-      ~on_error:(fun () -> finally (); on_error ()) (fun bs ->
-        List.iter
-          (fun b ->
-            match W.map_get_uuid b "block/uuid" with
-            | Some u -> Hashtbl.replace blocks u b
-            | None -> ())
-          bs;
-        apply ~loaded_wire:bs blocks)
+      ~on_error:fail (fun bs ->
+        let rows = List.filter_map (fun b ->
+          match W.map_get_uuid b "block/uuid" with
+          | Some uuid ->
+              Hashtbl.replace blocks uuid b;
+              if Hashtbl.mem child_uuids uuid then Some (Decode.block_of_wire b) else None
+          | None -> None) bs in
+        ignore ((let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
+          apply ~loaded_wire:bs blocks;
+          Js.Promise.resolve ())
+        |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(fresh = fun () -> true)
     ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
