@@ -665,11 +665,13 @@ let parse_repetition_token token =
       in
       let stop = digits_stop start in
       if stop < len then
-        let n = int_of_string (String.sub token start (stop - start)) in
-        let duration = token.[stop] in
-        if List.mem duration [ 'h'; 'd'; 'w'; 'm'; 'y' ] then
-          Some (Printf.sprintf "%s%d%c" kind n duration)
-        else None
+        match int_of_string_opt (String.sub token start (stop - start)) with
+        | Some n ->
+            let duration = token.[stop] in
+            if List.mem duration [ 'h'; 'd'; 'w'; 'm'; 'y' ] then
+              Some (Printf.sprintf "%s%d%c" kind n duration)
+            else None
+        | None -> None
       else None
     end
   end
