@@ -138,8 +138,7 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
     if Ui_effect.alive ctx.ui_scope then begin
       Runtime.signal_set url (Option.value value ~default:"");
       Runtime.signal_set saving false;
-      Toast.success (if value = None then cleared_msg else saved_msg);
-      Dialogs_state.close_named key
+      Toast.success (if value = None then cleared_msg else saved_msg)
     end
   in
   let failed () =
