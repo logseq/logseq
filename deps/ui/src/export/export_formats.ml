@@ -2274,7 +2274,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                    | Paragraph_part lines ->
                        add_html_segments
                          (split_html_line_segments lines)
-                         (part_index + 1 < part_count)
+                         (part_index + 1 < part_count || n.kids <> [])
                    | Footnote_part (name, first, lines) ->
                        add_html_footnote b name first lines)
                  n.parts;
