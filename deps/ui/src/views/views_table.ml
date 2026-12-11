@@ -885,11 +885,16 @@ let open_property_menu inst ~anchor (c : V.column) (p : W.t) =
     | V.KTagPage u | V.KPropertyPage u -> u
     | _ -> ""
   in
+  let owner_id, owner_title =
+    match inst.V.kind, !Runtime.current_page with
+    | V.KTagPage _, Some page -> page.Model.page_db_id, page.Model.page_title
+    | _ -> Properties_data.entity_id_of p, c.V.c_name
+  in
   Properties_menu.open_menu ~anchor ~owner_uuid
-    ~owner_id:(Properties_data.entity_id_of p)
+    ~owner_id
     ~owner_is_tag:
       (match inst.V.kind with V.KTagPage _ -> true | _ -> false)
-    ~owner_title:c.V.c_name
+    ~owner_title
     ~refresh:(fun () -> refresh inst)
     ~more_options:(column_menuitem_els inst c p)
     ~with_title:false

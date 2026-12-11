@@ -538,11 +538,102 @@ let name_pane_view m ~close : t =
         S.refresh_all ();
         close ()))
 
+type choice_scope_context =
+  { class_owner : bool
+  ; scope_ids : int list
+  ; tag_exclusion_ids : int list
+  ; owner_exclusion_ids : int list
+  }
+
+let empty_choice_scope_context (m : menu_ctx) =
+  { class_owner = m.owner_is_tag
+  ; scope_ids = (if m.owner_is_tag then Option.to_list m.owner_id else [])
+  ; tag_exclusion_ids = []
+  ; owner_exclusion_ids = []
+  }
+
+let choice_scope_ids choice =
+  match D.getf choice "logseq.property/choice-classes" with
+  | Some w -> List.filter_map D.entity_id_of (W.elems w)
+  | None -> []
+
+let choice_visible ctx choice =
+  let scoped_ids = choice_scope_ids choice in
+  let cid = D.entity_id_of choice in
+  let scope_ok =
+    scoped_ids = []
+    || List.exists (fun id -> List.mem id ctx.scope_ids) scoped_ids
+  in
+  let excluded =
+    match cid with
+    | Some id ->
+        List.mem id ctx.tag_exclusion_ids
+        || (scoped_ids = [] && List.mem id ctx.owner_exclusion_ids)
+    | None -> false
+  in
+  scope_ok && not excluded
+
+let hidden_excluded_choice ctx choice =
+  ctx.class_owner && choice_scope_ids choice = []
+  &&
+  match D.entity_id_of choice with
+  | Some id -> List.mem id ctx.owner_exclusion_ids
+  | None -> false
+
+let hidden_scoped_choice ctx choice =
+  ctx.class_owner && choice_scope_ids choice <> []
+  && not (choice_visible ctx choice)
+
+let ids_field entity key =
+  match D.getf entity key with
+  | Some w -> List.filter_map D.entity_id_of (W.elems w)
+  | None -> []
+
+let exclusion_ids entity =
+  ids_field entity "logseq.property/choice-exclusions"
+
+let fetch_choice_scope_context m context st =
+  if not m.has_owner || m.owner_uuid = "" then ()
+  else
+    ignore
+      (let* owner =
+         Runtime.invoke3 "thread-api/pull" (D.repo ())
+           (W.String
+              "[:block/uuid {:block/tags [:db/id {:logseq.property/choice-exclusions [:db/id]}]} {:logseq.property/choice-exclusions [:db/id]}]"
+           )
+           (D.uuid_ref m.owner_uuid)
+       in
+       if Ui_effect.alive context.Lui_ui.ui_scope then (
+         let owner = D.untag owner in
+         let tags =
+           match D.getf owner "block/tags" with
+           | Some w -> W.elems w
+           | None -> []
+         in
+         let tag_ids = List.filter_map D.entity_id_of tags in
+         let tag_exclusion_ids = List.concat_map exclusion_ids tags in
+         let owner_exclusion_ids =
+           if m.owner_is_tag then exclusion_ids owner else []
+         in
+         Runtime.signal_set st
+           { class_owner = m.owner_is_tag
+           ; scope_ids =
+               (if m.owner_is_tag then Option.to_list m.owner_id else [])
+               @ tag_ids
+           ; tag_exclusion_ids
+           ; owner_exclusion_ids
+           });
+       Js.Promise.resolve ())
+
 (* choices pane: scrollable list + add + per-choice edit *)
 let choices_pane_view m ~set_pane ~close : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let choices_st : W.t list Signal.state = Signal.state sched [] in
+  let scope_ctx_st =
+    Signal.state sched (empty_choice_scope_context m)
+  in
+  let show_hidden_st = Signal.state sched false in
   let refetch () =
     ignore
       (let* w = D.closed_values (W.Keyword (prop_ident m)) in
@@ -550,13 +641,14 @@ let choices_pane_view m ~set_pane ~close : t =
        Js.Promise.resolve ())
   in
   refetch ();
+  fetch_choice_scope_context m context scope_ctx_st;
   let default_choice_id =
     Option.bind (D.getf (prop_entity m) "logseq.property/default-value")
       D.entity_id_of
   in
   (* per-choice settings submenu (cljs "More settings" popover):
      edit, set-as-default, tag scoping, delete *)
-  let choice_children choice =
+  let choice_children ctx choice =
     let cid = D.entity_id_of choice in
     let scoped_ids =
       match D.getf choice "logseq.property/choice-classes" with
@@ -569,6 +661,11 @@ let choices_pane_view m ~set_pane ~close : t =
       | None -> false
     in
     let scoped_elsewhere = scoped_ids <> [] && not owner_scoped in
+    let owner_excluded =
+      match cid with
+      | Some id -> List.mem id ctx.owner_exclusion_ids
+      | None -> false
+    in
     [ Ui_components.dropdown_menu_item ~text:(I18n.t "ui/edit")
         ~on_press:(fun _ ->
           Runtime.signal_set set_pane (MEditChoice choice))
@@ -596,11 +693,19 @@ let choices_pane_view m ~set_pane ~close : t =
        | true, Some owner_id, Some cid ->
            [ Ui_components.dropdown_menu_item
                ~text:(I18n.t1 "property/hide-for-tag" m.owner_title)
+               ~checked:owner_excluded ~selection_placement:`leading
                ~on_press:(fun _ ->
-                 ignore
-                   (D.set_block_property ~block_uuid:m.owner_uuid
-                      ~ident:"logseq.property/choice-exclusions"
-                      ~value:(W.Int cid));
+                 let write =
+                   if owner_excluded then
+                     D.delete_property_value ~block_uuid:m.owner_uuid
+                       ~ident:"logseq.property/choice-exclusions"
+                       ~value:(W.Int cid)
+                   else
+                     D.set_block_property ~block_uuid:m.owner_uuid
+                       ~ident:"logseq.property/choice-exclusions"
+                       ~value:(W.Int cid)
+                 in
+                 ignore write;
                  S.refresh_all ();
                  close ())
                []
@@ -649,16 +754,43 @@ let choices_pane_view m ~set_pane ~close : t =
   (column ~gap:0
      [ scroll ~max_height:240
          [ (* scroll children overlay each other (lui-scroll > * is grid
-              1/1) — the keyed choices stack inside a single column *)
+              1/1), so the reactive choice stack stays inside one column *)
            column ~key:"choices"
-             [ keyed
-                 ~source:(Signal.value choices_st)
-             ~key:(fun c ->
-               Option.value (D.entity_uuid_of c) ~default:(D.ref_title c))
-             ~cmp:String.compare
-             ~mount:(fun c_sig ->
-               Ui_components.submenu ~text:(D.ref_title (Signal.get c_sig))
-                 (choice_children (Signal.get c_sig))) ]
+             [ reactive
+                 (fun choices ctx show_hidden ->
+                   let visible =
+                     List.filter (choice_visible ctx) choices
+                   in
+                   let hidden =
+                     if ctx.class_owner then
+                       List.filter (hidden_excluded_choice ctx) choices
+                       @ List.filter (hidden_scoped_choice ctx) choices
+                     else []
+                   in
+                   let shown =
+                     visible @ if show_hidden then hidden else []
+                   in
+                   column ~gap:0
+                     ((if ctx.class_owner && hidden <> [] then
+                         [ row ~main:`start
+                             [ Ui_components.button ~variant:`ghost ~size:`sm
+                                 ~text_alignment:`start
+                                 ~text:
+                                   (if show_hidden then
+                                      I18n.t "property/hide-hidden-choices"
+                                    else I18n.t "property/show-hidden-choices")
+                                 ~on_press:(fun _ ->
+                                   Runtime.signal_set show_hidden_st
+                                     (not (Runtime.signal_get show_hidden_st)))
+                                 [] ] ]
+                       else [])
+                      @ List.map
+                          (fun choice ->
+                            Ui_components.submenu ~text:(D.ref_title choice)
+                              (choice_children ctx choice))
+                          shown))
+                 (Signal.value choices_st) (Signal.value scope_ctx_st)
+                 (Signal.value show_hidden_st) ]
          ]
      ; Ui_components.menu_item ~icon:(`app "plus") ~text:(I18n.t "property/add-choice")
          ~on_press:(fun _ ->
