@@ -1896,6 +1896,11 @@ let result_breadcrumb_row ?property ?shift_activate blocks : t =
 
 (* ---------- foldable groups ---------- *)
 
+let ref_view inst =
+  match inst.V.kind with
+  | V.KLinkedRefs | V.KUnlinkedRefs -> true
+  | _ -> false
+
 let foldable inst ~key ~title ~(body : t) : t =
  Lui_elements.scoped (fun ctx ->
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
@@ -1963,7 +1968,7 @@ let foldable inst ~key ~title ~(body : t) : t =
                        [ Ui_components.Prop.cursor `pointer
                        ; Ui_components.Prop.opacity 0.5
                        ; Ui_components.Prop.hover_opacity 1. ]
-                       (Ui_components.foldable_control
+                       (Ui_components.foldable_control ~retain_scroll_position:(ref_view inst)
                           [ Ui_parts.class_signal
                               (Logseq_el.own ctx
                                  (Signal.map2
@@ -2046,11 +2051,6 @@ let table_group_heading inst s gv : t =
   | _ -> Lui_elements.mount ctx ?parent (text ~value:title []))
 
 (* ---------- body dispatch ---------- *)
-
-let ref_view inst =
-  match inst.V.kind with
-  | V.KLinkedRefs | V.KUnlinkedRefs -> true
-  | _ -> false
 
 (* Mount only the materialized prefix. The header reads the unwindowed
    vstate, so the count stays the full decoded total. *)
@@ -2145,7 +2145,7 @@ let block_line inst (s : V.vstate) u : t =
   | Some blk -> box ~margin_left:(-8) [list_row_el inst ~row_uuid:u ~blk]
   | None -> box ~key:("miss-" ^ u) []
 
-let ref_breadcrumb inst uuid : t =
+let group_breadcrumb inst uuid : t =
  Lui_elements.scoped (fun ctx ->
   let parents = Signal.state ctx.Lui_ui.ui_scheduler [] in
   let current = V.current_view inst in
@@ -2186,7 +2186,8 @@ let ref_breadcrumb inst uuid : t =
 
 let ref_header inst ~key ~first ~title : t =
  Lui_elements.scoped (fun ctx ->
-  let collapsed = V.Sset.mem key (V.get inst).V.collapsed_groups in
+  let collapsed = Logseq_el.own ctx
+    (Signal.map (fun s -> V.Sset.mem key s.V.collapsed_groups) (Signal.value inst.V.st)) in
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   (row ~key:("h-" ^ key) ~cross:`center ~gap:4
     ~margin_top:(if first then 0 else 4)
@@ -2206,14 +2207,23 @@ let ref_header inst ~key ~first ~title : t =
            [ Ui_components.Prop.cursor `pointer
            ; Ui_components.Prop.hover_opacity 1. ]
            (Ui_parts.float_prop L.Opacity
-              ~value:(reactive (fun h -> if h || collapsed then 0.4 else 0.) (Signal.value hovered))
-              (Ui_components.foldable_control
-                 [icon ~name:(`app (if collapsed then "rotating-arrow" else "rotating-arrow-down"))
+              ~value:(reactive (fun h c -> if h || c then 0.4 else 0.) (Signal.value hovered) collapsed)
+              (Ui_components.foldable_control ~retain_scroll_position:true
+                 [icon ~name:(reactive (fun c ->
+                    `app (if c then "rotating-arrow" else "rotating-arrow-down")) collapsed)
                     ~point_size:16 []])))
     ; title ]))
 
 (* One virtual row per header and per block, so a collapsed group drops
    its blocks and an off-screen group is not laid out. *)
+let ref_group_body inst key s rows =
+  if inst.V.virtualize then
+    if V.Sset.mem key s.V.collapsed_groups then [] else rows ()
+  else
+    [if_ ~test:(reactive (fun state -> not (V.Sset.mem key state.V.collapsed_groups))
+                  (Signal.value inst.V.st))
+       (column ~key:("ref-body-" ^ key) ~gap:4 (rows ()))]
+
 let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
   List.concat
     (List.mapi
@@ -2223,8 +2233,7 @@ let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
            ref_header inst ~key ~first:(i = 0)
              ~title:(text ~value:(group_title inst s g.Wr.gv) [])
          in
-         if V.Sset.mem key s.V.collapsed_groups then [ header ]
-         else header :: List.map (block_line inst s) g.Wr.grows)
+         header :: ref_group_body inst key s (fun () -> List.map (block_line inst s) g.Wr.grows))
        gs)
 
 let ref_grouped_list_lines inst (s : V.vstate)
@@ -2236,9 +2245,9 @@ let ref_grouped_list_lines inst (s : V.vstate)
         ~title:(if empty_group_value g.Wr.glv then
           text ~font_size:"14px" ~foreground:"hsl(var(--muted-foreground))" ~value:title []
         else table_group_heading inst s g.Wr.glv) in
-    if V.Sset.mem key s.V.collapsed_groups then [header]
-    else header :: List.concat_map
-      (fun (uuid, rows) -> ref_breadcrumb inst uuid :: List.map (block_line inst s) rows) g.Wr.glparts) gs)
+    header :: ref_group_body inst key s (fun () -> List.concat_map
+      (fun (uuid, rows) -> group_breadcrumb inst uuid :: List.map (block_line inst s) rows)
+      g.Wr.glparts)) gs)
 
 let render_list ?list_row_prefix inst s : t =
   let more = more_ref_rows inst s in
@@ -2276,37 +2285,16 @@ let render_list ?list_row_prefix inst s : t =
              let last_j = List.length g.Wr.glparts - 1 in
              foldable inst ~key:("g" ^ string_of_int i)
                ~title:
-                 (box ~margin_top:8 ~margin_bottom:8
-                    [ table_group_heading inst s g.Wr.glv ])
+                 (table_group_heading inst s g.Wr.glv)
                ~body:
-                 (Logseq_el.fragment
+                 (column ~margin_left:(-8)
                     (List.mapi
                        (fun j (buuid, rows) ->
-                         let pname =
-                           match rows with
-                           | u :: _ -> (
-                               match Hashtbl.find_opt s.V.blocks u with
-                               | Some blk ->
-                                   Option.value
-                                     (Decode.block_of_wire blk).Model.block_page_name
-                                     ~default:(row_title s buuid)
-                               | None -> row_title s buuid)
-                           | [] -> row_title s buuid
-                         in
-                         foldable inst
-                           ~key:("g" ^ string_of_int i ^ "-" ^ string_of_int j)
-                           ~title:
-                             (link
-                                ~url:
-                                  ("#/page/"
-                                   ^ Ui_services.uri_encode_component pname)
-                                ~target:`self_ ~style_class:"page-ref"
-                                ~text:pname [])
-                           ~body:
-                             (box ~margin_left:(-8) ~margin_top:4
-                                [ list_stream ?list_row_prefix
-                                    ~paginate:(more && i = last_i && j = last_j)
-                                    inst rows ]))
+                         column ~key:buuid
+                           [group_breadcrumb inst buuid;
+                            list_stream ?list_row_prefix
+                              ~paginate:(more && i = last_i && j = last_j)
+                              inst rows])
                        g.Wr.glparts)))
            gs)
   | _ when ref_view inst ->

@@ -993,7 +993,7 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
                             Menu.open_menu ~anchor ~owner_uuid:uuid
                               ~owner_id:p.Model.page_db_id ~owner_is_tag:false
                               ~owner_title:p.Model.page_title
-                              ~refresh:S.refresh_all ~has_owner:false ~anchor_alignment:`center
+                              ~refresh:S.refresh_all ~has_owner:false
                               (W.Map
                                  [ (W.Keyword "property", prop)
                                  ; (W.Keyword "property-id", W.Keyword ident) ]);

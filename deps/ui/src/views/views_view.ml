@@ -189,7 +189,7 @@ let view_el inst : t =
     match inst.V.kind with
     | V.KLinkedRefs | V.KUnlinkedRefs ->
         a.V.fetch_limit = b.V.fetch_limit
-        && V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups
+        && (not inst.V.virtualize || V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups)
     | _ -> true
   in
   let inner =

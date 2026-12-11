@@ -424,6 +424,32 @@ let reference_group_spacing ~registry ~profile =
     check "Reference groups retain the first header position and add Master's inter-group spacing"
       (margins=List.map (fun value -> Some (P.IntValue value)) [0;4;0;4]))
 
+let reference_group_disclosure ~registry ~profile =
+  let module V = Views_state in
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model)
+      ~view:(fun context _ _ ->
+        let inst = V.make ~sched:context.Lui_ui.ui_scheduler
+            ~kind:V.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
+        let inst = {inst with V.virtualize = false} in
+        let group key =
+          let header = Views_table.ref_header inst ~key ~first:false
+            ~title:(Lui_elements.text ~value:key []) in
+          header :: Views_table.ref_group_body inst key (V.get inst) (fun () ->
+            [Lui_elements.text ~accessibility_identifier:("body-" ^ key) ~value:key []]) in
+        Lui_elements.column (group "first" @ group "second")) () in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
+    let body key = List.find_opt (fun node ->
+      M.string_prop node "accessibility-identifier" = Some ("body-" ^ key)) (nodes session) in
+    let second = (Option.get (body "second")).M.id in
+    let trigger = List.find (fun node -> class_has node "ls-foldable-title-control") (nodes session) in
+    S.press session trigger.M.id;
+    check "Folding a reference group retains the other group's mounted body"
+      (body "first" = None && Option.map (fun node -> node.M.id) (body "second") = Some second);
+    S.press session trigger.M.id;
+    check "The retained reference header can reopen its group"
+      (Option.is_some (body "first") && Option.map (fun node -> node.M.id) (body "second") = Some second))
+
 let grouped_table_selection ~registry ~profile =
   let module V = Views_state in
   let instance = ref None in
@@ -1578,6 +1604,7 @@ let run_views ~registry ~profile ~finish =
   table_range_selection ();
   grouped_table_selection ~registry ~profile;
   reference_group_spacing ~registry ~profile;
+  reference_group_disclosure ~registry ~profile;
   settings_config ~registry ~profile ~finish:(fun () ->
   settings_date_format ~registry ~profile ~finish:(fun () ->
   flashcards_config ~registry ~profile;
@@ -3858,21 +3885,30 @@ let run_views ~registry ~profile ~finish =
     let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/number";
       Wire.kw "property",Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/number";
         Wire.kw "logseq.property/type",Wire.kw "number"]] in
-    let menu_ctx : Properties_menu.menu_ctx =
-      {owner_uuid="property-owner";owner_id=Some 79;owner_is_tag=false;owner_title="";
-       has_owner=true;refresh=(fun () -> ());row} in
-    let menu = mount (fun _ -> Lui_elements.scoped (fun context ->
-      let pane = Signal.state context.Lui_ui.ui_scheduler Properties_menu.MChoices in
-      (Properties_menu.choices_pane_view menu_ctx ~set_pane:pane ~close:(fun () -> ())))) in
+    let menu = mount (fun _ ->
+      Properties_menu.menu_view ~owner_uuid:"property-owner" ~owner_id:(Some 79)
+        ~owner_is_tag:false ~owner_title:"" ~refresh:(fun () -> ())
+        ~close:(fun () -> ()) row) in
+    let choices_row = List.find (fun n ->
+      M.string_prop n "accessibility-label" = Some (I18n.t "property/available-choices"))
+      (nodes menu) in
+    S.press menu choices_row.M.id;
     ignore (Js.Global.setTimeout ~f:(fun () ->
       List.iter (fun title ->
         check ("Available choices renders the saved numeric label " ^ title)
           (List.exists (fun n -> M.string_prop n "text"=Some title) (nodes menu))) ["19";"21"];
-      check "The numeric choice menu retains Add choice"
-        (List.exists (fun n -> M.string_prop n "text"=Some (I18n.t "property/add-choice")) (nodes menu));
-      ignore (Lui_app.dispose menu.S.app);
-      Runtime.worker:=previous_worker;
-      done_ ()) 0)
+      let add_choice = List.find (fun n ->
+        n.M.kind = "menu-item" && M.string_prop n "text" = Some (I18n.t "property/add-choice"))
+        (nodes menu) in
+      S.press menu add_choice.M.id;
+      ignore (Js.Global.setTimeout ~f:(fun () ->
+        check "Add choice opens a form without replacing the root menu or choices list"
+          (List.length (List.filter (fun n -> n.M.kind = "popover") (nodes menu)) = 3
+           && List.exists (fun n -> n.M.kind = "text-field") (nodes menu)
+           && List.exists (fun n -> n.M.id = add_choice.M.id) (nodes menu));
+        ignore (Lui_app.dispose menu.S.app);
+        Runtime.worker:=previous_worker;
+        done_ ()) 0)) 0)
   in
   let property_picker_check done_ =
     List.iter (fun (value, title) ->
@@ -5011,8 +5047,13 @@ let run_views ~registry ~profile ~finish =
       S.press property_menu position_row.M.id;
       check "Pressing an open UI-position row keeps both menus open" (popover_count () = 2);
       S.dispatch property_menu (P.PointerEnter name_row.M.id);
+      check "Hovering another trigger closes its sibling submenu during the dwell"
+        (popover_count () = 1);
       fire_timers ();
-      check "Entering another property-menu row closes the open submenu" (popover_count () = 1));
+      check "Hovering Property name opens the rename form beside the root menu"
+        (popover_count () = 2
+         && List.exists (fun node -> node.M.kind = "text-field"
+           && M.string_prop node "text" = Some "T98MenuNumber") (nodes property_menu)));
   S.press property_menu name_row.M.id;
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"

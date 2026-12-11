@@ -384,6 +384,10 @@ let property_values ~property_ident ~block =
 let closed_values property_ref =
   invoke "get-property-closed-values" [ repo (); property_ref ]
 
+let reorder_closed_value ~ident ~source ~target ~after =
+  invoke "reorder-property-closed-value"
+    [repo (); W.Keyword ident; W.Uuid source; W.Uuid target; W.Bool after]
+
 (* cljs db-async/<get-property-node-selector-data {property block} *)
 let node_selector_data ~property_id ~block =
   invoke "get-property-node-selector-data"

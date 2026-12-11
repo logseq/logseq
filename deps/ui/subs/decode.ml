@@ -287,7 +287,7 @@ let hl_of_wire (v : Wire.t option) : Model.hl option =
        | None -> None)
   | _ -> None
 
-let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
+let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
     (w : Wire.t) : Model.block =
   let uuid = Wire.map_get_uuid w "block/uuid" in
   let db_id = Wire.map_get_int w "db/id" in
@@ -300,6 +300,9 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
     Option.value (Wire.map_get_int w "block/level") ~default:1
   in
   let order_list = order_list_type_of_wire w in
+  let order_marker = match parent_order with
+    | Some parent -> Model.child_order_marker parent order_list order_index
+    | None -> Wire.map_get_string w "block.temp/order-list-index" in
   (* the pull's forward ref is a {:db/id} stub — a child is this block's
      query value block when its db/id matches *)
   let query_ref_id =
@@ -313,7 +316,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   let children =
     match Wire.get w "block/children" with
     | Some (Wire.List xs) | Some (Wire.Array xs) ->
-        assign_order_indices ~parent_query_id:query_ref_id []
+        assign_order_indices ~parent_order:(order_list, order_marker) ~parent_query_id:query_ref_id []
           (List.filter renderable_child xs)
     | _ -> []
   in
@@ -384,7 +387,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   ; block_order_list = order_list
   ; block_order_index =
       (match order_list with Some _ -> Some order_index | None -> None)
-  ; block_order_marker = Wire.map_get_string w "block.temp/order-list-index"
+  ; block_order_marker = order_marker
   ; block_order =
       Option.bind (Wire.get w "block/order") order_str_of_wire
   ; block_code_lang = prop_label w "logseq.property.code/lang"
@@ -488,7 +491,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
 
 (* number = 1 + the run of consecutive same-type ordered-list siblings
    immediately to the left (plain_value.ml order_list_index) *)
-and assign_order_indices ?(parent_query_id = None) acc ws =
+and assign_order_indices ?parent_order ?(parent_query_id = None) acc ws =
   match ws with
   | [] -> List.rev acc
   | w :: rest ->
@@ -502,8 +505,8 @@ and assign_order_indices ?(parent_query_id = None) acc ws =
             | _ -> 1)
         | [] -> 1
       in
-      assign_order_indices ~parent_query_id
-        (block_of_wire ~order_index ~parent_query_id w :: acc)
+      assign_order_indices ?parent_order ~parent_query_id
+        (block_of_wire ~order_index ?parent_order ~parent_query_id w :: acc)
         rest
 
 let blocks_of_wire (w : Wire.t) : Model.block list =

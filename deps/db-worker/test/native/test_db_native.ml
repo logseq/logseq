@@ -2943,6 +2943,37 @@ let test_upsert_closed_value () =
         | None -> check "upsert-closed-value! update choice content" false)
    | _ -> check "upsert-closed-value! added choice is closed value" false)
 
+let test_reorder_property_closed_value () =
+  let ident = "user.property/reorder" in
+  let alpha = "aaaaaaaa-0000-4000-8000-00000000c011" in
+  let beta = "aaaaaaaa-0000-4000-8000-00000000c012" in
+  let gamma = "aaaaaaaa-0000-4000-8000-00000000c013" in
+  let choice uuid title =
+    Db_test_util.{ cv_value = title; cv_uuid = Some uuid; cv_ident = None;
+                   cv_icon = None; cv_properties = [] }
+  in
+  let conn = Db_test_util.create_conn_with_blocks
+    ~properties:["reorder", Db_test_util.{default_property with
+      p_closed_values = [choice alpha "Alpha"; choice beta "Beta"; choice gamma "Gamma"]}] ()
+  in
+  register_conn conn;
+  let reorder source target after =
+    await (Dispatcher.invoke "thread-api/reorder-property-closed-value"
+      [Wire.String test_repo; Wire.Keyword ident; Wire.Uuid source; Wire.Uuid target; Wire.Bool after])
+  in
+  let order () =
+    Option.get (ent_ident (db_of conn) ident)
+    |> Outliner_property.closed_values_of
+    |> List.map prop_value_content
+  in
+  ignore (reorder alpha gamma true);
+  check "Dropping below moves the choice after the target" (order () = ["Beta"; "Gamma"; "Alpha"]);
+  ignore (reorder alpha beta false);
+  check "Dropping above moves the choice before the target" (order () = ["Alpha"; "Beta"; "Gamma"]);
+  let tx_before = (db_of conn).max_tx in
+  ignore (reorder alpha alpha true);
+  check "Dropping onto the same choice writes no transaction" ((db_of conn).max_tx = tx_before)
+
 (* (deftest delete-closed-value! ...) *)
 let test_delete_closed_value () =
   let closed_value_uuid = "bbbbbbbb-0000-4000-8000-00000000c002" in
@@ -3911,6 +3942,7 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "add-existing-values-to-closed-values" `Quick test_add_existing_values_to_closed_values;
     Alcotest.test_case "add-existing-generated-value-to-closed-values-reparents-to-property" `Quick test_add_existing_generated_value_to_closed_values_reparents_to_property;
     Alcotest.test_case "upsert-closed-value" `Quick test_upsert_closed_value;
+    Alcotest.test_case "reorder-property-closed-value" `Quick test_reorder_property_closed_value;
     Alcotest.test_case "delete-closed-value" `Quick test_delete_closed_value;
     Alcotest.test_case "class-add-property" `Quick test_class_add_property;
     Alcotest.test_case "class-remove-property" `Quick test_class_remove_property;

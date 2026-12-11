@@ -410,8 +410,8 @@ let img_dims (b : Model.block) =
     | None -> 250
   in
   match b.Model.block_asset_width, b.Model.block_asset_height with
-  | Some aw, Some ah when aw > 0 -> (w, Some (w * ah / aw))
-  | _ -> (w, None)
+  | Some aw, Some ah when aw > 0 && ah > 0 -> (w, max 1 (w * ah / aw))
+  | _ -> (w, max 1 (w * 3 / 4))
 
 (* asset render readiness — the img only mounts once the asset file exists
    in pfs (cljs asset-cp renders asset-link only when file-ready?). A per-uuid
@@ -516,7 +516,7 @@ let asset_img uuid (b : Model.block) file : t =
   image ~key:("acimg-" ^ uuid)
     ~accessibility_identifier:("asset-img-" ^ uuid)
     ~url:src ~alt:b.Model.block_title ~loading:`lazy_
-    ~referrer_policy:`no_referrer ~width:w ?height:h
+    ~referrer_policy:`no_referrer ~width:w ~height:h
     ~corner_radius:2
     ~on_load:(fun _ -> measure_on_load uuid b)
     []
@@ -534,9 +534,6 @@ let lightbox_trigger uuid b file : t =
   enable context node Lui_protocol.PressEnabled;
   register_press context node on_press;
   node)
-
-let asset_placeholder : t =
-  box ~key:"acph" ~style_class:"asset-container" ~width:250 []
 
 let resize_handle ~scope ~hovered ~height uuid side : t =
   let cls, alignment = match side with
@@ -568,18 +565,18 @@ let asset_container uuid (b : Model.block) : t =
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
        ([ reactive (fun r ->
              if r then
-               overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ?height:h
+               overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
                  ~accessibility_identifier:("asset-resize-" ^ uuid)
                  ~style_class:"ls-resize-image"
                  ~on_pointer_enter:(fun _ -> hover true)
                  ~on_pointer_leave:(fun _ -> hover false)
                  (lightbox_trigger uuid b file
                   :: if Ui_services.env_publishing () then [] else
-                    let height = max 30 (Option.fold ~none:30 ~some:(fun h -> h * 15 / 100) h) in
+                    let height = max 30 (h * 15 / 100) in
                     List.map (resize_handle ~scope:context.ui_scope
                       ~hovered:(Signal.value hovered) ~height uuid)
                       [`Left; `Right])
-             else asset_placeholder)
+             else box ~key:"acph" ~width:w ~height:h [])
            (Signal.value (ready))
        ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ]))))
 

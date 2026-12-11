@@ -1021,6 +1021,12 @@ let test_decode4 () =
     (fun xs ->
       String.concat ","
         (List.map (fun o -> Option.value ~default:"_" (Option.map string_of_int o)) xs));
+  let typed_children = List.init 4 (fun _ -> wmap [ol "number"]) @
+    [wmap [ol "number"; "block.temp/order-list-index", Wire.String "e"]] in
+  let parent = Decode.block_of_wire (wmap [ol "number"; "block/children", Wire.Array typed_children]) in
+  check "Nested list snapshots use the same marker format for every sibling"
+    (List.map (fun b -> b.Model.block_order_marker) parent.block_children
+     = List.map (fun label -> Some label) ["a"; "b"; "c"; "d"; "e"]);
   (* block/link {:db/id} stub *)
   let lb =
     Decode.block_of_wire

@@ -112,6 +112,7 @@ type t = {
   mutable input_visible : bool;
   mutable input_next : float option;
   mutable input_pan : float;
+  mutable input_pan_y : float;
   mutable vector_text_capture : bool;
   mutable vector_text_group : int;
   mutable vector_text_events : vector_text_event list;
@@ -125,7 +126,7 @@ let create_with_coverage ~coverage ~scene ~scale ~store =
     flow_bodies = Hashtbl.create 4; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
-    input_next = None; input_pan = 0.; vector_text_capture = false;
+    input_next = None; input_pan = 0.; input_pan_y = 0.; vector_text_capture = false;
     vector_text_group = 0; vector_text_events = [] }
 
 let create = create_with_coverage ~coverage:(fun () -> Host_platform.Grayscale)
@@ -578,6 +579,7 @@ let is_title_flow store id =
 
 let is_flow_root store id =
   Lui_store.string_prop store id "style-class" = Some "ed-line"
+  || Lui_store.string_prop store id "style-class" = Some "markdown-table-cell-text"
   || num_prop store id "line-clamp" <> None
   || (is_title_flow store id && contains_inline_math store id)
 
@@ -717,7 +719,9 @@ let shaped_flow t id offered =
     let store=t.store () in
     let title = is_title_flow store id in
     let width=
-      if Float.is_finite offered && offered>0. then
+      if inherited_str store id "white-space" = Some "nowrap"
+         && num_prop store id "line-clamp" = None then 0.
+      else if Float.is_finite offered && offered>0. then
         (offered +. (if title then 1. else 0.)) /. t.scale ()
       else 0.
     in
@@ -817,6 +821,7 @@ let text_layout t id (r : Lui_scene.rect) s =
   let wrap_w =
     if r.w <= 0. || inherited_str store id "white-space" = Some "nowrap" then 0.
     else match Lui_store.kind store id with
+    | "textarea" when not (is_code_editor store id) -> w' /. scale
     | "text" | "label" | "paragraph" | "heading" | "dialog" | "sheet" | "drawer"
     | "popover" | "alert" ->
       text_fit_width w' /. scale
@@ -1296,6 +1301,7 @@ let input_selection t g first last =
     (Lui_text.selection_rects g.shaped (g.to_shown first, g.to_shown last))
 
 let input_offset t id = if t.input_node = id then t.input_pan else 0.
+let input_offset_y t id = if t.input_node = id then t.input_pan_y else 0.
 
 let code_accessibility_bounds t id region ~clip ~text ~caret =
   let folding = Logseq_codemirror.folding ~node:id text in
@@ -1329,9 +1335,9 @@ let code_accessibility_bounds t id region ~clip ~text ~caret =
     add caret caret { cursor with x = cursor.x -. pan; w = scale };
     !bounds
 
-let input_hit t g ~pan ~x ~y =
+let input_hit ?(pan_y = 0.) t g ~pan ~x ~y =
   let scale = t.scale () in
-  let y = (y -. g.origin_y) /. scale in
+  let y = (y -. g.origin_y +. pan_y) /. scale in
   let x = (x -. g.origin_x +. pan -. input_line_offset g y scale) /. scale in
   Lui_text.hit_test g.shaped (x, y)
 
@@ -1517,12 +1523,12 @@ let bind_input t ui =
         c_rect =
           (fun offset ->
             let r = input_caret t g offset in
-            (r.x -. input_offset t id, r.y, r.h));
+            (r.x -. input_offset t id, r.y -. input_offset_y t id, r.h));
       });
   Lui_window.Ui.set_hit_text ui (fun _store id text ~lx ~ly ~lw ~lh ->
       let folding = Logseq_codemirror.folding ~node:id text in
       let g = input_layout ?folding t id (rect 0. 0. lw lh) text in
-      g.from_shown (input_hit t g ~pan:(input_offset t id) ~x:lx ~y:ly))
+      g.from_shown (input_hit ~pan_y:(input_offset_y t id) t g ~pan:(input_offset t id) ~x:lx ~y:ly))
 
 let fold_placeholder_at t ~ui id region ~x ~y =
   let active = active_input (t.store ()) ui id in
@@ -1556,6 +1562,7 @@ let tick_input t ui ~now =
     t.input_text <- "";
     t.input_ime <- Lui_ime.initial;
     t.input_pan <- 0.;
+    t.input_pan_y <- 0.;
     if old = 0 then None else Some old
   end
   else
@@ -1575,7 +1582,9 @@ let tick_input t ui ~now =
       id <> t.input_node || session <> t.input_session || caret <> t.input_caret
       || anchor <> t.input_anchor || text != t.input_text || composition_changed
     then begin
-      if id <> t.input_node || session <> t.input_session then t.input_pan <- 0.;
+      if id <> t.input_node || session <> t.input_session then (
+        t.input_pan <- 0.;
+        t.input_pan_y <- 0.);
       t.input_node <- id;
       t.input_session <- session;
       t.input_caret <- caret;
@@ -1635,26 +1644,38 @@ let input_display ui id =
     in
     (display, offset, offset, stop, Some composition, folding)
 
-let pan_input t g caret =
+let pan_input t id g (caret : Lui_scene.rect) =
   let scale = t.scale () in
-  let maximum =
-    Float.max 0. ((g.shaped.lay_width *. scale) +. scale -. g.inner.w)
+  let store = t.store () in
+  let multiline = Lui_store.kind store id = "textarea" && not (is_code_editor store id) in
+  let reveal ~maximum ~current ~origin ~extent ~start ~size =
+    let current = Float.min maximum current in
+    let offset =
+      if start -. current < origin then start -. origin
+      else if start +. size -. current > origin +. extent then
+        start +. size -. origin -. extent
+      else current
+    in
+    Float.max 0. (Float.min maximum offset)
   in
-  let pan = Float.min maximum t.input_pan in
-  let pan =
-    if caret.x -. pan < g.inner.x then caret.x -. g.inner.x
-    else if caret.x +. scale -. pan > g.inner.x +. g.inner.w then
-      caret.x +. scale -. g.inner.x -. g.inner.w
-    else pan
-  in
-  t.input_pan <- Float.max 0. (Float.min maximum pan)
+  if multiline then (
+    t.input_pan <- 0.;
+    t.input_pan_y <- reveal
+      ~maximum:(Float.max 0. (g.shaped.lay_height *. scale -. g.inner.h))
+      ~current:t.input_pan_y ~origin:g.inner.y ~extent:g.inner.h
+      ~start:caret.y ~size:caret.h)
+  else
+    t.input_pan <- reveal
+      ~maximum:(Float.max 0. ((g.shaped.lay_width +. 1.) *. scale -. g.inner.w))
+      ~current:t.input_pan ~origin:g.inner.x ~extent:g.inner.w
+      ~start:caret.x ~size:scale
 
 let input_caret_rect t ui id r =
   let text, offset, _, _, _, folding = input_display ui id in
   let g = input_layout ?folding t id r text in
   let caret = input_caret t g offset in
-  pan_input t g caret;
-  { caret with x = caret.x -. t.input_pan; w = t.scale () }
+  pan_input t id g caret;
+  { caret with x = caret.x -. t.input_pan; y = caret.y -. t.input_pan_y; w = t.scale () }
 
 let input_fill color region =
   Fill
@@ -1825,7 +1846,12 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     if code then gutter_ops t ~color_of ~foreground ~folding region layout source else []
   in
   if not (active_input store ui id) then
-    if not code then paint_text region text
+    if not code then
+      if Lui_store.kind store id = "textarea" then
+        let inner = Lui_paint.text_flow_content_rect ~scale:(t.scale ()) store id region in
+        Push_clip {crect = inner; cradii = (0., 0., 0., 0.); ccontinuous = false}
+        :: (paint_text region text @ [Pop_clip])
+      else paint_text region text
     else
         let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
         let folding = Logseq_codemirror.folding ~node:id text in
@@ -1850,8 +1876,9 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     let display, offset, first, last, composition, folding = input_display ui id in
     let g = input_layout ?folding t id region display in
     let caret = input_caret t g offset in
-    pan_input t g caret;
-    let shift (r : Lui_scene.rect) = { r with x = r.x -. t.input_pan } in
+    pan_input t id g caret;
+    let shift (r : Lui_scene.rect) =
+      { r with x = r.x -. t.input_pan; y = r.y -. t.input_pan_y } in
     let clip =
       if code then g.inner
       else rect_intersect g.inner
@@ -1894,7 +1921,7 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text ?composition ?folding { region with x = region.x -. t.input_pan } ink
+      paint_text ?composition ?folding (shift region) ink
     in
     let selection_ink =
       if code || selected_regions = [] then []
