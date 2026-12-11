@@ -1551,7 +1551,11 @@
           (let [datoms (d/datoms db :avet (:db/ident from-property) (:db/id start-block))
                 tx-data (map (fn [d] {:db/id (:e d)
                                       (:db/ident from-property) :logseq.property/empty-placeholder}) datoms)]
-            (when (seq tx-data) (swap! txs-state concat tx-data)))
+            (when (seq tx-data) (swap! txs-state concat tx-data))
+            ;; Unlinking is not enough: the old value still has
+            ;; :logseq.property/created-from-property, so it would stay
+            ;; invisible in the outline.
+            (otree/-del start-block txs-state db))
 
           :else
           (doseq [id block-ids]
@@ -1585,6 +1589,15 @@
                    (= (:db/id (ldb/get-left-sibling block)) (:db/id prev)))
                  (partition 2 1 blocks)))))
 
+(defn- sibling-property-value-restore
+  "Sibling drops next to a many-cardinality property value inherit that
+   property identity. Single-value targets would replace the original value
+   without converting it back into an ordinary block, leaving it invisible."
+  [target-from-property]
+  (when (and target-from-property
+             (= :db.cardinality/many (:db/cardinality target-from-property)))
+    target-from-property))
+
 (defn- move-block-property-tx
   [block target-block sibling? block-from-property restore-from-property]
   (let [retract-property-tx (when block-from-property
@@ -1606,7 +1619,8 @@
         target-from-property (when sibling?
                                (:logseq.property/created-from-property target-block))
         explicit-restore-from-property (resolve-created-from-property db created-from-property)
-        restore-from-property (or target-from-property explicit-restore-from-property)
+        restore-from-property (or (sibling-property-value-restore target-from-property)
+                                  explicit-restore-from-property)
         new-parent (if sibling? (:block/parent target-block) target-block)
         ;; The Library page only holds normal pages; blocks, classes,
         ;; properties and other page types can't be moved into it.
