@@ -616,8 +616,8 @@ let transform_inline removals s =
               if has "**" i then Some "**"
               else if has "__" i then Some "__"
               else if has "~~" i then Some "~~"
-              else if has "++" i then Some "++"
               else if has "^^" i then Some "^^"
+              else if has "==" i then Some "=="
               else if s.[i] = '*' && not (has "**" i) then Some "*"
               else if s.[i] = '_' && not (has "__" i) then Some "_"
               else None
@@ -1762,6 +1762,29 @@ let opml_inline s =
         Buffer.add_substring b s i (stop - i);
         emit stop
       end
+      else if
+        !code_delimiter = 0 && i + 2 < n
+        && String.sub s i 2 = "=="
+      then begin
+        let rec scan_close j =
+          if j + 2 > n then -1
+          else if String.sub s j 2 = "==" then j
+          else scan_close (j + 1)
+        in
+        let close = scan_close (i + 2) in
+        if close > i + 2 then begin
+          (* mldoc normalizes markdown ==highlight== to Logseq's ^^ form in
+             OPML simple text. *)
+          Buffer.add_string b "^^";
+          Buffer.add_substring b s (i + 2) (close - i - 2);
+          Buffer.add_string b "^^";
+          emit (close + 2)
+        end
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
       else if !code_delimiter = 0 && s.[i] = '_' then begin
         match emphasis_at i with
         | Some (replacement, stop, inner_start, inner_stop) ->
@@ -2079,7 +2102,8 @@ let rec inline_html s =
       wrapped_start_at "[[" "]]" i || image_link_start_at i
       || footnote_ref_start_at i || bracket_link_start_at i
       || emphasis_open "**" i || emphasis_open "__" i
-      || emphasis_open "^^" i || wrapped_start_at "$$" "$$" i
+      || emphasis_open "^^" i || wrapped_start_at "~~" "~~" i
+      || wrapped_start_at "==" "==" i || wrapped_start_at "$$" "$$" i
       || inline_math_close s i >= 0
       || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
       || wrapped_start_at "^{" "}" i || wrapped_start_at "`" "`" i
@@ -2214,6 +2238,8 @@ let rec inline_html s =
         else if emphasis_open "**" i then nested_tag "**" "**" "<b>" "</b>"
         else if underscore_open "__" i then nested_underscore_tag "__" "<b>" "</b>"
         else if emphasis_open "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
+        else if emphasis_open "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
+        else if emphasis_open "==" i then nested_tag "==" "==" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
               Buffer.add_string b "<a>[[";
