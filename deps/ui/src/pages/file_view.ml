@@ -56,7 +56,12 @@ let controller ~repo ~path : t =
   let save_serial = ref 0 in
   let on_edit s = Runtime.signal_set draft_st s in
   let commit_content content =
-    if content <> !last_saved && !pending_save <> Some content then
+    let supersedes_pending =
+      match !pending_save with
+      | Some pending -> pending <> content
+      | None -> false
+    in
+    if (content <> !last_saved || supersedes_pending) && !pending_save <> Some content then
       match save repo path content with
       | None -> ()
       | Some write ->
