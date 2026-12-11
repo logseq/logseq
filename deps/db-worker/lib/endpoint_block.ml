@@ -290,6 +290,7 @@ type gb_opts =
   ; gb_root_render_data : bool
   ; gb_include_collapsed_children : bool
   ; gb_include_property_block : bool
+  ; gb_reference_breadcrumb : bool
   ; gb_show_empty_and_hidden_properties : bool
   ; gb_render_data_only : bool
   }
@@ -448,6 +449,17 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
             Plain_value.assoc "block.temp/has-children?"
               (Wire.Bool (block_has_children db block.id))
               m
+          else m
+        in
+        let m =
+          if opts.gb_reference_breadcrumb then
+            let breadcrumb =
+              Block_breadcrumb.block_breadcrumb ~depth:1000 db (Entity_view.of_entity block)
+              |> List.map (fun attrs ->
+                     Wire.Map (List.map (fun (a, v) ->
+                         Wire.keyword a, Ds_wire.transit_of_value v) attrs))
+            in
+            Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m
           else m
         in
         Wire.Map m
@@ -655,6 +667,7 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
   ; gb_include_collapsed_children =
       wire_bool "include-collapsed-children?" opts
   ; gb_include_property_block = wire_bool "include-property-block?" opts
+  ; gb_reference_breadcrumb = wire_bool "reference-breadcrumb?" opts
   ; gb_show_empty_and_hidden_properties =
       wire_bool "show-empty-and-hidden-properties?" opts
   ; gb_render_data_only = wire_bool "render-data-only?" opts

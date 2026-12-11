@@ -799,6 +799,7 @@ let test_get_block_and_children_has_children_flag () =
     ; Endpoint_block.gb_root_render_data = false
     ; Endpoint_block.gb_include_collapsed_children = false
     ; Endpoint_block.gb_include_property_block = false
+    ; gb_reference_breadcrumb = false
     ; Endpoint_block.gb_show_empty_and_hidden_properties = false
     ; Endpoint_block.gb_render_data_only = false }
   in
@@ -871,6 +872,7 @@ let test_get_block_tag_summary_exposes_card_extends () =
     ; Endpoint_block.gb_root_render_data = false
     ; Endpoint_block.gb_include_collapsed_children = false
     ; Endpoint_block.gb_include_property_block = false
+    ; gb_reference_breadcrumb = false
     ; Endpoint_block.gb_show_empty_and_hidden_properties = false
     ; Endpoint_block.gb_render_data_only = false }
   in

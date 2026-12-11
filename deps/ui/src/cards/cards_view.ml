@@ -348,29 +348,17 @@ let modal st : t =
  Lui_elements.scoped (fun context ->
   let viewport = Ui_services.viewport_height_signal
       ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.ui_scope in
-  (* The scrim mounts while the opening gesture is still in flight: its
-     mouseup lands on the overlay and would instantly re-close the modal.
-     Ignore overlay presses for a short grace window after mount. The
-     scrim has no children, so every press on it is an overlay press —
-     no payload target-class check needed. *)
-  let opened_at = Ui_services.time_now () in
   (* cp__overlay-layer/cp__dialog-shell are inert on web; on the
      native host the
      registered class dictionary makes the shell a window-sized layer
      and centers the content by flex alignment. On web the dialog kind
      portals itself out — the shell mounts empty there. *)
   (box ~key:"cards-shell" ~style_class:"cp__overlay-layer cp__dialog-shell"
-    [ (* dialog kind owns scrim, centering, focus trap and
-         outside/Escape dismiss; ls-dialog-flashcards keeps the
-         per-dialog CSS hooks. The opening click's 400ms debounce
-         guards the modal from the same-press dismiss. *)
-      (* Flashcards use the standard card below the desktop breakpoint. *)
+    [ (* Flashcards use the standard card below the desktop breakpoint. *)
       Ui_components.dialog ~key:"cards-dlg" ~style_class:"ls-dialog-flashcards"
         ~width:(fun viewport -> if viewport >= 820. then Float.max 800. (Float.min 980. (viewport *. 0.85)) else Ui_components.dialog_width viewport)
         ~padding:24 ~padding_horizontal:20 ~padding_bottom:16
-        ~on_dismiss:(fun _ ->
-          if Ui_services.time_now () -. opened_at > 400. then
-            Cards_state.close st)
+        ~on_dismiss:(fun _ -> Cards_state.close st)
         [ (* no ~grow on the main column — the dialog hugs its
              content height instead of filling the window *)
           column ~key:"cards-main"

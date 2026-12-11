@@ -138,6 +138,7 @@ type focus_request =
   ; mutable focus_caret : int
   ; focus_armed_ms : float
   ; focus_input_seq : int
+  ; focus_reveal_row : bool
   ; mutable focus_click : (float * float * float) option
   ; mutable focus_owner : (string * int ref) option
   }

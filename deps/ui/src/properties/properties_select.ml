@@ -235,19 +235,13 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                              if node_picker then (if it.it_has_header then 36 else 32)
                              else 32
                            in
-                           let checkbox =
+                           let choose_item () = choose it.on_choose in
                            Ui_components.with_props
                              [Ui_components.Prop.hover_background highlight_background;
                               Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
-                             (Ui_components.checkbox ~key:(item_key index)
-                               ?gap:(if node_picker then Some 4 else None)
-                               ?main:(if node_picker then Some `start else None)
-                               ~height:row_height
-                               ~min_height:row_height
-                               ~padding_horizontal:(if node_picker then 0 else 8)
-                               ~padding_vertical:4
-                               ~corner_radius:4
-                               ~grow:1.0 ~label:title ~text:title
+                             (list_item ~key:(item_key index)
+                               ~height:row_height ~min_height:row_height ~corner_radius:4
+                               ~padding_horizontal:8 ~padding_vertical:4
                                ~background:(reactive (fun state ->
                                  if state.active = index then highlight_background else "transparent")
                                  (Signal.value st))
@@ -255,19 +249,18 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                  if state.active = index then
                                    "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"
                                  else "hsl(var(--popover-foreground) / 0.75)") (Signal.value st))
-                               ~checked:(reactive (fun selected ->
-                                 match it.it_key with
-                                 | Some key -> List.mem key selected
-                                 | None -> false) selected_keys_signal)
                                ~on_pointer_enter:(fun _ -> select index)
-                               ~on_toggle:(fun _ -> choose it.on_choose)
-                               [])
-                           in
-                           if node_picker then
-                             row ~key:(item_key index) ~height:row_height
-                               ~min_height:row_height ~cross:`stretch ~min_width:0
-                               [checkbox]
-                           else checkbox
+                               ~on_press:(fun _ -> choose_item ())
+                               [ row ~gap:4 ~cross:`center ~grow:1. ~min_width:0
+                                   [ Ui_components.checkbox ~key:"checked" ~width:16 ~height:16
+                                       ~label:title
+                                       ~checked:(reactive (fun selected ->
+                                         match it.it_key with
+                                         | Some key -> List.mem key selected
+                                         | None -> false) selected_keys_signal)
+                                       ~on_toggle:(fun _ -> choose_item ()) []
+                                   ; text ~key:"label" ~value:title ~grow:1. ~min_width:0
+                                       ~white_space:`nowrap ~text_overflow:`ellipsis [] ] ])
                          else
                            Ui_components.with_props
                              [Ui_components.Prop.hover_background highlight_background;

@@ -389,12 +389,13 @@ let reorder_closed_value ~ident ~source ~target ~after =
     [repo (); W.Keyword ident; W.Uuid source; W.Uuid target; W.Bool after]
 
 (* cljs db-async/<get-property-node-selector-data {property block} *)
-let node_selector_data ~property_id ~block =
+let node_selector_data ~choices_only ~property_id ~block =
   invoke "get-property-node-selector-data"
     [ repo ()
     ; W.Map
         [ (W.Keyword "property", W.Int property_id)
         ; (W.Keyword "block", block)
+        ; (W.Keyword "node-choices-only?", W.Bool choices_only)
         ]
     ]
 

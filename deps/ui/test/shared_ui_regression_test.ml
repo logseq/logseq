@@ -105,7 +105,7 @@ let localization () =
            @ [Settings_page.general_pane ~modal:false context;
               Chrome.dots_button; Chrome.skip_to_main; Chrome.not_found_page;
               Settings_url_view.sync_body model;
-              Page.library_add_pages_button;Cmdk_view.badge_el services "locale-badge"]
+              Page.library_add_pages_button "locale-library";Cmdk_view.badge_el services "locale-badge"]
            @ List.map (fun (gid,key,_) -> Lui_elements.column ~key:("locale-group-" ^ key)
               [Cmdk_view.group_header services search_state
                {Cmdk_state.gid;gtitle=Cmdk_view.gid_label services gid;gitems=[];
@@ -432,21 +432,35 @@ let reference_group_disclosure ~registry ~profile =
         let inst = V.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:V.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
         let inst = {inst with V.virtualize = false} in
+        let state = V.get inst in
+        let crumb ?(is_page = false) uuid title =
+          Wire.Map ([Wire.kw "block/uuid", Wire.Uuid uuid; Wire.kw "block/title", Wire.String title]
+            @ if is_page then [Wire.kw "block/name", Wire.String title] else []) in
+        Hashtbl.replace state.blocks "first"
+          (Wire.Map [Wire.kw "block.temp/reference-breadcrumb",
+            Wire.Array [crumb ~is_page:true "owning-page" "Owning page";
+                        crumb "parent" "Parent block"]]);
         let group key =
           let header = Views_table.ref_header inst ~key ~first:false
             ~title:(Lui_elements.text ~value:key []) in
           header :: Views_table.ref_group_body inst key (V.get inst) (fun () ->
-            [Lui_elements.text ~accessibility_identifier:("body-" ^ key) ~value:key []]) in
+            [Views_table.reference_group_breadcrumb state key;
+             Lui_elements.text ~accessibility_identifier:("body-" ^ key) ~value:key []]) in
         Lui_elements.column (group "first" @ group "second")) () in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
     let body key = List.find_opt (fun node ->
       M.string_prop node "accessibility-identifier" = Some ("body-" ^ key)) (nodes session) in
+    let has_crumb uuid = List.exists (fun n -> M.string_prop n "url" = Some ("#/page/" ^ uuid))
+      (nodes session) in
+    check "Reference breadcrumbs exclude the owning page already shown by the group"
+      (has_crumb "parent" && not (has_crumb "owning-page"));
     let second = (Option.get (body "second")).M.id in
     let trigger = List.find (fun node -> class_has node "ls-foldable-title-control") (nodes session) in
     S.press session trigger.M.id;
     check "Folding a reference group retains the other group's mounted body"
       (body "first" = None && Option.map (fun node -> node.M.id) (body "second") = Some second);
     S.press session trigger.M.id;
+    check "Reopening renders the parent breadcrumb with the group body" (has_crumb "parent");
     check "The retained reference header can reopen its group"
       (Option.is_some (body "first") && Option.map (fun node -> node.M.id) (body "second") = Some second))
 
@@ -3722,6 +3736,7 @@ let run_views ~registry ~profile ~finish =
                  | _ -> Wire.Map [Wire.kw ident,Wire.Set (List.map (fun id -> Wire.Int id) !chosen)])
             | "thread-api/get-property-node-selector-data" -> Wire.Map
                 [Wire.kw "all-classes",Wire.Array [page;audit;card];
+                 Wire.kw "block",Wire.Map [Wire.kw ident, Wire.Set (List.map (fun id -> Wire.Int id) !chosen)];
                  Wire.kw "initial-choices",Wire.Array [page;audit;card];
                  Wire.kw "class-options",Wire.Array [audit;card]]
             | "thread-api/get-case-page" -> entity 82 "New Alias"
@@ -4014,9 +4029,19 @@ let run_views ~registry ~profile ~finish =
       let picked = Option.get (M.string_prop list "scroll-target") in
       let title = List.assoc picked ["page","Page";"audit","Audit Target";"card","Card"] in
       let option = List.find (fun n ->
-        n.M.kind=(if multiple_choices then "checkbox" else "list-item")
-        && M.string_prop n "text"=Some title) (nodes selector) in
-      S.dispatch selector (P.PointerEnter option.M.id);
+        if multiple_choices then
+          n.M.kind = "checkbox" && M.string_prop n "accessibility-label" = Some title
+        else n.M.kind = "list-item" && M.string_prop n "text" = Some title) (nodes selector) in
+      let highlight_row =
+        if multiple_choices then begin
+          let parent n = Hashtbl.find selector.S.tree.M.nodes (Option.get n.M.parent) in
+          let row = parent (parent option) in
+          check "The highlighted row insets the checkbox and label from both edges"
+            (row.M.kind = "list-item"
+             && Hashtbl.find_opt row.M.props "padding-horizontal" = Some (P.IntValue 8));
+          row
+        end else option in
+      S.dispatch selector (P.PointerEnter highlight_row.M.id);
       if enter then S.submit selector original_input
       else if multiple_choices then S.toggle selector option.M.id true
       else S.press selector option.M.id;

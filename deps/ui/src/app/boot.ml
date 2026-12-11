@@ -106,7 +106,7 @@ let published_boot : (unit -> unit Js.Promise.t) ref =
 
 let boot_mark = Graph.boot_mark
 
-let run ?(on_worker_ready = fun () -> ()) () =
+let run () =
   Editor_actions.after_pending_input (fun () ->
   let start_sync =
     if Ui_services.env_native_block_controls () && not (Ui_services.env_publishing ())
@@ -128,7 +128,6 @@ let run ?(on_worker_ready = fun () -> ()) () =
    | Ok () -> ()
    | Error () -> Toast.error (I18n.t "account/restore-error"));
   let* () = Graph.init_worker () in
-  on_worker_ready ();
   let* repos = Graph.list_graphs () in
   boot_mark "list_graphs";
   let* repo =

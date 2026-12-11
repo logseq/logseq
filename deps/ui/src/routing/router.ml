@@ -541,7 +541,7 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          Js.Promise.resolve ())
 
 
-let fetch_block_zoom ~source_repo uuid =
+let fetch_block_zoom ~current ~source_repo uuid =
   let* wire =
     Runtime.invoke2 "thread-api/get-blocks" (Wire.String source_repo)
       (Wire.Array [Wire.Map
@@ -564,6 +564,10 @@ let fetch_block_zoom ~source_repo uuid =
       let collapsed = ref Editor_state.String_set.empty in
       let* blocks = Outliner_ops.fill_embed_children source_repo ancestors collapsed [b] in
       let* page_blocks = Outliner_ops.resolve_block_tags_for (Some source_repo) blocks in
+      (* Zoom expands the root, so its children are part of the first view. *)
+      let exposed = List.map (fun (block : Model.block) ->
+        {block with block_default_collapsed = false}) page_blocks in
+      let* () = Properties_state.prime_block_tree_areas ~current exposed in
       let* page_parents = parents in
       Js.Promise.resolve (Some
         { Model.page_title = b.block_title
@@ -604,7 +608,7 @@ let load_block_zoom uuid =
   let missing () =
     if current () && !loaded_route <> Some route then Runtime.send Action.Page_load_failed
   in
-  (let* page = fetch_block_zoom ~source_repo uuid in
+  (let* page = fetch_block_zoom ~current ~source_repo uuid in
    if current () then
      (match page with
       | None -> missing ()
@@ -793,7 +797,7 @@ let navigate ?boot_config ?sidebar_page requested =
   in
   let zoom uuid =
     let route = Model.Block_zoom uuid in
-    let* result = fetch_block_zoom ~source_repo uuid in
+    let* result = fetch_block_zoom ~current ~source_repo uuid in
     match result with
     | Some page when current () ->
         let* publish_views = !prepare_views ~current route [page] in

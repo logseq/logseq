@@ -187,7 +187,7 @@ let children_options = function
   | Complete_tree -> true, true, true
 
 let get_blocks uuids ?(metadata = false) ?(children_for = fun _ -> No_children)
-    ?(include_property_block = false) ?(on_error = fun () -> ()) f =
+    ?(include_property_block = false) ?(breadcrumb_for = fun _ -> false) ?(on_error = fun () -> ()) f =
   let requested_children = Hashtbl.create (max 1 (List.length uuids)) in
   let requests =
     List.map
@@ -206,6 +206,7 @@ let get_blocks uuids ?(metadata = false) ?(children_for = fun _ -> No_children)
                [ (W.kw "include-collapsed-children?", W.Bool true) ]
              else [])
           @ [ (W.kw "include-property-block?", W.Bool include_property_block) ]
+          @ (if breadcrumb_for u then [ (W.kw "reference-breadcrumb?", W.Bool true) ] else [])
         in
         W.Map
           [ (W.kw "id", W.Uuid u)

@@ -1223,6 +1223,7 @@ let test_get_block_display_properties_use_resolved_node_values () =
       ; gb_root_render_data = false
       ; gb_include_collapsed_children = false
       ; gb_include_property_block = false
+      ; gb_reference_breadcrumb = false
       ; gb_show_empty_and_hidden_properties = false
       ; gb_render_data_only = false }
   in
