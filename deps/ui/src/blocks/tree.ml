@@ -852,6 +852,7 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
      let native_plain_title =
        if Ui_services.env_paints_caret ()
           && not b.Model.block_is_query
+          && not (Render.is_cards_block b)
           && Render.title_outer_kind b = Some `inline
           && b.Model.block_ls_type <> Some "annotation"
           && Option.is_none highlight
@@ -874,7 +875,9 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
                  (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
                     ~main:`space_between ~cross:`center ~grow:1.
                     ~data_attrs:[ ("style", "width:100%") ]
-                    (if b.Model.block_is_query && not (Ui_services.env_publishing ()) then [ Query_builder.block_el uuid b ]
+                    (if b.Model.block_is_query && not (Ui_services.env_publishing ()) then
+                       Query_builder.block_el uuid b
+                       :: (if Render.is_cards_block b then [ Render.practice_el ~eid:b.Model.block_db_id ] else [])
                      else
                        match Render.title_outer_kind b with
                        | Some `block ->
@@ -903,6 +906,7 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
                            ]
                        | Some `inline ->
                            [ row ~key:("bt-" ^ uuid)
+                               ?cross:(if Render.is_cards_block b then Some `center else None)
                                ~grow:(if block_heading_lvl b <> None then 1. else 0.)
                                (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
                                   ~editable

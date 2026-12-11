@@ -29,7 +29,7 @@ type t =
   ; phase : string Signal.state
       (* cljs fsrs.cljs *phase: "init" | "show-cloze" | "show-answer" *)
   ; cur : Model.block option Signal.state (* current card's block tree *)
-  ; crumbs : string list Signal.state (* block breadcrumb titles *)
+  ; crumbs : (string * string) list Signal.state (* ancestor UUIDs and titles *)
   ; due_labels : string list Signal.state (* per-rating "in <time>" hints *)
   ; info_open : bool Signal.state
   ; grading : bool Signal.state
@@ -195,7 +195,7 @@ let load_current st repo =
   match List.nth_opt (Runtime.signal_get st.cards) pos with
   | None -> ()
   | Some eid ->
-      (let* w =
+      (let blocks =
          Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
            (Wire.Array
               [ Wire.Map
@@ -206,6 +206,10 @@ let load_current st repo =
                   ]
               ])
        in
+       let parents =
+         Runtime.invoke3 "thread-api/get-block-parents"
+           (Wire.String repo) (Wire.Int eid) (Wire.Int 8) in
+       let* w, parents = Js.Promise.all2 (blocks, parents) in
        let blk : Model.block option =
          match Wire.elems w with
          | [ pair ] -> (
@@ -217,23 +221,19 @@ let load_current st repo =
                  | _ -> None))
          | _ -> None
        in
-       if current () then Runtime.signal_set st.cur blk;
-       (* breadcrumb — cljs block-breadcrumb shows page + ancestors *)
-       let* parents =
-         Runtime.invoke3 "thread-api/get-block-parents"
-           (Wire.String repo)
-           (Wire.Int eid)
-           (Wire.Int 8)
-       in
        let crumbs =
          List.filter_map
            (fun p ->
-             match Wire.map_get_string p "block/title" with
-             | Some s -> Some s
-             | None -> Wire.map_get_string p "block/name")
+             let title = match Wire.map_get_string p "block/title" with
+               | Some title -> Some title
+               | None -> Wire.map_get_string p "block/name" in
+             Option.bind (Wire.map_get_uuid p "block/uuid") (fun uuid ->
+               Option.map (fun title -> uuid, title) title))
            (Wire.elems parents)
        in
-       if current () then Runtime.signal_set st.crumbs crumbs;
+       if current () then Runtime.publish_together (fun () ->
+         Signal.set st.crumbs crumbs;
+         Signal.set st.cur blk);
        (* due hints on the rating buttons — cljs btn-with-shortcut shows
           util/human-time of each rating's next :due *)
        let* w =
@@ -400,8 +400,7 @@ let close st =
   Runtime.signal_set st.info_open false;
   !refresh_due_count ()
 
-(* cljs <create-cards-block! — append a class-Cards block to today's
-   journal, then close the modal and route to that page *)
+(* Append a Cards block to today's journal, then open the new block. *)
 let add_cards_block st =
   let r = repo () in
   let session = !(st.session) in
@@ -434,7 +433,7 @@ let add_cards_block st =
            in
            if active st r session then (
              close st;
-             Sidebar_state.navigate_to_page title);
+             Sidebar_state.navigate_to_page uuid);
            Js.Promise.resolve ())
 
 let open_enabled_modal st eid_opt =

@@ -22,9 +22,11 @@ let opts_box st =
       else
         let options =
           opt_row st (-1) (t_ "flashcard/all-cards")
-          :: List.mapi
-               (fun i d -> opt_row st i d.Cards_state.deck_label)
-               decks
+          :: List.filter_map
+               (fun (i, d) ->
+                 if String.trim d.Cards_state.deck_label = "" then None
+                 else Some (opt_row st i d.Cards_state.deck_label))
+               (List.mapi (fun i deck -> i, deck) decks)
         in
         dropdown_menu_view (Ui_components.dropdown_menu ~key:"opts" ~target:(Menu_anchor {side=`below; align=`start; offset=0.})
           ~on_dismiss:(fun _ -> Cards_state.close_opts st)
@@ -38,8 +40,8 @@ let selected_label sel decks =
   if sel < 0 then t_ "flashcard/all-cards"
   else
     match List.nth_opt decks sel with
-    | Some d -> d.Cards_state.deck_label
-    | None -> t_ "flashcard/all-cards"
+    | Some d when String.trim d.Cards_state.deck_label <> "" -> d.Cards_state.deck_label
+    | _ -> t_ "flashcard/select-cards"
 
 let selector_row st =
   (* cljs header row: flex flex-row items-center gap-2 — the fixed 32px
@@ -54,6 +56,8 @@ let selector_row st =
              role=combobox + its own ::after chevron on web and a native
              picker on the native host — no icon child needed *)
           select ~key:"selv" ~style_class:"ls-cards-select-value"
+            ~width:256 ~height:32 ~padding_horizontal:8 ~padding_vertical:0
+            ~style:(Slot_style.typography ~font_size:"0.875rem" ~line_height:"1.25rem" ())
             ~text:(reactive selected_label
                      (Signal.value st.Cards_state.sel)
                      (Signal.value st.Cards_state.decks))
@@ -63,16 +67,17 @@ let selector_row st =
     ; Ui_components.with_props
         [ Ui_components.Prop.cursor `pointer ]
         (Ui_components.icon_button ~key:"add" ~accessibility_identifier:"ls-cards-add"
-           ~variant:`ghost ~size:`icon ~style_class:"ls-icon-btn"
+           ~variant:`ghost ~size:`sm ~style_class:"ls-icon-btn"
            ~padding_horizontal:4
-           ~foreground:
-             "var(--ls-secondary-text-color, hsl(var(--muted-foreground)))"
-           ~label:(t_ "flashcard/add-cards-query-tooltip")
+           ~foreground:"hsl(var(--muted-foreground))"
+           ~tooltip:(t_ "flashcard/add-query")
+           ~label:(t_ "flashcard/add-query")
            ~icon:(`app "plus")
            ~on_press:(fun _ -> Cards_state.add_cards_block st)
            [])
-    ; text ~key:"prog" ~style_class:"ls-desc ls-nowrap"
-        ~white_space:`nowrap
+    ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
+        (text ~key:"prog" ~style_class:"ls-desc ls-nowrap"
+        ~white_space:`nowrap ~font_size:"0.875rem" ~line_height:"1.25rem"
         ~value:(reactive
                   (fun (pos : int) (cards : int list) ->
                     let n = List.length cards in
@@ -80,50 +85,52 @@ let selector_row st =
                     Printf.sprintf "%d/%d" cur n)
                   (Signal.value st.Cards_state.pos)
                   (Signal.value st.Cards_state.cards))
-        []
+        [])
     ]
 
-(* cljs rating->shortcut / btn-with-shortcut colors *)
-(* cljs per-rating classes set --primary (primary-red/purple/logseq/
-   green); the native class dict lacks them, so the tint hexes are
-   spelled out — bg = color @ 5%, border = neutral #ebeaeb like every
-   other ui__button, fg stays dark *)
 let ratings =
-  [ ("again", "flashcard.rating/again", "1", "primary-red", "#e5484d")
-  ; ("hard", "flashcard.rating/hard", "2", "primary-purple", "#8e4ec6")
-  ; ("good", "flashcard.rating/good", "3", "primary-logseq", "#3b82f6")
-  ; ("easy", "flashcard.rating/easy", "4", "primary-green", "#30a46c")
+  [ ("again", "flashcard.rating/again", "1", "var(--rx-red-10)")
+  ; ("hard", "flashcard.rating/hard", "2", "var(--rx-purple-10)")
+  ; ("good", "flashcard.rating/good", "3", "hsl(200 97% 37%)")
+  ; ("easy", "flashcard.rating/easy", "4", "var(--rx-green-10)")
   ]
 
-(* cljs btn-with-shortcut: outline sm button with per-rating --primary
-   tint (bg-primary/5 border-primary), interior [label][kbd shortcut];
-   ~label feeds aria (LUI renders ~text after children, so the visible
-   order lives in the children) *)
-let rating_btn st i (r, label_key, sc, style, hex) =
-  let id = "card-" ^ r in
-  row ~key:id ~style_class:"ls-row ls-gap" ~cross:`center
-    [ Ui_components.button ~text:"" ~key:"b" ~accessibility_identifier:id
-        ~padding_horizontal:8 ~padding_vertical:4
-        ~background:(hex ^ "0d")
-        ~border_color:"rgb(235,234,235)" ~border_width:1
-        ~foreground:"rgb(23,23,23)"
-        ~style_class:(id ^ " " ^ style)
-        ~label:(t_ label_key)
-        ~disabled:(reactive Fun.id (Signal.value st.Cards_state.grading))
-        ~tooltip:(I18n.t1 "flashcard/shortcut-tooltip" sc)
-        ~variant:`secondary ~size:`sm
-        ~on_press:(fun _ -> Cards_state.rate st r)
-        [ row ~key:"inner" ~gap:4 ~cross:`center
-            [ text ~value:(t_ label_key) []
-            ; kbd ~style_class:"shui-shortcut-key"
-                ~data_attrs:[ ("style", "transform:scale(0.9)") ]
-                ~value:sc [] ] ]
-    ; text ~key:"due" ~style_class:"ls-desc"
-        ~value:(reactive
-                  (fun (ls : string list) ->
-                    Option.value (List.nth_opt ls i) ~default:"")
-                  (Signal.value st.Cards_state.due_labels))
-        [] ]
+let action_button ~key ~id ~label ~shortcut ~color ?disabled_signal on_press =
+  Lui_elements.scoped (fun ctx ->
+    let viewport = Ui_services.viewport_width_signal
+        ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.ui_scope in
+    let tint percent =
+      Printf.sprintf "color-mix(in srgb, %s %d%%, transparent)" color percent in
+    Ui_components.with_props [Ui_components.Prop.opacity 0.9; Ui_components.Prop.hover_opacity 1.]
+      (Ui_components.button ~text:"" ~key ~accessibility_identifier:id
+         ~style_class:id ~variant:`outline ~size:`sm
+         ~padding_horizontal:8 ~padding_vertical:4
+         ~background:(tint 5) ~border_color:color
+         ~foreground:Ui_theme.application_foreground
+         ~style:(Slot_style.make ~hover_background:(tint 10)
+                  ~hover_foreground:Ui_theme.application_foreground ())
+         ~label ?disabled_signal ~tooltip:(I18n.t1 "flashcard/shortcut-tooltip" shortcut)
+         ~on_press [ row ~cross:`center ~gap:4
+           [ text ~value:label []
+           ; if_ ~test:(reactive (fun width -> width >= 640.) viewport)
+               (Ui_components.keycap ~key:"shortcut" ~boxed:true ~glow:false
+                  ~min_slot:16 ~value:shortcut)
+           ] ]))
+
+let rating_btn st i (rating, label_key, shortcut, color) =
+  let id = "card-" ^ rating in
+  row ~key:id ~cross:`center ~gap:8
+    [ action_button ~key:"rate" ~id ~label:(t_ label_key) ~shortcut ~color
+        ~disabled_signal:(Signal.value st.Cards_state.grading)
+        (fun _ -> Cards_state.rate st rating)
+    ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
+        (text ~key:"due" ~style_class:"ls-desc" ~font_size:"0.875rem"
+           ~value:(reactive
+                     (fun (ls : string list) ->
+                       Option.value (List.nth_opt ls i) ~default:"")
+                     (Signal.value st.Cards_state.due_labels))
+           [])
+    ]
 
 (* the ⓘ descriptions popup — cljs rating-desc popup *)
 let info_btn st =
@@ -143,7 +150,7 @@ let info_btn st =
                ~anchor_alignment:`start
                ~on_dismiss:(fun _ -> Cards_state.close_info st)
                (List.map
-                  (fun (_, label_key, _, _, _) ->
+                  (fun (_, label_key, _, _) ->
                     let desc_key = label_key ^ "-desc" in
                     column ~key:("info-" ^ label_key) ~padding:16
                       [ text ~font_weight:500
@@ -154,12 +161,9 @@ let info_btn st =
      ]))
 
 let rating_buttons st =
-  box ~key:"ratings" ~style_class:"ls-center" ~grow:1.
-    [ row ~key:"row" ~style_class:"ls-ratings"
-        ~cross:`center ~gap:32 ~flex_wrap:`wrap
-        (List.mapi (fun i r -> rating_btn st i r) ratings
-         @ [ info_btn st ])
-    ]
+  row ~key:"ratings" ~style_class:"ls-ratings" ~grow:1. ~min_width:0
+    ~main:`center ~cross:`center ~gap:32 ~flex_wrap:`wrap
+    (List.mapi (rating_btn st) ratings @ [ info_btn st ])
 
 (* cljs phase-locked option map: :init/:show-cloze hide children,
    :show-answer shows them (plus ignore-block-collapsed? — Decode drops
@@ -171,76 +175,43 @@ let rec card_view st b phase =
     if phase = "show-answer" then b
     else { b with Model.block_children = [] }
   in
-  (* grow:1 fills #cards-modal so the scroll region expands and the
-     action row pins to the dialog bottom (cljs flex-1 min-h-0);
-     min-height 60vh like cljs .ls-card so the card area keeps its
-     review size even when content is short *)
-  column ~key:"card-cur" ~grow:1. ~style_class:"ls-card content"
-    ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+  (* Let the card body scroll independently of the review actions. *)
+  column ~key:"card-cur" ~grow:1. ~style_class:"ls-card content" ~min_height:0
     [ scroll ~key:"scroll" ~orientation:`vertical ~grow:1.
         ~min_height:0 ~style_class:"ls-card-scroll"
         [ (* scroll lays its children out in a single grid cell — the
              crumbs row and the card must sit in ONE column or they
              render on top of each other *)
           column ~key:"sc-body"
-            [ (* cljs block-breadcrumb — text crumbs (no page links) *)
-              reactive
+            [ reactive
                 (fun crumbs ->
                   match crumbs with
                   | [] -> spacer ~key:"bc-none" []
-                  | cs ->
-                      row ~key:"bc" ~style_class:"breadcrumb ls-card-bc"
-                        ~margin_bottom:16 ~margin_left:8
-                        ~data_attrs:[ ("style", "font-size:0.875rem") ]
-                        ((* cljs render-segs: separators between crumbs only *)
-                         match cs with
-                         | [] -> []
-                         | first :: rest ->
-                             Ui_components.with_props
-                               [ Ui_components.Prop.opacity 0.7
-                               ; Ui_components.Prop.hover_opacity 1. ]
-                               (text ~style_class:"breadcrumb-item"
-                                  ~value:first [])
-                             :: List.concat_map
-                                  (fun c ->
-                                    [ text ~value:"/" ~padding_horizontal:4 []
-                                    ; Ui_components.with_props
-                                        [ Ui_components.Prop.opacity 0.7
-                                        ; Ui_components.Prop.hover_opacity 1. ]
-                                        (text ~style_class:"breadcrumb-item"
-                                           ~value:c [])
-                                    ])
-                                  rest))
+                  | crumbs ->
+                      let segments = List.map (fun (uuid, title) ->
+                          uuid, title, Page.page_hash uuid) crumbs in
+                      Ui_components.with_props
+                        [ Ui_components.Prop.opacity 0.7
+                        ; Ui_components.Prop.font_size "0.875rem"
+                        ; Ui_components.Prop.line_height "1.25rem" ]
+                        (row ~key:"bc" ~style_class:"ls-card-bc"
+                           ~margin_bottom:16 ~margin_left:8
+                           (Page.breadcrumb_row ~padding_vertical:0 segments)))
                 (Signal.value st.Cards_state.crumbs)
             ; (* remount per card+phase so clozes take the right initial
                  revealed state (cloze_reveal_all is read at mount) *)
               keyed_card st b'
             ]
         ]
-    ; row ~key:"actions" ~style_class:"ls-card-actions"
-        ~margin_top:32 ~cross:`start
-        ~data_attrs:[ ("style", "padding-bottom:0.5rem;flex-shrink:0") ]
-        [ (if np = "show-cloze" || np = "show-answer" then
-             (* cljs card-answers is a compact secondary sm button with
-                a kbd shortcut hint — no accent fill/border *)
-             Ui_components.button ~text:"" ~key:"answers" ~accessibility_identifier:"card-answers"
-               ~padding_horizontal:8 ~padding_vertical:4
-               ~style_class:"card-answers"
-               ~variant:`secondary ~size:`sm
-               ~label:(if np = "show-answer" then t_ "flashcard.review/show-answers"
-                       else t_ "flashcard.review/show-clozes")
-               ~tooltip:(I18n.t1 "flashcard/shortcut-tooltip" "S")
-               ~on_press:(fun _ -> Cards_state.advance_phase st)
-               [ row ~key:"inner" ~gap:4 ~cross:`center
-                   [ text ~value:(if np = "show-answer"
-                                  then t_ "flashcard.review/show-answers"
-                                  else t_ "flashcard.review/show-clozes") []
-                   ; (* cljs shui/shortcut uppercases single-letter keys *)
-                     kbd ~style_class:"shui-shortcut-key"
-                       ~data_attrs:[ ("style", "transform:scale(0.9)") ]
-                       ~value:"S" [] ] ]
-           else rating_buttons st)
-        ]
+    ; Ui_components.with_props [Ui_components.Prop.padding_bottom 8]
+        (row ~key:"actions" ~style_class:"ls-card-actions"
+           ~margin_top:32 ~cross:`start ~shrink:0.
+           [ if np = "show-cloze" || np = "show-answer" then
+               let label = if np = "show-answer" then t_ "flashcard.review/show-answers"
+                 else t_ "flashcard.review/show-clozes" in
+               action_button ~key:"answers" ~id:"card-answers" ~label ~shortcut:"S"
+                 ~color:"hsl(var(--primary))" (fun _ -> Cards_state.advance_phase st)
+             else rating_buttons st ])
     ]
 
 (* the card subtree keyed on (eid, phase) — a fresh mount re-reads
@@ -289,7 +260,7 @@ let cards_body st =
       else
       match List.nth_opt cards pos, cur with
       | Some _, Some b ->
-          column ~key:"cards" ~style_class:"ls-cards-col" ~grow:1.
+          column ~key:"cards" ~style_class:"ls-cards-col" ~grow:1. ~min_height:0
             [ card_view st b phase ]
       | Some _, None -> spacer ~key:"loading" []
       | None, _ ->
@@ -299,7 +270,7 @@ let cards_body st =
             column ~key:"empty" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
               ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
-              [ heading ~key:"h" ~level:`h2
+              [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
                   ~value:(t_ "flashcard.empty/title") []
               ; paragraph ~key:"d"
                   ~value:(I18n.t1 "flashcard.empty/desc" "#Card")
@@ -308,7 +279,7 @@ let cards_body st =
             column ~key:"nodue" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
               ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
-              [ heading ~key:"h" ~level:`h2
+              [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
                   ~value:(t_ "flashcard.empty/no-due-title") []
               ; paragraph ~key:"d"
                   ~value:(t_ "flashcard.empty/no-due-desc") []
@@ -364,10 +335,12 @@ let modal st : t =
           column ~key:"cards-main"
             [ Ui_parts.int_prop Lui_protocol.HeightValue
                 ~value:(reactive (fun height -> min 1024 (int_of_float (height *. 0.7))) viewport)
-              (column ~key:"cards-modal" ~max_height:1024
+              (column ~key:"cards-modal" ~max_height:1024 ~min_height:0
                 ~accessibility_identifier:"cards-modal"
-                ~style_class:"ls-cards-stack" ~grow:1.
-                [ selector_row st; cards_body st ]) ]
+                ~style_class:"ls-cards-stack" ~grow:1. ~gap:32
+                [ if_ ~test:(reactive not (Signal.value st.Cards_state.loading))
+                    (selector_row st)
+                ; cards_body st ]) ]
         ; Ui_components.dialog_close ~key:"cards-close"
             ~label:(t_ "ui/close")
             ~on_press:(fun _ -> Cards_state.close st)
