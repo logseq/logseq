@@ -96,7 +96,13 @@ let items_of_content ~indent_unit content =
   let go (items, cur) line =
     if Str_util.trim line = "" then
       (match cur with
-       | Some p -> (items, Some { p with p_current = "" :: p.p_current })
+       | Some p ->
+           let p =
+             match p.p_current_footnote with
+             | Some _ -> end_footnote p
+             | None -> p
+           in
+           (items, Some { p with p_current = "" :: p.p_current })
        | None -> (items, cur))
     else
       let n = String.length line in
@@ -862,16 +868,33 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
          else begin
            Buffer.add_string b "<li>";
            Buffer.add_string b inline;
-           List.iter
-             (function
+           let part_count = List.length n.parts in
+           List.iteri
+             (fun part_index part ->
+               match part with
                | Paragraph_part lines ->
                    Buffer.add_string b "<p>";
-                   List.iteri
-                     (fun i line ->
-                       if i > 0 || line = "" then Buffer.add_string b "<br/>";
-                       if line <> "" then
-                         Buffer.add_string b (inline_html (rtrim line)))
+                   let pending_breaks = ref 0 in
+                   let seen_text = ref false in
+                   List.iter
+                     (fun line ->
+                       if line = "" then incr pending_breaks
+                       else begin
+                         if !seen_text then Buffer.add_string b "<br/>";
+                         for _ = 1 to !pending_breaks do
+                           Buffer.add_string b "<br/>"
+                         done;
+                         pending_breaks := 0;
+                         seen_text := true;
+                         Buffer.add_string b (inline_html (rtrim line))
+                       end)
                      lines;
+                   if part_index + 1 < part_count then begin
+                     if !seen_text then Buffer.add_string b "<br/>";
+                     for _ = 1 to !pending_breaks do
+                       Buffer.add_string b "<br/>"
+                     done
+                   end;
                    Buffer.add_string b "</p>"
                | Footnote_part (name, first, lines) ->
                    add_html_footnote b name first lines)
