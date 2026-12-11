@@ -190,6 +190,20 @@ let ref_is_class w =
         (W.elems tags)
   | None -> false
 
+let ref_is_page w =
+  match getf (untag w) "block/name" with
+  | Some _ -> true
+  | None -> false
+
+let ref_has_tags w =
+  match getf (untag w) "block/tags" with
+  | Some tags -> W.elems tags <> []
+  | None -> false
+
+(* cljs entity/page? || (seq (:block/tags value)) gates the reference
+   page menu in property values. *)
+let ref_has_page_menu w = ref_is_page w || ref_has_tags w
+
 let value_elems w =
   match w with
   | W.Set l | W.List l | W.Array l -> l

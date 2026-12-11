@@ -194,6 +194,9 @@ type cm =
   ; tag : (string * int * bool) option
     (* Some (uuid, db/id, private?) => block-tag chip menu, not the
        block context menu *)
+  ; ref_target : (string * string) option
+    (* Some (uuid, title) => property-reference menu, matching the
+       property value context menu in cljs *)
   ; math_tex : string option
   }
 
@@ -3192,7 +3195,8 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None; math_tex = None }
+    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None
+    ; math_tex = None }
   in
   set_cm t (Some cm)
 ;;
@@ -3206,7 +3210,7 @@ let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~hig
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
-    ; highlighted; math_tex })
+    ; ref_target = None; highlighted; math_tex })
 ;;
 
 let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
@@ -3252,7 +3256,26 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = Some (tag_uuid, tag_id, priv); math_tex = None
+    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; math_tex = None
+    ; highlighted = None })
+;;
+
+(* cljs property/value.cljs: page-like reference values expose Open
+   <title> and Open in sidebar instead of the owner block menu. *)
+let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
+  capture_cm_focus ();
+  close_ac t;
+  let flip = anchor_above atop abot in
+  set_cm t (Some
+    { epoch = next_cm_epoch t
+    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; block_id = ""; occurrence_id = None; occurrence_type = None; scope
+    ; multi = false
+    ; entries =
+        [ Ci_item (U.tf "ui/open-named" [ ref_title ], None, "open-property-ref")
+        ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar") ]
+    ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
+    ; tag = None; ref_target = Some (ref_uuid, ref_title); math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3302,7 +3325,19 @@ let run_cm_item t label =
       close_cm t;
       Editor_actions.enter_edit ~scope:cm.scope cm.block_id (-1)
   | Some cm ->
-      (match cm.tag, cm.math_tex, label with
+      (match cm.ref_target with
+       | Some (ruuid, _) -> (
+           match label with
+           | "open-property-ref" ->
+               Runtime.mark_nav ();
+               Ui_services.nav_set_hash
+                 (Runtime.nav_hash ("#/page/" ^ ruuid))
+           | "open-property-ref-sidebar" ->
+               Ui_services.dom_dispatch_json "ls:open-right-sidebar"
+                 (Json.Object [ "uuid", Json.String ruuid ])
+           | _ -> ())
+       | None ->
+       (match cm.tag, cm.math_tex, label with
        | None, Some tex, "copy-math-tex" -> Ui_services.clipboard_copy tex
        | Some (tuuid, tid, _), _, _ -> (
            match label with
@@ -3335,7 +3370,7 @@ let run_cm_item t label =
               @ (match cm.occurrence_type with
                  | Some kind -> [ "occurrenceType", Json.String kind ]
                  | None -> []))
-       | None, Some _, _ -> ());
+       | None, Some _, _ -> ()));
       (match cm.tag, label with
        | None, ("copy-ref" | "toggle-numbered-list" | "expand-children" | "collapse-children") ->
            Editor_actions.clear_selection ()

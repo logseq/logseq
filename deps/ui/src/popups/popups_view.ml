@@ -1564,6 +1564,24 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           let ax, atop, abot = S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y in
           S.open_cm_edit ~math_tex:tex st ~scope ~ax ~atop ~abot ~block_id:""
       | None ->
+      match el.Ui_services.closest "[data-property-ref-uuid]" with
+      | Some chip -> (
+          match chip.Ui_services.attr "data-property-ref-uuid" with
+          | Some ruuid when ruuid <> "" ->
+              ev.Ui_services.prevent_default ();
+              ev.Ui_services.stop_propagation ();
+              let title =
+                match chip.Ui_services.attr "data-property-ref-title" with
+                | Some title -> title
+                | None -> ruuid
+              in
+              let ax, atop, abot =
+                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+              in
+              S.open_cm_property_ref st ~scope ~ax ~atop ~abot
+                ~ref_uuid:ruuid ~ref_title:title
+          | _ -> ())
+      | None ->
       match el.Ui_services.closest ".block-tag[data-tag-uuid]" with
       | Some chip -> (
           (* cljs block-tag popup: its own menu, not the block/page menu *)

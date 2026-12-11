@@ -1443,6 +1443,14 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
                 Runtime.mark_nav ();
                 Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))
             | None -> ()) in
+        let menu_attrs =
+          if D.ref_has_page_menu r then
+            [ "data-property-ref-title", title ]
+            @ (match D.ref_uuid r with
+               | Some uuid -> [ "data-property-ref-uuid", uuid ]
+               | None -> [])
+          else []
+        in
         Some (if plain then
           let is_tag = D.row_ident row = Some "block/tags" in
           let foreground = if is_tag then Ui_components.tag_link_foreground
@@ -1458,13 +1466,15 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
                 (Lui_elements.button ~text:"" ~variant:`ghost ~style_class:"bottom-property-node-value"
                   ~min_width:0 ~min_height:20 ~padding_horizontal:0 ~padding_vertical:0
                   ~border_width:0 ~gap:0 ~main:`start ~background:"transparent"
-                  ~foreground ~text_alignment:`start ~label:title ~on_press:navigate children))
+                  ~foreground ~text_alignment:`start ~label:title ~on_press:navigate
+                  ~data_attrs:menu_attrs children))
               else (fun children -> link ~style_class:(if is_tag then "tag" else "page-ref")
                ~min_width:0
                ~foreground ~text:((if is_tag then "#" else "") ^ title) ~on_press:navigate
                ~data_attrs:(["tabindex","0";"draggable","true";
                  "data-ref",String.lowercase_ascii title]
-                 @ (match D.ref_uuid r with Some uuid -> ["data-uuid",uuid] | None -> [])) children))
+                 @ (match D.ref_uuid r with Some uuid -> ["data-uuid",uuid] | None -> [])
+                 @ menu_attrs) children))
                (if bottom_pill then [text ~value:((if is_tag then "#" else "") ^ title)
                   ~min_width:0 ~font_size:"0.875rem" ~line_height:"20px"
                   ?line_clamp:(if bottom_expanded then None else Some 1)
@@ -1483,14 +1493,14 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
-                "data-ref",String.lowercase_ascii title] @ uuid_attrs) [])]
+                "data-ref",String.lowercase_ascii title] @ uuid_attrs @ menu_attrs) [])]
         else if table_view then
           link ~style_class:"page-ref" ~text:((if class_p then "#" else "") ^ title)
-            ~on_press:navigate []
+            ~on_press:navigate ~data_attrs:menu_attrs []
         else
           let chip = Ui_components.button ~variant:`secondary ~size:`sm
             ~text:((if class_p then "#" else "") ^ title)
-            ~on_press:navigate [] in
+            ~on_press:navigate ~data_attrs:menu_attrs [] in
           if D.row_ident row = Some "block/tags" then
             Ui_components.tag_link_appearance chip
           else chip))
