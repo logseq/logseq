@@ -12,6 +12,7 @@
 module K = Dnd_kit
 module S = Editor_state
 module A = Editor_actions
+module Session = Block_drag_session
 
 type element = Web_dom.el
 
@@ -75,145 +76,67 @@ let scan m =
   sweep draggables K.destroy_draggable;
   sweep droppables K.destroy_droppable
 
-(* ---------- drop indicator ---------- *)
-(* cljs dnd-separator: absolute line inside the drag-to block, left 20
-   (48 when :nested), full width, 3px bottom border. Ours is a fixed
-   overlay positioned from the target row's rect; "top" draws above the
-   row, sibling/nested below it (nested shifts right 48px like cljs). *)
-
-let indicator : element option ref = ref None
-
-let indicator_el () =
-  match !indicator with
-  | Some el -> el
-  | None ->
-      let el = Web_dom.create_element "div" in
-      Web_dom.el_set_class el "dnd-separator ls-dnd-drop-indicator";
-      Web_dom.el_append_child Web_dom.document_body el;
-      indicator := Some el;
-      el
-
-let show_indicator tgt_el move_to =
-  let el = indicator_el () in
-  let row =
-    match Web_dom.el_query tgt_el ".block-main-container" with
-    | Some r -> r
-    | None -> tgt_el
-  in
-  let r = Web_dom.el_bounding_rect row in
-  let off = if move_to = "nested" then 48.0 else 20.0 in
-  let y =
-    if move_to = "top" then Web_dom.rect_top r
-    else Web_dom.rect_bottom r
-  in
-  Web_dom.el_style_set_property el "left"
-    (Printf.sprintf "%gpx" (Web_dom.rect_left r +. off));
-  Web_dom.el_style_set_property el "top" (Printf.sprintf "%gpx" y);
-  Web_dom.el_style_set_property el "width"
-    (Printf.sprintf "%gpx" (Web_dom.rect_width r));
-  Web_dom.el_style_set_property el "display" "block"
-
-let hide_indicator () =
-  match !indicator with
-  | Some el -> Web_dom.el_style_set_property el "display" "none"
-  | None -> ()
-
-(* ---------- drag lifecycle ---------- *)
-
-let dragging_uuid : string option ref = ref None
-let drop_target : (S.drag_owner * string) option ref = ref None
-
-let clear_drop_target () =
-  drop_target := None;
-  hide_indicator ()
+(* dnd-kit supplies the browser's pointer and keyboard sensors. The
+   drag session owns activation, validation, preview and commit on both hosts. *)
+let keyboard_drag = ref false
 
 let on_drag_start ev _m =
-  dragging_uuid := None;
-  A.end_block_drag ();
-  (match K.op_source (K.ev_operation ev) with
-   | Some d ->
-       Option.iter
-         (fun el ->
-           let src = K.entity_uuid (K.entity_data d) in
-           A.begin_block_drag ~scope:(A.scope_of_el (Ui_dom_web.el_of el)) src;
-           dragging_uuid := Some src)
-         (K.draggable_element d)
-   | None -> ());
-  clear_drop_target ()
+  let op = K.ev_operation ev in
+  keyboard_drag := Option.fold ~none:false
+      ~some:(fun event -> K.native_type event = "keydown") (K.ev_native ev);
+  Option.iter (fun source ->
+    Option.iter (fun el ->
+      let uuid = K.entity_uuid (K.entity_data source) in
+      if S.ready () && S.find uuid <> None then
+        Session.activate (S.drag_owner ~scope:(A.scope_of_el (Ui_dom_web.el_of el)) uuid))
+      (K.draggable_element source)) (K.op_source op)
 
-(* pointer coordinates for a monitor event: the native pointer event
-   when present (dragstart/dragmove/dragend), else the operation
-   position (dragover fires on target change and carries none). The
-   target rectangles and operation positions are both client-relative. *)
 let coords_of ev op =
   match K.ev_native ev with
-  | Some nev -> (K.client_x nev, K.client_y nev)
-  | None -> (
-      match K.pos_current (K.op_position op) with
-      | Some pt -> (K.pt_x pt, K.pt_y pt)
-      | None -> (0.0, 0.0))
-
-(* cljs block-drag-over: near the top of the first block -> :top; deep
-   indent (~30px past content left) -> :nested; else :sibling. Measure
-   from .block-content when present so the bullet gutter is not counted
-   as indent. *)
-let update_drop_target src tgt_el client_x client_y =
-  match Web_dom.el_get_attr tgt_el "data-blockid" with
-  | Some tgt when A.can_drop_dragged_block src tgt ->
-      let rect = Web_dom.el_bounding_rect tgt_el in
-      let left =
-        match Web_dom.el_query tgt_el ".block-content" with
-        | Some c -> Web_dom.rect_left (Web_dom.el_bounding_rect c)
-        | None -> Web_dom.rect_left rect
-      in
-      let scope = A.scope_of_el (Ui_dom_web.el_of tgt_el) in
-      let first =
-        match S.find_parent_in_scope ~scope tgt with
-        | Some (_, idx) -> idx = 0
-        | None -> false
-      in
-      let move_to =
-        Block_drag.zone ~first ~left
-          ~top:(Web_dom.rect_top rect) ~x:client_x ~y:client_y
-        |> Block_drag.zone_name
-      in
-      drop_target := Some (S.drag_owner ~scope tgt, move_to);
-      show_indicator tgt_el move_to
+  | Some nev when not !keyboard_drag -> K.client_x nev, K.client_y nev
   | _ ->
-      clear_drop_target ()
+      match K.pos_current (K.op_position op) with
+      | Some pt -> K.pt_x pt, K.pt_y pt
+      | None -> 0., 0.
 
-(* dragmove (per pointer move) and dragover (per target change) share
-   this: over a valid block -> Some(tgt, move_to); over an invalid one
-   -> None. Leaving all targets must cancel the candidate, not move a
-   block to a position that is no longer under the pointer. *)
+let target_at op ~x ~y =
+  let hit =
+    if !keyboard_drag then
+      Option.bind (K.op_target op) (fun target ->
+        Option.map Ui_dom_web.el_of (K.droppable_element target))
+    else Ui_services.dom_element_at x y in
+  Option.bind (Session.source ()) (fun source ->
+    Option.bind hit (fun hit ->
+      Option.bind (hit.Ui_services.closest ".ls-block[data-blockid]") (fun row ->
+        fst (Session.target_at ~source ~hit ~row ~x ~y))))
+
+let pending_move = ref None
+let move_scheduled = ref false
+
 let update_from_event ev =
-  if S.ready () then
-    match !dragging_uuid with
-    | None -> ()
-    | Some src -> (
-        let op = K.ev_operation ev in
-        match K.op_target op with
-        | Some dp -> (
-            match K.droppable_element dp with
-            | Some el ->
-                let client_x, client_y = coords_of ev op in
-                update_drop_target src el client_x client_y
-            | None -> clear_drop_target ())
-        | None -> clear_drop_target ())
-  else clear_drop_target ()
+  if Session.ready () then begin
+    let op = K.ev_operation ev in
+    let x, y = coords_of ev op in
+    pending_move := Some (x, y, target_at op ~x ~y);
+    if not !move_scheduled then begin
+      move_scheduled := true;
+      Web_dom.request_animation_frame (fun () ->
+        move_scheduled := false;
+        let event = !pending_move in
+        pending_move := None;
+        if Session.ready () then
+          Option.iter (fun (x, y, target) -> Session.move ~x ~y ~target) event)
+    end
+  end
 
 let on_drag_end ev _m =
-  (if S.ready () && not (K.ev_canceled ev) then begin
-     update_from_event ev;
-     match (!dragging_uuid, !drop_target) with
-     | Some src, Some (tgt, move_to) ->
-         let alt = Option.fold ~none:false ~some:Web_dom.ev_alt (K.ev_native ev) in
-         A.drop_dragged_block ~alt ~scope:tgt.S.scope src tgt.S.uuid move_to
-     | _ -> ()
-   end);
-  dragging_uuid := None;
-  A.end_block_drag ();
-  clear_drop_target ()
+  pending_move := None;
+  if Session.ready () && not (K.ev_canceled ev) then begin
+    let op = K.ev_operation ev in
+    let x, y = coords_of ev op in
+    let alt = Option.fold ~none:false ~some:Web_dom.ev_alt (K.ev_native ev) in
+    Session.drop ~alt (target_at op ~x ~y)
+  end else Session.cancel ()
 
 (* ---------- install ---------- *)
 
@@ -234,15 +157,20 @@ let install () =
               ());
          K.keyboard_sensor |]
     in
-    let m = K.make_manager (K.manager_opts ~sensors ()) in
+    let plugins =
+      K.preset_plugins K.default_preset
+      |> Array.to_list
+      |> List.filter (fun plugin -> plugin != K.feedback_plugin)
+      |> Array.of_list in
+    let m = K.make_manager (K.manager_opts ~sensors ~plugins ()) in
     let mon = K.monitor m in
     K.on mon "dragstart" on_drag_start ();
     K.on mon "dragmove" (fun ev _ -> update_from_event ev) ();
     K.on mon "dragover" (fun ev _ -> update_from_event ev) ();
     K.on mon "dragend" on_drag_end ();
     let cancel ev =
-      dragging_uuid := None;
-      clear_drop_target ();
+      pending_move := None;
+      Session.cancel ();
       K.stop (K.actions m) (K.stop_opts ~event:ev ~canceled:true ())
     in
     Web_dom.add_window_listener "blur" cancel;

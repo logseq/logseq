@@ -2398,149 +2398,75 @@ let queue_racing_key ev uuid =
   in
   S.pending_focus_actions := action :: !S.pending_focus_actions
 
-(* Native gestures use the host's hit-tested document targets, not DOM
-   sensors. Web keeps Block_dnd's dnd-kit owner. A release commits once;
-   its follow-up click is consumed without replaying the bullet action. *)
-module Drag = Block_drag
-
-let drag_state = ref Drag.empty
 let pending_drag_move : Ui_services.ev option ref = ref None
-
-let drag_context () = Runtime.repo (), Runtime.route ()
-
-let publish_drag () =
-  if S.ready () then begin
-    let next = Option.map (fun (source, target) -> { S.source; target })
-      (Drag.preview !drag_state) in
-    if next <> S.drag () then S.set_drag next
-  end
 
 let drag_cancel () =
   pending_drag_move := None;
-  drag_state := Drag.cancel !drag_state;
-  publish_drag ()
+  Block_drag_session.cancel ()
 
 let drag_reset () =
   pending_drag_move := None;
-  drag_state := Drag.empty;
-  publish_drag ()
+  Block_drag_session.reset ()
 
 let arm_drag (ev : Ui_services.ev) =
-  match ev.Ui_services.target, closest ".bullet-container" ev.Ui_services.target with
-  | Some hit, Some el -> (
-      match el.Ui_services.attr "data-blockid" with
-      | Some u when S.find u <> None ->
-          pending_drag_move := None;
-          let source = S.drag_owner ~scope:(A.scope_of_el hit) u in
-          drag_state := Drag.arm ~context:(drag_context ()) ~source
-            ~x:ev.Ui_services.x ~y:ev.Ui_services.y
-      | _ -> ())
+  match ev.target, closest ".bullet-container" ev.target with
+  | Some hit, Some el ->
+      (match el.Ui_services.attr "data-blockid" with
+       | Some u when S.find u <> None ->
+           let source = S.drag_owner ~scope:(A.scope_of_el hit) u in
+           Block_drag_session.arm ~source ~x:ev.x ~y:ev.y
+       | _ -> ())
   | _ -> ()
 
-let native_drag_target ev (src : S.drag_owner) =
-  if readonly_block_target ev.Ui_services.target then None, false
+let native_drag_target (ev : Ui_services.ev) source =
+  if readonly_block_target ev.target then None, false
   else
-    match ev.Ui_services.target, closest ".ls-block" ev.Ui_services.target with
-    | Some hit, Some el -> (
-        match el.Ui_services.attr "data-blockid" with
-        | Some t when A.can_drop_dragged_block src.S.uuid t ->
-            let pending = el.Ui_services.rect_pending () in
-            let row_left, top, width, height = el.Ui_services.rect () in
-            let content =
-              el.Ui_services.query_all ".block-content"
-              |> List.find_opt (fun content ->
-                   content.Ui_services.attr "data-blockid" = Some t)
-            in
-            let content_pending =
-              match content with
-              | Some content -> content.Ui_services.rect_pending ()
-              | None -> false
-            in
-            if pending || content_pending || width <= 0. || height <= 0.
-            then None, pending || content_pending
-            else
-              let left =
-                (* Match the web path: indentation starts at the text
-                   content, not at the row's bullet gutter. *)
-                match content with
-                | Some content ->
-                    let content_left, _, _, _ = content.Ui_services.rect () in
-                    content_left
-                | None -> row_left
-              in
-              (* Native closest returns a shallow ancestor. The original
-                 hit still owns the complete data-cid container chain. *)
-              let scope = A.scope_of_el hit in
-              let first =
-                match S.find_parent_in_scope ~scope t with
-                | Some (_, idx) -> idx = 0
-                | None -> false
-              in
-              Some (S.drag_owner ~scope t, Drag.zone ~first ~left ~top
-                ~x:ev.Ui_services.x ~y:ev.Ui_services.y), false
-        | _ -> None, false)
+    match ev.target, closest ".ls-block" ev.target with
+    | Some hit, Some row ->
+        Block_drag_session.target_at ~source ~hit ~row ~x:ev.x ~y:ev.y
     | _ -> None, false
 
-let native_drag_ready () =
-  S.ready () && not (Ui_services.env_publishing ())
-  && Option.fold ~none:false ~some:(fun (source : S.drag_owner) -> S.find source.S.uuid <> None)
-       (Drag.source !drag_state)
+let move_native_drag (ev : Ui_services.ev) =
+  Option.iter (fun source ->
+    let target, pending = native_drag_target ev source in
+    Block_drag_session.move ~x:ev.x ~y:ev.y ~target;
+    pending_drag_move :=
+      if pending && Block_drag_session.preview () <> None then Some ev else None)
+    (Block_drag_session.source ())
 
-let move_native_drag ev =
-  match Drag.source !drag_state with
-  | None -> ()
-  | Some source ->
-      let was_active = Drag.preview !drag_state <> None in
-      let target, pending = native_drag_target ev source in
-      drag_state := Drag.move ~context:(drag_context ())
-        ~x:ev.Ui_services.x ~y:ev.Ui_services.y
-        ~target !drag_state;
-      pending_drag_move :=
-        if pending && Drag.preview !drag_state <> None then Some ev else None;
-      if not was_active && Drag.preview !drag_state <> None then
-        A.begin_block_drag ~scope:source.S.scope source.S.uuid;
-      publish_drag ()
-
-let on_native_pointermove ev =
-  if not (native_drag_ready ()) || ev.Ui_services.buttons land 1 = 0 then
-    drag_cancel ()
+let on_native_pointermove (ev : Ui_services.ev) =
+  if not (Block_drag_session.ready ()) || ev.buttons land 1 = 0 then drag_cancel ()
   else move_native_drag ev
 
 let on_native_node_rect () =
-  match Drag.preview !drag_state, !pending_drag_move with
+  match Block_drag_session.preview (), !pending_drag_move with
   | Some (_, None), Some ev ->
-      if native_drag_ready () then move_native_drag ev else drag_cancel ()
+      if Block_drag_session.ready () then move_native_drag ev else drag_cancel ()
   | _ -> ()
 
-let on_native_pointerup ev =
-  if ev.Ui_services.button = 0 then begin
+let on_native_pointerup (ev : Ui_services.ev) =
+  if ev.button = 0 then begin
     pending_drag_move := None;
-    if not (native_drag_ready ()) then drag_cancel ()
+    if not (Block_drag_session.ready ()) then drag_cancel ()
     else
-      match Drag.source !drag_state with
-      | None -> ()
-      | Some source ->
-          let target, pending = native_drag_target ev source in
-          let target =
-            match target, pending, Drag.preview !drag_state with
-            | None, true, Some (_, preview_target) -> preview_target
-            | _ -> target
-          in
-          let next, drop = Drag.release ~context:(drag_context ())
-            ~target !drag_state in
-          drag_state := next;
-          publish_drag ();
-          Option.iter (fun ((source : S.drag_owner), (target : S.drag_owner), zone) ->
-            A.drop_dragged_block ~alt:ev.Ui_services.alt ~scope:target.S.scope
-              source.S.uuid target.S.uuid (Drag.zone_name zone)) drop
+      Option.iter (fun source ->
+        let target, pending = native_drag_target ev source in
+        let target =
+          match target, pending, Block_drag_session.preview () with
+          | None, true, Some (_, Some ((target, _) as preview)) ->
+              (match ev.target, closest ".ls-block" ev.target with
+               | Some hit, Some row when A.scope_of_el hit = target.S.scope
+                    && row.Ui_services.attr "data-blockid" = Some target.S.uuid ->
+                   Some preview
+               | _ -> None)
+          | _ -> target in
+        Block_drag_session.drop ~alt:ev.alt target)
+        (Block_drag_session.source ())
   end
 
 let consume_drag_click () =
   pending_drag_move := None;
-  let next, suppress = Drag.consume_click !drag_state in
-  drag_state := next;
-  publish_drag ();
-  suppress
+  Block_drag_session.consume_click ()
 
 let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();

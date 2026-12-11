@@ -71,8 +71,7 @@ let track_mounted_row ~scope (b : Model.block) child =
 
 (* -- per-row signals -- *)
 
-(* drag affordance classes come from the native bullet-drag gesture —
-   S.drag_sig stays None on web, so the classes never appear there *)
+(* Block drag visuals are driven by the shared session on both hosts. *)
 let drag_target_zone ~scope uuid = function
   | Some { S.target = Some (target, zone); _ }
     when target.S.scope = scope && target.S.uuid = uuid -> Some zone
@@ -1253,9 +1252,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope bs] ] ])))))
 
 let row_drop_indicators ~scope uuid =
-  if not (Ui_services.env_native_drag ()) then []
-  else
-    let zone = drag_target_zone ~scope uuid in
+  let zone = drag_target_zone ~scope uuid in
     [ reactive ~equal:(fun before after -> zone before = zone after) (fun drag ->
         match zone drag with
         | None -> Logseq_el.fragment []
@@ -1269,7 +1266,9 @@ let row_drop_indicators ~scope uuid =
            ; Ui_components.Prop.inset_left offset
            ; Ui_components.Prop.inset_right 0.
            ; edge ]
-           (box ~height:3 ~background:"#cccccc" [])) (S.drag_sig ()) ]
+           (Ui_parts.hit_transparent
+              (box ~height:2 ~corner_radius:1 ~background:"var(--ls-link-text-color)" [])))
+       (S.drag_sig ()) ]
 
 let rec block_row
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)

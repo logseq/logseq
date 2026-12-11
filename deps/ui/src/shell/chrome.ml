@@ -800,6 +800,8 @@ let shell (ms : Model.t Signal.signal) : t =
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
        else leading_overlay)
     ; overlays ms
+    ; (if Ui_services.env_publishing () then Logseq_el.nothing
+       else Drag_drop.Preview.view ~flush:Runtime.flush)
     ; Lui_elements.scoped (fun popup_ctx -> Right_sidebar_view.plugin_popup_overlay popup_ctx)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else help_area ms)
     ; reactive

@@ -39,3 +39,15 @@ let () =
   check "leaving clears the preview target"
     (D.preview (move None (active ())) = Some ("source", None));
   print_endline "PASS block drag commits only a current active release"
+
+
+let () =
+  let moves = ["a"; "b"; "c"] in
+  let reorder ~source ~target = Drag_drop.reorder ~key:Fun.id ~source ~target moves in
+  check "Reorder inserts after a later target"
+    (reorder ~source:"a" ~target:"c" = Some (["b"; "c"; "a"], Drag_drop.After));
+  check "Reorder inserts before an earlier target"
+    (reorder ~source:"c" ~target:"a" = Some (["c"; "a"; "b"], Drag_drop.Before));
+  check "No order change on a self drop or removed row"
+    (reorder ~source:"b" ~target:"b" = None
+     && reorder ~source:"a" ~target:"removed" = None)
