@@ -540,6 +540,14 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
           ~main:`center ~cross:`center ~corner_radius:8 ~width:control_size
           ~min_width:control_size ~height:bullet_height
           ?background_signal ?data_attrs_signal children
+    else if order_list && not (Ui_services.env_native_block_controls ()) then
+      (* Master renders the ordered-list bullet container as a span.  The
+         browser stylesheet centers it inline; native keeps the typed row
+         container because a text node is a leaf there. *)
+      fun ?background_signal ?data_attrs_signal children ->
+        text ~key ~accessibility_identifier ~corner_radius:8
+          ~width:control_size ~min_width:control_size ~height:bullet_height
+          ?background_signal ?data_attrs_signal children
     else
       fun ?background_signal ?data_attrs_signal children ->
         row ~key ~accessibility_identifier ~main:`center ~cross:`center
