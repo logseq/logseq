@@ -1178,10 +1178,15 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     batch.running <- true;
     if split_current batch then S.optimistic_split_ready := true;
     let current () = split_current batch in
+    let quick_add = restore.S.scope = "quick-add" in
+    let refresh_quick_add () =
+      Quick_add_state.refresh ~current:(fun () ->
+        current () && Dialogs_state.is_open "quick-add") ()
+    in
     let persist_save job =
       match job.save with
       | None -> Js.Promise.resolve ()
-      | Some save -> Ops.save_pending ~current save
+      | Some save -> Ops.save_pending ~current ~refresh_quick_add:(not quick_add) save
     in
     let rec drain_saves () =
       if Queue.is_empty batch.commits then Js.Promise.resolve () else
@@ -1196,8 +1201,10 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     let reconcile () =
       if not (current ()) then Js.Promise.resolve () else (
         S.optimistic_split_ready := false;
-        let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
-        Ops.require_refresh_success batch.owner)
+        if quick_add then refresh_quick_add ()
+        else
+          let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
+          Ops.require_refresh_success batch.owner)
     in
     let rec drain reconcile_delay_ms =
       ignore (current ());
@@ -1251,15 +1258,17 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
       { structure_current = current
       ; structure_owned = (fun () -> split_owned batch)
       ; structure_refresh = (fun () ->
-          batch.owner.outcome <- None;
-          Option.iter (fun editing ->
-            match S.block_source editing.S.scope with
-            | Some { S.publish_blocks = Some _; _ } ->
-                Runtime.run_sync_subs [Subs_state.watch_key_uuid "entity" editing.S.uuid]
-            | _ -> ()) batch.restore;
-          let* () = Ops.refresh_page_then ~owner:batch.owner
-              (fun () -> Js.Promise.resolve ()) in
-          Ops.require_refresh_success batch.owner)
+          if quick_add then refresh_quick_add ()
+          else (
+            batch.owner.outcome <- None;
+            Option.iter (fun editing ->
+              match S.block_source editing.S.scope with
+              | Some { S.publish_blocks = Some _; _ } ->
+                  Runtime.run_sync_subs [Subs_state.watch_key_uuid "entity" editing.S.uuid]
+              | _ -> ()) batch.restore;
+            let* () = Ops.refresh_page_then ~owner:batch.owner
+                (fun () -> Js.Promise.resolve ()) in
+            Ops.require_refresh_success batch.owner))
       ; structure_finish = (fun () -> retire_split batch)
       }
     in

@@ -1327,7 +1327,7 @@ let release_save save =
     Hashtbl.remove autosave_revisions (save.context.repo, save.uuid);
   notify_saves save.context.repo
 
-let save_pending_result ?current save =
+let save_pending_result ?current ?(refresh_quick_add = true) save =
   if not (save_current save) then Js.Promise.resolve None else
   let previous = Hashtbl.find_opt submitted_saves save.context.repo in
   let release_queue = ref (fun () -> ()) in
@@ -1370,7 +1370,7 @@ let save_pending_result ?current save =
     end;
     let* () =
       match accepted, result, save.editor with
-      | true, Some _, Some editor when editor.S.scope = "quick-add"
+      | true, Some _, Some editor when refresh_quick_add && editor.S.scope = "quick-add"
            && save.context.repo = (Runtime.model ()).Model.repo
            && Dialogs_state.is_open "quick-add" ->
           Quick_add_state.refresh ()
@@ -1392,8 +1392,8 @@ let save_pending_result ?current save =
   finish ();
   Js.Promise.resolve result
 
-let save_pending ?current save =
-  let* _ = save_pending_result ?current save in
+let save_pending ?current ?refresh_quick_add save =
+  let* _ = save_pending_result ?current ?refresh_quick_add save in
   Js.Promise.resolve ()
 
 let cancel_pending_save () =

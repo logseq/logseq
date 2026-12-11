@@ -43,6 +43,17 @@ external activate_quick_capture : int -> unit = "logseq_native_activate_quick_ca
 
 let quick_capture_event = 0x4c535143
 
+type capture_child =
+  { pid : int
+  ; repo : string
+  ; mutable control : Unix.file_descr option
+  }
+
+let request_capture_close child =
+  let control = child.control in
+  child.control <- None;
+  Option.iter Unix.close control
+
 let quick_capture_repo =
   let rec find i =
     if i >= Array.length Sys.argv then None
@@ -3615,6 +3626,20 @@ let () =
                 Js.Promise.resolve ())))
     end
   in
+  let capture_close_requested = Atomic.make false in
+  if capture_window && Array.mem "--capture-parent-pipe" Sys.argv then
+    ignore (Thread.create (fun () ->
+      (* EOF requests the same save-and-close path as closing the window. *)
+      let byte = Bytes.create 1 in
+      let rec wait () =
+        match Unix.read Unix.stdin byte 0 1 with
+        | 0 -> Atomic.set capture_close_requested true; Bridge.wakeup ()
+        | _ -> wait ()
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+        | exception Unix.Unix_error (error, operation, _) ->
+            warn "Quick capture control failed: %s: %s" operation (Unix.error_message error)
+      in
+      wait ()) ());
   let last_online = ref None in
   let next_network_check = ref 0. in
   let poll_network now =
@@ -5599,38 +5624,65 @@ let () =
     end
   in
   let capture_child = ref None in
-  let open_capture_window () =
-    let existing =
+  let pending_capture_repo = ref None in
+  let reap_capture_child () =
       match !capture_child with
-      | Some pid -> fst (Unix.waitpid [Unix.WNOHANG] pid) = 0
-      | None -> false
-    in
-    if existing then Option.iter activate_quick_capture !capture_child
-    else begin
-      capture_child := None;
-      let local_repo = (Runtime.model ()).Model.repo in
-      let repo =
-        if !window_has_focus then local_repo
-        else
-          Platform_native.with_state_lock (fun () ->
-            Platform_native.reload_state_unlocked ();
-            match Platform_native.local_storage_get "ls-last-repo" with
-            | Some _ as recent -> recent
-            | None -> local_repo)
-      in
-      Option.iter (fun repo ->
-        let hash = "#/?graph-repo=" ^ Ui_services.uri_encode_component repo in
-        (* Ordinary windows and this accessory use the same graph daemon.
-           The parent's debug input pipe belongs to its own SDL window. *)
-        let env =
-          Unix.environment () |> Array.to_list
-          |> List.filter (fun value ->
-            not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
-          |> Array.of_list
-        in
-        let pid = Host_requests.spawn_native_window ~env Sys.executable_name
-          ["--initial-hash"; hash; "--quick-capture"; repo] in
-        capture_child := Some pid) repo
+      | Some child ->
+          (match Unix.waitpid [Unix.WNOHANG] child.pid with
+           | 0, _ -> ()
+           | _, status ->
+               request_capture_close child;
+               capture_child := None;
+               if status <> Unix.WEXITED 0 && Option.is_some !pending_capture_repo then begin
+                 pending_capture_repo := None;
+                 warn "Quick capture exited before confirming the graph switch"
+               end)
+      | None -> ()
+  in
+  let spawn_capture_child repo =
+    let hash = "#/?graph-repo=" ^ Ui_services.uri_encode_component repo in
+    (* Share the graph daemon, but keep each window's input FIFO private. *)
+    let env = Unix.environment () |> Array.to_list
+      |> List.filter (fun value ->
+        not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
+      |> Array.of_list in
+    let child_input, control = Unix.pipe ~cloexec:true () in
+    let pid =
+      try Fun.protect ~finally:(fun () -> Unix.close child_input) (fun () ->
+        Host_requests.spawn_native_window ~env ~stdin:child_input Sys.executable_name
+          ["--initial-hash"; hash; "--quick-capture"; repo; "--capture-parent-pipe"])
+      with error -> Unix.close control; raise error in
+    capture_child := Some {pid; repo; control = Some control}
+  in
+  let open_capture_window () =
+    let local_repo = (Runtime.model ()).Model.repo in
+    let repo = if !window_has_focus then local_repo else
+        Platform_native.with_state_lock (fun () ->
+          Platform_native.reload_state_unlocked ();
+          match Platform_native.local_storage_get "ls-last-repo" with
+          | Some _ as recent -> recent
+          | None -> local_repo) in
+    reap_capture_child ();
+    Option.iter (fun repo ->
+      match !capture_child with
+      | Some {pid; repo = existing; control = Some _} when existing = repo ->
+          activate_quick_capture pid
+      | Some child ->
+          pending_capture_repo := Some repo;
+          if Option.is_some child.control then request_capture_close child
+          else activate_quick_capture child.pid
+      | None ->
+          pending_capture_repo := None;
+          spawn_capture_child repo) repo
+  in
+  let continue_capture_switch () =
+    if not !quit_preparing && Option.is_some !pending_capture_repo then begin
+      reap_capture_child ();
+      if Option.is_none !capture_child then begin
+        let repo = !pending_capture_repo in
+        pending_capture_repo := None;
+        Option.iter spawn_capture_child repo
+      end
     end
   in
   let capture_registered = ref None in
@@ -7563,6 +7615,9 @@ let () =
     previous_loop := Some t0;
     Lui_shell.pump ();
     poll_network t0;
+    if Atomic.exchange capture_close_requested false then request_quit ();
+    (try continue_capture_switch () with Unix.Unix_error (error, operation, _) ->
+      warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error));
     sync_capture_hotkey t0;
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
@@ -8120,7 +8175,8 @@ let () =
           if Float.is_finite deadline then
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
-        let timeout = if global_capture then min timeout 500 else timeout in
+        let timeout = if Option.is_some !pending_capture_repo then min timeout 50
+          else if global_capture then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
@@ -8145,6 +8201,7 @@ let () =
   Host_images.dispose images;
   Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
+  Option.iter request_capture_close !capture_child;
   Option.iter (fun descriptor ->
     unregister_quick_capture ();
     Unix.close descriptor) capture_lock;
