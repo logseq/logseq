@@ -1556,9 +1556,10 @@ module Account_settings = struct
       | Some day ->
           let end_ = Dates.shift_day day 1 -. 1. in
           let now = Ui_services.time_now () in
-          (* Master's :max is only browser input chrome; form validation
-             accepts any parseable future date. *)
-          if end_ > now then Some end_ else None
+          (* End-of-day in the picker's timezone may run up to a day past
+             one year; the token API allows that buffer but rejects later
+             expirations. *)
+          if end_ > now && day <= latest_pat_expiration now then Some end_ else None
 
   let local_date value =
     let date = Dates.fields value in
