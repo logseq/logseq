@@ -75,10 +75,10 @@ type t =
 
 let st_ref : t option ref = ref None
 
-let right_sidebar_storage_key = "ls-right-sidebar-state"
+let right_sidebar_storage_key repo = "ls-right-sidebar-state:" ^ repo
 
-let saved_right_sidebar () =
-  match Ui_services.storage_get right_sidebar_storage_key with
+let saved_right_sidebar repo =
+  match Ui_services.storage_get (right_sidebar_storage_key repo) with
   | None -> Wire.Nil
   | Some text ->
       (try Edn.parse text with Edn.Parse_error message ->
@@ -157,11 +157,11 @@ let persist_right_sidebar ?save_item_order st =
   end;
   if not !(st.restoring) && repo <> "" then begin
     let open_ = (Runtime.model ()).Model.right_sidebar_open in
-    let previous = saved_right_sidebar () in
+    let previous = saved_right_sidebar repo in
     let saved = right_sidebar_snapshot ?save_item_order ~previous ~repo
         ~open_ (Runtime.signal_get st.items) in
     if saved <> previous then
-      Ui_services.storage_set right_sidebar_storage_key (Edn.to_string saved)
+      Ui_services.storage_set (right_sidebar_storage_key repo) (Edn.to_string saved)
   end
 
 let retire_missing_sources st =
@@ -1426,12 +1426,15 @@ let bind_history st =
 let restore_right_sidebar st (m : Model.t) =
   match m.repo with
   | Some repo when m.phase = Model.Ready && !(st.restored_repo) <> Some repo ->
+      let switching_graphs = Option.is_some !(st.restored_repo) in
       st.restored_repo := Some repo;
       st.restoring := true;
-      let saved = saved_right_sidebar () in
+      let saved = saved_right_sidebar repo in
       let should_open = Wire.map_get_string saved "repo" = Some repo
                         && Wire.get saved "open?" = Some (Wire.Bool true) in
-      if should_open && not m.right_sidebar_open then
+      if switching_graphs then set_items st [];
+      if (should_open && not m.right_sidebar_open)
+         || (switching_graphs && not should_open && m.right_sidebar_open) then
         Runtime.send Action.Toggle_right_sidebar;
       let originals =
         if not should_open then []

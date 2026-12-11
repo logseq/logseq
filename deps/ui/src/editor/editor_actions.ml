@@ -4170,6 +4170,7 @@ type asset_upload =
   ; upload_edit : S.editing option
   ; upload_sibling : bool
   ; upload_empty : bool
+  ; upload_confirmed : bool
   }
 
 let block_title_empty uuid =
@@ -4207,7 +4208,8 @@ let capture_asset_upload ?drop_target () =
   if Ui_services.env_publishing () then None else
   Option.bind model.Model.repo (fun repo -> Option.map (fun target ->
     {upload_repo = repo; upload_route = Runtime.route (); upload_target = target;
-     upload_edit = edit; upload_sibling = sibling; upload_empty = empty}) target)
+     upload_edit = edit; upload_sibling = sibling; upload_empty = empty;
+     upload_confirmed = false}) target)
 
 let asset_upload_current upload =
   upload.upload_repo = Runtime.repo () && upload.upload_route = Runtime.route ()
@@ -4216,6 +4218,7 @@ let asset_upload_current upload =
      | None, None -> true
      | Some before, Some live when before.S.epoch == live.S.epoch ->
          (match live.S.owner with S.Persisted -> true | S.Explicit_draft owner -> owner#current)
+     | Some _, None -> upload.upload_confirmed
      | _ -> false
 
 let check_asset_upload upload =

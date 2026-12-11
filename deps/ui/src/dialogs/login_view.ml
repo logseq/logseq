@@ -172,10 +172,10 @@ let request fields work =
   Runtime.signal_set fields.pending true;
   let operation = Js.Promise.resolve () |> Js.Promise.then_ work in
   (operation
-   |> Js.Promise.catch (fun _ ->
-          Runtime.signal_set fields.pending false;
-          operation)
    |> Js.Promise.then_ (fun () ->
+          Runtime.signal_set fields.pending false;
+          Js.Promise.resolve ())
+   |> Js.Promise.catch (fun _ ->
           Runtime.signal_set fields.pending false;
           Js.Promise.resolve ()))
   |> ignore
@@ -293,10 +293,13 @@ let submit ctx fields =
     let* json = auth_json ctx init in
     match Option.bind json tokens_of with
     | Some (id, acc, refresh) ->
-        let* () = store_tokens id acc refresh in
-        if Ui_effect.alive ctx.Lui_ui.ui_scope then
-          Dialogs_state.close_named "login";
-        Js.Promise.resolve ()
+        (let* () = store_tokens id acc refresh in
+         if Ui_effect.alive ctx.Lui_ui.ui_scope then
+           Dialogs_state.close_named "login";
+         Js.Promise.resolve ())
+        |> Js.Promise.catch (fun _ ->
+           fail ctx (T.t "account/auth-error-generic");
+           Js.Promise.resolve ())
     | None ->
         Option.iter (fun json ->
             match error_name_of json with

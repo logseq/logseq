@@ -1893,6 +1893,12 @@ external clipboard_read_sdl : string -> string option
 external clipboard_read_windows_bitmap : unit -> string option
   = "logseq_native_clipboard_read_windows_bitmap"
 
+external clipboard_read_windows_files : unit -> string array
+  = "logseq_native_clipboard_read_windows_files"
+
+let windows_clipboard_paths () =
+  Array.to_list (clipboard_read_windows_files ())
+
 let linux_clipboard_paths () =
   match Option.fold ~none:[] ~some:clipboard_file_paths (clipboard_read_sdl "text/uri-list") with
   | [] ->
@@ -1919,7 +1925,8 @@ external open_confirmed_clipboard_file : string -> Unix.file_descr option
 
 let prepare_confirmed_clipboard_file ~repo path =
   Asset_dom.prepare_path_asset ~repo (fun () ->
-    Option.map Unix.in_channel_of_descr (open_confirmed_clipboard_file path))
+    Option.map Unix.in_channel_of_descr
+      ((if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file) path))
 
 let open_linux_picked_file path =
   match Unix.realpath path with

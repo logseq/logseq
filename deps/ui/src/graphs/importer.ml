@@ -119,6 +119,8 @@ let ask_name_and_run ?(restored=false) ?default_value run =
       else (
         Dialogs_state.close_prompt ();
         let repo = Graph.full_graph_name name in
+        let progress_key = "import-running-" ^ repo in
+        Toast.show ~kind:"info" ~key:progress_key ~duration:0 (T.t "import/loading");
         ignore
           (let* ok =
             (Js.Promise.catch
@@ -128,6 +130,8 @@ let ask_name_and_run ?(restored=false) ?default_value run =
                   Js.Promise.resolve false)
                (run repo))
           in
+          Runtime.send (Action.Toast_dismiss_key progress_key);
+          Runtime.flush ();
           if ok then
             if restored then Toast.success (T.t "import/file-finished")
             else finish_import repo;

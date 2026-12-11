@@ -376,6 +376,7 @@ let upload_path_sources ~upload ~prepare paths =
 
 let confirm_clipboard_paths ~upload ~prepare paths =
   if Editor_actions.asset_upload_current upload then
+    let upload = { upload with Editor_actions.upload_confirmed = true } in
     Dialogs_state.ask
       ~title:(I18n.t "asset/paste-files-confirm-title")
       ~desc:(I18n.t "asset/paste-files-confirm-description")

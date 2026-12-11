@@ -1235,6 +1235,7 @@
  :page/rebuild "重建"
  :page/relaunch "重启"
  :page/relaunch-desc "退出并重新打开应用。"
+ :page/rename "重命名"
  :page/scheduled-and-deadline "计划与截止日期"
  :page/search-index "搜索索引"
  :page/send-db-for-debugging "您可以将其发送至 help@logseq.com 进行调试。"

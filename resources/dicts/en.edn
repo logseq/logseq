@@ -1240,6 +1240,7 @@
  :page/rebuild "Rebuild"
  :page/relaunch "Relaunch"
  :page/relaunch-desc "Quit and reopen the app."
+ :page/rename "Rename"
  :page/scheduled-and-deadline "Scheduled and Deadline"
  :page/search-index "search index"
  :page/send-db-for-debugging "You can send it to help@logseq.com for debugging."

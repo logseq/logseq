@@ -4706,11 +4706,21 @@ let () =
                           Asset_dom.confirm_clipboard_paths ~upload
                             ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
                           (Editor_actions.capture_asset_upload ())))
+             else if Sys.win32 && block_editor then
+               (match Host_requests.windows_clipboard_paths () with
+                | [] ->
+                    let files = Option.to_list (Host_requests.clipboard_image ()) in
+                    emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
+                | paths ->
+                    Host.enqueue (fun () ->
+                      if Option.is_some (Editor_state.editing ()) then
+                        Option.iter (fun upload ->
+                          Asset_dom.confirm_clipboard_paths ~upload
+                            ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
+                          (Editor_actions.capture_asset_upload ())))
              else
                let files =
-                 if Sys.win32 && block_editor
-                 then Option.to_list (Host_requests.clipboard_image ())
-                 else if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
+                 if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
                  then clipboard_files () else []
                in
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)

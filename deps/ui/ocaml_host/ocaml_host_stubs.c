@@ -31,6 +31,10 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <wincodec.h>
+#include <wincred.h>
+#include <shellapi.h>
+#include <io.h>
+#include <fcntl.h>
 #endif
 #include <SDL3/SDL.h>
 #include <webp/decode.h>
@@ -110,6 +114,64 @@ static OSStatus credential_without_interaction(int operation, CFMutableDictionar
 }
 #endif
 
+#if defined(_WIN32)
+/* GUI-subsystem processes start without standard handles. The CRT reserves
+   descriptors 0/1/2 even when their handles are invalid, while the OCaml runtime
+   expects the Unix-style standard descriptors themselves to be valid. */
+static void logseq_windows_standard_fix(int fd, DWORD standard) {
+  if (GetStdHandle(standard) != NULL) return;
+  int nul = _open("NUL", _O_RDWR);
+  if (nul < 0) return;
+  if (_dup2(nul, fd) == 0) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle && handle != INVALID_HANDLE_VALUE) SetStdHandle(standard, handle);
+  }
+  _close(nul);
+}
+
+static void logseq_windows_stream_fix(FILE *stream, const char *mode) {
+  if (_fileno(stream) < 0) freopen("NUL", mode, stream);
+}
+
+__attribute__((constructor)) static void logseq_windows_stdio_init(void) {
+  logseq_windows_standard_fix(0, STD_INPUT_HANDLE);
+  logseq_windows_standard_fix(1, STD_OUTPUT_HANDLE);
+  logseq_windows_standard_fix(2, STD_ERROR_HANDLE);
+  logseq_windows_stream_fix(stdin, "r");
+  logseq_windows_stream_fix(stdout, "w");
+  logseq_windows_stream_fix(stderr, "w");
+}
+
+static WCHAR *logseq_wide_from_utf8_bytes(const char *text, int input) {
+  int size = MultiByteToWideChar(CP_UTF8, 0, text, input, NULL, 0);
+  if (size <= 0) return NULL;
+  WCHAR *wide = malloc((size_t)size * sizeof(WCHAR));
+  if (!wide) caml_raise_out_of_memory();
+  if (MultiByteToWideChar(CP_UTF8, 0, text, input, wide, size) != size) {
+    free(wide);
+    return NULL;
+  }
+  return wide;
+}
+
+static WCHAR *logseq_wide_from_utf8(value text_v) {
+  return logseq_wide_from_utf8_bytes(String_val(text_v),
+    (int)caml_string_length(text_v) + 1);
+}
+
+static char *logseq_utf8_from_wide(const WCHAR *wide) {
+  int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+  if (size <= 0) return NULL;
+  char *text = malloc((size_t)size);
+  if (!text) caml_raise_out_of_memory();
+  if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, size, NULL, NULL) != size) {
+    free(text);
+    return NULL;
+  }
+  return text;
+}
+#endif
+
 /* Result tags: success, absent, invalid UTF-8, OS error, unsupported,
    access needed for a silent read, cancelled interactive read. */
 CAMLprim value logseq_native_credential(value operation_v, value service_v,
@@ -179,6 +241,75 @@ CAMLprim value logseq_native_credential(value operation_v, value service_v,
     }
   }
   if (found) CFRelease(found);
+#elif defined(_WIN32)
+  int operation = Int_val(operation_v);
+  if (operation < 0 || operation > 3)
+    caml_invalid_argument("Unknown native credential operation");
+  size_t service_len = caml_string_length(service_v);
+  size_t account_len = caml_string_length(account_v);
+  if (service_len == 0 || account_len == 0 || service_len + account_len > INT_MAX - 2)
+    caml_invalid_argument("Invalid native credential target");
+  char *target_text = malloc(service_len + account_len + 2);
+  if (!target_text) caml_raise_out_of_memory();
+  memcpy(target_text, String_val(service_v), service_len);
+  target_text[service_len] = '/';
+  memcpy(target_text + service_len + 1, String_val(account_v), account_len + 1);
+  WCHAR *target = logseq_wide_from_utf8_bytes(target_text,
+    (int)(service_len + account_len + 2));
+  free(target_text);
+  WCHAR *account = logseq_wide_from_utf8(account_v);
+  if (!target || !account) {
+    if (target) free(target);
+    if (account) free(account);
+    result = 3;
+  } else {
+    PCREDENTIALW existing = NULL;
+    BOOL exists = CredReadW(target, CRED_TYPE_GENERIC, 0, &existing);
+    DWORD read_error = exists ? ERROR_SUCCESS : GetLastError();
+    if (exists) CredFree(existing);
+    switch (operation) {
+    case 0:
+      if (exists) {
+        PCREDENTIALW credential = NULL;
+        if (CredReadW(target, CRED_TYPE_GENERIC, 0, &credential)) {
+          text_v = caml_alloc_initialized_string(credential->CredentialBlobSize,
+            (const char *)credential->CredentialBlob);
+          some_v = caml_alloc(1, 0);
+          Store_field(some_v, 0, text_v);
+          option_v = some_v;
+          result = 0;
+          CredFree(credential);
+        } else result = 3;
+      } else result = read_error == ERROR_NOT_FOUND ? 1 : 3;
+      break;
+    case 1:
+    case 3: {
+      if (operation == 3 && exists) {
+        result = 3;
+        break;
+      }
+      size_t input_size = caml_string_length(input_v);
+      if (input_size > 0xffffffffu) caml_invalid_argument("Native credential payload is too large");
+      CREDENTIALW credential;
+      memset(&credential, 0, sizeof(credential));
+      credential.Type = CRED_TYPE_GENERIC;
+      credential.TargetName = target;
+      credential.CredentialBlobSize = (DWORD)input_size;
+      credential.CredentialBlob = (LPBYTE)String_val(input_v);
+      credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+      credential.UserName = account;
+      result = CredWriteW(&credential, 0) ? 0 : 3;
+      break;
+    }
+    case 2:
+      if (!exists) result = read_error == ERROR_NOT_FOUND ? 1 : 3;
+      else result = CredDeleteW(target, CRED_TYPE_GENERIC, 0) ? 0 : 3;
+      break;
+    }
+    free(target);
+    free(account);
+  }
+  (void)interactive_v;
 #else
   (void)operation_v; (void)service_v; (void)account_v; (void)input_v; (void)interactive_v;
 #endif
@@ -277,8 +408,27 @@ static LogseqWindowState *logseq_window_state(SDL_Window *window) {
 
 static SDL_HitTestResult logseq_hit_test(SDL_Window *window,
                                        const SDL_Point *point, void *userdata) {
-  (void)window;
   const LogseqWindowState *state = userdata;
+
+  const Uint64 flags = SDL_GetWindowFlags(window);
+  if ((flags & SDL_WINDOW_RESIZABLE) && !(flags & SDL_WINDOW_MAXIMIZED) &&
+      !(flags & SDL_WINDOW_FULLSCREEN)) {
+    int width = 0, height = 0;
+    SDL_GetWindowSize(window, &width, &height);
+    const int border = 8;
+    const bool left = point->x < border;
+    const bool right = point->x >= width - border;
+    const bool top = point->y < border;
+    const bool bottom = point->y >= height - border;
+    if (left && top) return SDL_HITTEST_RESIZE_TOPLEFT;
+    if (right && top) return SDL_HITTEST_RESIZE_TOPRIGHT;
+    if (left && bottom) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+    if (right && bottom) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+    if (left) return SDL_HITTEST_RESIZE_LEFT;
+    if (right) return SDL_HITTEST_RESIZE_RIGHT;
+    if (top) return SDL_HITTEST_RESIZE_TOP;
+    if (bottom) return SDL_HITTEST_RESIZE_BOTTOM;
+  }
 
   for (size_t i = 0; i < state->count; i += 5) {
     const double *r = state->regions + i;
@@ -6879,6 +7029,50 @@ done:
   return result;
 }
 #endif
+
+CAMLprim value logseq_native_clipboard_read_windows_files(value unit_v) {
+  CAMLparam1(unit_v);
+  CAMLlocal2(result_v, path_v);
+  result_v = caml_alloc(0, 0);
+#if defined(_WIN32)
+  if (IsClipboardFormatAvailable(CF_HDROP) && OpenClipboard(NULL)) {
+    HDROP drop = GetClipboardData(CF_HDROP);
+    UINT count = drop ? DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0) : 0;
+    char **paths = count ? calloc(count, sizeof(char *)) : NULL;
+    if (count && !paths) {
+      CloseClipboard();
+      caml_raise_out_of_memory();
+    }
+    UINT converted = 0;
+    if (drop) {
+      for (UINT i = 0; i < count; i++) {
+        UINT length = DragQueryFileW(drop, i, NULL, 0);
+        WCHAR *wide = malloc(((size_t)length + 1) * sizeof(WCHAR));
+        if (!wide) break;
+        UINT copied = DragQueryFileW(drop, i, wide, length + 1);
+        if (copied > 0 && copied <= length) {
+          paths[i] = logseq_utf8_from_wide(wide);
+          if (paths[i]) converted++;
+        }
+        free(wide);
+      }
+    }
+    CloseClipboard();
+    result_v = caml_alloc(converted, 0);
+    mlsize_t output = 0;
+    for (UINT i = 0; i < count; i++) {
+      if (paths && paths[i]) {
+        path_v = caml_copy_string(paths[i]);
+        Store_field(result_v, output, path_v);
+        output++;
+        free(paths[i]);
+      }
+    }
+    free(paths);
+  }
+#endif
+  CAMLreturn(result_v);
+}
 
 CAMLprim value logseq_native_clipboard_read_windows_bitmap(value unit_v) {
 #if defined(_WIN32)

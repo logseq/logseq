@@ -147,6 +147,15 @@ let page_items (p : Model.page) =
               pid key))
       (Plugin_host.simple_commands_of_type "page-menu-item")
   in
+  let rename =
+    match p.page_uuid, p.page_built_in, p.page_journal_day with
+    | Some _, false, None ->
+        [ item "rename" (I18n.t "page/rename") (fun () ->
+              Runtime.send (Action.Page_menu_set None);
+              Runtime.send Action.Title_edit_start;
+              Runtime.flush ()) ]
+    | _ -> []
+  in
   let copy_url = if Platform.desktop then
       [item "copy-url" (I18n.t "page/copy-url") (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
@@ -160,7 +169,7 @@ let page_items (p : Model.page) =
   in
   if zoomed_block then fav @ publish_page
   else
-    fav @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
+    fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
     @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)

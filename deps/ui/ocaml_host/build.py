@@ -9,6 +9,7 @@ import hashlib
 import platform
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -34,6 +35,23 @@ WEBVIEW2_SHA256 = "d035807b2aaba871e8c014759626f566e96934e6ce6f0587056ee81d5228c
 
 def run(*arguments, **kwargs):
     return subprocess.run([str(value) for value in arguments], check=True, **kwargs)
+
+
+def patch_windows_gui_subsystem(path):
+    data = bytearray(path.read_bytes())
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError(f"Invalid Windows executable: {path}")
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    optional = pe + 4 + 20
+    if data[pe:pe + 4] != b"PE\0\0" or optional + 70 > len(data):
+        raise ValueError(f"Invalid Windows PE header: {path}")
+    magic = struct.unpack_from("<H", data, optional)[0]
+    if magic not in (0x10B, 0x20B):
+        raise ValueError(f"Unknown Windows PE optional header: {path}")
+    subsystem = optional + 68
+    if data[subsystem:subsystem + 2] == struct.pack("<H", 3):
+        data[subsystem:subsystem + 2] = struct.pack("<H", 2)
+        path.write_bytes(data)
 
 
 def download_archive(url, archive, digest):
@@ -309,6 +327,8 @@ def build(output, lui_source=None, build_root=None, identity=None):
             if not strip.is_file():
                 raise ValueError("The Windows release strip tool is missing from the opam MinGW toolchain")
             run(strip, "--strip-all", host, worker, env=build_environment)
+            patch_windows_gui_subsystem(host)
+            patch_windows_gui_subsystem(worker)
         for path in (HERE.parent / "assets").glob("*.json"):
             shutil.copy2(path, resources / path.name)
         for source, name in [(HERE.parent / "assets/fonts", "fonts"),

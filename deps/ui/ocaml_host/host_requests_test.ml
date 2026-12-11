@@ -47,8 +47,11 @@ let legacy_auth_test_phase phase =
       Platform.note_keychain_result (`Assoc
         ["request-id", member "request-id"; "status", `String status]);
       Host.drain () in
+    let credential_items = if Sys.win32 then 3 else 1 in
+    let replies operation status =
+      for _ = 1 to credential_items do reply operation status done in
     ignore (Platform.restore_auth ());
-    reply "get" "not-found";
+    replies "get" "not-found";
     check "Legacy sign-in must remain eligible until migration succeeds"
       (Platform.has_saved_auth_recovery () = (phase <> "migrated")
        && Queue.is_empty requests);
@@ -58,7 +61,7 @@ let legacy_auth_test_phase phase =
         check "Preferences must persist before opening Login"
           (Platform.local_storage_get "theme" = Some "dark");
         ignore (Platform.restore_saved_auth ());
-        reply "add" "ok";
+        replies "add" "ok";
         check "Recovery must preserve preferences and install the legacy session"
           (Platform.local_storage_get "theme" = Some "dark"
            && Platform.local_storage_get "id-token" = Some "fixture-id")
@@ -2677,9 +2680,10 @@ let () = with_test_entry (fun () ->
     Host.drain ();
     check "Credential replies must release their pending request" (Hashtbl.length Platform.keychain_pending = 0);
     check "Absent credentials must resolve; unavailable platforms must reject"
-      (match Host_platform.is_macos, !result with
-       | true, Some (Ok None)
-       | false, Some (Error Platform.Credential_storage_unsupported) -> true
+      (match !result with
+       | Some (Ok None) when Host_platform.is_macos || Sys.win32 -> true
+       | Some (Error Platform.Credential_storage_unsupported)
+         when not Host_platform.is_macos && not Sys.win32 -> true
        | _ -> false));
   print_endline "native keychain completion and Unicode account: OK")
 
@@ -2696,7 +2700,9 @@ let () = with_test_entry (fun () ->
       let result = ref None in
       ignore (Js.Promise.then_ (fun value -> result := Some value; Js.Promise.resolve ()) promise);
       result in
-    let reply ~interactive ~status ?value () =
+    let first_auth_account =
+      if Sys.win32 then "logseq-auth:id-token" else "logseq-auth" in
+    let reply ~interactive ~status ?value ?(account=first_auth_account) () =
       let fields = match !requests with
         | [request] -> (match String.split_on_char '\n' request with
             | ["keychain"; payload] -> Yojson.Safe.from_string payload
@@ -2704,15 +2710,23 @@ let () = with_test_entry (fun () ->
         | _ -> failwith "Expected exactly one auth restore keychain request" in
       requests := [];
       let member key = Yojson.Safe.Util.member key fields in
-      check "Saved sign-in recovery only reads the original item"
+      check "Saved sign-in recovery reads the expected credential item"
         (member "operation" = `String "get"
          && member "interactive" = `Bool interactive
          && member "service" = `String "Logseq"
-         && member "account" = `String "logseq-auth");
+         && member "account" = `String account);
       Platform.note_keychain_result (`Assoc
         (["request-id", member "request-id"; "status", `String status]
          @ Option.to_list (Option.map (fun value -> "value", `String value) value)));
       Host.drain () in
+    let reply_record ~interactive record =
+      if Sys.win32 then
+        let tokens = Platform.parse_auth_record record in
+        List.iter (fun key ->
+          reply ~interactive ~status:"ok" ~account:("logseq-auth:" ^ key)
+            ~value:(List.assoc key tokens) ())
+          ["id-token"; "access-token"; "refresh-token"]
+      else reply ~interactive ~status:"ok" ~value:record () in
     let result = observe (Platform.restore_auth ()) in
     reply ~interactive:false ~status:"error" ();
     check "An unrelated Keychain error remains a startup failure"
@@ -2727,7 +2741,9 @@ let () = with_test_entry (fun () ->
         (!result = Some (Ok ()) && Platform.has_saved_auth_recovery ()
          && !requests = [] && !Platform.auth_tokens = []);
       let restored = observe (Platform.restore_saved_auth ()) in
-      reply ~interactive:true ~status ?value ();
+      (match status, value with
+       | "ok", Some record -> reply_record ~interactive:true record
+       | _ -> reply ~interactive:true ~status ?value ());
       let reopened = observe (Platform.restore_saved_auth ()) in
       Host.drain ();
       check "The original credential is restored on approval and Login never retries"

@@ -271,7 +271,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           (* emoji keep their own color glyphs: the color preset only
              tints tabler icons, and the platform color-emoji font keeps
              them from rasterizing as tinted monochrome shapes *)
-          ~ff:"Apple Color Emoji, Noto Color Emoji, Segoe UI Emoji"
+          ~ff:"Segoe UI Emoji, Apple Color Emoji, Noto Color Emoji"
           ~on_press:(fun _ -> choose (Emoji id))
           (Logseq_emoji.el ~name:id ())
     | Tabler_item (display, kebab) ->

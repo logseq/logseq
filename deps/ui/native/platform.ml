@@ -130,8 +130,26 @@ type saved_auth_recovery = Request_access | Migrate_legacy of (string * string) 
 let saved_auth_recovery = ref None
 let has_saved_auth_recovery () = Option.is_some !saved_auth_recovery
 
+let windows_token_account key = auth_account ^ ":" ^ key
+
+let read_windows_saved_auth ~interactive =
+  let read key =
+    secret_operation ~operation:"get" ~service:auth_service
+      ~account:(windows_token_account key) ~interactive ~unsupported_as_none:true ()
+  in
+  let* id = read "id-token" in
+  let* access = read "access-token" in
+  let* refresh = read "refresh-token" in
+  match id, access, refresh with
+  | None, None, None -> Js.Promise.resolve None
+  | Some id, Some access, Some refresh ->
+      Js.Promise.resolve (Some (Yojson.Safe.to_string (auth_json
+        [ "id-token", id; "access-token", access; "refresh-token", refresh ])))
+  | _ -> raise Incompatible_auth_record
+
 let read_saved_auth ~interactive =
-  secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive
+  if Sys.win32 then read_windows_saved_auth ~interactive
+  else secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive
     ~unsupported_as_none:true ()
 
 let auth_storage_failure = function
@@ -178,6 +196,20 @@ let finish_saved_auth_write tokens =
   saved_auth_recovery := None;
   auth_tokens := tokens
 
+let write_saved_auth ?(interactive = true) ?(operation = "set") tokens =
+  if Sys.win32 then
+    let rec write = function
+      | [] -> Js.Promise.resolve None
+      | (key, value) :: rest ->
+          let* _ = secret_operation ~operation ~service:auth_service
+              ~account:(windows_token_account key) ~interactive ~value:value () in
+          write rest
+    in
+    write tokens
+  else
+    secret_operation ~operation ~service:auth_service ~account:auth_account
+      ~interactive ~value:(Yojson.Safe.to_string (auth_json tokens)) ()
+
 let restore_saved_auth () =
   let recovery = !saved_auth_recovery in
   (* Consume the attempt before sending any request so reopening Login cannot prompt again. *)
@@ -192,8 +224,7 @@ let restore_saved_auth () =
             install_saved_auth (parse_auth_record text);
             Js.Promise.resolve (Ok true))
    | Some (Migrate_legacy tokens) ->
-       let* _ = secret_operation ~operation:"add" ~service:auth_service ~account:auth_account
-           ~interactive:false ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
+       let* _ = write_saved_auth ~interactive:false ~operation:"add" tokens in
        finish_saved_auth_write tokens;
        Js.Promise.resolve (Ok true))
   |> Js.Promise.catch (function
@@ -203,10 +234,23 @@ let restore_saved_auth () =
 let save_auth_tokens id access refresh =
   let tokens = auth_tokens_of_json (auth_json
     [ "id-token", id; "access-token", access; "refresh-token", refresh ]) in
-  let* _ = secret_operation ~operation:"set" ~service:auth_service ~account:auth_account
-      ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
+  let* _ = write_saved_auth tokens in
   finish_saved_auth_write tokens;
   Js.Promise.resolve ()
+
+let delete_saved_auth () =
+  if Sys.win32 then
+    let rec delete = function
+      | [] -> Js.Promise.resolve None
+      | key :: rest ->
+          let* _ = secret_operation ~operation:"delete" ~service:auth_service
+              ~account:(windows_token_account key) () in
+          delete rest
+    in
+    delete auth_token_keys
+  else
+    secret_operation ~operation:"delete" ~service:auth_service
+      ~account:auth_account ()
 
 let clear_auth_tokens () =
   let* () = Js.Promise.resolve () in
@@ -214,8 +258,7 @@ let clear_auth_tokens () =
   save_state_strict ();
   let* _ = secret_operation ~operation:"delete" ~service:keychain_service
       ~account:"logseq-encrypted-password" () in
-  let* _ = secret_operation ~operation:"delete" ~service:auth_service
-      ~account:auth_account () in
+  let* _ = delete_saved_auth () in
   saved_auth_recovery := None;
   auth_tokens := [];
   Js.Promise.resolve ()
