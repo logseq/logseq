@@ -285,13 +285,9 @@ let copy (st : S.t Signal.state) =
 let copy_png (st : S.t Signal.state) =
   match (S.cur st).S.png_bytes with
   | Some payload ->
-      let task = Platform.clipboard_write_image_png (Bytes.of_string payload) in
-      ignore
-        (Ui_task.catch
-           (Ui_task.bind task (fun () ->
-              Toast.success (I18n.t "notification/copied");
-              Ui_task.resolve ()))
-           (fun _ -> Ui_task.resolve ()))
+      copied_flash st
+        (Subs_state.promise_of_task
+           (Platform.clipboard_write_image_png (Bytes.of_string payload)))
   | None -> ()
 
 let save_to_file (st : S.t Signal.state) =
