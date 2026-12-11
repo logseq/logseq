@@ -51,6 +51,7 @@ let icon_ ?key ?(cls = "") ?(size = 16) ?(attrs = []) ?transition name =
    shared layer lifecycle. Sidebar state only handles the dismiss action. *)
 let menu_box ~key ~at ?min_width ~extra_cls ~dismiss children =
   Ui_components.menu_surface (popover ~key ~target:(let x, y = at in At (x, y)) ~role:`menu ?min_width ~on_dismiss:dismiss
+    ~data_attrs:["data-app-menu", "true"]
     ~transition:Ui_components.popover_transition
     ~style_class:("ui__dropdown-menu-content" ^ extra_cls)
     children)
@@ -111,6 +112,7 @@ let nav_edit_menu st =
   box ~key:"nav-edit-menu"
     [ Ui_components.menu_surface
         (popover ~key:"menu-box" ~role:`menu
+          ~data_attrs:["data-app-menu", "true"]
           ~target:(Anchor { side = `below; source = Target "nav-edit-trigger";
             align = `center; offset = 0.; align_offset = 1. }) ~min_width:128
           ~transition:Ui_components.popover_transition
@@ -378,6 +380,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
   Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Parent;
                                                           align = `start; offset = 0.; align_offset = (-4.) })
     ~role:`menu ~min_width:300 ~max_width:400
+    ~data_attrs:["data-app-menu", "true"]
     ~padding_horizontal:8
     ~transition:Ui_components.popover_transition
     ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)

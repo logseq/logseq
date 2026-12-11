@@ -944,7 +944,7 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         ; open_url = Host.open_url
         ; resource_url
         ; paints_caret = (fun () -> paints_caret)
-        ; component_menus = (fun () -> false)
+        ; component_menus = (fun () -> is_mac () && Sys.getenv_opt "LOGSEQ_NATIVE_MENUS" = Some "1")
         ; css_animations = (fun () -> false)
         }
     ; dom

@@ -118,6 +118,7 @@ let item_menu st (it : Sidebar_state.item) =
     match anchor with
     | Sidebar_state.Item_trigger ->
         popover ~key:("imenu-" ^ it.key) ~role:`menu ~min_width:128
+          ~data_attrs:["data-app-menu", "true"]
           ~target:(Anchor { side = `below; source = Target ("sbi-more-" ^ it.key);
             align = `center; offset = 0.; align_offset = 0.5 })
           ~transition:Ui_components.popover_transition
@@ -125,6 +126,7 @@ let item_menu st (it : Sidebar_state.item) =
           ~style_class:"ui__dropdown-menu-content" children
     | Sidebar_state.Item_rect rect ->
         popover ~key:("imenu-" ^ it.key) ~role:`menu ~min_width:128
+          ~data_attrs:["data-app-menu", "true"]
           ~target:(Anchor { side = `below; source = (let x, y, width, height = rect in Rect { x; y; width; height });
             align = `center; offset = 0.; align_offset = 0. })
           ~transition:Ui_components.popover_transition
@@ -563,6 +565,7 @@ let help_menu ~close ~open_handbook ~open_bug_report () =
     [Ui_components.Prop.shadow "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)"]
     (popover ~key:"help-menu" ~style_class:"cp__sidebar-help-menu-popup"
       ~accessibility_identifier:"help-menu"
+      ~data_attrs:["data-app-menu", "true"]
       ~transition:Ui_components.popover_transition ~role:`dialog
       ~target:(Anchor { side = `above; source = Target "help-menu-trigger";
         align = `end_; offset = 8.; align_offset = 0. })

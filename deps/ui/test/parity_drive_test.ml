@@ -526,15 +526,23 @@ let test_ac_paren_warn st (s : ('m, 'a) S.t) =
    :shortcut.category/navigating ctrl+p/ctrl+n
    ================================================================ *)
 
-let test_editor_tab () =
+let test_editor_tab ~finish =
+  let after_structure f =
+    match !Editor_actions.structure_owner with
+    | Some (_, complete) when !Editor_state.structure_pending ->
+        ignore (Js.Promise.then_ (fun () -> f (); Js.Promise.resolve ()) complete)
+    | _ -> f () in
+  after_structure (fun () ->
   stage_main_session [ block "b1" "first"; block "b2" "second" ];
   set_editing "b2" "second" ~caret:6;
   Editor_keys.on_keydown (key_event "Tab");
+  after_structure (fun () ->
   clear_editing ();
   stage_main_session
     [ block "b1" "first" ~children:[ block "b2" "second" ] ];
   set_editing "b2" "second" ~caret:0;
-  Editor_keys.on_keydown (key_event ~shift:true "Tab")
+  Editor_keys.on_keydown (key_event ~shift:true "Tab");
+  after_structure finish))
 
 let test_editor_enter_split () =
   stage_main_session [ block "b1" "Hello"; block "b2" "second" ];
@@ -2072,7 +2080,7 @@ type snapshot =
   ; editor_pending_focus : Editor_state.focus_request option
   ; editor_focused : string option
   ; editor_pending_actions : (unit -> unit) list
-  ; editor_display_overrides : (string, string) Hashtbl.t
+  ; editor_display_overrides : (string, Editor_state.title_override) Hashtbl.t
   ; sidebar : Sidebar_state.t option
   ; cards : Cards_state.t option
   ; due : int Signal.state option
@@ -2272,7 +2280,6 @@ let run ~finish =
   test_editor_paste_url_over_visual_selection ();
   test_selected_clipboard_paste ();
   test_editor_ctrl_np ();
-  test_editor_tab ();
   test_editor_enter_split ();
   (* D. page menu *)
   test_page_menu ();
@@ -2284,6 +2291,7 @@ let run ~finish =
   (* G. sidebar *)
   test_sidebar_nav ();
   after 30 (fun () ->
+      test_editor_tab ~finish:(fun () ->
       async_checks ();
       test_editor_escape ~finish:(fun () ->
       test_arrow_left_first_block ~finish:(fun () ->
@@ -2301,4 +2309,4 @@ let run ~finish =
       P.close_cm st;
       ignore (Lui_app.dispose s.S.app);
       restore snap;
-      finish ())))))
+      finish ()))))))

@@ -2036,24 +2036,28 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let matched_count0 =
       if opts.opt_include_matched_count then
-        List.length
-          (List.filter
-             (fun r -> search_result_visible ~conn ~code_class ~opts r)
-             combined)
+        List.fold_left (fun count r ->
+            if search_result_visible ~conn ~code_class ~opts r then count + 1 else count)
+          0 combined
       else 0
     in
+    let seen = Hashtbl.create 16 in
     let results =
       combined
       |> distinct_by (fun r -> r.id)
-      |> List.filter_map (search_result_to_block_result ~conn ~q ~code_class ~opts)
-      |> List.filter (fun br -> br <> [])
-      |> distinct_by (fun br ->
-             match List.assoc_opt "block/uuid" br with
-             | Some (Uuid u) -> u
-             | _ -> "")
+      |> List.to_seq
+      |> Seq.filter_map (search_result_to_block_result ~conn ~q ~code_class ~opts)
+      |> Seq.filter (fun block ->
+           let uuid = match List.assoc_opt "block/uuid" block with
+             | Some (Uuid uuid) -> uuid
+             | _ -> "" in
+           if block = [] || Hashtbl.mem seen uuid then false
+           else (Hashtbl.add seen uuid (); true))
+      |> Seq.take (max 0 limit)
+      |> List.of_seq
     in
     let matched_count = max matched_count0 (List.length results) in
     if opts.opt_include_matched_count then
-      Rows_with_count (take limit results, matched_count)
-    else Rows (take limit results)
+      Rows_with_count (results, matched_count)
+    else Rows results
   end

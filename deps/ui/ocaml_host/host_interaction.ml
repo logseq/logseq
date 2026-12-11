@@ -8,6 +8,77 @@ let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None
 
+let native_menu_spec store menu ~x ~y =
+  let kind = Lui_store.kind store menu in
+  let ordinary_menu = kind = "context-menu" || kind = "dropdown-menu" in
+  let role_menu = kind = "popover" && Lui_query.data_attr store menu "data-app-menu" = Some "true" in
+  let unsupported = ref false in
+  let rec inline_icon id =
+    match Lui_store.string_prop store id "icon" with
+    | Some _ as icon -> icon
+    | None when Lui_store.kind store id = "icon" -> Lui_store.string_prop store id "name"
+    | None -> List.find_map (fun child ->
+        if Lui_overlay.menu_panel_kind store child then None else inline_icon child)
+        (Lui_store.child_ids store id)
+  in
+  let rec label id =
+    match Lui_store.string_prop store id "text" with
+    | Some text when text <> "" -> Some text
+    | _ ->
+        (match Lui_store.string_prop store id "accessibility-label" with
+         | Some text when text <> "" -> Some text
+         | _ -> List.find_map (fun child ->
+             if Lui_overlay.menu_panel_kind store child then None else label child)
+             (Lui_store.child_ids store id))
+  in
+  let rec entries id =
+    if Lui_store.prop store id "visible" = Some (Lui_protocol.BoolValue false)
+       || Lui_store.string_prop store id "display" = Some "none"
+    then []
+    else
+      let props () =
+        [ "label", `String (Option.value (label id) ~default:"");
+          "enabled", `Bool (Lui_query.node_enabled store id) ]
+        @ Option.fold ~none:[] ~some:(fun icon -> ["icon", `String icon])
+            (inline_icon id)
+      in
+      let item () =
+        let checked = Lui_store.prop store id "selected" = Some (Lui_protocol.BoolValue true) in
+        [`Assoc ([ "t", `String "item"; "tag", `Int id; "checked", `Bool checked ] @ props ())]
+      in
+      match Lui_store.kind store id with
+      | "separator" | "divider" -> [`Assoc ["t", `String "sep"]]
+      | "menu-item" -> item ()
+      | "text" when role_menu ->
+          (match label id with
+           | Some text -> [`Assoc ["t", `String "item"; "tag", `Int id;
+                                    "label", `String text; "enabled", `Bool false]]
+           | None -> [])
+      | "menu-trigger" ->
+          (match Lui_overlay.menu_panel store id with
+           | Some panel ->
+               let items = List.concat_map entries (Lui_store.child_ids store panel) in
+               if items = [] then []
+               else [`Assoc (["t", `String "sub"; "items", `List items] @ props ())]
+           | None -> [])
+      | "popover" | "dropdown-menu" | "context-menu"
+      | "input" | "text-field" | "search-field" | "secure-field" | "textarea" | "combobox"
+      | "checkbox" | "switch-control" | "select" | "slider" ->
+          unsupported := true;
+          []
+      | _ when Lui_query.event_supported store id (Lui_protocol.Press id) ->
+          (match label id with
+           | Some _ -> item ()
+           | None -> unsupported := true; [])
+      | _ -> List.concat_map entries (Lui_store.child_ids store id)
+  in
+  if not (ordinary_menu || role_menu) then None
+  else match List.concat_map entries (Lui_store.child_ids store menu) with
+    | [] -> None
+    | _ when !unsupported -> None
+    | items -> Some (`Assoc ["standard", `Bool true; "cx", `Float x; "cy", `Float y;
+                             "items", `List items])
+
 type hit_snapshot = {
   hit_store : Lui_store.t;
   hit_rects : Lui_window.Rects.t;

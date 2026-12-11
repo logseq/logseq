@@ -772,7 +772,13 @@ let find uuid =
 (* committed edit buffers, applied to rendered titles immediately — the
    page model only catches up once the worker transact+refresh lands, and
    a stale paint between the two shows a blank/reverted title *)
-let display_overrides : (string, string) Hashtbl.t = Hashtbl.create 8
+type title_override =
+  { displayed : string
+  ; revision : int option
+  ; stored : string option
+  }
+
+let display_overrides : (string, title_override) Hashtbl.t = Hashtbl.create 8
 
 (* Field-editor rows can outlive the worker snapshot they were built
    from. Let them latch the exact committed display title when an edit is
@@ -793,31 +799,54 @@ let notify_committed_title uuid title =
     (fun (_, listened_uuid, f) -> if listened_uuid = uuid then f title)
     !committed_title_listeners
 
-let override_title uuid title =
-  Hashtbl.replace display_overrides uuid title;
+let override_title ?revision uuid title =
+  Hashtbl.replace display_overrides uuid { displayed = title; revision; stored = None };
   notify_committed_title uuid title
 
 let retire_title_override uuid title =
-  if Hashtbl.find_opt display_overrides uuid = Some title then
-    Hashtbl.remove display_overrides uuid
+  match Hashtbl.find_opt display_overrides uuid with
+  | Some { displayed; revision = None; _ } when displayed = title ->
+      Hashtbl.remove display_overrides uuid
+  | _ -> ()
+
+let settle_title_override uuid ~revision ~displayed ~stored =
+  match Hashtbl.find_opt display_overrides uuid with
+  | Some { revision = Some owner; _ } when owner <= revision ->
+      if Option.exists (fun b -> b.Model.block_title = stored) (find uuid) then
+        Hashtbl.remove display_overrides uuid
+      else Hashtbl.replace display_overrides uuid { displayed; revision = Some revision; stored = Some stored }
+  | _ -> ()
+
+let unsaved_title_override uuid title =
+  match Hashtbl.find_opt display_overrides uuid with
+  | Some { displayed; revision = Some _; stored = None } -> displayed = title
+  | _ -> false
 
 let title_for uuid fallback =
-  Option.value (Hashtbl.find_opt display_overrides uuid) ~default:fallback
+  Option.fold ~none:fallback ~some:(fun value -> value.displayed)
+    (Hashtbl.find_opt display_overrides uuid)
 
-let clear_overrides () = Hashtbl.reset display_overrides
+let clear_overrides ?through () =
+  match through with
+  | None -> Hashtbl.reset display_overrides
+  | Some revision ->
+      Hashtbl.filter_map_inplace (fun _ override ->
+          match override.revision with
+          | Some owner when owner > revision -> Some override
+          | _ -> None)
+        display_overrides
 
-(* drop overrides the model has caught up to: [touched] uuids whose canon
-   row a delta splice just landed (its stored form wins over our
-   normalized paint), blocks that vanished, and rows whose stored title
-   already equals the override. Untouched overrides stay — their commits
-   are still in flight *)
+(* Text submissions own their preview until their specific stored title
+   is visible. Earlier deltas can touch the same block during a later edit. *)
 let prune_overrides touched =
-  let dead u t =
-    List.mem u touched
-    ||
-    match find u with
-    | Some b -> b.Model.block_title = t
-    | None -> true
+  let dead u override =
+    match override.revision with
+    | Some _ ->
+        Option.exists (fun title ->
+          Option.exists (fun b -> b.Model.block_title = title) (find u)) override.stored
+    | None ->
+        List.mem u touched ||
+        Option.fold ~none:true ~some:(fun b -> b.Model.block_title = override.displayed) (find u)
   in
   Hashtbl.fold
     (fun u t acc -> if dead u t then u :: acc else acc)

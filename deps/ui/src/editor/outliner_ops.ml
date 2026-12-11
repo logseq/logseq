@@ -194,6 +194,7 @@ let autosave_revisions : (string option * string, int) Hashtbl.t = Hashtbl.creat
 let autosave_revision = ref 0
 let save_waiters : (string, (unit -> unit) list) Hashtbl.t = Hashtbl.create 4
 let active_saves : (string, int) Hashtbl.t = Hashtbl.create 4
+let submitted_saves : (string option, unit Js.Promise.t) Hashtbl.t = Hashtbl.create 4
 
 let pending_autosave_revision uuid =
   Hashtbl.find_opt autosave_revisions ((Runtime.model ()).Model.repo, uuid)
@@ -1228,7 +1229,8 @@ let op_names ops =
          | _ -> "?")
        ops)
 
-let submit_result ?(invoke3 = Runtime.invoke3) ?current context opts ops : Wire.t option Js.Promise.t =
+let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true)
+    context opts ops : Wire.t option Js.Promise.t =
   let current =
     match current with
     | Some current -> current
@@ -1240,7 +1242,8 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current context opts ops : Wire.
       let opts =
         match opts with
         | Wire.Map kvs ->
-            current_history_opts (Wire.Map (kvs @ [ kw "ui/perf-id" (perf_id ()) ]))
+            let opts = Wire.Map (kvs @ [ kw "ui/perf-id" (perf_id ()) ]) in
+            if capture_history then current_history_opts opts else opts
         | _ -> opts
       in
       let p =
@@ -1326,13 +1329,24 @@ let release_save save =
 
 let save_pending_result ?current save =
   if not (save_current save) then Js.Promise.resolve None else
+  let previous = Hashtbl.find_opt submitted_saves save.context.repo in
+  let release_queue = ref (fun () -> ()) in
+  let tail = Js.Promise.make (fun ~resolve ~reject:_ ->
+      release_queue := (fun () -> resolve Wire.Nil [@u]))
+    |> Js.Promise.then_ (fun _ -> Js.Promise.resolve ()) in
+  Hashtbl.replace submitted_saves save.context.repo tail;
   let () = begin_save save.context.repo in
   let finished = ref false in
   let finish () = if not !finished then begin
     finished := true;
+    (match Hashtbl.find_opt submitted_saves save.context.repo with
+     | Some current when current == tail -> Hashtbl.remove submitted_saves save.context.repo
+     | _ -> ());
+    !release_queue ();
     finish_save save.context.repo
   end in
-  let write =
+  let submit () =
+    if not (save_current save) then Js.Promise.resolve None else
     let* bm =
       block_map_parsed_source ~origin_repo:(Option.get save.context.repo)
         ~source:save.source save.uuid save.title
@@ -1341,6 +1355,10 @@ let save_pending_result ?current save =
     let* result = submit_result ?current save.context save.opts [ op "save-block" [ bm; Wire.Map [] ] ] in
     let accepted = save_current save in
     if accepted then begin
+      if save.context.repo = (Runtime.model ()).Model.repo then
+        Option.iter (fun stored -> S.settle_title_override save.uuid ~revision:save.revision
+            ~displayed:(normalized_title save.uuid save.title) ~stored)
+          (Wire.map_get_string bm "block/title");
       release_save save;
       if context_current save.context && Option.is_some save.editor then
         S.set_silent (fun st ->
@@ -1352,6 +1370,9 @@ let save_pending_result ?current save =
     end;
     Js.Promise.resolve (if accepted then result else None)
   in
+  let write = match previous with
+    | None -> submit ()
+    | Some previous -> let* () = previous in submit () in
   let guarded = write |> Js.Promise.catch (fun _ ->
        release_save save;
        finish ();
@@ -1387,7 +1408,16 @@ let rec apply_result_for ?current context ?(flush_save = true) ?(opts = Wire.Map
       apply_result_for ?current context ~opts ops
   | None ->
       if flush_save then Ui_services.timers_clear_timeout !save_timer;
-      submit_result ?current context opts ops
+      (match Hashtbl.find_opt submitted_saves context.Model.repo with
+       | None -> submit_result ?current context opts ops
+       | Some saves ->
+           let opts = current_history_opts opts in
+           let* () = saves in
+           (* The operation already captured its block IDs and editor history.
+              Focus can move while waiting for text, but still belongs to this graph. *)
+           if (Runtime.model ()).Model.repo = context.Model.repo then
+             submit_result ?current ~capture_history:false context opts ops
+           else Js.Promise.resolve None)
 
 let apply_result ?current ?flush_save ?opts ops =
   let context = Runtime.model () in
@@ -2284,9 +2314,11 @@ let undo ?owner () =
       (let* () = flush_pending_save () in
       let* () = await_saves repo in
       if not (current ()) then Js.Promise.resolve () else
+      let through = !autosave_revision in
       let* result = Runtime.invoke1 "thread-api/undo-redo-undo" (Wire.String repo) in
       if not (current ()) then Js.Promise.resolve () else (
-      S.clear_overrides ();
+      check_loader_result result;
+      S.clear_overrides ~through ();
       apply_history_result ?owner result))
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("undo failed", e);
@@ -2303,9 +2335,11 @@ let redo ?owner () =
       (let* () = flush_pending_save () in
       let* () = await_saves repo in
       if not (current ()) then Js.Promise.resolve () else
+      let through = !autosave_revision in
       let* result = Runtime.invoke1 "thread-api/undo-redo-redo" (Wire.String repo) in
       if not (current ()) then Js.Promise.resolve () else (
-      S.clear_overrides ();
+      check_loader_result result;
+      S.clear_overrides ~through ();
       apply_history_result ?owner result))
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("redo failed", e);

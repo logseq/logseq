@@ -49,6 +49,41 @@ let idle_editor_scan () =
   check "Removed editor remained cached"
     (Host_interaction.editor_candidate cache store = None)
 
+let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, DropdownMenu);
+      CreateNode (2, MenuTrigger); SetProp (2, TextValue, StringValue "Color");
+      CreateNode (3, DropdownMenu);
+      CreateNode (4, MenuItem); SetProp (4, TextValue, StringValue "Blue");
+      SetProp (4, Selected, BoolValue true); SetProp (4, Enabled, BoolValue false);
+      SetProp (4, InlineIconName, StringValue "circle");
+      CreateNode (5, MenuItem); SetProp (5, Visible, BoolValue false);
+      InsertChild (1, 2, 0); InsertChild (2, 3, 0);
+      InsertChild (3, 4, 0); InsertChild (3, 5, 1) ];
+  check "The native menu preserves submenu hierarchy, row state, and action id"
+    (Host_interaction.native_menu_spec store 1 ~x:15. ~y:30. = Some
+       (`Assoc ["standard", `Bool true; "cx", `Float 15.; "cy", `Float 30.;
+         "items", `List [`Assoc ["t", `String "sub";
+           "items", `List [`Assoc ["t", `String "item"; "tag", `Int 4;
+             "checked", `Bool true; "label", `String "Blue";
+             "enabled", `Bool false; "icon", `String "circle"]];
+           "label", `String "Color"; "enabled", `Bool true]]]))
+
+let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Popover);
+      SetProp (1, DataAttrs, StringValue (data_attrs_encode ["data-app-menu", "true"]));
+      CreateNode (2, MenuItem); SetProp (2, TextValue, StringValue "Action");
+      InsertChild (1, 2, 0) ];
+  check "An app menu in an anchored popover can use the native menu"
+    (Option.is_some (Host_interaction.native_menu_spec store 1 ~x:0. ~y:0.));
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (3, TextField); InsertChild (1, 3, 1)];
+  check "A popup editor must keep its editable field"
+    (Host_interaction.native_menu_spec store 1 ~x:0. ~y:0. = None)
+
 let visible_caret () =
   let color = Lui_scene.color 20 30 40 255 in
   let rect = Lui_scene.rect 120. 80. 0. 24. in

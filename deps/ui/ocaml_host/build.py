@@ -356,7 +356,9 @@ def build(output, lui_source=None, build_root=None, identity=None):
                 ["pkg-config", "--variable=prefix", "libwebp"],
                 text=True, env=build_environment).strip())
             shutil.copy2(webp_prefix / "COPYING", resources / "libwebp-LICENSE.txt")
+            shutil.copy2(ROOT / "resources/icons/logseq.icns", resources / "logseq.icns")
             metadata = plistlib.loads((HERE / "Info.plist").read_bytes())
+            metadata["CFBundleIconFile"] = "logseq.icns"
             metadata["LUIBackendStability"] = "experimental"
             (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
             for binary in [host, worker]:
