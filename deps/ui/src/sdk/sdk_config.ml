@@ -253,7 +253,11 @@ let report_config_error ?(path = config_path) = function
   | Invalid_argument _ -> Toast.error (I18n.t1 "file.config/invalid-title" path)
   | error -> raise error
 
-let parse_config content = validate_config (Edn.parse content)
+(* Reading config stays permissive so an existing bad file cannot block
+   graph access. Schema validation is only the pre-write editor gate. *)
+let parse_config content = Edn.parse content
+
+let validate_config_content content = validate_config (Edn.parse content)
 
 let note_file_saved repo path content =
   if path=config_path then

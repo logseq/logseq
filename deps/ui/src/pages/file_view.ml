@@ -11,7 +11,7 @@ open Lui_elements
 let valid_file_content path content =
   if path <> Sdk_config.config_path then true
   else
-    match Sdk_config.parse_config content with
+    match Sdk_config.validate_config_content content with
     | _ -> true
     | exception (Edn.Parse_error _ | Invalid_argument _ | Sdk_config.Config_duplicate_key _ | Sdk_config.Config_schema_error _ as error) ->
         Sdk_config.report_config_error error;
