@@ -856,6 +856,7 @@ let reply (name : string) (j : J.t) =
    and returns the picked item tag (-1 on dismiss). The JSON shape
    comes from popups_state's cm_native_spec. *)
 external native_menu_popup : string -> int = "logseq_native_menu_popup"
+external native_menu_selected_modifiers : unit -> int = "logseq_native_menu_selected_modifiers"
 
 let b64_alphabet =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -919,6 +920,8 @@ let rec menu_spec_icons (j : J.t) : J.t =
        | _ -> `Assoc kvs)
   | `List xs -> `List (List.map menu_spec_icons xs)
   | v -> v
+
+let popup_native_menu spec = native_menu_popup (J.to_string (menu_spec_icons spec))
 
 (* ---------- editor input focus ---------- *)
 
@@ -2132,9 +2135,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
           | "native-menu-popup" ->
             (match J.from_string payload with
              | `Assoc _ as spec ->
-               let spec = menu_spec_icons spec in
-               let s = J.to_string spec in
-               let tag = native_menu_popup s in
+               let tag = popup_native_menu spec in
                reply "native-menu-select"
                  (`Assoc [ "detail", `Assoc [ "tag", `Int tag ] ])
              | _ -> ())

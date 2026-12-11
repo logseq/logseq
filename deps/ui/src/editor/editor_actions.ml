@@ -636,15 +636,15 @@ let buffer_needs_save uuid buf =
     | Some e when e.S.uuid = uuid -> Ops.trim_title uuid e.S.base
     | _ -> model_title uuid in
   buf <> saved
+  || (Ops.pending_autosave_revision uuid = None
+      && S.unsaved_title_override uuid (Ops.normalized_title uuid buf))
 
 let commit_result ?(after = fun () -> ()) uuid buf =
   if buffer_needs_save uuid buf then (
     let save = Ops.accept_save uuid buf in
     let title = Ops.normalized_title uuid buf in
-    S.override_title uuid title;
-    Ops.save_committed ~after:(fun () ->
-        S.retire_title_override uuid title;
-        after ()) save)
+    S.override_title ~revision:save.Ops.revision uuid title;
+    Ops.save_committed ~after save)
   else (
     let origin = Runtime.capture_reload_origin () in
     Option.iter Ops.release_save (Ops.take_pending_save_for uuid);

@@ -219,6 +219,14 @@ let () =
            Sync_download.download_graph_by_id ~fresh:(arg_bool args 3 false)
              (arg_str args 0) (arg_str args 1) (arg_bool args 2 false))
 
+let () =
+  Dispatcher.register "thread-api/db-sync-repair-graph" (fun args ->
+      let repo = arg_str args 0 in
+      let running = Option.is_some (Sync_client.current_client repo) in
+      Sync_download.repair_graph repo >>= fun result ->
+      (if running then Sync_client.start repo else Db_worker_effect.pure ()) >>= fun () ->
+      Db_worker_effect.pure result)
+
 (* ---- import state machine (from worker.db-core) ---- *)
 
 let () =

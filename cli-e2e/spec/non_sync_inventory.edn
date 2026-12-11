@@ -162,9 +162,9 @@
   {:commands ["doctor"]
    :options ["--dev-script"]}
 
-  :agent
-  {:commands ["agent bridge"]
-   :options []}
+  :bot
+  {:commands ["bot listen"]
+   :options ["--bot"]}
 
   :completion
   {:commands ["completion"]

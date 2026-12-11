@@ -16,6 +16,15 @@ let require_conn repo =
   | Some conn -> conn
   | None -> invalid_arg ("no datascript conn for " ^ repo)
 
+(* The ClojureScript DB exposes its transaction counter through associative
+   lookup. Resolve the same lookup against the worker's query snapshot. *)
+let rec resolve_db_revision (db : db) = function
+  | Wire.List [Wire.Symbol "get"; Wire.Symbol "$"; Wire.Keyword "max-tx"] ->
+      Wire.List [Wire.Symbol "identity"; Wire.Int db.max_tx]
+  | Wire.Array items -> Wire.Array (List.map (resolve_db_revision db) items)
+  | Wire.List items -> Wire.List (List.map (resolve_db_revision db) items)
+  | query -> query
+
 (* :thread-api/q [repo inputs] -> (apply d/q (first inputs) @conn (rest inputs)) *)
 let q args =
   let repo = require_repo args in
@@ -29,9 +38,9 @@ let q args =
              | [] -> invalid_arg "q requires a non-empty inputs vector"
              | query_t :: rest ->
                  (try
-                    let query_edn = Ds_wire.edn_text_of_arg query_t in
+                    let db = Datascript.db conn in
+                    let query_edn = Ds_wire.edn_text_of_arg (resolve_db_revision db query_t) in
                  let query = Parser.parse_query_string query_edn in
-                 let db = Datascript.db conn in
                  (* match Query_runtime.initial_query_context: % consumes a
                     positional arg only when the query has no :rules section *)
                  let consume_rules = query.rules = [] in

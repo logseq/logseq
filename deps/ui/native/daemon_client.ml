@@ -1187,14 +1187,7 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
        | Wire.Tagged (("error" | "js/Error"), _) ->
            let* () = cleanup_failed_worker () in
            Js.Promise.resolve snapshot
-       | _ ->
-           let* assets =
-             post_invoke base "thread-api/db-sync-download-missing-assets"
-               [ Wire.String repo; uuid ]
-           in
-           match assets with
-           | Wire.Tagged (("error" | "js/Error"), _) -> Js.Promise.resolve assets
-           | _ -> Js.Promise.resolve snapshot
+       | _ -> Js.Promise.resolve snapshot
      in
      finish ();
      Js.Promise.resolve result)

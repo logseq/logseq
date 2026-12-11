@@ -193,7 +193,7 @@ let mask_email email =
 (* cljs header.cljs logged-in user block: separator + inert menuitem
    with username, masked email (eye toggle) and a hover-reveal logout
    ghost button (cljs prevents the menuitem's own select) *)
-let user_item () : Lui_elements.t =
+let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
  Lui_elements.scoped (fun ctx ->
   let username = Option.value (Rtc_flows.username ()) ~default:"" in
   let email = Option.value (Rtc_flows.email ()) ~default:"" in
@@ -217,6 +217,7 @@ let user_item () : Lui_elements.t =
                 ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
                 ~on_press:(fun _ ->
                   (let* () = Rtc_flows.sign_out () in
+                   on_sign_out ();
                    Runtime.send (Action.Page_menu_set None);
                    Runtime.flush ();
                    Js.Promise.resolve ())
@@ -276,7 +277,19 @@ let global_items () =
         Ui_services.nav_set_hash "#/import")
   ]
   @
-  if Rtc_flows.logged_in () then
+  if Rtc_flows.logged_in () && Ui_services.env_component_menus () then
+    let label = match Rtc_flows.username (), Rtc_flows.email () with
+      | Some username, _ when username <> "" -> username
+      | _, Some email -> mask_email email
+      | _ -> I18n.t "ui/logout" in
+    [ separator "acct-hr";
+      icon_item "acct" label "user" (fun () ->
+        close ();
+        Option.iter (fun anchor ->
+          Views_popup.show_custom ~anchor ~align_end:true ~cls:""
+            (user_item ~on_sign_out:Views_popup.close_all ()))
+          (Ui_services.dom_by_id "toolbar-dots-btn")) ]
+  else if Rtc_flows.logged_in () then
     [ separator "acct-hr"; user_item () ]
   else
     (* cljs mounts the session tail after the menu's nav list syncs, so
@@ -305,6 +318,7 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
       align = (if with_app_items then `end_ else `center); offset = 0.;
       align_offset = (if with_app_items then -33. else 0.)})
     ~role:`menu ~width:(if with_app_items then 256 else 280)
+    ~data_attrs:["data-app-menu", "true"]
     ~on_appear:(fun _ ->
       if with_app_items then
         (if not (Editor_keys.page_menu_navigated ()) then

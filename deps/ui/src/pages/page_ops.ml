@@ -45,7 +45,7 @@ let after_title_edit navigate =
         Js.Promise.resolve ())
         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
-let copy_url uuid =
+let copy_url ?(block = false) uuid =
   match uuid with
   | None -> Toast.warning (I18n.t "page/no-page-found-to-copy")
   | Some uuid ->
@@ -54,14 +54,15 @@ let copy_url uuid =
       let url = match !Runtime.current_graph_uuid with
         | Some id when String.trim id <> "" ->
             let base = if Ui_services.env_dev_build () then "http://localhost:3001"
-              else "https://logseq.com" in
-            Some (base ^ "/page/" ^ encode uuid ^ "?graph-id=" ^ encode id)
+              else "https://app.logseq.com" in
+            Some (base ^ "/#/page/" ^ encode uuid ^ "?graph-id=" ^ encode id)
         | _ when String.trim graph <> "" ->
             Some ("logseq://graph/" ^ encode (Graphs_ops.short_name graph) ^ "?block-id=" ^ uuid)
         | _ -> None in
       match url with
       | Some url -> Ui_services.clipboard_copy url
-      | None -> Toast.warning (I18n.t "page/copy-url-unavailable-warning")
+      | None -> Toast.warning (I18n.t (if block then "block/copy-url-unavailable-warning"
+                                      else "page/copy-url-unavailable-warning"))
 
 let set_public uuid value =
   let graph = repo () in

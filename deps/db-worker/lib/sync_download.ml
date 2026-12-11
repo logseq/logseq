@@ -53,11 +53,10 @@ type import_state =
   ; graph_e2ee : bool
   ; graph_id : string
   ; import_id : string
-  ; mutable imported_datoms : int
   ; mutable rows_db : Sqlite.db option
-  ; mutable rows_imported : bool
+  ; mutable rows_opening : Sqlite.db Db_worker_effect.t option
   ; repo : string
-  ; mutable total_datoms : int option
+  ; total_datoms : int option
   }
 
 let import_state : import_state option ref = ref None
@@ -85,47 +84,55 @@ let is_stale_import (e : exn) : bool =
       = Some (Wire.Keyword "db-sync/stale-import")
   | _ -> false
 
-let close_import_state (state : import_state) : unit Db_worker_effect.t =
-  (* cljs close-import-state!: try/catch around close, p/catch around
-     remove-storage-pool! *)
-  (match state.rows_db with
-   | Some db -> (try Sqlite.close db with _ -> ())
-   | None -> ());
+let close_import_rows_db repo rows_db : unit Db_worker_effect.t =
+  Option.iter (fun db ->
+      try Sqlite.close db with error ->
+        Worker_log.warn "db-sync/close-import-db-failed"
+          [ "error", Printexc.to_string error ]) rows_db;
   if Sqlite.pooled_runtime () then
     (* the rows file lives inside the download-import pool —
        remove-storage-pool! drops the whole pool *)
     Db_worker_effect.catch
-      (Sqlite.remove_vfs ~repo:("download-import-" ^ state.repo))
+      (Sqlite.remove_vfs ~repo:("download-import-" ^ repo))
       (fun _ -> Db_worker_effect.pure ())
   else
-    let path = import_rows_path state.repo in
+    let path = import_rows_path repo in
     File_sys.exists path >>= fun exists ->
     if exists then File_sys.remove path else Db_worker_effect.pure ()
+
+let close_import_state (state : import_state) =
+  (match state.rows_opening with
+   | Some opening ->
+       Db_worker_effect.catch
+         (opening >>= fun db -> Db_worker_effect.pure (Some db))
+         (fun _ -> Db_worker_effect.pure None)
+   | None -> Db_worker_effect.pure state.rows_db)
+  >>= fun rows_db ->
+  close_import_rows_db state.repo rows_db
 
 let close_import_state_for_repo repo : unit Db_worker_effect.t =
   match !import_state with
   | Some state when state.repo = repo ->
-      close_import_state state >>= fun () ->
       import_state := None;
-      Db_worker_effect.pure ()
+      close_import_state state
   | _ -> Db_worker_effect.pure ()
 
 let clear_import_state import_id : unit Db_worker_effect.t =
   match !import_state with
   | Some state when state.import_id = import_id ->
-      close_import_state state >>= fun () ->
       import_state := None;
-      Db_worker_effect.pure ()
+      close_import_state state
   | _ -> Db_worker_effect.pure ()
 
 (* ---------- rows sqlite (temp kvs for streamed snapshot rows) ---------- *)
 
-let create_import_rows_db repo : Sqlite.db Db_worker_effect.t =
+let create_import_rows_db ?(filename = "/download-import.sqlite") repo
+    : Sqlite.db Db_worker_effect.t =
   let open_rows =
     if Sqlite.pooled_runtime () then
       let name = Graph_dir.pool_name ("download-import-" ^ repo) in
       Sqlite.prepare_pool ~name >>= fun () ->
-      Db_worker_effect.pure (Sqlite.open_db_pool ~name ~path:"/download-import.sqlite")
+      Db_worker_effect.pure (Sqlite.open_db_pool ~name ~path:filename)
     else
       (* An empty filename opens a SQLite temporary database that can spill
          to disk and is automatically deleted when the connection closes. *)
@@ -140,17 +147,7 @@ let create_import_rows_db repo : Sqlite.db Db_worker_effect.t =
      Db_worker_effect.error error)
 
 (* import-rows-batch! — rows are (addr, content, addresses) triples *)
-let import_rows_batch (state : import_state)
-    (rows : (int * string * string option) list) : int =
-  let rows_db =
-    match state.rows_db with
-    | Some db -> db
-    | None ->
-        raise
-          (Sync_util.ex_info "missing import rows db"
-             [ Wire.Keyword "type", Wire.Keyword "db-sync/missing-field"
-             ; Wire.Keyword "field", Wire.Keyword "rows-db" ])
-  in
+let write_import_rows rows_db (rows : (int * string * string option) list) =
   Sqlite.transaction rows_db (fun () ->
       List.iter
         (fun (addr, content, addresses) ->
@@ -169,8 +166,7 @@ let import_rows_batch (state : import_state)
                 ; addresses_bind
                 ; Sqlite.Text content
                 ; addresses_bind |])
-        rows);
-  List.length rows
+        rows)
 
 (* ---------- datoms import ---------- *)
 
@@ -269,61 +265,58 @@ let snapshot_datoms_in_import_order (conn : conn) : datom list =
   in
   schema_datoms @ rest
 
-let log_import_progress (state : import_state) datoms_count =
-  if datoms_count > 0 then begin
-    state.imported_datoms <- state.imported_datoms + datoms_count;
-    let message =
-      match state.total_datoms with
-      | Some total ->
-          Printf.sprintf "Importing data %d/%d" state.imported_datoms total
-      | None -> Printf.sprintf "Importing data %d" state.imported_datoms
-    in
-    Sync_log_and_state.add_rtc_log "rtc.log/download"
-      (Wire.Map
-         [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
-         ; Wire.Keyword "graph-uuid", Wire.String state.graph_id
-         ; Wire.Keyword "message", Wire.String message ])
-  end
+let log_import_progress graph_id total_datoms imported_datoms =
+  let message =
+    match total_datoms with
+    | Some total -> Printf.sprintf "Importing data %d/%d" imported_datoms total
+    | None -> Printf.sprintf "Importing data %d" imported_datoms
+  in
+  Sync_log_and_state.add_rtc_log "rtc.log/download"
+    (Wire.Map
+       [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
+       ; Wire.Keyword "graph-uuid", Wire.String graph_id
+       ; Wire.Keyword "message", Wire.String message ])
 
 let snapshot_import_batch_size = 10000
 
-let replay_imported_rows (state : import_state) : unit Db_worker_effect.t =
-  match state.rows_db with
-  | None -> Db_worker_effect.pure ()
-  | Some rows_db ->
-      let storage = Graph_store.storage rows_db in
-      (* cljs (common-sqlite/get-storage-conn source-storage schema) —
-         creates the conn when restore returns none *)
-      let source_conn =
-        Common_sqlite.get_storage_conn storage (Db_schema.schema ())
-      in
-      let remaining = ref (snapshot_datoms_in_import_order source_conn) in
-      let done_task, done_resolver = Db_worker_effect.wait () in
-      let rec step () : unit =
-        match !remaining with
-        | [] -> Db_worker_effect.wakeup done_resolver ()
-        | _ ->
-            let rec take acc rem n =
-              if n >= snapshot_import_batch_size then (List.rev acc, rem)
-              else
-                match rem with
-                | [] -> (List.rev acc, [])
-                | x :: xs -> take (x :: acc) xs (n + 1)
-            in
-            let batch, rest = take [] !remaining 0 in
-            remaining := rest;
-            let wire_datoms = List.map Ds_wire.transit_of_datom batch in
-            Db_worker_effect.on_any
-              (import_datoms_batch state.conn state.aes_key state.graph_e2ee
-                 wire_datoms
-               >>= fun () ->
-               log_import_progress state (List.length batch);
-               Db_worker_effect.sleep 0.)
-              (fun () -> step ())
-              (fun e -> Db_worker_effect.reject done_resolver e)
-      in
-      step ();
-      done_task
+let missing_snapshot_root = Failure "snapshot is missing its DataScript root"
+
+let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms
+    ?(check_current = fun () -> ()) rows_db
+    : unit Db_worker_effect.t =
+  let source_conn =
+    match Common_sqlite.restore_storage_conn (Graph_store.storage rows_db) with
+    | Some source -> source
+    | None -> raise missing_snapshot_root
+  in
+  let remaining = ref (snapshot_datoms_in_import_order source_conn) in
+  let done_task, done_resolver = Db_worker_effect.wait () in
+  let rec step imported_datoms =
+    match check_current (); !remaining with
+    | [] -> Db_worker_effect.wakeup done_resolver ()
+    | _ ->
+        let rec take acc rem n =
+          if n >= snapshot_import_batch_size then (List.rev acc, rem)
+          else
+            match rem with
+            | [] -> (List.rev acc, [])
+            | x :: xs -> take (x :: acc) xs (n + 1)
+        in
+        let batch, rest = take [] !remaining 0 in
+        remaining := rest;
+        let imported_datoms = imported_datoms + List.length batch in
+        Db_worker_effect.on_any
+          (Db_worker_effect.pure () >>= fun () ->
+           import_datoms_batch conn aes_key graph_e2ee (List.map Ds_wire.transit_of_datom batch)
+           >>= fun () ->
+           log_import_progress graph_id total_datoms imported_datoms;
+           Db_worker_effect.sleep 0.)
+          (fun () -> step imported_datoms)
+          (fun e -> Db_worker_effect.reject done_resolver e)
+    | exception error -> Db_worker_effect.reject done_resolver error
+  in
+  step 0;
+  done_task
 
 (* ---------- lifecycle ---------- *)
 
@@ -335,7 +328,7 @@ let require_thread_fn (r : 'a option ref) name : 'a =
         (Wire.Map [ (Wire.Keyword "field", Wire.Keyword name) ])
 
 (* complete-datoms-import! *)
-let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
+let complete_datoms_import ?(save_cursor = true) repo graph_id remote_tx : unit Db_worker_effect.t =
   Db_worker_effect.catch
     ((match Worker_state.sqlite_conn_of repo Search with
       | Some search_db ->
@@ -355,16 +348,16 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
             [ ("error", Printexc.to_string e) ];
           Db_worker_effect.pure ())
      >>= fun () ->
+     (match Worker_state.sqlite_conn_of repo Db with
+      | Some db ->
+          Sqlite.exec db ~sql:"PRAGMA wal_checkpoint(TRUNCATE)" ~bind:[||]
+      | None -> ());
+     if save_cursor then Sync_client_op.update_local_tx repo remote_tx;
      Sync_log_and_state.add_rtc_log "rtc.log/download"
        (Wire.Map
           [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
           ; Wire.Keyword "graph-uuid", Wire.String graph_id
           ; Wire.Keyword "message", Wire.String "Graph is ready!" ]);
-     (match Worker_state.sqlite_conn_of repo Db with
-      | Some db ->
-          Sqlite.exec db ~sql:"PRAGMA wal_checkpoint(TRUNCATE)" ~bind:[||]
-      | None -> ());
-     Sync_client_op.update_local_tx repo remote_tx;
      Broadcast.to_clients ~kind:"add-repo"
        ~transit_payload:
          (Transit_codec.to_string
@@ -375,64 +368,62 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
     (fun e ->
        Worker_log.error "complete-datoms-import-failed"
          [ ("error", Printexc.to_string e) ];
-       Db_worker_effect.pure ())
+       Db_worker_effect.error e)
+
+let fetch_import_key repo graph_id graph_e2ee : Wire.t Db_worker_effect.t =
+  if not graph_e2ee then Db_worker_effect.pure Wire.Nil
+  else
+    Sync_deps.require "fetch_graph_aes_key_for_download"
+      Sync_deps.fetch_graph_aes_key_for_download repo graph_id
+    >>= function
+    | Wire.Nil ->
+        Sync_util.fail_fast "db-sync/missing-field"
+          (Wire.Map
+             [ Wire.Keyword "repo", Wire.String repo
+             ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
+    | key -> Db_worker_effect.pure key
+
+let reset_import_repo repo =
+  let close_db = require_thread_fn Sync_deps.close_db "thread-api/db-sync-close-db" in
+  let unlink_db = require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db" in
+  let invalidate_search =
+    require_thread_fn Sync_deps.invalidate_search_db "thread-api/db-sync-invalidate-search-db"
+  in
+  close_db repo >>= fun () ->
+  unlink_db repo >>= fun () -> invalidate_search repo
+
+let open_import_repo repo =
+  let create_or_open =
+    require_thread_fn Sync_deps.create_or_open_db "thread-api/create-or-open-db"
+  in
+  create_or_open repo
+    (Wire.Map
+       [ Wire.Keyword "close-other-db?", Wire.Bool true
+       ; Wire.Keyword "sync-download-graph?", Wire.Bool true ])
 
 (* prepare-import! — total-datoms optionally recorded on the state *)
-let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
-    ?(before_open = fun () -> Db_worker_effect.pure ()) ()
+let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms ()
     : Wire.t Db_worker_effect.t =
   let graph_e2ee =
     match graph_e2ee_opt with
     | Some b -> b
     | None -> true
   in
+  fetch_import_key repo graph_id graph_e2ee >>= fun aes_key ->
   Db_worker_effect.catch
     (let close_db_f =
        require_thread_fn Sync_deps.close_db "thread-api/db-sync-close-db"
      in
-     let unlink_db_f =
-       require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
-     in
-     let invalidate_search_db_f =
-       require_thread_fn Sync_deps.invalidate_search_db
-         "thread-api/db-sync-invalidate-search-db"
-     in
-     let create_or_open_db_f =
-       require_thread_fn Sync_deps.create_or_open_db
-         "thread-api/create-or-open-db"
-     in
      (match !import_state with
       | Some state ->
+          import_state := None;
           close_import_state state >>= fun () -> close_db_f state.repo
       | None -> Db_worker_effect.pure ())
      >>= fun () ->
      import_state := None;
-     (if reset then
-        close_db_f repo
-        >>= fun () ->
-        unlink_db_f repo >>= fun () -> invalidate_search_db_f repo
-      else Db_worker_effect.pure ())
-     >>= fun () ->
+     (if reset then reset_import_repo repo else Db_worker_effect.pure ()) >>= fun () ->
      let import_id = Uuid_gen.uuid () in
-     (if graph_e2ee then
-        Sync_deps.require "fetch_graph_aes_key_for_download"
-          Sync_deps.fetch_graph_aes_key_for_download repo graph_id
-      else Db_worker_effect.pure Wire.Nil)
-     >>= fun aes_key ->
-     (match aes_key with
-      | Wire.Nil when graph_e2ee ->
-          Sync_util.fail_fast "db-sync/missing-field"
-            (Wire.Map
-               [ Wire.Keyword "repo", Wire.String repo
-               ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
-      | _ -> Db_worker_effect.pure ())
-     >>= fun () ->
-     before_open () >>= fun () ->
-     create_or_open_db_f repo
-       (Wire.Map
-          [ Wire.Keyword "close-other-db?", Wire.Bool true
-          ; Wire.Keyword "sync-download-graph?", Wire.Bool true ])
-     >>= fun _ ->
+     open_import_repo repo >>= fun _ ->
      match Worker_state.datascript_conn repo with
      | None ->
          Sync_util.fail_fast "db-sync/missing-field"
@@ -447,9 +438,8 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
              ; graph_e2ee
              ; graph_id
              ; import_id
-             ; imported_datoms = 0
              ; rows_db = None
-             ; rows_imported = false
+             ; rows_opening = None
              ; repo
              ; total_datoms };
          Db_worker_effect.pure
@@ -467,18 +457,30 @@ let import_rows_chunk (rows : (int * string * string option) list)
      (match state.rows_db with
       | Some _ -> Db_worker_effect.pure ()
       | None ->
-          create_import_rows_db state.repo >>= fun rows_db ->
-          (match !import_state with
-           | Some s when s.import_id = import_id ->
-               s.rows_db <- Some rows_db
-           | _ -> ());
+          let opening =
+            match state.rows_opening with
+            | Some opening -> opening
+            | None ->
+                let opening = Db_worker_effect.pure () >>= fun () ->
+                  create_import_rows_db state.repo
+                in
+                state.rows_opening <- Some opening;
+                opening
+          in
+          opening >>= fun rows_db ->
+          let state = import_state_of "" graph_id import_id in
+          state.rows_db <- Some rows_db;
+          state.rows_opening <- None;
           Db_worker_effect.pure ())
      >>= fun () ->
      let state = import_state_of "" graph_id import_id in
-     ignore (import_rows_batch state rows);
-     (match !import_state with
-      | Some s when s.import_id = import_id -> s.rows_imported <- true
-      | _ -> ());
+     (match state.rows_db with
+      | Some db -> write_import_rows db rows
+      | None ->
+          raise
+            (Sync_util.ex_info "missing import rows db"
+               [ Wire.Keyword "type", Wire.Keyword "db-sync/missing-field"
+               ; Wire.Keyword "field", Wire.Keyword "rows-db" ]));
      Db_worker_effect.pure true)
     (fun e ->
        (if is_stale_import e then Db_worker_effect.pure ()
@@ -487,12 +489,34 @@ let import_rows_chunk (rows : (int * string * string option) list)
        Db_worker_effect.error e)
 
 (* finalize-import! *)
-let finalize_import repo graph_id remote_tx import_id
-    : unit Db_worker_effect.t =
+let finalize_import repo graph_id remote_tx import_id : unit Db_worker_effect.t =
   Db_worker_effect.catch
     (let state = import_state_of repo graph_id import_id in
-     (if state.rows_imported then replay_imported_rows state
-      else Db_worker_effect.pure ())
+     let check_current () = ignore (import_state_of repo graph_id import_id) in
+     (match state.rows_opening with
+      | Some opening -> opening >>= fun rows_db -> Db_worker_effect.pure (Some rows_db)
+      | None -> Db_worker_effect.pure state.rows_db)
+     >>= fun rows_db ->
+     check_current ();
+     (match rows_db with
+      | Some rows_db ->
+          let flags = Db_tx.flags_of state.conn in
+          let skip_store = flags.skip_store in
+          flags.skip_store <- true;
+          Db_worker_effect.finally
+            (Db_worker_effect.pure () >>= fun () ->
+             replay_imported_rows ~conn:state.conn ~graph_id ~graph_e2ee:state.graph_e2ee
+               ~aes_key:state.aes_key ?total_datoms:state.total_datoms ~check_current rows_db
+             >>= fun () ->
+             check_current ();
+             (match Datascript.storage (Conn.db state.conn) with
+              | Some storage ->
+                  ignore (Datascript.reset_schema state.conn (Datascript.schema (Conn.db state.conn)));
+                  Datascript.store_tail storage []
+              | None -> ());
+             Db_worker_effect.pure ())
+            (fun () -> flags.skip_store <- skip_store; Db_worker_effect.pure ())
+      | None -> Db_worker_effect.pure ())
      >>= fun () ->
      (* cljs graph validate reuses the live conn (create-or-open-db
         early-returns), so the open-time heal never sees imported
@@ -505,6 +529,39 @@ let finalize_import repo graph_id remote_tx import_id
         else clear_import_state import_id)
        >>= fun () ->
        Db_worker_effect.error e)
+
+let install_snapshot ?receipts ~source ~graph_id ~generation ~t ~before_replace target =
+  let rec copy_after lower_bound =
+    let where, bind =
+      match lower_bound with
+      | None -> "", [||]
+      | Some addr -> " where addr > ?", [| addr |]
+    in
+    (* Transfer pages between handles without allocating a full graph blob. *)
+    let rows =
+      Sqlite.query source
+        ~sql:("select addr, content, addresses from kvs" ^ where ^ " order by addr limit 64")
+        ~bind
+    in
+    match rows with
+    | [] -> ()
+    | _ ->
+        let last_addr =
+          List.fold_left
+            (fun _ row ->
+               Sqlite.exec target
+                 ~sql:"insert into kvs (addr, content, addresses) values (?, ?, ?)" ~bind:row;
+               row.(0))
+            Sqlite.Null rows
+        in
+        copy_after (Some last_addr)
+  in
+  Sync_journal_store.with_durable_write target (fun () ->
+      Sqlite.transaction target (fun () ->
+          before_replace ();
+          Sqlite.exec target ~sql:"delete from kvs" ~bind:[||];
+          copy_after None;
+          Sync_journal_store.mark_snapshot_install ?receipts target ~graph_id ~generation ~t))
 
 (* ---------- snapshot download ---------- *)
 
@@ -534,6 +591,24 @@ let set_graph_sync_metadata conn graph_id graph_e2ee =
        ; kv_row "logseq.kv/graph-remote?" (Bool true)
        ; kv_row "logseq.kv/graph-rtc-e2ee?" (Bool graph_e2ee) ]
        [ ("persist-op?", Bool false) ])
+
+let build_downloaded_graph graph_id graph_e2ee aes_key rows_db target_db =
+  let conn = Datascript.create_conn ~schema:(Db_schema.schema ())
+      ~storage:(Graph_store.storage target_db) () in
+  replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key rows_db >>= fun () ->
+  Worker_db_fix.heal_instant_values conn;
+  set_graph_sync_metadata conn graph_id graph_e2ee;
+  Db_worker_effect.pure (Conn.db conn)
+
+let verify_snapshot_checksum db expected =
+  Option.map (fun expected ->
+      let actual = Db_sync_checksum.recompute_checksum db in
+      if actual <> expected then
+        raise (Sync_util.ex_info "snapshot checksum mismatch"
+                 [ Wire.Keyword "expected-checksum", Wire.String expected
+                 ; Wire.Keyword "actual-checksum", Wire.String actual ]);
+      actual, db.max_tx)
+    expected
 
 let rtc_download_log payload =
   Sync_log_and_state.add_rtc_log "rtc.log/download" payload
@@ -566,12 +641,18 @@ let row_of_wire (w : Wire.t) : int * string * string option =
 (* <stream-snapshot-row-batches! — framed rows through [on_batch] in
    [batch_size] chunks. Fetch can leave a stale gzip header after decoding,
    and snapshot URLs can serve gzip bytes without that header. *)
-let stream_snapshot_row_batches read_fn batch_size
+let stream_snapshot_row_batches ?expected_rows read_fn batch_size
     (on_batch : (int * string * string option) list -> unit Db_worker_effect.t)
     : unit Db_worker_effect.t =
   let state = Db_sync_snapshot.framed_state () in
   let pending = Queue.create () in
   let first_chunk = ref true in
+  let received = ref 0 in
+  let count_error expected =
+    Sync_util.ex_info "snapshot stream row count mismatch"
+      [ Wire.Keyword "expected", Wire.Int expected
+      ; Wire.Keyword "received", Wire.Int !received ]
+  in
   let rec flush_pending () : unit Db_worker_effect.t =
     if Queue.length pending >= batch_size then begin
       let rec take acc n =
@@ -583,11 +664,13 @@ let stream_snapshot_row_batches read_fn batch_size
     else Db_worker_effect.pure ()
   in
   let process_chunk chunk : unit Db_worker_effect.t =
-    List.iter
-      (fun r -> Queue.add r pending)
-      (List.map row_of_wire
-         (Db_sync_snapshot.parse_framed_chunk state chunk));
-    flush_pending ()
+    let rows = Db_sync_snapshot.parse_framed_chunk state chunk in
+    received := !received + List.length rows;
+    match expected_rows with
+    | Some expected when !received > expected -> Db_worker_effect.error (count_error expected)
+    | _ ->
+        List.iter (fun row -> Queue.add (row_of_wire row) pending) rows;
+        flush_pending ()
   in
   let rec collect acc =
     read_fn () >>= function
@@ -607,10 +690,14 @@ let stream_snapshot_row_batches read_fn batch_size
         List.map row_of_wire (Db_sync_snapshot.finalize_framed_buffer state)
       else []
     in
-    let pending_rows = Queue.fold (fun acc row -> row :: acc) [] pending in
-    match List.rev_append pending_rows tail with
-    | [] -> Db_worker_effect.pure ()
-    | rows -> on_batch rows
+    received := !received + List.length tail;
+    match expected_rows with
+    | Some expected when expected <> !received -> Db_worker_effect.error (count_error expected)
+    | _ ->
+        let pending_rows = Queue.fold (fun acc row -> row :: acc) [] pending in
+        match List.rev_append pending_rows tail with
+        | [] -> Db_worker_effect.pure ()
+        | rows -> on_batch rows
   in
   let done_task, done_resolver = Db_worker_effect.wait () in
   (* flat step driver: each iteration completes its own task and the
@@ -636,30 +723,88 @@ let stream_snapshot_row_batches read_fn batch_size
   step ();
   done_task
 
-(* download-graph-by-id! *)
-let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
+type repair_basis =
+  { conn : conn
+  ; generation : string
+  ; cursor : int
+  ; through : int
+  ; is_current : unit -> bool }
+
+let require_repair_basis repo graph_id basis =
+  if not (basis.is_current ())
+     || not (Option.exists (( == ) basis.conn) (Sync_state.confirmed_conn repo))
+     || Sync_client_op.get_graph_uuid repo <> Some graph_id
+     || Sync_client_op.journal_generation repo <> basis.generation
+     || Sync_client_op.get_local_tx repo <> Some basis.cursor
+  then failwith "The graph changed during snapshot repair"
+
+let fetch_snapshot_receipts ~base ~graph_id ~through ids =
+  let rec take n batch rest =
+    match n, rest with
+    | _, [] | 0, _ -> List.rev batch, rest
+    | _, id :: tail -> take (n - 1) (id :: batch) tail
+  in
+  let rec fetch acc = function
+    | [] -> Db_worker_effect.pure acc
+    | remaining ->
+        let batch, rest = take 64 [] remaining in
+        let url = Printf.sprintf "%s/sync/%s/tx/receipts?through=%d%s" base graph_id through
+            (String.concat "" (List.map (fun id -> "&tx-id=" ^ Sync_transport.uri_encode id) batch)) in
+        Sync_util.fetch_json url () >>= fun page ->
+        let open Db_sync_coerce in
+        if req page "through" as_journal_position <> through then failwith "Invalid receipt position for snapshot repair";
+        let requested = Sync_state.SSet.of_list batch in
+        let acc = List.fold_left (fun acc receipt ->
+            let id = req receipt "tx-id" as_uuid in
+            let t = req receipt "t" as_journal_position in
+            if t = 0 || t > through || not (Sync_state.SSet.mem id requested) then
+              failwith "Invalid snapshot repair receipt";
+            (id, t) :: acc) acc (req page "receipts" as_seq) in
+        fetch acc rest
+  in
+  fetch [] ids
+
+let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
     : Wire.t Db_worker_effect.t =
   match http_base () with
   | Some base when repo <> "" && graph_id <> "" && base <> "" ->
       let stage = ref "init" in
-      let import_id_cell = ref None in
-      let opening_fresh_db = ref false in
+      let owns_fresh_target = ref false in
+      let generation = Uuid_gen.uuid () in
+      let staging_repo = repo ^ "-" ^ generation in
+      let staged_rows = ref None in
+      let received_snapshot = ref None in
+      let stage_rows rows =
+        (match !staged_rows with
+         | Some db -> Db_worker_effect.pure db
+         | None ->
+             create_import_rows_db staging_repo >>= fun db ->
+             staged_rows := Some db;
+             Db_worker_effect.pure db)
+        >>= fun db ->
+        write_import_rows db rows;
+        Db_worker_effect.pure ()
+      in
+      let close_staged_rows () =
+        Db_worker_effect.catch (close_import_rows_db staging_repo !staged_rows)
+          (fun e ->
+             Worker_log.error "db-sync/download-cleanup-failed"
+               [ "repo", repo; "error", Printexc.to_string e ];
+             Db_worker_effect.pure ())
+      in
+      let target_exists () =
+        Sync_util.ex_info "download target already exists"
+          [ Wire.Keyword "repo", Wire.String repo
+          ; Wire.Keyword "code", Wire.Keyword "graph-download-target-exists" ]
+      in
       let check_target () =
         if not fresh then Db_worker_effect.pure ()
         else
           Sqlite.db_exists ~repo >>= fun exists ->
-          if exists then
-            Db_worker_effect.error
-              (Sync_util.ex_info "download target already exists"
-                 [ Wire.Keyword "repo", Wire.String repo ])
+          if exists then Db_worker_effect.error (target_exists ())
           else Db_worker_effect.pure ()
       in
-      let before_open () =
-        check_target () >>= fun () ->
-        opening_fresh_db := fresh;
-        Db_worker_effect.pure ()
-      in
-      Db_worker_effect.catch
+      let download = Db_worker_effect.catch
         (check_target () >>= fun () ->
          rtc_download_log
            (Wire.Map
@@ -672,28 +817,8 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
            (base ^ "/sync/" ^ graph_id ^ "/snapshot/download")
            ~response_schema:"sync/snapshot-download" ()
          >>= fun snapshot_resp ->
-         let metadata_tx =
-           match Wire.get "t" snapshot_resp with
-           | Some (Wire.Int t) when t >= 0 -> t
-           | Some (Wire.Int64 t) when t >= 0L && t <= Int64.of_int max_int ->
-               Int64.to_int t
-           | v ->
-               raise
-                 (Sync_util.ex_info
-                    "invalid snapshot journal position when downloading graph"
-                    [ Wire.Keyword "repo", Wire.String repo
-                    ; Wire.Keyword "remote-tx"
-                    , Option.value v ~default:Wire.Nil ])
-         in
-         let remote_tx = ref metadata_tx in
-         (if graph_e2ee then begin
-            stage := "prepare-e2ee";
-            Sync_deps.require "fetch_graph_aes_key_for_download"
-              Sync_deps.fetch_graph_aes_key_for_download repo graph_id
-            >>= fun _ -> Db_worker_effect.pure ()
-          end
-          else Db_worker_effect.pure ())
-         >>= fun () ->
+         stage := "prepare-e2ee";
+         fetch_import_key repo graph_id graph_e2ee >>= fun aes_key ->
          stage := "fetch-snapshot-stream";
          let url =
            match Wire.get "url" snapshot_resp with
@@ -716,6 +841,11 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                     if String.lowercase_ascii key = name then Some value else None)
                   headers
               in
+              let parse_count value =
+                if value <> "" && String.for_all (function '0' .. '9' -> true | _ -> false) value
+                then int_of_string_opt value
+                else None
+              in
               rtc_download_log
                 (Wire.Map
                    [ Wire.Keyword "sub-type"
@@ -730,14 +860,12 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                      ; Wire.Keyword "status", Wire.Int status ])
               else
                 match header "x-snapshot-t" with
-                | None -> Db_worker_effect.pure metadata_tx
+                | None ->
+                    Db_worker_effect.error
+                      (Sync_util.ex_info "missing snapshot stream journal position"
+                         [ Wire.Keyword "repo", Wire.String repo ])
                 | Some value ->
-                    let position =
-                      if value <> "" && String.for_all (function '0' .. '9' -> true | _ -> false) value
-                      then int_of_string_opt value
-                      else None
-                    in
-                    (match position with
+                    (match parse_count value with
                      | Some t -> Db_worker_effect.pure t
                      | None ->
                          Db_worker_effect.error
@@ -746,25 +874,26 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                               [ Wire.Keyword "repo", Wire.String repo
                               ; Wire.Keyword "remote-tx", Wire.String value ])))
               >>= fun position ->
-              remote_tx := position;
-              let ensure_import () : string Db_worker_effect.t =
-                match !import_id_cell with
-                | Some id -> Db_worker_effect.pure id
-                | None ->
-                    stage := "prepare-import";
-                    prepare_import repo (not fresh) graph_id (Some graph_e2ee)
-                      ~before_open ()
-                    >>= fun result ->
-                    (match Wire.get "import-id" result with
-                     | Some (Wire.String id) ->
-                         import_id_cell := Some id;
-                         Db_worker_effect.pure id
-                     | _ ->
-                         Db_worker_effect.error
-                           (Sync_util.ex_info
-                              "prepare-import missing import-id"
-                              [ Wire.Keyword "repo", Wire.String repo ]))
-              in
+              (match header "x-snapshot-checksum" with
+               | None -> Db_worker_effect.pure None
+               | Some checksum when Db_sync_checksum.valid_checksum checksum ->
+                   Db_worker_effect.pure (Some (String.lowercase_ascii checksum))
+               | Some _ ->
+                   Db_worker_effect.error
+                     (Sync_util.ex_info "invalid snapshot checksum"
+                        [ Wire.Keyword "repo", Wire.String repo ]))
+              >>= fun checksum ->
+              (match header "x-snapshot-row-count" with
+               | None -> Db_worker_effect.pure None
+               | Some value ->
+                   (match parse_count value with
+                    | Some count -> Db_worker_effect.pure (Some count)
+                    | None ->
+                        Db_worker_effect.error
+                          (Sync_util.ex_info "invalid snapshot stream row count"
+                             [ Wire.Keyword "repo", Wire.String repo
+                             ; Wire.Keyword "row-count", Wire.String value ])))
+              >>= fun expected_rows ->
               stage := "stream-snapshot";
               let read =
                 match header "content-encoding",
@@ -789,39 +918,69 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                       Db_worker_effect.pure chunk
                 | _ -> read
               in
-              stream_snapshot_row_batches read 25000
-                (fun rows ->
-                   ensure_import () >>= fun import_id ->
-                   import_rows_chunk rows graph_id import_id >>= fun _ ->
-                   Db_worker_effect.pure ()))
+              stream_snapshot_row_batches ?expected_rows read 25000 stage_rows
+              >>= fun () ->
+              received_snapshot := Some (position, checksum);
+              Db_worker_effect.pure ())
          >>= fun () ->
+         let remote_tx, snapshot_checksum = Option.get !received_snapshot in
          rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-progress"
               ; Wire.Keyword "graph-uuid", Wire.String graph_id
               ; Wire.Keyword "message"
               , Wire.String "Graph snapshot downloaded" ]);
-         (match !import_id_cell with
-          | Some import_id ->
-              stage := "finalize-import";
-              finalize_import repo graph_id !remote_tx import_id
-          | None when fresh ->
-              Db_worker_effect.error (Failure "Graph snapshot contains no rows")
-          | None -> Db_worker_effect.pure ())
+         (match !staged_rows with
+          | Some db ->
+              (* Finish decoding, decrypting and building in detached storage
+                 before replacing the live graph or its outbox. *)
+              stage := "build-snapshot";
+              create_import_rows_db ~filename:"/download-graph.sqlite" staging_repo
+              >>= fun candidate ->
+              Db_worker_effect.finally
+                (Db_worker_effect.pure () >>= fun () ->
+                 build_downloaded_graph graph_id graph_e2ee aes_key db candidate
+                 >>= fun downloaded ->
+                 stage := "verify-snapshot";
+                 let verified_checksum = verify_snapshot_checksum downloaded snapshot_checksum in
+                 (match repair with
+                  | None -> Db_worker_effect.pure None
+                  | Some basis ->
+                      if verified_checksum = None || remote_tx < basis.through then
+                        failwith "Snapshot repair requires a verified current snapshot";
+                      let ids = Sync_state.with_graph_access (fun () ->
+                          require_repair_basis repo graph_id basis;
+                          Sync_client_op.snapshot_repair_pending_ids repo) in
+                      stage := "fetch-snapshot-receipts";
+                      Db_worker_effect.map Option.some
+                        (fetch_snapshot_receipts ~base ~graph_id ~through:remote_tx ids))
+                 >>= fun receipts ->
+                 stage := "install-snapshot";
+                 check_target () >>= fun () ->
+                 let open_snapshot = Sync_deps.require "open_snapshot" Sync_deps.open_snapshot in
+                 Sync_state.with_graph_access (fun () ->
+                   Option.iter (require_repair_basis repo graph_id) repair;
+                   open_snapshot repo (fun target ->
+                     let before_replace () =
+                       (* A graph can be created while the storage handle is opening. *)
+                       if fresh then begin
+                         if Sqlite.query target ~sql:"select 1 from kvs limit 1" ~bind:[||] <> [] then
+                           raise (target_exists ());
+                         owns_fresh_target := true
+                       end
+                     in
+                     install_snapshot ?receipts ~source:candidate ~graph_id ~generation ~t:remote_tx ~before_replace target;
+                     verified_checksum)))
+                (fun () -> Sqlite.close candidate; Db_worker_effect.pure ())
+              >>= fun _ ->
+              owns_fresh_target := false;
+              complete_datoms_import ~save_cursor:false repo graph_id remote_tx
+          | None -> Db_worker_effect.error missing_snapshot_root)
          >>= fun () ->
-         (* clear before the fresh-image anchor lands: dying in between
-            leaves flag=0 + the old checksum, which reconcile-on-open
-            recomputes into the right value — clearing after would pin
-            flag=1 to a fresh image and silence heal/drift forever *)
-         Sync_client_op.clear_checksum_exempted repo;
-         (match Sync_state.confirmed_conn repo with
-          | Some conn -> set_graph_sync_metadata conn graph_id graph_e2ee
-          | None ->
-              Worker_log.error "db-sync/set-kvs-skipped-no-confirmed-conn"
-                [ "repo", repo ]);
-         (* the graph-remote marker just landed: split server/display
-            conns now so subsequent remote writes go to the base *)
-         Sync_replay.split_off_server_if_remote repo;
+         if Sync_platform.desktop_owner () then
+           Sync_state.with_graph_access (fun () ->
+               Sync_client_op.mark_snapshot_assets_pending repo graph_id;
+               Sync_assets.resume_pending_snapshot_assets repo graph_id);
          rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"
@@ -830,21 +989,16 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
            (Wire.Map
               [ Wire.Keyword "repo", Wire.String repo
               ; Wire.Keyword "graph-id", Wire.String graph_id
-              ; Wire.Keyword "remote-tx", Wire.Int !remote_tx
+              ; Wire.Keyword "remote-tx", Wire.Int remote_tx
               ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]))
         (fun e ->
            Db_worker_effect.catch
-             (Db_worker_effect.finally
-                (match !import_id_cell with
-                 | Some import_id -> clear_import_state import_id
-                 | None -> Db_worker_effect.pure ())
-                (fun () ->
-                   if !opening_fresh_db then
-                     let unlink_db =
-                       require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
-                     in
-                     unlink_db repo
-                   else Db_worker_effect.pure ()))
+             (if !owns_fresh_target then
+                let unlink_db =
+                  require_thread_fn Sync_deps.unlink_db "thread-api/unsafe-unlink-db"
+                in
+                unlink_db repo
+              else Db_worker_effect.pure ())
              (fun cleanup_error ->
                 Worker_log.error "db-sync/download-cleanup-failed"
                   [ "repo", repo; "error", Printexc.to_string cleanup_error ];
@@ -878,11 +1032,31 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                 ; Wire.Keyword "error-message"
                 , Wire.String (Sync_util.ex_message e)
                 ; Wire.Keyword "error-cause", Wire.Nil ]))
+      in
+      Db_worker_effect.finally download close_staged_rows
   | _ ->
       Db_worker_effect.error
         (Sync_util.ex_info "db-sync missing graph download info"
            [ Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "graph-id", Wire.String graph_id ])
+
+let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee =
+  download_snapshot ~fresh repo graph_id graph_e2ee
+
+let repair_graph ?through ?(is_current = fun () -> true) repo =
+  let graph_id, graph_e2ee, basis = Sync_state.with_graph_access (fun () ->
+      let open Sync_client_op in
+      match Sync_state.server_conn repo, Sync_util.get_graph_id repo with
+      | Some conn, Some graph_id ->
+          (match get_graph_uuid repo, get_local_tx repo, snapshot_publication repo with
+           | Some local_graph_id, Some cursor, None when local_graph_id = graph_id ->
+               let generation = journal_generation repo in
+               let through = max cursor (Option.value through ~default:cursor) in
+               graph_id, Db_sync_checksum.get_graph_rtc_e2ee (Conn.db conn),
+               { conn; generation; cursor; through; is_current }
+           | _ -> failwith "Snapshot repair requires a published graph")
+      | _ -> failwith "Snapshot repair requires an open remote graph") in
+  download_snapshot ~repair:basis ~fresh:false repo graph_id graph_e2ee
 
 (* sync-deps: platform streaming http transport *)
 let () = Sync_deps.http_send_stream := Some Http_bytes.send_stream

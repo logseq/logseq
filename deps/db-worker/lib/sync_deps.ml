@@ -23,8 +23,9 @@ let encrypt_tx_data : (string -> Wire.t list -> Wire.t list Db_worker_effect.t) 
 let decrypt_tx_data : (string -> Wire.t list -> Wire.t list Db_worker_effect.t) option ref =
   ref None
 
-(* crypt/<ensure-graph-aes-key : repo -> promise<aes-key> *)
-let ensure_graph_aes_key : (string -> Wire.t Db_worker_effect.t) option ref = ref None
+(* crypt/<ensure-graph-aes-key : repo -> graph-id option -> promise<aes-key> *)
+let ensure_graph_aes_key :
+    (string -> string option -> Wire.t Db_worker_effect.t) option ref = ref None
 
 (* crypt/graph-e2ee? : db -> bool *)
 let graph_e2ee : (Datascript.db -> bool) option ref = ref None
@@ -178,6 +179,10 @@ let canonical_blocks_fn :
 
 (* ---- lifecycle endpoints owned by other packages ---- *)
 
+let repair_confirmed_base :
+    (?through:int -> string -> Sync_state.client -> unit Db_worker_effect.t) option ref =
+  ref None
+
 (* thread-api/db-sync-close-db : repo -> unit *)
 let close_db : (string -> unit Db_worker_effect.t) option ref = ref None
 
@@ -191,6 +196,11 @@ let invalidate_search_db : (string -> unit Db_worker_effect.t) option ref =
 (* thread-api/create-or-open-db : repo opts-map -> result *)
 let create_or_open_db :
     (string -> Wire.t -> Wire.t Db_worker_effect.t) option ref =
+  ref None
+
+(* An install can return the verified checksum and the DataScript commit it covers. *)
+let open_snapshot :
+    (string -> (Sqlite.db -> (string * int) option) -> Wire.t Db_worker_effect.t) option ref =
   ref None
 
 (* thread-api/db-sync-rehydrate-large-titles : repo graph-id -> unit *)

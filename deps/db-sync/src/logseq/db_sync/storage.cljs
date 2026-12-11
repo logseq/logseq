@@ -57,12 +57,34 @@
        " join json_each(kvs.addresses) as child"
        ") select addr from reachable"))
 
+(defn- index-address [value]
+  ;; OCaml DataScript writes decimal strings. CLJS DataScript writes integers.
+  (let [addr (if (and (string? value) (re-matches #"[1-9][0-9]*" value))
+               (js/Number value)
+               value)]
+    (when (and (js/Number.isSafeInteger addr) (pos? addr))
+      addr)))
+
 (defn- index-roots [metadata-content]
   (when metadata-content
     (let [{:keys [eavt aevt avet]} (common/read-transit metadata-content)
-          roots [eavt aevt avet]]
-      (when (every? pos-int? roots)
+          roots (mapv index-address [eavt aevt avet])]
+      (when (every? some? roots)
         (js/JSON.stringify (to-array roots))))))
+
+(defn snapshot-index-complete?
+  "Check the stored root and every reachable index address without decoding the nodes."
+  [sql]
+  (let [content (some-> (select-one sql "select content from kvs where addr = 0")
+                        (aget "content"))
+        roots (try (index-roots content)
+                   (catch :default _ nil))]
+    (and (some? roots)
+         (nil? (select-one sql
+                           (str "select reachable.addr from (" reachable-index-addresses-sql ") as reachable"
+                                " left join kvs as node on node.addr = reachable.addr"
+                                " where node.content is null limit 1")
+                           roots)))))
 
 (defn snapshot-index
   "Capture DataScript's mutable metadata rows and the immutable node addresses they reference."
@@ -78,14 +100,27 @@
                                                roots)))
                        [])}))
 
-(defn snapshot-node-rows [sql addresses]
-  (let [rows (kvs-rows sql
-                       (str "select addr, content, addresses from kvs"
-                            " where addr in (select value from json_each(?)) order by addr")
-                       (js/JSON.stringify (to-array addresses)))]
-    (when-not (= (count addresses) (count rows))
-      (throw (ex-info "Missing DataScript snapshot nodes"
-                      {:expected (count addresses) :found (count rows)})))
+(def ^:private snapshot-node-page-sql
+  ;; Walk the pinned addresses in order. The first row can exceed the budget
+  ;; so snapshots with a large existing node still make progress.
+  (str "select addr, content, addresses from kvs where addr in ("
+       " with recursive config(addresses, max_bytes) as (values (?, ?)),"
+       " page(idx, addr, byte_count) as ("
+       "   values (-1, null, 0)"
+       "   union all"
+       "   select page.idx + 1, node.addr, page.byte_count"
+       "          + length(cast(node.content as blob))"
+       "          + coalesce(length(cast(node.addresses as blob)), 0) as next_byte_count"
+       "   from page cross join config"
+       "   join kvs as node on node.addr = json_extract(config.addresses, '$[' || (page.idx + 1) || ']')"
+       "   where page.idx = -1 or next_byte_count <= config.max_bytes"
+       " ) select addr from page where idx >= 0"
+       ") order by addr"))
+
+(defn snapshot-node-page [sql addresses max-bytes]
+  (let [rows (kvs-rows sql snapshot-node-page-sql (js/JSON.stringify (to-array addresses)) max-bytes)]
+    (when (and (seq addresses) (empty? rows))
+      (throw (ex-info "Missing DataScript snapshot node" {:addr (first addresses)})))
     rows))
 
 (defn collect-unused-index-rows!
@@ -135,6 +170,17 @@
                     (binding [*in-sql-transaction?* true]
                       (f))))))
 
+(defn verified-checksum? [sql]
+  (and (= "1" (get-meta sql :checksum-format))
+       (string? (get-checksum sql))))
+
+(defn set-verified-checksum! [sql checksum]
+  (with-sql-transaction!
+    sql
+    (fn []
+      (set-checksum! sql checksum)
+      (set-meta! sql :checksum-format 1))))
+
 (defn set-initial-checksum! [sql checksum]
   (with-sql-transaction!
     sql
@@ -156,8 +202,8 @@
                            :t current-t
                            :snapshot-checksum checksum}))
 
-          (nil? existing-checksum)
-          (set-checksum! sql checksum))))))
+          :else
+          (set-verified-checksum! sql checksum))))))
 
 (defn- outliner-op->sql [outliner-op]
   (cond
@@ -179,17 +225,68 @@
                    (outliner-op->sql outliner-op)
                    (when tx-id (str tx-id))))
 
+(defn- tx-log-entry [row]
+  (cond-> {:t (aget row "t")
+           :tx (aget row "tx")
+           :outliner-op (sql->outliner-op (aget row "outliner_op"))}
+    (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))))
+
 (defn fetch-tx-since [sql since-t]
-  (let [rows (common/get-sql-rows
-              (common/sql-exec sql
-                               "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
-                               since-t))]
-    (mapv (fn [row]
-            (cond-> {:t (aget row "t")
-                     :tx (aget row "tx")
-                     :outliner-op (sql->outliner-op (aget row "outliner_op"))}
-              (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))))
-          rows)))
+  (mapv tx-log-entry
+        (common/get-sql-rows
+         (common/sql-exec sql
+                          "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
+                          since-t))))
+
+(defn fetch-tx-receipts [sql through tx-ids]
+  (if (zero? through)
+    []
+    ;; Build the covering index on demand. Snapshot repair needs receipt
+    ;; positions without reading or decoding any journal payloads.
+    (do
+      (common/sql-exec sql "create index if not exists tx_log_receipts on tx_log(tx_id, t) where tx_id is not null")
+      (into []
+            (keep (fn [row]
+                    (when-some [t (aget row "t")]
+                      {:tx-id (aget row "tx_id") :t t})))
+            (common/get-sql-rows
+             (common/sql-exec sql
+                              (str "select ids.value as tx_id, ("
+                                   "select max(t) from tx_log where tx_id = ids.value and t <= ?"
+                                   ") as t from json_each(?) as ids")
+                              through (js/JSON.stringify (clj->js tx-ids))))))))
+
+(def ^:private tx-page-sql
+  ;; Bound the prefix in SQLite before copying its payloads into JavaScript.
+  ;; Always return the first row so a single large entry can make progress.
+  (str "select t, tx, outliner_op, tx_id from tx_log where t in ("
+       " with recursive page(t, byte_count, row_count) as ("
+       "   values (?, 0, 0)"
+       "   union all"
+       "   select next.t, page.byte_count + length(cast(next.tx as blob)), page.row_count + 1"
+       "   from page join tx_log as next on next.t = ("
+       "     select t from tx_log where t > page.t order by t limit 1)"
+       "   where next.t <= ? and page.row_count < ?"
+       "     and (page.row_count = 0 or page.byte_count + length(cast(next.tx as blob)) <= ?)"
+       " ) select t from page where row_count > 0"
+       ") order by t"))
+
+(defn fetch-tx-page [sql since-t head-t]
+  (let [rows (common/get-sql-rows (common/sql-exec sql tx-page-sql since-t head-t 128 (* 1024 1024)))
+        entries (mapv tx-log-entry rows)
+        {last-t :t last-id :tx-id} (peek entries)
+        split-id? (and last-id (< last-t head-t)
+                       (= (str last-id)
+                          (some-> (select-one sql
+                                              "select tx_id from tx_log where t > ? and t <= ? order by t limit 1"
+                                              last-t head-t)
+                                  (aget "tx_id"))))]
+    (if split-id?
+      ;; One accepted upload can span several journal rows. Its trailing
+      ;; run acts as a receipt only on the page that finishes that run.
+      (let [split-start (- (count entries) (count (take-while #(= last-id (:tx-id %)) (rseq entries))))]
+        (into (subvec entries 0 split-start) (map #(dissoc % :tx-id)) (subvec entries split-start)))
+      entries)))
 
 (defn- upsert-addr-content! [sql data]
   (doseq [item data]
@@ -241,11 +338,12 @@
           (let [new-t (inc (get-t sql))]
             (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta))
             (set-t! sql new-t)
-            (when-not (:db-sync/skip-checksum-update? tx-meta)
-              (let [prev-checksum (get-checksum sql)
-                    checksum (sync-checksum/update-checksum
-                              prev-checksum
-                              (assoc tx-report :tx-data normalized-data))]
+            ;; The report describes the graph mutation, including datoms
+            ;; omitted or rewritten for transport.
+            (let [previous (get-checksum sql)
+                  checksum (sync-checksum/update-checksum previous tx-report)]
+              (if (nil? previous)
+                (set-verified-checksum! sql checksum)
                 (set-checksum! sql checksum)))))))))
 
 (defn- listen-db-updates!
@@ -254,11 +352,8 @@
              (fn [tx-report]
                (append-tx-for-tx-report sql tx-report))))
 
-(defn open-conn
-  [sql]
+(defn open-conn [sql]
   (init-schema! sql)
-  (let [storage (new-sqlite-storage sql)
-        schema db-schema/schema
-        conn (common-sqlite/get-storage-conn storage schema)]
+  (let [conn (common-sqlite/get-storage-conn (new-sqlite-storage sql) db-schema/schema)]
     (listen-db-updates! sql conn)
     conn))

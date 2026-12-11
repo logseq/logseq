@@ -334,6 +334,35 @@ let test_complete_datoms_import () =
            (fun (kind, _) -> kind = "add-repo")
            !rtc_logs))
 
+let test_snapshot_cursor_write_failure_is_not_success () =
+  with_repo_env (fun () ->
+      let repo = "snapshot-cursor-write" in
+      Sync_client_op.update_local_tx repo 9;
+      let ops = Sync_state.client_ops_conn repo in
+      Sqlite.exec ops ~bind:[||]
+        ~sql:{|create trigger reject_snapshot_cursor
+          before update on sync_meta when new.key = 'local-tx'
+          begin select raise(abort, 'injected snapshot cursor failure'); end|};
+      let ready = ref false in
+      let added_repo = ref false in
+      Broadcast.set_post_fn (fun ~kind ~payload ->
+          if kind = "add-repo" then added_repo := true;
+          if kind = "rtc-log" then
+            match Transit_codec.of_string payload with
+            | Wire.Array [ _; entry ]
+              when Wire.get "message" entry = Some (Wire.String "Graph is ready!") ->
+                ready := true
+            | _ -> ());
+      Sync_deps.rehydrate_large_titles :=
+        Some (fun _ _ -> Db_worker_effect.pure ());
+      let outcome = Sync_download.complete_datoms_import repo "graph-1" 11 in
+      let did_fail = ref false in
+      Db_worker_effect.on_any outcome (fun () -> ()) (fun _ -> did_fail := true);
+      check "failed snapshot cursor write rejects import completion" !did_fail;
+      check "failed publication preserves the previous cursor"
+        (Sync_client_op.get_local_tx repo = Some 9);
+      check "failed publication advertises no graph readiness" (not !ready && not !added_repo))
+
 (* ---------- import prepare / finalize ---------- *)
 
 (* cljs with-fake-create-or-open-db: thread-api fns swapped for
@@ -473,10 +502,9 @@ let test_import_finalize_cleans_temp_state () =
       let rows_db =
         Sqlite.open_db ~path:(Sync_download.import_rows_path repo)
       in
-      ignore
-        (Sqlite.exec rows_db
-           ~sql:"create table kvs (addr integer, content text, addresses text)"
-           ~bind:[||]);
+      Graph_store.create_kvs_table rows_db;
+      ignore (Datascript.store ~storage:(Graph_store.storage rows_db)
+                (Datascript.Conn.db (Db_test_util.create_conn_bare ())));
       Sync_download.import_state :=
         Some
           { Sync_download.aes_key = Wire.Nil
@@ -484,9 +512,8 @@ let test_import_finalize_cleans_temp_state () =
           ; graph_e2ee = false
           ; graph_id
           ; import_id
-          ; imported_datoms = 0
           ; rows_db = Some rows_db
-          ; rows_imported = false
+          ; rows_opening = None
           ; repo
           ; total_datoms = None };
       ignore
@@ -546,7 +573,7 @@ let test_download_graph_by_id_cleans_on_failure () =
       Sync_deps.http_send_stream :=
         Some
           (fun _req on_response ->
-             on_response 200 [] (fun () ->
+             on_response 200 [ "x-snapshot-t", "77" ] (fun () ->
                  if !chunk_sent then
                    Db_worker_effect.error
                      (Failure "stream failed")
@@ -569,6 +596,537 @@ let test_download_graph_by_id_cleans_on_failure () =
         (!Sync_download.import_state = None);
       check "rows file removed on failure"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
+
+let test_redownload_preserves_existing_graph failure () =
+  with_repo_env (fun () ->
+      let interrupted = failure = `Interrupted in
+      let encrypted = failure = `Decrypt in
+      let target_taken_during_open = failure = `Fresh_target in
+      let repo = "interrupted-redownload" in
+      let download_repo = if target_taken_during_open then "racing-download" else repo in
+      let graph_id = "719a5d15-a215-4d20-a012-f932a02e7e1b" in
+      let page_uuid = "0180a55d-0000-7000-0000-000000000001" in
+      let tx_id = "0180a55d-0000-7000-0000-000000000002" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let conn = Option.get (Worker_state.datascript_conn repo) in
+      let open Datascript in
+      ignore (transact_conn conn
+        [ Add (Temp_id "retained", "block/uuid", Uuid page_uuid)
+        ; Add (Temp_id "retained", "block/name", String "retained")
+        ; Add (Temp_id "retained", "block/title", String "Offline title") ]);
+      Sync_client_op.update_local_tx repo 9;
+      let offline_edit =
+        Wire.Array
+          [ Wire.Array [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid page_uuid ]
+                       ; kw "block/title"; Wire.String "Offline title" ] ]
+      in
+      let enqueue_edit tx_id tx_data =
+        ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id
+          ~outliner_op:None ~undo_redo:None ~forward_outliner_ops:[]
+          ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+          ~normalized_tx_data:tx_data
+          ~reversed_tx_data:(Wire.Array []) ())
+      in
+      enqueue_edit tx_id offline_edit;
+      let check_offline_edit () =
+        check "reopen preserves the offline outbox"
+          (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids repo ())
+           && Option.map (fun (entry : Sync_client_op.local_tx_entry) -> entry.tx)
+                (Sync_client_op.get_local_tx_entry repo tx_id) = Some offline_edit)
+      in
+      let checksum = Db_sync_checksum.recompute_checksum (Conn.db conn) in
+      Sync_client_op.update_local_checksum repo checksum (Conn.db conn).max_tx;
+      Worker_state.set_db_sync_config
+        (Wire.Map [ kw "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_deps.fetch_json :=
+        Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          Db_worker_effect.pure (Wire.Map
+            [ kw "t", Wire.Int 10; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+      let frame rows =
+        let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
+        let header = Bytes.create 4 in
+        Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+        Db_worker_effect.pure (Some (Bytes.to_string header ^ payload))
+      in
+      let received = ref 0 and eof = ref false in
+      let replacement_checksum = ref None in
+      let snapshot_rows =
+        if interrupted || failure = `Zero_rows then []
+        else begin
+          let snapshot = Db_test_util.create_conn_bare () in
+          ignore (transact_conn snapshot
+            (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot)
+               ~config_content:Templates.config_edn ()));
+          let blocks = if encrypted then 3500 else 1 in
+          let datoms =
+            List.init blocks (fun i ->
+                let block = Temp_id (string_of_int i) in
+                [ Add (block, "block/uuid", Uuid (Printf.sprintf "0180a55d-0000-7000-0001-%012x" i))
+                ; Add (block, "block/title", String "Snapshot block")
+                ; Add (block, "block/name", String (Printf.sprintf "snapshot-%d" i)) ])
+            |> List.concat
+          in
+          ignore (transact_conn snapshot datoms);
+          replacement_checksum := Some (Db_sync_checksum.recompute_checksum (Conn.db snapshot));
+          List.filter_map (function
+              | Wire.Array (Wire.Int 0 :: _) when failure = `Missing_root -> None
+              | Wire.Array [ addr; content ] -> Some (Wire.Array [ addr; content; Wire.Nil ])
+              | row -> Some row) (kvs_wire_rows_of_conn snapshot)
+        end
+      in
+      let expected_rows = if interrupted then 25001 else List.length snapshot_rows in
+      Sync_deps.http_send_stream :=
+        Some (fun _ on_response ->
+          let count_header = [ "x-snapshot-row-count", string_of_int expected_rows ] in
+          let headers = if failure = `Missing_position then count_header
+            else ("x-snapshot-t", "11") :: count_header in
+          on_response 200 headers
+            (fun () ->
+              let finish () =
+                eof := true;
+                Db_worker_effect.pure None
+              in
+              if not interrupted then
+                if !received = expected_rows then finish ()
+                else begin
+                  received := expected_rows;
+                  frame snapshot_rows
+                end
+              else if !received = 25000 then finish ()
+              else
+                let rows = List.init 500 (fun i ->
+                    Wire.Array [ Wire.Int (!received + i); Wire.String "content"; Wire.Nil ]) in
+                received := !received + 500;
+                frame rows));
+      let decrypted_batches = ref 0 in
+      Sync_deps.fetch_graph_aes_key_for_download :=
+        Some (fun _ _ -> Db_worker_effect.pure (Wire.String "key"));
+      Sync_deps.decrypt_snapshot_datoms_batch :=
+        Some (fun _ datoms ->
+          incr decrypted_batches;
+          if !decrypted_batches = 1 then Db_worker_effect.pure datoms
+          else Db_worker_effect.error (Failure "snapshot decryption failed"));
+      let _, graph_path = Common_sqlite.get_db_full_path (Sync_state.db_dir ()) repo in
+      let with_graph_db write =
+        let db = Sqlite.open_db ~path:graph_path in
+        Fun.protect (fun () -> write db) ~finally:(fun () -> Sqlite.close db)
+      in
+      (if failure = `Install then begin
+         let db = Option.get (Worker_state.sqlite_conn repo) in
+         Sqlite.exec db ~bind:[||]
+           ~sql:{|create trigger reject_snapshot_replace before insert on kvs
+                 begin select raise(abort, 'snapshot replacement failed'); end|}
+       end);
+      (if failure = `Client_ops then
+         Sqlite.exec (Sync_state.client_ops_conn repo) ~bind:[||]
+           ~sql:{|create trigger reject_snapshot_cursor before delete on sync_meta
+                 begin select raise(abort, 'snapshot cursor reset failed'); end|});
+      let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
+      Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
+      let open_snapshot = !Sync_deps.open_snapshot in
+      let unlink_db = !Sync_deps.unlink_db in
+      let cleanup_attempted = ref false in
+      let error =
+        Fun.protect
+          (fun () ->
+             if target_taken_during_open then begin
+               (* Preflight sees a free name. Opening finds the existing graph. *)
+               Sync_deps.open_snapshot := Option.map (fun open_ _ install -> open_ repo install) open_snapshot;
+               Sync_deps.unlink_db := Some (fun _ ->
+                   cleanup_attempted := true;
+                   Db_worker_effect.pure ())
+             end;
+             await_error (Sync_download.download_graph_by_id ~fresh:target_taken_during_open
+                            download_repo graph_id encrypted))
+          ~finally:(fun () ->
+             Sync_deps.open_snapshot := open_snapshot;
+             Sync_deps.unlink_db := unlink_db;
+             Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
+      in
+      check "only streams with a journal position are read" (!eof = (failure <> `Missing_position));
+      let message = Wire.get "error-message" (Sync_util.ex_data error) in
+      (match failure with
+       | `Interrupted ->
+           check "one full staging batch arrived before EOF"
+             (!received = 25000 && message = Some (Wire.String "snapshot stream row count mismatch"))
+       | `Decrypt ->
+           check "decryption failed after the first batch was materialized"
+             (!decrypted_batches = 2 && !received = expected_rows
+              && message = Some (Wire.String "snapshot decryption failed"))
+       | `Missing_root | `Zero_rows ->
+           check "a complete response still needs a DataScript root"
+             (!received = expected_rows
+              && message = Some (Wire.String "snapshot is missing its DataScript root"))
+       | `Missing_position ->
+           check "a valid snapshot needs its own position"
+             (message = Some (Wire.String "missing snapshot stream journal position"));
+       | `Fresh_target ->
+           check "opening an occupied target returns a conflict without deleting it"
+             (Wire.get "code" (Sync_util.ex_data error) = Some (kw "graph-download-target-exists")
+              && not !cleanup_attempted)
+       | `Install ->
+           check "SQLite rejected the graph replacement"
+             (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "install-snapshot")
+              && match message with
+              | Some (Wire.String s) -> Graph_dir.contains_substring s "CONSTRAINT"
+              | _ -> false);
+           with_graph_db (fun db ->
+               Sqlite.exec db ~sql:"drop trigger reject_snapshot_replace" ~bind:[||])
+       | `Client_ops ->
+           check "failed recovery never exposes the new graph with the old cursor"
+             (Worker_state.datascript_conn repo = None);
+           check "failed recovery rolls back the outbox and cursor reset"
+             (Sync_client_op.get_local_tx repo = Some 9);
+           check_offline_edit ());
+      let reopen () =
+        ignore (invoke "thread-api/close-db" [ Wire.String repo ]);
+        ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ])
+      in
+      if failure = `Client_ops then begin
+        Sqlite.exec (Sync_state.client_ops_conn repo) ~sql:"drop trigger reject_snapshot_cursor" ~bind:[||];
+        reopen ();
+        let db = Conn.db (Option.get (Sync_state.confirmed_conn repo)) in
+        check "recovery opens the complete replacement at its snapshot cursor"
+          (Some (Db_sync_checksum.recompute_checksum db) = !replacement_checksum
+           && Sync_client_op.get_local_tx repo = Some 11);
+        check "recovery completes the old outbox reset"
+          (Sync_client_op.get_local_tx_entry repo tx_id = None);
+        let graph_sqlite = Option.get (Worker_state.sqlite_conn repo) in
+        let generation = Sync_client_op.journal_generation repo in
+        check "recovery anchors the cursor to the installed SQLite graph"
+          (Sync_journal_store.checkpoint graph_sqlite ~graph_id ~generation = Some 11);
+        let new_tx_id = "0180a55d-0000-7000-0000-000000000003" in
+        enqueue_edit new_tx_id
+          (Wire.Array [ Wire.Array [ kw "db/add"
+                        ; Wire.Array [ kw "block/uuid"; Wire.Uuid "0180a55d-0000-7000-0001-000000000000" ]
+                        ; kw "block/title"; Wire.String "New offline edit" ] ]);
+        Sync_journal_store.mark_snapshot_install graph_sqlite ~graph_id ~generation ~t:11;
+        reopen ();
+        check "replaying the install marker keeps the new outbox"
+          (List.mem new_tx_id (Sync_client_op.get_pending_local_tx_ids repo ()))
+      end else begin
+        reopen ();
+        let db = Conn.db (Option.get (Worker_state.datascript_conn repo)) in
+        check "reopen preserves the existing graph"
+          (Db_sync_checksum.recompute_checksum db = checksum);
+        check "the snapshot never advances the existing cursor"
+          (Sync_client_op.get_local_tx repo = Some 9);
+        check_offline_edit ();
+        check "reopen preserves the checksum checkpoint"
+          (Sync_client_op.get_local_checksum repo = Some checksum)
+      end)
+
+let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position = 3)
+    ~encrypted ~fail_client_ops () =
+  with_repo_env (fun () ->
+      let repo = "snapshot-repair-" ^ Uuid_gen.uuid () in
+      let graph_id = Uuid_gen.uuid () in
+      let settled_page = Uuid_gen.uuid () and queued_page = Uuid_gen.uuid () in
+      let tail_page = Uuid_gen.uuid () in
+      let accepted_id = Uuid_gen.uuid () and queued_id = Uuid_gen.uuid () in
+      let split_id = Uuid_gen.uuid () in
+      let open Datascript in
+      let open_graph () = ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]) in
+      open_graph ();
+      let conn = Option.get (Worker_state.datascript_conn repo) in
+      let base_blocks = Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "repair" :block/title "Repair"
+             :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Initial" :block/page "page" :block/parent "page"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Other" :block/page "page" :block/parent "page"
+             :block/order "a1" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Split" :block/page "page" :block/parent "page"
+             :block/order "a2" :block/created-at 1 :block/updated-at 1}]|}
+        (Uuid_gen.uuid ()) settled_page queued_page tail_page in
+      ignore (transact_conn_string conn base_blocks);
+      Sync_download.set_graph_sync_metadata conn graph_id encrypted;
+      ignore (Sync_client_op.mark_pending_txs_false repo (Sync_client_op.get_pending_local_tx_ids repo ()));
+      Sync_client_op.update_graph_uuid repo (Some graph_id);
+      Sync_client_op.update_local_tx repo 1;
+      Sync_replay.split_off_server_if_remote repo;
+      let edit uuid attr value =
+        Wire.Array [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid uuid ]; kw attr; Wire.String value ]
+      in
+      let enqueue id items =
+        ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id:id ~outliner_op:None ~undo_redo:None
+          ~forward_outliner_ops:[] ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+          ~normalized_tx_data:(Wire.Array items) ~reversed_tx_data:(Wire.Array []) ())
+      in
+      let fragment = edit tail_page "block/title" "Committed fragment" in
+      let remaining = edit tail_page "block/order" "a3" in
+      enqueue accepted_id [ edit settled_page "block/title" "Accepted with lost reply" ];
+      enqueue queued_id [ edit queued_page "block/title" "Still offline" ];
+      enqueue split_id [ fragment; remaining ];
+      let fragment_id = Sync_client_op.register_upload_fragment repo ~parent_id:split_id ~sent_after:1 [ fragment ] in
+      Sync_replay.rebuild_display repo ~jump_tx_data:[];
+      let candidate = Db_test_util.create_conn_bare () in
+      ignore (transact_conn candidate
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db candidate) ~config_content:Templates.config_edn ()));
+      ignore (transact_conn_string candidate base_blocks);
+      Sync_download.set_graph_sync_metadata candidate graph_id encrypted;
+      let key = Wire.Binary (String.make 32 'k') in
+      let snapshot_title title =
+        String (if encrypted then await (Sync_crypt.encrypt_text_value_impl key title) else title) in
+      ignore (transact_conn candidate
+        [ Add (Lookup_ref ("block/uuid", Uuid settled_page), "block/title", snapshot_title "Newer server edit")
+        ; Add (Lookup_ref ("block/uuid", Uuid settled_page), "block/order", String "a4")
+        ; Add (Lookup_ref ("block/uuid", Uuid tail_page), "block/title", snapshot_title "After the fragment") ]);
+      let digest = Db_sync_checksum.recompute_checksum (Conn.db candidate) in
+      let rows =
+        kvs_wire_rows_of_conn candidate
+        |> List.map (function
+             | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+             | row -> row)
+      in
+      let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
+      let header = Bytes.create 4 in
+      Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+      let frame = Bytes.to_string header ^ payload in
+      let base = "https://sync.example.test" in
+      Worker_state.set_db_sync_config (Wire.kw_map [ "http-base", Wire.String base ]);
+      let receipt_requests = ref 0 in
+      let snapshot_requests = ref 0 in
+      Sync_deps.fetch_json := Some (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          if url = base ^ "/sync/" ^ graph_id ^ "/snapshot/download" then
+            Db_worker_effect.pure (Wire.kw_map [ "t", Wire.Int 2; "url", Wire.String (base ^ "/fixture") ])
+          else begin
+            incr receipt_requests;
+            let expected = List.sort_uniq String.compare [ accepted_id; queued_id; split_id; fragment_id ] in
+            Alcotest.(check string) "receipt request uses the stream position and known pending IDs"
+              (base ^ "/sync/" ^ graph_id ^ "/tx/receipts?through=3"
+                 ^ String.concat "" (List.map (fun id -> "&tx-id=" ^ id) expected)) url;
+            let receipt id = Wire.kw_map [ "tx-id", Wire.String id; "t", Wire.Int 2 ] in
+            Db_worker_effect.pure (Wire.kw_map [ "through", Wire.Int 3
+              ; "receipts", Wire.Array [ receipt accepted_id; receipt fragment_id ] ])
+          end);
+      Sync_deps.http_send_stream := Some (fun _ on_response ->
+          incr snapshot_requests;
+          if trigger = `Journal then
+            check "the failed pull's deadline has ended before the repair stream"
+              (Option.exists (fun client -> Sync_state.pending_pull_since client = None)
+                 !Sync_state.db_sync_client);
+          let next = ref (Some frame) in
+          on_response 200 [ "x-snapshot-t", string_of_int snapshot_position; "x-snapshot-checksum", digest;
+                            "x-snapshot-row-count", string_of_int (List.length rows) ]
+            (fun () -> let chunk = !next in next := None; Db_worker_effect.pure chunk));
+      Sync_deps.fetch_graph_aes_key_for_download := Some (fun _ _ -> Db_worker_effect.pure key);
+      let before_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
+      Worker_state.merge_state (Wire.kw_map [ "auth/id-token", Wire.String "test-token" ]);
+      Fun.protect ~finally:(fun () -> Worker_state.merge_state (Wire.kw_map [ "auth/id-token", before_token ]))
+        (fun () ->
+           let repair () = Dispatcher.invoke "thread-api/db-sync-repair-graph" [ Wire.String repo ] in
+           if fail_client_ops then begin
+             let ops () = Sync_client_op.store repo in
+             Sqlite.exec (ops ()) ~bind:[||]
+               ~sql:{|create trigger repair_failed before update of pending on client_ops
+                      begin select raise(abort, 'snapshot repair interrupted'); end|};
+             let error = await_error (repair ()) in
+             check "the repair fails after graph installation at the client-ops write"
+               (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "install-snapshot"));
+             check "failed outbox commit leaves the old cursor and all pending entries"
+               (Sync_client_op.get_local_tx repo = Some 1
+                && List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 3);
+             Sqlite.exec (ops ()) ~bind:[||] ~sql:"drop trigger repair_failed";
+             open_graph ()
+           end else if trigger <> `Manual then begin
+             let client = Sync_state.new_client repo in
+             client.graph_id <- Some graph_id;
+             client.ws <- Some (Sync_state.fake_ws ~ready_state:1
+               ~on_send:(fun message -> Alcotest.fail ("unexpected socket send: " ^ message))
+               ~on_close:(fun () -> ()) ());
+             let previous_client = !Sync_state.db_sync_client in
+             let previous_key = !Sync_deps.ensure_graph_aes_key in
+             Fun.protect ~finally:(fun () ->
+                 Sync_state.db_sync_client := previous_client;
+                 Sync_deps.ensure_graph_aes_key := previous_key)
+               (fun () ->
+                  Sync_state.db_sync_client := Some client;
+                  let message =
+                    match trigger with
+                    | `Upload ->
+                        Wire.kw_map [ "type", Wire.String "hello"; "t", Wire.Int 1;
+                                      "checksum", Wire.String digest ]
+                    | `Journal ->
+                        Sync_state.note_journal_request client (Pull 1);
+                        let confirmed = Option.get (Sync_state.server_conn repo) in
+                        let target = Option.get (entity (Conn.db confirmed)
+                          (Lookup_ref ("block/uuid", Uuid settled_page))) in
+                        ignore (Db_tx.transact confirmed (Outliner_recycle.recycle_blocks_tx_data
+                          (Conn.db confirmed) [ target ] ~now_ms:(Time.epoch_ms 1L) ()));
+                        check "the legacy purge removes the block from the confirmed graph"
+                          (Outliner_recycle.gc confirmed ());
+                        Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
+                            Db_worker_effect.pure (if encrypted then key else Wire.Nil));
+                        let tx = Wire.Array [ Wire.Array
+                          [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid settled_page ];
+                            kw "block/title"; Wire.String "Newer server edit"; Wire.Int 536870913 ] ] in
+                        let tx = if encrypted then await (Sync_crypt.encrypt_tx_data key tx) else tx in
+                        let row = Wire.kw_map [ "t", Wire.Int 2;
+                            "tx", Wire.String (Transit_codec.to_string tx) ] in
+                        Wire.kw_map [ "type", Wire.String "pull/ok"; "t", Wire.Int 2;
+                                      "head-t", Wire.Int 3; "txs", Wire.Array [ row ] ]
+                    | `Manual -> assert false
+                  in
+                  await (Sync_handle_message.handle_message_effect repo client
+                    (Json_codec.encode message));
+                  await !(client.send_queue))
+           end else ignore (await (repair ()));
+           let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
+           let assert_repaired () =
+             let display = Option.get (Worker_state.datascript_conn repo) in
+             let confirmed = Option.get (Sync_state.confirmed_conn repo) in
+             let title graph uuid =
+               Option.bind (entity (Conn.db graph) (Lookup_ref ("block/uuid", Uuid uuid)))
+                 (fun block -> Ldb.string_value block "block/title") in
+             check "the displayed graph keeps the newer server edit and the unsent local edit"
+               (title display settled_page = Some "Newer server edit"
+                && title display queued_page = Some "Still offline"
+                && title display tail_page = Some "After the fragment");
+             let tail = Option.get (entity (Conn.db display) (Lookup_ref ("block/uuid", Uuid tail_page))) in
+             check "the unaccepted fragment remainder is still displayed"
+               (Ldb.string_value tail "block/order" = Some "a3");
+             check "only the accepted full upload leaves the outbox"
+               (List.sort String.compare (Sync_client_op.get_pending_local_tx_ids repo ())
+                = List.sort String.compare [ queued_id; split_id ]);
+             check "the accepted chunk stays confirmed across repair"
+               (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments repo).by_parent split_id
+                = Some [ [ fragment ] ]);
+             check "the snapshot cursor and checksum agree with the confirmed graph"
+               (Sync_client_op.get_local_tx repo = Some 3
+                && Sync_client_op.get_local_checksum repo = Some digest
+                && Db_sync_checksum.recompute_checksum (Conn.db confirmed) = digest)
+           in
+           if snapshot_position = 1 then begin
+             check "an older snapshot does not replace the confirmed graph"
+               (Option.exists (fun live -> entity (Conn.db live)
+                  (Lookup_ref ("block/uuid", Uuid settled_page)) = None) (Sync_state.server_conn repo));
+             check "an older snapshot leaves the cursor and outbox in place"
+               (Sync_client_op.get_local_tx repo = Some 1
+                && List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 3);
+             check "the older snapshot is fetched but its receipts are not"
+               (!snapshot_requests = 1 && !receipt_requests = 0)
+           end else begin
+             assert_repaired ();
+             reopen ();
+             assert_repaired ();
+             check "reopen finishes from the durable receipt record" (!receipt_requests = 1)
+           end))
+
+let test_redownload_ignores_inflight_journal ~before_commit () =
+  with_repo_env (fun () ->
+      let repo = if before_commit then "redownload-decrypting" else "redownload-hydrating" in
+      let graph_id = "719a5d15-a215-4d20-a012-f932a02e7e1b" in
+      let block_id = "0180a55d-0000-7000-0000-000000000002" in
+      let open Datascript in
+      let snapshot = Db_test_util.create_conn_bare () in
+      ignore (transact_conn snapshot
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot) ~config_content:Templates.config_edn ()));
+      ignore (transact_conn_string snapshot
+        "[{:db/id \"page\" :block/uuid #uuid \"0180a55d-0000-7000-0000-000000000001\"
+           :block/name \"journal test\" :block/title \"Journal Test\"
+           :block/created-at 1 :block/updated-at 1}
+          {:block/uuid #uuid \"0180a55d-0000-7000-0000-000000000002\"
+           :block/title \"Snapshot title\" :block/page \"page\" :block/parent \"page\" :block/order \"a0\"
+           :block/created-at 1 :block/updated-at 1}]");
+      let rows =
+        kvs_wire_rows_of_conn snapshot
+        |> List.map (function
+             | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+             | row -> row)
+      in
+      let payload = Db_sync_snapshot.encode_rows (Wire.Array rows) in
+      let header = Bytes.create 4 in
+      Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+      Worker_state.set_db_sync_config
+        (Wire.Map [ kw "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_deps.fetch_json := Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          Db_worker_effect.pure (Wire.Map
+            [ kw "t", Wire.Int 8; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+      Sync_deps.http_send_stream := Some (fun _ on_response ->
+          let unread = ref (Some (Bytes.to_string header ^ payload)) in
+          on_response 200 [ "x-snapshot-t", "8"; "x-snapshot-row-count", string_of_int (List.length rows) ]
+            (fun () ->
+               let chunk = !unread in
+               unread := None;
+               Db_worker_effect.pure chunk));
+      Sync_deps.fetch_graph_aes_key_for_download := Some (fun _ _ -> Db_worker_effect.pure (Wire.String "key"));
+      Sync_deps.decrypt_snapshot_datoms_batch := Some (fun _ datoms -> Db_worker_effect.pure datoms);
+      let previous_key = !Sync_deps.ensure_graph_aes_key in
+      let previous_decrypt = !Sync_deps.decrypt_tx_data in
+      let previous_client = !Sync_state.db_sync_client in
+      let previous_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
+      Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_deps.ensure_graph_aes_key := previous_key;
+          Sync_deps.decrypt_tx_data := previous_decrypt;
+          Sync_state.db_sync_client := previous_client;
+          Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
+        (fun () ->
+           ignore (await (Sync_download.download_graph_by_id ~fresh:true repo graph_id true));
+           let checksum () =
+             let conn = Option.get (Sync_state.confirmed_conn repo) in
+             Db_sync_checksum.recompute_checksum (Conn.db conn)
+           in
+           let snapshot_checksum = checksum () in
+           let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+           let old_socket_closed = ref false in
+           client.ws <- Some (Sync_state.fake_ws ~ready_state:1 ~on_send:ignore
+               ~on_close:(fun () -> old_socket_closed := true) ());
+           Sync_state.db_sync_client := Some client;
+           let decrypt, finish_decrypt = Db_worker_effect.wait () in
+           let hydrate_key, finish_hydration = Db_worker_effect.wait () in
+           let key_requests = ref 0 in
+           Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
+               incr key_requests;
+               if !key_requests = 1 || before_commit then Db_worker_effect.pure (Wire.String "key")
+               else hydrate_key);
+           Sync_deps.decrypt_tx_data := Some (fun _ data ->
+               if before_commit then decrypt else Db_worker_effect.pure data);
+           let add attr value =
+             Wire.Array [ kw "db/add"; Wire.Array [ kw "block/uuid"; Wire.Uuid block_id ]; kw attr; value ]
+           in
+           let edits =
+             if before_commit then [ add "block/title" (Wire.String "Journal title") ]
+             else
+               [ add "block/title" (Wire.String "")
+               ; add Sync_large_title.large_title_object_attr
+                   (Sync_large_title.large_title_object_wire block_id Sync_large_title.large_title_asset_type) ]
+           in
+           let message = Yojson.Safe.to_string
+               (`Assoc [ "type", `String "pull/ok"; "t", `Int 9;
+                         "txs", `List [ `Assoc [ "t", `Int 9;
+                             "tx", `String (Transit_codec.to_string (Wire.Array edits)) ] ] ]) in
+           let replay = Sync_handle_message.handle_message_effect repo client message in
+           let pending =
+             if before_commit then replay
+             else begin
+               await replay;
+               !(client.asset_queue)
+             end
+           in
+           check "journal replay or title hydration is suspended at the selected IO boundary"
+             (Db_worker_effect.is_pending pending
+              && !key_requests = (if before_commit then 1 else 2));
+           check "only the already-applied journal covers v9"
+             (Sync_client_op.get_local_tx repo = Some (if before_commit then 8 else 9));
+           ignore (await (Sync_download.download_graph_by_id repo graph_id true));
+           check "install closes the socket associated with the previous graph"
+             (!old_socket_closed && !Sync_state.db_sync_client = None);
+           check "replacement starts with its snapshot checksum and cursor"
+             (checksum () = snapshot_checksum && Sync_client_op.get_local_tx repo = Some 8);
+           (if before_commit then Db_worker_effect.wakeup finish_decrypt edits
+            else Db_worker_effect.wakeup finish_hydration (Wire.String "key"));
+           await pending;
+           check "retired replay does not record a sync failure" (!(client.last_sync_error) = None);
+           check "old journal does not write into the replacement" (checksum () = snapshot_checksum);
+           check "old journal does not advance the replacement cursor"
+             (Sync_client_op.get_local_tx repo = Some 8);
+           ignore (invoke "thread-api/close-db" [ Wire.String repo ]);
+           ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+           check "reopen keeps the replacement journal prefix"
+             (checksum () = snapshot_checksum && Sync_client_op.get_local_tx repo = Some 8)))
 
 (* ---------- snapshot / datom batching ---------- *)
 
@@ -948,10 +1506,12 @@ let test_db_sync_delegate_import_ops () =
       wire_import_hooks repo conn calls;
       Sync_deps.rehydrate_large_titles :=
         Some (fun _ _ -> Db_worker_effect.pure ());
+      let key_fetches = ref 0 in
       Sync_deps.fetch_graph_aes_key_for_download :=
         Some (fun _ _ ->
-            Db_worker_effect.pure
-              (Wire.Map [ kw "aes-key", Wire.String "key" ]));
+            incr key_fetches;
+            if !key_fetches > 1 then Db_worker_effect.error (Failure "key service unavailable")
+            else Db_worker_effect.pure (Wire.Map [ kw "aes-key", Wire.String "key" ]));
       Sync_deps.decrypt_snapshot_datoms_batch :=
         Some (fun _ ds -> Db_worker_effect.pure ds);
       (* import-prepare -> {:import-id} *)
@@ -1023,19 +1583,21 @@ let test_db_sync_delegate_import_ops () =
                  end));
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.String "tok" ]);
+      key_fetches := 0;
       (match
          invoke "thread-api/db-sync-download-graph-by-id"
-           [ Wire.String repo; Wire.String graph_id; Wire.Bool false ]
+           [ Wire.String repo; Wire.String graph_id; Wire.Bool true ]
        with
        | Wire.Map kvs as w ->
            check "download result map"
              (Wire.get "repo" w = Some (Wire.String repo)
               && Wire.get "graph-id" w = Some (Wire.String graph_id)
               && Wire.get "remote-tx" w = Some (Wire.Int 79)
-              && Wire.get "graph-e2ee?" w = Some (Wire.Bool false))
+              && Wire.get "graph-e2ee?" w = Some (Wire.Bool true))
        | _ -> check "download returned map" false);
       check "download persists the stream journal position"
         (Sync_client_op.get_local_tx repo = Some 79);
+      check "download reuses the key fetched before streaming" (!key_fetches = 1);
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.Nil ]))
 
@@ -1074,9 +1636,8 @@ let test_release_access_handles () =
           ; graph_e2ee = false
           ; graph_id = "g"
           ; import_id = "imp-1"
-          ; imported_datoms = 0
           ; rows_db = None
-          ; rows_imported = false
+          ; rows_opening = None
           ; repo
           ; total_datoms = None };
       check "release-access-handles nil"
@@ -1100,6 +1661,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "complete-datoms-import-invalidates-existing-search-db-test"
       `Quick test_complete_datoms_import
+  ; Alcotest.test_case "snapshot-cursor-write-failure-is-not-success" `Quick
+      test_snapshot_cursor_write_failure_is_not_success
   ; Alcotest.test_case
       "db-sync-import-prepare-replaces-active-import-state-test"
       `Quick test_import_prepare_replaces_state
@@ -1115,6 +1678,39 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure
+  ; Alcotest.test_case "interrupted-redownload-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Interrupted)
+  ; Alcotest.test_case "failed-snapshot-decryption-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Decrypt)
+  ; Alcotest.test_case "snapshot-without-root-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Missing_root)
+  ; Alcotest.test_case "snapshot-without-stream-position-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Missing_position)
+  ; Alcotest.test_case "empty-snapshot-stream-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Zero_rows)
+  ; Alcotest.test_case "failed-snapshot-install-keeps-existing-graph" `Quick
+      (test_redownload_preserves_existing_graph `Install)
+  ; Alcotest.test_case "fresh-snapshot-refuses-target-taken-during-open" `Quick
+      (test_redownload_preserves_existing_graph `Fresh_target)
+  ; Alcotest.test_case "snapshot-reopen-resumes-interrupted-outbox-reset" `Quick
+      (test_redownload_preserves_existing_graph `Client_ops)
+  ; Alcotest.test_case "snapshot-repair-keeps-unsent-edits" `Quick
+      (test_repair_preserves_unsent_edits ~encrypted:false ~fail_client_ops:false)
+  ; Alcotest.test_case "encrypted-snapshot-repair-recovers-its-outbox-commit" `Quick
+      (test_repair_preserves_unsent_edits ~encrypted:true ~fail_client_ops:true)
+  ; Alcotest.test_case "divergent-upload-repairs-before-invalidating-the-outbox" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Upload ~encrypted:true ~fail_client_ops:false)
+  ; Alcotest.test_case "missing-journal-block-repairs-while-server-is-ahead" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Journal ~encrypted:false ~fail_client_ops:false)
+  ; Alcotest.test_case "encrypted-missing-journal-block-repairs-while-server-is-ahead" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Journal ~encrypted:true ~fail_client_ops:false)
+  ; Alcotest.test_case "journal-repair-rejects-a-snapshot-before-the-failed-window" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Journal ~snapshot_position:1
+         ~encrypted:false ~fail_client_ops:false)
+  ; Alcotest.test_case "snapshot-replacement-fences-decrypting-journal" `Quick
+      (test_redownload_ignores_inflight_journal ~before_commit:true)
+  ; Alcotest.test_case "snapshot-replacement-fences-hydrating-journal" `Quick
+      (test_redownload_ignores_inflight_journal ~before_commit:false)
   ; Alcotest.test_case
       "snapshot-datoms-in-import-order-puts-schema-before-data-test"
       `Quick test_snapshot_datoms_import_order

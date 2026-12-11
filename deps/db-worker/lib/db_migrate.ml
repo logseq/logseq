@@ -77,6 +77,18 @@ let repair_journal_titles_and_names db =
          | _ -> Seq.empty)
   |> List.of_seq
 
+let backfill_journal_created_at db =
+  datoms db Avet ~a:"block/journal-day" ()
+  |> Seq.filter_map (fun (d : datom) ->
+         match Ldb.ent_of_id db d.e with
+         | Some journal when Ldb.is_journal journal && Ldb.value journal "block/created-at" = None ->
+             (match Ldb.value journal "block/updated-at" with
+              | Some (Int64 _ as updated_at) ->
+                  Some (Ds_wire.transit_of_tx_op (Add (Entity_id d.e, "block/created-at", updated_at)))
+              | _ -> None)
+         | _ -> None)
+  |> List.of_seq
+
 (* db-migrate/remove-position-property-from-url-properties *)
 let remove_position_property_from_url_properties (db : db) : Wire.t list =
   List.of_seq
@@ -315,7 +327,9 @@ let schema_version_updates : (string * update_spec) list =
   ; "65.37", update
       ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) ()
   ; "65.38", update
-      ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) () ]
+      ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) ()
+  ; "65.39", update
+      ~fix:("backfill-journal-created-at", backfill_journal_created_at) () ]
 
 (* cljs (sqlite-create-graph/build-db-initial-data config-content) restricted
    to what ensure-built-in-data-exists! consumes: the seed entity maps

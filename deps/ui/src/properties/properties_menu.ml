@@ -173,7 +173,7 @@ let submenu_row_enter coordinator row_submenu =
    submenu dwell; pointer dismissal arms a short close delay when the
    pointer leaves either surface, while entering the trigger, submenu,
    or a nested popup cancels it. *)
-let config_sub ?(padding = 4) ?width ?min_height ~coordinator ~icon_name ~title
+let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordinator ~icon_name ~title
     ?desc ?subtitle items_of_hover : t =
  Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
@@ -299,6 +299,7 @@ let config_sub ?(padding = 4) ?width ?min_height ~coordinator ~icon_name ~title
      ; if_ ~test:(Signal.value open_)
          (popover ~target:(Anchor { side = `right; source = Target trigger_id;
                     align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ?width ~padding
+            ~data_attrs:(if native_menu then ["data-app-menu", "true"] else [])
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
               match Ui_services.dom_by_id panel_id with
@@ -365,7 +366,7 @@ let rec type_submenu coordinator m ~update : t =
      (Signal.value used)))
 
 and type_sub_open coordinator m ~update ?desc () =
-  config_sub ~coordinator ~icon_name:"letter-t" ~title:(I18n.t "property/type") ?desc
+  config_sub ~coordinator ~native_menu:true ~icon_name:"letter-t" ~title:(I18n.t "property/type") ?desc
     (fun submenu -> List.map
        (fun (ty, label_key) ->
          Ui_components.menu_item ~text:(I18n.t label_key)
@@ -387,7 +388,7 @@ and type_sub_open coordinator m ~update ?desc () =
        type_names)
 
 let position_submenu coordinator m ~update =
-  config_sub ~coordinator ~icon_name:"float-left" ~title:(I18n.t "property/ui-position")
+  config_sub ~coordinator ~native_menu:true ~icon_name:"float-left" ~title:(I18n.t "property/ui-position")
     ?desc:(match D.getf (prop_entity m) "logseq.property/ui-position" with
            | Some _ ->
                Option.map I18n.t (List.assoc_opt (D.row_position m.row) positions)
@@ -501,6 +502,7 @@ let nested_popup hover ?(align = `start) ?(padding = 4) ~role ~width trigger con
           (popover ~target:(Anchor {side=`below; source=Parent; align;
               offset=4.; align_offset=0.})
              ~role ~width ~padding ~background:"hsl(var(--popover))"
+             ~data_attrs:(if role = `menu then ["data-app-menu", "true"] else [])
              ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
              ~transition:Ui_components.popover_transition
              ~on_pointer_enter:(fun _ -> hover.cancel_close ())

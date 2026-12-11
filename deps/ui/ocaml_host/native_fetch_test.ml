@@ -215,6 +215,7 @@ let test_graph_access_token_management_with_expired_login () =
             Option.iter press (button "create");
             wait_for (fun () -> visible "new-test-token");
             check "Graph token settings create a token after login renewal" (visible "new-test-token");
+            wait_for (fun () -> Option.is_some (button "revoke"));
             Option.iter (fun id -> press id; Dialogs_state.confirm ()) (button "revoke");
             let empty () = visible (I18n.t "sync.personal-access-token/empty") in
             wait_for empty;

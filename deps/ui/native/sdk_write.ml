@@ -366,8 +366,10 @@ let rec flatten_batch level parent_uuid acc (w : Wire.t) =
       in
       let uuid =
         match Wire.get w "uuid" with
-        | Some (Wire.Uuid u) | Some (Wire.String u) -> u
-        | _ -> Platform.random_uuid ()
+        | Some (Wire.Uuid u | Wire.String u) when Wire.is_canonical_uuid_string u ->
+            String.lowercase_ascii u
+        | None | Some Wire.Nil -> Platform.random_uuid ()
+        | Some _ -> invalid_arg "Invalid UUID in batch block"
       in
       let props =
         match Wire.get w "properties" with
@@ -416,25 +418,29 @@ let insert_batch_block a b c _d =
   match arg_string a with
   | None -> resolved_nil
   | Some id ->
-      let flats =
-        List.rev
-          (List.fold_left (flatten_batch 1 None) [] (list_items (arg_wire b)))
-      in
       let opts = arg_map c in
       (let* target = get_entity id in
       match block_uuid_of target with
       | None -> resolved_nil
       | Some uuid ->
+          let flats =
+            List.rev (List.fold_left (flatten_batch 1 None) [] (list_items (arg_wire b)))
+          in
           let* flats = parse_flats flats in
           (* cljs insert-batch-blocks: a page target forces sibling?
              false — children of the page *)
           let is_page = Wire.get target "block/name" <> None in
+          let* uuid, sibling =
+            if opt_bool "before" opts && not is_page then
+              resolve_target (repo ()) uuid opts
+            else Js.Promise.resolve (uuid, opt_bool "sibling" opts && not is_page)
+          in
           let insert_opts =
             Wire.Map
-              [ ( Wire.kw "sibling?"
-                , Wire.Bool (opt_bool "sibling" opts && not is_page) )
+              [ (Wire.kw "sibling?", Wire.Bool sibling)
               ; (Wire.kw "keep-uuid?", Wire.Bool true)
               ; (Wire.kw "outliner-op", Wire.Keyword "paste")
+              ; (Wire.kw "outliner-real-op", Wire.Keyword "insert-block-tree")
               ; (Wire.kw "replace-empty-target?", Wire.Bool false)
               ]
           in
@@ -1407,38 +1413,28 @@ let prepend_block_in_page a b c _d =
     (Sdk_json.to_js (Sdk_convert.json_of_wire opts'))
     Js.Json.null
 
-(* cljs api move-block -> dnd/move-blocks:
-   {before:true} -> move above target's parent position (:top?),
-   {children:true} -> nest inside target (:sibling? false),
-   default -> move after target (:sibling? true) *)
 let move_block a b c _d =
-  let* (src, tgt) = Js.Promise.all2 (get_entity_json a, get_entity_json b) in
+  let* src, tgt = Js.Promise.all2 (get_entity_json a, get_entity_json b) in
   match block_uuid_of src, block_uuid_of tgt with
-  | Some src_u, Some tgt_u ->
+  | Some src_u, Some tgt_u when src_u <> tgt_u ->
       let opts = arg_map c in
-      let before = opt_bool "before" opts in
-      let children = opt_bool "children" opts in
-      if before then (
-        let* p = parent_of (repo ()) tgt_u in
-        match p with
-        | Some pu ->
-            let* _ =
-              apply_op "move-blocks"
-                [ Wire.Array [ Wire.Uuid src_u ]
-                ; Wire.Uuid pu
-                ; Wire.Map [ (Wire.kw "top?", Wire.Bool true) ] ]
-            in
-            resolved_nil
-        | None -> resolved_nil)
-      else
-        let* _ =
-          apply_op "move-blocks"
-            [ Wire.Array [ Wire.Uuid src_u ]
-            ; Wire.Uuid tgt_u
-            ; Wire.Map
-                [ (Wire.kw "sibling?", Wire.Bool (not children)) ] ]
+      let move target options =
+        let* _ = apply_op "move-blocks"
+          [ Wire.Array [ Wire.Uuid src_u ]; Wire.Uuid target; Wire.Map options ]
         in
         resolved_nil
+      in
+      if opt_bool "before" opts then
+        let* left = sibling_of (repo ()) tgt_u "left" in
+        (match left with
+         | Some uuid when uuid = src_u -> resolved_nil
+         | Some uuid -> move uuid [Wire.kw "sibling?", Wire.Bool true]
+         | None ->
+             let* parent = parent_of (repo ()) tgt_u in
+             match parent with
+             | Some uuid -> move uuid [Wire.kw "top?", Wire.Bool true]
+             | None -> resolved_nil)
+      else move tgt_u [Wire.kw "sibling?", Wire.Bool (not (opt_bool "children" opts))]
   | _ -> resolved_nil
 
 (* cljs page-handler/rename!: uuid arg required, returns true *)

@@ -14,7 +14,9 @@ open Datascript
 let kvs_table_sql =
   "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)"
 
-let create_kvs_table db = Sqlite.exec db ~sql:kvs_table_sql ~bind:[||]
+let create_kvs_table db =
+  Sqlite.exec db ~sql:kvs_table_sql ~bind:[||];
+  Sync_journal_store.create_table db
 
 let row_addr row =
   match row.(0) with
@@ -66,10 +68,10 @@ let store db addr_payloads =
         let c, rest = take 300 xs [] in
         chunk_rows (c :: acc) rest
   in
-  (match chunk_rows [] rows with
-   | [] -> ()
-   | chunk_list ->
-       Sqlite.transaction db (fun () -> List.iter insert_chunk chunk_list))
+  match chunk_rows [] rows with
+  | [] -> ()
+  | chunk_list ->
+      Sync_journal_store.write_graph_rows db (fun () -> List.iter insert_chunk chunk_list)
 
 let restore db addr =
   let rows =

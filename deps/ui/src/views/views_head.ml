@@ -108,7 +108,7 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                         block-container editor, not a flat item *)
                      P.MSub
                        ( (I.t "view/rename")
-                       , [ P.MCustom ((V.ops ()).V.o_rename_box inst v) ] )
+                       , [ P.MCustom (I.t "view/rename", (V.ops ()).V.o_rename_box inst v) ] )
                      :: (* cljs only offers Delete when >1 view exists *)
                         (if List.length (V.get inst).V.views > 1 then
                            [ P.MItem
@@ -739,7 +739,8 @@ let gallery_menu_items inst =
             fun checked -> if checked then begin
               !cancel_custom_size_persist ();
               Views_db.set_gallery_card_size s.V.view_uuid "compact" after end)
-        ; P.MCustom (gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
+        ; P.MCustom (I.t "view.gallery/custom-size",
+            gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
 
 let rec show_more_menu inst =
   match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with

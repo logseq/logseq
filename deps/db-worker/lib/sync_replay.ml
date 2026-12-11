@@ -202,27 +202,14 @@ let replay_entity_id_coll (db : db) (ids : Wire.t) : Wire.t list =
          | Wire.Nil -> v
          | w -> w)
 
-let get_left_sibling_entity (e : entity) : entity option =
-  Ldb.get_left_sibling e
-
 let rebase_find_existing_left_sibling (current_db : db) (target : entity)
     : entity option =
   let rec loop (sibling : entity option) =
     match sibling with
     | None -> None
     | Some s -> (
-        let su =
-          match Datascript.entity_attr s "block/uuid" with
-          | Some (One_value (Uuid u)) -> Some u
-          | _ -> None
-        in
-        match su with
-        | Some u -> (
-            match
-              Datascript.entity current_db (Lookup_ref ("block/uuid", Uuid u))
-            with
-            | Some cur -> Some cur
-            | None -> loop (Ldb.get_left_sibling s))
+        match Option.bind (Ldb.uuid_value s "block/uuid") (Outliner_op.entity_of_uuid current_db) with
+        | Some _ as found -> found
         | None -> loop (Ldb.get_left_sibling s))
   in
   loop (Ldb.get_left_sibling target)
@@ -241,79 +228,59 @@ let rebase_target_ref (target_id : Wire.t) : Wire.t =
 (* Walks a deleted target's ancestor chain on db_before: the closest
    ancestor still present on current_db becomes the insert parent, and
    falling off the top lands on the target's own block/page entity. *)
-let resolve_ancestor_or_page (db_before : db) (current_db : db)
-    (tb : entity) : entity option =
+let resolve_ancestor_or_page current_db (target : entity) =
   let entity_on_current (e : entity) : entity option =
-    match Datascript.entity_attr e "block/uuid" with
-    | Some (One_value (Uuid u)) ->
-        Datascript.entity current_db (Lookup_ref ("block/uuid", Uuid u))
-    | _ -> None
-  in
-  let parent_on (d : db) (e : entity) : entity option =
-    match Datascript.entity_attr e "block/parent" with
-    | Some (One_entity pe) ->
-        Option.bind pe.db_id (fun r ->
-            try Datascript.entity d r with _ -> None)
-    | _ -> None
+    Option.bind (Ldb.uuid_value e "block/uuid") (Outliner_op.entity_of_uuid current_db)
   in
   let visited = Hashtbl.create 7 in
   let rec up (e : entity) : entity option =
     if Hashtbl.mem visited e.id then None
     else begin
       Hashtbl.replace visited e.id ();
-      match parent_on db_before e with
+      match Ldb.ref_ent e "block/parent" with
       | Some p -> (
           match entity_on_current p with
           | Some cur -> Some cur
           | None -> up p)
-      | None -> (
-          match Datascript.entity_attr e "block/page" with
-          | Some (One_entity pe) -> (
-              match
-                Option.bind pe.db_id (fun r ->
-                    try Datascript.entity db_before r with _ -> None)
-              with
-              | Some page -> entity_on_current page
-              | None -> None)
-          | _ -> None)
+      | None -> Option.bind (Ldb.ref_ent e "block/page") entity_on_current
     end
   in
-  up tb
+  up target
 
-let rebase_resolve_target_and_sibling ?(page_root_fallback = false)
-    ~(repo : string) (current_db : db) (rebase_db_before : db option)
-    (target_id : Wire.t) (sibling : bool) : (entity * bool) option =
-  let target_ref = rebase_target_ref target_id in
-  let target = entity_of_wire_ref current_db target_ref in
-  let target_before, parent_uuid =
-    match rebase_db_before with
-    | Some db -> (
-        ( entity_of_wire_ref db target_ref
-        , match entity_of_wire_ref db target_ref with
-          | Some e -> (
-              match Datascript.entity_attr e "block/parent" with
-              | Some (One_entity te) -> (
-                  match
-                    Option.bind te.db_id (fun r ->
-                         try Some (Datascript.entity db r) with _ -> None)
-                  with
-                  | Some (Some parent) -> (
-                      match Datascript.entity_attr parent "block/uuid" with
-                      | Some (One_value (Uuid u)) -> Some u
-                      | _ -> None)
-                  | _ -> None)
-              | _ -> None)
-          | None -> None ))
-    | None -> (None, None)
+let recorded_placement db ~eligible order ancestors =
+  let rec resolve order = function
+    | [] -> None
+    | Wire.Uuid uuid :: rest -> (
+        match Outliner_op.entity_of_uuid db uuid with
+        | Some parent when eligible parent.id && not (Ldb.recycled parent) ->
+            let left = Option.bind order (fun order ->
+                Ldb.ordinary_sibling_at db ~parent_id:parent.id ~eligible (Some order) `Left) in
+            (match left with
+             | Some neighbor -> Some (neighbor, true)
+             | None -> Some (parent, false))
+        | _ -> resolve None rest)
+    | _ :: rest -> resolve None rest
+  in
+  resolve order ancestors
+
+let replaced_target_deleted ~repo db target_id opts =
+  Outliner_op.opt_bool opts "replace-empty-target?"
+  && Option.exists (fun uuid ->
+      (* The confirmed graph distinguishes a remote delete from an
+         outbox operation that only hides the target in the editor. *)
+      let missing db = Outliner_op.entity_of_uuid db uuid = None in
+      missing db && Option.exists (fun base -> missing (Conn.db base)) (Sync_state.server_conn repo))
+    (tx_item_block_uuid db target_id)
+
+let previous_placement ~page_root_fallback ~repo current_db rebase_db_before target_ref sibling =
+  let target_before = Option.bind rebase_db_before (fun db -> entity_of_wire_ref db target_ref) in
+  let parent_uuid = Option.bind target_before (fun target ->
+      Option.bind (Ldb.ref_ent target "block/parent") (fun parent -> Ldb.uuid_value parent "block/uuid"))
   in
   let page_root () =
     if not page_root_fallback then None
     else
-      let via_base_db =
-        match rebase_db_before, target_before with
-        | Some db, Some tb -> resolve_ancestor_or_page db current_db tb
-        | _ -> None
-      in
+      let via_base_db = Option.bind target_before (resolve_ancestor_or_page current_db) in
       match via_base_db with
       | Some e -> Some (e, false)
       | None -> (
@@ -339,24 +306,33 @@ let rebase_resolve_target_and_sibling ?(page_root_fallback = false)
                  (climb u SSet.empty)
            | _ -> None))
   in
-  let r =
-    match target with
-    | Some t -> Some (t, sibling)
-    | None -> (
-        match (target_before, parent_uuid, sibling) with
-        | Some tb, Some puuid, true -> (
-            match rebase_find_existing_left_sibling current_db tb with
-            | Some s -> Some (s, true)
-            | None -> (
-                match
-                  Datascript.entity current_db
-                    (Lookup_ref ("block/uuid", Uuid puuid))
-                with
-                | Some parent -> Some (parent, false)
-                | None -> page_root ()))
-        | _ -> page_root ())
-  in
-  r
+  match target_before, parent_uuid, sibling with
+  | Some tb, Some puuid, true -> (
+      match rebase_find_existing_left_sibling current_db tb with
+      | Some s -> Some (s, true)
+      | None -> (
+          match Datascript.entity current_db (Lookup_ref ("block/uuid", Uuid puuid)) with
+          | Some parent -> Some (parent, false)
+          | None -> page_root ()))
+  | _ -> page_root ()
+
+let rebase_resolve_target_and_sibling ~page_root_fallback ~repo ~opts
+    ?(excluded = lazy Int_set.empty) current_db rebase_db_before target_id sibling =
+  let target_ref = rebase_target_ref target_id in
+  match entity_of_wire_ref current_db target_ref with
+  | Some target -> Some (target, sibling)
+  | None ->
+      let ancestors = Option.fold ~none:[] ~some:Wire.as_seq (Wire.get placement_ancestors_key opts) in
+      match ancestors with
+      | _ :: _ when page_root_fallback ->
+          (* A vanished target no longer overrides the placement queued by
+             the user. A before-image can disagree after a move or reopen. *)
+          let order = match Wire.get placement_sibling_order_key opts with
+            | Some (Wire.String order) when sibling -> Some order
+            | _ -> None in
+          let eligible id = not (Int_set.mem id (Lazy.force excluded)) in
+          recorded_placement current_db ~eligible order ancestors
+      | _ -> previous_placement ~page_root_fallback ~repo current_db rebase_db_before target_ref sibling
 
 let template_parent_ref (parent : Wire.t) : Wire.t =
   match parent with
@@ -561,31 +537,48 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
            (block_map_wire opts));
       None
   | "insert-blocks", [ blocks; target_id; opts ] ->
-      let sibling =
-        match Wire.get "sibling?" (opts_wire_map opts) with
-        | Some (Wire.Bool b) -> b
-        | _ -> false
+      let opts = opts_wire_map opts in
+      let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
+      let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
+      let blocks = tx_items_of blocks in
+      let blocks = match blocks with
+        | first :: copies when replacement_deleted
+            && Option.bind (Wire.get "block/uuid" first) (tx_item_block_uuid db)
+               = tx_item_block_uuid db target_id -> copies
+        | _ -> blocks
       in
-      (match
-         rebase_resolve_target_and_sibling ~repo db rebase_db_before
-           target_id ~page_root_fallback:true sibling
-       with
+      let excluded = lazy (List.fold_left (fun ids block ->
+          let eid = Option.bind (Wire.get "block/uuid" block) (fun value ->
+              Option.bind (entity_pos_uuid value) (fun uuid ->
+                  Datascript.entid db "block/uuid" (Uuid uuid))) in
+          Option.fold ~none:ids ~some:(fun id -> Int_set.add id ids) eid)
+          Int_set.empty blocks) in
+      let resolved =
+        rebase_resolve_target_and_sibling ~repo ~opts ~excluded db rebase_db_before
+          target_id ~page_root_fallback:true sibling
+      in
+      (match resolved with
        | Some (target, sibling') -> (
            let blocks' =
-             tx_items_of blocks
+             blocks
              |> List.map (fun b ->
                     Sync_deps.require
                       "rewrite_block_title_with_retracted_refs"
                       Sync_deps.rewrite_block_title_with_retracted_refs db b)
            in
            match blocks' with
+           | [] when replacement_deleted -> None
            | [] ->
                invalid_rebase_op (Wire.keyword op)
                  (Wire.Map [ Wire.keyword "args", Wire.Array args ])
            | _ ->
                let opts' =
-                 Cljs_map.assoc (opts_wire_map opts) "sibling?"
-                   (Wire.Bool sibling')
+                 Cljs_map.assoc (Cljs_map.dissoc_list opts placement_metadata_keys)
+                   "sibling?" (Wire.Bool sibling')
+               in
+               let opts' =
+                 if replacement_deleted then Cljs_map.assoc opts' "replace-empty-target?" (Wire.Bool false)
+                 else opts'
                in
                ignore
                  (Outliner_core.insert_blocks_conn conn
@@ -597,121 +590,101 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
        | None ->
            invalid_rebase_op (Wire.keyword op)
              (Wire.Map [ Wire.keyword "args", Wire.Array args ]))
-  | "apply-template", [ template_id; target_id; opts ] -> (
-      let template_id' = replay_entity_id_value db template_id in
-      let sibling =
-        match Wire.get "sibling?" (opts_wire_map opts) with
-        | Some (Wire.Bool b) -> b
-        | _ -> false
+  | "apply-template", [ template_id; target_id; opts ] ->
+      let opts = opts_wire_map opts in
+      let sibling = Outliner_op.opt_bool opts "sibling?" in
+      let replace_empty = Outliner_op.opt_bool opts "replace-empty-target?" in
+      let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
+      let placement_opts =
+        if replace_empty && not replacement_deleted then Cljs_map.dissoc_list opts placement_metadata_keys
+        else opts
       in
       let resolved =
-        rebase_resolve_target_and_sibling ~repo db rebase_db_before
+        rebase_resolve_target_and_sibling ~repo ~opts:placement_opts db rebase_db_before
           target_id ~page_root_fallback:sibling sibling
       in
-      let template_ent = entity_of_wire_ref db template_id' in
-      match (template_ent, resolved) with
-      | Some template, Some (target, sibling') -> (
-          let template_uuid =
-            match Datascript.entity_attr template "block/uuid" with
-            | Some (One_value (Uuid u)) -> Some u
-            | _ -> None
-          in
-          let target_uuid =
-            match Datascript.entity_attr target "block/uuid" with
-            | Some (One_value (Uuid u)) -> Some u
-            | _ -> None
-          in
-          match (template_uuid, target_uuid) with
-          | Some tuuid, Some tguuid ->
-              let replace_empty_target =
-                match Wire.get "replace-empty-target?"
-                        (opts_wire_map opts) with
-                | Some (Wire.Bool b) -> b
-                | _ -> false
-              in
-              let template_blocks =
-                match Wire.get "template-blocks" (opts_wire_map opts) with
-                | Some (Wire.Array xs) | Some (Wire.List xs) ->
-                    xs
-                    |> List.mapi (fun idx block ->
-                           let block' =
-                             sanitize_template_block db rebase_db_before
-                               block
-                           in
-                           let block'' =
-                             if replace_empty_target && idx = 0
-                                && not
-                                     (wire_truthy
-                                        (Wire.get "block/uuid" block'))
-                             then
-                               Cljs_map.assoc block' "block/uuid"
-                                 (Wire.Uuid tguuid)
-                             else block'
-                           in
-                           if wire_truthy (Wire.get "block/uuid" block'') then
-                             Some block''
-                           else None)
-                    |> List.filter_map Fun.id
-                | _ -> []
-              in
-              let opts' =
-                let o = opts_wire_map opts in
-                let o = Cljs_map.assoc o "sibling?" (Wire.Bool sibling') in
-                let o =
-                  Wire.Map
-                    (List.filter
-                       (fun (k, _) -> k <> Wire.keyword "template-blocks")
-                       (Wire.as_map o))
-                in
-                if template_blocks <> [] then
-                  Cljs_map.assoc o "template-blocks"
-                    (Wire.Array template_blocks)
-                else o
-              in
-              ignore
-                (Outliner_op.apply_ops conn
-                   (Wire.Array
-                      [ Wire.Array
-                          [ Wire.keyword "apply-template"
-                          ; Wire.Array
-                              [ Wire.Uuid tuuid; Wire.Uuid tguuid; opts' ] ] ])
-                   (Wire.Map [ (Wire.keyword "gen-undo-ops?", Wire.Bool false) ]));
-              None
-          | _ ->
-              invalid_rebase_op (Wire.keyword op)
-                (Wire.Map
-                   [ Wire.keyword "args", Wire.Array args
-                   ; Wire.keyword "reason", Wire.keyword "missing-template-or-target-uuid" ]))
-      | _ ->
-          invalid_rebase_op (Wire.keyword op)
-            (Wire.Map
-               [ Wire.keyword "args", Wire.Array args
-               ; Wire.keyword "reason", Wire.keyword "missing-template-or-target-block" ]))
+      let invalid reason =
+        invalid_rebase_op (Wire.keyword op)
+          (Wire.kw_map [ "args", Wire.Array args; "reason", Wire.keyword reason ])
+      in
+      let template = entity_of_wire_ref db (replay_entity_id_value db template_id) in
+      let template_uuid =
+        match template with
+        | Some template -> Ldb.uuid_value template "block/uuid"
+        | None -> tx_item_block_uuid db template_id
+      in
+      (match template_uuid, resolved with
+       | Some template_uuid, Some (target, sibling) ->
+           let target_uuid =
+             match Ldb.uuid_value target "block/uuid" with
+             | Some uuid -> uuid
+             | None -> invalid "missing-template-or-target-uuid"
+           in
+           let keep_replacement = replace_empty && not replacement_deleted in
+           let template_blocks =
+             Option.fold ~none:[] ~some:Wire.as_seq (Wire.get "template-blocks" opts)
+             |> List.mapi (fun idx block ->
+                 (* The first item edited the old target. The remaining
+                    items are copies with their own identities. *)
+                 if idx = 0 && replacement_deleted then None
+                 else
+                   let block = sanitize_template_block db rebase_db_before block in
+                   let provenance = "logseq.property/used-template" in
+                   let from_source =
+                     match Option.bind (Wire.get provenance block) entity_pos_uuid with
+                     | Some uuid -> uuid = template_uuid
+                     | None -> idx = 0
+                   in
+                   let block =
+                     if template = None && from_source then Cljs_map.dissoc block provenance else block
+                   in
+                   if wire_truthy (Wire.get "block/uuid" block) then Some block
+                   else if idx = 0 && keep_replacement then
+                     Some (Cljs_map.assoc block "block/uuid" (Wire.Uuid target_uuid))
+                   else None)
+             |> List.filter_map Fun.id
+           in
+           (* The outbox contains the applied copy. A live template is needed
+              only when replay must retrieve the source blocks. *)
+           if replacement_deleted && template_blocks = [] then ()
+           else begin
+             if template = None && template_blocks = [] then invalid "missing-template-blocks";
+             let opts = Cljs_map.dissoc_list opts ("template-blocks" :: placement_metadata_keys) in
+             let opts = Cljs_map.assoc opts "sibling?" (Wire.Bool sibling) in
+             let opts =
+               if replacement_deleted then Cljs_map.assoc opts "replace-empty-target?" (Wire.Bool false)
+               else opts
+             in
+             let opts = match template_blocks with
+               | [] -> opts
+               | _ -> Cljs_map.assoc opts "template-blocks" (Wire.Array template_blocks)
+             in
+             ignore (Outliner_op.apply_ops conn
+               (Wire.Array [ Outliner_op_construct.op_entry "apply-template"
+                  [ Wire.Uuid template_uuid; Wire.Uuid target_uuid; opts ] ])
+               (Wire.kw_map [ "gen-undo-ops?", Wire.Bool false ]));
+           end;
+           None
+       | _ -> invalid "missing-template-or-target-block")
   | "move-blocks", [ ids; target_id; opts ] -> (
       let ids' = replay_entity_id_coll db ids in
       let blocks = List.filter_map (entity_of_wire_ref db) ids' in
-      let sibling =
-        match Wire.get "sibling?" (opts_wire_map opts) with
-        | Some (Wire.Bool b) -> b
-        | _ -> false
-      in
+      let opts = opts_wire_map opts in
+      let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
+      let excluded = lazy (List.fold_left (fun ids (block : entity) ->
+          Int_set.add block.id ids) Int_set.empty blocks) in
       let resolved =
-        (* a move onto a deleted parent gets no page-root fallback — the
-           sibling-mode resolution above already walks surviving left
-           siblings and the deleted sibling's parent; only a sibling
-           target may climb further to the page root *)
-        rebase_resolve_target_and_sibling ~repo db rebase_db_before
+        (* A move onto a deleted parent cannot fall back to the page root. *)
+        rebase_resolve_target_and_sibling ~repo ~opts ~excluded db rebase_db_before
           ~page_root_fallback:sibling target_id sibling
       in
       match (blocks, resolved) with
       | _ :: _, Some (target, sibling') ->
+          let opts =
+            Cljs_map.assoc (Cljs_map.dissoc_list opts placement_metadata_keys) "sibling?" (Wire.Bool sibling')
+          in
           Outliner_core.move_blocks_conn conn blocks target
-            (Outliner_op.insert_opts_of
-               (Cljs_map.assoc (opts_wire_map opts) "sibling?"
-                  (Wire.Bool sibling')))
-            (block_map_wire
-               (Cljs_map.assoc (opts_wire_map opts) "sibling?"
-                  (Wire.Bool sibling')));
+            (Outliner_op.insert_opts_of opts) (block_map_wire opts);
           None
       | _ ->
           invalid_rebase_op (Wire.keyword op) (Wire.Map [ Wire.keyword "args", Wire.Array args ]))
@@ -1271,6 +1244,8 @@ let pending_tx_ids (local_txs : Sync_client_op.local_tx_entry list) =
 (* ---- transact-remote-txs! ---- *)
 
 
+exception Journal_missing_block of string
+
 let transact_remote_txs
     ?(repo : string = "") (conn : conn)
     (remote_txs : Wire.t list) () : (Wire.t list * tx_report option) list =
@@ -1342,7 +1317,9 @@ let transact_remote_txs
                   [ "outliner-op", remote_op
                   ; "error", Printexc.to_string e
                   ; "tx-items", items_dump ];
-                raise e)
+                match e with
+                | Db_transact.Missing_block_ref uuid -> raise (Journal_missing_block uuid)
+                | _ -> raise e)
         in
         let results' =
           match tx_data with
@@ -1397,10 +1374,12 @@ let pending_tx_unresolvable db ~created (items : Wire.t list) : bool =
        | _ -> false)
     items
 
-let replay_pending_entry repo (conn : conn)
+let replay_pending_entry receipts repo (conn : conn)
     (local_tx : Sync_client_op.pending_tx_row) : unit =
   let db = Conn.db conn in
-  match normalize_tx_data_for_rebase local_tx.tx with
+  let unacknowledged = Sync_apply.unacknowledged_items receipts local_tx.tx_id in
+  let items = unacknowledged ~required:[] (tx_items_of local_tx.tx) in
+  match normalize_tx_data_for_rebase (Wire.Array items) with
   | _ :: _ as tx_data ->
       let replay_created = tx_self_created tx_data in
       if pending_tx_unresolvable db ~created:replay_created tx_data then
@@ -1413,34 +1392,45 @@ let replay_pending_entry repo (conn : conn)
           List.map (resolve_temp_id ~replay_created db) tx_data
           |> drop_cycle_parent_edges db
         in
-        ignore
-          (Db_transact.transact conn tx_data
-             [ ( "outliner-op"
-               , match local_tx.outliner_op with
-                 | Some o -> Keyword o
-                 | None -> Nil )
-             ; (* recorded tx-data already carries the original tx's
-                  pipeline effects — skip re-running them *)
-                "db-sync/replayed-tx-data?", Bool true ])
+        let migration_flags =
+          match local_tx.outliner_op with
+          | Some "db-migrate" -> Sync_apply.migration_tx_flags
+          | _ -> []
+        in
+        let tx_meta =
+          [ ( "outliner-op"
+            , match local_tx.outliner_op with
+              | Some op -> Keyword op
+              | None -> Nil )
+          ; "db-sync/replayed-tx-data?", Bool true ]
+          @ migration_flags
+        in
+        ignore (Db_transact.transact conn tx_data tx_meta)
   | [] -> ()
 
 (* Replays the pending queue verbatim, in order. An entry that can't
    land whole on the current base defers — it stays pending and the
    upload-time rebase pass decides whether its ops still produce a tx.
    Nothing here marks entries failed, so a single pass suffices. *)
-let replay_pending_txs repo (conn : conn) : unit =
-  let pending = pending_tx_rows repo () in
+let replay_pending_txs ?receipts ?tx_ids repo (conn : conn) : unit =
+  let pending =
+    match tx_ids with
+    | Some ids -> Sync_client_op.get_pending_tx_rows_in repo ids
+    | None -> pending_tx_rows repo () in
   Sync_state.replayed_pending_count :=
     !Sync_state.replayed_pending_count + List.length pending;
   if pending <> [] then begin
     (* replayed txs must not re-enter the client-ops queue — the flag
        suppresses enqueue for this pass *)
+    let receipts = match receipts with
+      | Some receipts -> receipts
+      | None -> lazy (Sync_client_op.acknowledged_upload_fragments repo) in
     let prev_replay = !Sync_state.pending_replay in
     Sync_state.pending_replay := true;
     (try
        List.iter
          (fun (local_tx : Sync_client_op.pending_tx_row) ->
-            try replay_pending_entry repo conn local_tx
+            try replay_pending_entry receipts repo conn local_tx
             with e ->
               Worker_log.warn "db-sync/pending-replay-deferred"
                 [ "repo", repo
@@ -1455,88 +1445,181 @@ let replay_pending_txs repo (conn : conn) : unit =
   end
 
 
+(* Older outbox rows carry the inserted block's page in the normalized
+   transaction. Match the block UUID because a compound transaction can
+   edit more than one page. Only legacy entries need the index. *)
+let insert_pages_by_uuid items =
+  let pages = Hashtbl.create 8 in
+  List.iter
+    (function
+      | Wire.Array (op :: subject :: attr :: value :: _)
+      | Wire.List (op :: subject :: attr :: value :: _)
+        when op = Wire.keyword "db/add" && attr = Wire.keyword "block/page" ->
+          (match entity_pos_uuid subject, block_uuid_lookup_ref_value value with
+           | Some uuid, Some page -> Hashtbl.replace pages uuid page
+           | _ -> ())
+      | _ -> ())
+    items;
+  pages
+
+let recover_legacy_insert_page pages entry =
+  match Outliner_op.op_of_entry entry with
+  | Some ("insert-blocks", [ blocks; target; opts ])
+    when Wire.get placement_ancestors_key opts = None ->
+      let pages = Lazy.force pages in
+      let page =
+        Wire.as_seq blocks
+        |> List.find_map (fun block ->
+            Option.bind (Option.bind (Wire.get "block/uuid" block) uuid_str_of_wire)
+              (Hashtbl.find_opt pages))
+      in
+      (match page with
+       | Some uuid ->
+           Outliner_op_construct.op_entry "insert-blocks"
+             [ blocks; target
+             ; Cljs_map.assoc opts placement_ancestors_key (Wire.Array [ Wire.Uuid uuid ]) ]
+       | None -> entry)
+  | _ -> entry
+
+let deleted_template_buffer_save ~repo db save apply =
+  match Outliner_op.op_of_entry save, Outliner_op.op_of_entry apply with
+  | Some ("save-block", [ block; _ ]), Some ("apply-template", [ _; target; opts ]) ->
+      replaced_target_deleted ~repo db target opts
+      && Option.bind (Wire.get "block/uuid" block) (tx_item_block_uuid db)
+         = tx_item_block_uuid db target
+  | _ -> false
+
+let exclude_settled_rebase_items db acknowledged remaining resolved =
+  let mutation_key item =
+    let entity = tx_item_entity item in
+    let entity = Option.fold ~none:entity ~some:(fun uuid -> Wire.Uuid uuid)
+        (entity_pos_uuid entity) in
+    let attr = tx_item_attr item in
+    let value =
+      match attr with
+      | Wire.Keyword name when Ldb.many_attr db name -> item_nth item 3
+      | _ -> Wire.Nil in
+    entity, attr, value in
+  (* A previous resolution may already have removed the confirmed
+     datoms. Use the journal receipts to protect those fields again. *)
+  let settled = Hashtbl.create 16 in
+  List.iter (List.iter (fun item -> Hashtbl.replace settled (mutation_key item) ())) acknowledged;
+  List.iter (fun item -> Hashtbl.remove settled (mutation_key item)) remaining;
+  List.filter (fun item -> not (Hashtbl.mem settled (mutation_key item))) resolved
+
 (* upload-time rebase: an entry whose stored .tx can't produce a legal
-   wire tx gets ONE semantic re-derive — re-execute its recorded
+   wire tx gets a semantic re-derive — re-execute its recorded
    outliner ops on a throwaway conn seeded from the freshest local base
    and write the resolved tx back. The display keeps showing the stored
    resolution until the echo lands; this only decides whether the entry
    still produces a tx at all. *)
-let rebase_pending_entry (repo : string) (conn : conn)
+let rebase_pending_entry receipts (repo : string) (conn : conn)
     (local_tx : Sync_client_op.pending_tx_row) : bool =
   match Lazy.force local_tx.forward_outliner_ops with
   | [] -> false
   | forward_ops -> (
       let db = Conn.db conn in
+      let original = tx_items_of local_tx.tx in
+      let settled =
+        lazy (Option.map
+            (fun chunks ->
+               chunks, unacknowledged_items receipts local_tx.tx_id ~required:[] original)
+            (Hashtbl.find_opt (Lazy.force receipts).Sync_client_op.by_parent local_tx.tx_id)) in
+      let subject item = entity_pos_uuid (tx_item_entity item) in
+      let confirmed = Option.map Conn.db (Sync_state.server_conn repo) in
+      (* Confirmed state rules out a live target. Earlier operations in
+         this rebase can still create one on the temporary connection. *)
+      let missing_save_target db op =
+        match Outliner_op.op_of_entry op with
+        | Some ("save-block", [ block; _ ]) ->
+            (match Option.bind (Wire.get "block/uuid" block) entity_pos_uuid with
+             | Some uuid when Outliner_op.entity_of_uuid db uuid = None
+                 && Option.exists (fun confirmed ->
+                     Outliner_op.entity_of_uuid confirmed uuid = None) confirmed -> Some uuid
+             | _ -> None)
+        | _ -> None in
       let temp_conn =
         Datascript.conn_from_db { db with storage_ref = None }
       in
       let reports = ref [] in
-      let invalid_op = ref false in
+      let skipped_saves = ref [] in
+      let replayed_ops = ref [] in
       let lid =
         Datascript.listen temp_conn "upload-rebase-collect"
           (fun r -> reports := r :: !reports)
       in
-      (try
+      let replay_succeeded =
+        try
          Db_tx.with_temp_conn_cleanup temp_conn lid (fun () ->
              let ops =
                Outliner_op_construct.canonicalize_insert_ops
-                 (Conn.db temp_conn)
-                 (tx_items_of local_tx.tx)
-                 forward_ops
+                 (Conn.db temp_conn) original forward_ops
+               |> List.map (recover_legacy_insert_page (lazy (insert_pages_by_uuid original)))
              in
-             List.iter
-               (fun op ->
-                  ignore
-                    (replay_canonical_outliner_op temp_conn op ~repo
-                       (Sync_state.rebase_base_db repo)))
-               ops)
-       with e ->
-         (match e with
-          | e when expected_stale_rebase_error e ->
-              (* Keep the original payload for the strict upload pass
-                 to mark failed; independent entries can still upload. *)
-              invalid_op := true
-          | _ -> raise e));
-      if !invalid_op then false
-      else (
-      let datoms =
-        List.concat_map
-          (fun (r : tx_report) -> r.tx_data)
-          (List.rev !reports)
+             let rec replay = function
+               | [] -> ()
+               | op :: rest ->
+                   (match missing_save_target (Conn.db temp_conn) op, rest with
+                    | Some uuid, _ -> skipped_saves := (uuid, op) :: !skipped_saves
+                    | None, apply :: _ when deleted_template_buffer_save ~repo (Conn.db temp_conn) op apply ->
+                        (* The buffer save belongs to the deleted target.
+                           The template can still place independent copies. *)
+                        ()
+                    | None, _ ->
+                        let before = !reports in
+                        ignore (replay_canonical_outliner_op temp_conn op ~repo
+                                  (Sync_state.rebase_base_db repo));
+                        if !reports != before then replayed_ops := op :: !replayed_ops);
+                   replay rest
+             in
+             replay ops);
+         true
+        with e when expected_stale_rebase_error e ->
+          (* Keep the original payload for the strict upload pass
+             to mark failed; independent entries can still upload. *)
+          false
       in
-      match datoms with
-      | [] ->
-          (* the op replayed cleanly but produced no datoms — the
-             target state already holds on the new base (e.g. a move
-             already satisfied). The stored tx still carries the stale
-             resolution; empty it so the entry drops benignly instead
-             of shipping dangling refs *)
-          (try
-             Sync_client_op.update_local_tx_resolved repo local_tx.tx_id
-               (Wire.Array []);
-             true
-           with e ->
-             Worker_log.warn "db-sync/upload-rebase-failed"
-               [ "repo", repo; "tx-id", local_tx.tx_id
-               ; "error", Printexc.to_string e ];
-             false)
-      | _ ->
-          let resolved =
-            normalize_tx_data (Conn.db temp_conn) db datoms
-          in
-          (try
-             Sync_client_op.update_local_tx_resolved repo local_tx.tx_id
-               (Wire.Array resolved);
-             true
-           with e ->
-             Worker_log.warn "db-sync/upload-rebase-failed"
-               [ "repo", repo; "tx-id", local_tx.tx_id
-               ; "error", Printexc.to_string e ];
-             false)))
+      if not replay_succeeded then false
+      else
+        let datoms =
+          List.concat_map (fun (r : tx_report) -> r.tx_data) (List.rev !reports) in
+        let resolved = normalize_tx_data (Conn.db temp_conn) db datoms in
+        let resolved =
+          match resolved with
+          | [] -> []
+          | _ ->
+              (match Lazy.force settled with
+               | Some (chunks, remaining) ->
+                   exclude_settled_rebase_items db chunks remaining resolved
+               | None -> resolved) in
+        let failed_items, failed_ops =
+          match !skipped_saves with
+          | [] -> [], []
+          | saves ->
+              let skipped = List.fold_left (fun ids (id, _) -> SSet.add id ids) SSet.empty saves in
+              let pending = Option.fold ~none:original ~some:snd (Lazy.force settled) in
+              let failed, content = List.fold_left (fun (ids, items) item ->
+                  match subject item with
+                  | Some id when SSet.mem id skipped
+                      && tx_item_attr item <> Wire.keyword "block/updated-at" ->
+                      SSet.add id ids, item :: items
+                  | _ -> ids, items) (SSet.empty, []) pending in
+              List.rev content, List.filter_map (fun (id, op) ->
+                  if SSet.mem id failed then Some op else None) (List.rev saves) in
+        match resolved, failed_items with
+        | [], _ :: _ -> false
+        | _ ->
+            try
+              Sync_client_op.update_local_tx_resolved ~failed_saves:(failed_items, failed_ops)
+                ~rebase_ops:(List.rev !replayed_ops)
+                repo local_tx.tx_id (Wire.Array resolved);
+              true
+            with e ->
+              Worker_log.warn "db-sync/upload-rebase-failed"
+                [ "repo", repo; "tx-id", local_tx.tx_id; "error", Printexc.to_string e ];
+              false)
 
-let () =
-  Sync_apply.rebase_pending_entry_fn :=
-    (fun repo conn entry -> rebase_pending_entry repo conn entry)
+let () = Sync_apply.rebase_pending_entry_fn := rebase_pending_entry
 
 (* Display conns read shared index pages through each PSet's own
    set_storage (a read path independent of db.storage_ref), so the db's
@@ -1632,7 +1715,7 @@ let projection_changes (display : db) (projection : db)
 
 (* Build the confirmed base plus pending overlay off-screen. Journal echoes
    that already match the display must not rebind eids or publish stale titles. *)
-let rebuild_display ?changed_items repo ~(jump_tx_data : datom list) : unit =
+let rebuild_display ?changed_items ?receipts repo ~(jump_tx_data : datom list) : unit =
   match Sync_state.server_conn repo, Worker_state.datascript_conn repo with
   | Some server_conn, Some display_conn ->
       let db_before = Conn.db display_conn in
@@ -1641,7 +1724,7 @@ let rebuild_display ?changed_items repo ~(jump_tx_data : datom list) : unit =
       let lid = Datascript.listen projection "pending-replay-collect"
           (fun r -> replay_reports := r :: !replay_reports) in
       Db_tx.with_temp_conn_cleanup projection lid
-        (fun () -> replay_pending_txs repo projection);
+        (fun () -> replay_pending_txs ?receipts repo projection);
       let db_after = Conn.db projection in
       let unchanged, projection_delta = match changed_items with
         | Some items -> projection_changes db_before db_after items
@@ -2199,10 +2282,9 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
    storage-less display projection replaying the pending queue forward.
    The commit listener moves to the display conn — server-conn transacts
    drive checksum and the synthesized jump report explicitly.
-   ~unapply_pending:false is for the initial-upload split: there the
-   snapshot must carry the pending content (clear_pending_txs confirms
-   it into the server conn afterwards), so the forward datoms stay. *)
-let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
+   ~unapply_pending:false is for the initial-upload split: the snapshot
+   includes the current pending content, so those forward datoms stay. *)
+let split_off_server_if_remote ?(unapply_pending = true) ?(listen = true) repo : unit =
   match Worker_state.datascript_conn repo with
   | None -> ()
   | Some conn ->
@@ -2212,6 +2294,13 @@ let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
       if Sync_state.server_conn repo = None
          && Ldb.get_key_value db "logseq.kv/graph-remote?"
             = Some (Bool true)
+         && not
+              (Option.exists
+                 (fun pending ->
+                    match pending.Sync_client_op.phase with
+                    | Creating { mode = Snapshot; _ } -> true
+                    | _ -> false)
+                 (Sync_client_op.snapshot_publication repo))
       then begin
         (* the pipeline-updates listener maintains new-db-graph-refs on
            the UI-visible conn (CLI path attaches it at init) — move it
@@ -2230,7 +2319,7 @@ let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
            if unapply_pending then unapply_persisted_pending_txs repo conn;
            let display = display_conn_from_server (Conn.db conn) in
            Worker_state.set_datascript_conn repo display;
-           Db_listener.listen_db_changes repo display;
+           if listen then Db_listener.listen_db_changes repo display;
            if had_pipeline then Outliner_db_pipeline.add_listener display;
            replay_pending_txs repo display
          with exn ->
@@ -2244,15 +2333,6 @@ let split_off_server_if_remote ?(unapply_pending = true) repo : unit =
            if had_pipeline then Outliner_db_pipeline.add_listener conn;
            raise exn)
       end
-
-
-let clear_pending_txs repo : int =
-  let ids = Sync_client_op.get_pending_local_tx_ids repo () in
-  (* snapshot upload already carried this content to the server, and the
-     server conn is the snapshot's own image — split_off kept the
-     forward datoms for it — so un-pending is pure queue bookkeeping,
-     no locally-derived confirm write *)
-  mark_pending_txs_false repo ids
 
 
 (* ---- conflicts ---- *)
@@ -2284,29 +2364,40 @@ let tx_entity_uuid (db : db) (temp_id_uuid : (string, string) Hashtbl.t)
       | None -> tx_item_block_uuid db e)
   | _ -> tx_item_block_uuid db e
 
-let local_conflict_block_uuids (db : db)
+let local_conflict_block_uuids receipts (db : db)
     (local_txs : Sync_client_op.pending_tx_row list) : SSet.t =
+  let temp_ids = Hashtbl.create 0 in
   List.fold_left
     (fun acc (t : Sync_client_op.pending_tx_row) ->
        tx_items_of t.tx
+       |> Sync_apply.unacknowledged_items receipts t.tx_id ~required:[]
        |> List.fold_left
             (fun acc2 item ->
                match tx_item_components item with
                | Some (_, e, _, _) -> (
-                   match tx_entity_uuid db (Hashtbl.create 0) e with
+                   match tx_entity_uuid db temp_ids e with
                    | Some u -> SSet.add u acc2
                    | None -> acc2)
                | None -> acc2)
             acc)
     SSet.empty local_txs
 
-let remote_sync_conflicts (db : db)
+let remote_sync_conflicts receipts ~confirmed_ids (db : db)
     (local_txs : Sync_client_op.pending_tx_row list) (remote_txs : Wire.t list)
     : (string * string * string * int) list =
-  let local_uuids = local_conflict_block_uuids db local_txs in
+  let unconfirmed = List.filter
+      (fun (row : Sync_client_op.pending_tx_row) -> not (SSet.mem row.tx_id confirmed_ids))
+      local_txs in
+  let local_uuids = local_conflict_block_uuids receipts db unconfirmed in
   if SSet.is_empty local_uuids then []
   else
+    let fragment_ids = (Lazy.force receipts).Sync_client_op.fragment_ids in
     remote_txs
+    |> List.filter (fun row ->
+           match Wire.get "tx-id" row with
+           | Some (Wire.Uuid id | Wire.String id) ->
+               not (SSet.mem id confirmed_ids || SSet.mem id fragment_ids)
+           | _ -> true)
     |> List.concat_map (fun remote_tx ->
            let t =
              match Wire.get "t" remote_tx with
@@ -2323,35 +2414,22 @@ let remote_sync_conflicts (db : db)
            List.filter_map
              (fun item ->
                 match tx_item_components item with
-                | Some (op, e, a, v) when op = "db/add" -> (
-                    match v with
-                    | Wire.String _ -> (
-                        match tx_entity_uuid db temp_id_uuid e with
-                        | Some block_uuid
-                          when SSet.mem block_uuid local_uuids -> (
-                            let current =
-                              match
-                                Datascript.entity db
-                                  (Lookup_ref ("block/uuid", Uuid block_uuid))
-                              with
-                              | Some ent -> (
-                                  match Datascript.entity_attr ent a with
-                                  | Some (One_value value) ->
-                                      Ds_wire.transit_of_value value
-                                  | _ -> Wire.Nil)
-                              | None -> Wire.Nil
-                            in
-                            if current <> v then
-                              Some (block_uuid, a,
-                                    (match v with Wire.String s -> s | _ -> ""),
-                                    t)
-                            else None)
-                        | _ -> None)
-                    | _ -> None)
+                | Some ("db/add", e, attr, Wire.String value) ->
+                    (match tx_entity_uuid db temp_id_uuid e with
+                     | Some block_uuid when SSet.mem block_uuid local_uuids ->
+                         Some (block_uuid, attr, value, t)
+                     | _ -> None)
                 | _ -> None)
              tx_data)
-    (* cljs distinct — first-occurrence order *)
-    |> Sync_state.distinct_by Fun.id
+    (* A newer foreign value replaces the earlier candidate. If it
+       matches the visible title, clear any conflict from a prior page. *)
+    |> List.rev
+    |> Sync_state.distinct_by (fun (uuid, attr, _, _) -> uuid, attr)
+    |> List.rev_map (fun (uuid, attr, value, t) ->
+           let current = Option.bind
+               (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid)))
+               (fun entity -> Ldb.string_value entity attr) in
+           uuid, attr, (if current = Some value then "" else value), t)
 
 let broadcast_sync_conflicts repo conflicts : unit =
   (* cljs (distinct (map :block-uuid conflicts)) — first-occurrence order *)
@@ -2411,40 +2489,82 @@ let report_apply_remote_txs_error (_error : exn) has_local_changes remote_count
 let eager_remote_asset_download_owner () : bool =
   Sync_util.cli_node_owner () || Runtime_env.electron_owner ()
 
-let download_missing_remote_assets_for_owner repo
-    (client : Sync_state.client) (remote_tx_data : datom list)
-    : unit Db_worker_effect.t =
+(* resolve a tx-item subject to a display eid: bare uuid strings and
+   [:block/uuid u] lookup-refs seek :block/uuid; int eids pass through *)
+let subject_eid_of_item (db : db) (e : Wire.t) : int option =
+  match e with
+  | Wire.Int i when i > 0 -> Some i
+  | Wire.Int64 i -> Some (Datascript.Util.int64_to_int_exn "eid" i)
+  | _ -> Option.bind (entity_pos_uuid e) (Db_view.uuid_to_eid db)
+
+let remote_asset_downloads_for_owner repo (client : Sync_state.client)
+    (results : (Wire.t list * tx_report option) list) (recovered : Wire.t list) =
   match client.graph_id with
   | Some graph_id when eager_remote_asset_download_owner () -> (
       match Worker_state.datascript_conn repo with
       | Some conn ->
-          let candidates =
-            Sync_assets.remote_asset_download_candidates_in_tx
-              (Conn.db conn) remote_tx_data
+          let db = Conn.db conn in
+          let recovered_eids =
+            List.concat_map
+              (fun row ->
+                 tx_items_of (Option.get (Wire.get "tx-data" row))
+                 |> List.filter_map (fun item ->
+                     if tx_item_add item
+                        && tx_item_attr item = Wire.keyword "logseq.property.asset/remote-metadata"
+                     then subject_eid_of_item db (tx_item_entity item)
+                     else None))
+              recovered
           in
-          (match candidates with
-           | [] -> Db_worker_effect.pure ()
-           | _ ->
-               Db_worker_effect.map
-                 (fun _ -> ())
-                 (Sync_assets.download_remote_assets_if_missing repo graph_id
-                    candidates))
-      | None -> Db_worker_effect.pure ())
-  | _ -> Db_worker_effect.pure ()
+          let candidates =
+            List.concat_map (function
+              | _, Some report -> Sync_assets.remote_asset_download_candidates_in_tx db report.tx_data
+              | _, None -> []) results
+            @ Sync_assets.remote_asset_download_candidates_for_eids db recovered_eids
+            |> Sync_assets.distinct
+          in
+          if candidates = [] then None else Some (graph_id, candidates)
+      | None -> None)
+  | _ -> None
 
-let finish_apply_remote_txs repo (client : Sync_state.client)
-    (remote_tx_data : Wire.t list) (remote_asset_tx_data : datom list)
-    : unit Db_worker_effect.t =
-  client.inflight := [];
+let finish_apply_remote_txs ~is_current repo (client : Sync_state.client)
+    title_items asset_downloads : unit Db_worker_effect.t =
   Db_worker_effect.catch
-    (rehydrate_large_titles repo ~tx_data:(Some remote_tx_data)
-       ~graph_id:client.graph_id)
+    (if title_items = [] then Db_worker_effect.pure ()
+     else rehydrate_large_titles ~is_current repo ~tx_data:(Some title_items)
+            ~graph_id:client.graph_id)
     (fun error ->
        Worker_log.error "db-sync/large-title-rehydrate-failed"
          [ "repo", repo; "error", Printexc.to_string error ];
        Db_worker_effect.pure ())
   >>= fun () ->
-  download_missing_remote_assets_for_owner repo client remote_asset_tx_data
+  match asset_downloads with
+  | Some (graph_id, candidates) when Sync_state.with_graph_access is_current ->
+      Db_worker_effect.map (fun _ -> ())
+        (Sync_assets.download_remote_assets_if_missing repo graph_id candidates)
+  | _ -> Db_worker_effect.pure ()
+
+let enqueue_journal_enrichment repo (client : Sync_state.client) run =
+  Sync_state.enqueue_catching client.asset_queue run ~on_error:(fun error ->
+      Worker_log.error "db-sync/journal-asset-download-failed"
+        [ "repo", repo; "error", Printexc.to_string error ];
+      Db_worker_effect.pure ())
+
+let resume_journal_titles repo (client : Sync_state.client) =
+  match client.graph_id, Sync_state.confirmed_conn repo with
+  | Some _, Some confirmed ->
+      let generation = !(client.conn_gen) in
+      let is_current () =
+        !(client.conn_gen) = generation
+        && Option.exists (( == ) confirmed) (Sync_state.confirmed_conn repo)
+      in
+      (* A prior connection can cover a row before its title arrives. Its
+         confirmed object remains enough to resume the download on hello. *)
+      enqueue_journal_enrichment repo client (fun () ->
+          Sync_state.with_graph_access (fun () ->
+              if is_current () then
+                rehydrate_large_titles ~is_current repo ~tx_data:None ~graph_id:client.graph_id
+              else Db_worker_effect.pure ()))
+  | _ -> ()
 
 (* A journal batch whose rows are all own echoes carrying exactly the
    stored pending facts leaves the display projection already equal to
@@ -2492,14 +2612,6 @@ let fact_key_set (db : db) (items : Wire.t list) : Sync_state.SSet.t option =
       | _ -> None)
     (Some Sync_state.SSet.empty) items
 
-(* resolve a tx-item subject to a display eid: bare uuid strings and
-   [:block/uuid u] lookup-refs seek :block/uuid; int eids pass through *)
-let subject_eid_of_item (db : db) (e : Wire.t) : int option =
-  match e with
-  | Wire.Int i when i > 0 -> Some i
-  | Wire.Int64 i -> Some (Datascript.Util.int64_to_int_exn "eid" i)
-  | _ -> Option.bind (entity_pos_uuid e) (Db_view.uuid_to_eid db)
-
 (* the journaled facts must already sit on the display: a pending entry
    deferred during an earlier replay stays queued while its facts are
    absent, so row-shape equality alone can't prove the overlay is up.
@@ -2533,31 +2645,18 @@ let fact_reflected_on_display (display_db : db) (item : Wire.t) : bool =
       | None -> not (tx_item_add item))
   | _ -> false
 
-(* true when every journaled row in remote_txs is an own echo whose items
-   are fact-identical to the stored pending entry, and every overlay
-   dropped since the last rebuild was verified by such an echo. Stored
-   items key against the display db (their int eids live there),
-   journaled items against the server db.
-
-   A tx-id is only confirmable while its overlay still sits on the
-   display: pending entries and ack-discarded overlays qualify; anything
-   else — foreign txs, failed entries whose overlay was already dropped,
-   retransmitted echoes of long-confirmed txs — forces the rebuild path. *)
-let verbatim_confirm_batch repo ~(server_db : db) ~(display_db : db)
+(* Every row must echo the same facts as a pending entry. Stored items use
+   the display db's entity IDs and journaled items use the server db's IDs. *)
+let verbatim_confirm_batch ~(server_db : db) ~(display_db : db)
     ~(local_txs : Sync_client_op.pending_tx_row list)
-    ~(pending_ids : Sync_state.SSet.t) ~(discarded_ids : string list)
-    ~(removed_ids : Sync_state.SSet.t)
+    ~(pending_ids : Sync_state.SSet.t)
     (remote_txs : Wire.t list) : bool =
-  let discarded = Sync_state.SSet.of_list discarded_ids in
-  let confirmable id =
-    Sync_state.SSet.mem id pending_ids || Sync_state.SSet.mem id discarded
-  in
   let journaled : (string, Wire.t list) Hashtbl.t = Hashtbl.create 8 in
   let foreign =
     List.exists
       (fun tx ->
         match Wire.get "tx-id" tx with
-        | Some (Wire.Uuid id | Wire.String id) when confirmable id ->
+        | Some (Wire.Uuid id | Wire.String id) when Sync_state.SSet.mem id pending_ids ->
             let items =
               tx_items_of
                 (Option.value (Wire.get "tx-data" tx)
@@ -2573,27 +2672,12 @@ let verbatim_confirm_batch repo ~(server_db : db) ~(display_db : db)
   if foreign then false
   else
     let stored_items tx_id =
-      match
-        List.find_opt
+      Option.map (fun (r : Sync_client_op.pending_tx_row) -> tx_items_of r.tx)
+        (List.find_opt
           (fun (r : Sync_client_op.pending_tx_row) -> r.tx_id = tx_id)
-          local_txs
-      with
-      | Some r -> Some (tx_items_of r.tx)
-      | None -> (
-          match Sync_client_op.get_local_tx_entry repo tx_id with
-          | Some e -> Some (tx_items_of e.tx)
-          | None -> None)
+          local_txs)
     in
-    (* every overlay removed since the last rebuild must have its echo
-       verified in this batch — an unverified drop means the projection
-       may still carry state the server never confirmed *)
-    let removed_verified =
-      Sync_state.SSet.fold
-        (fun id acc -> acc && Hashtbl.mem journaled id)
-        removed_ids true
-    in
-    removed_verified
-    && Hashtbl.fold
+    Hashtbl.fold
          (fun id items acc ->
            acc
            && List.for_all (fact_reflected_on_display display_db) items
@@ -2610,12 +2694,87 @@ let verbatim_confirm_batch repo ~(server_db : db) ~(display_db : db)
            | None -> false)
          journaled true
 
+type journal_window =
+  { store : Sqlite.db
+  ; graph_id : string
+  ; generation : string
+  ; applied : int
+  ; last : int
+  }
+
+type journal_target =
+  { conn : conn option
+  ; window : journal_window option
+  ; through : int
+  ; connection_generation : int
+  }
+
+let graph_journal repo (client : Sync_state.client) =
+  match Worker_state.sqlite_conn repo, client.graph_id, Sync_state.confirmed_conn repo with
+  | Some store, Some graph_id, Some conn when Option.is_some (Conn.db conn).storage_ref ->
+      Some (store, graph_id, Sync_client_op.journal_generation repo)
+  | _ -> None
+
+let recover_journal_cursor repo client =
+  match graph_journal repo client with
+  | None -> ()
+  | Some (store, graph_id, generation) ->
+      (match Sync_client_op.get_local_tx repo with
+       | None -> ()
+       | Some processed ->
+           let applied =
+             Sync_journal_store.ensure_durable_checkpoint
+               store ~graph_id ~generation ~baseline:processed
+           in
+           if applied < processed then begin
+             Sync_client_op.rewind_local_tx repo ~applied;
+             Worker_log.warn "db-sync/journal-graph-rollback"
+               [ "repo", repo; "processed", string_of_int processed; "applied", string_of_int applied ]
+           end)
+
+let journal_target repo (client : Sync_state.client) ~first ~last =
+  let window =
+    match graph_journal repo client with
+    | Some (store, graph_id, generation) ->
+        let applied =
+          Sync_journal_store.ensure_durable_checkpoint store ~graph_id ~generation ~baseline:first
+        in
+        Some { store; graph_id; generation; applied; last }
+    | None -> None
+  in
+  { conn = Sync_state.confirmed_conn repo
+  ; window
+  ; through = last
+  ; connection_generation = !(client.conn_gen)
+  }
+
+let journal_target_is_current repo (client : Sync_state.client) target =
+  !(client.conn_gen) = target.connection_generation
+  && (match target.conn, Sync_state.confirmed_conn repo with
+      | Some initial, Some current when initial == current ->
+          Option.for_all (fun window -> Sync_client_op.journal_generation repo = window.generation)
+            target.window
+      | None, None -> true
+      | _ -> false)
+
+let split_applied_journal journal remote_txs =
+  match journal with
+  | Some window ->
+      let rec split recovered = function
+        | row :: rest as rows -> (
+            match Wire.get "t" row with
+            | Some (Wire.Int t) when t <= window.applied -> split (row :: recovered) rest
+            | _ -> List.rev recovered, rows)
+        | [] -> List.rev recovered, []
+      in
+      split [] remote_txs
+  | None -> [], remote_txs
+
 (* Remote txs land on the server conn only; the display projection is
    then rebuilt from confirmed state with the pending queue replayed
    forward. No reverse step — nothing local ever enters the base. *)
-let apply_remote_txs_once repo (client : Sync_state.client)
-    (remote_txs : Wire.t list)
-    : (Wire.t list * tx_report option) list =
+let apply_remote_txs_once ?journal ~prune_receipts repo
+    (remote_txs : Wire.t list) =
   match Worker_state.datascript_conn repo with
   | None ->
       Sync_util.fail_fast "db-sync/missing-db"
@@ -2629,14 +2788,15 @@ let apply_remote_txs_once repo (client : Sync_state.client)
       let local_txs = pending_tx_rows repo () in
       let pending_ids = Sync_state.SSet.of_list
           (List.map (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id) local_txs) in
-      let confirmed_ids =
-        List.filter_map (fun tx ->
+      let journal_ids =
+        List.fold_left (fun ids tx ->
             match Wire.get "tx-id" tx with
-            | Some (Wire.Uuid id | Wire.String id) when Sync_state.SSet.mem id pending_ids -> Some id
-            | _ -> None) remote_txs
-        |> List.sort_uniq String.compare
+            | Some (Wire.Uuid id | Wire.String id) -> Sync_state.SSet.add id ids
+            | _ -> ids) Sync_state.SSet.empty remote_txs
       in
-      let db_migrate = remote_txs_db_migrate remote_txs in
+      let confirmed_ids = Sync_state.SSet.inter pending_ids journal_ids in
+      let recovered, graph_rows = split_applied_journal journal remote_txs in
+      let db_migrate = remote_txs_db_migrate graph_rows in
       let tx_meta =
         [ "rtc-tx?", Bool true ]
         @ (if local_txs <> []
@@ -2645,95 +2805,97 @@ let apply_remote_txs_once repo (client : Sync_state.client)
         @ (if db_migrate then
              [ "db-migrate?", Bool true
              ; "outliner-op", Keyword "db-migrate"
-             ; "skip-validate-db?", Bool true ]
+             ; "transact-remote?", Bool true ]
            else [])
       in
       let remote_tx_results = ref [] in
       try
-        let conflicts =
-          remote_sync_conflicts (Conn.db display_conn) local_txs remote_txs
+        let display_before = Conn.db display_conn in
+        let confirmed_before = Conn.db conn in
+        Sync_state.set_rebase_base_db repo display_before;
+        let parent_uuid db uuid =
+          Option.bind (Outliner_op.entity_of_uuid db uuid) (fun block ->
+              Option.bind (Ldb.ref_ent block "block/parent") (fun parent ->
+                  match Ldb.value parent "block/uuid" with
+                  | Some (Uuid parent_uuid) -> Some parent_uuid
+                  | _ -> None))
         in
+        let deleted_uuid = function
+          | Wire.Array [ op; eid ] | Wire.List [ op; eid ]
+            when op = Wire.keyword "db/retractEntity"
+                 || op = Wire.keyword "db.fn/retractEntity" ->
+              tx_item_block_uuid confirmed_before eid
+          | item -> tx_item_retract_entity_block_uuid item
+        in
+        (* The pending overlay can already hide a block that the server
+           only deletes in this echo. Keep its confirmed parent in that
+           case so a later pending insert can still climb the chain. *)
+        List.iter
+          (fun remote_tx ->
+             match Wire.get "tx-data" remote_tx with
+             | None -> ()
+             | Some items ->
+                 List.iter
+                   (fun item ->
+                      match deleted_uuid item with
+                      | None -> ()
+                      | Some uuid ->
+                          let parent =
+                            match parent_uuid display_before uuid with
+                            | Some _ as parent -> parent
+                            | None -> parent_uuid confirmed_before uuid
+                          in
+                          Option.iter
+                            (fun parent_uuid ->
+                               Sync_state.add_remote_deleted_parent repo
+                                 ~uuid ~parent_uuid)
+                            parent)
+                   (tx_items_of items))
+          remote_txs;
+
+        let apply_graph_rows () =
+          batch_transact_with_temp_conn conn tx_meta
+            (fun c ->
+               remote_tx_results :=
+                 transact_remote_txs ~repo c graph_rows ())
+            ()
+        in
+        let tx_report =
+          match journal with
+          | None -> apply_graph_rows ()
+          | Some _ when graph_rows = [] -> None
+          | Some { store; graph_id; generation; last; _ } ->
+              Sync_journal_store.commit_window store ~graph_id ~generation ~t:last apply_graph_rows
+        in
+        let through, journal_receipts =
+          List.fold_left
+            (fun (through, receipts) row ->
+               match Wire.get "t" row with
+               | Some (Wire.Int t) ->
+                   let receipts =
+                     match Wire.get "tx-id" row with
+                     | Some (Wire.Uuid id | Wire.String id) -> (id, t) :: receipts
+                     | _ -> receipts
+                   in
+                   (max through t, receipts)
+               | _ -> through, receipts)
+            (0, []) remote_txs
+        in
+        if local_txs <> [] && through > 0 then
+          Sync_client_op.confirm_upload_fragments ~prune:prune_receipts repo ~through journal_receipts;
+        let receipts = lazy (
+            let through = if through > 0 then Some through else None in
+            Sync_client_op.acknowledged_upload_fragments ?through repo) in
+        (* Conflict detection and replay use the same covered fragments.
+           Detect before settlement removes the IDs of our fragment echoes. *)
+        let conflicts = remote_sync_conflicts receipts ~confirmed_ids display_before local_txs remote_txs in
         if conflicts <> [] then begin
           Sync_client_op.add_sync_conflicts repo conflicts;
           broadcast_sync_conflicts repo conflicts
         end;
-
-        (* the pre-apply view still carries ancestors a pending op's
-           target pointed at before this batch's remote deletes land —
-           the upload-time rebase climbs it (and the per-uuid parent
-           chain recorded alongside) *)
-        Sync_state.set_rebase_base_db repo (Conn.db display_conn);
-        List.iter
-          (fun remote_tx ->
-             (match Wire.get "tx-data" remote_tx with
-              | Some xs ->
-                  List.iter
-                    (fun item ->
-                       match item with
-                       | Wire.Array (op :: e :: _)
-                       | Wire.List (op :: e :: _)
-                         when op = Wire.keyword "db/retractEntity"
-                              || op = Wire.keyword "db.fn/retractEntity" ->
-                           (match tx_item_block_uuid (Conn.db display_conn) e with
-                            | Some u -> (
-                                match
-                                  Datascript.entity (Conn.db display_conn)
-                                    (Datascript.Lookup_ref
-                                       ("block/uuid", Datascript.Uuid u))
-                                with
-                                | Some ent -> (
-                                    match
-                                      Datascript.entity_attr ent
-                                        "block/parent"
-                                    with
-                                    | Some (Datascript.One_entity pe) -> (
-                                        match
-                                          Option.bind pe.db_id (fun r ->
-                                               try
-                                                 Datascript.entity
-                                                   (Conn.db display_conn) r
-                                               with _ -> None)
-                                        with
-                                        | Some parent -> (
-                                            match
-                                              Datascript.entity_attr parent
-                                                "block/uuid"
-                                            with
-                                            | Some (Datascript.One_value
-                                                      (Datascript.Uuid pu)) ->
-                                                Sync_state
-                                                .add_remote_deleted_parent
-                                                  repo ~uuid:u
-                                                  ~parent_uuid:pu
-                                            | _ -> ())
-                                        | None -> ())
-                                    | _ -> ())
-                                | None -> ())
-                            | None -> ())
-                       | _ -> ())
-                    (tx_items_of xs)
-              | None -> ()))
-          remote_txs;
-
-        let tx_report =
-          batch_transact_with_temp_conn conn tx_meta
-            (fun c ->
-               remote_tx_results :=
-                 transact_remote_txs ~repo c remote_txs ())
-            ()
-        in
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
-        ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo confirmed_ids);
-        (* Include overlays removed by ACK/reject as well as surviving
-           pending rows: an empty/sanitized journal can omit their entities. *)
-        let removed_ids = List.fold_left
-            (fun acc tx ->
-               match Wire.get "tx-id" tx with
-               | Some (Wire.Uuid id | Wire.String id) -> id :: acc
-               | _ -> acc)
-            !(client.discarded_overlay_tx_ids) remote_txs
-          |> Sync_state.SSet.of_list in
+        ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo (Sync_state.SSet.elements confirmed_ids));
         let jump_tx_data =
           match tx_report with
           | Some r -> r.tx_data
@@ -2741,16 +2903,14 @@ let apply_remote_txs_once repo (client : Sync_state.client)
         in
         (match Sync_state.server_conn repo with
          | Some server_conn
-           when verbatim_confirm_batch repo ~server_db:(Conn.db server_conn)
+           when verbatim_confirm_batch ~server_db:(Conn.db server_conn)
                   ~display_db:(Conn.db display_conn) ~local_txs ~pending_ids
-                  ~discarded_ids:!(client.discarded_overlay_tx_ids)
-                  ~removed_ids remote_txs ->
+                  remote_txs ->
              (* every journaled row is a verbatim own echo: the display
                 already holds server-state ⊕ pending-overlay — rebuilding
                 would emit an empty delta after an O(pending) replay per
                 echo (quadratic under typing bursts). Skip the replay;
                 the dup-order fix pass still runs on the display conn. *)
-             client.discarded_overlay_tx_ids := [];
              fix_tx repo display_conn ~jump_tx_data (sync_fix_tx_meta ())
          | _ ->
              let removed_items = Sync_state.SSet.fold
@@ -2758,7 +2918,7 @@ let apply_remote_txs_once repo (client : Sync_state.client)
                     match Sync_client_op.get_local_tx_entry repo id with
                     | Some row -> List.rev_append (tx_items_of row.tx) acc
                     | None -> acc)
-                 removed_ids [] in
+                 journal_ids [] in
              let changed_items =
                List.fold_left
                  (fun acc tx -> List.rev_append
@@ -2768,9 +2928,8 @@ let apply_remote_txs_once repo (client : Sync_state.client)
                  (fun acc (row : Sync_client_op.pending_tx_row) ->
                     List.rev_append (tx_items_of row.tx) acc) items local_txs
              in
-             rebuild_display ~changed_items repo ~jump_tx_data;
-             client.discarded_overlay_tx_ids := []);
-        !remote_tx_results
+             rebuild_display ~changed_items ~receipts repo ~jump_tx_data);
+        !remote_tx_results, recovered
       with e ->
         Worker_log.error "db-sync/apply-remote-txs-inner-error"
           [ "repo", repo; "error", Printexc.to_string e ];
@@ -2780,15 +2939,9 @@ let apply_remote_txs_once repo (client : Sync_state.client)
         raise e)
 
 
-let apply_remote_txs repo (client : Sync_state.client)
+let apply_remote_txs ?journal ?(prune_receipts = true) repo (client : Sync_state.client)
     (remote_txs : Wire.t list) : unit Db_worker_effect.t =
-  let remote_tx_data =
-    List.concat_map
-      (fun tx ->
-         tx_items_of
-           (Option.value (Wire.get "tx-data" tx) ~default:(Wire.Array [])))
-      remote_txs
-  in
+  let is_current () = Option.for_all (journal_target_is_current repo client) journal in
   (* bind (pure ()) defers the synchronous apply body into the task so a
      raise becomes a Rejected task the catch can report — a plain
      argument would be evaluated eagerly and escape before catch is
@@ -2797,7 +2950,15 @@ let apply_remote_txs repo (client : Sync_state.client)
     (Db_worker_effect.bind (Db_worker_effect.pure ()) (fun () ->
          Db_worker_effect.pure
            (Sync_state.with_graph_access (fun () ->
-                apply_remote_txs_once repo client remote_txs))))
+                if not (is_current ()) then None
+                else begin
+                  let window = Option.bind journal (fun target -> target.window) in
+                  let result = apply_remote_txs_once ?journal:window ~prune_receipts repo remote_txs in
+                  (* Asset hydration can await network IO while a snapshot
+                     installs a new graph. Persist coverage before yielding. *)
+                  Option.iter (fun target -> Sync_client_op.update_local_tx repo target.through) journal;
+                  Some result
+                end))))
     (fun error ->
        let local_txs = pending_tx_rows repo () in
        Worker_log.error "db-sync/apply-remote-txs-failed"
@@ -2809,14 +2970,39 @@ let apply_remote_txs repo (client : Sync_state.client)
        report_apply_remote_txs_error error (local_txs <> [])
          (List.length remote_txs) (List.length local_txs);
        Db_worker_effect.error error)
-  >>= fun remote_tx_results ->
-  let remote_asset_tx_data =
-    List.concat_map
-      (fun (_, report) ->
-         match report with Some r -> r.tx_data | None -> [])
-      remote_tx_results
-  in
-  finish_apply_remote_txs repo client remote_tx_data remote_asset_tx_data
+  >>= function
+  | Some (remote_tx_results, recovered) ->
+      let enrichment =
+        Sync_state.with_graph_access (fun () ->
+            if not (is_current ()) then None
+            else
+              let title_items =
+                List.concat_map (fun tx ->
+                    tx_items_of (Option.value (Wire.get "tx-data" tx) ~default:(Wire.Array []))
+                    |> List.filter (fun item ->
+                        tx_item_add item
+                        && tx_item_attr item = Wire.keyword Sync_large_title.large_title_object_attr))
+                  remote_txs
+              in
+              let asset_downloads =
+                remote_asset_downloads_for_owner repo client remote_tx_results recovered in
+              if title_items = [] && asset_downloads = None then None
+              else
+                Some (fun () ->
+                    Sync_state.with_graph_access (fun () ->
+                        if is_current () then
+                          finish_apply_remote_txs ~is_current repo client title_items asset_downloads
+                        else Db_worker_effect.pure ())))
+      in
+      (match enrichment, journal with
+       | Some run, Some _ ->
+           (* Rows and cursor are already committed. File downloads use the
+              asset queue so the socket can request and apply the next page. *)
+           enqueue_journal_enrichment repo client run;
+           Db_worker_effect.pure ()
+       | Some run, None -> run ()
+       | None, _ -> Db_worker_effect.pure ())
+  | _ -> Db_worker_effect.pure ()
 
 let apply_remote_tx repo client (tx_data : Wire.t list) =
   apply_remote_txs repo client

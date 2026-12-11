@@ -2803,6 +2803,7 @@ static id mp_icon(jsv *o) {
    the enclosing item's highlighted state for standalone items. */
 
 static long mp_sel = -1;
+static int mp_selected_modifiers;
 static jsv *mp_repop = NULL;
 static double mp_repop_x = 0, mp_repop_y = 0;
 static id mp_current_menu = NULL;
@@ -3585,11 +3586,85 @@ static void mp_show_popup(id menu, mp_pt wpt, id win, id cv) {
       ev, cv);
 }
 
+static void mp_select_native_item(id self, SEL cmd, id item) {
+  (void)self;
+  (void)cmd;
+  mp_sel = ((long (*)(id, SEL))objc_msgSend)(item, sel_registerName("tag"));
+  unsigned long flags = ((unsigned long (*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSEvent"), sel_registerName("modifierFlags"));
+  mp_selected_modifiers = ((flags & (1ul << 18)) ? 1 : 0)  /* Control */
+                        | ((flags & (1ul << 17)) ? 2 : 0)  /* Shift */
+                        | ((flags & (1ul << 20)) ? 4 : 0); /* Command */
+}
+
+static id mp_native_items(jsv *items, const char *title, id target) {
+  id menu = new_menu(title);
+  ((void (*)(id, SEL, int))objc_msgSend)(menu, sel_registerName("setAutoenablesItems:"), 0);
+  if (items == NULL || items->t != 'a') return menu;
+  for (int i = 0; i < items->nk; i++) {
+    jsv *entry = items->k[i];
+    const char *kind = js_str(entry, "t");
+    if (kind == NULL) continue;
+    if (!strcmp(kind, "sep")) {
+      menu_add_sep(menu);
+      continue;
+    }
+    const char *label = js_str(entry, "label");
+    if (label == NULL) label = "";
+    int submenu = !strcmp(kind, "sub");
+    id item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
+        mp_alloc("NSMenuItem"), sel_registerName("initWithTitle:action:keyEquivalent:"),
+        mp_str(label), submenu ? NULL : sel_registerName("choose:"), mp_str(""));
+    ((void (*)(id, SEL, int))objc_msgSend)(item, sel_registerName("setEnabled:"),
+        js_bool(entry, "enabled", 1));
+    ((void (*)(id, SEL, long))objc_msgSend)(item, sel_registerName("setState:"),
+        js_bool(entry, "checked", 0) ? 1l : 0l);
+    id icon = mp_icon(entry);
+    if (icon != nil)
+      ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setImage:"), icon);
+    if (submenu) {
+      id nested = mp_native_items(js_get(entry, "items"), label, target);
+      ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setSubmenu:"), nested);
+      ((void (*)(id, SEL))objc_msgSend)(nested, sel_registerName("release"));
+    } else {
+      ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setTarget:"), target);
+      ((void (*)(id, SEL, long))objc_msgSend)(item, sel_registerName("setTag:"),
+          (long)js_num(entry, "tag", -1));
+    }
+    ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), item);
+    ((void (*)(id, SEL))objc_msgSend)(item, sel_registerName("release"));
+  }
+  return menu;
+}
+
+static int mp_show_native_items(jsv *items, double x, double y) {
+  id window = mp_key_win();
+  if (window == nil) return -1;
+  id view = ((id (*)(id, SEL))objc_msgSend)(window, sel_registerName("contentView"));
+  if (view == nil) return -1;
+  static Class target_class;
+  if (target_class == Nil) {
+    target_class = objc_allocateClassPair(objc_getClass("NSObject"), "LogseqNativePopupTarget", 0);
+    class_addMethod(target_class, sel_registerName("choose:"), (IMP)mp_select_native_item, "v@:@");
+    objc_registerClassPair(target_class);
+  }
+  id target = ((id (*)(Class, SEL))objc_msgSend)(target_class, sel_registerName("new"));
+  id menu = mp_native_items(items, "", target);
+  mp_pin_menu_appearance(menu);
+  mp_sel = -1;
+  mp_selected_modifiers = 0;
+  mp_show_popup(menu, mp_win_pt(view, x, y), window, view);
+  ((void (*)(id, SEL))objc_msgSend)(menu, sel_registerName("release"));
+  ((void (*)(id, SEL))objc_msgSend)(target, sel_registerName("release"));
+  return (int)mp_sel;
+}
+
 static int mp_popup(jsv *root) {
   jsv *items = js_get(root, "items");
   if (items == NULL || items->t != 'a' || items->nk == 0) return -1;
   double cx = js_num(root, "cx", 0);
   double cy = js_num(root, "cy", 0);
+  if (js_bool(root, "standard", 0)) return mp_show_native_items(items, cx, cy);
   double atop = js_num(root, "atop", cy);
   int flip = js_bool(root, "flip", 0);
   double maxh = js_num(root, "max_h", 400.0);
@@ -3667,6 +3742,11 @@ CAMLprim value logseq_native_menu_popup(value spec_v) {
   }
   if (root != NULL) js_free(root);
   CAMLreturn(Val_int(sel));
+}
+
+CAMLprim value logseq_native_menu_selected_modifiers(value unit) {
+  (void)unit;
+  return Val_int(mp_selected_modifiers);
 }
 
 #elif defined(__linux__) || defined(_WIN32)
@@ -3823,6 +3903,11 @@ CAMLprim value logseq_native_app_op(value tag) {
 CAMLprim value logseq_native_menu_popup(value spec) {
   (void)spec;
   caml_failwith("logseq_native: AppKit menu popups require macOS");
+}
+
+CAMLprim value logseq_native_menu_selected_modifiers(value unit) {
+  (void)unit;
+  return Val_int(0);
 }
 
 #endif

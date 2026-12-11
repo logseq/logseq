@@ -146,18 +146,73 @@ let snapshot_upload_body (rows : Wire.t list)
     Db_worker_effect.pure (encoded, Some snapshot_content_encoding)
   else Db_worker_effect.pure (frame, None)
 
-let snapshot_upload_url base graph_id reset finished checksum =
-  Printf.sprintf "%s/sync/%s/snapshot/upload?reset=%s&finished=%s%s" base
-    graph_id
-    (if reset then "true" else "false")
-    (if finished then "true" else "false")
-    (if finished then
-       "&checksum=" ^ Sync_transport.uri_encode checksum
-     else "")
+let snapshot_upload_endpoint base graph_id =
+  Printf.sprintf "%s/sync/%s/snapshot/upload" base graph_id
+
+let post_snapshot url headers body =
+  Sync_util.fetch_json url ~meth:"POST" ~headers ~body
+    ~response_schema:"sync/snapshot-upload" ()
+  >>= fun response ->
+  if Wire.get "ok" response = Some (Wire.Bool true) then Db_worker_effect.pure ()
+  else Db_worker_effect.error (Failure "Snapshot upload was not accepted")
+
+let confirms_snapshot_publication endpoint receipt =
+  Db_worker_effect.catch
+    (Sync_util.fetch_json (endpoint ^ "?receipt=" ^ receipt) ())
+    (fun _ -> Db_worker_effect.pure Wire.Nil)
+  >>= fun response ->
+  Db_worker_effect.pure (Wire.get "receipt" response = Some (Wire.String receipt))
+
+(* An empty continuation can be retried from the receipt and checksum alone.
+   Only the preceding requests write snapshot rows. *)
+let finalize_snapshot_upload endpoint ~checksum ~receipt =
+  let url = Printf.sprintf "%s?reset=false&finished=true&checksum=%s&receipt=%s"
+      endpoint (Sync_transport.uri_encode checksum) receipt
+  in
+  Db_worker_effect.catch
+    (post_snapshot url [ "content-type", snapshot_content_type ]
+       (frame_bytes (encode_snapshot_rows [])))
+    (fun error ->
+       confirms_snapshot_publication endpoint receipt >>= fun confirmed ->
+       if confirmed then Db_worker_effect.pure () else Db_worker_effect.error error)
+
+let resume_snapshot_finalization repo ~graph_id ~is_current =
+  let pending, ops, base_conn = Sync_state.with_graph_access (fun () ->
+      Sync_client_op.snapshot_publication repo, Sync_state.client_ops_conn_opt repo,
+      Sync_state.confirmed_conn repo)
+  in
+  match pending, http_base () with
+  | None, _ -> Db_worker_effect.pure true
+  | Some { graph_id = target; phase = Finalizing pending }, Some base when target = graph_id ->
+      let receipt = pending.receipt in
+      let endpoint = snapshot_upload_endpoint base graph_id in
+      let current () =
+        is_current ()
+        && Option.equal ( == ) ops (Sync_state.client_ops_conn_opt repo)
+        && Option.equal ( == ) base_conn (Sync_state.confirmed_conn repo)
+        && Option.for_all
+             (fun db -> Sync_journal_store.checkpoint db ~graph_id ~generation:receipt = Some 0)
+             (Worker_state.sqlite_conn repo)
+      in
+      (if not (Sync_state.with_graph_access current) then Db_worker_effect.pure false
+       else match pending.checksum with
+       | Some checksum ->
+           Db_worker_effect.catch
+             (finalize_snapshot_upload endpoint ~receipt ~checksum
+              >>= fun () -> Db_worker_effect.pure true)
+             (fun _ -> Db_worker_effect.pure false)
+       | None -> confirms_snapshot_publication endpoint receipt)
+      >>= fun confirmed ->
+      Sync_state.with_graph_access (fun () ->
+          if confirmed && current () then begin
+            Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt;
+            Db_worker_effect.pure (Sync_client_op.snapshot_publication repo = None)
+          end
+          else Db_worker_effect.pure false)
+  | _ -> Db_worker_effect.pure false
 
 (* <upload-snapshot-rows-batches! *)
-let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
-    ~base ~graph_id ~first_batch ~finished ~checksum
+let upload_snapshot_rows_batches (rows_batches : Wire.t list list) ~endpoint ~first_batch ~receipt ~attempt
     ~(auth_fetch : string -> (string * string) list -> string ->
         unit Db_worker_effect.t) : unit Db_worker_effect.t =
   let remaining = ref rows_batches in
@@ -168,12 +223,8 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
     match !remaining with
     | [] -> Db_worker_effect.wakeup done_resolver ()
     | batch :: rest ->
-        let last_request = rest = [] in
-        let finished_request = finished && last_request in
-        let upload_url =
-          snapshot_upload_url base graph_id !first_request finished_request
-            checksum
-        in
+        let upload_url = Printf.sprintf "%s?reset=%b&finished=false&receipt=%s" endpoint !first_request receipt in
+        let upload_url = if !first_request then upload_url ^ "&attempt=" ^ string_of_int attempt else upload_url in
         Db_worker_effect.on_any
           (snapshot_upload_body batch
            >>= fun (body, encoding) ->
@@ -196,21 +247,23 @@ let upload_snapshot_rows_batches (rows_batches : Wire.t list list)
 (* <prepare-upload-temp-sqlite! *)
 let prepare_upload_temp_sqlite repo graph_id (source_conn : conn)
     ~(aes_key : Wire.t) ~(update_progress : Wire.t -> unit)
-    : Sqlite.db Db_worker_effect.t =
-  let schema = Datascript.schema (Conn.db source_conn) in
-  Sync_temp_sqlite.create_temp_sqlite_conn schema [] >>= fun (db, conn) ->
+    : (Sqlite.db * conn) Db_worker_effect.t =
+  let source_db = Conn.db source_conn in
+  let schema = Datascript.schema source_db in
+  Sync_temp_sqlite.create_temp_sqlite_conn graph_id schema [] >>= fun (db, conn) ->
   let datoms_seq () =
-    datoms (Conn.db source_conn) Eavt ()
+    datoms source_db Eavt ()
     |> Seq.filter (fun (d : datom) -> not (snapshot_local_only_attr d.a))
   in
-  let large_title_eids =
-    datoms_seq ()
-    |> Seq.filter_map (fun (d : datom) ->
-           if Sync_large_title.large_title_datom d then Some d.e else None)
-    |> List.of_seq
+  let total, large_title_eids =
+    Seq.fold_left
+      (fun (count, eids) (d : datom) ->
+         count + 1,
+         if Sync_large_title.large_title_datom d then d.e :: eids else eids)
+      (0, []) (datoms_seq ())
   in
   Sync_large_title.process_upload_datoms_in_batches (datoms_seq ())
-    ~total:(Seq.length (datoms_seq ()))
+    ~total
     ~batch_size:upload_prepare_datoms_batch_size
     ~process_batch:
       (fun batch ->
@@ -279,7 +332,29 @@ let prepare_upload_temp_sqlite repo graph_id (source_conn : conn)
                        Printf.sprintf "Preparing %d/%d" processed total
                    | _ ->
                        Printf.sprintf "Encrypting %d/%d" processed total) ]))
-  >>= fun () -> Db_worker_effect.pure db
+  >>= fun () -> Db_worker_effect.pure (db, conn)
+
+let remember_snapshot_title_objects (source : conn) (snapshot : db) =
+  let source_db = Conn.db source in
+  let tx =
+    Sync_large_title.large_title_object_datoms snapshot
+    |> Seq.filter_map (fun (object_datom : datom) ->
+        match
+          Db_sync_checksum.block_uuid_str snapshot object_datom.e,
+          Db_sync_checksum.block_uuid_str source_db object_datom.e,
+          Db_sync_checksum.first_datom_v source_db object_datom.e "block/title",
+          Sync_large_title.value_attr object_datom.v "title-checksum"
+        with
+        | Some expected, Some current, Some (String title), Some (String digest)
+          when expected = current && Db_sync_checksum.title_checksum title = digest ->
+            Some (Add (Entity_id object_datom.e, object_datom.a, object_datom.v))
+        | _ -> None)
+    |> List.of_seq
+  in
+  if tx <> [] then
+    ignore
+      (Datascript.transact_conn source tx
+         ~tx_meta:[ "rtc-tx?", Bool true; "persist-op?", Bool false ])
 
 (* cljs normalize-graph-e2ee? : (if (nil? g) true (true? g)) *)
 let normalize_graph_e2ee (v : Wire.t) : bool =
@@ -324,27 +399,58 @@ let set_graph_sync_metadata repo graph_id graph_e2ee =
 let ensure_client_graph_uuid repo graph_id =
   if graph_id <> "" then Sync_client_op.update_graph_uuid repo (Some graph_id)
 
-let persist_upload_graph_identity repo graph_id graph_e2ee =
+let persist_upload_graph_identity repo ~mode graph_id graph_e2ee =
   let graph_id = Unicode.trim graph_id in
   if graph_id = "" then
     Sync_util.fail_fast "db-sync/missing-field"
       (Wire.Map
          [ Wire.Keyword "repo", Wire.String repo
          ; Wire.Keyword "field", Wire.Keyword "graph-id" ]);
-  set_graph_sync_metadata repo graph_id graph_e2ee;
-  (* the graph just became remote — split off the server conn now so
-     remote txs never interleave with pending ops on one conn *)
-  (* the snapshot below serializes the pre-split conn's datoms — keep
-     pending forward data in place so the upload carries it *)
-  Sync_replay.split_off_server_if_remote ~unapply_pending:false repo;
-  ensure_client_graph_uuid repo graph_id;
+  let write () = set_graph_sync_metadata repo graph_id graph_e2ee in
+  (match mode, Worker_state.sqlite_conn repo with
+   | Some _, Some db -> Sync_journal_store.with_durable_write db write
+   | _ -> write ());
+  (match mode with
+   | Some Sync_client_op.Snapshot ->
+       (* Captured edits already reside in the base to be staged. *)
+       Sync_client_op.begin_snapshot_staging repo ~graph_id
+         (Sync_client_op.get_pending_local_tx_ids repo ());
+       Sync_replay.split_off_server_if_remote ~unapply_pending:false repo;
+       ensure_client_graph_uuid repo graph_id
+   | Some Empty_graph ->
+       Sync_replay.split_off_server_if_remote repo;
+       Sync_client_op.finish_empty_graph_creation repo ~graph_id
+   | None ->
+       Sync_replay.split_off_server_if_remote ~unapply_pending:false repo;
+       ensure_client_graph_uuid repo graph_id);
   Wire.Map
-    [ Wire.Keyword "graph-id", Wire.String graph_id
-    ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]
+      [ Wire.Keyword "graph-id", Wire.String graph_id
+      ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee ]
+
+let creation_owner () = Sync_auth.get_user_uuid (Sync_util.auth_token ())
+
+let graph_id_from_creation ~mode ~owner ~creation_id =
+  let prefix = match mode with
+    | Sync_client_op.Snapshot -> "logseq/initial-snapshot:"
+    | Empty_graph -> "logseq/empty-graph:"
+  in
+  Crypto.sha256_hex (prefix ^ owner ^ ":" ^ creation_id)
+  >>= fun hash ->
+  Db_worker_effect.pure
+    (Printf.sprintf "%s-%s-8%s-a%s-%s"
+       (String.sub hash 0 8) (String.sub hash 8 4) (String.sub hash 13 3)
+       (String.sub hash 17 3) (String.sub hash 20 12))
+
+let check_graph_creation base (reservation : Sync_client_op.graph_creation) =
+  if not (http_base () = Some base && reservation.base = base
+          && creation_owner () = Some reservation.owner) then
+    failwith "Graph creation belongs to another server or account"
 
 (* <create-remote-graph-aux! *)
-let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
+let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use ~reservation
     : Wire.t Db_worker_effect.t =
+  let source = Worker_state.datascript_conn repo in
+  let ops = Sync_state.client_ops_conn_opt repo in
   match (http_base (), strip_db_version_prefix repo) with
   | Some base, graph_name when base <> "" && graph_name <> "" ->
       Sync_util.require_auth_token
@@ -358,6 +464,14 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
          >>= fun _ -> Db_worker_effect.pure ()
        else Db_worker_effect.pure ())
       >>= fun () ->
+      let check_target () =
+        Option.iter (fun (_graph_id, scope) ->
+            check_graph_creation base scope;
+            if not (Option.equal ( == ) source (Worker_state.datascript_conn repo))
+               || not (Option.equal ( == ) ops (Sync_state.client_ops_conn_opt repo)) then
+              failwith "Graph changed while creating the sync target") reservation
+      in
+      Sync_state.with_graph_access check_target;
       let schema_version =
         match Worker_state.datascript_conn repo with
         | Some conn -> (
@@ -378,11 +492,14 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
         match
           Sync_util.coerce_http_request "graphs/create"
             (Wire.Map
-               [ Wire.Keyword "graph-name", Wire.String graph_name
+               ([ Wire.Keyword "graph-name", Wire.String graph_name
                ; Wire.Keyword "schema-version", Wire.String schema_version
                ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee
                ; Wire.Keyword "graph-ready-for-use?"
-               , Wire.Bool graph_ready_for_use ])
+               , Wire.Bool graph_ready_for_use ]
+                @ Option.fold ~none:[] ~some:(fun (_, scope) ->
+                      [ Wire.Keyword "creation-id", Wire.String scope.Sync_client_op.creation_id ])
+                    reservation))
         with
         | Some b -> b
         | None ->
@@ -416,12 +533,15 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
            | Some v -> v
            | None -> Wire.Bool graph_e2ee)
       in
-      Sync_state.with_graph_access (fun () ->
-          ignore (persist_upload_graph_identity repo graph_id graph_e2ee'));
       Db_worker_effect.pure
-        (Wire.Map
-           [ Wire.Keyword "graph-id", Wire.String graph_id
-           ; Wire.Keyword "graph-e2ee?", Wire.Bool graph_e2ee' ])
+        (Sync_state.with_graph_access (fun () ->
+             check_target ();
+             Option.iter (fun (expected, _) ->
+                 if graph_id <> expected || graph_e2ee' <> graph_e2ee
+                    || Wire.get "graph-ready-for-use?" result <> Some (Wire.Bool graph_ready_for_use) then
+                   failwith "Server returned a different graph reservation") reservation;
+             let mode = Option.map (fun (_, scope) -> scope.Sync_client_op.mode) reservation in
+             persist_upload_graph_identity repo ~mode graph_id graph_e2ee'))
   | _ ->
       Sync_util.fail_fast "db-sync/missing-field"
         (Wire.Map
@@ -446,8 +566,15 @@ let graph_name_of (g : Wire.t) : string option =
   | Some (Wire.String s) -> Some s
   | _ -> None
 
-let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
-    : Wire.t Db_worker_effect.t =
+let remote_graph_already_exists repo graph_name =
+  Sync_util.ex_info
+    "remote graph already exists; delete it before uploading again"
+    [ Wire.Keyword "code", Wire.Keyword "db-sync/graph-already-exists"
+    ; Wire.Keyword "repo", Wire.String repo
+    ; Wire.Keyword "graph-id", Wire.Nil
+    ; Wire.Keyword "graph-name", Wire.String graph_name ]
+
+let check_remote_graph_name repo =
   let target_graph_name = strip_db_version_prefix repo in
   if target_graph_name = "" then
     Sync_util.fail_fast "db-sync/missing-field"
@@ -470,155 +597,252 @@ let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
   | 1 ->
       (* cljs calls (fail-upload-graph-already-exists! repo {:graph-name
           target-graph-name}) — :graph-id destructures to nil *)
-      Db_worker_effect.error
-        (Sync_util.ex_info
-           "remote graph already exists; delete it before uploading again"
-           [ Wire.Keyword "code", Wire.Keyword "db-sync/graph-already-exists"
-           ; Wire.Keyword "repo", Wire.String repo
-           ; Wire.Keyword "graph-id", Wire.Nil
-           ; Wire.Keyword "graph-name", Wire.String target_graph_name ])
-  | _ ->
-      Sync_deps.require "preflight_upload_e2ee"
-        Sync_deps.preflight_upload_e2ee repo graph_e2ee
-      >>= fun () -> create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use
+      Db_worker_effect.error (remote_graph_already_exists repo target_graph_name)
+  | _ -> Db_worker_effect.pure ()
+
+let create_unpublished_graph repo ~graph_e2ee =
+  check_remote_graph_name repo >>= fun () ->
+  Sync_deps.require "preflight_upload_e2ee" Sync_deps.preflight_upload_e2ee repo graph_e2ee
+  >>= fun () -> create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use:false ~reservation:None
 
 let update_upload_progress payload =
   Sync_log_and_state.add_rtc_log "rtc.log/upload" payload
 
-(* upload-graph! *)
-let upload_graph repo : Wire.t Db_worker_effect.t =
-  match (http_base (), Worker_state.datascript_conn repo) with
-  | Some "", _ ->
-      (* cljs ex-info "db-sync missing base" {:repo :base} *)
-      Db_worker_effect.error
-        (Sync_util.ex_info "db-sync missing base"
-           [ Wire.Keyword "repo", Wire.String repo
-           ; Wire.Keyword "base", Wire.String "" ])
-  | None, _ ->
-      Db_worker_effect.error
-        (Sync_util.ex_info "db-sync missing base"
-           [ Wire.Keyword "repo", Wire.String repo
-           ; Wire.Keyword "base", Wire.Nil ])
-  | _, None ->
-      (* cljs ex-info "db-sync missing datascript conn" {:repo} *)
-      Db_worker_effect.error
-        (Sync_util.ex_info "db-sync missing datascript conn"
-           [ Wire.Keyword "repo", Wire.String repo ])
-  | Some base, Some source_conn ->
-      let graph_e2ee =
-        (* cljs normalize-graph-e2ee? (crypt/graph-e2ee? repo) : nil -> true,
-           else (true? v) — the dep's truthy semantics (missing -> false) do
-           NOT apply here *)
-        match Worker_state.datascript_conn repo with
-        | Some conn -> (
-            match Ldb.get_graph_rtc_e2ee (Conn.db conn) with
-            | None -> true
-            | Some (Datascript.Bool b) -> b
-            | Some _ -> false)
-        | None -> true
-      in
-      create_remote_graph repo ~graph_e2ee ~graph_ready_for_use:false
-      >>= fun created ->
-      let graph_id =
-        match Wire.get "graph-id" created with
-        | Some (Wire.String s) -> s
-        | _ -> ""
-      in
-      (if graph_e2ee then
-         Sync_deps.require "ensure_graph_aes_key"
-           Sync_deps.ensure_graph_aes_key repo
-       else Db_worker_effect.pure Wire.Nil)
-      >>= fun aes_key ->
-      (match aes_key with
-       | Wire.Nil when graph_e2ee ->
-           Sync_util.fail_fast "db-sync/missing-field"
-             (Wire.Map
-                [ Wire.Keyword "repo", Wire.String repo
-                ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
-       | _ -> Db_worker_effect.pure ())
-      >>= fun () ->
-      let snapshot_checksum =
-        Db_sync_checksum.recompute_checksum (Conn.db source_conn)
-      in
-      (* clear before the fresh-image anchor lands: dying in between
-         leaves flag=0 + the old checksum, which reconcile-on-open
-         recomputes into the right value — clearing after would pin
-         flag=1 to a fresh image and silence heal/drift forever *)
-      Sync_client_op.clear_checksum_exempted repo;
-      Sync_client_op.update_local_checksum repo snapshot_checksum
-        (Conn.db source_conn).max_tx;
-      update_upload_progress
-        (Wire.Map
-           [ Wire.Keyword "sub-type", Wire.Keyword "upload-progress"
-           ; Wire.Keyword "message"
-           , Wire.String (if graph_e2ee then "Encrypting..." else "Preparing...") ]);
-      let temp_db_ref = ref None in
-      Db_worker_effect.finally
-        (prepare_upload_temp_sqlite repo graph_id source_conn ~aes_key
-           ~update_progress:update_upload_progress
-         >>= fun temp_db ->
-         temp_db_ref := Some temp_db;
-         let total_rows = count_kvs_rows temp_db in
-         let last_addr = ref (-1) in
-         let first_batch = ref true in
-         let loaded = ref 0 in
-         let done_task, done_resolver = Db_worker_effect.wait () in
-         (* flat step driver — see stream_snapshot_row_batches *)
-         let rec step () : unit =
-           let rows =
-             fetch_kvs_rows temp_db !last_addr upload_kvs_batch_size
+let graph_e2ee conn =
+  match Ldb.get_graph_rtc_e2ee (Conn.db conn) with
+  | None | Some (Bool true) -> true
+  | Some _ -> false
+
+let stage_snapshot repo ~base ~graph_id =
+  let source_conn = Option.get (Sync_state.confirmed_conn repo) in
+  let ops = Sync_state.client_ops_conn repo in
+  let check_graph () =
+    if not (Option.equal ( == ) (Sync_state.confirmed_conn repo) (Some source_conn))
+       || not (Option.equal ( == ) (Some ops) (Sync_state.client_ops_conn_opt repo)) then
+      failwith "Graph changed while preparing its snapshot"
+  in
+  let graph_e2ee = graph_e2ee source_conn in
+  (if graph_e2ee then
+     Sync_deps.require "ensure_graph_aes_key"
+       Sync_deps.ensure_graph_aes_key repo None
+   else Db_worker_effect.pure Wire.Nil)
+  >>= fun aes_key ->
+  (match aes_key with
+   | Wire.Nil when graph_e2ee ->
+       Sync_util.fail_fast "db-sync/missing-field"
+         (Wire.Map
+            [ Wire.Keyword "repo", Wire.String repo
+            ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
+   | _ -> Db_worker_effect.pure ())
+  >>= fun () ->
+  Sync_state.with_graph_access check_graph;
+  update_upload_progress
+    (Wire.Map
+       [ Wire.Keyword "sub-type", Wire.Keyword "upload-progress"
+       ; Wire.Keyword "message"
+       , Wire.String (if graph_e2ee then "Encrypting..." else "Preparing...") ]);
+  let temp_db_ref = ref None in
+  Db_worker_effect.finally
+    (prepare_upload_temp_sqlite repo graph_id source_conn ~aes_key
+       ~update_progress:update_upload_progress
+     >>= fun (temp_db, snapshot_conn) ->
+     temp_db_ref := Some temp_db;
+     let snapshot = Conn.db snapshot_conn in
+     let snapshot_checksum = Db_sync_checksum.recompute_checksum snapshot in
+     let endpoint = snapshot_upload_endpoint base graph_id in
+     let receipt = Uuid_gen.uuid () in
+     let attempt = Sync_state.with_graph_access (fun () ->
+         check_graph ();
+         Sync_client_op.next_snapshot_attempt repo ~graph_id)
+     in
+     let total_rows = count_kvs_rows temp_db in
+     let last_addr = ref (-1) in
+     let first_batch = ref true in
+     let loaded = ref 0 in
+     let done_task, done_resolver = Db_worker_effect.wait () in
+     (* flat step driver — see stream_snapshot_row_batches *)
+     let rec step () : unit =
+       let rows =
+         fetch_kvs_rows temp_db !last_addr upload_kvs_batch_size
+       in
+       match rows with
+       | [] -> Db_worker_effect.wakeup done_resolver ()
+       | _ ->
+           let max_addr =
+             List.fold_left
+               (fun acc (a, _, _) -> max acc a)
+               !last_addr rows
            in
-           match rows with
-           | [] ->
-               ignore (Sync_replay.clear_pending_txs repo);
-               Sync_client_op.reset_local_tx repo;
-               Sync_client_op.add_all_exists_asset_as_ops repo;
-               update_upload_progress
-                 (Wire.Map
-                    [ Wire.Keyword "sub-type", Wire.Keyword "upload-completed"
-                    ; Wire.Keyword "message"
-                    , Wire.String "Graph upload finished!" ]);
-               Db_worker_effect.wakeup done_resolver
-                 (Wire.Map [ (Wire.Keyword "graph-id", Wire.String graph_id) ])
-           | _ ->
-               let max_addr =
-                 List.fold_left
-                   (fun acc (a, _, _) -> max acc a)
-                   !last_addr rows
-               in
-               let rows' = List.map row_to_wire rows in
-               loaded := !loaded + List.length rows';
-               let finished = !loaded = total_rows in
-               let row_batches =
-                 split_snapshot_rows_by_max_bytes rows'
-                   snapshot_upload_max_bytes
-               in
-               Db_worker_effect.on_any
-                 (upload_snapshot_rows_batches row_batches ~base ~graph_id
-                    ~first_batch:!first_batch ~finished
-                    ~checksum:snapshot_checksum
-                    ~auth_fetch:
-                      (fun upload_url headers body ->
-                         Sync_util.fetch_json upload_url ~meth:"POST" ~headers
-                           ~body ~response_schema:"sync/snapshot-upload" ()
-                         >>= fun _ -> Db_worker_effect.pure ()))
-                 (fun () ->
-                    update_upload_progress
-                      (Wire.Map
-                         [ Wire.Keyword "sub-type"
-                         , Wire.Keyword "upload-progress"
-                         ; Wire.Keyword "message"
-                         , Wire.String
-                             (Printf.sprintf "Uploading %d/%d" !loaded
-                                total_rows) ]);
-                    last_addr := max_addr;
-                    first_batch := false;
-                    step ())
-                 (fun e -> Db_worker_effect.reject done_resolver e)
-         in
-         step ();
-         done_task)
-        (fun () ->
-           match !temp_db_ref with
-           | Some db -> Sync_temp_sqlite.cleanup_temp_sqlite db
-           | None -> Db_worker_effect.pure ())
+           let rows' = List.map row_to_wire rows in
+           loaded := !loaded + List.length rows';
+           let row_batches =
+             split_snapshot_rows_by_max_bytes rows'
+               snapshot_upload_max_bytes
+           in
+           Db_worker_effect.on_any
+             (upload_snapshot_rows_batches row_batches ~endpoint
+                ~first_batch:!first_batch ~receipt ~attempt
+                ~auth_fetch:(fun url headers body ->
+                  Sync_state.with_graph_access (fun () ->
+                      check_graph ();
+                      post_snapshot url headers body)))
+             (fun () ->
+                update_upload_progress
+                  (Wire.Map
+                     [ Wire.Keyword "sub-type"
+                     , Wire.Keyword "upload-progress"
+                     ; Wire.Keyword "message"
+                     , Wire.String
+                         (Printf.sprintf "Uploading %d/%d" !loaded
+                            total_rows) ]);
+                last_addr := max_addr;
+                first_batch := false;
+                step ())
+             (fun e -> Db_worker_effect.reject done_resolver e)
+     in
+     step ();
+     done_task >>= fun () ->
+     if !first_batch then failwith "The snapshot has no stored rows";
+     Sync_state.with_graph_access (fun () ->
+         check_graph ();
+         remember_snapshot_title_objects source_conn snapshot;
+         Option.iter
+           (fun db -> Sync_journal_store.write_durable_checkpoint db
+               ~graph_id ~generation:receipt ~t:0)
+           (Worker_state.sqlite_conn repo);
+         Sync_client_op.begin_snapshot_publication repo ~graph_id ~attempt ~receipt
+           ~checksum:snapshot_checksum ~covered_tx:(Conn.db source_conn).max_tx);
+     finalize_snapshot_upload endpoint ~checksum:snapshot_checksum ~receipt
+     >>= fun () ->
+     Sync_state.with_graph_access (fun () ->
+         check_graph ();
+         Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt);
+     update_upload_progress
+       (Wire.Map
+          [ Wire.Keyword "sub-type", Wire.Keyword "upload-completed"
+          ; Wire.Keyword "message", Wire.String "Graph upload finished!" ]);
+     Db_worker_effect.pure (Wire.Map [ Wire.Keyword "graph-id", Wire.String graph_id ]))
+    (fun () ->
+       match !temp_db_ref with
+       | Some db -> Sync_temp_sqlite.cleanup_temp_sqlite graph_id db
+       | None -> Db_worker_effect.pure ())
+
+let resume_graph_creation repo ~base ~graph_id (creation : Sync_client_op.graph_creation) =
+  check_graph_creation base creation;
+  Db_worker_effect.catch
+    (create_remote_graph_aux repo ~graph_e2ee:creation.e2ee
+       ~graph_ready_for_use:(creation.mode = Empty_graph) ~reservation:(Some (graph_id, creation)))
+    (fun error ->
+       let body = Wire.get "body" (Sync_util.ex_data error) in
+       if Option.bind body (Wire.get "error") = Some (Wire.String "duplicate graph name") then
+         Db_worker_effect.error (remote_graph_already_exists repo (strip_db_version_prefix repo))
+       else Db_worker_effect.error error)
+  >>= fun result ->
+  match creation.mode with
+  | Snapshot -> stage_snapshot repo ~base ~graph_id
+  | Empty_graph -> Db_worker_effect.pure result
+
+let reserve_graph_creation repo ~base ~mode ~e2ee conn =
+  let original_owner = creation_owner () in
+  check_remote_graph_name repo >>= fun () ->
+  if creation_owner () <> original_owner then
+    failwith "Account changed while checking the graph name";
+  Sync_deps.require "preflight_upload_e2ee" Sync_deps.preflight_upload_e2ee repo e2ee
+  >>= fun () ->
+  let owner = match original_owner with
+    | Some owner -> owner
+    | None -> Sync_util.fail_fast "db-sync/missing-field" (Wire.kw_map [ "field", Wire.String "user-id" ])
+  in
+  let creation_id =
+    let hex = Buffer.create 32 in
+    String.iter (fun byte -> Printf.bprintf hex "%02x" (Char.code byte)) (Crypto.random_bytes 16);
+    Buffer.contents hex
+  in
+  let creation : Sync_client_op.graph_creation = { creation_id; base; owner; e2ee; mode } in
+  graph_id_from_creation ~mode ~owner ~creation_id >>= fun graph_id ->
+  Sync_state.with_graph_access (fun () ->
+      check_graph_creation base creation;
+      if not (Option.equal ( == ) conn (Worker_state.datascript_conn repo)) then
+        failwith "Graph changed before reserving the sync target";
+      if Sync_util.get_graph_id repo <> None || Option.exists (( <> ) 0) (Sync_client_op.get_local_tx repo) then
+        failwith "The local graph already has a sync identity or journal";
+      Sync_client_op.reserve_graph_creation repo ~graph_id creation);
+  resume_graph_creation repo ~base ~graph_id creation
+
+(* Explicit setup and RTC reconnect share an active request for the graph. *)
+let active_graph_setups = Hashtbl.create 1
+
+let run_graph_setup repo ~mode ~start : Wire.t Db_worker_effect.t =
+  Sync_state.with_graph_access (fun () ->
+      let different_setup () =
+        Db_worker_effect.error (Failure "Graph setup has a different creation mode")
+      in
+      match Hashtbl.find_opt active_graph_setups repo with
+      | Some (active_mode, task) when active_mode = mode -> task
+      | Some _ -> different_setup ()
+      | None ->
+          let task, resolver = Db_worker_effect.wait () in
+          Hashtbl.add active_graph_setups repo (mode, task);
+          let finish respond result =
+            Sync_state.with_graph_access (fun () ->
+                Hashtbl.remove active_graph_setups repo;
+                respond resolver result)
+          in
+          Db_worker_effect.on_any
+            (Db_worker_effect.pure () >>= fun () ->
+             match http_base () with
+             | (None | Some "") as base ->
+                 Db_worker_effect.error
+                   (Sync_util.ex_info "db-sync missing base"
+                      [ Wire.Keyword "repo", Wire.String repo
+                      ; Wire.Keyword "base",
+                        Option.fold ~none:Wire.Nil ~some:(fun url -> Wire.String url) base ])
+             | Some base ->
+                 (match Sync_client_op.snapshot_publication repo with
+                  | Some { graph_id; phase = Creating creation } when creation.mode = mode ->
+                      resume_graph_creation repo ~base ~graph_id creation
+                  | Some { graph_id; phase = Staging _ } when mode = Snapshot ->
+                      stage_snapshot repo ~base ~graph_id
+                  | Some { graph_id; phase = Finalizing _ } when mode = Snapshot ->
+                      resume_snapshot_finalization repo ~graph_id ~is_current:(fun () -> true)
+                      >>= fun ready ->
+                      if ready then Db_worker_effect.pure (Wire.kw_map [ "graph-id", Wire.String graph_id ])
+                      else Db_worker_effect.error (Failure "Snapshot publication is still pending")
+                  | Some _ -> different_setup ()
+                  | None -> start base))
+            (finish Db_worker_effect.wakeup) (finish Db_worker_effect.reject);
+          task)
+
+let upload_graph repo =
+  run_graph_setup repo ~mode:Snapshot ~start:(fun base ->
+      match Worker_state.datascript_conn repo with
+      | None ->
+          Db_worker_effect.error
+            (Sync_util.ex_info "db-sync missing datascript conn" [ Wire.Keyword "repo", Wire.String repo ])
+      | Some _ when Option.is_some (Sync_state.server_conn repo) ->
+          Db_worker_effect.error (Failure "The graph already has a confirmed sync connection")
+      | Some conn -> reserve_graph_creation repo ~base ~mode:Snapshot ~e2ee:(graph_e2ee conn) (Some conn))
+
+let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
+  if graph_ready_for_use then
+    run_graph_setup repo ~mode:Empty_graph ~start:(fun base ->
+        reserve_graph_creation repo ~base ~mode:Empty_graph ~e2ee:graph_e2ee (Worker_state.datascript_conn repo))
+  else create_unpublished_graph repo ~graph_e2ee
+
+let resume_graph_setup repo ~graph_id ~is_current =
+  match Sync_state.with_graph_access (fun () -> Sync_client_op.snapshot_publication repo) with
+  | None -> Db_worker_effect.pure true
+  | Some pending when pending.graph_id = graph_id && is_current () ->
+      let mode = match pending.phase with
+        | Creating creation -> creation.mode
+        | Staging _ | Finalizing _ -> Snapshot
+      in
+      Db_worker_effect.catch
+        (run_graph_setup repo ~mode ~start:(fun _ ->
+             if Sync_util.get_graph_id repo = Some graph_id then
+               Db_worker_effect.pure (Wire.kw_map [ "graph-id", Wire.String graph_id ])
+             else Db_worker_effect.error (Failure "Graph setup changed"))
+         >>= fun result ->
+         Db_worker_effect.pure (Wire.get "graph-id" result = Some (Wire.String graph_id)))
+        (fun _ -> Db_worker_effect.pure false)
+  | Some _ -> Db_worker_effect.pure false

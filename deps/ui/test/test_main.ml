@@ -1846,6 +1846,7 @@ let test_cmdk_filter_dispatch ~finish =
   let timers = ref [] and searches = ref [] in
   let scheduler = Signal.scheduler () in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let held_search, release_search, _ = Ui_task.pending () in
   let row uuid = wmap ["block/uuid", Wire.Uuid uuid;
     "block/title", Wire.String uuid; "page?", Wire.Bool false] in
   let services = { (Cmdk_host.services ()) with
@@ -1868,7 +1869,9 @@ let test_cmdk_filter_dispatch ~finish =
               else "global-hit", 100 in
             wmap ["items", Wire.Array [row uuid]; "matched-count", Wire.Int total]
         | _ -> Wire.Array [] in
-      Ui_task.resolve answer) } in
+      if (match name, args with
+        | "thread-api/search-blocks", [_; Wire.String "held"; _] -> true
+        | _ -> false) then held_search else Ui_task.resolve answer) } in
       C.services_ref := Some services;
       let st = C.make ~register:false scheduler services in
       let dispatch_filter gid q =
@@ -1876,7 +1879,7 @@ let test_cmdk_filter_dispatch ~finish =
         C.run_item st (cmdk_item ~act:(C.Set_filter gid) "filter");
         if gid = C.G_current_page || gid = C.G_codes then (
           C.on_input st "needle";
-          List.iter (fun (ms, f) -> if ms = 300 then f ()) (List.rev !timers)) in
+          List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers)) in
       dispatch_filter C.G_current_page "";
       settle (fun () ->
       check "Current-page dispatch resolves a zoom root to its page and retains scoped count"
@@ -1909,13 +1912,28 @@ let test_cmdk_filter_dispatch ~finish =
       C.on_input st "first"; C.on_input st "last";
       check "Input dispatch resets navigation and defers search"
         ((C.get st).hl = -1 && not (C.get st).mouse && !searches = []);
-      List.iter (fun (ms, f) -> if ms = 300 then f ()) (List.rev !timers);
+      List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers);
       settle (fun () ->
       check "Only the latest debounced input produces results"
         (List.map fst !searches = ["last"] && (C.get st).input = "last");
+      let type_and_debounce input =
+        timers := [];
+        C.on_input st input;
+        List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) !timers in
+      searches := [];
+      type_and_debounce "held";
+      type_and_debounce "intermediate";
+      type_and_debounce "latest";
+      check "Pending search keeps input responsive and replaces queued searches"
+        (List.map fst !searches = ["held"] && (C.get st).input = "latest");
+      release_search (wmap ["items", Wire.Array [row "stale-hit"]; "matched-count", Wire.Int 1]);
+      settle (fun () ->
+      check "Finishing an old search runs only the latest query"
+        (List.map fst !searches = ["latest"; "held"]
+         && !(st.source_query) = "latest");
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
-      finish ()))) )
+      finish ())))) )
 
 let test_cmdk_empty_page_url ~finish =
   let module C = Cmdk_state in
@@ -5113,16 +5131,18 @@ let test_sdk_write4 () =
      = None);
   (* flatten_batch: preorder fold, children before their siblings' rest,
      reversed acc — callers List.rev *)
+  let parent_uuid = "12345678-1234-4234-8234-123456789000" in
+  let child_uuid = "12345678-1234-4234-8234-123456789001" in
   let tree =
     Wire.Array
       [ wmap
           [ ("content", Wire.String "p")
-          ; ("uuid", Wire.Uuid "pu")
+          ; ("uuid", Wire.Uuid parent_uuid)
           ; ( "children"
             , Wire.Array
                 [ wmap
                     [ ("content", Wire.String "c")
-                    ; ("uuid", Wire.String "cu") ] ] ) ]
+                    ; ("uuid", Wire.String child_uuid) ] ] ) ]
       ]
   in
   let flats =
@@ -5132,7 +5152,7 @@ let test_sdk_write4 () =
   check "flatten_batch shape"
     (match flats with
      | [ (pu, "p", 1, None, _); (cu, "c", 2, Some pu', _) ] ->
-         pu = "pu" && cu = "cu" && pu' = "pu"
+         pu = parent_uuid && cu = child_uuid && pu' = parent_uuid
      | _ -> false)
 
 (* ---- Views_wire decoders ---- *)
