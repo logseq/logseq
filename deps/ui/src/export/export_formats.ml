@@ -825,12 +825,38 @@ let raw_html_pair_at s i =
           in
           scan 0
         in
-        let rec find_close j =
-          if j + close_len > n then -1
-          else if matches_close j then j
-          else find_close (j + 1)
+        let lower_tag = String.lowercase_ascii tag in
+        let open_prefix = "<" ^ lower_tag in
+        let open_len = String.length open_prefix in
+        let matches_open j =
+          j + open_len <= n
+          &&
+          let rec scan_prefix k =
+            k = open_len
+            || (lower.[j + k] = open_prefix.[k] && scan_prefix (k + 1))
+          in
+          scan_prefix 0
+          &&
+          (j + open_len < n
+           &&
+           match lower.[j + open_len] with
+           | '>' | ' ' | '\t' | '\r' | '\n' -> true
+           | _ -> false)
         in
-        let close_start = find_close (open_close + 1) in
+        let rec scan_nested j depth =
+          if j >= n then -1
+          else if j + close_len <= n && matches_close j then
+            if depth = 1 then j else scan_nested (j + 1) (depth - 1)
+          else if matches_open j then begin
+            let open_end = find_char_from lower '>' (j + open_len) in
+            if open_end < 0 then -1
+            else if lower.[open_end - 1] = '/' then
+              scan_nested (open_end + 1) depth
+            else scan_nested (open_end + 1) (depth + 1)
+          end
+          else scan_nested (j + 1) depth
+        in
+        let close_start = scan_nested (open_close + 1) 1 in
         if close_start >= 0 then Some (close_start + close_len) else None
       end
       else None
