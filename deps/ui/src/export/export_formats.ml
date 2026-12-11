@@ -145,13 +145,17 @@ let bullet_indent line =
   else None
 
 let line_context_level line =
+  (* Store an exclusive boundary. A bullet head belongs to the bullet at its
+     own indentation, while continuation text belongs to the enclosing item:
+     a dash-prefixed literal at the same visual indentation is content, not a
+     sibling bullet. *)
   match bullet_indent line with
-  | Some indent -> indent
+  | Some indent -> indent + 1
   | None -> blank_prefix_length line
 
 let bullet_boundary line level =
   match bullet_indent line with
-  | Some indent -> indent <= level
+  | Some indent -> indent < level
   | None -> false
 
 let fence_token line =
