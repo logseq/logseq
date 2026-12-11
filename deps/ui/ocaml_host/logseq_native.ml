@@ -1421,9 +1421,9 @@ let () =
       match Theme_vars.resolve_value font_family with
       | Some family -> String.split_on_char ',' family |> List.map String.trim
       | None -> ["Inter"] in
-    let font = Lui_text.create ~families ~weight:400 ~size () in
+    let font = Host_platform.Text.create ~families ~weight:400 ~size () in
     Some (List.fold_left (fun width label ->
-      max width (fst (Lui_text.measure font label))) 0. labels));
+      max width (fst (Host_platform.Text.measure font label))) 0. labels));
   (* Portable theme generations register their font assets per file while
      active; the package store owns the lifecycle, the platform owns the
      font system. *)
