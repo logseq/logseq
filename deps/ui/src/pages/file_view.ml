@@ -19,7 +19,7 @@ let valid_file_content path content =
 
 (* cljs set-file-content / config write shape: the file entity needs
    block/uuid + timestamps to pass transact validation *)
-let save repo path content =
+let save_request repo path content =
   if not (valid_file_content path content) then None
   else begin
     let now_ms = Int64.of_float (Js.Date.now ()) in
@@ -40,6 +40,8 @@ let save repo path content =
               Sdk_config.note_file_saved repo path content;
               Js.Promise.resolve ()))
   end
+
+let save repo path content = ignore (save_request repo path content)
 
 (* util/get-file-ext: text after the last dot *)
 let file_ext path =
@@ -62,7 +64,7 @@ let controller ~repo ~path : t =
       | None -> false
     in
     if (content <> !last_saved || supersedes_pending) && !pending_save <> Some content then
-      match save repo path content with
+      match save_request repo path content with
       | None -> ()
       | Some write ->
           incr save_serial;
