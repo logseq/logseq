@@ -755,6 +755,7 @@ type transport =
   ; mutable repo : string
   ; mutable sse : sse_state option
   ; mutable sink : string -> Wire.t -> unit
+  ; mutable write_tail : unit Js.Promise.t
   ; pending : (string * Wire.t list) Queue.t
   ; opening : (string, int) Hashtbl.t
   ; importing : (string, string option) Hashtbl.t
@@ -840,6 +841,29 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
            Host.enqueue (fun () -> reject e))
        ());
   p
+
+let ordered_write_method = function
+  | "thread-api/transact" | "thread-api/apply-outliner-ops"
+  | "thread-api/undo-redo-undo" | "thread-api/undo-redo-redo" -> true
+  | _ -> false
+
+(* The browser worker receives postMessage calls in issue order. Native
+   invokes otherwise spawn one HTTP thread per call, so a later write can
+   reach the daemon first and overwrite an earlier edit. Chain the write
+   endpoints whose callers rely on that ordering; reads keep their
+   concurrency, including the daemon's explicit sync-yield reads. *)
+let post_ordered_invoke t base_url name args =
+  if not (ordered_write_method name) then post_invoke base_url name args
+  else begin
+    let result =
+      let* _ = t.write_tail in
+      post_invoke base_url name args
+    in
+    t.write_tail <-
+      (Js.Promise.then_ (fun _ -> Js.Promise.resolve ()) result
+       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()));
+    result
+  end
 
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
@@ -1173,6 +1197,14 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
            Js.Promise.reject error)
   end
 
+let release_runtime_after_writes t repo =
+  let writes = t.write_tail in
+  ignore
+    ((let* _ = writes in
+      let* _ = ipc [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ] in
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+
 let invoke (t : transport) (name : string) (args : Wire.t list) :
     Wire.t Js.Promise.t =
   let account_reply =
@@ -1241,7 +1273,7 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
             let* base = runtime_base repo (Wire.Map []) in
             if base <> t.base_url then begin
               if t.repo <> "" && t.repo <> repo then
-                ignore (ipc [ Wire.String "releaseDbWorkerRuntime"; Wire.String t.repo ]);
+                release_runtime_after_writes t t.repo;
               attach t repo base
             end;
             let* _ = flush_pending t in
@@ -1286,13 +1318,14 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       if t.base_url = "" then (
         Queue.add (name, args) t.pending;
         Js.Promise.resolve Wire.Nil)
-      else post_invoke t.base_url name args
+      else post_ordered_invoke t t.base_url name args
 
 let create_transport () : transport =
   { base_url = ""
   ; repo = ""
   ; sse = None
   ; sink = (fun _ _ -> ())
+  ; write_tail = Js.Promise.resolve ()
   ; pending = Queue.create ()
   ; opening = Hashtbl.create 4
   ; importing = Hashtbl.create 4

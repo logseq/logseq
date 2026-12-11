@@ -3564,6 +3564,23 @@ let () =
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
+  let quit_preparing = ref false in
+  let request_quit () =
+    if not !quit_preparing then begin
+      quit_preparing := true;
+      Host.enqueue (fun () ->
+        ignore
+          (Js.Promise.then_
+             (fun () ->
+                quit := true;
+                Js.Promise.resolve ())
+             (Native_embed.prepare_window_close ())
+           |> Js.Promise.catch (fun error ->
+                quit_preparing := false;
+                warn "window close preparation failed: %s" (Printexc.to_string error);
+                Js.Promise.resolve ())))
+    end
+  in
   let last_online = ref None in
   let next_network_check = ref 0. in
   let poll_network now =
@@ -3755,7 +3772,7 @@ let () =
       Dom_ext.note_active_node id;
       focused_text_input id
     | Ime_rect r -> set_ime_rect r
-    | Quit -> quit := true
+    | Quit -> request_quit ()
   and apply_actions acts = List.iter apply_action acts
   and push_titlebar_insets () =
     (* Re-apply every call: AppKit resets traffic lights on layout.
@@ -5699,7 +5716,7 @@ let () =
             | converted, _ -> converted
         in
         let input =
-          if Atomic.get renderer_reload_pending then
+          if Atomic.get renderer_reload_pending || !quit_preparing then
             match input with
             | Some (Input.Move _ | Input.Button_down _ | Input.Button_up _
                    | Input.Wheel _ | Input.Wheel_mods _ | Input.Key_down _

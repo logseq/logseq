@@ -54,6 +54,18 @@ let register registry =
 
 let string_of_wire = function StringValue s -> s | _ -> ""
 
+(* File-route editor surface. On the web this stays a plain textarea at
+   mount time; Code_mirror.attach_file_editor upgrades it to the vendored
+   CM5 file editor after the row is published. *)
+let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
+    ?(id = "") ?(style_class = "") ?on_input ?on_commit:(_on_commit) () =
+  ignore uuid;
+  Lui_elements.textarea ?key ~grow:1.0 ~max_height:1024 ~text:value
+    ?accessibility_identifier:(if id = "" then None else Some id)
+    ?style_class:(if style_class = "" then None else Some style_class)
+    ~data_attrs:(if lang = "" then [] else [ ("data-lang", lang) ])
+    ?on_input []
+
 (* [cm ~source_role ...] — source_role is "block" or "query". on_event
    receives the decoded cm-event fields: ~name, ~value, ~key. source-role
    is emitted last so the web adapter can materialize its interior DOM
