@@ -128,6 +128,25 @@ let org_block_end name line =
 let ignored_org_block name =
   not (List.mem name [ "quote"; "src"; "example" ])
 
+let fence_marker line =
+  let len = String.length line in
+  let rec blanks i =
+    if i < len && (line.[i] = ' ' || line.[i] = '\t') then blanks (i + 1) else i
+  in
+  let start = blanks 0 in
+  let start =
+    if start + 1 < len && line.[start] = '-' && line.[start + 1] = ' ' then
+      blanks (start + 2)
+    else start
+  in
+  let rec marker_run marker i count =
+    if i < len && line.[i] = marker then marker_run marker (i + 1) (count + 1)
+    else count
+  in
+  start < len
+  && (line.[start] = '`' || line.[start] = '~')
+  && marker_run line.[start] start 0 >= 3
+
 (* cljs export ignores CommentBlock, Custom, Export and related mldoc block
    forms. Keep the bullet itself when the opening marker is the block head. *)
 let strip_ignored_org_blocks content =
@@ -135,25 +154,42 @@ let strip_ignored_org_blocks content =
   let count = Array.length lines in
   let removals = Array.make count false in
   let replace_with_bullet = Array.make count false in
+  let in_fence = ref false in
+  let protected_org_block = ref None in
   let rec scan i =
     if i < count then begin
-      match org_block_begin lines.(i) with
-      | Some (name, bullet_head) when ignored_org_block name -> (
-          let rec find_close j =
-            if j >= count then -1
-            else if org_block_end name lines.(j) then j
-            else find_close (j + 1)
-          in
-          match find_close (i + 1) with
-          | -1 -> scan (i + 1)
-          | close ->
-              removals.(i) <- true;
-              replace_with_bullet.(i) <- bullet_head;
-              for j = i + 1 to close do
-                removals.(j) <- true
-              done;
-              scan (close + 1))
-      | _ -> scan (i + 1)
+      let line = lines.(i) in
+      match !protected_org_block with
+      | Some protected_name ->
+          if org_block_end protected_name line then protected_org_block := None;
+          scan (i + 1)
+      | None ->
+          if fence_marker line then begin
+            in_fence := not !in_fence;
+            scan (i + 1)
+          end
+          else if !in_fence then scan (i + 1)
+          else
+            match org_block_begin line with
+            | Some (name, _) when not (ignored_org_block name) ->
+                if name <> "quote" then protected_org_block := Some name;
+                scan (i + 1)
+            | Some (name, bullet_head) -> (
+                let rec find_close j =
+                  if j >= count then -1
+                  else if org_block_end name lines.(j) then j
+                  else find_close (j + 1)
+                in
+                match find_close (i + 1) with
+                | -1 -> scan (i + 1)
+                | close ->
+                    removals.(i) <- true;
+                    replace_with_bullet.(i) <- bullet_head;
+                    for j = i + 1 to close do
+                      removals.(j) <- true
+                    done;
+                    scan (close + 1))
+            | None -> scan (i + 1)
     end
   in
   scan 0;
@@ -549,11 +585,6 @@ let transform_inline removals s =
     in
     emit_range 0 n
   end
-
-let fence_marker line =
-  let trimmed = Str_util.trim line in
-  (String.length trimmed >= 3 && String.sub trimmed 0 3 = "```")
-  || (String.length trimmed >= 3 && String.sub trimmed 0 3 = "~~~")
 
 let transform_content removals content =
   if removals = no_removals then content
