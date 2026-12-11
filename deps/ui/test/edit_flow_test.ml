@@ -3656,9 +3656,10 @@ let test_native_drag_scoped_drop (h : host) =
 let test_drag_selection_state (h : host) =
   let saved = h.snapshot () in
   reset_editor ();
-  stage_page h
+  let blocks =
     [Test_check.block ~children:[Test_check.block "drag-child" "child"] "drag-parent" "parent";
-     Test_check.block "drag-other" "other"; Test_check.block "drag-target" "target"];
+     Test_check.block "drag-other" "other"; Test_check.block "drag-target" "target"] in
+  stage_page h blocks;
   A.select_single_in ~scope:"main" "drag-parent";
   S.set (fun st -> {st with S.selected = S.String_set.of_list
     ["drag-parent";"drag-child";"drag-other"]});
@@ -3670,6 +3671,14 @@ let test_drag_selection_state (h : host) =
     (not (A.can_drop_dragged_block "drag-parent" "drag-other")
      && not (A.can_drop_dragged_block "drag-parent" "drag-child")
      && A.can_drop_dragged_block "drag-parent" "drag-target");
+  let revision = (Runtime.model ()).Model.context_revision in
+  stage_page h blocks;
+  check "Republishing the current outline keeps an active drag valid"
+    ((Runtime.model ()).Model.context_revision <> revision
+     && A.can_drop_dragged_block "drag-parent" "drag-target");
+  stage_page h [Test_check.block "drag-target" "target"];
+  check "A refresh that removes the drag source invalidates its drop"
+    (not (A.can_drop_dragged_block "drag-parent" "drag-target"));
   A.end_block_drag ();
   A.begin_block_drag ~scope:"main" "missing-drag-source";
   check "A missing drag source cannot fabricate a move or selection"

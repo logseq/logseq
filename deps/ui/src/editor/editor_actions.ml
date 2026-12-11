@@ -2376,7 +2376,7 @@ let find_outliner_block ~scope uuid =
 type block_drag = {
   source : string;
   scope : string;
-  context : Model.t;
+  origin : string * Model.route;
   selected : S.String_set.t;
   roots : string list;
 }
@@ -2408,7 +2408,8 @@ let begin_block_drag ~scope src =
       (if find_outliner_block ~scope src <> None then [src] else [])
   in
   let roots = List.map (structural_uuid ~scope) roots in
-  block_drag := Some { source = src; scope; context = Runtime.model (); selected; roots };
+  let origin = Runtime.repo (), Runtime.route () in
+  block_drag := Some { source = src; scope; origin; selected; roots };
   flush_edit ();
   clear_selection ()
 
@@ -2417,8 +2418,10 @@ let end_block_drag () = block_drag := None
 let dragged_block_uuids src =
   match !block_drag with
   | Some drag when drag.source = src ->
-      if Ops.context_current drag.context
-         && Option.is_some (S.outliner_blocks_in_scope drag.scope)
+      (* Refreshes republish the current outline even while its pointer
+         is held. Keep the drag as long as its route and source survive. *)
+      if drag.origin = (Runtime.repo (), Runtime.route ())
+         && find_outliner_block ~scope:drag.scope src <> None
       then drag.roots else []
   | _ -> if S.String_set.mem src (S.selected ()) then
     let snapshot = selected_snapshot () in

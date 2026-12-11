@@ -739,20 +739,6 @@ let displayed_choices ctx show_hidden choices =
   let visible, hidden = partition_choices ctx choices in
   visible @ if show_hidden then hidden else []
 
-let move_choice ~source ~target items =
-  let is id item = D.entity_uuid_of item = Some id in
-  match List.find_index (is source) items, List.find_index (is target) items with
-  | Some from, Some onto when from <> onto ->
-      let after = onto > from in
-      let moved = List.nth items from in
-      let order = List.concat_map (fun item ->
-        if is source item then []
-        else if is target item then
-          if after then [item; moved] else [moved; item]
-        else [item]) items in
-      Some (order, after)
-  | _ -> None
-
 let choices_pane_view m hover : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -773,91 +759,65 @@ let choices_pane_view m hover : t =
   let saving_order = Signal.state sched false in
   incr submenu_dom_seq;
   let list_id = "property-choices-" ^ string_of_int !submenu_dom_seq in
-  let drag_cleanup = ref None in
-  let finish_drag () =
-    Option.iter (fun cleanup -> cleanup ()) !drag_cleanup;
-    drag_cleanup := None
-  in
-  Signal.on_dispose context.ui_scope finish_drag;
+  let insertion = Signal.state sched None in
+  let pointer = Drag_drop.Pointer.create () in
+  Signal.on_dispose context.ui_scope (fun () -> Drag_drop.Pointer.cancel pointer);
   let current_displayed_choices () =
     let ctx = Runtime.signal_get scope_ctx_st in
     displayed_choices ctx (Runtime.signal_get show_hidden_st)
       (Runtime.signal_get choices_st)
   in
-  let drag source (detail : pointer_detail) =
-    if detail.button = 0 && not (Runtime.signal_get saving_order) then (
-      finish_drag ();
+  let drag choice (detail : pointer_detail) =
+    if detail.button = 0 && not (Runtime.signal_get saving_order)
+       && not (Ui_services.env_publishing ()) then (
+      let source = Option.get (D.entity_uuid_of choice) in
+      let repo = Runtime.repo () in
       let initial = current_displayed_choices () in
-      let hit (event : Ui_services.ev) =
-        (* The visible rows keep their slots as the preview changes. Resolve the
-           target from the original choice occupying the slot under the pointer. *)
-        let hovered = Option.bind event.target (fun el -> el.Ui_services.closest "[data-choice-id]") in
-        match hovered with
-        | Some row when row.Ui_services.attr "data-choice-list" = Some list_id ->
-            let id = row.Ui_services.attr "data-choice-id" in
-            let displayed = Option.value (Runtime.signal_get preview) ~default:initial in
-            let index = List.find_index (fun choice -> D.entity_uuid_of choice = id) displayed in
-            Option.bind (Option.bind index (List.nth_opt initial)) D.entity_uuid_of
-        | _ -> None
+      let candidate (event : Ui_services.ev) =
+        if Runtime.repo () <> repo || current_displayed_choices () <> initial then None
+        else
+          let rows = Ui_services.dom_query_all "[data-choice-id]"
+            |> List.filter_map (fun el ->
+                 if el.Ui_services.attr "data-choice-list" = Some list_id
+                 then Option.map (fun id -> el, id) (el.Ui_services.attr "data-choice-id")
+                 else None) in
+          Option.bind (Drag_drop.hit_row ~x:event.x ~y:event.y rows) (fun target ->
+            Drag_drop.reorder ~key:D.entity_uuid_of ~source:(Some source) ~target:(Some target) initial
+            |> Option.map (fun (order, side) -> target, order, side))
       in
-      let target = ref None in
-      let active = ref false in
-      let saw_primary_move = ref false in
-      let settle () =
-        finish_drag ();
-        hover.set_child None;
-        Runtime.signal_set preview None
+      let publish next =
+        if Runtime.signal_get insertion <> next then Runtime.signal_set insertion next in
+      let clear_insertion () = publish None; hover.set_child None in
+      let drop event =
+        clear_insertion ();
+        match candidate event with
+        | None -> ()
+        | Some (target, order, side) ->
+            Runtime.publish_together (fun () ->
+              Signal.set saving_order true;
+              Signal.set preview (Some order));
+            let settled () =
+              if Ui_effect.alive context.ui_scope then
+                Runtime.publish_together (fun () ->
+                  Signal.set preview None;
+                  Signal.set saving_order false);
+              Js.Promise.resolve ()
+            in
+            ignore ((let* result = D.reorder_closed_value ~ident:(prop_ident m)
+                ~source ~target ~after:(side = Drag_drop.After) in
+              Outliner_ops.check_loader_result result;
+              if Ui_effect.alive context.ui_scope then
+                Runtime.signal_set choices_st (W.elems result);
+              S.refresh_all ();
+              settled ()) |> Js.Promise.catch (fun _ ->
+                Ui_services.log_error_message "[properties] choice reorder failed";
+                settled ()))
       in
-      let cancel () = settle () in
-      let move (event : Ui_services.ev) =
-        if event.buttons land 1 <> 0 then saw_primary_move := true;
-        if event.buttons land 1 = 0 && !saw_primary_move then cancel ()
-        else if !active || Float.abs (event.y -. detail.y) >= 5. then (
-          active := true;
-          let next = hit event in
-          if next <> !target then (
-            target := next;
-            Runtime.signal_set preview (Option.bind next (fun target ->
-              Option.map fst (move_choice ~source ~target initial)))))
-      in
-      let drop (event : Ui_services.ev) =
-        if event.button = 0 then
-          match !active, hit event with
-          | true, Some target ->
-              (match move_choice ~source ~target initial with
-               | Some (order, after) ->
-                   finish_drag ();
-                   hover.set_child None;
-                   Runtime.signal_set saving_order true;
-                   Runtime.signal_set preview (Some order);
-                   let settled () =
-                     if Ui_effect.alive context.ui_scope then (
-                       Runtime.signal_set preview None;
-                       Runtime.signal_set saving_order false);
-                     Js.Promise.resolve ()
-                   in
-                   ignore ((let* result = D.reorder_closed_value ~ident:(prop_ident m)
-                       ~source ~target ~after in
-                     Outliner_ops.check_loader_result result;
-                     if Ui_effect.alive context.ui_scope then
-                       Runtime.signal_set choices_st (W.elems result);
-                     S.refresh_all ();
-                     settled ()) |> Js.Promise.catch (fun _ ->
-                       Ui_services.log_error_message "[properties] choice reorder failed";
-                       settled ()))
-               | None -> cancel ())
-          | _ -> cancel ()
-      in
-      let subscribe = (Ui_services.get ()).dom.subscribe_window_event in
-      let subscriptions =
-        [ subscribe "pointermove" move
-        ; subscribe "pointerup" drop
-        ; subscribe "pointercancel" (fun _ -> cancel ())
-        ; subscribe "blur" (fun _ -> cancel ())
-        ; subscribe "keydown" (fun ev -> if ev.Ui_services.key = Some "Escape" then cancel ()) ]
-      in
-      drag_cleanup := Some (fun () -> List.iter (fun remove -> remove ()) subscriptions);
-      hover.set_child (Some cancel))
+      Drag_drop.Pointer.start pointer ~x:detail.x ~y:detail.y ~label:(D.ref_title choice)
+        ~move:(fun event ->
+          hover.set_child (Some (fun () -> Drag_drop.Pointer.cancel pointer));
+          publish (Option.map (fun (target, _, side) -> target, side) (candidate event)))
+        ~drop ~on_cancel:clear_insertion)
   in
   let default_choice_id = ref (Option.bind
     (D.getf (prop_entity m) "logseq.property/default-value") D.entity_id_of) in
@@ -1016,9 +976,13 @@ let choices_pane_view m hover : t =
           Js.Promise.resolve ())
       in
       let uuid = Option.get (D.entity_uuid_of choice) in
-      row ~gap:0 ~cross:`center ~data_attrs:["data-choice-id", uuid; "data-choice-list", list_id]
-        [ Ui_components.icon_button ~icon:(`app "grip-vertical") ~variant:`ghost ~size:`sm ~width:28
-            ~label:(I18n.t "property/drag-to-reorder") ~on_pointer_down:(drag uuid)
+      let indicators = Drag_drop.marker ~source:(Signal.value insertion) (function
+          | Some (target, side) when target = uuid -> Some side
+          | _ -> None) in
+      Ui_components.with_props [Ui_components.Prop.position `relative]
+      (row ~gap:0 ~cross:`center ~data_attrs:["data-choice-id", uuid; "data-choice-list", list_id]
+        ([ Ui_components.icon_button ~icon:(`app "grip-vertical") ~variant:`ghost ~size:`sm ~width:28
+            ~label:(I18n.t "property/drag-to-reorder") ~on_pointer_down:(drag choice)
             ~disabled:(Ui_services.env_publishing ()) []
         ; icon_control ~on_chosen:change_icon hover ~label:(I18n.t "property/set-icon") icon
         ; box ~grow:1.
@@ -1029,7 +993,7 @@ let choices_pane_view m hover : t =
             (fun toggle ->
               Ui_components.icon_button ~icon:(`app "dots") ~variant:`ghost ~size:`sm
                 ~label:(I18n.t "property/more-settings") ~on_press:(fun _ -> toggle ()) [])
-            (fun close -> column ~gap:0 (choice_children choice close ctx)) ])
+            (fun close -> column ~gap:0 (choice_children choice close ctx)) ] @ indicators)))
   in
   column ~gap:0
     [ reactive

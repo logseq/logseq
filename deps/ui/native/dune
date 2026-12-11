@@ -111,6 +111,8 @@
 (rule
  (copy ../src/dialogs/ui_requests.ml ui_requests.ml))
 (rule
+ (copy ../src/editor/block_drag_session.ml block_drag_session.ml))
+(rule
  (copy ../src/editor/block_parse.ml block_parse.ml))
 (rule
  (copy ../src/editor/block_selection.ml block_selection.ml))

@@ -2403,17 +2403,6 @@ a.tag {
 
 /* grouped list view wrapper (cljs .flex.flex-col.border-t.pt-2.gap-2) */
 
-/* cljs common.css .dnd-separator: 3px line marking the drop slot while
-   dragging a block. Fixed overlay positioned by block_dnd.ml. */
-.dnd-separator.ls-dnd-drop-indicator {
-  position: fixed;
-  height: 0;
-  border-bottom: 3px solid #ccc;
-  z-index: 3;
-  pointer-events: none;
-  display: none;
-}
-
 .cp__sidebar-help-btn {
   position: fixed;
   bottom: 1rem;
