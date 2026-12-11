@@ -623,8 +623,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
                         editing)
                    (if order_list then
-                      [ text ~key:("ol-" ^ uuid) ~value:(order_marker b)
-                          ~width:(number_width b) ~text_alignment:`center
+                      [ label ~key:("ol-" ^ uuid) ~value:(order_marker b)
+                          ~width:(number_width b)
                           ~line_height:"24px" ~white_space:`nowrap
                           ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))" [] ]
                       @ (match node_icon ~library b with
