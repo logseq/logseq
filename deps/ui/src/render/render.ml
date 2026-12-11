@@ -48,9 +48,6 @@ let heading_font_size tag =
   | "h6" -> "0.75rem"
   | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
 
-let heading_line_height tag =
-  match tag with "h1" | "h2" -> "1.38em" | "h3" -> "1.15em" | _ -> "1.5"
-
 (* Web draws the h1/h2 rule as border-bottom from the stylesheet. Native
    cannot consume that rule, so use the same inset-shadow hairline idiom
    as the other shared one-pixel separators. The raw web twin does not
@@ -64,6 +61,10 @@ let heading_top_margin tag = if heading_has_rule tag then 4 else 0
 
 (* Compact block headings keep a full 24px box even when the line is shorter. *)
 let compact_heading_min_height = 24
+
+let heading_line_height tag =
+  if heading_has_rule tag then "1.38em"
+  else Printf.sprintf "%dpx" compact_heading_min_height
 
 let heading_rule_bottom_padding () =
   (* Reserve the layout space of Web's 1px border when painting an inset rule. *)
@@ -80,11 +81,11 @@ let heading_font_size_px tag =
   | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
 
 let heading_line_height_px tag =
-  heading_font_size_px tag
-  *. (match tag with "h1" | "h2" -> 1.38 | "h3" -> 1.15 | _ -> 1.5)
+  if heading_has_rule tag then heading_font_size_px tag *. 1.38
+  else Float.of_int compact_heading_min_height
 
 let heading_first_line_height tag =
-  max compact_heading_min_height (Float.round (heading_line_height_px tag) |> Int.of_float)
+  Float.round (heading_line_height_px tag) |> Int.of_float
 
 let heading_ext_props tag =
   let size = heading_font_size_px tag in

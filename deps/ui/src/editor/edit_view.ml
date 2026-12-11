@@ -866,9 +866,11 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography
     own context (Signal.map (fun m -> StringValue m.Edit_model.source) model)
   in
   let comp_s = own context (Signal.map composition_prop model) in
+  let surface = column ~style_class:("block-editor" ^ cls) ~grow:1. [] in
   let editor = Lui_elements.mount context ?parent
-    (Ui_components.with_props typography
-       (column ~style_class:("block-editor" ^ cls) ~grow:1. ~min_width:0 [])) in
+    (match typography with
+     | [] -> surface
+     | _ -> Ui_components.with_props typography surface) in
   (* An empty source still has a first line for the caret. *)
   let first_line = own context (Signal.map List.hd lines_s) in
   let following_lines = own context (Signal.map List.tl lines_s) in
