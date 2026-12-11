@@ -391,7 +391,28 @@ let cmdk_items () = find_attr "data-cmdk-item" "true"
 
 let test_cmdk () =
   Shared_scenarios.palette (shared_host ());
-  Shared_scenarios_cmdk.run (shared_host ())
+  Shared_scenarios_cmdk.run (shared_host ());
+  let search = Option.get !Cmdk_state.latest_t in
+  let mounted = Properties_state.push_view_overlay_ctxfree
+      ~transient:true ~key:"search-property-picker" ~view:(Lui_elements.column []) ~on_escape:ignore in
+  check "Property picker is open before opening search"
+    (mounted && Properties_state.view_overlay_open ());
+  let previous_model = !drive_model in
+  drive_model := Lui_app.model (s ()).S.app;
+  let title = Editor_actions.model_title "b1" in
+  let editing = Editor_state.mk_editing ~uuid:"b1" ~scope:"main"
+      ~buffer:title ~base:title () in
+  Editor_state.set (fun st -> { st with Editor_state.editing = Some editing });
+  flush ();
+  check "Block editing is active before opening search" (Editor_state.editing () <> None);
+  Cmdk_state.open_palette search;
+  flush ();
+  check "Opening search dismisses the property picker"
+    ((Cmdk_state.get search).open_ && not (Properties_state.view_overlay_open ()));
+  check "Opening search ends block editing" (Editor_state.editing () = None);
+  drive_model := previous_model;
+  Cmdk_state.close search;
+  flush ()
 
 (* the native host can report a shift-held keystroke with the flag
    folded into the
@@ -474,19 +495,23 @@ let test_selection_bar_arrows () =
       press (Stub_dom.document ()) "ArrowUp";
       check "document Shift+Up selects Gamma and Delta"
         (selected ["gamma"; "delta"]);
-      check "selection action bar is mounted after the first arrow"
-        (find_where (fun n -> n.M.kind = "popover" && has_tok n "selection-action-bar") <> []);
-      let state = E.value () in
-      let model = Runtime.model () in
-      let updated = { model with Model.context_revision = model.context_revision + 1 } in
-      let visible snapshot = state, false, false, None, snapshot in
-      let hidden snapshot = { state with E.action_bar = false }, false, false, None, snapshot in
-      check "Hidden selection bar skips context revisions from outliner edits"
-        (Selection_bar.same_bar_state (hidden model) (hidden updated));
+      let toolbars () =
+        find_where (fun n -> n.M.kind = "popover" && has_tok n "selection-action-bar")
+      in
+      check "selection action bar is mounted after the first arrow" (toolbars () <> []);
+      let original_bar = List.map (fun n -> n.M.id) (toolbars ()) in
+      let refresh_page () =
+        Option.iter (fun page -> send (Action.Page_loaded page)) (Runtime.model ()).Model.route_page
+      in
+      refresh_page ();
       check "Visible selection bar revalidates its actions on a new context revision"
-        (not (Selection_bar.same_bar_state (visible model) (visible updated)));
-      check "A selection bar becomes visible after hidden context updates"
-        (not (Selection_bar.same_bar_state (hidden model) (visible updated)));
+        (toolbars () <> [] && List.map (fun n -> n.M.id) (toolbars ()) <> original_bar);
+      E.set (fun state -> {state with E.action_bar = false});
+      refresh_page ();
+      check "Hidden selection bar stays unmounted across context revisions" (toolbars () = []);
+      E.set (fun state -> {state with E.action_bar = true});
+      flush ();
+      check "Selection bar can reopen after hidden context updates" (toolbars () <> []);
       List.iter (fun (key, expected) ->
         press button key;
         check ("toolbar " ^ key ^ " changes the range with its original anchor")

@@ -198,9 +198,8 @@ let reaction_badges uuid reactions =
             [ Ui_components.with_props
                 [ Ui_components.Prop.font_size "0.875rem"
                 ; Ui_components.Prop.line_height "1" ]
-                (row ~width:14 ~height:14 ~cross:`start ~main:`center
-                   (* Match the browser emoji baseline inside the compact badge. *)
-                   [ box ~margin_top:3 [ Logseq_emoji.el ~name:emoji () ] ])
+                (row ~width:14 ~height:14 ~cross:`center ~main:`center
+                   [ Logseq_emoji.el ~name:emoji () ])
             ; typography "0.75rem" 400 (text ~value:(string_of_int count) []) ])
           reactions
          @ if Ui_services.env_publishing () then [] else

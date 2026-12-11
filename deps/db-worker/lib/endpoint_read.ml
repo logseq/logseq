@@ -892,6 +892,7 @@ let get_page_block_index db (ref_t : Wire.t) (initial_limit : Wire.t) : Wire.t =
         ; gb_root_render_data = false
         ; gb_include_collapsed_children = false
         ; gb_include_property_block = false
+        ; gb_reference_breadcrumb = false
         ; gb_show_empty_and_hidden_properties = false
         ; gb_render_data_only = false
         }
@@ -952,7 +953,7 @@ let get_page_blocks_tree args =
                  get_page_block_index db ref_t w
              | _ -> (
                  match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
-                 | Some page -> (
+                 | Some page -> Outliner_tree.cached_page_tree db page.id (fun () ->
                      (* the cljs UI renders a page's children by
                         :block/_parent traversal, so include blocks that
                         lost :block/page when tagged #Page (block->page

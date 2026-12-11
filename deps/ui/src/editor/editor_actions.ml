@@ -338,11 +338,11 @@ and retry_focus () =
        range remounts the row so focus can land *)
     if !focus_attempts = 1 || !focus_attempts mod 10 = 5 then
       (match !S.pending_focus with
-       | Some request ->
+       | Some request when request.S.focus_reveal_row ->
            (* flat stream keys are the block's own uuid — no more
               top-level key like the nested list had *)
            !(S.scroll_key_into_view) request.S.focus_uuid
-       | None -> ());
+       | Some _ | None -> ());
     schedule_focus_retry (retry_delay_ms !focus_attempts)
   end
   else if waiting_for_click then (
@@ -398,7 +398,7 @@ and set_caret uuid pos =
    one pass per UI flush; the retry loop rides the same entry point *)
 let focus_pending () = apply_focus ()
 
-let make_focus_request ?click ?owner uuid caret =
+let make_focus_request ?click ?owner ?(reveal_row = true) uuid caret =
   let owner = match owner with
     | Some _ -> owner
     | None when S.ready () ->
@@ -408,7 +408,8 @@ let make_focus_request ?click ?owner uuid caret =
     | None -> None
   in
   { S.focus_uuid = uuid; focus_caret = caret; focus_armed_ms = !S.last_edit_input_ms
-  ; focus_input_seq = !S.edit_input_seq; focus_click = click; focus_owner = owner }
+  ; focus_input_seq = !S.edit_input_seq; focus_reveal_row = reveal_row && Option.is_none click
+  ; focus_click = click; focus_owner = owner }
 
 let arm_focus ?(schedule = true) request =
   S.pending_focus := Some request;
@@ -697,6 +698,9 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
         Some (ms, x, y), read_hit
     | _ -> None, None
   in
+  (* A pointer hit already identifies a visible title. Revealing the enclosing
+     virtual row can scroll its query results into view before focus lands. *)
+  let reveal_row = Option.is_none click in
   let rec enter () =
   clear_pending_blur ();
   if (match S.editing () with Some e -> e.S.uuid = uuid && e.S.scope = scope | None -> false)
@@ -759,7 +763,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
             S.history_input_before := None;
             arm_focus ~schedule:false
-              (make_focus_request ?click ~owner:(scope, editing.S.epoch) uuid caret);
+              (make_focus_request ?click ~owner:(scope, editing.S.epoch) ~reveal_row uuid caret);
             S.set (fun st ->
                 { st with
                   S.editing = Some editing
@@ -779,7 +783,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
                    | Some request when focus_owned request e ->
                        if Option.is_some request.S.focus_click then apply_focus ()
                        else arm_focus request
-                   | None when Option.is_none click -> request_focus uuid e.S.model.Edit_model.caret
+                   | None when reveal_row -> request_focus uuid e.S.model.Edit_model.caret
                    | None -> ()
                    | Some _ -> ())
               | _ -> ())
@@ -1038,11 +1042,16 @@ let ordered_block (block : Model.block) = block.block_order_list = Some "number"
 
 let has_own_order_list (block : Model.block) = Option.is_some block.block_order_list
 
+let focused_outliner_root scope =
+  if S.is_page_scope scope then
+    match Runtime.route () with Model.Block_zoom root -> Some root | _ -> None
+  else Option.bind (S.block_source scope) (fun source -> source.S.focused_root)
+
 let can_outdent_empty uuid parent index =
   index = List.length parent.Model.block_children - 1
-  && match Runtime.route () with
-     | Model.Block_zoom root -> uuid <> root && not (Model.block_has_uuid root parent)
-     | _ -> true
+  && match focused_outliner_root (S.interaction_scope ()) with
+     | Some root -> uuid <> root && not (Model.block_has_uuid root parent)
+     | None -> true
 
 (* A trailing empty item under an ordered parent can continue at the parent level. *)
 let drop_own_order_list uuid block buffer parent =
@@ -1243,6 +1252,11 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
       ; structure_owned = (fun () -> split_owned batch)
       ; structure_refresh = (fun () ->
           batch.owner.outcome <- None;
+          Option.iter (fun editing ->
+            match S.block_source editing.S.scope with
+            | Some { S.publish_blocks = Some _; _ } ->
+                Runtime.run_sync_subs [Subs_state.watch_key_uuid "entity" editing.S.uuid]
+            | _ -> ()) batch.restore;
           let* () = Ops.refresh_page_then ~owner:batch.owner
               (fun () -> Js.Promise.resolve ()) in
           Ops.require_refresh_success batch.owner)
@@ -1261,7 +1275,7 @@ let can_split_optimistically uuid =
   | Some e, Some b when e.S.uuid = uuid ->
       String.trim e.S.buffer <> "" ||
       (let parent = lazy (S.find_parent uuid) in
-       not (drop_own_order_list uuid b e.S.buffer parent)
+       not (ordered_block b || drop_own_order_list uuid b e.S.buffer parent)
        && match Lazy.force parent with
        | Some (Some parent, idx) -> idx <> List.length parent.Model.block_children - 1
        | _ -> true)
@@ -1271,6 +1285,8 @@ let split_at_cursor uuid =
   match (S.editing (), S.find uuid) with
   | Some e, Some b when e.uuid = uuid ->
       let parent = lazy (S.find_parent uuid) in
+      let successor_scope =
+        Option.bind (S.block_source e.scope) (fun source -> source.S.successor_scope) in
       let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
       let t_last = ref (if perf then Ui_services.time_now () else 0.) in
       let mark name =
@@ -1283,7 +1299,10 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if drop_own_order_list uuid b buf parent then (
+      if Option.is_some successor_scope && String.trim buf = "" then
+        exit_edit ~select:false
+      else if (ordered_block b && String.trim buf = "")
+              || drop_own_order_list uuid b buf parent then (
         let remove = Ops.remove_block_property uuid "logseq.property/order-list-type" in
         let apply =
           if buffer_needs_save uuid buf then Ops.apply_parsed_and_refresh ~rest:[remove] [uuid, buf]
@@ -1294,7 +1313,7 @@ let split_at_cursor uuid =
         let pos = max 0 (min pos (String.length buf)) in
         let prefix = String.sub buf 0 pos in
         let suffix = ltrim (String.sub buf selection_end (String.length buf - selection_end)) in
-        let focused_root = Runtime.route () = Model.Block_zoom uuid in
+        let focused_root = focused_outliner_root e.scope = Some uuid in
         let above = not focused_root && String.trim prefix = ""
                     && String.trim suffix <> "" in
         let source = Ops.is_source_block b in
@@ -1305,16 +1324,22 @@ let split_at_cursor uuid =
         let library = library_context () in
         let collapsed_or_leaf =
           b.Model.block_children = [] || S.is_collapsed_in ~scope:e.S.scope uuid in
-        let sibling = not focused_root && (above || library || collapsed_or_leaf) in
-        let insert_target, insert_scope =
+        let sibling = Option.is_some successor_scope
+          || (not focused_root && (above || library || collapsed_or_leaf)) in
+        let insert_target, source_scope =
           if collapsed_or_leaf
           then S.original_owner_in_scope ~scope:e.S.scope uuid
           else uuid, e.S.scope in
+        let insert_scope = match successor_scope with
+          | Some scope -> scope new_uuid
+          | None -> source_scope in
+        let submit_on_enter = Option.is_some successor_scope in
         mark "prelude";
         let opts = Ops.history_opts ~opts:(Ops.op_opts "insert-blocks")
             ~before:(S.consume_history_before_editing e)
             ~after:(S.history_editing
-              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope ~base:after ())) () in
+              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope ~base:after
+                 ~submit_on_enter ())) () in
         (* Capture this block's debounce now, before the next editor can
            schedule a save for a UUID the worker has not inserted yet. *)
         let context = Runtime.model () in
@@ -1345,25 +1370,33 @@ let split_at_cursor uuid =
         in
         mark "ops";
         let editing = S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope
-            ~base:after () in
+            ~base:after ~submit_on_enter () in
         let set_editor set =
           (* Paint the saved title during the handoff to the new editor. *)
           S.override_title uuid (Ops.normalized_title uuid before);
           set (fun st -> {st with S.editing = Some editing}) in
         let staged = ref false in
         (* Publish the row splice and its editor handoff in one signal flush. *)
-        optimistic_edit ~owner:batch.owner ~before_publish:(fun () ->
-            if native_editor && split_current batch then begin
-              staged := true;
-              set_editor S.set_silent
-            end) (fun p ->
-            Model.split_insert ~above p ~uuid:insert_target
-              ~before:(if insert_target = uuid then before else
-                (Option.get (S.find insert_target)).Model.block_title)
-              ~new_block:
-                (Model.empty_block ~uuid:new_uuid ~title:after
-                   ~is_page:library)
-              ~sibling);
+        let before_publish () =
+          if native_editor && split_current batch then begin
+            staged := true;
+            set_editor S.set_silent
+          end in
+        let display_before = if insert_target = uuid then before else
+            (Option.get (S.find insert_target)).Model.block_title in
+        let new_block = Model.empty_block ~uuid:new_uuid ~title:after ~is_page:library in
+        (match S.block_source insert_scope with
+         | Some { S.publish_blocks = Some publish; source_blocks; _ } ->
+             Option.iter (fun blocks ->
+               before_publish ();
+               publish blocks;
+               Runtime.flush ())
+               (Model.split_insert_blocks ~above ~inherit_order_list:true (source_blocks ())
+                  ~uuid:insert_target ~before:display_before ~new_block ~sibling)
+         | _ ->
+             optimistic_edit ~owner:batch.owner ~before_publish (fun page ->
+               Model.split_insert ~above ~inherit_order_list:true page
+                 ~uuid:insert_target ~before:display_before ~new_block ~sibling));
         mark "splice";
         if split_current batch then begin
           if not !staged then set_editor S.set;
@@ -2361,7 +2394,7 @@ let find_outliner_block ~scope uuid =
 type block_drag = {
   source : string;
   scope : string;
-  context : Model.t;
+  origin : string * Model.route;
   selected : S.String_set.t;
   roots : string list;
 }
@@ -2393,7 +2426,8 @@ let begin_block_drag ~scope src =
       (if find_outliner_block ~scope src <> None then [src] else [])
   in
   let roots = List.map (structural_uuid ~scope) roots in
-  block_drag := Some { source = src; scope; context = Runtime.model (); selected; roots };
+  let origin = Runtime.repo (), Runtime.route () in
+  block_drag := Some { source = src; scope; origin; selected; roots };
   flush_edit ();
   clear_selection ()
 
@@ -2402,8 +2436,10 @@ let end_block_drag () = block_drag := None
 let dragged_block_uuids src =
   match !block_drag with
   | Some drag when drag.source = src ->
-      if Ops.context_current drag.context
-         && Option.is_some (S.outliner_blocks_in_scope drag.scope)
+      (* Refreshes republish the current outline even while its pointer
+         is held. Keep the drag as long as its route and source survive. *)
+      if drag.origin = (Runtime.repo (), Runtime.route ())
+         && find_outliner_block ~scope:drag.scope src <> None
       then drag.roots else []
   | _ -> if S.String_set.mem src (S.selected ()) then
     let snapshot = selected_snapshot () in
@@ -3671,9 +3707,15 @@ let route_of uuid : Edit_input.route =
   let submit_on_enter () = match S.editing () with
     | Some e when e.S.uuid = uuid -> e.S.submit_on_enter
     | _ -> false in
+  let field_can_split () =
+    match S.editing () with
+    | Some e when e.S.uuid = uuid ->
+        Option.exists (fun source -> Option.is_some source.S.successor_scope)
+          (S.block_source e.S.scope)
+    | _ -> false in
   { Edit_input.split_block = (fun () ->
       if Option.is_some (draft ()) then submit_draft uuid
-      else if submit_on_enter () then exit_edit ~select:false
+      else if submit_on_enter () && not (field_can_split ()) then exit_edit ~select:false
       else if not (awaiting_insert ()) then split_at_cursor uuid)
   ; merge_prev = (fun () -> if Option.is_none (draft ()) then merge_prev uuid)
   ; indent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:true)

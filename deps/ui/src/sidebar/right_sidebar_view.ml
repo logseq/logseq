@@ -250,7 +250,10 @@ let close_on_middle st key (detail : pointer_detail) =
 let item_drag st (it : Sidebar_state.item) : t =
  Lui_elements.scoped (fun context ->
   let key = it.Sidebar_state.key in
-  let origin = ref None and dragged = ref false in
+  let gesture = ref Drag_drop.empty in
+  let clear_preview () =
+    if Drag_drop.preview !gesture <> None then Drag_drop.Preview.hide () in
+  Signal.on_dispose context.Lui_ui.ui_scope clear_preview;
   let request = Ui_effect.request () in
   let keys () =
     List.map (fun (item : Sidebar_state.item) -> item.key)
@@ -264,8 +267,7 @@ let item_drag st (it : Sidebar_state.item) : t =
       Ui_services.dom_measure_rect ("sbi-" ^ key)) order) in
     Ui_effect.task ~scope:context.Lui_ui.ui_scope (Ui_task.all measurements)
       ~ok:(fun rects ->
-        if current () && Array.exists (fun (left, top, width, height) ->
-          x >= left && x <= left +. width && y >= top && y <= top +. height) rects then begin
+        if current () && Array.exists (Drag_drop.contains ~x ~y) rects then begin
           let gap = ref 0 in
           Array.iter (fun (_, top, _, height) ->
             if y >= top +. height /. 2. then incr gap) rects;
@@ -286,28 +288,30 @@ let item_drag st (it : Sidebar_state.item) : t =
       ~on_pointer_down:(function
         | detail when detail.button = 0 ->
             ignore (Ui_effect.issue request);
-            dragged := false;
-            origin := Some (Runtime.capture_reload_origin (), keys (), detail.x, detail.y)
+            clear_preview ();
+            gesture := Drag_drop.arm ~context:()
+              ~source:(Runtime.capture_reload_origin (), keys ()) ~x:detail.x ~y:detail.y
         | _ -> ())
-      ~on_pointer_move:(function
-        | detail ->
-            (match !origin with
-             | Some (_, _, x, y) when Float.abs (detail.x -. x) +. Float.abs (detail.y -. y) >= 6. ->
-                 dragged := true
-             | _ -> ()))
+      ~on_pointer_move:(fun detail ->
+        let x = detail.x and y = detail.y in
+        gesture := Drag_drop.move ~distance:5. ~context:() ~x ~y ~target:(Some ()) !gesture;
+        if Drag_drop.preview !gesture <> None then
+          Drag_drop.Preview.show ~label:it.title ~x ~y)
       ~on_pointer_up:(fun detail ->
         close_on_middle st key detail;
         if detail.button = 0 then begin
-            let started = !origin in
-            origin := None;
-            (match started with
-             | Some (reload, order, _, _) when !dragged ->
-                 drop ~reload ~order detail.x detail.y
-             | Some _ -> Sidebar_state.toggle_collapsed st key
-             | _ -> ())
+          let started = Drag_drop.source !gesture <> None in
+          clear_preview ();
+          let next, result = Drag_drop.release ~context:() ~target:(Some ()) !gesture in
+          gesture := next;
+          match result with
+          | Some ((reload, order), ()) -> drop ~reload ~order detail.x detail.y
+          | None when started -> Sidebar_state.toggle_collapsed st key
+          | None -> ()
         end)
       ~on_pointer_cancel:(fun _ ->
-        origin := None;
+        clear_preview ();
+        gesture := Drag_drop.cancel !gesture;
         ignore (Ui_effect.issue request))
       [ Ui_components.with_props
           [ Ui_components.Prop.opacity 0.5; Ui_components.Prop.hover_opacity 1. ]

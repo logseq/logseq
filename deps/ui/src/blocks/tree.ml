@@ -71,8 +71,7 @@ let track_mounted_row ~scope (b : Model.block) child =
 
 (* -- per-row signals -- *)
 
-(* drag affordance classes come from the native bullet-drag gesture —
-   S.drag_sig stays None on web, so the classes never appear there *)
+(* Block drag visuals are driven by the shared session on both hosts. *)
 let drag_target_zone ~scope uuid = function
   | Some { S.target = Some (target, zone); _ }
     when target.S.scope = scope && target.S.uuid = uuid -> Some zone
@@ -172,11 +171,19 @@ let node_icon ~(library : bool) (b : Model.block) : Model.icon option =
       ~fallback:(if has_default then Some (Node_icon.tabler "file") else None)
   else None
 
-let number_width = 32
 let list_icon_width = 18
 
+let order_marker (b : Model.block) =
+  match b.block_order_marker, b.block_order_index with
+  | Some marker, _ -> marker ^ "."
+  | None, Some index -> string_of_int index ^ "."
+  | None, None -> ""
+
+let number_width b = max 22 (String.length (order_marker b) * 9 + 4)
+
 let bullet_size ~library (b : Model.block) =
-  if b.block_order_list = Some "number" then number_width + list_icon_width
+  if b.block_order_list = Some "number" then
+    number_width b + (if node_icon ~library b = None then 0 else list_icon_width)
   else if node_icon ~library b = None then 16
   else match block_heading_lvl b with
     | Some 1 -> 28 | Some 2 -> 24 | Some 3 -> 20
@@ -187,8 +194,10 @@ let children_indent = 30
 let collapse_control_width = 22
 
 let guide_offset ~library b =
-  collapse_control_width + bullet_size ~library b / 2 - children_indent
-  - (if b.Model.block_order_list = Some "number" then 3 else 0)
+  let center =
+    if b.Model.block_order_list = Some "number" then number_width b / 2 - 3
+    else bullet_size ~library b / 2 in
+  collapse_control_width + center - children_indent
 
 let native_collapse_rail_props =
   [ Ui_components.Prop.cursor `pointer
@@ -291,7 +300,18 @@ let heading_attrs (b : Model.block) =
 (* -- control wrap: collapse arrow + bullet -- *)
 
 let icon_el uuid icon : t =
-  Icon_picker.icon_el ~key:("ic-" ^ uuid) ~size:14. ~cls:"ui__icon" icon
+  let key = "ic-" ^ uuid in
+  let glyph =
+    if icon.Model.icon_kind = "emoji" && Ui_services.env_native_block_controls ()
+    then Emoji_mart.emoji_char icon.icon_id else None in
+  match glyph with
+  | Some value ->
+      (* The native text leaf places the glyph on the same 24px line as
+         the block title. The emoji extension paints from its own origin. *)
+      text ~key ~value ~width:16 ~height:24 ~font_size:"14px"
+        ~margin_top:(-3) ~margin_bottom:3
+        ~style_class:"ui__icon" ~line_height:"24px" ~text_alignment:`center []
+  | None -> Icon_picker.icon_el ~key ~size:14. ~cls:"ui__icon" icon
 
 (* cljs ldb/private-tags: built-in classes hidden/locked for direct use *)
 let private_tag_ident (ident : string) : bool =
@@ -494,7 +514,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
         [ arrow ]
   in
   let control_size = bullet_size ~library b in
-  let bullet_height = if order_list then 16 else control_size in
+  let bullet_height = if order_list then 24 else control_size in
   let accessible_preview_bullet =
     scope = "preview" && Ui_services.env_native_block_controls ()
     && Ui_services.env_is_mac () in
@@ -519,6 +539,14 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
         link ~key ~accessibility_identifier ~label ~url:"#" ~target:`self_
           ~main:`center ~cross:`center ~corner_radius:8 ~width:control_size
           ~min_width:control_size ~height:bullet_height
+          ?background_signal ?data_attrs_signal children
+    else if order_list && not (Ui_services.env_native_block_controls ()) then
+      (* Master renders the ordered-list bullet container as a span.  The
+         browser stylesheet centers it inline; native keeps the typed row
+         container because a text node is a leaf there. *)
+      fun ?background_signal ?data_attrs_signal children ->
+        text ~key ~accessibility_identifier ~corner_radius:8
+          ~width:control_size ~min_width:control_size ~height:bullet_height
           ?background_signal ?data_attrs_signal children
     else
       fun ?background_signal ?data_attrs_signal children ->
@@ -603,15 +631,15 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
                         editing)
                    (if order_list then
-                      let marker = match b.Model.block_order_marker, b.Model.block_order_index with
-                        | Some marker, _ -> marker
-                        | None, Some index -> string_of_int index
-                        | None, None -> "" in
-                      [ row ~width:list_icon_width ~main:`center
-                          (match node_icon ~library b with
-                           | Some icon -> [icon_el uuid icon] | None -> []);
-                        row ~width:number_width ~main:`end_
-                          [label ~key:("ol-" ^ uuid) ~value:(if marker = "" then "" else marker ^ ".") []] ]
+                      [ label ~key:("ol-" ^ uuid) ~value:(order_marker b)
+                          ~width:(number_width b)
+                          ~line_height:"24px" ~white_space:`nowrap
+                          ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))" [] ]
+                      @ (match node_icon ~library b with
+                         | Some icon ->
+                             [row ~width:list_icon_width ~main:`center ~cross:`center
+                                [icon_el uuid icon]]
+                         | None -> [])
                     else [ (match node_icon ~library b with
                       | Some icon -> icon_el uuid icon
                       | None
@@ -831,6 +859,7 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
      let native_plain_title =
        if Ui_services.env_paints_caret ()
           && not b.Model.block_is_query
+          && not (Render.is_cards_block b)
           && Render.title_outer_kind b = Some `inline
           && b.Model.block_ls_type <> Some "annotation"
           && Option.is_none highlight
@@ -853,7 +882,9 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
                  (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
                     ~main:`space_between ~cross:`center ~grow:1.
                     ~data_attrs:[ ("style", "width:100%") ]
-                    (if b.Model.block_is_query && not (Ui_services.env_publishing ()) then [ Query_builder.block_el uuid b ]
+                    (if b.Model.block_is_query && not (Ui_services.env_publishing ()) then
+                       Query_builder.block_el uuid b
+                       :: (if Render.is_cards_block b then [ Render.practice_el ~eid:b.Model.block_db_id ] else [])
                      else
                        match Render.title_outer_kind b with
                        | Some `block ->
@@ -882,6 +913,7 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
                            ]
                        | Some `inline ->
                            [ row ~key:("bt-" ^ uuid)
+                               ?cross:(if Render.is_cards_block b then Some `center else None)
                                ~grow:(if block_heading_lvl b <> None then 1. else 0.)
                                (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
                                   ~editable
@@ -1020,7 +1052,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
        ; Ui_components.Prop.padding_left (if priv then 4 else 8)
        ; Ui_components.Prop.padding_right 4
        ; ( Ui_components.Prop.hover_background "var(--lx-gray-03)" ) ]
-       (row ~key:("tag-" ^ key) ~cross:`center
+       (row ~key:("tag-" ^ key) ~cross:`center ~shrink:0.
           ~style_class:"block-tag"
           ~on_pointer_enter:enter ~on_pointer_leave:leave
           ~data_attrs:
@@ -1031,7 +1063,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
             ; ( "style"
               , "display:inline-flex" )
             ]
-    [ row ~key:("tc-" ^ key) ~cross:`center
+    [ row ~key:("tc-" ^ key) ~cross:`center ~shrink:0.
         [ (* the # and the remove-x stack — the x overlays the # and
              contributes no flow width *)
           stack ~key:("hx-" ^ key)
@@ -1092,7 +1124,8 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
             (* a.tag is an inline text run on the web — it never wraps
                mid-word inside the chip; the child text gets the tag
                color itself — the anchor's accent doesn't cascade *)
-            [ text ~key:"ts" ~value:tag ~white_space:`nowrap
+            [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
+                ~text_overflow:`ellipsis ~overflow:`hidden
                 ~foreground:Ui_components.tag_link_foreground [] ]))
         ] ])))
 
@@ -1127,12 +1160,14 @@ let tags_el uuid (b : Model.block) : t =
   match visible with
   | [] -> Logseq_el.nothing
   | tags ->
-      row ~key:("tags-" ^ uuid) ~gap:4 ~style_class:"block-tags"
-        (List.mapi
-           (fun i (tag, tuuid, ident, dbid) ->
-             tag_chip ~key:(uuid ^ "-" ^ string_of_int i) ~owner_uuid:uuid
-               ~tag ~tuuid ~ident ~dbid)
-           tags)
+      let chips variant =
+        List.mapi (fun i (tag, tuuid, ident, dbid) ->
+          tag_chip ~key:(uuid ^ "-" ^ variant ^ "-" ^ string_of_int i)
+            ~owner_uuid:uuid ~tag ~tuuid ~ident ~dbid) tags in
+      view_that_fits ~key:("tags-" ^ uuid) ~orientation:`horizontal
+        ~min_height:24 ~max_width:256 ~style_class:"block-tags"
+        [ row ~key:"tags-inline" ~gap:4 ~cross:`center ~shrink:0. (chips "inline")
+        ; row ~key:"tags-wrapped" ~gap:4 ~cross:`center ~flex_wrap:`wrap (chips "wrapped") ]
 
 
 
@@ -1225,9 +1260,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope bs] ] ])))))
 
 let row_drop_indicators ~scope uuid =
-  if not (Ui_services.env_native_drag ()) then []
-  else
-    let zone = drag_target_zone ~scope uuid in
+  let zone = drag_target_zone ~scope uuid in
     [ reactive ~equal:(fun before after -> zone before = zone after) (fun drag ->
         match zone drag with
         | None -> Logseq_el.fragment []
@@ -1241,7 +1274,9 @@ let row_drop_indicators ~scope uuid =
            ; Ui_components.Prop.inset_left offset
            ; Ui_components.Prop.inset_right 0.
            ; edge ]
-           (box ~height:3 ~background:"#cccccc" [])) (S.drag_sig ()) ]
+           (Ui_parts.hit_transparent
+              (box ~height:2 ~corner_radius:1 ~background:"var(--ls-link-text-color)" [])))
+       (S.drag_sig ()) ]
 
 let rec block_row
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
@@ -1298,7 +1333,7 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ?(depth = 0) ~
           else
             row ~key:("br-" ^ key)
               ~style_class:"ls-block-right"
-              ~gap:4 ~cross:`center
+              ~min_height:24 ~gap:4 ~cross:`center
               ~data_attrs:
                 [ ( "style"
                   , "flex-shrink:0;\
@@ -1311,7 +1346,7 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ?(depth = 0) ~
   let block_line =
     row ~key:("row-" ^ key)
       ~style_class:"block-row"
-      ~grow:1. ~gap:4 ~cross:`center
+      ~grow:1. ~gap:4 ~cross:`start
       ~min_width:0
       ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
        ; (if Comments.is_comments_area b then
@@ -1697,6 +1732,19 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
   in
   let key = block_key b in
   let has_children = b.block_children <> [] in
+  let narrow, measure_width =
+    if b.block_tags = [] then Signal.constant ctx.ui_scheduler false, None
+    else
+      let viewport = Ui_services.viewport_width_signal
+        ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+      let narrower_column = Signal.state ctx.ui_scheduler false in
+      let narrow = Logseq_el.own ctx (Signal.map2 (fun viewport column ->
+        viewport <= 600. || column) viewport (Signal.value narrower_column)) in
+      narrow, Some (fun (frame : Lui_event_payloads.frame) ->
+        if frame.width > 0. then begin
+          let value = frame.width <= 600. in
+          if Signal.get_state narrower_column <> value then Runtime.signal_set narrower_column value
+        end) in
   let row_hover =
     if Ui_services.env_native_block_controls () then
       Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
@@ -1722,23 +1770,28 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
           Runtime.flush ()) row_hover)
         ~data_attrs:(heading_attrs b)
         [ control_wrap ?hover:row_hover ~editing ~on_toggle ~siblings ~depth ~scope:collapse_scope ~collapse_scope ~library uuid b
-        ; column ~key:("col-" ^ key) ~grow:1.
-            [ column ~key:("col2-" ^ key)
-                [ row ~key:("bmc-" ^ key)
+        ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
+            [ column ~key:("col2-" ^ key) ~min_width:0
+                [ row ~key:("bmc-" ^ key) ~min_width:0
                      ~gap:8
-                    [ column ~key:("col3-" ^ key) ~grow:1.
+                    [ column ~key:("col3-" ^ key) ~grow:1. ~min_width:0
                         [ content_wrap key b
                             [ Ui_components.with_props [Ui_components.Prop.padding_right 4]
                               (column ~key:("cei-" ^ key) ~grow:1. ~min_width:0
                                 ~style_class:"block-content-or-editor-inner"
                                 [ row ~key:("row-" ^ key)
                                     ~style_class:"block-row"
-                                    ~grow:1. ~gap:4 ~cross:`center
-                                    [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
-                                    ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b
+                                    ~grow:1. ~min_width:0 ~gap:4
+                                    ~cross:`stretch
+                                    ~orientation:(reactive (fun narrow ->
+                                      if narrow then `vertical else `horizontal) narrow)
+                                    ?on_frame:measure_width
+                                    [ row ~gap:4 ~grow:1. ~min_width:0 ~cross:`start
+                                        [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
+                                        ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b ]
                                     ; row ~key:("br-" ^ key)
                                         ~style_class:"ls-block-right"
-                                        ~gap:4 ~cross:`center
+                                        ~min_height:24 ~min_width:0 ~shrink:0. ~gap:4 ~cross:`start
                                         ~data_attrs:
                                           [ ( "style"
                                             , "flex-shrink:0;\

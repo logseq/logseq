@@ -877,22 +877,19 @@ let load_ref_count inst =
 let search_items inst : t list =
   let deb = Ui_services.timers_debounce 300 in
   let input_id = "vsearch-" ^ string_of_int inst.V.id in
+  let close_search () =
+    let was_filtered = String.trim (V.get inst).V.input <> "" in
+    V.update inst (fun s -> {s with V.input = ""; search_open = false});
+    if was_filtered then refresh inst
+  in
   let open_cond ctx =
     Logseq_el.own ctx
       (Signal.map (fun (s : V.vstate) -> s.V.search_open || String.trim s.V.input <> "") (sig_of inst))
   in
   [ ghost_btn "search" ~title_:(I.t "cmdk.action/search")
       ~on_click:(fun () ->
-        if not (V.get inst).V.search_open then begin
-          V.update inst (fun s -> { s with V.search_open = true });
-          ignore
-            (Ui_services.timers_timeout
-               (fun () ->
-                 match Ui_services.dom_by_id input_id with
-                 | Some el -> el.Ui_services.focus ()
-                 | None -> ())
-               0)
-        end)
+        if not (V.get inst).V.search_open then
+          V.update inst (fun s -> { s with V.search_open = true }))
   ; (Lui_elements.scoped (fun ctx ->
      Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope ~capture:true
        "keydown" (fun ev ->
@@ -902,8 +899,7 @@ let search_items inst : t list =
               target.Ui_services.closest ("#" ^ input_id) <> None) ev.target then begin
            ev.prevent_default ();
            ev.stop_immediate ();
-           V.update inst (fun s -> {s with V.input = ""; search_open = false; fetch_limit = 0});
-           refresh inst
+           close_search ()
          end);
      (if_ ~test:(open_cond ctx)
        ((* input, not search_field: a native search box paints its own
@@ -915,13 +911,15 @@ let search_items inst : t list =
           (Ui_components.input ~accessibility_identifier:input_id
              ~placeholder:(I.t "view.filter/type-to-search")
              ~text:(reactive (fun (s : V.vstate) -> s.V.input) (sig_of inst))
-             ~width:190 ~height:28 ~autofocus:true ~border_width:0
+             ~width:190 ~height:28 ~border_width:0
+             ~on_appear:(fun () ->
+               Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id))
              ~background:"transparent" ~padding_horizontal:12 ~padding_vertical:0
              ~on_input:(fun ev ->
                match ev with
                | v ->
                    let view_uuid = (V.get inst).V.view_uuid in
-                   V.update inst (fun s -> { s with V.input = v; fetch_limit = 0 });
+                   V.update inst (fun s -> { s with V.input = v });
                    deb (fun () ->
                        let s = V.get inst in
                        if not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope)
@@ -935,10 +933,7 @@ let search_items inst : t list =
              [])))))
   ; (Lui_elements.scoped (fun ctx ->
      (if_ ~test:(open_cond ctx)
-       (ghost_btn "x" ~title_:(I.t "ui/close") ~on_click:(fun () ->
-          V.update inst (fun s ->
-              { s with V.input = ""; search_open = false; fetch_limit = 0 });
-          refresh inst)))))
+       (ghost_btn "x" ~title_:(I.t "ui/close") ~on_click:close_search))))
   ]
 
 let search_el inst : t =

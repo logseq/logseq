@@ -452,6 +452,14 @@ let image_extension ext =
     [ "gif"; "svg"; "jpeg"; "jpe"; "jfif"; "ico"; "png"; "jpg"; "bmp"; "webp"; "avif";
       "cr2"; "jxl"; "heic"; "heif" ]
 
+let image_block_dimensions (b : Model.block) =
+  let natural_width = Option.value b.block_asset_width ~default:250 in
+  let width = max 1 (Option.value b.block_asset_resize ~default:(min 250 natural_width)) in
+  let height = match b.block_asset_width, b.block_asset_height with
+    | Some w, Some h when w > 0 && h > 0 -> width * h / w
+    | _ -> width * 3 / 4 in
+  width, max 1 height
+
 type asset_measurement =
   { measure_node : int
   ; measure_uuid : string
@@ -693,6 +701,9 @@ module Media_bar = struct
   let volume_slider_width = 64
   let volume_reserve = volume_slider_width + controls_gap
 
+  let controls_row controls =
+    Lui_elements.row ~height ~gap:controls_gap ~cross:`center controls
+
   let volume_fits ~has_speed width =
     width >= play_inset + (height - play_button_padding) + seek_gap
              + mute_reserve + fullscreen_reserve + volume_reserve
@@ -705,7 +716,7 @@ let video_volume_slider_id = "native-video-volume"
 let video_volume_slider ~disabled_signal ~level ~set_volume =
   Lui_elements.slider ~key:"video-volume"
     ~accessibility_identifier:video_volume_slider_id
-    ~width:Media_bar.volume_slider_width ~height:28 ~margin_bottom:4 ~corner_radius:4
+    ~width:Media_bar.volume_slider_width ~height:28 ~corner_radius:4
     ~background:"rgba(255,255,255,0.14)" ~border_color:"#666" ~foreground:"#fff"
     ~label:(I18n.t "asset/video-volume") ~disabled_signal
     ~value:(reactive (fun (volume, muted) -> if muted then 0. else volume) level)
@@ -716,7 +727,7 @@ let video_fullscreen_button ?disabled_signal ~exit on_press =
     if exit then I18n.t "asset/exit-fullscreen" else I18n.t "asset/enter-fullscreen"
   in
   Lui_elements.icon_button ~key:"fullscreen" ~variant:`ghost ~size:`icon
-    ~width:28 ~height:28 ~padding:0 ~margin_right:6 ~margin_bottom:4
+    ~width:28 ~height:28 ~padding:0 ~margin_right:6
     ~label ~tooltip:label ?disabled_signal
     ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
     ~icon:(`app (if exit then "minimize" else "maximize")) ~on_press []
@@ -730,7 +741,7 @@ let video_speed_button ~disabled_signal ~rate ~set_rate =
         ~checked:(reactive ((=) value) rate) ~selection_placement:`leading
         ~on_press:(fun _ -> set_rate value) []) rates
   in
-  Lui_elements.box ~width:32 ~height:32 ~margin_bottom:2
+  Lui_elements.box ~width:32 ~height:32
     ~corner_radius:4 ~background:"rgba(255,255,255,0.14)"
     [ Lui_elements.menu_trigger ~key:"playback-speed"
        ~label:(I18n.t "asset/playback-speed") ~foreground:"#fff"
@@ -771,14 +782,14 @@ let open_video_fullscreen ~id ~source ~label ~controls ~has_speed ~adjust_volume
             ~background:"#000" ~border_width:0 ~corner_radius:0 ~padding:0
             ~on_dismiss:(fun _ -> close_video_fullscreen ())
             [ native_media_controls base
-                (Lui_elements.row ~gap:Media_bar.controls_gap
+                (Media_bar.controls_row
                    (controls @ [video_fullscreen_button ~exit:true close_video_fullscreen])) ]))
     in
     (* Centered dialogs normally leave a horizontal viewport gutter. *)
     Lui_ui.min_width_viewport context dialog 1.;
     dialog)
   in
-  ignore (Properties_state.push_view_overlay_ctxfree ~key:video_fullscreen_key
+  ignore (Properties_state.push_view_overlay_ctxfree ~transient:false ~key:video_fullscreen_key
             ~view ~on_escape:(fun () -> ()))
 
 let render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~height ~plugin_media mode using_fallback
@@ -937,7 +948,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~heigh
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
         ~width:28 ~height:28 ~padding:0
         ?margin_right:(if webkit_mute then None else Some 6)
-        ?margin_bottom:(if webkit_mute then None else Some 4)
+        ?margin_bottom:(if webkit_mute || has_fullscreen then None else Some 4)
         ~label:(mute_label (1., false))
         ~disabled_signal:(Signal.value controls_disabled)
         ~tooltip:(reactive mute_label (Signal.value level))
@@ -986,13 +997,11 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~heigh
             ~disabled_signal:(Signal.value controls_disabled)
             enter_fullscreen
         in
-        let controls_row =
-          Lui_elements.row ~gap:Media_bar.controls_gap
-            (inline_controls @ [fullscreen])
-        in
+        let controls_row = Media_bar.controls_row (inline_controls @ [fullscreen]) in
         native_media_controls ~width
           (base ~toggle_fullscreen:enter_fullscreen ~adjust_volume ()) (match raised_volume with
-            | Some slider -> Lui_elements.column ~cross:`end_ [slider; controls_row]
+            | Some slider ->
+                Lui_elements.column ~cross:`end_ ~gap:Media_bar.controls_gap [slider; controls_row]
             | None -> controls_row)
       else native_media_controls (base ()) button
     in
@@ -1476,7 +1485,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
 
 let show_image_lightbox ~sources ~start ~alt =
   ignore
-    (Properties_state.push_view_overlay_ctxfree ~key:lightbox_key
+    (Properties_state.push_view_overlay_ctxfree ~transient:false ~key:lightbox_key
        ~view:(image_lightbox_view ~sources ~start ~alt)
        ~on_escape:clear_lightbox_handlers)
 
@@ -1562,7 +1571,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
              open_image_lightbox ~numbering:`From_clicked
                ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
-           let img_width = b.Model.block_asset_resize in
+           let width, height = image_block_dimensions b in
            Ui_parts.pressable
              ~on_press:(fun _ -> open_ ())
              (Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
@@ -1575,11 +1584,10 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                       Lui_elements.mount context ?parent
                         (Lui_elements.image ~url:source
                            ~accessibility_identifier:("asset-img-" ^ uuid)
-                           ~alt:file ?width:img_width
-                           ~max_width:(Option.value img_width ~default:250) [])
+                           ~alt:file ~width ~height [])
                     in
                     (match b.Model.block_asset_width, b.Model.block_asset_height with
-                     | None, None ->
+                     | None, _ | _, None ->
                          register_asset_measurement node uuid source;
                          Signal.on_dispose context.Lui_ui.ui_scope
                            (fun () -> finish_asset_measurement node)
@@ -1627,8 +1635,12 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
             (fun ready ->
               if ready then content
               else
-                Lui_elements.text
-                  ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [])
+                let message = Lui_elements.text
+                    ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [] in
+                if image_extension ext then
+                  let width, height = image_block_dimensions b in
+                  Lui_elements.box ~width ~height [message]
+                else message)
             (Signal.value ready))
   | _ -> content
 

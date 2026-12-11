@@ -3890,7 +3890,9 @@ static HGLOBAL logseq_clipboard_html(value html) {
   return handle;
 }
 
-CAMLprim value logseq_windows_write_block_formats(value text, value html, value logseq) {
+CAMLprim value logseq_windows_write_block_formats(value text, value html, value logseq,
+    value include_logseq_v) {
+  bool include_logseq = Bool_val(include_logseq_v);
   SDL_Window **windows = SDL_GetWindows(NULL);
   HWND hwnd = windows && windows[0]
     ? SDL_GetPointerProperty(SDL_GetWindowProperties(windows[0]),
@@ -3899,8 +3901,8 @@ CAMLprim value logseq_windows_write_block_formats(value text, value html, value 
   if (!hwnd) return Val_false;
 
   const UINT formats[] = {CF_UNICODETEXT, RegisterClipboardFormatW(L"HTML Format"),
-                          RegisterClipboardFormatW(L"application/logseq")};
-  if (!formats[1] || !formats[2]) return Val_false;
+                          include_logseq ? RegisterClipboardFormatW(L"application/logseq") : 0};
+  if (!formats[1] || (include_logseq && !formats[2])) return Val_false;
   char *wide = SDL_iconv_string("UTF-16LE", "UTF-8", String_val(text),
                                 caml_string_length(text) + 1);
   if (!wide) return Val_false;
@@ -3908,14 +3910,15 @@ CAMLprim value logseq_windows_write_block_formats(value text, value html, value 
   HGLOBAL data[] = {
     logseq_clipboard_copy(text_utf16, (wcslen(text_utf16) + 1) * sizeof(WCHAR)),
     logseq_clipboard_html(html),
-    logseq_clipboard_copy(String_val(logseq), caml_string_length(logseq)),
+    include_logseq ? logseq_clipboard_copy(String_val(logseq), caml_string_length(logseq)) : NULL,
   };
   SDL_free(wide);
 
+  const size_t format_count = include_logseq ? 3 : 2;
   bool ok = false;
-  if (data[0] && data[1] && data[2] && OpenClipboard(hwnd)) {
+  if (data[0] && data[1] && (!include_logseq || data[2]) && OpenClipboard(hwnd)) {
     ok = EmptyClipboard();
-    for (size_t i = 0; ok && i < 3; i++) {
+    for (size_t i = 0; ok && i < format_count; i++) {
       ok = SetClipboardData(formats[i], data[i]) != NULL;
       if (ok) data[i] = NULL;
     }
@@ -5914,16 +5917,20 @@ CAMLprim value logseq_native_media_open(value source_v, value video_v) {
 
   CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)String_val(source_v),
     caml_string_length(source_v), kCFStringEncodingUTF8, NULL);
-  if (!url) caml_invalid_argument("Invalid HTTP media URL");
+  if (!url) caml_invalid_argument("Invalid media URL");
   CFStringRef scheme = CFURLCopyScheme(url);
   CFStringRef host = CFURLCopyHostName(url);
   bool valid = scheme && host && CFStringGetLength(host) > 0
     && CFStringCompare(scheme, CFSTR("http"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+  if (!valid && !Bool_val(video_v) && scheme &&
+      CFStringCompare(scheme, CFSTR("file"), kCFCompareCaseInsensitive) == kCFCompareEqualTo)
+    valid = !host || CFStringGetLength(host) == 0 ||
+      CFStringCompare(host, CFSTR("localhost"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
   if (host) CFRelease(host);
   if (scheme) CFRelease(scheme);
   if (!valid) {
     CFRelease(url);
-    caml_invalid_argument("Invalid HTTP media URL");
+    caml_invalid_argument("Invalid media URL");
   }
   LogseqHttpMediaPlayer media = {0};
   if (Bool_val(video_v)) {
@@ -6247,10 +6254,11 @@ static void SDLCALL logseq_block_clipboard_cleanup(void *userdata) {
 #endif
 
 CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
-    value html_v, value logseq_v, value require_rich_v) {
+    value html_v, value logseq_v, value require_rich_v, value include_logseq_v) {
 #ifdef __linux__
-  CAMLparam4(text_v, html_v, logseq_v, require_rich_v);
+  CAMLparam5(text_v, html_v, logseq_v, require_rich_v, include_logseq_v);
   bool require_rich = Bool_val(require_rich_v);
+  bool include_logseq = Bool_val(include_logseq_v);
   SDL_Window *window = require_rich ? SDL_GetKeyboardFocus() : NULL;
   if (require_rich && !window) CAMLreturn(Val_false);
   const value items[] = {text_v, html_v, logseq_v};
@@ -6269,9 +6277,11 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   for (size_t i = 0; i < SDL_arraysize(items); ++i)
     memcpy(payload->data + offsets[i], String_val(items[i]),
            offsets[i + 1] - offsets[i]);
+  size_t mime_count = include_logseq
+    ? SDL_arraysize(logseq_block_clipboard_mimes) : 4;
   bool offered = SDL_SetClipboardData(logseq_block_clipboard_data,
     logseq_block_clipboard_cleanup, payload, logseq_block_clipboard_mimes,
-    SDL_arraysize(logseq_block_clipboard_mimes));
+    mime_count);
   /* Wayland window sync round-trips the SDL connection. Let the initial
      offer, SDL's source check, and any resulting cancellation arrive before
      acknowledging a rich write that may be followed by deleting cut blocks. */
@@ -6284,6 +6294,7 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   (void)html_v;
   (void)logseq_v;
   (void)require_rich_v;
+  (void)include_logseq_v;
   return Val_false;
 #endif
 }

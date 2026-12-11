@@ -27,7 +27,11 @@ let wire_assoc (k : string) (v : Wire.t) (m : Wire.t) : Wire.t =
 
 (* handler entity-direct-map: select-keys of entity-forward-map *)
 let entity_direct_map db (e : entity) (keys : string list) : Wire.t =
-  select_keys_wire keys (Plain_value.entity_forward_map db e)
+  let include_derived =
+    List.mem "block.temp/property-keys" keys
+    || List.mem "block.temp/order-list-index" keys in
+  select_keys_wire keys
+    (Plain_value.entity_forward_map ~properties:keys ~include_derived db e)
 
 let display_property_value_keys =
   [ "db/id"; "db/ident"; "block/title"; "block/uuid"; "block/order"

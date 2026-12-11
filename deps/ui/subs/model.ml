@@ -426,15 +426,15 @@ let empty_block ~uuid ~title ~is_page : block =
    list's ancestor spine. Untouched blocks keep their record identity so
    keyed compare / row [==] checks take the fast path. Returns None when
    no list matches — pure search, no allocation *)
-let map_list_where (here : block -> bool) (f : block list -> block list)
+let map_siblings_where (here : block -> bool) f
     (blocks : block list) : block list option =
-  let rec map_list (blocks : block list) : block list option =
-    if List.exists here blocks then Some (f blocks)
+  let rec map_list parent (blocks : block list) : block list option =
+    if List.exists here blocks then Some (f parent blocks)
     else
       let rec seek acc = function
         | [] -> None
         | b :: rest -> (
-            match map_list b.block_children with
+            match map_list (Some b) b.block_children with
             | Some children' ->
                 Some
                   (List.rev_append acc
@@ -443,7 +443,9 @@ let map_list_where (here : block -> bool) (f : block list -> block list)
       in
       seek [] blocks
   in
-  map_list blocks
+  map_list None blocks
+
+let map_list_where here f = map_siblings_where here (fun _ -> f)
 
 let block_has_uuid uuid block =
   match block.block_uuid with
@@ -471,22 +473,97 @@ let block_followed_by page ~before uuid =
    its next sibling (or first child when the op expands into children).
    The worker delta stays authoritative — it lands ~100ms later with the
    same uuid and splices the real record over this placeholder *)
-let split_insert ?(above = false) (page : page) ~uuid ~before ~(new_block : block) ~sibling
-    : page option =
-  let[@tail_mod_cons] rec edit = function
+type order_marker_style = Decimal | Alphabetic | Roman
+
+let order_marker_style = function
+  | None -> Decimal
+  | Some marker when marker = String.lowercase_ascii marker -> Alphabetic
+  | Some _ -> Roman
+
+let format_order_marker style index =
+  match style with
+  | Decimal -> None
+  | Alphabetic ->
+      let rec encode n suffix =
+        if n = 0 then suffix
+        else
+          let n = n - 1 in
+          let letter = String.make 1 (Char.chr (Char.code 'a' + n mod 26)) in
+          encode (n / 26) (letter ^ suffix) in
+      Some (encode index "")
+  | Roman ->
+      let numerals =
+        [1000, "M"; 900, "CM"; 500, "D"; 400, "CD"; 100, "C"; 90, "XC";
+         50, "L"; 40, "XL"; 10, "X"; 9, "IX"; 5, "V"; 4, "IV"; 1, "I"] in
+      let result = Buffer.create 8 in
+      ignore (List.fold_left (fun n (value, symbol) ->
+        for _ = 1 to n / value do Buffer.add_string result symbol done;
+        n mod value) index numerals);
+      Some (Buffer.contents result)
+
+let child_order_marker (parent_type, parent_marker) order_type index =
+  if order_type = None || order_type <> parent_type then None
+  else
+    let style = match order_marker_style parent_marker with
+      | Decimal -> Alphabetic | Alphabetic -> Roman | Roman -> Decimal in
+    format_order_marker style index
+
+let renumber_siblings ?parent blocks =
+  let rec loop previous_type previous_index = function
     | [] -> []
-    | block :: rest when block_has_uuid uuid block ->
-        let block =
-          if block.block_title = before then block
-          else {block with block_title = before} in
-        if above then new_block :: block :: rest
-        else if sibling then block :: new_block :: rest
-        else {block with block_children = new_block :: block.block_children} :: rest
-    | block :: rest -> block :: edit rest
+    | (b :: rest as original) ->
+        let order_type = b.block_order_list in
+        let index =
+          if order_type = previous_type then previous_index + 1 else 1 in
+        let number = Option.map (fun _ -> index) order_type in
+        let marker = match number, parent with
+          | None, _ -> None
+          | Some index, Some p ->
+              child_order_marker (p.block_order_list, p.block_order_marker) order_type index
+          | Some _, None -> b.block_order_marker in
+        let updated =
+          if number = b.block_order_index && marker = b.block_order_marker then b
+          else {b with block_order_index = number; block_order_marker = marker} in
+        let following = loop order_type index rest in
+        if updated == b && following == rest then original else updated :: following
   in
-  Option.map
-    (fun blocks' -> { page with page_blocks = blocks' })
-    (map_list_where (block_has_uuid uuid) edit page.page_blocks)
+  loop None 0 blocks
+
+let split_insert_blocks ?(above = false) ?(inherit_order_list = false)
+    blocks ~uuid ~before ~(new_block : block) ~sibling =
+  let edit parent blocks =
+    let rec splice preceding = function
+      | [] -> blocks
+      | block :: rest when block_has_uuid uuid block ->
+          let block =
+            if block.block_title = before then block
+            else {block with block_title = before} in
+          let new_block =
+            if inherit_order_list then
+              let source = if sibling || above then Some block else List.nth_opt block.block_children 0 in
+              {new_block with
+               block_order_list = Option.bind source (fun b -> b.block_order_list);
+               block_order_marker = Option.bind source (fun b -> b.block_order_marker)}
+            else new_block in
+          let numbered = inherit_order_list && Option.is_some new_block.block_order_list in
+          if sibling || above then
+            let tail = if above then new_block :: block :: rest else block :: new_block :: rest in
+            let updated = List.rev_append preceding tail in
+            if numbered then renumber_siblings ?parent updated else updated
+          else
+            let children = new_block :: block.block_children in
+            let children = if numbered then renumber_siblings ~parent:block children else children in
+            List.rev_append preceding ({block with block_children = children} :: rest)
+      | block :: rest -> splice (block :: preceding) rest
+    in
+    splice [] blocks
+  in
+  map_siblings_where (block_has_uuid uuid) edit blocks
+
+let split_insert ?above ?inherit_order_list page ~uuid ~before ~new_block ~sibling =
+  Option.map (fun blocks -> { page with page_blocks = blocks })
+    (split_insert_blocks ?above ?inherit_order_list page.page_blocks
+       ~uuid ~before ~new_block ~sibling)
 
 (* Remove the row from its sibling list and leave unrelated rows intact. *)
 let delete_block ?before (page : page) uuid : page option =

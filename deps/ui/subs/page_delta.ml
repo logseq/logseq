@@ -237,37 +237,12 @@ let set_level lvl (b : Model.block) : Model.block =
   if b.Model.block_level = lvl then b
   else { b with Model.block_level = lvl }
 
-(* ordered-list numbering — Decode.assign_order_indices, but on decoded
-   blocks so a patched sibling list can renumber without the wire *)
-let renumber (bs : Model.block list) : Model.block list =
-  let rec go prev_t prev_i acc = function
-    | [] -> List.rev acc
-    | b :: rest ->
-        let idx =
-          match b.Model.block_order_list with
-          | None -> None
-          | Some t -> (
-              match (prev_t, prev_i) with
-              | Some pt, Some i when pt = t -> Some (i + 1)
-              | _ -> Some 1)
-        in
-        let b =
-          if b.Model.block_order_index = idx then b
-          else { b with Model.block_order_index = idx }
-        in
-        go b.Model.block_order_list idx (b :: acc) rest
-  in
-  go None None [] bs
-
-(* assign positional indices on every sibling list in the tree — canon
-   rows carry no index and only membership-patched lists pass through
-   [renumber] inside the splice, so property-only changes (e.g. 'number
-   children') would leave fresh indices unset *)
-let rec renumber_tree (bs : Model.block list) : Model.block list =
-  let bs = renumber bs in
+(* Canonical rows can change list membership or nesting without a child splice. *)
+let rec renumber_tree ?parent (bs : Model.block list) : Model.block list =
+  let bs = Model.renumber_siblings ?parent bs in
   map_share
     (fun (b : Model.block) ->
-      let children' = renumber_tree b.Model.block_children in
+      let children' = renumber_tree ~parent:b b.Model.block_children in
       let embed' = renumber_tree b.Model.block_embed_children in
       let b =
         if children' == b.Model.block_children then b

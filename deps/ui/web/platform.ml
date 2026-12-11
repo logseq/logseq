@@ -28,6 +28,41 @@ let publishing () = published_db <> None
 let desktop = false
 let global_config_contents () = Js.Promise.resolve None
 
+let measure_text_width : string -> string -> string array -> float option =
+  [%mel.raw {|
+    (function () {
+      let context;
+      return function (family, size, labels) {
+        if (typeof document === "undefined" || !document.body) return;
+        if (!context) {
+          const canvas = document.createElement("canvas");
+          if (!canvas.getContext) return;
+          context = canvas.getContext("2d");
+          if (!context) return;
+        }
+        const style = getComputedStyle(document.body);
+        const resolve = (value, fallback) => {
+          const match = /^var\((--[^)]+)\)$/.exec(value);
+          return match ? style.getPropertyValue(match[1]).trim() || fallback : value;
+        };
+        let fontSize = resolve(size, style.fontSize);
+        if (/^[\d.]+em$/.test(fontSize)) fontSize = parseFloat(fontSize) * parseFloat(style.fontSize) + "px";
+        if (/^[\d.]+rem$/.test(fontSize)) {
+          fontSize = parseFloat(fontSize) * parseFloat(getComputedStyle(document.documentElement).fontSize) + "px";
+        }
+        context.font = "400 " + fontSize + " " + resolve(family, style.fontFamily);
+        let width = 0;
+        for (const label of labels) {
+          width = Math.max(width, context.measureText(label).width);
+        }
+        return width;
+      };
+    })()
+  |}]
+
+let text_width ~font_family ~font_size labels =
+  measure_text_width font_family font_size (Array.of_list labels)
+
 external require_lazy_assets : string -> Js.Json.t = "require"
 external load_dict_chunk : Js.Json.t -> string -> string Js.Promise.t
   = "loadDictFile" [@@mel.send]

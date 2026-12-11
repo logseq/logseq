@@ -153,7 +153,7 @@ let resolve_ws_token_impl () : string option Db_worker_effect.t =
        | Some a -> [ (Wire.Keyword "auth/access-token", Wire.String a) ]
        | None -> [])
     in
-    Worker_state.merge_state (Wire.Map pairs);
+    Sync_state.with_graph_access (fun () -> Worker_state.merge_state (Wire.Map pairs));
     Db_worker_effect.pure id_token
   else Db_worker_effect.pure token
 

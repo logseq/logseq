@@ -111,6 +111,8 @@
 (rule
  (copy ../src/dialogs/ui_requests.ml ui_requests.ml))
 (rule
+ (copy ../src/editor/block_drag_session.ml block_drag_session.ml))
+(rule
  (copy ../src/editor/block_parse.ml block_parse.ml))
 (rule
  (copy ../src/editor/block_selection.ml block_selection.ml))
@@ -170,6 +172,8 @@
  (copy ../src/graphs/rtc_error.ml rtc_error.ml))
 (rule
  (copy ../src/graphs/rtc_flows.ml rtc_flows.ml))
+(rule
+ (copy ../src/graphs/rtc_indicator.ml rtc_indicator.ml))
 (rule
  (copy ../src/graphs/rtc_ops.ml rtc_ops.ml))
 (rule

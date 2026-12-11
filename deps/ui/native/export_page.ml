@@ -8,19 +8,37 @@ module F = Export_formats
 let png_unavailable () =
   Toast.error (I18n.t1 "file/format-not-supported" "PNG")
 
-(* cljs export-common/get-content-config defaults *)
-let content_config =
-  W.Map
-    [ (W.kw "export-bullet-indentation", W.String "\t")
-    ; (W.kw "date-formatter", W.String "MMM do, yyyy")
-    ; (W.kw "encode-highlight-as-mark?", W.Bool true) ]
-
-let indent_unit = "\t"
-
 let repo () =
   match !Runtime.current_repo with
   | Some r -> r
   | None -> failwith "Page export requires an open graph"
+
+(* cljs export-common/get-content-config defaults. The date formatter is
+   graph state, not a constant: master restores
+   :logseq.property.journal/title-format before export callers read it. *)
+let default_date_formatter = "MMM do, yyyy"
+
+let date_formatter () =
+  let* w =
+    Runtime.invoke3 "thread-api/pull" (W.String (repo ()))
+      (W.String "[:logseq.property.journal/title-format]")
+      (W.Keyword "logseq.class/Journal")
+  in
+  Js.Promise.resolve
+    (match W.get w "logseq.property.journal/title-format" with
+     | Some (W.String s) -> s
+     | _ -> default_date_formatter)
+
+let content_config () =
+  let* formatter = date_formatter () in
+  Js.Promise.resolve
+    (W.Map
+       [ (W.kw "export-bullet-indentation", W.String "\t")
+       ; (W.kw "date-formatter", W.String formatter)
+       ; (W.kw "encode-highlight-as-mark?", W.Bool true)
+       ; (W.kw "export-default-property-values-as-blocks?", W.Bool true) ])
+
+let indent_unit = "\t"
 
 let uuids_v st =
   match st.S.block_uuids with
@@ -66,20 +84,22 @@ let map_str w k =
   | _ -> ""
 
 let export_text (st : S.t) =
+  let* config = content_config () in
   let* w =
     Runtime.invoke "thread-api/export-blocks-as-format"
       [ W.String (repo ())
       ; uuids_v st
       ; W.Keyword "markdown"
       ; options_v st
-      ; content_config ]
+      ; config ]
   in
   Js.Promise.resolve (Option.value ~default:"" (W.as_string w))
 
 let export_structured (st : S.t) =
+  let* config = content_config () in
   let* w =
     Runtime.invoke "thread-api/export-get-blocks-data"
-      [ W.String (repo ()); uuids_v st; tree_opts_v st; content_config ]
+      [ W.String (repo ()); uuids_v st; tree_opts_v st; config ]
   in
   let content = map_str w "content" in
   let title = map_str w "title" in
@@ -237,8 +257,12 @@ let opt_change (st : S.t Signal.state) f =
   Runtime.flush ();
   regen st
 
-let clipboard_write (s : string) : unit Js.Promise.t =
-  Host.clipboard_write s; Js.Promise.resolve ()
+let clipboard_write ~(fmt : S.fmt) (s : string) : unit Js.Promise.t =
+  match fmt with
+  | S.Html ->
+      Subs_state.promise_of_task
+        (Platform.clipboard_write_rich_text ~text:s ~html:s)
+  | _ -> Host.clipboard_write s; Js.Promise.resolve ()
 
 let copied_flash (st : S.t Signal.state) p =
   (let* _ = p in
@@ -254,20 +278,16 @@ let copied_flash (st : S.t Signal.state) p =
 (* cljs :on-click #(copy-to-clipboard content) — e2e reads the textarea *)
 let copy (st : S.t Signal.state) =
   match (S.cur st).content with
-  | Some c -> copied_flash st (clipboard_write c)
+  | Some c -> copied_flash st (clipboard_write ~fmt:(S.cur st).fmt c)
   | None -> ()
 
 (* same platform binary clipboard path as PDF area copy *)
 let copy_png (st : S.t Signal.state) =
   match (S.cur st).S.png_bytes with
   | Some payload ->
-      let task = Platform.clipboard_write_image_png (Bytes.of_string payload) in
-      ignore
-        (Ui_task.catch
-           (Ui_task.bind task (fun () ->
-              Toast.success (I18n.t "notification/copied");
-              Ui_task.resolve ()))
-           (fun _ -> Ui_task.resolve ()))
+      copied_flash st
+        (Subs_state.promise_of_task
+           (Platform.clipboard_write_image_png (Bytes.of_string payload)))
   | None -> ()
 
 let save_to_file (st : S.t Signal.state) =

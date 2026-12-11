@@ -379,16 +379,17 @@ let slice_view_data (d : view_data) n : view_data =
         in
         VGroupedList (go_groups n [] gs)
 
-type row_window = { rows : string list; headers : string list }
+type row_window = { rows : string list; headers : string list; breadcrumbs : string list }
 
 (* Row uuids with index in [start, stop), plus the group-value and
    breadcrumb uuids of groups that overlap that range. Later groups are
    not walked once [stop] is reached. *)
 let row_window (d : view_data) ~start ~stop : row_window =
-  if stop <= start || start < 0 then { rows = []; headers = [] }
+  if stop <= start || start < 0 then { rows = []; headers = []; breadcrumbs = [] }
   else
     let rows = ref [] in
     let headers = ref [] in
+    let breadcrumbs = ref [] in
     let i = ref 0 in
     let add_header u = headers := u :: !headers in
     let eat_list xs =
@@ -432,14 +433,17 @@ let row_window (d : view_data) ~start ~stop : row_window =
                   if !i < stop then begin
                     let p0 = !i in
                     eat_list rs;
-                    if p0 < stop && !i > start && !i > p0 then add_header bu
+                    if p0 < stop && !i > start && !i > p0 then begin
+                      add_header bu;
+                      breadcrumbs := bu :: !breadcrumbs
+                    end
                   end)
                 g.glparts;
               note_overlap start_i (group_value_uuid g.glv);
               groups rest
         in
         groups gs);
-    { rows = List.rev !rows; headers = List.rev !headers }
+    { rows = List.rev !rows; headers = List.rev !headers; breadcrumbs = List.rev !breadcrumbs }
 
 let query_property_idents (v : W.t) : string list option =
   match W.get v "properties" with

@@ -40,16 +40,18 @@ let closed_values m = D.row_closed_values m.row
 
 (* cljs dropdown-editor-menuitem .inner-wrap: title (opacity .9) on the
    left; desc (text-xs, opacity .5) or a sm switch on the right *)
-let config_content ~icon_name ?desc ?desc_el ?toggle ?(chevron = false)
+let config_content ~icon_name ?desc ?subtitle ?toggle ?(chevron = false)
     ?(forbid = false) title : t =
   row ~grow:1. ~main:`space_between ~cross:`center ~gap:4
-    ([ row ~cross:`center ~gap:8
-         [ Icons.raw ~size:16. icon_name
-         ; Ui_components.with_props [Ui_components.Prop.opacity 0.9]
-             (text ~white_space:`nowrap ~value:title []) ] ]
-     @ (match desc_el, desc with
-        | Some element, _ -> [element]
-        | None, Some d when d <> "" ->
+    ([ row ~cross:`center ~gap:8 ~grow:1. ~min_width:0
+         [ row ~cross:`center ~shrink:0. [Icons.raw ~size:16. icon_name]
+         ; (let label = Ui_components.with_props [Ui_components.Prop.opacity 0.9]
+                 (text ~min_width:0 ~value:title []) in
+            match subtitle with
+            | None -> label
+            | Some detail -> column ~gap:3 ~min_width:0 ~grow:1. [ label; detail ]) ] ]
+     @ (match desc with
+        | Some d when d <> "" ->
             [ Ui_components.with_props
                 [ Ui_components.Prop.font_size "0.75rem"
                 ; Ui_components.Prop.line_height "1rem"
@@ -59,11 +61,12 @@ let config_content ~icon_name ?desc ?desc_el ?toggle ?(chevron = false)
         | _ -> [])
      @ (match toggle with
         | Some on ->
-            [ switch_ ~style_class:"ui__switch" ~width:32 ~height:18
+            [ row ~cross:`center ~shrink:0.
+                [switch_ ~style_class:"ui__switch" ~width:32 ~height:18
                 ~padding:3 ~border_width:0 ~corner_radius:9
                 ~background:
                   (if on then "hsl(var(--primary))" else "hsl(var(--input))")
-                ~foreground:"hsl(var(--background))" ~checked:on [] ]
+                ~foreground:"hsl(var(--background))" ~checked:on []] ]
         | None -> [])
      @ (if forbid then
           [ Ui_components.with_props [ Ui_components.Prop.opacity 0.4 ]
@@ -75,15 +78,10 @@ let config_content ~icon_name ?desc ?desc_el ?toggle ?(chevron = false)
            (icon ~name:(`app "chevron-right") ~point_size:16 []) ]
      else [])
 
-let config_item ~icon_name ~title ?desc ?desc_el ?toggle ?chevron ?min_height ~on_press () : t =
-  (* a menu_item without text needs an accessibility label *)
-  Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
-    (Ui_components.menu_item ?min_height ~on_press
-       [ config_content ~icon_name ?desc ?desc_el ?toggle ?chevron title ])
-
 type submenu_hover =
   { cancel_close : unit -> unit
-  ; schedule_close : unit -> unit
+  ; dismiss : unit -> unit
+  ; set_child : (unit -> unit) option -> unit
   }
 
 type submenu_key_entry =
@@ -94,11 +92,11 @@ type submenu_key_entry =
   }
 
 type submenu_coordinator =
-  { mutable active : (int * (unit -> unit)) option
-  ; mutable next_id : int
+  { mutable active : (int * (unit -> bool)) option
+  ; ids : (string, int) Hashtbl.t
   }
 
-let submenu_coordinator () = { active = None; next_id = 0 }
+let submenu_coordinator () = { active = None; ids = Hashtbl.create 8 }
 
 let submenu_key_entries : (int, submenu_key_entry) Hashtbl.t =
   Hashtbl.create 8
@@ -129,6 +127,7 @@ let horizontal_key (ev : Ui_services.ev) =
            entry.open_from_keyboard ()
        | None -> ())
   | Some "ArrowLeft", Some target ->
+      if Option.is_some (target.Ui_services.closest "input, textarea, [contenteditable='true']") then () else
       let entry =
         Hashtbl.fold
           (fun _ (entry : submenu_key_entry) found ->
@@ -155,33 +154,37 @@ let install_horizontal_keys () =
     horizontal_keys_installed := true;
     Ui_services.dom_on_document_event ~capture:true "keydown" horizontal_key)
 
-let submenu_id coordinator =
-  coordinator.next_id <- coordinator.next_id + 1;
-  coordinator.next_id
+let submenu_id coordinator title =
+  match Hashtbl.find_opt coordinator.ids title with
+  | Some id -> id
+  | None ->
+      incr submenu_dom_seq;
+      Hashtbl.add coordinator.ids title !submenu_dom_seq;
+      !submenu_dom_seq
 
 let submenu_row_enter coordinator row_submenu =
   match coordinator.active, row_submenu with
-  | Some (active_id, _), Some row_id when active_id = row_id -> ()
+  | Some (active_id, _), Some row_id when active_id = row_id -> true
   | Some (_, close), _ -> close ()
-  | None, _ -> ()
+  | None, _ -> true
 
 (* dropdown-menu-sub: trigger row with desc + chevron, items in a
    popover at the trigger's right edge. Opening uses base-ui's 100ms
    submenu dwell; pointer dismissal arms a short close delay when the
    pointer leaves either surface, while entering the trigger, submenu,
    or a nested popup cancels it. *)
-let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hover : t =
+let config_sub ?(padding = 4) ?width ?min_height ~coordinator ~icon_name ~title
+    ?desc ?subtitle items_of_hover : t =
  Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
   let keyboard_open = ref false in
-  let id = submenu_id coordinator in
-  incr submenu_dom_seq;
-  let key_id = !submenu_dom_seq in
+  let id = submenu_id coordinator title in
+  let key_id = id in
   let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
   let panel_id = Printf.sprintf "property-submenu-panel-%d" key_id in
   let close_timer = ref None in
   let open_timer = ref None in
-  let schedule_close_ref = ref (fun () -> ()) in
+  let child = ref None in
   let cancel_close () =
     Option.iter Ui_services.timers_clear_timeout !close_timer;
     close_timer := None
@@ -195,19 +198,21 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
     | Some (active_id, _) when active_id = id -> coordinator.active <- None
     | _ -> ()
   in
-  let set_open value =
+  let rec set_open value =
     if Runtime.signal_get open_ <> value then (
       Runtime.signal_set open_ value;
       if value then
         coordinator.active <-
-          Some (id, fun () -> !schedule_close_ref ())
+          Some (id, fun () ->
+            if Option.is_some !child then false else (cancel_close (); set_open false; true))
       else begin
         keyboard_open := false;
+        child := None;
         deactivate ()
       end)
   in
   let schedule_close () =
-    if Runtime.signal_get open_ && Option.is_none !close_timer then
+    if Runtime.signal_get open_ && Option.is_none !child && Option.is_none !close_timer then
       close_timer :=
         Some
           (Ui_services.timers_timeout
@@ -216,7 +221,6 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
                set_open false)
              120)
   in
-  schedule_close_ref := schedule_close;
   let schedule_open () =
     if (not (Runtime.signal_get open_)) && Option.is_none !open_timer then
       open_timer :=
@@ -224,7 +228,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
           (Ui_services.timers_timeout
              (fun () ->
                open_timer := None;
-               set_open true)
+               if submenu_row_enter coordinator (Some id) then set_open true)
              100)
   in
   let cancel_timers () =
@@ -236,7 +240,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
       keyboard_open := false;
       match
         panel.Ui_services.query
-          "menuitem, [role='menuitem'], [role='option']"
+          "input, textarea, menuitem, [role='menuitem'], [role='option'], button"
       with
       | Some row -> row.Ui_services.focus ()
       | None -> ()
@@ -250,42 +254,51 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
   let open_from_keyboard () =
     cancel_timers ();
     let already_open = Runtime.signal_get open_ in
-    keyboard_open := true;
-    set_open true;
-    if already_open then focus_panel_first_row ()
+    if submenu_row_enter coordinator (Some id) then (
+      keyboard_open := true;
+      set_open true;
+      if already_open then focus_panel_first_row ())
   in
-  let close_from_keyboard () =
+  let dismiss () =
     cancel_timers ();
     set_open false;
-    match Ui_services.dom_by_id trigger_id with
-    | Some trigger -> trigger.Ui_services.focus ()
-    | None -> ()
+    ignore (Ui_services.timers_timeout (fun () ->
+      Option.iter (fun trigger -> trigger.Ui_services.focus ())
+        (Ui_services.dom_by_id trigger_id)) 0)
+  in
+  let close_from_keyboard () =
+    match !child with Some close -> close () | None -> dismiss ()
   in
   Hashtbl.replace submenu_key_entries key_id
     { trigger_id; panel_id; open_from_keyboard; close_from_keyboard };
-  let hover = { cancel_close; schedule_close } in
+  let set_child next =
+    child := next;
+    if Option.is_some next then cancel_close ()
+  in
+  let hover = { cancel_close; dismiss; set_child } in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     cancel_timers ();
     Hashtbl.remove submenu_key_entries key_id;
     deactivate ());
   (Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
    @@ Ui_components.menu_item
+     ?min_height
      ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
        keyboard_open := false;
-       set_open true)
+       if submenu_row_enter coordinator (Some id) then set_open true)
      ~on_pointer_enter:(fun _ ->
-       submenu_row_enter coordinator (Some id);
-       cancel_close ();
-       schedule_open ())
+       if submenu_row_enter coordinator (Some id) then (
+         cancel_close ();
+         schedule_open ()))
      ~on_pointer_leave:(fun _ ->
        cancel_open ();
        schedule_close ())
-     [ config_content ~icon_name ?desc ~chevron:true title
+     [ config_content ~icon_name ?desc ?subtitle ~chevron:true title
      ; if_ ~test:(Signal.value open_)
          (popover ~target:(Anchor { side = `right; source = Target trigger_id;
-                    align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ~padding
+                    align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ?width ~padding
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
               match Ui_services.dom_by_id panel_id with
@@ -296,7 +309,7 @@ let config_sub ?(padding = 4) ~coordinator ~icon_name ~title ?desc items_of_hove
             ~corner_radius:6 ~transition:Ui_components.popover_transition
             ~on_pointer_enter:(fun _ -> cancel_close ())
             ~on_pointer_leave:(fun _ -> schedule_close ())
-            ~on_dismiss:(fun _ -> set_open false)
+            ~on_dismiss:(fun _ -> if Option.is_none !child then dismiss ())
             [ column ~gap:0 (items_of_hover hover) ])
      ]))
 
@@ -323,30 +336,16 @@ let positions =
 
 (* ---------- declarative menu view ---------- *)
 
-(* The same config menu as a [Lui_elements.t]: a role=menu popover
-   anchored under the owning row's stack, with form panes swapped in
-   place (name edit, choices list, default value) and type/ui-position
-   as native submenus. A dropdown_menu only accepts MenuItem/MenuTrigger/
-   Divider children, so the pane-swapping column needs a popover.
-   [close] releases the caller's open signal. *)
+let schema_locked m =
+  Ui_services.env_publishing () || D.getb (prop_entity m) "logseq.property/built-in?"
 
-type menu_pane =
-  | MMain
-  | MName
-  | MChoices
-  | MDefaultValue
-  | MNodeTags
-  | MEditChoice of W.t
-
-(* cljs: the type is locked (forbid icon, no submenu) once the property
-   has values *)
-let rec type_submenu coordinator m ~close : t =
+let rec type_submenu coordinator m ~update : t =
  Lui_elements.scoped (fun context ->
-  let used = Signal.state context.Lui_ui.ui_scheduler false in
-  ignore
-    (let* values =
+  let used = Signal.state context.Lui_ui.ui_scheduler true in
+  if not (schema_locked m) then
+    ignore (let* values =
        D.property_values ~property_ident:(prop_ident m)
-         ~block:(D.uuid_ref m.owner_uuid)
+         ~block:W.Nil
      in
      if Ui_effect.alive context.Lui_ui.ui_scope then
        Runtime.signal_set used (W.elems values <> []);
@@ -354,55 +353,64 @@ let rec type_submenu coordinator m ~close : t =
   let desc = Option.map I18n.t (List.assoc_opt (prop_type m) type_names) in
   (reactive
      (fun locked ->
-       if locked then
+       if schema_locked m || locked then
          Ui_parts.pointer_enter
-           ~on_pointer_enter:(fun () -> submenu_row_enter coordinator None)
+           ~on_pointer_enter:(fun () -> ignore (submenu_row_enter coordinator None))
            (Ui_components.with_props
               [ Ui_components.Prop.accessibility_label (I18n.t "property/type") ]
               (Ui_components.menu_item ~disabled:true
                  [ config_content ~icon_name:"letter-t" ?desc ~forbid:true
                      (I18n.t "property/type") ]))
-       else type_sub_open coordinator m ~close ?desc ())
+       else type_sub_open coordinator m ~update ?desc ())
      (Signal.value used)))
 
-and type_sub_open coordinator m ~close ?desc () =
+and type_sub_open coordinator m ~update ?desc () =
   config_sub ~coordinator ~icon_name:"letter-t" ~title:(I18n.t "property/type") ?desc
-    (fun _ -> List.map
+    (fun submenu -> List.map
        (fun (ty, label_key) ->
          Ui_components.menu_item ~text:(I18n.t label_key)
            ~checked:(prop_type m = ty)
            ~on_press:(fun _ ->
-             ignore
-               (D.upsert_property_no_name ~ident:(prop_ident m)
+             ignore (let* result = D.upsert_property_no_name ~ident:(prop_ident m)
                   ~schema:
                     (W.Map
                        [ ( W.Keyword "logseq.property/type"
                          , W.Keyword ty )
                        ])
-                  ());
-             S.refresh_all ();
-             close ())
+                  () in
+               Outliner_ops.check_loader_result result;
+               submenu.dismiss ();
+               update ["logseq.property/type", W.Keyword ty];
+               S.refresh_all ();
+               Js.Promise.resolve ()))
            [] )
        type_names)
 
-let position_submenu coordinator m ~close =
+let position_submenu coordinator m ~update =
   config_sub ~coordinator ~icon_name:"float-left" ~title:(I18n.t "property/ui-position")
     ?desc:(match D.getf (prop_entity m) "logseq.property/ui-position" with
            | Some _ ->
                Option.map I18n.t (List.assoc_opt (D.row_position m.row) positions)
            | None -> None)
-    (fun _ -> List.map
+    (fun submenu -> List.map
        (fun (pos, label_key) ->
          Ui_components.menu_item ~text:(I18n.t label_key)
+           ~icon:(Icons.name_ref (match pos with
+             | "block-left" -> "layout-align-right"
+             | "block-right" -> "layout-align-left"
+             | "block-below" -> "layout-align-top"
+             | _ -> "layout-distribute-horizontal"))
            ~on_press:(fun _ ->
              match prop_uuid m with
              | Some pu ->
-                 ignore
-                   (D.set_block_property ~block_uuid:pu
+                 ignore (let* result = D.set_block_property ~block_uuid:pu
                       ~ident:"logseq.property/ui-position"
-                      ~value:(W.Keyword pos));
-                 S.refresh_all ();
-                 close ()
+                      ~value:(W.Keyword pos) in
+                   Outliner_ops.check_loader_result result;
+                   submenu.dismiss ();
+                   update ["logseq.property/ui-position", W.Keyword pos];
+                   S.refresh_all ();
+                   Js.Promise.resolve ())
              | None -> ())
            [])
        positions)
@@ -466,108 +474,372 @@ let delete_confirm_dialog context m ~close =
                 ~on_press:(fun _ -> confirm ()) [] ] ]
     ]
 
-(* title/desc form for name pane + choice editing *)
-let text_form_view ~title_v ~desc_v ~title_placeholder ~desc_placeholder
-    on_save : t =
- Lui_elements.scoped (fun context ->
-  let sched = context.Lui_ui.ui_scheduler in
-  let title_st = Signal.state sched title_v in
-  let desc_st = Signal.state sched desc_v in
-  let changed title desc =
-    String.trim title <> String.trim title_v
-    || String.trim desc <> String.trim desc_v
-  in
-  (column ~gap:8 ~padding:8
-    [ Ui_components.text_field ~placeholder:title_placeholder
-        ~text:(reactive Fun.id (Signal.value title_st))
-        ~on_input:(fun ev ->
-          match ev with
-          | t -> Signal.set title_st t)
-        []
-    ; Ui_components.textarea ~placeholder:desc_placeholder
-        ~text:(reactive Fun.id (Signal.value desc_st))
-        ~on_input:(fun text -> Signal.set desc_st text)
-        []
-    ; row ~main:`end_
-        [ Ui_components.button ~variant:`primary ~text:(I18n.t "ui/save")
-            ~disabled:(reactive (fun title desc -> not (changed title desc))
-              (Signal.value title_st) (Signal.value desc_st))
-            ~on_press:(fun _ ->
-              let title = Runtime.signal_get title_st
-              and desc = Runtime.signal_get desc_st in
-              if changed title desc then on_save title desc)
-            []
-        ]
-    ]))
+let nested_popup hover ?(align = `start) ?(padding = 4) ~role ~width trigger content =
+  Lui_elements.scoped (fun context ->
+    let open_ = Signal.state context.Lui_ui.ui_scheduler false in
+    incr submenu_dom_seq;
+    let anchor_id = "property-detail-" ^ string_of_int !submenu_dom_seq in
+    let close () =
+      hover.set_child None;
+      Runtime.signal_set open_ false;
+      ignore (Ui_services.timers_timeout (fun () ->
+        Option.iter (fun (anchor : Ui_services.el) ->
+          Option.iter (fun trigger -> trigger.Ui_services.focus ())
+            (anchor.Ui_services.query "button, select, [role='menuitem']"))
+          (Ui_services.dom_by_id anchor_id)) 0)
+    in
+    Signal.on_dispose context.ui_scope (fun () ->
+      if Runtime.signal_get open_ then hover.set_child None);
+    let toggle () =
+      if Runtime.signal_get open_ then close () else (
+        hover.set_child (Some close);
+        Runtime.signal_set open_ true)
+    in
+    box ~accessibility_identifier:anchor_id
+      [ trigger toggle
+      ; if_ ~test:(Signal.value open_)
+          (popover ~target:(Anchor {side=`below; source=Parent; align;
+              offset=4.; align_offset=0.})
+             ~role ~width ~padding ~background:"hsl(var(--popover))"
+             ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
+             ~transition:Ui_components.popover_transition
+             ~on_pointer_enter:(fun _ -> hover.cancel_close ())
+             ~on_dismiss:(fun _ -> close ())
+             [content close]) ])
 
-let name_pane_view m ~close : t =
-  let desc_v =
-    match D.getf (prop_entity m) "logseq.property/description" with
-    | Some d -> D.ref_title d
-    | None -> ""
-  in
-  text_form_view ~title_v:(prop_title m) ~desc_v
+let icon_wire (icon : Node_icon.t) =
+  W.Map ([ W.Keyword "type", W.Keyword icon.icon_kind
+         ; W.Keyword "id", W.String icon.icon_id ]
+         @ Option.fold ~none:[] ~some:(fun color ->
+             [ W.Keyword "color", W.String color ]) icon.icon_color)
+
+let icon_control ?(on_chosen = fun _ -> ()) hover ~label icon =
+  nested_popup hover ~role:`dialog ~width:382 ~padding:0
+    (fun toggle ->
+      Ui_components.button ~variant:`ghost ~size:`sm ~text:""
+        ~label ~on_press:(fun _ -> Emoji_mart.install (); toggle ())
+        [ reactive (fun value ->
+            let icon = Option.value value ~default:(Node_icon.tabler "question-mark") in
+            Icon_picker.icon_el icon) (Signal.value icon) ])
+    (fun close ->
+      Icon_picker.picker_view ~del:(Runtime.signal_get icon <> None)
+        ~emoji_only:false ~close ~on_chosen:(fun value ->
+          let value = match value with
+            | Icon_picker.Emoji id -> Some (Node_icon.emoji id)
+            | Icon_picker.Tabler (id, color) -> Some (Node_icon.tabler ?color id)
+            | Icon_picker.Remove -> None
+          in
+          Runtime.signal_set icon value;
+          on_chosen value))
+
+let text_form_view ?(disabled = false) ?icon_field ~title_v ~desc_v
+    ~title_placeholder ~desc_placeholder on_save : t =
+  Lui_elements.scoped (fun context ->
+    let sched = context.Lui_ui.ui_scheduler in
+    let title = Signal.state sched title_v in
+    let desc = Signal.state sched desc_v in
+    let saving = Signal.state sched false in
+    let initial_icon, icon_view = match icon_field with
+      | Some (hover, label, icon) -> icon, Some (hover, label)
+      | None -> None, None
+    in
+    let icon = Signal.state sched initial_icon in
+    let can_save title desc icon saving =
+      not saving && String.trim title <> ""
+      && (String.trim title <> String.trim title_v
+          || String.trim desc <> String.trim desc_v || icon <> initial_icon)
+    in
+    let save () =
+      let name = String.trim (Runtime.signal_get title) in
+      let description = String.trim (Runtime.signal_get desc) in
+      let image = Runtime.signal_get icon in
+      if can_save name description image (Runtime.signal_get saving) then (
+        Runtime.signal_set saving true;
+        let done_ () =
+          if Ui_effect.alive context.ui_scope then Runtime.signal_set saving false;
+          Js.Promise.resolve ()
+        in
+        ignore
+          ((let* () = on_save name description image in done_ ())
+           |> Js.Promise.catch (fun _ ->
+             Ui_services.log_error_message "[properties] save failed";
+             done_ ())))
+    in
+    column ~gap:8 ~padding:8
+      [ row ~gap:8 ~cross:`center
+          (Option.fold ~none:[] ~some:(fun (hover, label) ->
+             [ icon_control hover ~label icon ]) icon_view
+           @ [ Ui_components.text_field ~grow:1. ~disabled ~placeholder:title_placeholder
+                 ~text:(reactive Fun.id (Signal.value title))
+                 ~on_input:(Signal.set title) ~on_submit:(fun _ -> save ()) [] ])
+      ; Ui_components.textarea ~disabled ~placeholder:desc_placeholder
+          ~text:(reactive Fun.id (Signal.value desc)) ~on_input:(Signal.set desc) []
+      ; row ~main:`end_
+          [ Ui_components.button ~variant:`primary ~text:(I18n.t "ui/save")
+              ~disabled:(reactive (fun name description image busy ->
+                  not (can_save name description image busy))
+                (Signal.value title) (Signal.value desc)
+                (Signal.value icon) (Signal.value saving))
+              ~on_press:(fun _ -> save ()) [] ] ])
+
+let description entity =
+  Option.fold ~none:"" ~some:D.value_display (D.getf entity "logseq.property/description")
+
+let save_icon uuid image =
+  let ident = "logseq.property/icon" in
+  match image with
+  | None -> D.remove_block_property ~block_uuid:uuid ~ident
+  | Some icon -> D.set_block_property ~block_uuid:uuid ~ident ~value:(icon_wire icon)
+
+let name_pane_view m hover ~update : t =
+  let property = prop_entity m in
+  let old_icon = Node_icon.own property in
+  let old_desc = description property in
+  text_form_view ~title_v:(prop_title m) ~desc_v:old_desc ~disabled:(schema_locked m)
+    ~icon_field:(hover, I18n.t "property/set-icon", old_icon)
     ~title_placeholder:(I18n.t "property/name-placeholder")
     ~desc_placeholder:(I18n.t "property/description-placeholder")
-    (fun new_name new_desc ->
-      let new_name = String.trim new_name
-      and new_desc = String.trim new_desc in
-      if new_name <> "" then (
-        (if new_name <> String.trim (prop_title m) then
-           ignore
-             (D.upsert_property ~ident:(prop_ident m) ~schema:(W.Map [])
-                ~property_name:new_name ()));
-        (match prop_uuid m with
-         | Some pu when new_desc <> "" && new_desc <> String.trim desc_v ->
-             ignore
-               (D.set_block_property ~block_uuid:pu
-                  ~ident:"logseq.property/description"
-                  ~value:(W.String new_desc))
-         | _ -> ());
-        S.refresh_all ();
-        close ()))
+    (fun name desc image ->
+      let uuid = Option.get (prop_uuid m) in
+      let writes =
+        (if name <> prop_title m then
+           [D.upsert_property ~ident:(prop_ident m) ~schema:(W.Map [])
+              ~property_name:name ()] else [])
+        @ (if desc <> old_desc then
+             let ident = "logseq.property/description" in
+             [ if desc = "" then D.remove_block_property ~block_uuid:uuid ~ident
+               else D.set_block_property ~block_uuid:uuid ~ident ~value:(W.String desc) ]
+           else [])
+        @ (if image <> old_icon then [save_icon uuid image] else [])
+      in
+      let* results = Js.Promise.all (Array.of_list writes) in
+      Array.iter Outliner_ops.check_loader_result results;
+      hover.dismiss ();
+      update
+        [ "block/title", W.String name
+        ; "logseq.property/description", W.String desc
+        ; "logseq.property/icon", Option.fold ~none:W.Nil ~some:icon_wire image ];
+      S.refresh_all ();
+      Js.Promise.resolve ())
+
+let edit_choice_view m choice ~close ~refresh =
+  let choice_id = D.entity_uuid_of choice in
+  let scoped_class_id = if m.owner_is_tag && choice_id = None then m.owner_id else None in
+  text_form_view ~title_v:(D.ref_title choice) ~desc_v:(description choice)
+    ~title_placeholder:(I18n.t "property/title-placeholder")
+    ~desc_placeholder:(I18n.t "property/description-placeholder")
+    (fun value description _ ->
+      let* result = D.upsert_closed_value ~ident:(prop_ident m)
+        ?choice_id ~value ~description ?scoped_class_id () in
+      Outliner_ops.check_loader_result result;
+      close ();
+      refresh ();
+      Js.Promise.resolve ())
+
+type choice_scope_context =
+  { class_owner : bool
+  ; scope_ids : int list
+  ; tag_exclusion_ids : int list
+  ; owner_exclusion_ids : int list
+  }
+
+let empty_choice_scope_context (m : menu_ctx) =
+  { class_owner = m.owner_is_tag
+  ; scope_ids = (if m.owner_is_tag then Option.to_list m.owner_id else [])
+  ; tag_exclusion_ids = []
+  ; owner_exclusion_ids = []
+  }
+
+let choice_scope_ids choice =
+  match D.getf choice "logseq.property/choice-classes" with
+  | Some w -> List.filter_map D.entity_id_of (W.elems w)
+  | None -> []
+
+let choice_visible ctx choice =
+  let scoped_ids = choice_scope_ids choice in
+  let cid = D.entity_id_of choice in
+  let scope_ok =
+    scoped_ids = []
+    || List.exists (fun id -> List.mem id ctx.scope_ids) scoped_ids
+  in
+  let excluded =
+    match cid with
+    | Some id ->
+        scoped_ids = []
+        && (List.mem id ctx.tag_exclusion_ids
+            || List.mem id ctx.owner_exclusion_ids)
+    | None -> false
+  in
+  scope_ok && not excluded
+
+let hidden_excluded_choice ctx choice =
+  ctx.class_owner && choice_scope_ids choice = []
+  &&
+  match D.entity_id_of choice with
+  | Some id -> List.mem id ctx.owner_exclusion_ids
+  | None -> false
+
+let hidden_scoped_choice ctx choice =
+  ctx.class_owner && choice_scope_ids choice <> []
+  && not (choice_visible ctx choice)
+
+let ids_field entity key =
+  match D.getf entity key with
+  | Some w -> List.filter_map D.entity_id_of (W.elems w)
+  | None -> []
+
+let exclusion_ids entity =
+  ids_field entity "logseq.property/choice-exclusions"
+
+let fetch_choice_scope_context m context st =
+  if not m.has_owner || m.owner_uuid = "" then ()
+  else
+    ignore
+      (let* owner =
+         Runtime.invoke3 "thread-api/pull" (D.repo ())
+           (W.String
+              "[:block/uuid {:block/tags [:db/id {:logseq.property/choice-exclusions [:db/id]}]} {:logseq.property/choice-exclusions [:db/id]}]"
+           )
+           (D.uuid_ref m.owner_uuid)
+       in
+       if Ui_effect.alive context.Lui_ui.ui_scope then (
+         let owner = D.untag owner in
+         let tags =
+           match D.getf owner "block/tags" with
+           | Some w -> W.elems w
+           | None -> []
+         in
+         let tag_ids = List.filter_map D.entity_id_of tags in
+         let tag_exclusion_ids = List.concat_map exclusion_ids tags in
+         let owner_exclusion_ids =
+           if m.owner_is_tag then exclusion_ids owner else []
+         in
+         Runtime.signal_set st
+           { class_owner = m.owner_is_tag
+           ; scope_ids =
+               (if m.owner_is_tag then Option.to_list m.owner_id else [])
+               @ tag_ids
+           ; tag_exclusion_ids
+           ; owner_exclusion_ids
+           });
+       Js.Promise.resolve ())
 
 (* choices pane: scrollable list + add + per-choice edit *)
-let choices_pane_view m ~set_pane ~close : t =
+let partition_choices ctx choices =
+  let visible = List.filter (choice_visible ctx) choices in
+  let hidden =
+    if ctx.class_owner then
+      List.filter (hidden_excluded_choice ctx) choices
+      @ List.filter (hidden_scoped_choice ctx) choices
+    else []
+  in
+  visible, hidden
+
+let displayed_choices ctx show_hidden choices =
+  let visible, hidden = partition_choices ctx choices in
+  visible @ if show_hidden then hidden else []
+
+let choices_pane_view m hover : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
-  let choices_st : W.t list Signal.state = Signal.state sched [] in
+  let choices_st : W.t list Signal.state = Signal.state sched (closed_values m) in
+  let scope_ctx_st =
+    Signal.state sched (empty_choice_scope_context m)
+  in
+  let show_hidden_st = Signal.state sched false in
   let refetch () =
     ignore
       (let* w = D.closed_values (W.Keyword (prop_ident m)) in
-       Runtime.signal_set choices_st (W.elems w);
+       if Ui_effect.alive context.ui_scope then Runtime.signal_set choices_st (W.elems w);
        Js.Promise.resolve ())
   in
   refetch ();
-  let default_choice_id =
-    Option.bind (D.getf (prop_entity m) "logseq.property/default-value")
-      D.entity_id_of
+  fetch_choice_scope_context m context scope_ctx_st;
+  let preview = Signal.state sched None in
+  let saving_order = Signal.state sched false in
+  incr submenu_dom_seq;
+  let list_id = "property-choices-" ^ string_of_int !submenu_dom_seq in
+  let insertion = Signal.state sched None in
+  let pointer = Drag_drop.Pointer.create () in
+  Signal.on_dispose context.ui_scope (fun () -> Drag_drop.Pointer.cancel pointer);
+  let current_displayed_choices () =
+    let ctx = Runtime.signal_get scope_ctx_st in
+    displayed_choices ctx (Runtime.signal_get show_hidden_st)
+      (Runtime.signal_get choices_st)
   in
-  (* per-choice settings submenu (cljs "More settings" popover):
-     edit, set-as-default, tag scoping, delete *)
-  let choice_children choice =
+  let drag choice (detail : pointer_detail) =
+    if detail.button = 0 && not (Runtime.signal_get saving_order)
+       && not (Ui_services.env_publishing ()) then (
+      let source = Option.get (D.entity_uuid_of choice) in
+      let repo = Runtime.repo () in
+      let initial = current_displayed_choices () in
+      let candidate (event : Ui_services.ev) =
+        if Runtime.repo () <> repo || current_displayed_choices () <> initial then None
+        else
+          let rows = Ui_services.dom_query_all "[data-choice-id]"
+            |> List.filter_map (fun el ->
+                 if el.Ui_services.attr "data-choice-list" = Some list_id
+                 then Option.map (fun id -> el, id) (el.Ui_services.attr "data-choice-id")
+                 else None) in
+          Option.bind (Drag_drop.hit_row ~x:event.x ~y:event.y rows) (fun target ->
+            Drag_drop.reorder ~key:D.entity_uuid_of ~source:(Some source) ~target:(Some target) initial
+            |> Option.map (fun (order, side) -> target, order, side))
+      in
+      let publish next =
+        if Runtime.signal_get insertion <> next then Runtime.signal_set insertion next in
+      let clear_insertion () = publish None; hover.set_child None in
+      let drop event =
+        clear_insertion ();
+        match candidate event with
+        | None -> ()
+        | Some (target, order, side) ->
+            Runtime.publish_together (fun () ->
+              Signal.set saving_order true;
+              Signal.set preview (Some order));
+            let settled () =
+              if Ui_effect.alive context.ui_scope then
+                Runtime.publish_together (fun () ->
+                  Signal.set preview None;
+                  Signal.set saving_order false);
+              Js.Promise.resolve ()
+            in
+            ignore ((let* result = D.reorder_closed_value ~ident:(prop_ident m)
+                ~source ~target ~after:(side = Drag_drop.After) in
+              Outliner_ops.check_loader_result result;
+              if Ui_effect.alive context.ui_scope then
+                Runtime.signal_set choices_st (W.elems result);
+              S.refresh_all ();
+              settled ()) |> Js.Promise.catch (fun _ ->
+                Ui_services.log_error_message "[properties] choice reorder failed";
+                settled ()))
+      in
+      Drag_drop.Pointer.start pointer ~x:detail.x ~y:detail.y ~label:(D.ref_title choice)
+        ~move:(fun event ->
+          hover.set_child (Some (fun () -> Drag_drop.Pointer.cancel pointer));
+          publish (Option.map (fun (target, _, side) -> target, side) (candidate event)))
+        ~drop ~on_cancel:clear_insertion)
+  in
+  let default_choice_id = ref (Option.bind
+    (D.getf (prop_entity m) "logseq.property/default-value") D.entity_id_of) in
+  let refresh () = S.refresh_all (); refetch () in
+  let choice_children choice close ctx =
     let cid = D.entity_id_of choice in
     let scoped_ids =
-      match D.getf choice "logseq.property/choice-classes" with
-      | Some w -> List.filter_map D.entity_id_of (W.elems w)
-      | None -> []
+      Option.fold ~none:[] ~some:(fun w -> List.filter_map D.entity_id_of (W.elems w))
+        (D.getf choice "logseq.property/choice-classes")
     in
-    let owner_scoped =
-      match m.owner_id with
-      | Some oid -> List.mem oid scoped_ids
+    let owner_scoped = Option.fold ~none:false ~some:(fun id -> List.mem id scoped_ids) m.owner_id in
+    let scoped_elsewhere = scoped_ids <> [] && not owner_scoped in
+    let owner_excluded =
+      match cid with
+      | Some id -> List.mem id ctx.owner_exclusion_ids
       | None -> false
     in
-    let scoped_elsewhere = scoped_ids <> [] && not owner_scoped in
-    [ Ui_components.dropdown_menu_item ~text:(I18n.t "ui/edit")
-        ~on_press:(fun _ ->
-          Runtime.signal_set set_pane (MEditChoice choice))
-        []
-    ]
-    @ (match prop_type m, scoped_elsewhere, prop_uuid m, cid with
+    (match prop_type m, scoped_elsewhere, prop_uuid m, cid with
        | ("default" | "number"), false, Some pu, Some cid ->
-           let is_default = default_choice_id = Some cid in
-           [ Ui_components.dropdown_menu_item ~text:(I18n.t "property/set-default-choice")
-               ~checked:is_default ~selection_placement:`leading
+           let is_default = !default_choice_id = Some cid in
+           [ Ui_components.menu_item ~text:(I18n.t "property/set-default-choice")
+               ~checked:is_default
                ~on_press:(fun _ ->
                  let ident = "logseq.property/default-value" in
                  let write =
@@ -575,27 +847,44 @@ let choices_pane_view m ~set_pane ~close : t =
                    else D.set_block_property ~block_uuid:pu ~ident ~value:(W.Int cid)
                  in
                  (* The worker broadcasts the localized validation toast. *)
-                 ignore (Worker_client.recover_validation_error
-                   (fun () -> Js.Promise.resolve W.Nil) write);
-                 close ())
+                 ignore (let* result = write in
+                   Outliner_ops.check_loader_result result;
+                   default_choice_id := (if is_default then None else Some cid);
+                   close ();
+                   refresh ();
+                   Js.Promise.resolve ()))
                []
            ]
        | _ -> [])
     @ (match m.owner_is_tag, m.owner_id, cid with
        | true, Some owner_id, Some cid ->
-           [ Ui_components.dropdown_menu_item
-               ~text:(I18n.t1 "property/hide-for-tag" m.owner_title)
-               ~on_press:(fun _ ->
-                 ignore
-                   (D.set_block_property ~block_uuid:m.owner_uuid
-                      ~ident:"logseq.property/choice-exclusions"
-                      ~value:(W.Int cid));
-                 S.refresh_all ();
-                 close ())
-               []
-           ]
+           (if scoped_ids = [] then
+              [ Ui_components.menu_item
+                  ~text:(I18n.t1 "property/hide-for-tag" m.owner_title)
+                  ~checked:owner_excluded ~selection_placement:`leading
+                  ~on_press:(fun _ ->
+                    let write =
+                      if owner_excluded then
+                        D.delete_property_value ~block_uuid:m.owner_uuid
+                          ~ident:"logseq.property/choice-exclusions"
+                          ~value:(W.Int cid)
+                      else
+                        D.set_block_property ~block_uuid:m.owner_uuid
+                          ~ident:"logseq.property/choice-exclusions"
+                          ~value:(W.Int cid)
+                    in
+                    ignore
+                      (let* result = write in
+                       Outliner_ops.check_loader_result result;
+                       fetch_choice_scope_context m context scope_ctx_st;
+                       close ();
+                       refresh ();
+                       Js.Promise.resolve ()))
+                  []
+              ]
+            else [])
            @ (if owner_scoped then
-                [ Ui_components.dropdown_menu_item
+                [ Ui_components.menu_item
                     ~text:
                       (I18n.t1 "property/remove-scope-for-tag"
                          m.owner_title)
@@ -608,7 +897,7 @@ let choices_pane_view m ~set_pane ~close : t =
                     []
                 ]
               else if scoped_ids <> [] then
-                [ Ui_components.dropdown_menu_item
+                [ Ui_components.menu_item
                     ~text:
                       (I18n.t1 "property/use-choice-in-tag"
                          m.owner_title)
@@ -624,73 +913,127 @@ let choices_pane_view m ~set_pane ~close : t =
        | _ -> [])
     @ (match D.entity_uuid_of choice with
        | Some cu ->
-           [ Ui_components.dropdown_menu_item ~variant:`destructive ~text:(I18n.t "ui/delete")
+           [ Ui_components.menu_item ~variant:`destructive ~text:(I18n.t "ui/delete")
                ~on_press:(fun _ ->
-                 ignore
-                   (D.delete_closed_value ~ident:(prop_ident m)
-                      ~choice_uuid:cu);
-                 S.refresh_all ();
-                 close ())
+                 ignore (let* result = D.delete_closed_value ~ident:(prop_ident m)
+                     ~choice_uuid:cu in
+                   Outliner_ops.check_loader_result result;
+                   close ();
+                   refresh ();
+                   Js.Promise.resolve ()))
                []
            ]
        | None -> [])
   in
-  (column ~gap:0
-     [ scroll ~max_height:240
-         [ (* scroll children overlay each other (lui-scroll > * is grid
-              1/1) — the keyed choices stack inside a single column *)
-           column ~key:"choices"
-             [ keyed
-                 ~source:(Signal.value choices_st)
-             ~key:(fun c ->
-               Option.value (D.entity_uuid_of c) ~default:(D.ref_title c))
-             ~cmp:String.compare
-             ~mount:(fun c_sig ->
-               Ui_components.submenu ~text:(D.ref_title (Signal.get c_sig))
-                 (choice_children (Signal.get c_sig))) ]
-         ]
-     ; Ui_components.menu_item ~icon:(`app "plus") ~text:(I18n.t "property/add-choice")
-         ~on_press:(fun _ ->
-           (* the add form replaces the pane body *)
-           Runtime.signal_set set_pane (MEditChoice (W.Map [])))
-         []
-     ]))
+  let choice_editor choice trigger =
+    nested_popup hover ~role:`dialog ~width:260 trigger
+      (fun close -> edit_choice_view m choice ~close ~refresh)
+  in
+  let add_choice close =
+    Lui_elements.scoped (fun context ->
+      let candidates = Signal.state context.ui_scheduler None in
+      ignore (let* values = D.property_values ~property_ident:(prop_ident m) ~block:W.Nil in
+        if Ui_effect.alive context.ui_scope then (
+          let choices = Runtime.signal_get choices_st in
+          let existing_ids = List.filter_map D.entity_uuid_of choices in
+          let existing_titles = List.map D.ref_title choices in
+          let candidates' = List.filter_map (fun entry ->
+            match D.getf entry "label", Option.bind (D.getf entry "value") D.entity_uuid_of with
+            | Some value, Some uuid ->
+                let label = D.value_display value in
+                if String.trim label <> ""
+                   && not (List.mem uuid existing_ids || List.mem label existing_titles)
+                then Some (label, uuid) else None
+            | _ -> None) (W.elems values) in
+          Runtime.signal_set candidates (Some candidates'));
+        Js.Promise.resolve ());
+      reactive (function
+        | None -> column []
+        | Some [] -> column [edit_choice_view m (W.Map []) ~close ~refresh]
+        | Some values ->
+            column ~gap:8 ~padding:8
+              [ text ~value:(I18n.t "property/existing-values") []
+              ; scroll ~max_height:220
+                  [ column ~gap:4 (List.map (fun (label, _) -> text ~value:label []) values) ]
+              ; row ~main:`end_
+                  [ Ui_components.button ~variant:`primary ~text:(I18n.t "property/add-choices")
+                      ~on_press:(fun _ ->
+                        ignore (let* result = D.add_existing_to_closed_values
+                          ~ident:(prop_ident m) (List.map snd values) in
+                          Outliner_ops.check_loader_result result;
+                          close ();
+                          refresh ();
+                          Js.Promise.resolve ())) [] ] ])
+        (Signal.value candidates))
+  in
+  let choice_row choice ctx =
+    Lui_elements.scoped (fun context ->
+      let icon = Signal.state context.ui_scheduler (Node_icon.own choice) in
+      let change_icon icon =
+        ignore (let* result = save_icon (Option.get (D.entity_uuid_of choice)) icon in
+          Outliner_ops.check_loader_result result;
+          refresh ();
+          Js.Promise.resolve ())
+      in
+      let uuid = Option.get (D.entity_uuid_of choice) in
+      let indicators = Drag_drop.marker ~source:(Signal.value insertion) (function
+          | Some (target, side) when target = uuid -> Some side
+          | _ -> None) in
+      Ui_components.with_props [Ui_components.Prop.position `relative]
+      (row ~gap:0 ~cross:`center ~data_attrs:["data-choice-id", uuid; "data-choice-list", list_id]
+        ([ Ui_components.icon_button ~icon:(`app "grip-vertical") ~variant:`ghost ~size:`sm ~width:28
+            ~label:(I18n.t "property/drag-to-reorder") ~on_pointer_down:(drag choice)
+            ~disabled:(Ui_services.env_publishing ()) []
+        ; icon_control ~on_chosen:change_icon hover ~label:(I18n.t "property/set-icon") icon
+        ; box ~grow:1.
+            [ choice_editor choice (fun toggle ->
+                Ui_components.menu_item ~text:(D.ref_title choice)
+                  ~on_press:(fun _ -> toggle ()) []) ]
+        ; nested_popup hover ~align:`end_ ~role:`menu ~width:190
+            (fun toggle ->
+              Ui_components.icon_button ~icon:(`app "dots") ~variant:`ghost ~size:`sm
+                ~label:(I18n.t "property/more-settings") ~on_press:(fun _ -> toggle ()) [])
+            (fun close -> column ~gap:0 (choice_children choice close ctx)) ] @ indicators)))
+  in
+  column ~gap:0
+    [ reactive
+        (fun choices ctx show_hidden ->
+          let _, hidden = partition_choices ctx choices in
+          if ctx.class_owner && hidden <> [] then
+            row ~main:`start
+              [ Ui_components.button ~variant:`ghost ~size:`sm
+                  ~text_alignment:`start
+                  ~text:
+                    (if show_hidden then I18n.t "property/hide-hidden-choices"
+                     else I18n.t "property/show-hidden-choices")
+                  ~on_press:(fun _ ->
+                    Runtime.signal_set show_hidden_st (not show_hidden))
+                  [] ]
+          else column [])
+        (Signal.value choices_st) (Signal.value scope_ctx_st)
+        (Signal.value show_hidden_st)
+    ; scroll ~max_height:240
+        [ column ~key:"choices"
+            [ keyed
+                ~source:(reactive
+                  (fun choices ctx show_hidden preview ->
+                    match preview with
+                    | Some order -> order
+                    | None -> displayed_choices ctx show_hidden choices)
+                  (Signal.value choices_st) (Signal.value scope_ctx_st)
+                  (Signal.value show_hidden_st) (Signal.value preview))
+                ~key:(fun c -> Option.value (D.entity_uuid_of c) ~default:(D.ref_title c))
+                ~cmp:String.compare
+                ~mount:(fun choice ->
+                  reactive (fun choice ctx -> choice_row choice ctx) choice
+                    (Signal.value scope_ctx_st)) ] ]
+    ; nested_popup hover ~role:`dialog ~width:260
+        (fun toggle -> Ui_components.menu_item ~icon:(`app "plus")
+          ~disabled:(Ui_services.env_publishing ()) ~text:(I18n.t "property/add-choice")
+          ~on_press:(fun _ -> toggle ()) [])
+        add_choice ])
 
-let edit_choice_view m choice ~set_pane ~close : t =
-  let is_add = D.entity_uuid_of choice = None in
-  let title_v = if is_add then "" else D.ref_title choice in
-  text_form_view ~title_v ~desc_v:""
-    ~title_placeholder:(I18n.t "property/title-placeholder")
-    ~desc_placeholder:(I18n.t "property/description-placeholder")
-    (fun v _d ->
-      if String.trim v <> String.trim title_v then
-      if is_add then (
-        (* creating a choice while the owner is a tag scopes it to
-           that class (cljs ->closed-choice-scope-opts) *)
-        let scoped =
-          match m.owner_is_tag, m.owner_id with
-          | true, Some id -> Some id
-          | _ -> None
-        in
-        ignore
-          (let* _ =
-             D.upsert_closed_value ~ident:(prop_ident m) ~value:v
-               ?scoped_class_id:scoped ()
-           in
-           Js.Promise.resolve ());
-        S.refresh_all ();
-        close ())
-      else (
-        ignore
-          (let* _ =
-             D.upsert_closed_value ~ident:(prop_ident m)
-               ?choice_id:(D.entity_uuid_of choice) ~value:v ()
-           in
-           Js.Promise.resolve ());
-        S.refresh_all ();
-        Runtime.signal_set set_pane MChoices))
-
-let node_tags_view m : t =
+let node_tags_view m hover : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let scope = context.Lui_ui.ui_scope in
@@ -738,15 +1081,30 @@ let node_tags_view m : t =
     Js.Promise.resolve (W.Map
       [W.Keyword "block/uuid", W.Uuid uuid;
        W.Keyword "block/title", W.String title])) in
-  (column ~gap:4 ~min_width:240
-    [ reactive (fun values ->
+  column ~gap:4 ~padding:4
+    [ nested_popup hover ~role:`dialog ~width:260
+        (fun toggle ->
+          Ui_components.menu_item ~on_press:(fun _ -> toggle ())
+            [ row ~gap:8 ~cross:`center
+                [ Icons.raw ~size:16. "plus"
+                ; reactive (fun tags values ->
+                let titles = List.filter_map (fun value ->
+                  match D.entity_uuid_of value with
+                  | Some uuid when List.mem uuid tags -> Some (D.ref_title value)
+                  | _ -> None) values in
+                    text ~min_width:0 ~white_space:`nowrap ~overflow:`hidden
+                      ~text_overflow:`ellipsis ~value:(if titles = [] then I18n.t "property/choose-tags"
+                        else String.concat ", " titles) [])
+                    (Signal.value selected) (Signal.value classes) ] ])
+        (fun _ ->
+          reactive (fun values ->
             let items = List.filter_map (fun c ->
               Option.map (fun uuid ->
                 Properties_select.item ~key:uuid (D.ref_title c) (fun () ->
                   save (fun () -> Js.Promise.resolve c))) (D.entity_uuid_of c)) values in
             Properties_select.view ~placeholder:(I18n.t "property/choose-tags")
               ~compact:true ~selected_keys:(Signal.value selected)
-              ~new_option:new_tag items) (Signal.value classes) ]))
+              ~new_option:new_tag items) (Signal.value classes)) ])
 
 let supports_default_value m =
   List.mem (prop_type m) ["default"; "number"; "checkbox"]
@@ -754,153 +1112,122 @@ let supports_default_value m =
   && closed_values m = []
   && prop_ident m <> "logseq.property/enable-history?"
 
-let multiple_values_item m ~close : t =
- Lui_elements.scoped (fun context ->
-  let many = D.row_many m.row in
-  let used = Signal.state context.Lui_ui.ui_scheduler None in
-  ignore (let* values = D.property_values ~property_ident:(prop_ident m)
-    ~block:(D.uuid_ref m.owner_uuid) in
-    if Ui_effect.alive context.Lui_ui.ui_scope then
-      Runtime.signal_set used (Some (W.elems values <> []));
-    Js.Promise.resolve ());
-  let save () =
-    ignore (let* _ = D.upsert_property_no_name ~ident:(prop_ident m)
-      ~schema:(W.Map [(W.Keyword "db/cardinality", W.Keyword (if many then "one" else "many"))]) () in
-      S.refresh_all ();
-      Js.Promise.resolve ())
-  in
-  (Ui_components.with_props [ Ui_components.Prop.accessibility_label (I18n.t "property/multiple-values") ]
-   @@ Ui_components.menu_item
-     ~disabled:(reactive (function None -> true | Some used -> many && used) (Signal.value used))
-     ~on_press:(fun _ ->
-       match Runtime.signal_get used with
-       | None | Some true when many -> ()
-       | None -> ()
-       | Some used ->
-           close ();
-           if used then
-             Dialogs_state.ask ~title:(I18n.t "property/multiple-values")
-               ~desc:(I18n.t "property/multiple-values-confirm") ~on_confirm:save ()
-           else save ())
-     [ config_content ~icon_name:"checks" ~toggle:many (I18n.t "property/multiple-values") ]))
+let multiple_values_item m ~update : t =
+  Lui_elements.scoped (fun context ->
+    let many = D.row_many m.row in
+    let used = Signal.state context.ui_scheduler None in
+    ignore (let* values = D.property_values ~property_ident:(prop_ident m) ~block:W.Nil in
+      if Ui_effect.alive context.ui_scope then
+        Runtime.signal_set used (Some (W.elems values <> []));
+      Js.Promise.resolve ());
+    let save () =
+      let cardinality = W.Keyword (if many then "one" else "many") in
+      ignore (let* result = D.upsert_property_no_name ~ident:(prop_ident m)
+        ~schema:(W.Map [W.Keyword "db/cardinality", cardinality]) () in
+        Outliner_ops.check_loader_result result;
+        update ["db/cardinality", cardinality];
+        S.refresh_all ();
+        Js.Promise.resolve ())
+    in
+    let title = I18n.t "property/multiple-values" in
+    Ui_components.with_props [Ui_components.Prop.accessibility_label title]
+      (Ui_components.menu_item
+         ~disabled:(reactive Option.is_none (Signal.value used))
+         ~on_press:(fun _ ->
+           match Runtime.signal_get used with
+           | Some true when not many ->
+               Dialogs_state.ask ~title ~desc:(I18n.t "property/multiple-values-confirm")
+                 ~on_confirm:save ()
+           | Some _ -> save ()
+           | None -> ())
+         [config_content ~icon_name:"checks" ~toggle:many title]))
 
-let default_value_pane_view m ~close : t =
- Lui_elements.scoped (fun context ->
-  let sched = context.Lui_ui.ui_scheduler in
-  let editing = Signal.state sched false in
-  let buffer = Signal.state sched "" in
-  (column ~gap:0
-     [ if_ ~test:(Logseq_el.own context (Signal.map (fun e -> not e) (Signal.value editing)))
-         (Ui_components.menu_item ~text:(I18n.t "property/set-default-value")
-            ~on_press:(fun _ -> Runtime.signal_set editing true) [])
-     ; if_ ~test:(Signal.value editing)
-         (Ui_components.text_field ~autofocus:true
-            ~text:(reactive Fun.id (Signal.value buffer))
-            ~on_input:(fun ev ->
-              match ev with
-              | t -> Signal.set buffer t)
-            ~on_submit:(fun _ ->
-              match prop_uuid m with
-              | Some pu ->
-                  ignore
-                    (D.create_property_text_block ~block_uuid:pu
-                       ~ident:"logseq.property/default-value"
-                       ~title:(Runtime.signal_get buffer)
-                       ~new_block_id:(Ui_services.env_random_uuid ()) ());
-                  S.refresh_all ();
-                  close ()
-              | None -> ())
-            [])
-     ]))
+let default_value_pane_view m hover ~update : t =
+  let ident = "logseq.property/default-value" in
+  let value = Option.fold ~none:"" ~some:D.value_display (D.getf (prop_entity m) ident) in
+  Lui_elements.scoped (fun context ->
+    let buffer = Signal.state context.Lui_ui.ui_scheduler value in
+    let save () =
+      let next = String.trim (Runtime.signal_get buffer) in
+      if next <> value then
+        ignore (let uuid = Option.get (prop_uuid m) in
+          let* result =
+            if next = "" then D.remove_block_property ~block_uuid:uuid ~ident
+            else D.create_property_text_block ~block_uuid:uuid ~ident ~title:next
+                ~new_block_id:(Ui_services.env_random_uuid ()) () in
+          Outliner_ops.check_loader_result result;
+          hover.dismiss ();
+          update [ident, (if next = "" then W.Nil else W.String next)];
+          S.refresh_all ();
+          Js.Promise.resolve ())
+    in
+    column ~gap:8 ~padding:8
+      [ Ui_components.text_field ~placeholder:(I18n.t "property/set-value")
+          ~text:(reactive Fun.id (Signal.value buffer))
+          ~on_input:(Signal.set buffer) ~on_submit:(fun _ -> save ()) []
+      ; row ~main:`end_
+          [ Ui_components.button ~variant:`primary ~text:(I18n.t "ui/save")
+              ~disabled:(reactive (fun text -> String.trim text = value) (Signal.value buffer))
+              ~on_press:(fun _ -> save ()) [] ] ])
 
-(* the config items of the main pane — shared by menu_view (in-tree
-   anchor) and open_menu (element anchor); [context] is needed for the
-   delete item's view-overlay confirm dialog *)
 (* cljs checkbox-state-mapping: pick the choice an unchecked / checked
    checkbox maps to (logseq.property/choice-checkbox-state false/true) *)
-let checkbox_mapping_item coordinator m ~close : t =
-  let choices = closed_values m in
-  let state_of c =
-    match D.getf (D.untag c) "logseq.property/choice-checkbox-state" with
-    | Some (W.Bool b) -> Some b
+let checkbox_mapping_item coordinator m =
+  let state_of choice =
+    match D.getf (D.untag choice) "logseq.property/choice-checkbox-state" with
+    | Some (W.Bool value) -> Some value
     | _ -> None
-  in
-  let pick state c =
-    match D.entity_uuid_of c with
-    | Some cu ->
-        ignore
-          (let* _ =
-             D.set_block_property ~block_uuid:cu
-               ~ident:"logseq.property/choice-checkbox-state"
-               ~value:(W.Bool state)
-           in
-           let* _ =
-             Js.Promise.all
-               (Array.of_list
-                  (List.filter_map
-                     (fun other ->
-                       match D.entity_uuid_of other with
-                       | Some ou when ou <> cu && state_of other = Some state ->
-                           Some
-                             (D.remove_block_property ~block_uuid:ou
-                                ~ident:"logseq.property/choice-checkbox-state")
-                       | _ -> None)
-                     choices))
-           in
-           S.refresh_all ();
-           Js.Promise.resolve ());
-        close ()
-    | None -> ()
-  in
-  (* cljs shui/select h-8 per state: trigger shows the mapped choice
-     or the placeholder, choices open below it *)
-  let select_for hover key state : t =
-   Lui_elements.scoped (fun context ->
-    let open_ = Signal.state context.Lui_ui.ui_scheduler false in
-    let current = List.find_opt (fun c -> state_of c = Some state) choices in
-    (column ~key:("cbm-" ^ key) ~gap:8
-       [ text ~value:(I18n.t key) []
-       ; box ~key:("cbm-w-" ^ key)
-           [ select ~key:("cbm-s-" ^ key)
-               ?text:(Option.map D.ref_title current)
-               ~placeholder:(I18n.t "property/select-choice")
-               ~container_relative_frame:`horizontal ~height:32
-               ~corner_radius:6 ~background:"hsl(var(--background))"
-               ~border_width:1 ~border_color:"hsl(var(--input))"
-               ~on_press:(fun _ ->
-                 Runtime.signal_set open_ (not (Runtime.signal_get open_)))
-               []
-           ; if_ ~test:(Signal.value open_)
-               (popover ~target:(Anchor { side = `below; source = Parent;
-                          align = `start; offset = 4.; align_offset = 0. }) ~role:`menu ~min_width:128 ~padding:4
-                  ~background:"hsl(var(--popover))"
-                  ~border_color:"hsl(var(--border))" ~border_width:1
-                  ~corner_radius:6
-                  ~transition:Ui_components.popover_transition
-                  ~on_pointer_enter:(fun _ -> hover.cancel_close ())
-                  ~on_pointer_leave:(fun _ -> hover.schedule_close ())
-                  ~on_dismiss:(fun _ -> Runtime.signal_set open_ false)
-                  [ column ~gap:0
-                      (List.map
-                         (fun c ->
-                           Ui_components.menu_item ~text:(D.ref_title c)
-                             ~checked:(state_of c = Some state)
-                             ~on_press:(fun _ -> pick state c) [])
-                         choices) ])
-           ]
-       ]))
   in
   config_sub ~coordinator ~icon_name:"checkbox"
     ~title:(I18n.t "property/checkbox-state-mapping")
     (fun hover ->
-      [ Ui_components.with_props [ Ui_components.Prop.font_size "0.875rem" ]
-          (column ~gap:16 ~padding:8 ~width:159
-             [ select_for hover "property/map-unchecked-to" false
-             ; select_for hover "property/map-checked-to" true ]) ])
+      [ Lui_elements.scoped (fun context ->
+          let choices = closed_values m in
+          let mapped state = List.find_opt (fun choice -> state_of choice = Some state) choices in
+          let select_for key state =
+            let selected = Signal.state context.ui_scheduler (mapped state) in
+            let pick choice close =
+              let id = Option.get (D.entity_uuid_of choice) in
+              let ident = "logseq.property/choice-checkbox-state" in
+              ignore (let* result = D.set_block_property ~block_uuid:id ~ident
+                  ~value:(W.Bool state) in
+                Outliner_ops.check_loader_result result;
+                let* () = match Runtime.signal_get selected with
+                  | Some current when D.entity_uuid_of current <> Some id ->
+                      let* result = D.remove_block_property
+                        ~block_uuid:(Option.get (D.entity_uuid_of current)) ~ident in
+                      Outliner_ops.check_loader_result result;
+                      Js.Promise.resolve ()
+                  | _ -> Js.Promise.resolve () in
+                if Ui_effect.alive context.ui_scope then (
+                  Runtime.signal_set selected (Some choice);
+                  close ());
+                S.refresh_all ();
+                Js.Promise.resolve ())
+            in
+            column ~key:key ~gap:8
+              [ text ~value:(I18n.t key) []
+              ; nested_popup hover ~role:`menu ~width:160
+                  (fun toggle ->
+                    select ~text:(reactive (Option.fold ~none:(I18n.t "property/select-choice")
+                      ~some:D.ref_title) (Signal.value selected))
+                      ~container_relative_frame:`horizontal ~height:32
+                      ~corner_radius:6 ~background:"hsl(var(--background))"
+                      ~border_width:1 ~border_color:"hsl(var(--input))"
+                      ~on_press:(fun _ -> toggle ()) [])
+                  (fun close -> column ~gap:0 (List.map (fun choice ->
+                    Ui_components.menu_item ~text:(D.ref_title choice)
+                      ~checked:(Runtime.signal_get selected = Some choice)
+                      ~on_press:(fun _ -> pick choice close) []) choices)) ]
+          in
+          Ui_components.with_props [ Ui_components.Prop.font_size "0.875rem" ]
+            (column ~gap:16 ~padding:8 ~width:159
+               [ select_for "property/map-unchecked-to" false
+               ; select_for "property/map-checked-to" true ])) ])
 
 (* cljs: owner menu toggle adding the property to the owner's
    logseq.property/checkbox-display-properties *)
-let show_as_checkbox_item m ~close : t =
+let show_as_checkbox_item m : t =
  Lui_elements.scoped (fun context ->
   let checked = Signal.state context.Lui_ui.ui_scheduler false in
   let prop_id = D.entity_id_of (prop_entity m) in
@@ -934,23 +1261,23 @@ let show_as_checkbox_item m ~close : t =
               match prop_id with
               | Some id ->
                   let ident = "logseq.property/checkbox-display-properties" in
-                  ignore
-                    (if on then
-                       D.delete_property_value ~block_uuid:m.owner_uuid ~ident
-                         ~value:(W.Int id)
-                     else
-                       D.set_block_property ~block_uuid:m.owner_uuid ~ident
-                         ~value:(W.Int id));
-                  S.refresh_all ();
-                  close ()
+                  ignore (let* result =
+                    if on then
+                      D.delete_property_value ~block_uuid:m.owner_uuid ~ident ~value:(W.Int id)
+                    else
+                      D.set_block_property ~block_uuid:m.owner_uuid ~ident ~value:(W.Int id) in
+                    Outliner_ops.check_loader_result result;
+                    if Ui_effect.alive context.ui_scope then Runtime.signal_set checked (not on);
+                    S.refresh_all ();
+                    Js.Promise.resolve ())
               | None -> ())
             [ config_content ~icon_name:"checkbox" ~toggle:on title ]))
      (Signal.value checked)))
 
-let main_items coordinator context m ~set_pane ~close =
+let main_items coordinator context m ~update ~close =
   let plain_row item =
     Ui_parts.pointer_enter
-      ~on_pointer_enter:(fun () -> submenu_row_enter coordinator None)
+      ~on_pointer_enter:(fun () -> ignore (submenu_row_enter coordinator None))
       item
   in
   let toggle_view label ident_key =
@@ -978,68 +1305,71 @@ let main_items coordinator context m ~set_pane ~close =
   let name_description = Ui_components.with_props
     [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "1rem";
      Ui_components.Prop.opacity 0.5]
-    (row ~cross:`center ~gap:4
+    (row ~cross:`center ~gap:6 ~min_width:0
       (Option.fold ~none:[] ~some:(fun icon -> [Icon_picker.icon_el ~size:15. icon])
          (Node_icon.own (prop_entity m))
-       @ [text ~value:(prop_title m) []])) in
-  [ plain_row (config_item ~icon_name:"pencil" ~title:(I18n.t "property/name")
-      ~desc_el:name_description ~chevron:true ~min_height:44
-      ~on_press:(fun _ -> Runtime.signal_set set_pane MName) ())
-    ; type_submenu coordinator m ~close
-    ]
-    @ (if prop_type m = "node" then
-         [ plain_row (config_item ~icon_name:"hash"
-             ~title:(I18n.t "property/specify-node-tags")
-             ~on_press:(fun _ -> Runtime.signal_set set_pane MNodeTags) ()) ]
+       @ [text ~min_width:0 ~white_space:`nowrap ~overflow:`hidden
+            ~text_overflow:`ellipsis ~value:(prop_title m) []])) in
+  let special = List.mem (prop_ident m)
+    ["block/title"; "block/tags"; "block/created-at"; "block/updated-at"] in
+  (if special then [] else
+     [config_sub ~coordinator ~icon_name:"pencil" ~title:(I18n.t "property/name")
+        ~subtitle:name_description ~min_height:44 ~width:260
+        (fun hover -> [name_pane_view m hover ~update])])
+    @ [type_submenu coordinator m ~update]
+    @ (if prop_type m = "node" && prop_ident m <> "logseq.property.class/extends" then
+         let title = I18n.t "property/specify-node-tags" in
+         [ if schema_locked m then
+             plain_row (Ui_components.menu_item ~disabled:true
+               [config_content ~icon_name:"hash" ~forbid:true title])
+           else
+             config_sub ~coordinator ~icon_name:"hash" ~title ~width:240
+               (fun hover -> [node_tags_view m hover]) ]
        else [])
     @ (if supports_default_value m then
        let title = I18n.t "property/default-value" in
-       let desc = if prop_type m = "checkbox" then None else
-         Some (match D.getf (prop_entity m) "logseq.property/default-value" with
-           | Some value -> D.ref_title value
-           | None -> I18n.t "property/set-value") in
-       [ plain_row (Ui_components.with_props [Ui_components.Prop.accessibility_label title]
-         (Ui_components.menu_item
-          ~checked:(prop_type m = "checkbox"
-            && D.getb (prop_entity m) "logseq.property/scalar-default-value")
-          ~on_press:(fun _ ->
-            if prop_type m = "checkbox" then begin
-              ignore (let* _ = D.set_block_property
-                ~block_uuid:(Option.get (prop_uuid m))
-                ~ident:"logseq.property/scalar-default-value"
-                ~value:(W.Bool (not (D.getb (prop_entity m)
-                  "logseq.property/scalar-default-value"))) in
-                S.refresh_all ();
-                Js.Promise.resolve ());
-              close ()
-            end else Runtime.signal_set set_pane MDefaultValue)
-          [ config_content ~icon_name:"settings-2" ?desc
-              ~chevron:(prop_type m <> "checkbox") title ])) ]
+       if prop_type m = "checkbox" then
+         let ident = "logseq.property/scalar-default-value" in
+         let checked = D.getb (prop_entity m) ident in
+         [plain_row (Ui_components.with_props [Ui_components.Prop.accessibility_label title]
+           (Ui_components.menu_item ~checked
+             ~on_press:(fun _ ->
+               ignore (let* result = D.set_block_property
+                 ~block_uuid:(Option.get (prop_uuid m)) ~ident ~value:(W.Bool (not checked)) in
+                 Outliner_ops.check_loader_result result;
+                 update [ident, W.Bool (not checked)];
+                 S.refresh_all ();
+                 Js.Promise.resolve ()))
+             [config_content ~icon_name:"settings-2" title]))]
+       else
+         let desc = match D.getf (prop_entity m) "logseq.property/default-value" with
+           | Some value -> D.value_display value
+           | None -> I18n.t "property/set-value" in
+         [config_sub ~coordinator ~icon_name:"settings-2" ~title ~desc ~width:240
+            (fun hover -> [default_value_pane_view m hover ~update])]
        else [])
     @ (if D.row_supports_choices m.row then
-      [ plain_row (config_item ~icon_name:"list"
+      [ config_sub ~coordinator ~icon_name:"list" ~width:256
           ~title:(I18n.t "property/available-choices")
           ~desc:(match closed_values m with
                  | [] -> ""
-                 | vs -> I18n.t1 "property/choices-count"
-                           (string_of_int (List.length vs)))
-          ~chevron:true
-          ~on_press:(fun _ -> Runtime.signal_set set_pane MChoices) ())
-      ] else [])
+                 | vs -> I18n.t1 "property/choices-count" (string_of_int (List.length vs)))
+          (fun hover -> [choices_pane_view m hover]) ] else [])
     @ (if D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
-      [ checkbox_mapping_item coordinator m ~close ] else [])
-    @ (if D.row_supports_many m.row then
-      [ plain_row (multiple_values_item m ~close) ] else [])
-    @ [ sep "position" ]
-    @ (if supports_position m then [position_submenu coordinator m ~close] else [])
-    @ [ toggle_view (I18n.t "property/hide-by-default")
-          "logseq.property/hide?"
-      ; toggle_view (I18n.t "property/hide-empty-value")
-          "logseq.property/hide-empty-value"
-      ]
+      [ checkbox_mapping_item coordinator m ] else [])
+    @ (if D.row_supports_many m.row && not (schema_locked m) then
+      [ plain_row (multiple_values_item m ~update) ] else [])
+    @ (if special || List.mem (prop_ident m)
+        ["logseq.property/enable-history?"; "logseq.property.class/extends";
+         "logseq.property.class/properties"]
+       then [] else
+         [sep "position"]
+         @ (if supports_position m then [position_submenu coordinator m ~update] else [])
+         @ [ toggle_view (I18n.t "property/hide-by-default") "logseq.property/hide?"
+           ; toggle_view (I18n.t "property/hide-empty-value") "logseq.property/hide-empty-value" ])
     (* cljs: go-to / delete only when opened for an owner block *)
-    @ (if not m.has_owner then [] else
+    @ (if not m.has_owner || special then [] else
       [ sep "owner"
       ; plain_row (Ui_components.menu_item ~icon:(Icons.name_ref "share-3")
           ~text:(I18n.t "property/go-to-this-property")
@@ -1051,11 +1381,14 @@ let main_items coordinator context m ~set_pane ~close =
                    (Runtime.nav_hash ("#/page/" ^ u))
              | None -> ());
             close ())
-          []) ]
-    @ (if D.row_supports_choices m.row
+          []) ])
+    @ (if m.has_owner && D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
-         [ plain_row (show_as_checkbox_item m ~close) ] else [])
-    @ [ plain_row (Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
+         [ plain_row (show_as_checkbox_item m) ] else [])
+    @ (if not m.has_owner || (not (m.owner_is_tag || D.row_is_class_schema m.row)
+       && List.mem (prop_ident m)
+            ["logseq.property.class/extends"; "logseq.property.class/properties"]) then [] else
+       [ plain_row (Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
           ~text:
             (I18n.t
                (if m.owner_is_tag then "property/delete-from-tag"
@@ -1067,45 +1400,38 @@ let main_items coordinator context m ~set_pane ~close =
           [])
       ])
 
-(* the pane-swapping body shared by menu_view (in-tree anchor) and
-   open_menu (element anchor): MMain lists more_options + the config
-   items, the other panes swap in place. The signal lives inside the
-   component so imperative openers need no ui_context *)
+let fields_with changes = function
+  | W.Map fields ->
+      W.Map (List.filter_map (fun (key, value) ->
+        if value = W.Nil then None else Some (W.Keyword key, value)) changes
+        @ List.filter (fun (key, _) ->
+            not (List.exists (fun (changed, _) ->
+              key = W.Keyword changed || key = W.String changed) changes)) fields)
+  | _ -> invalid_arg "Expected property fields"
+
 let menu_body_view ~more_options ~with_title m ~close : t =
- Lui_elements.scoped (fun context ->
-  let pane = Signal.state context.Lui_ui.ui_scheduler MMain in
-  let coordinator = submenu_coordinator () in
-  let plain_row item =
-    Ui_parts.pointer_enter
-      ~on_pointer_enter:(fun () -> submenu_row_enter coordinator None)
-      item
-  in
-  let more_options = List.map plain_row more_options in
-  (reactive
-     (fun p ->
-        (* stable root: same-kind prop diffs across reactive branches
-           emit unsupported set-prop ops on native *)
-        column ~gap:0
-          [ (match p with
-             | MMain ->
-                 column ~gap:0
-                   ((if with_title then
-                       [ Ui_components.with_props
-                           [ Ui_components.Prop.padding_vertical 8
-                           ; Ui_components.Prop.padding_horizontal 8
-                           ; Ui_components.Prop.opacity 0.8 ]
-                           (text ~style_class:"ls-menu-h3"
-                              ~value:(I18n.t "property/configure") []) ]
-                     else [])
-                    @ more_options
-                    @ main_items coordinator context m ~set_pane:pane ~close)
-             | MName -> name_pane_view m ~close
-             | MChoices -> choices_pane_view m ~set_pane:pane ~close
-             | MEditChoice c -> edit_choice_view m c ~set_pane:pane ~close
-             | MDefaultValue -> default_value_pane_view m ~close
-             | MNodeTags -> node_tags_view m)
-          ])
-     (Signal.value pane)))
+  Lui_elements.scoped (fun context ->
+    let row = Signal.state context.Lui_ui.ui_scheduler m.row in
+    let coordinator = submenu_coordinator () in
+    let update changes =
+      if Ui_effect.alive context.ui_scope then (
+        let current = Runtime.signal_get row in
+        let property = fields_with changes (D.untag (D.row_prop current)) in
+        Runtime.signal_set row (fields_with ["property", property] current))
+    in
+    let more_options = List.map (Ui_parts.pointer_enter
+      ~on_pointer_enter:(fun () -> ignore (submenu_row_enter coordinator None))) more_options in
+    let title = if with_title then
+      [ Ui_components.with_props
+          [ Ui_components.Prop.padding_vertical 8
+          ; Ui_components.Prop.padding_horizontal 8
+          ; Ui_components.Prop.opacity 0.8 ]
+          (text ~style_class:"ls-menu-h3" ~value:(I18n.t "property/configure") []) ]
+      else [] in
+    reactive (fun row ->
+      column ~gap:0 (title @ more_options
+        @ main_items coordinator context {m with row} ~update ~close))
+      (Signal.value row))
 
 let menu_view ~owner_uuid ~owner_id ~owner_is_tag ~owner_title ~refresh
     ~close row : t =

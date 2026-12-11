@@ -138,6 +138,7 @@ type focus_request =
   ; mutable focus_caret : int
   ; focus_armed_ms : float
   ; focus_input_seq : int
+  ; focus_reveal_row : bool
   ; mutable focus_click : (float * float * float) option
   ; mutable focus_owner : (string * int ref) option
   }
@@ -419,13 +420,20 @@ type block_source =
   { source_scope : string
   ; source_kind : block_source_kind
   ; source_blocks : unit -> Model.block list
+  ; successor_scope : (string -> string) option
+  ; focused_root : string option
+  ; publish_blocks : (Model.block list -> unit) option
   }
 
 let extra_sources : block_source list ref = ref []
 
-let add_block_source ~scope ~kind source_blocks =
-  extra_sources := { source_scope = scope; source_kind = kind; source_blocks }
-                   :: !extra_sources
+let make_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source_blocks =
+  { source_scope = scope; source_kind = kind; source_blocks; successor_scope;
+    focused_root; publish_blocks }
+
+let add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source_blocks =
+  extra_sources := make_block_source ~scope ~kind ?successor_scope ?focused_root
+      ?publish_blocks source_blocks :: !extra_sources
 
 let block_source scope =
   List.find_opt (fun source -> source.source_scope = scope) !extra_sources
@@ -682,8 +690,8 @@ let remove_block_source ~scope =
   extra_sources := List.filter (fun source -> source.source_scope <> scope) !extra_sources;
   clear_occurrence_expansion ~scope
 
-let register_block_source ~scope ~kind source =
-  add_block_source ~scope ~kind source;
+let register_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source =
+  add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source;
   fun () ->
     extra_sources := List.filter (fun entry ->
       entry.source_scope <> scope || entry.source_blocks != source) !extra_sources;

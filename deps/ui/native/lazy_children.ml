@@ -240,7 +240,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let previous_row_count = ref 0 in
   let last_page_request = ref None in
   let requested = Signal.state ctx.ui_scheduler None in
-  let initial_stop = max 500. (Ui_services.dom_viewport_height () *. 1.25) in
+  let initial_stop = Outliner_projection.initial_viewport_stop (Ui_services.dom_viewport_height ()) in
   let bounds = Signal.state ctx.ui_scheduler
     {start=0.; stop=initial_stop; visible_stop=initial_stop; revision=0; pinned=[]} in
   (* Export is a deliberate whole-document materialization, not viewport
@@ -251,7 +251,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let saved_bounds = ref None in
   let own signal = Signal.own_signal ctx.ui_scope signal in
   let layout ((projection : Outliner_projection.t), bounds) (active, target) =
-    mount_budget := (if !exporting then max_int else 60);
+    mount_budget := (if !exporting then max_int else 32);
     mount_debt := false;
     (* A deletion can pull a fresh block into the trailing preload band.
        Let the next viewport update fill that gap. Keep one estimated row
@@ -388,6 +388,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
     | None -> None
   in
   let measured_width = ref 0. in
+  let previous_viewport_start = ref 0. in
   on_window_target ctx (fun id ->
     match Hashtbl.find_opt mounted id with
     | Some row when row.laid_out ->
@@ -463,11 +464,16 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
              scene rebuild saturated the main thread — fast scrolling
              painted white. The frame reports logical coordinates. *)
           let margin = Float.max 128. (height *. 0.25) in
-          let start = max 0. (-. y -. margin) and stop = max 0. (height -. y +. margin) in
+          let viewport_visible_start = max 0. (-. y) in
+          let movement = viewport_visible_start -. !previous_viewport_start in
+          previous_viewport_start := viewport_visible_start;
+          let leading = min height (max 0. (Float.abs movement -. margin *. 0.5)) in
+          let before = margin +. (if movement < 0. then leading else 0.) in
+          let after = margin +. (if movement > 0. then leading else 0.) in
+          let start = max 0. (-. y -. before) and stop = max 0. (height -. y +. after) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
           let half = margin *. 0.5 in
-          let viewport_visible_start = max 0. (-. y) in
           let band_consumed =
             (previous.start > 0.
                 && (viewport_visible_start -. previous.start) < half)
@@ -476,14 +482,16 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             || visible_stop > previous.stop in
           let bounds_changed =
             !changed || pinned <> previous.pinned || band_consumed || !mount_debt in
+          (* Heights can change between window updates when content finishes
+             loading. Preserve the painted row across that next layout too. *)
+          if y < top && not invalidate_width && request = None && not !exporting then
+            Option.iter (fun (_, row) -> anchor row) !first_visible;
           if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
             Printf.eprintf "[wev] t=%.2f y=%.0f consumed=%b changed=%b rev=%d\n%!"
               (Unix.gettimeofday ()) y band_consumed !changed previous.revision;
           if bounds_changed then begin
-            (* Replacing an estimate above the viewport moves retained rows
-               in the next layout. Keep the first visible row stationary. *)
-            if y < top && not invalidate_width && request = None && not !exporting then
-              Option.iter (fun (_, row) -> anchor row) !first_visible;
+            let start, stop =
+              if band_consumed then start, stop else previous.start, previous.stop in
             Signal.set bounds {start; stop; visible_stop; pinned; revision=previous.revision + 1};
             if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
               Printf.eprintf "[win] t=%.2f rev=%d start=%.0f stop=%.0f vstart=%.0f vstop=%.0f y=%.0f h=%.0f mounted=%d\n%!"

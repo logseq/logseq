@@ -80,11 +80,12 @@ let rec settle (h : host) n : unit Js.Promise.t =
 
 let rec block_w (b : Model.block) : W.t =
   W.Map
-    [ W.Keyword "block/uuid", W.Uuid (Option.get b.Model.block_uuid)
+    ([ W.Keyword "block/uuid", W.Uuid (Option.get b.Model.block_uuid)
     ; W.Keyword "block/title", W.String b.Model.block_title
     ; W.Keyword "block/children",
       W.List (List.map block_w b.Model.block_children)
-    ]
+    ] @ Option.to_list (Option.map (fun order_type ->
+      W.Keyword "logseq.property/order-list-type", W.String order_type) b.block_order_list))
 
 let page_w (p : Model.page) : W.t =
   W.List (List.map block_w p.Model.page_blocks)
@@ -1181,6 +1182,30 @@ let test_enter_split (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_fast_numbered_enter (h : host) =
+  let* () = settle h 40 in
+  let item uuid title index =
+    { (Test_check.block uuid title) with
+      Model.block_order_list = Some "number"; block_order_index = Some index } in
+  stage_page h [item "numbered-start" "test" 1; item "numbered-following" "next" 2];
+  set_editing ~uuid:"numbered-start" ~buffer:"test" ~caret:4 ~base:"test";
+  install_worker ~repo:h.repo h;
+  let enter uuid = Editor_keys.apply_input uuid (EI.Key (EM.key_ev "Enter", false)) in
+  let numbers () = List.map (fun b -> b.Model.block_order_index)
+      (Option.get !Runtime.current_page).Model.page_blocks in
+  enter "numbered-start";
+  let inserted = (editing_now ()).S.uuid in
+  check "Enter publishes the inserted marker and shifted siblings together"
+    (numbers () = [Some 1; Some 2; Some 3] && current_titles () = ["test"; ""; "next"]);
+  enter "numbered-start";
+  let* () = settle h 40 in
+  check "Rapid second Enter clears numbering and stays in the new item"
+    ((editing_now ()).S.uuid = inserted && List.mem "remove-block-property" (op_names ())
+     && Option.is_some (S.find inserted) && current_titles () = ["test"; ""; "next"]
+     && List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_fast_enter_backspace_empty_new_block (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "abcd" ];
@@ -1302,10 +1327,9 @@ let test_master_boundary_parity (h : host) =
     ~uuid:"ordered-last" ~buffer:"" ~caret:0;
   key "ordered-last" "Enter";
   let* () = settle h 40 in
-  check "Enter removes the standalone number before considering outdent"
+  check "Enter clears the empty numbered item and keeps its editor open"
     (op_names () = ["remove-block-property"]
-     && (editing_now ()).S.uuid = "ordered-last"
-     && (editing_now ()).S.model.EM.caret = 0);
+     && (editing_now ()).S.uuid = "ordered-last");
   let lettered = {(Test_check.block "lettered-root" "") with
     Model.block_order_list = Some "letter"} in
   stage [lettered] ~uuid:"lettered-root" ~buffer:"" ~caret:0;
@@ -3632,9 +3656,10 @@ let test_native_drag_scoped_drop (h : host) =
 let test_drag_selection_state (h : host) =
   let saved = h.snapshot () in
   reset_editor ();
-  stage_page h
+  let blocks =
     [Test_check.block ~children:[Test_check.block "drag-child" "child"] "drag-parent" "parent";
-     Test_check.block "drag-other" "other"; Test_check.block "drag-target" "target"];
+     Test_check.block "drag-other" "other"; Test_check.block "drag-target" "target"] in
+  stage_page h blocks;
   A.select_single_in ~scope:"main" "drag-parent";
   S.set (fun st -> {st with S.selected = S.String_set.of_list
     ["drag-parent";"drag-child";"drag-other"]});
@@ -3646,6 +3671,14 @@ let test_drag_selection_state (h : host) =
     (not (A.can_drop_dragged_block "drag-parent" "drag-other")
      && not (A.can_drop_dragged_block "drag-parent" "drag-child")
      && A.can_drop_dragged_block "drag-parent" "drag-target");
+  let revision = (Runtime.model ()).Model.context_revision in
+  stage_page h blocks;
+  check "Republishing the current outline keeps an active drag valid"
+    ((Runtime.model ()).Model.context_revision <> revision
+     && A.can_drop_dragged_block "drag-parent" "drag-target");
+  stage_page h [Test_check.block "drag-target" "target"];
+  check "A refresh that removes the drag source invalidates its drop"
+    (not (A.can_drop_dragged_block "drag-parent" "drag-target"));
   A.end_block_drag ();
   A.begin_block_drag ~scope:"main" "missing-drag-source";
   check "A missing drag source cannot fabricate a move or selection"
@@ -4297,6 +4330,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in

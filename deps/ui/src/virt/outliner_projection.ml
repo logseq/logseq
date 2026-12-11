@@ -25,6 +25,23 @@ type block_row =
 
 type row = Header of section | Block of block_row | Footer of section
 
+let estimated_block_height = 28.
+
+let estimated_block_height_for (block : Model.block) =
+  let lines = ref 1 in
+  String.iter (fun c -> if c = '\n' then incr lines) block.block_title;
+  if !lines = 1 then estimated_block_height
+  else Float.min 600. (24. *. float_of_int !lines +. 40.)
+
+let estimated_heading_height = 106.
+
+let estimated_row_height = function
+  | Header _ -> estimated_heading_height
+  | Footer _ -> estimated_block_height
+  | Block row -> estimated_block_height_for row.block
+
+let initial_viewport_stop height = if height > 0. then height else 500.
+
 type projection_source =
   { source_scope : string
   ; source_blocks : Model.block list
@@ -390,6 +407,23 @@ let create ?previous ?(reuse_roots = false) ~expanded ~children_of sections =
   match reused with
   | Some projection -> projection
   | None -> create_full ?previous ~expanded ~children_of sections
+
+let initial_page_window ~height (page : Model.page) =
+  let rec prefix remaining visible = function
+    | [] -> remaining, visible
+    | _ when remaining <= 0. -> remaining, visible
+    | block :: siblings ->
+        let block = Editor_state.rendered_block ~scope:"main" block in
+        let remaining = remaining -. estimated_block_height_for block in
+        let visible = block :: visible in
+        let remaining, visible =
+          if block.Model.block_default_collapsed then remaining, visible
+          else prefix remaining visible (Editor_state.children_of block) in
+        prefix remaining visible siblings
+  in
+  let available = initial_viewport_stop height -. estimated_heading_height in
+  let remaining, visible = prefix available [] page.page_blocks in
+  List.rev visible, remaining > 0.
 
 (* Lookup runs for an explicit navigation intent, before DOM polling. Its
    index counts all logical rows, including section boundaries. *)

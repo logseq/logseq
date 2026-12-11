@@ -30,23 +30,8 @@ module W = Wire
 (* ---------- row views ---------- *)
 
 type property_drag =
-  { drag_source : string
-  ; drag_target : string option
-  ; drag_order : string list
-  }
-
-let move_property_order ~source ~target idents =
-  match List.find_index ((=) source) idents, List.find_index ((=) target) idents with
-  | Some source_index, Some target_index when source_index <> target_index ->
-      let before = source_index > target_index in
-      let rec insert = function
-        | [] -> []
-        | ident :: rest when ident = target ->
-            if before then source :: ident :: rest else ident :: source :: rest
-        | ident :: rest -> ident :: insert rest
-      in
-      insert (List.filter ((<>) source) idents)
-  | _ -> idents
+  | Inserting of string * Drag_drop.placement
+  | Saving of string list
 
 let property_rows_in_order rows order =
   let by_ident = Hashtbl.create (List.length rows) in
@@ -61,12 +46,13 @@ let property_rows_in_order rows order =
 
 let visible_rows_for_drag rows drag =
   match drag with
-  | Some drag -> property_rows_in_order rows drag.drag_order
-  | None -> rows
+  | Some (Saving order) -> property_rows_in_order rows order
+  | Some (Inserting _) | None -> rows
 
-let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_ident ~direction =
+let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_ident ~direction ~settled =
   let origin_repo = Runtime.repo () in
-  ignore (let* block_id =
+  let finalize () = settled (); Js.Promise.resolve () in
+  ignore ((let* block_id =
     match ctx.block_id with
     | Some id -> Js.Promise.resolve id
     | None ->
@@ -74,12 +60,17 @@ let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_i
         Js.Promise.resolve (Option.get (D.entity_id_of owner))
   in
   if Runtime.repo () <> origin_repo || Ui_services.env_publishing () then
-    Js.Promise.resolve ()
+    finalize ()
   else
-    let* _ = D.reorder_display_property ~block_id ~active_ident
+    let* result = D.reorder_display_property ~block_id ~active_ident
       ~over_ident ~direction ~property_idents in
-    if Runtime.repo () = origin_repo then S.refresh_all ();
-    Js.Promise.resolve ())
+    Outliner_ops.check_loader_result result;
+    let* () =
+      if Runtime.repo () = origin_repo then S.refresh_all_now ()
+      else Js.Promise.resolve () in
+    finalize ()) |> Js.Promise.catch (fun _ ->
+      Ui_services.log_error_message "[properties] display order update failed";
+      finalize ()))
 
 (* cljs property-icon: a type/ident glyph beside .property-k; falls
    back to the bullet dot when nothing applies *)
@@ -153,132 +144,48 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
     | None -> () in
   let active_ident = Option.value (D.row_ident row) ~default:"" in
   let property_idents = List.filter_map D.row_ident reorder_rows in
-  let dragged = ref false in
-  let drag_origin = ref None in
-  let drag_unsubscribes = ref [] in
-  let clear_drag_listeners () =
-    List.iter (fun unsubscribe -> unsubscribe ()) !drag_unsubscribes;
-    drag_unsubscribes := []
-  in
-  let drag_state =
-    match drag_state with
-    | Some st when active_ident <> "" && List.length property_idents > 1 -> Some st
-    | _ -> None
-  in
-  let hit_property x y =
-    (* Master uses dnd-kit's closestCenter collision detection: dropping
-       near a row still selects the nearest sortable row instead of
-       failing a strict rectangle containment test by a fractional pixel. *)
-    Ui_services.dom_query_all "[data-property-panel-row]"
-    |> List.fold_left (fun best el ->
-      if el.Ui_services.attr "data-property-panel-owner" = Some ctx.owner_key
-         && el.Ui_services.attr "data-property-panel-list" = Some drag_list then
-        match el.Ui_services.attr "data-property-panel-row" with
-        | Some ident ->
-            let rx, ry, rw, rh = el.Ui_services.rect () in
-            let dx = x -. (rx +. (rw /. 2.)) in
-            let dy = y -. (ry +. (rh /. 2.)) in
-            let distance = (dx *. dx) +. (dy *. dy) in
-            (match best with
-             | Some (_, best_distance) when best_distance <= distance -> best
-             | _ -> Some (ident, distance))
-        | None -> best
-      else best) None
-    |> Option.map fst
-  in
-  let update_drag x y =
-    match drag_state, hit_property x y with
-    | Some st, Some target when List.mem target property_idents ->
-        let current = Runtime.signal_get st in
-        (* Rows move under the stationary pointer while previewing. Once the
-           source row crosses the pointer, keep the established drop target
-           instead of treating the source hit as a cancellation. *)
-        let keep_target =
-          target = active_ident
-          && (match current with
-              | Some cur ->
-                  cur.drag_source = active_ident && cur.drag_target <> None
-              | None -> false)
-        in
-        if not keep_target then begin
-          let order =
-            if target = active_ident then property_idents
-            else move_property_order ~source:active_ident ~target property_idents
-          in
-          let next =
-            { drag_source = active_ident
-            ; drag_target = Some target
-            ; drag_order = order
-            }
-          in
-          if current <> Some next then
-            Runtime.signal_set st (Some next)
-        end
-    | _ -> ()
-  in
-  let cancel_drag () =
-    dragged := true;
-    drag_origin := None;
-    clear_drag_listeners ();
-    Option.iter (fun st -> Runtime.signal_set st None) drag_state
-  in
-  let finish_drag x y =
-    if !dragged then update_drag x y;
-    let drop =
-      match drag_state, hit_property x y with
-      | Some st, Some _ -> Runtime.signal_get st
-      | _ -> None
-    in
-    (match drag_state, drop with
-     | Some st, Some drop ->
-         Runtime.signal_set st (Some {drop with drag_target = None})
-     | Some st, None -> Runtime.signal_set st None
-     | None, _ -> ());
-    (match drag_state, drop with
-     | Some _, Some {drag_target = Some target; _} when !dragged && target <> active_ident ->
-         let source_index = List.find_index ((=) active_ident) property_idents in
-         let target_index = List.find_index ((=) target) property_idents in
-         (match source_index, target_index with
-          | Some source_index, Some target_index ->
-              let direction = if source_index < target_index then "down" else "up" in
-              commit_property_reorder ctx ~property_idents ~active_ident
-                ~over_ident:target ~direction
-          | _ -> ())
-     | _ -> ());
-    drag_origin := None;
-    clear_drag_listeners ()
-  in
+  let pointer = Drag_drop.Pointer.create () in
   let drag_down (detail : pointer_detail) =
     match drag_state with
-    | Some _ when detail.button = 0 ->
-        clear_drag_listeners ();
-        dragged := false;
-        drag_origin := Some (detail.x, detail.y);
-        let subscribe name handler =
-          (Ui_services.get ()).dom.subscribe_window_event name handler
+    | Some state when detail.button = 0 && active_ident <> ""
+                      && List.length property_idents > 1
+                      && Runtime.signal_get state = None ->
+        let repo = Runtime.repo () in
+        let candidate (event : Ui_services.ev) =
+          if Runtime.repo () <> repo then None
+          else
+            let rows = Ui_services.dom_query_all "[data-property-panel-row]"
+              |> List.filter_map (fun el ->
+                   if el.Ui_services.attr "data-property-panel-owner" = Some ctx.owner_key
+                      && el.Ui_services.attr "data-property-panel-list" = Some drag_list
+                   then Option.map (fun id -> el, id)
+                          (el.Ui_services.attr "data-property-panel-row")
+                   else None) in
+            Option.bind (Drag_drop.hit_row ~slop:6. ~x:event.x ~y:event.y rows)
+              (fun target ->
+                 Drag_drop.reorder ~key:Fun.id ~source:active_ident ~target property_idents
+                 |> Option.map (fun (order, side) -> target, order, side))
         in
-        drag_unsubscribes :=
-          [ subscribe "pointermove" (fun ev ->
-              if ev.Ui_services.buttons land 1 <> 0 then
-                match !drag_origin with
-                | Some (start_x, start_y)
-                  when !dragged
-                       || sqrt (((ev.x -. start_x) *. (ev.x -. start_x))
-                                +. ((ev.y -. start_y) *. (ev.y -. start_y))) >= 8. ->
-                    dragged := true;
-                    update_drag ev.x ev.y
-                | _ -> ()
-              else cancel_drag ())
-          ; subscribe "pointerup" (fun ev ->
-              if ev.Ui_services.button = 0 then finish_drag ev.x ev.y)
-          ; subscribe "pointercancel" (fun _ -> cancel_drag ())
-          ; subscribe "blur" (fun _ -> cancel_drag ())
-          ; subscribe "keydown" (fun ev ->
-              if ev.Ui_services.key = Some "Escape" then cancel_drag ())
-          ]
+        let publish next =
+          if Runtime.signal_get state <> next then Runtime.signal_set state next in
+        Drag_drop.Pointer.start pointer ~x:detail.x ~y:detail.y ~label:(D.row_title row)
+          ~move:(fun event ->
+            publish (Option.map (fun (target, _, side) -> Inserting (target, side))
+              (candidate event)))
+          ~drop:(fun event ->
+            match candidate event with
+            | Some (target, order, side) ->
+                publish (Some (Saving order));
+                let direction = match side with Drag_drop.Before -> "up" | After -> "down" in
+                commit_property_reorder ctx ~property_idents ~active_ident
+                  ~over_ident:target ~direction ~settled:(fun () ->
+                    if Ui_effect.alive context.Lui_ui.ui_scope
+                       && Runtime.signal_get state = Some (Saving order) then publish None)
+            | None -> publish None)
+          ~on_cancel:(fun () -> publish None)
     | _ -> ()
   in
-  Signal.on_dispose context.Lui_ui.ui_scope cancel_drag;
+  Signal.on_dispose context.Lui_ui.ui_scope (fun () -> Drag_drop.Pointer.cancel pointer);
   Lui_elements.mount context ?parent (Lui_elements.row ~gap:4 ~cross:`center ~min_height:(if icon then 28 else 0) ~min_width:0 ~grow:1.
      ~style_class:"property-key-inner"
      [ (if icon then
@@ -296,7 +203,10 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
             [ property_icon row ]
         else Logseq_el.nothing)
      ; Jump_state.target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_key
-       (Ui_components.with_props [Ui_components.Prop.font_weight (if icon then 500 else 400)]
+       (Ui_components.with_props
+       [Ui_components.Prop.font_size "inherit"; Ui_components.Prop.font_weight 400;
+        Ui_components.Prop.line_height "20px"; Ui_components.Prop.overflow `hidden;
+        Ui_components.Prop.text_overflow `ellipsis]
        (Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start ~grow:1.0
          ?height:(if icon then None else Some 20)
          ~min_width:0
@@ -307,16 +217,18 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
          ~text:(D.row_title row)
          ~accessibility_identifier:anchor_id
          ~on_pointer_down:drag_down
-         ~on_press:(fun _ -> if not !dragged then open_key ())
+         ~on_press:(fun _ -> if not (Drag_drop.Pointer.dragged pointer) then open_key ())
          []))
      ]))
 
 let show_panel_bullet row =
-  D.row_closed_values row <> []
-  || (match D.row_type row with "default" | "url" -> false | _ -> true)
-  || D.value_empty_p (D.row_value row)
+  match D.row_type row with
+  | ("default" | "url") when D.row_closed_values row = [] ->
+      if D.row_many row then D.text_value_blocks (D.row_value row) = []
+      else D.value_empty_p (D.row_value row)
+  | _ -> true
 
-let value_cell ~(hover : bool Signal.state option) ctx row : t =
+let value_cell ~(hover : bool Signal.state option) ~shared_columns ctx row : t =
   let ctx, row =
     if D.row_is_class_schema row then
       (* The key configures the tag's schema. Its value edits the
@@ -345,7 +257,9 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
         | _ -> false)
   in
   Lui_elements.row ~gap:4 ~cross:(if centered then `center else `start)
-    ~grow:1.0 ~main:`start ~min_width:0 ~min_height:28
+    ~grow:(if shared_columns then 0.55 else 1.)
+    ?width:(if shared_columns then Some 0 else None)
+    ~main:`start ~min_width:0 ~min_height:28
     ~style_class:"ls-block property-value-container property-value-panel"
     ~transition:Ui_components.block_transition
     ~padding_vertical:0
@@ -368,7 +282,7 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
           [ V.view ~panel_indent:true ~hover ctx row ]
       ])
 
-let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?drag_state
+let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows = []) ?drag_state
     ?(drag_list = "main") row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -376,7 +290,16 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?dra
      the whole property-pair, so the hover signal lives at row level
      and value cells read it through [view ?hover] *)
   let hover = Signal.state sched false in
-  (Ui_components.with_props [Ui_components.Prop.padding_right 12]
+  let shared_columns = Option.is_some key_width in
+  let indicators =
+    match drag_state, D.row_ident row with
+    | Some state, Some ident ->
+        Drag_drop.marker ~source:(Signal.value state) (function
+          | Some (Inserting (target, side)) when target = ident -> Some side
+          | _ -> None)
+    | _ -> [] in
+  (Ui_components.with_props
+    [Ui_components.Prop.padding_right 12; Ui_components.Prop.position `relative]
    (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:28 ~shrink:0.
     ?key:(D.row_ident row)
     ~style_class:
@@ -399,18 +322,24 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?dra
       if Runtime.signal_get hover then (
         Signal.set hover false;
         Runtime.flush ()))
-    [ column ~width:150 ~min_width:0 ~max_width:260 ~cross:`stretch ~gap:0
+    ([ (* Share available space 45/55 and give the value column any space
+         left once the key reaches its measured width. *)
+      column ~shrink:0. ~cross:`stretch ~gap:0 ~min_width:0
+        ?grow:(if shared_columns then Some 0.45 else None)
+        ?width:(if shared_columns then Some 0 else None)
+        ?max_width:(if shared_columns then None else Some 360)
+        ?max_width_signal:key_width
         ~main:`center ~min_height:28
         ~foreground:"var(--ls-primary-text-color)"
         ~style_class:"property-key-panel"
         [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state ~drag_list row ]
-    ; value_cell ~hover:(Some hover) ctx row
-    ])))
+    ; value_cell ~hover:(Some hover) ~shared_columns ctx row
+    ] @ indicators))))
 
 (* Hidden and class-schema rows are independent sortable lists in master. They
    use the same drag machinery as the main panel without sharing its drop
    target or keyed identity space. *)
-let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list rows : t =
+let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ~drag_list rows : t =
   if rows = [] then Logseq_el.nothing else
   Lui_elements.scoped (fun context ->
     let drag_state = Signal.state context.Lui_ui.ui_scheduler None in
@@ -423,7 +352,7 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list ro
     keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
       ~mount:(fun row_sig ->
         let row = Signal.get row_sig in
-        panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:rows ~drag_state ~drag_list row))
+        panel_row ctx ~owner_is_tag ~owner_title ?key_width ~reorder_rows:rows ~drag_state ~drag_list row))
 
 (* Hidden-row disclosure is per block, matching master's
    *show-hidden-properties-block-ids*. It is independent from the global
@@ -511,14 +440,14 @@ let visible_panel_rows ~show_hidden active (d : S.area_data) =
             (row :: d.rows) in
         rows, []
 
-let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
+let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle ~key_width
     ~show_hidden active
     (d : S.area_data) : t list =
   let has_hidden = d.hidden <> [] in
   let _, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
   (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ctx ] else [])
-  @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~drag_list:"hidden" revealed ]
+  @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~key_width ~drag_list:"hidden" revealed ]
 
 let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
  Lui_elements.scoped (fun context ->
@@ -553,18 +482,36 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
       (Signal.value drag_state) (Signal.value foreign_version)
   in
   let row_key row = Option.value (D.row_ident row) ~default:"" in
+  let labels = Logseq_el.own context (Signal.map (fun _ ->
+        let shown = S.hidden_row_visible ctx.block_uuid && not owner_is_tag in
+        let active = active_hidden_row ctx (Signal.get editing_sig) d in
+        let rows, revealed = visible_panel_rows ~show_hidden:shown active d in
+        let labels = List.map D.row_title (rows @ revealed) in
+        if can_toggle && not owner_is_tag && d.hidden <> [] then
+          let label = I18n.t (if shown then "property/collapse-hidden-properties"
+            else "property/show-hidden-properties") in
+          label :: labels
+        else labels)
+      (Signal.value foreign_version)) in
+  let labels = Logseq_el.own context (Signal.cutoff ( = ) labels) in
+  let key_width = Logseq_el.own context (Signal.map (fun labels ->
+    let apple = Lui_ui.host context = Lui_protocol.SwiftUIHost in
+    let font_family = Settings_state.application_font_family ~apple () in
+    match Platform.text_width ~font_family ~font_size:"var(--ls-page-text-size)" labels with
+    | Some width -> int_of_float (min 360. (Float.ceil (width +. 22.)))
+    | None -> 360) labels) in
   column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
     [ keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
         ~mount:(fun row_sig ->
           let row = Signal.get row_sig in
           panel_row ctx ~owner_is_tag ~owner_title
-          ~reorder_rows:d.rows
+          ~key_width ~reorder_rows:d.rows
           ~drag_state row)
     ; reactive
         (fun _ ->
           let editing = Signal.get editing_sig in
           Logseq_el.fragment
-            (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle
+            (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle ~key_width
                ~show_hidden:(S.hidden_row_visible ctx.block_uuid)
                (active_hidden_row ctx editing d) d))
         (Signal.value foreign_version)
@@ -614,6 +561,8 @@ let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
 let bottom_pills_expanded = Signal.state_slot "bottom-pills-expanded"
 
 let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
+ let below_rows = List.filter
+   (fun row -> D.row_ident row <> Some "logseq.property/icon") below_rows in
  if below_rows = [] then Logseq_el.nothing else
  Lui_elements.scoped (fun context ->
   (* The painted block can be reconciled after saving a value. Keep
@@ -823,6 +772,7 @@ let block_left_chips ~page_title ~scope ~uuid : t =
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":left:" ^ key) uuid key in
             row ~gap:4 ~cross:`center ~margin_top:(if page_title then 15 else 0)
+              ?min_height:(if page_title then None else Some 24) ~shrink:0.
               ~style_class:"positioned-properties block-left"
               (List.map
                  (fun r ->
@@ -993,7 +943,7 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
                             Menu.open_menu ~anchor ~owner_uuid:uuid
                               ~owner_id:p.Model.page_db_id ~owner_is_tag:false
                               ~owner_title:p.Model.page_title
-                              ~refresh:S.refresh_all ~has_owner:false ~anchor_alignment:`center
+                              ~refresh:S.refresh_all ~has_owner:false
                               (W.Map
                                  [ (W.Keyword "property", prop)
                                  ; (W.Keyword "property-id", W.Keyword ident) ]);

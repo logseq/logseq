@@ -4813,6 +4813,52 @@ let () = with_test_entry (fun () ->
   print_endline "native multiline title text: OK")
 
 let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry; Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
+    (fun _ _ _ -> Lui_elements.column ~cross:`stretch (Render.title
+      "| ID | Trigger | Outcome |\n| --- | --- | --- |\n| L1 | Start the `worker` before requesting data | The first request completes |\n| L2 | Restart | The next request completes |")) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let scale = 2. in
+    let atlas bpp = Lui_scene.Atlas.create ~bpp ~w:1 ~h:1 in
+    let scene = Lui_scene.create ~mask_atlas:(atlas 1) ~color_atlas:(atlas 4) in
+    let engine = Text_engine.create ~scene:(fun () -> scene)
+      ~scale:(fun () -> scale) ~store:(fun () -> store) in
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale ~width:900. ~height:700.
+      ~text_flow:(Text_engine.text_flow engine)
+      ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+        ~width:(Host_interaction.measure_width width))) layout store;
+    let paragraph prefix =
+      List.find_map (fun id ->
+        if Lui_store.kind store id = "paragraph" then
+          let rect = Option.get (Lui_layout.rect layout id) in
+          Option.bind (Text_engine.flow_surface engine id rect) (fun flow ->
+            if String.starts_with ~prefix flow.surface_layout.lay_text
+            then Some (rect, flow.surface_layout) else None)
+        else None) (Lui_store.preorder store)
+      |> function Some cell -> cell | None -> failwith ("Missing Markdown table cell " ^ prefix) in
+    List.iter (fun (header, first, second) ->
+      let a, _ = paragraph header and b, _ = paragraph first and c, _ = paragraph second in
+      check "Markdown table cells share the header column edges"
+        (a.x = b.x && b.x = c.x && a.w = b.w && b.w = c.w))
+      ["ID", "L1", "L2"; "Trigger", "Start", "Restart";
+       "Outcome", "The first", "The next"];
+    let _, first_id = paragraph "L1" and _, second_id = paragraph "L2"
+    and _, trigger = paragraph "Start" in
+    check "Short identifiers stay on one line and code stays in the cell text flow"
+      (Array.length first_id.lay_lines = 1 && Array.length second_id.lay_lines = 1
+       && String.ends_with
+        ~suffix:" before requesting data" trigger.lay_text
+       && Str_util.contains trigger.lay_text "worker")))
+
+let () = with_test_entry (fun () ->
   let old_state = !Editor_state.st and old_fields = !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := old_state; Editor_state.field_sigs_opt := old_fields) (fun () ->
@@ -7560,13 +7606,27 @@ let () =
               expect "Native keystroke filter does not own keyboard recording"
                 (Keyboard_capture.active () && count_class "shortcut-filter-popover" = 1);
               let key name primary =
+                let target =
+                  match
+                    List.find_opt
+                      (fun id -> has_class id "shortcut-filter-popover")
+                      (Lui_store.preorder store)
+                  with
+                  | Some id ->
+                      [
+                        ("nodeId", Js.Json.JNumber (float_of_int id));
+                        ("target", Native_embed.ext_snapshot (Lui_app.runtime app) id);
+                      ]
+                  | None -> []
+                in
                 Platform.emit_event "keydown"
                   (Js.Json.JObject
-                     [
-                       ("key", Js.Json.JString name);
-                       ("metaKey", Js.Json.JBoolean (primary && Ui_services.env_is_mac ()));
-                       ("ctrlKey", Js.Json.JBoolean (primary && not (Ui_services.env_is_mac ())));
-                     ])
+                     (target
+                      @ [
+                          ("key", Js.Json.JString name);
+                          ("metaKey", Js.Json.JBoolean (primary && Ui_services.env_is_mac ()));
+                          ("ctrlKey", Js.Json.JBoolean (primary && not (Ui_services.env_is_mac ())));
+                        ]))
               in
               let before_empty_dismissal = Gc.allocated_bytes () in
               key "Escape" false;
@@ -11212,7 +11272,7 @@ let () =
                 Ui_components.date_picker ~week_starts_on:0 ~month_label:I18n.calendar_month_label ~day_label:I18n.calendar_day_label ~translate:I18n.t ~on_pick:ignore;
                 Properties_menu.text_form_view ~title_v:"Title"
                   ~desc_v:"Description" ~title_placeholder:"Title"
-                  ~desc_placeholder:"Description" (fun _ _ -> ());
+                  ~desc_placeholder:"Description" (fun _ _ _ -> Js.Promise.resolve ());
                 Lui_elements.box ~accessibility_identifier:"password-sample"
                   [
                     (Lui_elements.scoped (fun context ->
@@ -14300,6 +14360,7 @@ let () = with_test_entry (fun () ->
       | "thread-api/get-render-snapshots" -> map []
       | "thread-api/get-display-properties" ->
           Wire.Map [Wire.Keyword "full-properties", Wire.List []]
+      | "thread-api/get-class-properties" | "thread-api/get-bidirectional-properties" -> Wire.Array []
       | _ -> failwith ("Unexpected class-membership request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
@@ -14705,7 +14766,8 @@ let () = with_test_entry (fun () ->
         let glyphs name=List.filter_map (fun id ->
           if Lui_store.kind store id="icon" then
             Option.map (fun name -> id,name) (Lui_store.string_prop store id "name")
-          else if Lui_store.ext_id store id=Some "logseq-em-emoji" then
+          else if Lui_store.ext_id store id=Some "logseq-em-emoji"
+               || Lui_store.string_prop store id "style-class"=Some "ui__icon" then
             Option.map (fun text -> id,"emoji:"^text) (Lui_store.string_prop store id "text")
           else None) (subtree (root name)) in
         List.iter (fun (label,wire,search_icons,recent_icons,tree_icons,library_icons,color) ->

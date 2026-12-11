@@ -695,9 +695,8 @@ let value_edit_view d prop : t =
          let* eligible = eligible_for closed (owners d) in
          Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
     else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
-      let initial, on_search =
-        V.node_items_source ~block:(D.uuid_ref d.d_target.uuid)
-          ~block_uuid:d.d_target.uuid ~prop
+      let _, initial, on_search =
+        V.node_items_source ~block_uuid:d.d_target.uuid ~prop
           ~on_pick
       in
       (* cljs select-node: the same node picker as a value cell —

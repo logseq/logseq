@@ -96,7 +96,7 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
     | Some owner -> Ui_parts.string_prop Lui_protocol.AnchorTarget ~value:owner view
     | None -> view
   in
-  if not (S.push_view_overlay_ctxfree ~key ~view ~on_escape:(fun () -> ()))
+  if not (S.push_view_overlay_ctxfree ~transient:true ~key ~view ~on_escape:(fun () -> ()))
   then
     Ui_services.log_error
       "properties_popup: .cp__overlays host not mounted yet"
@@ -123,12 +123,29 @@ let measure_anchor ~is_current (anchor : Ui_services.el) f =
   in
   go 4
 
-let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) ?anchor_offset
+let pending_value = ref None
+
+let toggle_value anchor_id open_value =
+  let key = "property-value:" ^ anchor_id in
+  if S.view_overlay_open_key key || !pending_value = Some (key, !S.overlay_generation) then begin
+    pending_value := None;
+    S.remove_view_overlay key
+  end else begin
+    incr S.overlay_generation;
+    let generation = !S.overlay_generation in
+    pending_value := Some (key, generation);
+    open_value ~key ~generation
+  end
+
+let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) ?anchor_offset
     ?anchor_alignment_offset ?(anchor_alignment = `start) ?fill_available ?modal ~right
     (anchor : Ui_services.el) content =
-  let key = next_key () in
-  incr S.overlay_generation;
-  let generation = !S.overlay_generation in
+  let key = match key with Some key -> key | None -> next_key () in
+  let generation = match generation with
+    | Some generation -> generation
+    | None ->
+        incr S.overlay_generation;
+        !S.overlay_generation in
   let anchor_target =
     match anchor.Ui_services.attr "id" with
     | Some identifier when identifier <> "" -> Some identifier
@@ -152,7 +169,7 @@ let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) 
           (* Keep snapshot placement while including portaled controls in
              the modal scope of the element that opened them. *)
           let owner =
-            if Option.is_some (anchor.Ui_services.closest "[data-dismiss-on-backdrop]")
+            if keep_anchor || Option.is_some (anchor.Ui_services.closest "[data-dismiss-on-backdrop]")
             then anchor_target else None
           in
           Some (Rect {x; y; width = w; height = h}), owner
@@ -169,9 +186,9 @@ let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) 
         ~anchor_alignment_offset ~right ~x ~y content);
   key
 
-let open_anchored ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
+let open_anchored ?key ?generation ?keep_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
     ?anchor_alignment ?fill_available ?modal anchor content =
-  open_from_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
+  open_from_anchor ?key ?generation ?keep_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
     ?anchor_alignment ?fill_available ?modal
     ~right:false anchor content
 

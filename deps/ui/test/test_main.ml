@@ -1021,6 +1021,12 @@ let test_decode4 () =
     (fun xs ->
       String.concat ","
         (List.map (fun o -> Option.value ~default:"_" (Option.map string_of_int o)) xs));
+  let typed_children = List.init 4 (fun _ -> wmap [ol "number"]) @
+    [wmap [ol "number"; "block.temp/order-list-index", Wire.String "e"]] in
+  let parent = Decode.block_of_wire (wmap [ol "number"; "block/children", Wire.Array typed_children]) in
+  check "Nested list snapshots use the same marker format for every sibling"
+    (List.map (fun b -> b.Model.block_order_marker) parent.block_children
+     = List.map (fun label -> Some label) ["a"; "b"; "c"; "d"; "e"]);
   (* block/link {:db/id} stub *)
   let lb =
     Decode.block_of_wire
@@ -3394,27 +3400,15 @@ let test_views_query () =
   (* query_value_block *)
   let parent =
     wmap
-      [ "logseq.property/query", wmap [ "block/uuid", Wire.Uuid "qb" ]
-      ; ( "block/children"
-        , Wire.Array
-            [ wmap [ "block/uuid", Wire.Uuid "qb" ]
-            ; wmap [ "block/uuid", Wire.Uuid "other" ] ] ) ]
+      [ "logseq.property/query", wmap
+          [ "block/uuid", Wire.Uuid "qb"; "block/title", Wire.String "(task Todo)" ] ]
   in
-  check "query value block"
+  check "query source is read through the property even without descendants"
     (match Views_query.query_value_block parent with
-     | Some b -> Wire.map_get_uuid b "block/uuid" = Some "qb"
+     | Some b -> Wire.map_get_string b "block/title" = Some "(task Todo)"
      | None -> false);
   check "query value missing"
-    (Views_query.query_value_block
-       (wmap [ "logseq.property/query", wmap [ "block/uuid", Wire.Uuid "qb" ] ])
-     = None);
-  check "query value bare uuid"
-    (Views_query.query_value_block
-       (wmap
-          [ "logseq.property/query", Wire.Uuid "qb"
-          ; "block/children"
-          , Wire.Array [ wmap [ "block/uuid", Wire.Uuid "qb" ] ] ])
-     <> None)
+    (Views_query.query_value_block (wmap []) = None)
 
 (* ---- views_table ---- *)
 
@@ -4539,8 +4533,7 @@ let test_selected_uuids () =
     ; block "m" "Last" ]
   in
   let p = page tree in
-  S.extra_sources := [{ S.source_scope = "selection-side";
-    source_kind = S.Outliner; source_blocks = (fun () -> tree) }];
+  S.extra_sources := [S.make_block_source ~scope:"selection-side" ~kind:S.Outliner (fun () -> tree)];
   List.iter (fun (label, model, scope, expected) ->
       model_stub := model;
       S.st := Some (Signal.state sched
@@ -4579,8 +4572,7 @@ let test_scoped_keyboard_selection () =
           "parent" "Parent"; block "sibling" "Next sibling"] in
       model_stub := { Model.initial with route_page = Some
         (page [block "parent" "Main occurrence"; block "main-only" "Main tail"]) };
-      S.extra_sources := [{ S.source_scope = scope; source_kind = S.Outliner;
-        source_blocks = (fun () -> tree) }];
+      S.extra_sources := [S.make_block_source ~scope ~kind:S.Outliner (fun () -> tree)];
       let reset selected anchor =
         S.st := Some (Signal.state (Signal.scheduler ())
           { S.initial with selection_scope = scope;
@@ -4620,8 +4612,8 @@ let test_scoped_keyboard_selection () =
       S.extra_sources := [];
       let register_embed embed =
         let scope = Outliner_projection.embedded_scope ~scope:"main" embed in
-        S.extra_sources := [{S.source_scope = scope; source_kind = S.Outliner;
-          source_blocks = (fun () -> [S.rendered_block ~scope:"main" embed])}] in
+        S.extra_sources := [S.make_block_source ~scope ~kind:S.Outliner
+          (fun () -> [S.rendered_block ~scope:"main" embed])] in
       List.iter (fun embed ->
         model_stub := {Model.initial with route_page = Some
           (page [block "before-embed" "Before"; embed; block "after-embed" "After"])};
@@ -4684,8 +4676,8 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
-      let embedded scope owner = {S.source_scope = scope; source_kind = S.Outliner;
-        source_blocks = (fun () -> [{linked with Model.block_original = Some ("link", owner)}])} in
+      let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
+        (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";
         embedded "nested-embed" "second-embed"];
       let collapsed = S.collapsed_ui_transform ~scope:"first-embed" "linked" true S.initial in

@@ -587,7 +587,24 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
   let mount source =
     let initial = Signal.get source in
     let content = match initial with
-    | P.Block _ -> block_row ~state ~library ~threading ~active_chain ~source
+    | P.Block row ->
+        let block = block_row ~state ~library ~threading ~active_chain ~source in
+        (match row.block.Model.block_uuid with
+         | Some uuid when state.native_windowed && Properties_state.block_needs_area row.block
+                          && not (Properties_state.block_area_primed uuid) ->
+             Lui_elements.scoped (fun ctx ->
+               let ready = Signal.state ctx.Lui_ui.ui_scheduler false in
+               Outline_viewport_state.after_attachment ctx (fun () ->
+                 if Properties_state.block_area_primed uuid then Runtime.signal_set ready true
+                 else ignore (Js.Promise.then_ (fun () ->
+                   if Ui_effect.alive ctx.Lui_ui.ui_scope then Runtime.signal_set ready true;
+                   Js.Promise.resolve ()) (Properties_state.await_block_area uuid)));
+               let pending = Logseq_el.own ctx (Signal.map not (Signal.value ready)) in
+               column [
+                 if_ ~test:pending
+                   (spacer ~min_height:(int_of_float (Float.round (P.estimated_row_height initial))) []);
+                 if_ ~test:(Signal.value ready) block ] )
+         | _ -> block)
     | P.Header _ -> header ~source:(reactive section_of_row source)
     | P.Footer section ->
         footer ~source:(reactive section_of_row source)
@@ -630,7 +647,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
       let active = Logseq_el.own ctx (Signal.cutoff ( = )
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
-      let estimate_block_height = 28. in
+      let estimate_block_height = P.estimated_block_height in
       (* Unmeasured rows price the window arithmetic: multi-line block
          content (quotes, code fences, tables) renders several times
          taller than a text row, so a flat estimate places the preload
@@ -638,18 +655,9 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
          rows on screen stay inside gaps and the page shows blank
          sections. Pricing each row by its source line count keeps the
          gap geometry close to the measured truth. *)
-      let estimate_block_row row =
-        let title = row.P.block.Model.block_title in
-        let lines = ref 1 in
-        String.iter (fun c -> if c = '\n' then incr lines) title;
-        if !lines <= 1 then estimate_block_height
-        else Float.min 600. (24. *. float_of_int !lines +. 40.)
-      in
       let estimate_height = function
-        | P.Header _ -> 106.
         | P.Footer _ when Option.is_some section_minimum_height -> 200.
-        | P.Block row -> estimate_block_row row
-        | P.Footer _ -> estimate_block_height in
+        | row -> P.estimated_row_height row in
       Lazy_children.main_rows ~mount ~active_key:active ~estimate_height ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
         ~on_window_target:(Outline_viewport_state.register_window_target state)

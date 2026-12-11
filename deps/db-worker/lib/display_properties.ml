@@ -24,13 +24,16 @@ let display_property_value = Plain_value.attribute_value_to_plain
 (* display-properties-for-block — {ident -> value}; cardinality many
    collects into a set. The enable-bidirectional? patch applies only to
    Tag-tagged non-built-in blocks. *)
-let display_properties_for_block db (block : entity) : (Wire.t * Wire.t) list =
+let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) list =
+  let display_property_value = match cache with
+    | None -> display_property_value db
+    | Some cache -> Render_snapshot.property_value_to_plain ~cache db in
   let props =
     List.of_seq (datoms db Eavt ~e:block.id ())
     |> List.fold_left
          (fun acc (d : datom) ->
            if Plain_value.db_property_pred d.a then
-             let v = display_property_value db d.a d.v in
+             let v = display_property_value d.a d.v in
              if Ldb.many_attr db d.a then
                match Plain_value.map_get d.a acc with
                | Some (Wire.Set vs) -> Plain_value.assoc d.a (Wire.Set (vs @ [ v ])) acc
@@ -192,11 +195,24 @@ let block_property_keys ?cache db (block : entity) : attr list =
       end)
     (own_keys @ class_keys)
 
-(* outliner-property/property-with-other-position? — block arg unused
-   like cljs bottom-position-property? *)
-let property_with_other_position (_block : entity) (property : entity) :
-    bool =
+let property_with_other_position (_block : entity) (property : entity) : bool =
   Render_snapshot.render_property_position property <> "properties"
+
+let property_policy ~(cache : Render_snapshot.batch_cache) db ident =
+  match Hashtbl.find_opt cache.display_property_policies ident with
+  | Some policy -> policy
+  | None ->
+      let policy =
+        Render_snapshot.ident_entity ~cache db ident
+        |> Option.map (fun property ->
+          { Render_snapshot.private_builtin =
+              not (Ldb.public_built_in_property property) && Ldb.built_in property
+          ; in_panel = not (property_with_other_position property property)
+          ; hidden = Ldb.truthy (Ldb.value property "logseq.property/hide?")
+          ; hide_empty = Ldb.truthy (Ldb.value property "logseq.property/hide-empty-value") })
+      in
+      Hashtbl.add cache.display_property_policies ident policy;
+      policy
 
 (* display-properties — {:full-properties :hidden-properties
    :description-property :class-properties-property} *)
@@ -212,7 +228,7 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
         || entity_tagged_with block "logseq.class/Property"
         || entity_tagged_with block "logseq.class/Journal")
   in
-  let properties_kvs = display_properties_for_block db block in
+  let properties_kvs = display_properties_for_block ~cache db block in
   let properties, recycled_only_property_ids =
     sanitize_property_values_for_display db properties_kvs
   in
@@ -228,16 +244,14 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
         not
           (id = "block/tags"
            ||
-           match Render_snapshot.ident_entity ~cache db id with
-           | Some ent ->
-               ((not (Ldb.public_built_in_property ent)) && Ldb.built_in ent)
+           match property_policy ~cache db id with
+           | Some policy ->
+               policy.private_builtin
                || ((not page_properties_area)
                    && (not show_empty_and_hidden_properties)
                    && (not show_in_hidden_properties)
-                   && property_with_other_position block ent)
-               || (gallery_view
-                   && Ldb.ident_of ent
-                      = Some "logseq.property.class/properties")
+                   && not policy.in_panel)
+               || (gallery_view && id = "logseq.property.class/properties")
            | None -> false))
       property_pairs
   in
@@ -261,15 +275,14 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
      so only a missing value counts as empty. *)
   let empty_property_value (v : Wire.t) : bool = v = Wire.Nil in
   let hide_with_property_id property_id =
-    match Render_snapshot.ident_entity ~cache db property_id with
+    match property_policy ~cache db property_id with
     | None -> false
-    | Some property ->
+    | Some policy ->
         if show_empty_and_hidden_properties then false
-        else if Ldb.truthy (Ldb.value property "logseq.property/hide?") then true
+        else if policy.hidden then true
         else if state_hide_empty_properties then
           empty_property_value (get_prop property_id)
-        else if Ldb.truthy (Ldb.value property "logseq.property/hide-empty-value")
-        then empty_property_value (get_prop property_id)
+        else if policy.hide_empty then empty_property_value (get_prop property_id)
         else false
   in
   let property_hide_f ((property_id, property_value) : string * Wire.t) =
@@ -278,8 +291,8 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
       | Wire.Nil -> true
       | _ -> hide_with_property_id property_id
     else if state_hide_empty_properties then (
-      match Render_snapshot.ident_entity ~cache db property_id with
-      | Some p when Ldb.truthy (Ldb.value p "logseq.property/hide?") ->
+      match property_policy ~cache db property_id with
+      | Some policy when policy.hidden ->
           hide_with_property_id property_id
       | _ -> empty_property_value property_value)
     else hide_with_property_id property_id

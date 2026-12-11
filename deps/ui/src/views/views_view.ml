@@ -189,7 +189,7 @@ let view_el inst : t =
     match inst.V.kind with
     | V.KLinkedRefs | V.KUnlinkedRefs ->
         a.V.fetch_limit = b.V.fetch_limit
-        && V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups
+        && (not inst.V.virtualize || V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups)
     | _ -> true
   in
   let inner =
@@ -433,9 +433,9 @@ let collapsed_updates_for_list_rows row_uuids blocks =
   !add, !rem
 
 (* Hydrate the requested window without publishing any intermediate state. *)
-let fetch_blocks ?(merge = false) ?(fresh = fun () -> true)
+let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?(on_error = fun () -> ())
-    ?(finally = fun () -> ()) (state : V.vstate) ~list_row_uuids uuids f =
+    ?(finally = fun () -> ()) ?(breadcrumb_uuids = []) (state : V.vstate) ~list_row_uuids uuids f =
   let rec references acc = function
     | W.Uuid uuid -> uuid::acc
     | W.Array values | W.List values | W.Set values -> List.fold_left references acc values
@@ -473,22 +473,27 @@ let fetch_blocks ?(merge = false) ?(fresh = fun () -> true)
       if merge then copy_blocks state.V.blocks
       else Hashtbl.create (max 16 (List.length uuids))
     in
-    Db.get_blocks uuids ~metadata:true
+    let breadcrumbs = V.Sset.of_list breadcrumb_uuids in
+    let fail () = finally (); on_error () in
+    Db.get_blocks uuids ~metadata ~breadcrumb_for:(fun uuid -> V.Sset.mem uuid breadcrumbs)
       ~children_for:(fun uuid ->
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
-      ~on_error:(fun () -> finally (); on_error ()) (fun bs ->
-        List.iter
-          (fun b ->
-            match W.map_get_uuid b "block/uuid" with
-            | Some u -> Hashtbl.replace blocks u b
-            | None -> ())
-          bs;
-        apply ~loaded_wire:bs blocks)
+      ~on_error:fail (fun bs ->
+        let rows = List.filter_map (fun b ->
+          match W.map_get_uuid b "block/uuid" with
+          | Some uuid ->
+              Hashtbl.replace blocks uuid b;
+              if Hashtbl.mem child_uuids uuid then Some (Decode.block_of_wire b) else None
+          | None -> None) bs in
+        ignore ((let* () = Properties_state.prime_block_tree_areas ~current:fresh rows in
+          apply ~loaded_wire:bs blocks;
+          Js.Promise.resolve ())
+        |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(fresh = fun () -> true)
-    ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) inst uuids f =
-  fetch_blocks ~merge ~fresh ~finally (V.get inst) ~list_row_uuids uuids
+    ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
+  fetch_blocks ~merge ~fresh ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
     (fun blocks collapse ->
       collapse ~current:fresh;
       V.update inst (fun s ->
@@ -679,10 +684,10 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                                      Views_table.build_columns ~state inst []);
              blocks_loaded previews no_collapse
          | _ ->
-             let row_uuids, uuids =
+             let row_uuids, uuids, breadcrumb_uuids =
                if ref_kind inst then
                  let window = Wr.row_window data ~start:0 ~stop:limit in
-                 window.Wr.rows, window.Wr.rows @ window.Wr.headers
+                 window.Wr.rows, window.Wr.rows @ window.Wr.headers, window.Wr.breadcrumbs
                else
                  let rows = row_uuids_of window in
                  let headers = match data with
@@ -691,10 +696,13 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                    | Wr.VGroupedList gs ->
                        List.filter_map (fun g -> Wr.group_value_uuid g.Wr.glv) gs
                    | _ -> [] in
-                 rows, rows @ Views_query.collect_uuids state.V.query_view headers
+                 rows, rows @ Views_query.collect_uuids state.V.query_view headers, []
              in
-             fetch_blocks ~merge:(row_offset > 0) ~fresh ~on_error ~finally
-               state ~list_row_uuids:row_uuids uuids blocks_loaded;
+             let metadata = match inst.V.kind with
+               | V.KTagPage _ | V.KPropertyPage _ -> state.V.display_type <> "table"
+               | _ -> true in
+             fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
+               state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
              let columns_loaded all_props ~asset_class props =
                let state = { state with V.query_idents; all_props; asset_class } in
                let columns = Views_table.build_columns ~state inst props in
@@ -705,11 +713,16 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                (* Reference views have fixed columns. Their first window does
                   not need the graph's property catalog. *)
                columns_loaded state.V.all_props ~asset_class:false []
-             else
-               let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
-               fetch_props state ~reload ~fresh ~on_error (fun all_props ->
-                 fetch_column_properties inst ~fresh ~on_error all_props
-                   (columns_loaded all_props)))
+             else match inst.V.kind with
+               | V.KTagPage _ ->
+                   (* Class object views get column definitions from the class. *)
+                   fetch_column_properties inst ~fresh ~on_error state.V.all_props
+                     (columns_loaded state.V.all_props)
+               | _ ->
+                   let reload = match inst.V.kind with V.KPropertyPage _ -> true | _ -> false in
+                   fetch_props state ~reload ~fresh ~on_error (fun all_props ->
+                     fetch_column_properties inst ~fresh ~on_error all_props
+                       (columns_loaded all_props)))
   in
   if built_in then begin
     let repo = Db.repo () in
@@ -1287,7 +1300,8 @@ let load_more_refs inst =
       let next = Wr.row_window s.V.data ~start:s.V.fetch_limit ~stop in
       let uuids = dedupe_uuids (next.Wr.rows @ next.Wr.headers) in
       let fresh () = V.fetch_fresh inst gen in
-      load_blocks ~merge:true ~fresh ~list_row_uuids:next.Wr.rows ~fetch_limit:stop
+      load_blocks ~merge:true ~fresh ~list_row_uuids:next.Wr.rows
+        ~breadcrumb_uuids:next.Wr.breadcrumbs ~fetch_limit:stop
         ~finally:(fun () -> ref_end inst ticket) inst uuids ignore
   else
     let stop = min total (s.V.fetch_limit + Wr.ref_window) in
@@ -1579,6 +1593,11 @@ let prepare ~current ~kind ~owner =
 
 (* One handoff from the router to the destination's mounted view. *)
 let route_views = ref None
+let journal_refs = Hashtbl.create 32
+
+let on_journals = function
+  | Model.Home | Model.Journals -> true
+  | _ -> false
 
 let publish_prepared ~repo ~route views =
   let current () =
@@ -1601,6 +1620,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
  Lui_elements.scoped (fun ctx ->
   let sched = ctx.Lui_ui.ui_scheduler in
   let repo = Runtime.repo () in
+  let route = Runtime.route () in
   let shared_inst, fresh =
     match kind with
     | V.KQuery { block_uuid } -> query_inst ?page_title ~sched ~kind ~owner block_uuid
@@ -1644,7 +1664,17 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
       Editor_state.clear_collapse_scope ~descendants:true ~scope:inst.V.collapse_scope ();
       match inst.V.kind with
       | V.KQuery _ -> ()
-      | _ -> remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
+      | _ ->
+          let state = V.get inst in
+          if kind = V.KLinkedRefs && on_journals route
+             && Runtime.repo () = repo && Runtime.route () = route
+             && not state.V.loading && state.V.view_error = None
+             && state.V.view_uuid <> "" then begin
+            if Hashtbl.length journal_refs >= 32 then Hashtbl.clear journal_refs;
+            Hashtbl.replace journal_refs (repo, owner)
+              {kind; owner; state; collapse=(fun ~current:_ -> ())}
+          end;
+          remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
   (match inst.V.kind with
    | V.KQuery _ -> query_view_el inst
    | _ -> view_el inst))
@@ -1692,7 +1722,11 @@ let query_view ?page_title block_uuid =
 (* Route placements know their row ownership before attachment. *)
 let route_view ~virtualize ~kind ~owner : t =
  Lui_elements.custom (fun ctx parent ->
-  match take_prepared ~kind ~owner with
+  let initial = match take_prepared ~kind ~owner with
+    | None when kind = V.KLinkedRefs && on_journals (Runtime.route ()) ->
+        Hashtbl.find_opt journal_refs (Runtime.repo (), owner)
+    | initial -> initial in
+  match initial with
   | None -> Lui_elements.mount ctx ?parent (view ~kind ~owner)
   | Some _ as initial ->
       let anchor = Lui_elements.mount ctx ?parent (box ~display:`contents []) in
@@ -1733,14 +1767,15 @@ let () =
   install_ops ();
   Outliner_ops.prime_queries_hook :=
     (fun uuids ->
-      match uuids with
-      | [] -> Js.Promise.resolve ()
-      | _ ->
-          let sched = Signal.scheduler () in
+      match uuids, !Runtime.app_scheduler with
+      | [], _ | _, None -> Js.Promise.resolve ()
+      | _, Some sched ->
           let open Promise_ext in
           let* _ =
             Js.Promise.all
               (Array.of_list (List.map (fun u -> prime_query ~sched u) uuids))
           in
           Js.Promise.resolve ());
-  ignore (Runtime.on_sync (fun _ -> refresh_live_insts ()))
+  ignore (Runtime.on_sync (fun _ ->
+    Hashtbl.clear journal_refs;
+    refresh_live_insts ()))

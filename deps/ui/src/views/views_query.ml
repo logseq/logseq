@@ -297,41 +297,39 @@ let run ?page_title ?(built_in=false) ?source inst f =
           else run_with_cfg (W.Map []))
   | _ -> f Fun.id
 
-(* the hidden value block created by create-property-text-block for
-   logseq.property/query — the parent's property ref carries its
-   block/uuid; find the matching child entity (children include property
-   blocks only when include-property-block? was requested) *)
+(* Query source belongs to the property reference. Its storage parent can
+   differ from the block that runs the query. *)
 let query_value_block (b : W.t) : W.t option =
   match W.get b "logseq.property/query" with
-  | Some q -> (
-      match
-        match W.map_get_uuid q "block/uuid" with
-        | Some u -> Some u
-        | None -> W.as_uuid q
-      with
-      | Some u -> (
-          match W.get b "block/children" with
-          | Some (W.Array xs) | Some (W.List xs) ->
-              List.find_opt
-                (fun c -> W.map_get_uuid c "block/uuid" = Some u)
-                xs
-          | _ -> None)
-      | None -> None)
-  | None -> None
+  | Some (W.Map _ as source) when W.map_get_uuid source "block/uuid" <> None ->
+      Some source
+  | _ -> None
+
+let query_block_selector =
+  {|[* {:block/page [:block/title]}
+       {:block/tags [:db/ident]}
+       {:logseq.property/query [:block/uuid :block/title :logseq.property.node/display-type
+                                {:block/refs [:block/uuid :block/title]}]}
+       {:logseq.property.view/type [:db/ident]}
+       :logseq.property.view/feature-type
+       {:logseq.property.table/pinned-columns [:db/ident]}
+       {:logseq.property.view/group-by-property [:db/ident]}
+       {:logseq.property.view/sort-groups-by-property [:db/ident]}
+       {:logseq.property.view/gallery-display-properties [:db/ident]}
+       :logseq.property.view/gallery-asset-property-ident
+       :logseq.property.view/gallery-card-size]|}
 
 (* refresh query source + view props, then run *)
 let refresh_block inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } ->
       let gen = V.new_fetch inst in
-      Db.get_blocks [ block_uuid ] ~metadata:true
-        ~children_for:(fun _ -> Db.Visible_children)
+      Db.pull_many query_block_selector [ block_uuid ]
         ~on_error:(fun () ->
           if V.fetch_fresh inst gen then begin
             set_query_error inst "";
             V.update inst (fun s -> { s with V.loading = false })
           end)
-        ~include_property_block:true
         (fun ents ->
           if not (V.fetch_fresh inst gen) then ()
           else begin
@@ -374,7 +372,7 @@ let refresh_block inst f =
                      | _ -> ());
                     let is_advanced =
                       match W.get vb "logseq.property.node/display-type" with
-                      | Some (W.Keyword s) | Some (W.String s) -> s = "code"
+                      | Some (W.Keyword "code" | W.String "code") -> true
                       | _ -> false
                     in
                     V.update inst (fun s ->
@@ -457,9 +455,7 @@ let save_src ?(after = fun () -> ()) inst src =
       if s.V.query_block_uuid <> "" then
         Db.save_block_title s.V.query_block_uuid src after
       else
-        Db.get_blocks [ block_uuid ] ~metadata:true
-          ~children_for:(fun _ -> Db.Visible_children)
-          ~include_property_block:true
+        Db.pull_many "[{:logseq.property/query [:block/uuid]}]" [ block_uuid ]
           (fun ents ->
             if current () then
             match ents with

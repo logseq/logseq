@@ -410,6 +410,10 @@ let current_editor_font () =
       | _ -> default_font_cfg)
   | None -> default_font_cfg
 
+let application_font_family ~apple () =
+  let font = current_editor_font () in
+  editor_font_family ~apple (if font.fglobal then font.ftype else "default")
+
 let write_editor_font cfg =
   Ui_services.storage_set "editor-font"
     (Ui_services.storage_quote

@@ -3,6 +3,13 @@ let published_state : string option = None
 let publishing () = false
 let desktop = true
 
+let text_width_hook :
+    (font_family:string -> font_size:string -> string list -> float option) ref =
+  ref (fun ~font_family:_ ~font_size:_ _ -> None)
+
+let text_width ~font_family ~font_size labels =
+  !text_width_hook ~font_family ~font_size labels
+
 let is_file_url s =
   String.length s >= 5 && String.lowercase_ascii (String.sub s 0 5) = "file:"
 

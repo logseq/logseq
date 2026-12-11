@@ -88,8 +88,8 @@ let fetch_blocks ?(source_repo = repo ())
     ?(current =
         let context = Runtime.model () in
         fun () -> Outliner_ops.context_current context)
-    ?publish_collapsed (p : Model.page) =
-  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ?publish_collapsed source_repo p in
+    ?initial_viewport ?publish_collapsed (p : Model.page) =
+  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ?initial_viewport ?publish_collapsed source_repo p in
   Js.Promise.resolve
     { p with
       Model.page_blocks = Model.merge_blocks p.Model.page_blocks blocks
@@ -166,7 +166,7 @@ let pending_navigation = ref None
 (* The page renderer prepares its view windows without a router dependency
    on the views implementation. *)
 let prepare_views =
-  ref (fun ~current:_ (_ : Model.route) (_ : Model.page list) ->
+  ref (fun ~current:_ ?linked_references:(_ = true) (_ : Model.route) (_ : Model.page list) ->
     Js.Promise.resolve (fun () -> ()))
 
 type journal_request =
@@ -448,8 +448,8 @@ let stale_page (p : Model.page) () =
   | Some c -> c.Model.page_uuid <> p.Model.page_uuid
   | None -> true
 
-let hydrate_page ~source_repo ~current ?publish_collapsed summary =
-  let blocks = fetch_blocks ~source_repo ~current ?publish_collapsed summary in
+let hydrate_page ~source_repo ~current ?initial_viewport ?publish_collapsed summary =
+  let blocks = fetch_blocks ~source_repo ~current ?initial_viewport ?publish_collapsed summary in
   let tags = Outliner_ops.resolve_page_tags source_repo summary in
   let parents = match summary.Model.page_uuid with
     | Some uuid -> Outliner_ops.fetch_page_parents source_repo uuid
@@ -541,7 +541,7 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
          Js.Promise.resolve ())
 
 
-let fetch_block_zoom ~source_repo uuid =
+let fetch_block_zoom ~current ~source_repo uuid =
   let* wire =
     Runtime.invoke2 "thread-api/get-blocks" (Wire.String source_repo)
       (Wire.Array [Wire.Map
@@ -564,6 +564,10 @@ let fetch_block_zoom ~source_repo uuid =
       let collapsed = ref Editor_state.String_set.empty in
       let* blocks = Outliner_ops.fill_embed_children source_repo ancestors collapsed [b] in
       let* page_blocks = Outliner_ops.resolve_block_tags_for (Some source_repo) blocks in
+      (* Zoom expands the root, so its children are part of the first view. *)
+      let exposed = List.map (fun (block : Model.block) ->
+        {block with block_default_collapsed = false}) page_blocks in
+      let* () = Properties_state.prime_block_tree_areas ~current exposed in
       let* page_parents = parents in
       Js.Promise.resolve (Some
         { Model.page_title = b.block_title
@@ -604,7 +608,7 @@ let load_block_zoom uuid =
   let missing () =
     if current () && !loaded_route <> Some route then Runtime.send Action.Page_load_failed
   in
-  (let* page = fetch_block_zoom ~source_repo uuid in
+  (let* page = fetch_block_zoom ~current ~source_repo uuid in
    if current () then
      (match page with
       | None -> missing ()
@@ -743,9 +747,23 @@ let navigate ?boot_config ?sidebar_page requested =
     else commit route result (fun () -> ()) in
   let missing route = commit_static route (Some Action.Page_load_failed) in
   let page route summary =
+    let initial_viewport = Ui_services.env_paints_caret () in
     let properties = Properties_state.prepare_page_area summary in
-    let views = !prepare_views ~current route [summary] in
-    let* page = hydrate_page ~current ~source_repo ~publish_collapsed summary in
+    let defer_footer = initial_viewport && not summary.Model.page_is_tag
+        && not summary.Model.page_is_property in
+    let views = if defer_footer then None else
+        Some (!prepare_views ~current ~linked_references:(not initial_viewport) route [summary]) in
+    let* page = hydrate_page ~current ~source_repo ~publish_collapsed
+        ~initial_viewport summary in
+    if not (current ()) then Js.Promise.resolve () else
+    let views = match views with
+      | Some views -> views
+      | None ->
+          (* The footer mounts its own reference view when scrolled into view. *)
+          let _, footer_visible = Outliner_projection.initial_page_window
+              ~height:(Ui_services.dom_viewport_height ()) page in
+          let pages = if footer_visible then [page] else [] in
+          !prepare_views ~current route pages in
     let* publish_properties = properties in
     let* publish_views = views in
     commit route (Some (Action.Page_loaded page)) (fun () ->
@@ -779,7 +797,7 @@ let navigate ?boot_config ?sidebar_page requested =
   in
   let zoom uuid =
     let route = Model.Block_zoom uuid in
-    let* result = fetch_block_zoom ~source_repo uuid in
+    let* result = fetch_block_zoom ~current ~source_repo uuid in
     match result with
     | Some page when current () ->
         let* publish_views = !prepare_views ~current route [page] in

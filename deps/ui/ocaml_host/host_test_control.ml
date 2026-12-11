@@ -12,6 +12,7 @@ type command =
   | Navigate of string
   | Scroll of float * float * float * float * int
   | Drag of float * float * float * float * int * int
+  | Drop_files of string list
   | Rtc of bool
   | Export_pdf of string list * string option
   | Invoke of string * Wire.t list
@@ -160,6 +161,10 @@ let parse line =
         | None -> default | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
       Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
+  | "drop-files" ->
+      (match required "paths" with
+       | `List (_ :: _ as paths) -> Drop_files (List.map string paths)
+       | _ -> invalid "Expected a nonempty array of paths")
   | "rtc" -> Rtc (match required "running" with `Bool b -> b | _ -> invalid "Expected a boolean running")
   | "export-pdf" ->
       let block_uuids = match field "blockUuids" with

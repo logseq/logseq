@@ -247,8 +247,15 @@ let default_property_values_as_blocks property (tv : tx_value) (ctx : context) :
 
 (* ---------- mutually recursive renderers ---------- *)
 
-let rec block_properties_content db (block : entity) spaces (ctx : context)
-    : string option =
+let repeated_export_indent (ctx : context) count =
+  let b' = Buffer.create 16 in
+  for _ = 1 to max 0 count do
+    Buffer.add_string b' ctx.export_bullet_indentation
+  done;
+  Buffer.contents b'
+
+let rec block_properties_content db (block : entity) level ~(opts : tree_opts)
+    (ctx : context) : string option =
   let props =
     properties block
     |> List.filter (fun (a, _) -> not (List.mem a db_attribute_properties))
@@ -264,6 +271,13 @@ let rec block_properties_content db (block : entity) spaces (ctx : context)
       let sorted =
         List.filter_map (fun (a, _) -> Datascript.entity db (Ident a)) props
         |> sort_properties
+      in
+      let spaces_tabs =
+        if level = 0 then ""
+        else repeated_export_indent ctx (level - 1) ^ "  "
+      in
+      let value_level =
+        level + (if ctx.export_properties_as_list_items then 2 else 1)
       in
       let lines =
         List.filter_map
@@ -282,10 +296,10 @@ let rec block_properties_content db (block : entity) spaces (ctx : context)
                       in
                       if default_property_values_as_blocks property tv ctx then
                         Some
-                          (property_line_content property_title None spaces ctx
+                          (property_line_content property_title None spaces_tabs ctx
                            ^ "\n"
                            ^ property_value_blocks_content db property tv
-                               (spaces ^ "  ") ctx)
+                               value_level ~opts ctx)
                       else
                         let value =
                           match tx_values db tv with
@@ -298,7 +312,7 @@ let rec block_properties_content db (block : entity) spaces (ctx : context)
                                  |> String.concat ", ")
                         in
                         Some
-                          (property_line_content property_title value spaces ctx)
+                          (property_line_content property_title value spaces_tabs ctx)
                   | None -> None)
              | _ -> None)
           sorted
@@ -315,16 +329,17 @@ and property_value_block_title db property (v : value) (ctx : context)
         ~replace_block_refs:(not ctx.preserve_block_refs) e
   | None -> property_value_to_string db property v ctx
 
-and default_property_value_block_content db property (v : value) spaces
-    (ctx : context) : string =
+and default_property_value_block_content db property (v : value) level
+    ~(opts : tree_opts) (ctx : context) : string =
+  let spaces_tabs = repeated_export_indent ctx (level - 1) in
   let line =
-    spaces ^ "- "
+    spaces_tabs ^ "- "
     ^ Option.value (property_value_block_title db property v ctx) ~default:""
   in
   match ent_of_value db v with
   | Some value_e ->
-      let props = block_properties_content db value_e (spaces ^ "  ") ctx in
-      let children = property_value_children_content db value_e spaces ctx in
+      let props = block_properties_content db value_e level ~opts ctx in
+      let children = property_value_children_content db value_e level ~opts ctx in
       String.concat ""
         (List.filter_map Fun.id
            [ Some line;
@@ -332,34 +347,38 @@ and default_property_value_block_content db property (v : value) spaces
              Option.map (fun c -> "\n" ^ c) children ])
   | None -> line
 
-and property_value_blocks_content db property (tv : tx_value) spaces
-    (ctx : context) : string =
+and property_value_blocks_content db property (tv : tx_value) level
+    ~(opts : tree_opts) (ctx : context) : string =
   property_values_seq db property tv ctx
-  |> List.map (fun v -> default_property_value_block_content db property v spaces ctx)
+  |> List.map (fun v ->
+         default_property_value_block_content db property v level ~opts ctx)
   |> String.concat "\n"
 
 (* property-value-children-content — value entity's own children rendered
    one level deeper. *)
-and property_value_children_content db (value_e : entity) spaces (ctx : context)
-    : string option =
-  match Ldb.sort_by_order (Ldb.parent_children value_e) with
-  | [] -> None
-  | children ->
-      let indent = ctx.export_bullet_indentation in
-      let child_level = 2 + (String.length spaces / max 1 (String.length indent)) in
-      let contents =
-        List.filter_map
-          (fun (c : entity) ->
-             match Ldb.value c "block/uuid" with
-             | Some (Uuid u) ->
-                 Some
-                   (block_to_content db ~block_uuid:u
-                      ~opts:{ default_tree_opts with init_level = Some child_level }
-                      ~ctx)
-             | _ -> None)
-          children
-      in
-      (match contents with [] -> None | _ -> Some (String.concat "\n" contents))
+and property_value_children_content db (value_e : entity) level
+    ~(opts : tree_opts) (ctx : context) : string option =
+  if opts.open_blocks_only && Ldb.truthy (Ldb.value value_e "block/collapsed?") then None
+  else
+    match Ldb.sort_by_order (Ldb.parent_children value_e) with
+    | [] -> None
+    | children ->
+        let child_opts =
+          { opts with
+            init_level = Some (level + 1)
+          ; link = false
+          ; include_page_properties = false }
+        in
+        let contents =
+          List.filter_map
+            (fun (c : entity) ->
+               match Ldb.value c "block/uuid" with
+               | Some (Uuid u) ->
+                   Some (block_to_content db ~block_uuid:u ~opts:child_opts ~ctx)
+               | _ -> None)
+            children
+        in
+        (match contents with [] -> None | _ -> Some (String.concat "\n" contents))
 
 (* property-value-block-content — "property:: value" line for blocks
    created from a property value. *)
@@ -533,8 +552,9 @@ and format_markdown_block_content (b : entity) content level heading_to_list
 and highlighted_block (b : entity) : bool =
   Option.is_some (Ldb.value b "logseq.property/background-color")
 
-and transform_content db (b : entity) level ~heading_to_list ~include_properties
-    (ctx : context) : string =
+and transform_content db (b : entity) level ~(opts : tree_opts) (ctx : context)
+    : string =
+  let heading_to_list = opts.heading_to_list in
   let heading = Ldb.value b "logseq.property/heading" in
   let content = Option.value (block_title_content db b ctx) ~default:"" in
   let content =
@@ -574,7 +594,7 @@ and transform_content db (b : entity) level ~heading_to_list ~include_properties
   let sep = if Unicode.trim new_content = "" then "" else " " in
   let content = prefix ^ sep ^ new_content in
   match
-    (if include_properties then block_properties_content db b property_spaces ctx
+    (if opts.include_properties then block_properties_content db b level ~opts ctx
      else None)
   with
   | Some props -> content ^ "\n" ^ props
@@ -596,12 +616,12 @@ and node_to_lines db (e : entity) level ~(opts : tree_opts) ~(ctx : context)
   let page = is_page_node e in
   let content =
     if page && not opts.link && opts.include_page_properties then
-      block_properties_content db e "" ctx
+      (if opts.include_properties then block_properties_content db e 0 ~opts ctx
+       else None)
     else if page && not opts.link then None
     else
       Some
-        (transform_content db e level ~heading_to_list:opts.heading_to_list
-           ~include_properties:opts.include_properties ctx)
+        (transform_content db e level ~opts ctx)
   in
   let children =
     if Hashtbl.mem visited e.id then []

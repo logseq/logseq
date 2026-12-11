@@ -190,6 +190,20 @@ let ref_is_class w =
         (W.elems tags)
   | None -> false
 
+let ref_is_page w =
+  match getf (untag w) "block/name" with
+  | Some _ -> true
+  | None -> false
+
+let ref_has_tags w =
+  match getf (untag w) "block/tags" with
+  | Some tags -> W.elems tags <> []
+  | None -> false
+
+(* cljs entity/page? || (seq (:block/tags value)) gates the reference
+   page menu in property values. *)
+let ref_has_page_menu w = ref_is_page w || ref_has_tags w
+
 let value_elems w =
   match w with
   | W.Set l | W.List l | W.Array l -> l
@@ -274,6 +288,12 @@ let value_empty_p w =
   | W.String s -> String.trim s = ""
   | W.Set l | W.List l | W.Array l -> List.for_all empty_placeholder_p l
   | value -> empty_placeholder_p value
+
+let text_value_blocks value =
+  value_elems value
+  |> List.filter_map (fun value ->
+    if empty_placeholder_p value then None
+    else Option.map (fun uuid -> uuid, value) (ref_uuid value))
 
 (* ---------- endpoints ---------- *)
 
@@ -370,13 +390,18 @@ let property_values ~property_ident ~block =
 let closed_values property_ref =
   invoke "get-property-closed-values" [ repo (); property_ref ]
 
+let reorder_closed_value ~ident ~source ~target ~after =
+  invoke "reorder-property-closed-value"
+    [repo (); W.Keyword ident; W.Uuid source; W.Uuid target; W.Bool after]
+
 (* cljs db-async/<get-property-node-selector-data {property block} *)
-let node_selector_data ~property_id ~block =
+let node_selector_data ~choices_only ~property_id ~block =
   invoke "get-property-node-selector-data"
     [ repo ()
     ; W.Map
         [ (W.Keyword "property", W.Int property_id)
         ; (W.Keyword "block", block)
+        ; (W.Keyword "node-choices-only?", W.Bool choices_only)
         ]
     ]
 
@@ -522,10 +547,47 @@ let block_render_data ~show_hidden uuid =
         rd_scheduled := true;
         ignore (Ui_services.timers_timeout rd_flush 0)))
 
-(* direct batch variant for the load pipeline: one get-blocks
-   render-data call for a known uuid set, resolved as (uuid, wire)
-   pairs. Unlike [block_render_data] this is awaited before publish —
-   no timer deferral. *)
+let unpack_property_areas wire =
+  let fields key value =
+    match W.get value key with
+    | Some (W.Map fields) -> fields
+    | _ -> invalid_arg ("Missing property area " ^ key)
+  in
+  let props = Hashtbl.create 32 in
+  List.iter (fun (ident, property) -> Hashtbl.replace props ident property)
+    (fields "properties" wire);
+  let property ident =
+    match Hashtbl.find_opt props ident with
+    | Some property -> property
+    | None -> invalid_arg "Missing property area definition"
+  in
+  let rows = function
+    | W.Array rows ->
+        W.Array (List.map (function
+          | W.Map fields -> W.Map (List.map (function
+              | W.Keyword "property", ident -> W.Keyword "property", property ident
+              | field -> field) fields)
+          | _ -> invalid_arg "Invalid property area row") rows)
+    | _ -> invalid_arg "Invalid property area rows"
+  in
+  let positioned = function
+    | W.Array idents -> W.Array (List.map property idents)
+    | _ -> invalid_arg "Invalid positioned property area"
+  in
+  List.map
+    (function
+      | W.Uuid uuid, W.Map area ->
+          uuid, W.Map (List.map (function
+            | (W.Keyword "block.temp/positioned-properties" as key), W.Map groups ->
+                key, W.Map (List.map (fun (position, group) -> position, positioned group) groups)
+            | (W.Keyword "block.temp/display-properties" as key), W.Map groups ->
+                key, W.Map (List.map (fun (section, group) -> section, rows group) groups)
+            | field -> field) area)
+      | _ -> invalid_arg "Invalid block property area")
+    (fields "areas" wire)
+
+(* This batch is awaited before route publication. Definitions shared by
+   many rows travel once, then each local row uses the same definition. *)
 let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
@@ -537,7 +599,7 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
          itself, which a promise catch cannot see *)
       (try
          (let* w =
-            invoke "get-blocks"
+            invoke "get-block-property-areas"
               [ repo ()
               ; W.Array
                   (List.map
@@ -546,21 +608,13 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
                          [ (W.String "id", W.Uuid u)
                          ; ( W.String "opts"
                            , W.Map
-                               [ (W.Keyword "render-data?", W.Bool true)
-                               ; (W.Keyword "render-data-only?", W.Bool true)
-                               ; ( W.Keyword "show-empty-and-hidden-properties?"
+                               [ ( W.Keyword "show-empty-and-hidden-properties?"
                                  , W.Bool (show_hidden_for u) ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]
           in
-          Js.Promise.resolve
-            (List.filter_map
-               (fun pair ->
-                 Option.map
-                   (fun u -> (u, rd_result_of_pair pair))
-                   (rd_pair_uuid pair))
-               (W.elems w)))
+          Js.Promise.resolve (unpack_property_areas w))
          |> Js.Promise.catch (fun e ->
                 Ui_services.log_error ("render-data batch prime failed", e);
                 Js.Promise.resolve [])

@@ -7,14 +7,20 @@ type owner =
 let owner : owner option ref = ref None
 let installed = ref false
 let active () = Option.is_some !owner
+let owns ev =
+  match !owner with
+  | None -> false
+  | Some owner -> owner.active_when ev
 
 let dispatch ev =
   match !owner with
   | None -> ()
   | Some owner ->
-      ev.Ui_services.prevent_default ();
-      ev.Ui_services.stop_immediate ();
-      if owner.active_when ev then owner.handler ev
+      if owner.active_when ev then begin
+        ev.Ui_services.prevent_default ();
+        ev.Ui_services.stop_immediate ();
+        owner.handler ev
+      end
 
 let acquire ?(active_when = fun _ -> true) ~scope handler =
   if active () then invalid_arg "Keyboard capture already owned";
@@ -28,7 +34,7 @@ let install () =
     List.iter
       (fun name ->
         Ui_services.dom_on_document_event ~capture:true name (fun ev ->
-            if active () then begin
+            if owns ev then begin
               ev.Ui_services.prevent_default ();
               ev.Ui_services.stop_immediate ()
             end))

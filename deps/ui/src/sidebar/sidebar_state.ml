@@ -48,10 +48,9 @@ type item_source =
 
 type favorite_drop =
   { drop_source : string
-  ; drop_hit : string option
-  ; drop_target : string option
-  ; drop_placement : string option
-  ; drop_preview : string list
+  ; drop_target : string
+  ; drop_placement : Drag_drop.placement
+  ; drop_at_end : bool
   }
 
 type t =
@@ -187,6 +186,8 @@ let bind_editor_sources st (ctx : Lui_ui.ui_context) =
       (fun _ -> retire_missing_sources st) in
   Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription)
 
+let items_req = Ui_effect.request ()
+
 let set_items ?save_item_order st items =
   let repo = Runtime.repo () in
   List.iter (fun item ->
@@ -197,7 +198,18 @@ let set_items ?save_item_order st items =
     | _ ->
         Option.iter (fun source -> source.unregister ()) existing;
         let blocks = ref item.blocks in
+        let focused_root = match item.kind with
+          | "block" | "block-ref" -> item.uuid
+          | _ -> None in
+        let publish_blocks next =
+          ignore (Ui_effect.issue items_req);
+          blocks := next;
+          Signal.update st.items (List.map (fun (current : item) ->
+            if current.key <> item.key then current
+            else { current with blocks = next; page = Option.map
+                     (fun page -> { page with Model.page_blocks = next }) current.page })) in
         let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+          ?focused_root ~publish_blocks
           (fun () -> if Runtime.repo () = repo then !blocks else []) in
         Hashtbl.replace st.block_sources scope {repo; blocks; unregister}) items;
   Runtime.signal_set st.items items;
@@ -1154,8 +1166,6 @@ let refresh_item repo (it : item) : item Js.Promise.t =
       | None -> fallback)
   | _ -> fallback
 
-let items_req = Ui_effect.request ()
-
 let refresh_items repo st =
   let gen = Ui_effect.issue items_req in
   let items = Runtime.signal_get st.items in
@@ -1184,17 +1194,9 @@ let refresh_items repo st =
 (* ---------- favorites ---------- *)
 
 let favorite_order ~source ~target uuids =
-  match List.find_index ((=) source) uuids, List.find_index ((=) target) uuids with
-  | Some source_index, Some target_index when source_index <> target_index ->
-    let before = source_index > target_index in
-    let rec insert = function
-      | [] -> []
-      | uuid :: rest when uuid = target ->
-          if before then source :: uuid :: rest else uuid :: source :: rest
-      | uuid :: rest -> uuid :: insert rest
-    in
-    insert (List.filter ((<>) source) uuids)
-  | _ -> uuids
+  match Drag_drop.reorder ~key:Fun.id ~source ~target uuids with
+  | Some (order, _) -> order
+  | None -> uuids
 
 let favorite_order_end ~source uuids =
   if List.mem source uuids then List.filter ((<>) source) uuids @ [ source ]
@@ -1213,91 +1215,50 @@ let favorite_pages_in_order pages uuids =
   in
   if List.length ordered = List.length pages then ordered else pages
 
-let favorite_visual_pages pages = function
-  | Some drop -> favorite_pages_in_order pages drop.drop_preview
-  | None -> pages
-
 let favorite_uuids st =
   List.filter_map (fun (p : Model.page) -> p.Model.page_uuid)
     (Runtime.signal_get st.favorites)
 
-(* Drag previews are captured at drag start. Intersect them with the live
-   membership before saving so a concurrent favorite/unfavorite cannot be
-   resurrected or dropped by the reorder write. *)
-let favorite_preview_for_current ~current preview =
-  let current_members = Hashtbl.create (List.length current) in
-  List.iter (fun uuid -> Hashtbl.replace current_members uuid ()) current;
-  let previewed =
-    List.filter (fun uuid -> Hashtbl.mem current_members uuid) preview
-  in
-  let preview_members = Hashtbl.create (List.length previewed) in
-  List.iter (fun uuid -> Hashtbl.replace preview_members uuid ()) previewed;
-  previewed
-  @ List.filter (fun uuid -> not (Hashtbl.mem preview_members uuid)) current
+let favorite_destination st ~source ~allow_end ~x ~y =
+  let items = favorite_uuids st in
+  let rows = Ui_services.dom_query_all "#left-sidebar .favorites .link-item[data-lp-ref]"
+    |> List.filter_map (fun el ->
+         Option.map (fun id -> el, id) (el.Ui_services.attr "data-lp-ref")) in
+  match Drag_drop.hit_row ~x ~y rows with
+  | Some target ->
+      Option.map (fun (_, side) ->
+        { drop_source = source; drop_target = target; drop_placement = side
+        ; drop_at_end = false })
+        (Drag_drop.reorder ~key:Fun.id ~source ~target items)
+  | None when allow_end ->
+      (match List.nth_opt (List.rev items) 0 with
+       | Some target when target <> source && List.mem source items ->
+           Some { drop_source = source; drop_target = target
+                ; drop_placement = Drag_drop.After; drop_at_end = true }
+       | _ -> None)
+  | None -> None
 
-let favorite_drop_at st ~source x y =
-  (* Pointer capture makes element-at-point keep returning the dragged row on
-     native, so hit-test favorite rows geometrically instead. *)
-  let target =
-    Ui_services.dom_query_all "#left-sidebar .favorites [data-lp-ref]"
-    |> List.find_map (fun row ->
-      let rx, ry, rw, rh = row.Ui_services.rect () in
-      if x >= rx && x <= rx +. rw && y >= ry && y <= ry +. rh then
-        row.Ui_services.attr "data-lp-ref"
-      else None)
-  in
-  let current =
-    match Runtime.signal_get st.favorite_drop with
-    | Some drop when drop.drop_source = source -> drop
-    | _ ->
-        { drop_source = source
-        ; drop_hit = None
-        ; drop_target = None
-        ; drop_placement = None
-        ; drop_preview = favorite_uuids st
-        }
-  in
-  let next =
-    match target with
-    | Some target when target = source ->
-        { current with drop_hit = Some target }
-    | Some target ->
-        if current.drop_placement = Some target then
-          { current with drop_hit = Some target; drop_target = Some target }
-        else
-          { drop_source = source
-          ; drop_hit = Some target
-          ; drop_target = Some target
-          ; drop_placement = Some target
-          ; drop_preview = favorite_order ~source ~target current.drop_preview
-          }
-    | None -> { current with drop_hit = None; drop_target = None }
-  in
-  Runtime.signal_set st.favorite_drop (Some next)
-
-let finish_favorite_drag st ~repo ~source ~to_end ~commit_preview =
-  let drop = Runtime.signal_get st.favorite_drop in
-  Runtime.signal_set st.favorite_drop None;
+let finish_favorite_drag st ~repo destination =
   if Runtime.repo () = repo then
-    match drop with
-    | Some drop when drop.drop_source = source ->
-        let uuids = favorite_uuids st in
-        let preview =
-          favorite_preview_for_current ~current:uuids drop.drop_preview
-        in
-        let reordered =
-          if to_end then favorite_order_end ~source preview
-          else if commit_preview then preview
-          else uuids
-        in
-        if reordered <> uuids then begin
-          incr favorites_gen;
-          then_keep
-            (Runtime.invoke2 "thread-api/reorder-favorites" (Wire.String repo)
-               (Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) reordered)))
-            (fun _ -> if Runtime.repo () = repo then load_favorites repo st)
-        end
-    | _ -> ()
+    Option.iter (fun drop ->
+      let uuids = favorite_uuids st in
+      let reordered =
+        if drop.drop_at_end then favorite_order_end ~source:drop.drop_source uuids
+        else favorite_order ~source:drop.drop_source ~target:drop.drop_target uuids in
+      if reordered <> uuids then begin
+        incr favorites_gen;
+        let pages = Runtime.signal_get st.favorites in
+        Runtime.signal_set st.favorites (favorite_pages_in_order pages reordered);
+        let refresh () =
+          if Runtime.repo () = repo then load_favorites repo st;
+          Js.Promise.resolve () in
+        ignore ((let* _ =
+          Runtime.invoke2 "thread-api/reorder-favorites" (Wire.String repo)
+            (Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) reordered)) in
+          refresh ()) |> Js.Promise.catch (fun _ ->
+            Ui_services.log_error "favorite reorder failed";
+            refresh ()))
+      end) destination
 
 let toggle_favorite_uuid st u =
   match (model ()).Model.repo with

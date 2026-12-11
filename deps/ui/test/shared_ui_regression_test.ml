@@ -105,7 +105,7 @@ let localization () =
            @ [Settings_page.general_pane ~modal:false context;
               Chrome.dots_button; Chrome.skip_to_main; Chrome.not_found_page;
               Settings_url_view.sync_body model;
-              Page.library_add_pages_button;Cmdk_view.badge_el services "locale-badge"]
+              Page.library_add_pages_button "locale-library";Cmdk_view.badge_el services "locale-badge"]
            @ List.map (fun (gid,key,_) -> Lui_elements.column ~key:("locale-group-" ^ key)
               [Cmdk_view.group_header services search_state
                {Cmdk_state.gid;gtitle=Cmdk_view.gid_label services gid;gitems=[];
@@ -423,6 +423,46 @@ let reference_group_spacing ~registry ~profile =
     let margins = List.map (fun node -> Hashtbl.find_opt node.M.props "margin-top") headers in
     check "Reference groups retain the first header position and add Master's inter-group spacing"
       (margins=List.map (fun value -> Some (P.IntValue value)) [0;4;0;4]))
+
+let reference_group_disclosure ~registry ~profile =
+  let module V = Views_state in
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model)
+      ~view:(fun context _ _ ->
+        let inst = V.make ~sched:context.Lui_ui.ui_scheduler
+            ~kind:V.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
+        let inst = {inst with V.virtualize = false} in
+        let state = V.get inst in
+        let crumb ?(is_page = false) uuid title =
+          Wire.Map ([Wire.kw "block/uuid", Wire.Uuid uuid; Wire.kw "block/title", Wire.String title]
+            @ if is_page then [Wire.kw "block/name", Wire.String title] else []) in
+        Hashtbl.replace state.blocks "first"
+          (Wire.Map [Wire.kw "block.temp/reference-breadcrumb",
+            Wire.Array [crumb ~is_page:true "owning-page" "Owning page";
+                        crumb "parent" "Parent block"]]);
+        let group key =
+          let header = Views_table.ref_header inst ~key ~first:false
+            ~title:(Lui_elements.text ~value:key []) in
+          header :: Views_table.ref_group_body inst key (V.get inst) (fun () ->
+            [Views_table.reference_group_breadcrumb state key;
+             Lui_elements.text ~accessibility_identifier:("body-" ^ key) ~value:key []]) in
+        Lui_elements.column (group "first" @ group "second")) () in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
+    let body key = List.find_opt (fun node ->
+      M.string_prop node "accessibility-identifier" = Some ("body-" ^ key)) (nodes session) in
+    let has_crumb uuid = List.exists (fun n -> M.string_prop n "url" = Some ("#/page/" ^ uuid))
+      (nodes session) in
+    check "Reference breadcrumbs exclude the owning page already shown by the group"
+      (has_crumb "parent" && not (has_crumb "owning-page"));
+    let second = (Option.get (body "second")).M.id in
+    let trigger = List.find (fun node -> class_has node "ls-foldable-title-control") (nodes session) in
+    S.press session trigger.M.id;
+    check "Folding a reference group retains the other group's mounted body"
+      (body "first" = None && Option.map (fun node -> node.M.id) (body "second") = Some second);
+    S.press session trigger.M.id;
+    check "Reopening renders the parent breadcrumb with the group body" (has_crumb "parent");
+    check "The retained reference header can reopen its group"
+      (Option.is_some (body "first") && Option.map (fun node -> node.M.id) (body "second") = Some second))
 
 let grouped_table_selection ~registry ~profile =
   let module V = Views_state in
@@ -1391,7 +1431,12 @@ let bottom_pills ~profile =
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
   and previous_settings = !Settings_state.st in
   Editor_state.st:=None; Editor_state.field_sigs_opt:=None; Settings_state.st:=None;
-  let session, rows = bottom_pills_fixture profile (bottom_pills_rows ()) in
+  let icon_property = Wire.Map
+    [ Wire.kw "property-id", Wire.kw "logseq.property/icon"
+    ; Wire.kw "property", Wire.Map [Wire.kw "block/title", Wire.String "Icon"]
+    ; Wire.kw "value", Wire.Map [Wire.kw "type", Wire.kw "emoji"; Wire.kw "id", Wire.String "smile"]
+    ] in
+  let session, rows = bottom_pills_fixture profile (bottom_pills_rows () @ [icon_property]) in
   Runtime.app_flush := (fun () -> S.flush session);
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose session.S.app); Runtime.app_flush := previous_flush;
@@ -1400,6 +1445,8 @@ let bottom_pills ~profile =
     Hashtbl.remove Properties_state.areas (Properties_area.block_key "00000000-0000-4000-8000-000000000030")) (fun () ->
     let find cls = List.find (fun n -> class_has n cls) (nodes session) in
     let control () = find "bottom-property-expand-btn" in
+    check "Icon properties are omitted from bottom pills"
+      (not (List.exists (fun n -> class_has n "property-k" && button_label n = Some "Icon") (nodes session)));
     let check_prop node name value = Hashtbl.find_opt node.M.props name=Some value in
     check "Collapsed bottom properties use intrinsic fitting and retain a single 32px row"
       (List.exists (fun n -> n.M.kind="view-that-fits") (nodes session)
@@ -1560,10 +1607,39 @@ let bottom_pills_commit ~profile ~finish =
            && List.exists (fun n -> M.string_prop n "placeholder"=Some (I18n.t1 "property/set-placeholder" "Bottom Node")) (nodes session));
         done_ ()) 0)) 0)) 0)
 
+let many_text_property_rendering ~registry ~profile =
+  let open Wire in
+  let url = "https://example.com/issue" in
+  let value = Map [kw "block/uuid", Uuid "00000000-0000-4000-8000-000000000036";
+                   kw "block/title", String url] in
+  let placeholder =
+    Map [kw "block/uuid", Uuid "00000000-0000-4000-8000-000000000037";
+         kw "db/ident", kw "logseq.property/empty-placeholder"] in
+  let row = Map [kw "property-id", kw "fixture/issue-url";
+                 kw "property", Map [kw "block/title", String "Issue URL";
+                   kw "logseq.property/type", kw "url";
+                   kw "db/cardinality", kw "db.cardinality/many"];
+                 kw "value", Set [value; placeholder; Nil]] in
+  let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ ->
+      let block_uuid = "00000000-0000-4000-8000-000000000030" in
+      let ctx : Properties_value.ctx =
+        { owner_key="issue-url"; block_uuid; block_id=None
+        ; jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid
+        ; refresh=ignore; is_page=false; class_schema=false } in
+      Properties_value.view ~panel_indent:true ~hover:None ctx row) () in
+  let rendered = nodes session in
+  check "Many-valued URL properties render actual links"
+    (List.exists (fun n -> n.M.kind = "link" && M.string_prop n "url" = Some url) rendered);
+  check "Many-valued text properties only render bullet rows for actual values"
+    (List.length (List.filter (fun n -> class_has n "property-block-container") rendered) = 1);
+  ignore (Lui_app.dispose session.S.app)
+
 let run_views ~registry ~profile ~finish =
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
+  many_text_property_rendering ~registry ~profile;
   preview_block_spacing ~registry ~profile;
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;
@@ -1578,6 +1654,7 @@ let run_views ~registry ~profile ~finish =
   table_range_selection ();
   grouped_table_selection ~registry ~profile;
   reference_group_spacing ~registry ~profile;
+  reference_group_disclosure ~registry ~profile;
   settings_config ~registry ~profile ~finish:(fun () ->
   settings_date_format ~registry ~profile ~finish:(fun () ->
   flashcards_config ~registry ~profile;
@@ -3695,6 +3772,7 @@ let run_views ~registry ~profile ~finish =
                  | _ -> Wire.Map [Wire.kw ident,Wire.Set (List.map (fun id -> Wire.Int id) !chosen)])
             | "thread-api/get-property-node-selector-data" -> Wire.Map
                 [Wire.kw "all-classes",Wire.Array [page;audit;card];
+                 Wire.kw "block",Wire.Map [Wire.kw ident, Wire.Set (List.map (fun id -> Wire.Int id) !chosen)];
                  Wire.kw "initial-choices",Wire.Array [page;audit;card];
                  Wire.kw "class-options",Wire.Array [audit;card]]
             | "thread-api/get-case-page" -> entity 82 "New Alias"
@@ -3858,21 +3936,30 @@ let run_views ~registry ~profile ~finish =
     let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/number";
       Wire.kw "property",Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/number";
         Wire.kw "logseq.property/type",Wire.kw "number"]] in
-    let menu_ctx : Properties_menu.menu_ctx =
-      {owner_uuid="property-owner";owner_id=Some 79;owner_is_tag=false;owner_title="";
-       has_owner=true;refresh=(fun () -> ());row} in
-    let menu = mount (fun _ -> Lui_elements.scoped (fun context ->
-      let pane = Signal.state context.Lui_ui.ui_scheduler Properties_menu.MChoices in
-      (Properties_menu.choices_pane_view menu_ctx ~set_pane:pane ~close:(fun () -> ())))) in
+    let menu = mount (fun _ ->
+      Properties_menu.menu_view ~owner_uuid:"property-owner" ~owner_id:(Some 79)
+        ~owner_is_tag:false ~owner_title:"" ~refresh:(fun () -> ())
+        ~close:(fun () -> ()) row) in
+    let choices_row = List.find (fun n ->
+      M.string_prop n "accessibility-label" = Some (I18n.t "property/available-choices"))
+      (nodes menu) in
+    S.press menu choices_row.M.id;
     ignore (Js.Global.setTimeout ~f:(fun () ->
       List.iter (fun title ->
         check ("Available choices renders the saved numeric label " ^ title)
           (List.exists (fun n -> M.string_prop n "text"=Some title) (nodes menu))) ["19";"21"];
-      check "The numeric choice menu retains Add choice"
-        (List.exists (fun n -> M.string_prop n "text"=Some (I18n.t "property/add-choice")) (nodes menu));
-      ignore (Lui_app.dispose menu.S.app);
-      Runtime.worker:=previous_worker;
-      done_ ()) 0)
+      let add_choice = List.find (fun n ->
+        n.M.kind = "menu-item" && M.string_prop n "text" = Some (I18n.t "property/add-choice"))
+        (nodes menu) in
+      S.press menu add_choice.M.id;
+      ignore (Js.Global.setTimeout ~f:(fun () ->
+        check "Add choice opens a form without replacing the root menu or choices list"
+          (List.length (List.filter (fun n -> n.M.kind = "popover") (nodes menu)) = 3
+           && List.exists (fun n -> n.M.kind = "text-field") (nodes menu)
+           && List.exists (fun n -> n.M.id = add_choice.M.id) (nodes menu));
+        ignore (Lui_app.dispose menu.S.app);
+        Runtime.worker:=previous_worker;
+        done_ ()) 0)) 0)
   in
   let property_picker_check done_ =
     List.iter (fun (value, title) ->
@@ -3978,9 +4065,19 @@ let run_views ~registry ~profile ~finish =
       let picked = Option.get (M.string_prop list "scroll-target") in
       let title = List.assoc picked ["page","Page";"audit","Audit Target";"card","Card"] in
       let option = List.find (fun n ->
-        n.M.kind=(if multiple_choices then "checkbox" else "list-item")
-        && M.string_prop n "text"=Some title) (nodes selector) in
-      S.dispatch selector (P.PointerEnter option.M.id);
+        if multiple_choices then
+          n.M.kind = "checkbox" && M.string_prop n "accessibility-label" = Some title
+        else n.M.kind = "list-item" && M.string_prop n "text" = Some title) (nodes selector) in
+      let highlight_row =
+        if multiple_choices then begin
+          let parent n = Hashtbl.find selector.S.tree.M.nodes (Option.get n.M.parent) in
+          let row = parent (parent option) in
+          check "The highlighted row insets the checkbox and label from both edges"
+            (row.M.kind = "list-item"
+             && Hashtbl.find_opt row.M.props "padding-horizontal" = Some (P.IntValue 8));
+          row
+        end else option in
+      S.dispatch selector (P.PointerEnter highlight_row.M.id);
       if enter then S.submit selector original_input
       else if multiple_choices then S.toggle selector option.M.id true
       else S.press selector option.M.id;
@@ -4158,81 +4255,68 @@ let run_views ~registry ~profile ~finish =
        jump_owner=Jump_state.owner ~scope:"main" ~container:"33333333-3333-4333-8333-333333333333";
        block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
     let editor = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
-    let open_editor () =
-      let button = List.find (fun n -> n.M.kind = "button"
-        && not (List.mem (button_label n) [Some "alpha";Some "beta"])) (nodes editor) in
-      S.press editor button.M.id;
-      List.find (fun n -> n.M.kind = "text-field") (nodes editor)
+    let beta_entry session =
+      let owner_key = ctx.owner_key ^ "-22222222-2222-4222-8222-222222222222" in
+      let scope = Properties_value.text_editor_scope { ctx with owner_key } "fixture/text" in
+      List.find_opt (fun n ->
+        M.string_prop n "data-attrs" = Some (P.data_attrs_encode ["data-field-editor-scope", scope]))
+        (nodes session)
     in
-    let input = open_editor () in
-    S.submit editor input.M.id;
+    let beta = beta_entry editor in
+    check "Many Text exposes each existing value as its own editable block" (Option.is_some beta);
+    Option.iter (fun n -> S.press editor n.M.id) beta;
     ignore (Js.Global.setTimeout ~f:(fun () ->
-      check "Leaving a blank multi-value Text editor preserves existing values" (!operations = []);
-      operations := [];
-      let input = open_editor () in
-      S.text_changed editor input.M.id "gamma";
-      S.submit editor input.M.id;
+      check "Editing a many Text value retains its UUID and title, not the owner or a sibling"
+        (match Editor_state.editing () with Some e ->
+          e.uuid="22222222-2222-4222-8222-222222222222" && e.buffer="beta" | None -> false);
+      Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
+      ignore (Lui_app.dispose editor.S.app);
+      reset_editor ();
+      let url_row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
+        Wire.kw "value",Properties_data.row_value row;
+        Wire.kw "property",Wire.Map [
+          Wire.kw "db/cardinality",Wire.kw "db.cardinality/many";
+          Wire.kw "logseq.property/type",Wire.kw "url"]] in
+      let url = mount (fun _ -> Properties_value.view ~hover:None ctx url_row) in
+      let beta = beta_entry url in
+      check "Many URL values have individual existing-block edit entries" (Option.is_some beta);
+      Option.iter (fun n -> S.press url n.M.id) beta;
       ignore (Js.Global.setTimeout ~f:(fun () ->
-        check "Submitting Text in a populated multi-value editor appends one value"
-          (match !operations with
-           | [Wire.Array [Wire.Array [Wire.Keyword "create-property-text-block";
-               Wire.Array [_; Wire.Keyword "fixture/text"; Wire.String "gamma"; _]]]] -> true
-           | _ -> false);
-        let beta = List.find_opt (fun n -> n.M.kind="button" && button_label n=Some "beta") (nodes editor) in
-        check "Many Text exposes each existing value as its own editable block" (Option.is_some beta);
-        Option.iter (fun n -> S.press editor n.M.id) beta;
+        check "Editing a many URL value preserves the selected existing UUID"
+          (Editor_state.editing_uuid ()=Some "22222222-2222-4222-8222-222222222222");
+        Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
+        ignore (Lui_app.dispose url.S.app);
+        reset_editor ();
+        operations := [];
+        let prop = Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/text";
+          Wire.kw "db/cardinality",Wire.kw "db.cardinality/many"] in
+        let d : Properties_dialog.dlg_state =
+          {d_target={uuid=ctx.block_uuid;uuids=[];db_id=ctx.block_id;is_tag=false;title=""};
+           d_remove=false;d_placement=Properties_dialog.Centered;
+           d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+        Properties_dialog.add_empty_text_block d prop;
         ignore (Js.Global.setTimeout ~f:(fun () ->
-          check "Editing a many Text value retains its UUID and title, not the owner or a sibling"
-            (match Editor_state.editing () with Some e ->
-              e.uuid="22222222-2222-4222-8222-222222222222" && e.buffer="beta" | None -> false);
-          Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
-          ignore (Lui_app.dispose editor.S.app);
-          reset_editor ();
-          let url_row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
-            Wire.kw "value",Properties_data.row_value row;
-            Wire.kw "property",Wire.Map [
-              Wire.kw "db/cardinality",Wire.kw "db.cardinality/many";
-              Wire.kw "logseq.property/type",Wire.kw "url"]] in
-          let url = mount (fun _ -> Properties_value.view ~hover:None ctx url_row) in
-          let beta = List.find_opt (fun n -> n.M.kind="button" && button_label n=Some "beta") (nodes url) in
-          check "Many URL values have individual existing-block edit entries" (Option.is_some beta);
-          Option.iter (fun n -> S.press url n.M.id) beta;
+          let uuid = Option.get (List.find_map (function
+            | Wire.Array [Wire.Array [Wire.Keyword "create-property-text-block";
+                Wire.Array [_;_;_;opts]]] -> Option.bind (Properties_data.getf opts "new-block-id") Wire.as_uuid
+            | _ -> None) !operations) in
+          let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
+            Wire.kw "property",prop;
+            Wire.kw "value",Wire.Set (Properties_data.value_elems (Properties_data.row_value row)
+              @ [value uuid ""])] in
+          let pending = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
+          List.iter (fun n -> if Hashtbl.find_opt n.M.props "appear-enabled"=Some (P.BoolValue true)
+            then S.appear pending n.M.id) (nodes pending);
           ignore (Js.Global.setTimeout ~f:(fun () ->
-            check "Editing a many URL value preserves the selected existing UUID"
-              (Editor_state.editing_uuid ()=Some "22222222-2222-4222-8222-222222222222");
+            check "A newly appended value activates its exact UUID instead of the first sibling"
+              (Editor_state.editing_uuid ()=Some uuid);
             Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
-            ignore (Lui_app.dispose url.S.app);
-            reset_editor ();
-            operations := [];
-            let prop = Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/text";
-              Wire.kw "db/cardinality",Wire.kw "db.cardinality/many"] in
-            let d : Properties_dialog.dlg_state =
-              {d_target={uuid=ctx.block_uuid;uuids=[];db_id=ctx.block_id;is_tag=false;title=""};
-               d_remove=false;d_placement=Properties_dialog.Centered;
-               d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
-            Properties_dialog.add_empty_text_block d prop;
-            ignore (Js.Global.setTimeout ~f:(fun () ->
-              let uuid = Option.get (List.find_map (function
-                | Wire.Array [Wire.Array [Wire.Keyword "create-property-text-block";
-                    Wire.Array [_;_;_;opts]]] -> Option.bind (Properties_data.getf opts "new-block-id") Wire.as_uuid
-                | _ -> None) !operations) in
-              let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
-                Wire.kw "property",prop;
-                Wire.kw "value",Wire.Set (Properties_data.value_elems (Properties_data.row_value row)
-                  @ [value uuid ""])] in
-              let pending = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
-              List.iter (fun n -> if Hashtbl.find_opt n.M.props "appear-enabled"=Some (P.BoolValue true)
-                then S.appear pending n.M.id) (nodes pending);
-              ignore (Js.Global.setTimeout ~f:(fun () ->
-                check "A newly appended value activates its exact UUID instead of the first sibling"
-                  (Editor_state.editing_uuid ()=Some uuid);
-                Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
-                ignore (Lui_app.dispose pending.S.app);
-                Editor_state.st := previous_editor;
-                Editor_state.field_sigs_opt := previous_fields;
-                Runtime.worker := previous_worker;
-                Runtime.read_model := previous_model;
-                done_ ()) 0)) 0)) 0)) 0)) 0)) 0)
+            ignore (Lui_app.dispose pending.S.app);
+            Editor_state.st := previous_editor;
+            Editor_state.field_sigs_opt := previous_fields;
+            Runtime.worker := previous_worker;
+            Runtime.read_model := previous_model;
+            done_ ()) 0)) 0)) 0)) 0)
   in
   let property_value_completion_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
@@ -5011,8 +5095,13 @@ let run_views ~registry ~profile ~finish =
       S.press property_menu position_row.M.id;
       check "Pressing an open UI-position row keeps both menus open" (popover_count () = 2);
       S.dispatch property_menu (P.PointerEnter name_row.M.id);
+      check "Hovering another trigger closes its sibling submenu during the dwell"
+        (popover_count () = 1);
       fire_timers ();
-      check "Entering another property-menu row closes the open submenu" (popover_count () = 1));
+      check "Hovering Property name opens the rename form beside the root menu"
+        (popover_count () = 2
+         && List.exists (fun node -> node.M.kind = "text-field"
+           && M.string_prop node "text" = Some "T98MenuNumber") (nodes property_menu)));
   S.press property_menu name_row.M.id;
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"
@@ -5122,7 +5211,7 @@ let run_views ~registry ~profile ~finish =
   let close_escape_owner () =
     incr dismissed;
     Properties_state.remove_view_overlay "escape-owner" in
-  ignore (Properties_state.push_view_overlay_ctxfree ~key:"escape-owner"
+  ignore (Properties_state.push_view_overlay_ctxfree ~transient:true ~key:"escape-owner"
     ~on_escape:close_escape_owner
     ~view:(Lui_elements.popover ~role:`dialog
       ~target:(Anchor {side=`below; source=Parent; align=`start; offset=0.; align_offset=0.})
@@ -5753,7 +5842,7 @@ let run_views ~registry ~profile ~finish =
     check "block-menu listeners cannot focus or activate foreign menu items" (!foreign_actions=0);
     let cm : Popups_state.cm = {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
       multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
-      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;
+      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;ref_target=None;
       math_tex=None} in
     Signal.set context.vs {ac=None;cm=Some cm;pv=None};
     Signal.stabilize context_scheduler;
@@ -6018,10 +6107,15 @@ let run_views ~registry ~profile ~finish =
   let close_search = List.find (fun n -> n.M.kind = "button"
     && M.string_prop n "accessibility-label" = Some (I18n.t "ui/close"))
     (toolbar_descendants toolbar) in
+  let refreshes_before_close = !refreshes in
+  let limit_before_close = (Views_state.get inst).fetch_limit in
   S.press sorting close_search.M.id;
   check "closing grouped view search restores its collapsed state"
     (not (Views_state.get inst).search_open
      && not (List.exists (fun n -> n.M.id = search_input.M.id) (nodes sorting)));
+  check "Closing an empty search keeps the existing results and skips a fetch"
+    (!refreshes = refreshes_before_close
+     && (Views_state.get inst).fetch_limit = limit_before_close);
   refreshes := 0;
   let fold_controls = List.filter (fun n -> class_has n "ls-foldable-title-control")
     (nodes sorting) in

@@ -252,6 +252,9 @@ module Host_media = struct
   let remote_macos_media state =
     state.http_video || cleartext_macos_audio ~is_video:state.is_video state.source
 
+  let local_macos_audio state =
+    not state.is_video && local_macos_source state.source
+
   let open_windows_player id state =
     match Asset_dom.windows_media_path state.source with
     | None ->
@@ -294,19 +297,28 @@ module Host_media = struct
   let open_posix_player id state =
     let local_macos = local_macos_source state.source in
     let remote_macos = remote_macos_media state in
+    let local_macos_audio = local_macos_audio state in
     let open_backend () =
       try
         state.handle <- media_open state.source state.is_video;
-        state.awaiting_metadata <- remote_macos && not state.http_video
+        state.awaiting_metadata <- local_macos_audio || (remote_macos && not state.http_video)
       with Failure message | Invalid_argument message ->
         state.handle <- -1;
         state.error <-
-          if remote_macos then begin
+          if remote_macos || local_macos_audio then begin
             media_log "media open error id=%d: %s" id message;
             I18n.t "asset/media-open-error"
           end else message
     in
-    if remote_macos then open_backend ()
+    if local_macos_audio then begin
+      let path = media_file_path state.source in
+      match Unix.stat path with
+      | stat when stat.Unix.st_kind = Unix.S_REG -> open_backend ()
+      | exception Unix.Unix_error ((Unix.ENOENT | Unix.ENOTDIR), _, _) ->
+          state.error <- I18n.t "asset/media-file-missing"
+      | _ | exception Unix.Unix_error _ ->
+          state.error <- I18n.t "asset/media-open-error"
+    end else if remote_macos then open_backend ()
     else begin
       let media_path = media_file_path state.source in
       let native_player =
@@ -645,7 +657,7 @@ module Host_media = struct
              if backend_error = "" then schedule_audio_output_check state start
              else state.audio_output_check <- None
            | _ -> ());
-          if remote_macos_media state then begin
+          if remote_macos_media state || local_macos_audio state then begin
             if backend_error <> "" && state.error = "" then begin
               media_log "media backend error: %s" backend_error;
               state.error <- I18n.t "asset/media-open-error";
@@ -838,7 +850,7 @@ module Host_media = struct
     cancel_audio_output_check state;
     media_log "media seek ratio=%f pos=%d src=%s" ratio state.position_ms state.source;
     if state.handle = -3
-       || (remote_macos_media state && state.duration_ms = 0)
+       || (state.awaiting_metadata && state.duration_ms = 0)
     then state.pending_seek_ratio <- Some ratio
     else (match state.audio_player, state.video_player with
      | Some player, None ->
@@ -863,7 +875,7 @@ module Host_media = struct
          state.playing <- media_playing state.handle
        end
 
-  let check_http_audio_output state =
+  let check_audio_output state =
     let position, duration = media_position state.handle in
     (* A Play attempt at the end seeks back to zero before playing. *)
     let start = if duration > 0 && position >= duration then 0 else position in
@@ -882,9 +894,10 @@ module Host_media = struct
     cancel_audio_output_check state;
     let playing = not state.playing in
     if playing && state.handle >= 0
-       && cleartext_macos_audio ~is_video:state.is_video state.source
+       && (local_macos_audio state
+           || cleartext_macos_audio ~is_video:state.is_video state.source)
        && missing_audio_output ()
-    then check_http_audio_output state;
+    then check_audio_output state;
     set_playing state playing;
     state.refresh_until <- Unix.gettimeofday () +. 2.
 
@@ -1400,6 +1413,17 @@ let () =
    else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
   |> List.filter Sys.file_exists
   |> Host_platform.register_font_directories;
+  Platform.text_width_hook := (fun ~font_family ~font_size labels ->
+    let size =
+      Option.bind (Theme_vars.resolve_value font_size) Text_engine.parse_len
+      |> Option.value ~default:16. in
+    let families =
+      match Theme_vars.resolve_value font_family with
+      | Some family -> String.split_on_char ',' family |> List.map String.trim
+      | None -> ["Inter"] in
+    let font = Host_platform.Text.create ~families ~weight:400 ~size () in
+    Some (List.fold_left (fun width label ->
+      max width (fst (Host_platform.Text.measure font label))) 0. labels));
   (* Portable theme generations register their font assets per file while
      active; the package store owns the lifecycle, the platform owns the
      font system. *)
@@ -2092,6 +2116,14 @@ let () =
         else if Lui_paint.popup_kind kind then false
         else clipped_before_scroll parent
   in
+  let retained_scroll = ref None in
+  let rec retain_scroll_position store id =
+    match Lui_store.parent store id with
+    | Some parent when Ui.scrollable store parent && Ui.scroll_offset ui parent > 0. ->
+        retained_scroll := Some (parent, Lui_store.layout_rev store)
+    | Some parent -> retain_scroll_position store parent
+    | None -> ()
+  in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
@@ -2110,7 +2142,21 @@ let () =
            | None -> Some y)
       | _ -> Some y
     in
-    Option.iter (Ui.set_scroll_cap ui id) cap_y;
+    Option.iter (fun cap ->
+      let cap = match !retained_scroll with
+        | Some (scroll, before) when id = scroll ->
+            (* A fold near the bottom must not pull the viewport up to
+               the new end. The extra range shrinks as the user scrolls
+               back and disappears once the content covers the offset. *)
+            let offset = Ui.scroll_offset ui id in
+            if offset > cap +. 0.5 then offset
+            else begin
+              if Lui_store.layout_rev (store_of ()) <> before || offset = 0. then
+                retained_scroll := None;
+              cap
+            end
+        | _ -> cap in
+      Ui.set_scroll_cap ui id cap) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -3629,6 +3675,10 @@ let () =
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
       in
       let node = Lui_protocol.event_node ev in
+      (match ev with
+       | Press _ when Lui_query.data_attr store node "data-retain-scroll-position" = Some "true" ->
+           retain_scroll_position store node
+       | _ -> ());
       (match Lui_store.string_prop store node "style-class" with
        | Some c -> dbg "dispatch %s node=%d class=%s" name node c
        | None -> dbg "dispatch %s node=%d" name node);
@@ -5481,10 +5531,24 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
+  let dropped_files = ref [] in
   let drain_events ~open_link_block_menu () =
     let handle_event ~injected e =
         component_input := false;
         let event = Sdl.Event.value e in
+        if event.window_id = Sdl.get_window_id !win then
+          (match event.kind with
+           | Sdl.Event.Drop_begin -> dropped_files := []
+           | Sdl.Event.Drop_file path -> dropped_files := path :: !dropped_files
+           | Sdl.Event.Drop_complete ->
+               let paths = List.rev !dropped_files in
+               dropped_files := [];
+               if paths <> [] then
+                 Native_embed.enqueue_platform_event "file-drop"
+                   (Js.Json.JObject
+                     [ "paths", Js.Json.JArray
+                         (Array.of_list (List.map (fun path -> Js.Json.JString path) paths)) ])
+           | _ -> ());
         (match event.kind with
          | Sdl.Event.User code when code = Bridge.wakeup_event_code ->
              Bridge.note_wakeup_event_consumed ()
@@ -6835,6 +6899,11 @@ let () =
         Some input_reply
     | Type text ->
         enqueue (Text_input text);
+        Some input_reply
+    | Drop_files paths ->
+        enqueue Drop_begin;
+        List.iter (fun path -> enqueue (Drop_file path)) paths;
+        enqueue Drop_complete;
         Some input_reply
     | Keypress (name, modifiers) ->
         let module Scancode = Sdl3.Categories.Keyboard.Scancode in

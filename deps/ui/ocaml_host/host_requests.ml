@@ -1926,7 +1926,7 @@ let open_linux_picked_file path =
 external clipboard_write_png_call : string -> bool
   = "logseq_native_clipboard_write_png"
 
-external clipboard_write_blocks_sdl : string -> string -> string -> bool -> bool
+external clipboard_write_blocks_sdl : string -> string -> string -> bool -> bool -> bool
   = "logseq_native_clipboard_write_blocks_sdl"
 
 let clipboard_write payload =
@@ -1942,6 +1942,8 @@ let clipboard_write payload =
         let id = string_field "request-id" in
         (match keys with
          | ["request-id";"text"] -> id,`Text (string_field "text")
+         | ["html";"request-id";"text"] ->
+             id,`Rich_text (string_field "text", string_field "html")
          | ["html";"logseq";"request-id";"text"]
          | ["html";"logseq";"request-id";"require-rich";"text"] ->
              let require_rich = match List.assoc_opt "require-rich" fields with
@@ -1968,11 +1970,19 @@ let clipboard_write payload =
     match content with
     | `Png data -> clipboard_write_png_call data
     | `Text text -> Lui_shell.clipboard_write text
+    | `Rich_text (text, html) ->
+        if wayland then
+          String.is_valid_utf_8 text && not (String.contains text '\000')
+          && String.is_valid_utf_8 html
+          && clipboard_write_blocks_sdl text html "" false false
+        else
+          Lui_shell.clipboard_write_formats
+            ["text/plain", text; "text/html", html]
     | `Blocks (text, html, logseq, require_rich) ->
         if wayland then
           String.is_valid_utf_8 text && not (String.contains text '\000')
           && String.is_valid_utf_8 html && String.is_valid_utf_8 logseq
-          && clipboard_write_blocks_sdl text html logseq require_rich
+          && clipboard_write_blocks_sdl text html logseq require_rich true
         else
           Lui_shell.clipboard_write_formats
             ["text/plain", text; "text/html", html; "application/logseq", logseq] in

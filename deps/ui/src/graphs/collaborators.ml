@@ -134,15 +134,24 @@ let leave_graph ~uuid : bool Js.Promise.t =
 let uuid_color uuid =
   let h = ref 0 in
   String.iter (fun c -> h := (!h * 31 + Char.code c) land 0xffffff) uuid;
-  Printf.sprintf "hsl(%d,60%%,70%%)" (!h mod 360)
+  Printf.sprintf "hsla(%d,60%%,70%%,0.314)" (!h mod 360)
 
 (* cljs initials: 2 leading graphemes for latin/number-leading names,
    else 1 — covers the account names we render *)
 let initials name =
   let s = String.trim name in
   if s = "" then ""
-  else if String.length s >= 2 then String.uppercase_ascii (String.sub s 0 2)
-  else String.uppercase_ascii s
+  else
+    let first = String.get_utf_8_uchar s 0 in
+    let width = Uchar.utf_decode_length first in
+    let latin_or_digit = match s.[0] with
+      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true
+      | _ -> false in
+    let width =
+      if latin_or_digit && width < String.length s then
+        width + Uchar.utf_decode_length (String.get_utf_8_uchar s width)
+      else width in
+    String.uppercase_ascii (String.sub s 0 width)
 
 (* cljs email-util defaults to masking unless the graph opts out. *)
 let mask_emails config =
@@ -159,9 +168,11 @@ let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
       | None -> ""
       | Some email -> if mask_emails m.graph_config then Page_menu.mask_email email else email)
       ms usig)
-    (Lui_elements.avatar ~key:u.ru_uuid ~width:20 ~height:20
-     ~background:(uuid_color u.ru_uuid)
-     ~text:(reactive (fun u -> initials u.Model.ru_name) usig) [])
+    (Ui_components.with_props [Ui_components.Prop.font_size "11px";
+                               Ui_components.Prop.font_weight 600]
+       (Lui_elements.avatar ~key:u.ru_uuid ~width:20 ~height:20
+          ~background:(uuid_color u.ru_uuid)
+          ~text:(reactive (fun u -> initials u.Model.ru_name) usig) []))
 
 (* ---------- members panel (dialog body) ---------- *)
 
@@ -376,12 +387,12 @@ let widget (ms : Model.t Signal.signal) : t =
          && model.Model.repo <> None
          && (resolved = model.Model.repo || model.Model.rtc <> None)
       then row ~key:"collab" ~gap:4 ~cross:`center
-       [ Ui_components.icon_button ~variant:`ghost ~key:"collab-btn" ~size:`icon
+       [ Ui_components.button ~variant:`ghost ~key:"collab-btn" ~size:`sm ~text:""
            ~style_class:"ui__button as-ghost"
-           ~icon:(`app "user-plus")
-           ~label:"rtc collaborators"
+           ~width:32 ~height:32 ~padding:0 ~main:`center ~cross:`center
+           ~label:(T.t "collaboration/invite")
            ~on_press:(fun _ -> Dialogs_state.open_ "rtc-collaborators")
-           []
+           [Icons.raw ~size:18. "user-plus"]
        ; keyed
            ~source:(reactive (fun (model : Model.t) ->
              match model.rtc with

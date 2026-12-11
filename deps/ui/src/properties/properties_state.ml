@@ -101,6 +101,7 @@ type view_overlay =
   { vo_key : string
   ; vo_view : Lui_elements.t
   ; vo_on_escape : unit -> unit
+  ; vo_transient : bool
   }
 
 (* signal state is created lazily with the mounting context's scheduler —
@@ -118,12 +119,12 @@ let view_overlays_state_of (context : Lui_ui.ui_context) =
 
 let view_overlays (context : Lui_ui.ui_context) =
   (Signal.value (view_overlays_state_of context))
-let push_view_overlay context ~key ~view ~on_escape =
+let push_view_overlay ?(transient = false) context ~key ~view ~on_escape =
   incr overlay_generation;
   let s = view_overlays_state_of context in
   let cur = Runtime.signal_get s in
   let cur = List.filter (fun o -> o.vo_key <> key) cur in
-  Signal.set s (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape } ])
+  Signal.set s (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape; vo_transient = transient } ])
 
 let pop_view_overlay context =
   incr overlay_generation;
@@ -147,6 +148,20 @@ let close_all_view_overlays () =
   | Some s -> Runtime.signal_set s []
   | None -> ()
 
+let close_transient_view_overlays () =
+  (* Dismiss anchored pickers and invalidate any pending anchor measurements. *)
+  incr overlay_generation;
+  Option.iter (fun state ->
+    let overlays = Runtime.signal_get state in
+    let retained = List.filter (fun overlay -> not overlay.vo_transient) overlays in
+    if List.length retained <> List.length overlays then Signal.set state retained)
+    !view_overlays_state
+
+let view_overlay_open_key key =
+  Option.fold ~none:false ~some:(fun overlays ->
+    List.exists (fun overlay -> overlay.vo_key = key) (Runtime.signal_get overlays))
+    !view_overlays_state
+
 let view_overlay_open () =
   match !view_overlays_state with
   | Some s -> Runtime.signal_get s <> []
@@ -155,14 +170,14 @@ let view_overlay_open () =
 (* context-free push/remove for imperative openers (click handlers have
    no ui_context): the state exists once the .cp__overlays chrome has
    mounted, which always precedes the first user interaction *)
-let push_view_overlay_ctxfree ~key ~view ~on_escape =
+let push_view_overlay_ctxfree ~transient ~key ~view ~on_escape =
   incr overlay_generation;
   match !view_overlays_state with
   | Some s ->
       let cur = Runtime.signal_get s in
       let cur = List.filter (fun o -> o.vo_key <> key) cur in
       Runtime.signal_set s
-        (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape } ]);
+        (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape; vo_transient = transient } ]);
       true
   | None -> false
 
@@ -427,6 +442,19 @@ let area_data_of_block_wire block_w : area_data =
 let prime_empty_block_areas uuids =
   List.iter (fun uuid -> prime_area ("block:" ^ uuid) empty_area_data) uuids
 
+let block_needs_area (block : Model.block) =
+  block.block_db_collapsable || block.block_tag_ids <> [] || block.block_has_reactions
+
+let block_area_primed uuid = Option.is_some (primed_area ("block:" ^ uuid))
+
+let await_block_area uuid =
+  let repo = Runtime.repo () in
+  let show_hidden = show_empty_enabled uuid in
+  let* wire = D.block_render_data ~show_hidden uuid in
+  if Runtime.repo () = repo && show_empty_enabled uuid = show_hidden then
+    prime_area ("block:" ^ uuid) (area_data_of_block_wire wire);
+  Js.Promise.resolve ()
+
 (* pre-mount priming for the load pipeline: one batched get-blocks
    render-data call for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)
@@ -449,6 +477,21 @@ let prime_block_areas ~current uuids : unit Js.Promise.t =
           | _ -> ())
         pairs;
       Js.Promise.resolve ()
+
+let prime_block_tree_areas ~current blocks =
+  let rec collect (plain, rich) (block : Model.block) =
+    let plain, rich = match block.block_uuid with
+      | Some uuid when block_needs_area block -> plain, uuid :: rich
+      | Some uuid -> uuid :: plain, rich
+      | None -> plain, rich in
+    if block.block_default_collapsed then plain, rich
+    else List.fold_left collect (plain, rich) block.block_children in
+  let plain, rich = List.fold_left collect ([], []) blocks in
+  if current () then begin
+    List.iter (fun uuid ->
+      if not (block_area_primed uuid) then prime_area ("block:" ^ uuid) empty_area_data) plain;
+    prime_block_areas ~current rich
+  end else Js.Promise.resolve ()
 
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
