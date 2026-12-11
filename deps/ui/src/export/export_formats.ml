@@ -626,6 +626,219 @@ let normalize_macro_arguments arguments =
   end
   else arguments
 
+let split_words s =
+  String.split_on_char ' ' s |> List.filter (fun part -> part <> "")
+
+let digit_string s =
+  s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s
+
+let parse_date_token token =
+  match String.split_on_char '-' token with
+  | [ year; month; day ]
+    when digit_string year && digit_string month && digit_string day ->
+      Some (int_of_string year, int_of_string month, int_of_string day)
+  | _ -> None
+
+let parse_time_token token =
+  match String.split_on_char ':' token with
+  | [ hour; minute ] when digit_string hour && digit_string minute ->
+      Some (int_of_string hour, int_of_string minute)
+  | _ -> None
+
+let normalize_timestamp_body body =
+  match split_words body with
+  | date_token :: wday :: rest -> (
+      match parse_date_token date_token with
+      | Some (year, month, day) -> (
+          let time, repetition =
+            match rest with
+            | time_token :: repetition when String.contains time_token ':' ->
+                (parse_time_token time_token, repetition)
+            | _ -> (None, rest)
+          in
+          match time, rest with
+          | None, time_token :: _ when String.contains time_token ':' -> None
+          | _ ->
+              let time =
+                match time with
+                | Some (hour, minute) -> Printf.sprintf " %02d:%02d" hour minute
+                | None -> ""
+              in
+              let repetition =
+                match repetition with
+                | [] -> ""
+                | parts -> " " ^ String.concat " " parts
+              in
+              Some
+                (Printf.sprintf "%d-%02d-%02d %s%s%s" year month day wday
+                   time repetition))
+      | None -> None)
+  | _ -> None
+
+let find_char_from s ch start =
+  let n = String.length s in
+  let rec go i =
+    if i >= n then -1
+    else if s.[i] = ch then i
+    else go (i + 1)
+  in
+  go start
+
+let rec timestamp_at s i =
+  let n = String.length s in
+  if i < n && (s.[i] = '<' || s.[i] = '[') then begin
+    let close_char = if s.[i] = '<' then '>' else ']' in
+    let close = find_char_from s close_char (i + 1) in
+    if close > i + 1 then
+      let body = String.sub s (i + 1) (close - i - 1) in
+      match normalize_timestamp_body body with
+      | Some normalized ->
+          let rendered =
+            (if s.[i] = '<' then "<" ^ normalized ^ ">"
+             else "[" ^ normalized ^ "]")
+          in
+          let close_next = close + 1 in
+          if
+            close_next + 2 < n
+            && String.sub s close_next 2 = "--"
+            && (s.[close_next + 2] = '<' || s.[close_next + 2] = '[')
+          then
+            match timestamp_at s (close_next + 2) with
+            | Some (stop_text, stop_end) ->
+                Some (rendered ^ "--" ^ stop_text, stop_end)
+            | None -> Some (rendered, close_next)
+          else Some (rendered, close_next)
+      | None -> None
+    else None
+  end
+  else None
+
+let prefixed_timestamp_at s i =
+  let prefixes = [ "SCHEDULED: "; "DEADLINE: "; "CLOSED: "; "CLOCK: " ] in
+  let rec choose = function
+    | [] -> None
+    | prefix :: rest ->
+        let len = String.length prefix in
+        if
+          i + len <= String.length s
+          && String.sub s i len = prefix
+        then
+          match timestamp_at s (i + len) with
+          | Some (timestamp, stop) -> Some (prefix ^ timestamp, stop)
+          | None -> choose rest
+        else choose rest
+  in
+  choose prefixes
+
+let angle_quick_link inner =
+  let len = String.length inner in
+  let colon = String.index_opt inner ':' in
+  match colon with
+  | None -> None
+  | Some colon ->
+      let is_scheme_first c =
+        (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9')
+      in
+      let is_scheme_char c = is_scheme_first c || List.mem c [ '+'; '-'; '.' ] in
+      let valid_scheme =
+        colon > 0 && is_scheme_first inner.[0]
+        &&
+        let rec scan j =
+          if j = colon then true
+          else is_scheme_char inner.[j] && scan (j + 1)
+        in
+        scan 1
+      in
+      if not valid_scheme then None
+      else begin
+        let protocol = String.sub inner 0 colon in
+        let after = String.sub inner (colon + 1) (len - colon - 1) in
+        let link =
+          if String.length after >= 2 && String.sub after 0 2 = "//" then
+            String.sub after 2 (String.length after - 2)
+          else after
+        in
+        let valid_link =
+          link <> ""
+          && String.for_all
+               (fun c -> not (List.mem c [ ' '; '\t'; '\r'; '\n'; '>' ]))
+               link
+        in
+        if valid_link then Some (protocol, link) else None
+      end
+
+let angle_email inner =
+  let at = String.index_opt inner '@' in
+  match at with
+  | Some at when at > 0 && at + 1 < String.length inner ->
+      let valid_part part extra =
+        part <> ""
+        && String.for_all
+             (fun c ->
+               not
+                 (List.mem c
+                    ([ '<'; '>'; '@'; ','; ' '; '\r'; '\n'; '\t' ] @ extra)))
+             part
+      in
+      let local_part = String.sub inner 0 at in
+      let domain =
+        String.sub inner (at + 1) (String.length inner - at - 1)
+      in
+      if valid_part local_part [] && valid_part domain [ '\''; '\"' ] then
+        Some inner
+      else None
+  | _ -> None
+
+let known_html_tags =
+  String.split_on_char '|'
+    "a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|dd|del|dfn|div|dl|dt|em|embed|fieldset|figcaption|figure|footer|form|h1|h2|h3|h4|h5|h6|head|header|hr|html|i|iframe|img|input|ins|kbd|keygen|label|legend|li|link|main|map|mark|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|param|pre|progress|q|rb|rp|rt|rtc|ruby|s|samp|script|section|select|small|source|span|strong|style|sub|sup|table|tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|details|summary|wbr"
+
+let raw_html_pair_at s i =
+  let n = String.length s in
+  if
+    i + 2 < n && s.[i] = '<'
+    && ((s.[i + 1] >= 'a' && s.[i + 1] <= 'z')
+        || (s.[i + 1] >= 'A' && s.[i + 1] <= 'Z'))
+  then begin
+    let rec tag_end j =
+      if j < n && s.[j] <> ' ' && s.[j] <> '\t' && s.[j] <> '>' then
+        tag_end (j + 1)
+      else j
+    in
+    let stop = tag_end (i + 1) in
+    let tag = String.sub s (i + 1) (stop - i - 1) in
+    if List.mem (String.lowercase_ascii tag) known_html_tags then begin
+      let open_close = find_char_from s '>' stop in
+      if
+        open_close >= stop
+        && s.[open_close - 1] <> '/'
+      then begin
+        let close_tag = "</" ^ String.lowercase_ascii tag ^ ">" in
+        let lower = String.lowercase_ascii s in
+        let close_len = String.length close_tag in
+        let matches_close j =
+          let rec scan k =
+            k = close_len
+            || (lower.[j + k] = close_tag.[k] && scan (k + 1))
+          in
+          scan 0
+        in
+        let rec find_close j =
+          if j + close_len > n then -1
+          else if matches_close j then j
+          else find_close (j + 1)
+        in
+        let close_start = find_close (open_close + 1) in
+        if close_start >= 0 then Some (close_start + close_len) else None
+      end
+      else None
+    end
+    else None
+  end
+  else None
+
 (* Inline markdown-subset -> html, on already-escaped text — bold,
    italic, strike, mark, ins, code, links, page refs, tags, sub/sup,
    latex spans. Approximates cljs export-helper's mldoc inline walk. *)
@@ -760,6 +973,52 @@ let rec inline_html s =
           true
         end
         else if has "`" i then raw_tag "`" "`" "<code>" "</code>"
+        else if s.[i] = '<' && not (escaped s i) then begin
+          let close = find_char_from s '>' (i + 1) in
+          if close > i + 1 then begin
+            let inner = String.sub s (i + 1) (close - i - 1) in
+            match angle_quick_link inner with
+            | Some (protocol, link) ->
+                Buffer.add_string b "<a href=\"";
+                esc_attr b (protocol ^ "://" ^ link);
+                Buffer.add_string b "\">";
+                Buffer.add_string b inner;
+                Buffer.add_string b "</a>";
+                continue (close + 1);
+                true
+            | None -> (
+                match timestamp_at s i with
+                | Some (timestamp, stop) ->
+                    Buffer.add_string b "<span>";
+                    Buffer.add_string b timestamp;
+                    Buffer.add_string b "</span>";
+                    continue stop;
+                    true
+                | None -> (
+                    match raw_html_pair_at s i with
+                    | Some stop ->
+                        continue stop;
+                        true
+                    | None -> (
+                        match angle_email inner with
+                        | Some email ->
+                            esc email;
+                            continue (close + 1);
+                            true
+                        | None -> false)))
+          end
+          else false
+        end
+        else if (
+          match prefixed_timestamp_at s i with
+          | Some (timestamp, stop) ->
+              Buffer.add_string b "<span>";
+              Buffer.add_string b timestamp;
+              Buffer.add_string b "</span>";
+              continue stop;
+              true
+          | None -> false)
+        then true
         else if emphasis_open "**" i then nested_tag "**" "**" "<b>" "</b>"
         else if emphasis_open "__" i then nested_tag "__" "__" "<b>" "</b>"
         else if emphasis_open "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
@@ -802,21 +1061,29 @@ let rec inline_html s =
           else false
         end
         else if s.[i] = '[' then begin
-          let j = find_from "](" (i + 1) in
-          if j > i + 1 then begin
-            let k = find_from ")" (j + 2) in
-            if k > j + 2 then begin
-              Buffer.add_string b "<a href=\"";
-              esc_attr b (String.sub s (j + 2) (k - j - 2));
-              Buffer.add_string b "\">";
-              esc (String.sub s (i + 1) (j - i - 1));
-              Buffer.add_string b "</a>";
-              continue (k + 1);
+          match timestamp_at s i with
+          | Some (timestamp, stop) ->
+              Buffer.add_string b "<span>";
+              Buffer.add_string b timestamp;
+              Buffer.add_string b "</span>";
+              continue stop;
               true
-            end
-            else false
-          end
-          else false
+          | None ->
+              let j = find_from "](" (i + 1) in
+              if j > i + 1 then begin
+                let k = find_from ")" (j + 2) in
+                if k > j + 2 then begin
+                  Buffer.add_string b "<a href=\"";
+                  esc_attr b (String.sub s (j + 2) (k - j - 2));
+                  Buffer.add_string b "\">";
+                  esc (String.sub s (i + 1) (j - i - 1));
+                  Buffer.add_string b "</a>";
+                  continue (k + 1);
+                  true
+                end
+                else false
+              end
+              else false
         end
         else if has "{{" i then
           wrapped "{{" "}}" (fun inner ->
