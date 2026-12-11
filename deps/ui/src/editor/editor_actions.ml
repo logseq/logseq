@@ -68,6 +68,25 @@ let caret_of uuid =
 let needs_measured_overlay model =
   not (Ui_services.env_paints_caret ()) || Edit_model.has_selection model
 
+let refresh_editor_frame ?(waiting = false) ?(flush = true) uuid model frame =
+  let needs_overlay = needs_measured_overlay model in
+  let measured =
+    if waiting || not needs_overlay then Edit_input.empty_frame
+    else match Editor_sink.conduit uuid with
+      | Some conduit -> Edit_input.measure conduit model
+      | None -> Edit_input.empty_frame
+  in
+  let has_caret = Option.is_some measured.Edit_input.caret in
+  let has_selection =
+    not (Edit_model.has_selection model) || measured.Edit_input.selection <> []
+  in
+  if (waiting || not needs_overlay || has_caret)
+     && measured <> Runtime.signal_get frame then begin
+    Signal.set frame measured;
+    if flush then Runtime.flush ()
+  end;
+  not waiting && (not needs_overlay || (has_caret && has_selection))
+
 (* ordered selection span — collapsed caret gives (c, c) *)
 let sel_span_of (m : Edit_model.t) =
   match m.anchor with
@@ -368,30 +387,7 @@ and refresh_overlay ?frame ?model ?(flush = true) uuid =
   match frame, !S.active_frame, S.editing () with
   | Some fr, Some active, Some e when fr == active && e.S.uuid = uuid ->
       let model = Option.value model ~default:e.S.model in
-      let waiting = initial_click_pending uuid in
-      let host_caret_only = not (needs_measured_overlay model) in
-      let measured =
-        if waiting || host_caret_only then Edit_input.empty_frame
-        else match Editor_sink.conduit uuid with
-          | Some conduit -> Edit_input.measure conduit model
-          | None -> Edit_input.empty_frame
-      in
-      let current =
-        match Signal.state_pending fr with Some v -> v | None -> Signal.get_state fr
-      in
-      let selection_missing =
-        (not host_caret_only)
-        && Edit_model.selection_range model <> None
-        && measured.Edit_input.selection = []
-      in
-      if (waiting || host_caret_only || Option.is_some measured.Edit_input.caret)
-         && measured <> current then begin
-        Signal.update fr (fun _ -> measured);
-        if flush then Runtime.flush ()
-      end;
-      not waiting
-      && (host_caret_only
-          || (Option.is_some measured.Edit_input.caret && not selection_missing))
+      refresh_editor_frame ~waiting:(initial_click_pending uuid) ~flush uuid model fr
   | _ -> false
 
 and set_caret uuid pos =
@@ -3308,7 +3304,7 @@ let () = paste_from_clipboard_hook := paste_from_clipboard
 
 let toggle_collapse_block ~scope ~persist (b : Model.block) =
   match b.Model.block_uuid with
-  | Some uuid when S.children_of b <> [] ->
+  | Some uuid when S.can_fold_block b ->
       if b.Model.block_default_collapsed
          && not (S.is_collapsed_in ~scope uuid)
          && S.effective_collapsed ~scope b
@@ -3336,7 +3332,7 @@ let toggle_collapse ?(scope = "main") uuid =
 
 let set_collapsed ?(scope = "main") uuid collapsed =
   match find_outliner_block ~scope uuid with
-  | Some b when S.children_of b <> [] ->
+  | Some b when S.can_fold_block b ->
       S.set_collapsed ~scope uuid collapsed;
       if not (Ui_services.env_publishing ()) then
         ignore (Ops.apply [ Ops.collapse_expand [ (uuid, collapsed) ] ])

@@ -248,10 +248,9 @@ let store_measurement block_id tbl key value =
   if Hashtbl.find_opt tbl key <> Some value then begin
     Hashtbl.replace tbl key value;
     Host.enqueue (fun () ->
-        match Editor_state.editing () with
-        | Some e when e.Editor_state.uuid = block_id ->
-            ignore (Editor_actions.refresh_overlay block_id)
-        | _ -> ())
+        match Edit_view.standalone_for_block block_id with
+        | Some editor -> editor.refresh_frame ()
+        | None -> ignore (Editor_actions.refresh_overlay block_id))
   end
 
 let note_measurement name (j : Js.Json.t) : unit =
@@ -343,13 +342,18 @@ let request block_id name fields =
 let jnum_v n = Js.Json.JNumber (Float.of_int n)
 
 let request_geometry block_id name arg fields =
-  match Editor_state.editing () with
-  | Some editing when editing.uuid = block_id ->
-      let model = Edit_model.display_model editing.model in
+  let model =
+    match Edit_view.standalone_for_block block_id with
+    | Some editor -> Some (editor.read_model ())
+    | None -> Editor_actions.edit_model block_id
+  in
+  match model with
+  | Some model ->
+      let model = Edit_model.display_model model in
       issue block_id name arg;
       request block_id name (("source", Js.Json.JString model.source) :: fields);
       true
-  | _ -> false
+  | None -> false
 
 let query_caret_rect block_id ~upstream off =
   let fields = [ ("offset", jnum_v off) ] in

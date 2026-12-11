@@ -914,7 +914,7 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
 let prime_queries_hook : (string list -> unit Js.Promise.t) ref =
   ref (fun _ -> Js.Promise.resolve ())
 
-let fetch_page_blocks_for ~current ?(plain = false) ?(prime = true) ?publish_collapsed repo (p : Model.page) =
+let fetch_page_blocks_for ~current ?(plain = false) ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
@@ -952,11 +952,10 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(prime = true) ?publish_col
   (* Plain untagged blocks cannot have own or class-inherited property
      rows. Prime them locally and reserve worker round-trips for blocks
      that can actually carry property chips. *)
-  Properties_state.prime_empty_block_areas plain_uuids;
-  if not prime then Js.Promise.resolve blocks else
+  if current () then Properties_state.prime_empty_block_areas plain_uuids;
   (* Await the batch before publishing so first paint carries positioned
      property chips instead of mounting empty and repainting a frame later. *)
-  let* () = Properties_state.prime_block_areas render_data_uuids in
+  let* () = Properties_state.prime_block_areas ~current render_data_uuids in
   (* query blocks: warm the shared query instances in the same pipeline
      so first paint carries results. Collapsed query blocks are skipped —
      a folded query must not execute at all. *)

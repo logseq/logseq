@@ -872,7 +872,7 @@ let block_right_chips ~scope ~uuid : t =
 
 (* ---------- title actions ---------- *)
 
-let page_key uuid = "page:" ^ uuid
+let page_key = S.page_area_key
 
 (* cljs db-page-title-actions: "Add icon" (always) + "Set property"
    ("Add tag property" on tag pages). The icon picker's imperative
@@ -1017,20 +1017,6 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
 
 (* ---------- class schema section (tag pages) ---------- *)
 
-(* class-schema rows: get-class-properties returns property entities
-   (db/ident is a keyword — getk, not map_get_string); each renders as
-   a schema row with a description value cell *)
-let class_schema_row prop =
-  match D.getk (D.untag prop) "db/ident" with
-  | Some ident ->
-      Some
-        (W.Map
-           [ (W.Keyword "property-id", W.Keyword ident)
-           ; (W.Keyword "property", prop)
-           ; (W.Keyword "schema?", W.Bool true)
-           ; (W.Keyword "value", W.Nil) ])
-  | None -> None
-
 let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
   column ~gap:4 ~margin_top:8
     [ Ui_components.with_props
@@ -1068,29 +1054,8 @@ let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
    groups live in .page-inner before .ls-page-blocks *)
 let page_fetch ~uuid ~is_tag ~db_id (publish : S.area_data -> unit) :
     unit Js.Promise.t =
-  let* wire =
-    D.display_props ~page_title:true ~tag_dialog:false
-      ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
-  in
-  let raw_rows, hidden = D.split_display wire in
-  let panel_rows = List.filter S.is_panel_row raw_rows in
-  let* class_rows =
-    if is_tag then
-      let* w = D.class_properties (D.uuid_ref uuid) in
-      Js.Promise.resolve
-        (List.filter_map class_schema_row (W.elems w))
-    else Js.Promise.resolve []
-  in
-  let* bidi =
-    match db_id with
-    | Some id ->
-        let* w = D.bidirectional id in
-        Js.Promise.resolve (W.elems w)
-    | None -> Js.Promise.resolve []
-  in
-  publish
-    { S.empty_area_data with rows = panel_rows; hidden; class_rows
-                           ; bidi };
+  let* data = S.fetch_page_area ~uuid ~is_tag ~db_id in
+  publish data;
   Js.Promise.resolve ()
 
 let page_state context (page : Model.page) =
@@ -1235,7 +1200,7 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
           if is_tag then
             let* w = D.class_properties (D.uuid_ref uuid) in
             Js.Promise.resolve
-              (List.filter_map class_schema_row (W.elems w))
+              (List.filter_map S.class_schema_row (W.elems w))
           else Js.Promise.resolve []
         in
         let* bidi =

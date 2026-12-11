@@ -1208,6 +1208,39 @@ let () =
   Logseq_el.register_all registry;
   Logseq_katex.register registry;
   Logseq_codemirror.register registry;
+  let url = "https://example.invalid" in
+  let app =
+    Lui_app.create_with_extensions backend registry ()
+      (fun () () -> ())
+      (fun _ _ _ ->
+        Lui_elements.row
+          (Render_inline.parse ("[**Bold** {{function 1}}](" ^ url ^ ")")))
+  in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let nodes = Lui_store.preorder store in
+    let link = List.find (fun id -> Lui_store.kind store id = "link") nodes in
+    let rec has_label_text node value =
+      Lui_store.string_prop store node "text" = Some value
+      || List.exists (fun child -> has_label_text child value)
+           (Lui_store.child_ids store node)
+    in
+    check "A rich inline link keeps both label runs within the clickable link"
+      (Lui_store.string_prop store link "url" = Some url
+       && has_label_text link "Bold"
+       && has_label_text link "{{function 1}}"))
+
+let () =
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
   Logseq_editor.register registry;
   let previous_model_source = !Runtime.model_source in
   let app =

@@ -18,11 +18,11 @@ let db_default_config = Edn.parse
         :query [:find (pull ?b [*])
                 :in $ ?start ?today
                 :where
-                (task ?b #{"Doing"})
-                [?b :block/page ?p]
                 [?p :block/journal-day ?d]
                 [(>= ?d ?start)]
-                [(<= ?d ?today)]]
+                [(<= ?d ?today)]
+                [?b :block/page ?p]
+                (task ?b #{"Doing"})]
         :inputs [:14d :today]
         :collapsed? true}
        {:title-key :journal.default-query/todo
@@ -30,11 +30,11 @@ let db_default_config = Edn.parse
         :query [:find (pull ?b [*])
                 :in $ ?start ?next
                 :where
-                (task ?b #{"Todo"})
-                [?b :block/page ?p]
                 [?p :block/journal-day ?d]
                 [(> ?d ?start)]
-                [(< ?d ?next)]]
+                [(< ?d ?next)]
+                [?b :block/page ?p]
+                (task ?b #{"Todo"})]
         :inputs [:today :7d-after]
         :group-by-page? false
         :collapsed? true}]}

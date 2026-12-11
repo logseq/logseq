@@ -128,17 +128,15 @@ let sanitize_property_values_for_display db
           else (props, recycled_only))
     ([], []) properties
 
-(* display-property-map* — no cljs volatile cache *)
-let display_property_map db (property_id : string) : Wire.t option =
-  match entity db (Ident property_id) with
-  | Some p -> Some (Property_maps.display_property_map db p)
-  | None -> None
+let display_property_map ~cache db (property_id : string) : Wire.t option =
+  Option.map (Render_snapshot.display_property_map_of ~cache db)
+    (Render_snapshot.ident_entity ~cache db property_id)
 
 (* display-property-row — {:property-id :property :value}; nil when the
    property entity is missing *)
-let display_property_row db (property_id : string) (value : Wire.t) :
+let display_property_row ~cache db (property_id : string) (value : Wire.t) :
     Wire.t option =
-  match display_property_map db property_id with
+  match display_property_map ~cache db property_id with
   | Some property ->
       Some
         (Wire.Map
@@ -149,27 +147,31 @@ let display_property_row db (property_id : string) (value : Wire.t) :
 
 (* sort-display-property-pairs — [ident value] pairs sorted by
    db-property/sort-properties on their entities *)
-let sort_display_property_pairs db (pairs : (string * Wire.t) list) :
+let sort_display_property_pairs ~cache db (pairs : (string * Wire.t) list) :
     Wire.t list =
-  List.filter_map (fun (id, _) -> entity db (Ident id)) pairs
-  |> Export_file.sort_properties
+  List.filter_map (fun (id, _) -> Render_snapshot.ident_entity ~cache db id) pairs
+  |> Render_snapshot.sort_properties_of ~cache
   |> List.filter_map (fun (p : entity) ->
-         match Ldb.ident_of p with
+         match Render_snapshot.entity_ident_of ~cache p with
          | Some ident -> (
              match List.assoc_opt ident pairs with
-             | Some v -> display_property_row db ident v
+             | Some v -> display_property_row ~cache db ident v
              | None -> None)
          | None -> None)
 
 (* block-class-properties — delegates to
    outliner-property/get-block-classes-properties like cljs *)
-let block_class_properties db (block : entity) :
+let block_class_properties ?cache db (block : entity) :
     Outliner_property.block_classes_properties =
-  Outliner_property.get_block_classes_properties db block.id
+  match cache with
+  | None -> Outliner_property.get_block_classes_properties db block.id
+  | Some cache ->
+      Render_snapshot.classes_properties_of ~cache db
+        (Render_snapshot.tag_ids_of db block.id) block.id
 
 (* block-property-keys — own direct property idents ++ class property
    idents, in encounter order *)
-let block_property_keys db (block : entity) : attr list =
+let block_property_keys ?cache db (block : entity) : attr list =
   let own_keys =
     List.of_seq (datoms db Eavt ~e:block.id ())
     |> List.filter_map (fun (d : datom) ->
@@ -177,7 +179,7 @@ let block_property_keys db (block : entity) : attr list =
     |> List.sort_uniq String.compare
   in
   let class_keys =
-    (block_class_properties db block).classes_properties
+    (block_class_properties ?cache db block).classes_properties
     |> List.filter_map Ldb.ident_of
   in
   let seen = Hashtbl.create 15 in
@@ -198,7 +200,8 @@ let property_with_other_position (_block : entity) (property : entity) :
 
 (* display-properties — {:full-properties :hidden-properties
    :description-property :class-properties-property} *)
-let display_properties db (block : entity) ~(gallery_view : bool)
+let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
+    (block : entity) ~(gallery_view : bool)
     ~(page_title : bool) ~(sidebar_properties : bool) ~(tag_dialog : bool)
     ~(publishing : bool) ~(state_hide_empty_properties : bool)
     ~(show_empty_and_hidden_properties : bool) : Wire.t =
@@ -225,7 +228,7 @@ let display_properties db (block : entity) ~(gallery_view : bool)
         not
           (id = "block/tags"
            ||
-           match entity db (Ident id) with
+           match Render_snapshot.ident_entity ~cache db id with
            | Some ent ->
                ((not (Ldb.public_built_in_property ent)) && Ldb.built_in ent)
                || ((not page_properties_area)
@@ -239,7 +242,7 @@ let display_properties db (block : entity) ~(gallery_view : bool)
       property_pairs
   in
   let { Outliner_property.all_classes; classes_properties; _ } =
-    block_class_properties db block
+    block_class_properties ~cache db block
   in
   let classes_properties_set =
     List.filter_map Ldb.ident_of classes_properties
@@ -258,7 +261,7 @@ let display_properties db (block : entity) ~(gallery_view : bool)
      so only a missing value counts as empty. *)
   let empty_property_value (v : Wire.t) : bool = v = Wire.Nil in
   let hide_with_property_id property_id =
-    match entity db (Ident property_id) with
+    match Render_snapshot.ident_entity ~cache db property_id with
     | None -> false
     | Some property ->
         if show_empty_and_hidden_properties then false
@@ -275,7 +278,7 @@ let display_properties db (block : entity) ~(gallery_view : bool)
       | Wire.Nil -> true
       | _ -> hide_with_property_id property_id
     else if state_hide_empty_properties then (
-      match entity db (Ident property_id) with
+      match Render_snapshot.ident_entity ~cache db property_id with
       | Some p when Ldb.truthy (Ldb.value p "logseq.property/hide?") ->
           hide_with_property_id property_id
       | _ -> empty_property_value property_value)
@@ -291,8 +294,8 @@ let display_properties db (block : entity) ~(gallery_view : bool)
       (fun (result, existing) (class_ : entity) ->
         let cur =
           Ldb.ref_ents class_ "logseq.property.class/properties"
-          |> Export_file.sort_properties
-          |> List.filter_map Ldb.ident_of
+          |> Render_snapshot.sort_properties_of ~cache
+          |> List.filter_map (Render_snapshot.entity_ident_of ~cache)
           |> List.filter (fun id -> not (List.mem id existing))
         in
         ((if cur = [] then result else result @ cur), existing @ cur))
@@ -320,14 +323,14 @@ let display_properties db (block : entity) ~(gallery_view : bool)
   in
   Wire.Map
     [ field "full-properties"
-        (Wire.Array (sort_display_property_pairs db full_properties))
+        (Wire.Array (sort_display_property_pairs ~cache db full_properties))
     ; field "hidden-properties"
-        (Wire.Array (sort_display_property_pairs db hidden_properties))
+        (Wire.Array (sort_display_property_pairs ~cache db hidden_properties))
     ; field "description-property"
-        (match display_property_map db "logseq.property/description" with
+        (match display_property_map ~cache db "logseq.property/description" with
          | Some m -> m
          | None -> Wire.Nil)
     ; field "class-properties-property"
-        (match display_property_map db "logseq.property.class/properties" with
+        (match display_property_map ~cache db "logseq.property.class/properties" with
          | Some m -> m
          | None -> Wire.Nil) ]
