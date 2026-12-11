@@ -1,5 +1,6 @@
 (ns logseq.db-sync.node.graph
-  (:require [logseq.db-sync.node.storage :as storage]))
+  (:require [logseq.db-sync.node.assets :as assets]
+            [logseq.db-sync.node.storage :as storage]))
 
 (defn- make-state []
   (let [sockets (atom #{})]
@@ -51,7 +52,9 @@
   (when-let [^js ctx (get @registry graph-id)]
     (close-graph-context! ctx)
     (swap! registry dissoc graph-id))
-  (storage/delete-graph-db! (get-in deps [:config :data-dir]) graph-id))
+  (let [data-dir (get-in deps [:config :data-dir])]
+    (storage/delete-graph-db! data-dir graph-id)
+    (assets/delete-graph-assets! data-dir graph-id)))
 
 (defn close-graphs! [registry]
   (doseq [[_ ^js ctx] @registry]
