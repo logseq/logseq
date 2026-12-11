@@ -802,6 +802,7 @@ let sink ~scope ~block_id ~source_s ~runs_s ~model ~comp_s ~on_input : t =
 type standalone_editor =
   { read_model : unit -> Edit_model.t
   ; update_model : (Edit_model.t -> Edit_model.t) -> unit
+  ; refresh_frame : unit -> unit
   ; input : Edit_input.event -> unit
   }
 
@@ -813,8 +814,10 @@ let standalone_editor sink = Hashtbl.find_opt standalone_editors sink
    retarget queued events without going through block editing state. *)
 let standalone_by_block : (string, standalone_editor) Hashtbl.t = Hashtbl.create 1
 
+let standalone_for_block block_id = Hashtbl.find_opt standalone_by_block block_id
+
 let standalone_input block_id =
-  Option.map (fun editor -> editor.input) (Hashtbl.find_opt standalone_by_block block_id)
+  Option.map (fun editor -> editor.input) (standalone_for_block block_id)
 
 (* Editor_keys installs the input-ordering hook. A true result means the
    event belongs to an active transaction and is already queued. *)
