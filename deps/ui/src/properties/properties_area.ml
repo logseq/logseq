@@ -759,7 +759,7 @@ let block_below_pills ~scope ~uuid : t =
 
 (* left chips: .positioned-properties.block-left inline in
    .block-main-content *)
-let block_left_chips ~page_title ~scope ~uuid : t =
+let block_left_chips ~page_title ~first_line ~scope ~uuid : t =
  Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
@@ -771,8 +771,10 @@ let block_left_chips ~page_title ~scope ~uuid : t =
             empty_block_properties ()
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":left:" ^ key) uuid key in
-            row ~gap:4 ~cross:`center ~margin_top:(if page_title then 15 else 0)
-              ?min_height:(if page_title then None else Some 24) ~shrink:0.
+            let min_height, margin_top = match first_line with
+              | Some (height, offset) -> Some height, offset
+              | None -> None, 15 in
+            row ~gap:4 ~cross:`center ~margin_top ?min_height ~shrink:0.
               ~style_class:"positioned-properties block-left"
               (List.map
                  (fun r ->

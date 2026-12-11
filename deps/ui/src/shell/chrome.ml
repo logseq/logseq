@@ -626,7 +626,7 @@ let main_content (ms : Model.t Signal.signal) : t =
    child list so nav-time reconciles can't tear down a freshly
    mounted overlay mid-batch). cljs mounts them via portals, which
    are their own container nodes anyway. *)
-let overlays (ms : Model.t Signal.signal) =
+let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
   Ui_components.overlay_typography (
   if Ui_services.env_publishing () then
     Ui_parts.viewport_cover
@@ -637,7 +637,7 @@ let overlays (ms : Model.t Signal.signal) =
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
     ; Popups_view.render ms
     ; Left_sidebar_view.menus ms
-    ; Dialogs_view.render ms
+    ; Dialogs_view.render ~quick_capture ms
     ; Cards_view.render ms
     ; Toasts_view.render ms
     ; Properties_view.overlays

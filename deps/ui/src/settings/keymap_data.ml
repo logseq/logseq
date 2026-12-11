@@ -87,9 +87,17 @@ let non_mac_default_shortcuts =
     ; "editor/quick-add", ["mod+alt+e"]
     ]
 
+let quick_capture_id = "window/quick-capture"
+
+type global_hotkey = { modifiers : int; key : string }
+
+let quick_capture_support = ref None
+let quick_capture_enabled () = Option.is_some !quick_capture_support
+
 let default_shortcut id =
   match id with
   | "window/close" -> Binds ["mod+w"]
+  | "window/quick-capture" -> Binds ["mod+shift+l"]
   | "editor/copy-page-url" -> Unbound
   | _ -> Command_map.find id
     (if Ui_services.env_is_mac () then default_shortcuts
@@ -98,6 +106,7 @@ let user_shortcuts = ref Command_map.empty
 let has_custom_shortcuts () = not (Command_map.is_empty !user_shortcuts)
 let shortcut_revision = ref 0
 let revision () = !shortcut_revision
+let on_shortcuts_changed = ref (fun () -> ())
 
 let reload_shortcuts () =
   let config =
@@ -133,7 +142,8 @@ let reload_shortcuts () =
   in
   if not (Command_map.equal (=) configured !user_shortcuts) then begin
     user_shortcuts := configured;
-    incr shortcut_revision
+    incr shortcut_revision;
+    !on_shortcuts_changed ()
   end
 
 let effective_shortcut id =
@@ -197,6 +207,27 @@ let canonical_binding binding =
 
 let same_binding a b = canonical_binding a = canonical_binding b
 
+let quick_capture_hotkey binding =
+  match !quick_capture_support, canonical_binding binding with
+  | Some supports_key, [stroke] ->
+      let modifiers, keys = String.split_on_char '+' stroke
+        |> List.fold_left (fun (mods, keys) -> function
+            | "meta" -> mods lor 1, keys
+            | "ctrl" -> mods lor 2, keys
+            | "alt" -> mods lor 4, keys
+            | "shift" -> mods lor 8, keys
+            | key -> mods, key :: keys) (0, []) in
+      (match keys with
+       | [key] when modifiers land 7 <> 0 && supports_key key ->
+           Some { modifiers; key }
+       | _ -> None)
+  | _ -> None
+
+let effective_quick_capture_hotkey () =
+  match effective_shortcut quick_capture_id with
+  | Binds [binding] -> quick_capture_hotkey binding
+  | _ -> None
+
 let stroke ~key ~meta ~ctrl ~shift ~alt =
   let normalized = Shortcut_key.normalize key in
   let shift = shift || ((meta || ctrl) && String.length key = 1 && key <> normalized) in
@@ -259,6 +290,11 @@ let save_shortcuts changes =
     List.map canonical_binding bindings |> List.sort_uniq compare
   in
   let configured = List.fold_left (fun configured (id, binding) ->
+    (match binding with
+     | Some (Binds values) when id = quick_capture_id && quick_capture_enabled () ->
+         if (match values with [value] -> Option.is_none (quick_capture_hotkey value) | _ -> true)
+         then invalid_arg "Keymap_data: invalid global shortcut"
+     | _ -> ());
     let matches_default = function
       | Binds bindings ->
           (match default_shortcut id with
@@ -281,7 +317,8 @@ let save_shortcuts changes =
       | Binds bindings -> Wire.Array (List.map (fun value -> Wire.String value) bindings)) in
   Ui_services.storage_set "ls-shortcuts" (Edn.to_string (Wire.Map entries));
   user_shortcuts := configured;
-  incr shortcut_revision
+  incr shortcut_revision;
+  !on_shortcuts_changed ()
 
 let save_shortcut id binding = save_shortcuts [id, binding]
 
@@ -337,6 +374,11 @@ let current_items () =
   | Some (revision, platform_mac, items)
     when revision = !shortcut_revision && platform_mac = mac -> items
   | _ ->
+      let items = match items with
+        | Category "Basics" :: rest when quick_capture_enabled () ->
+            Category "Basics" :: Shortcut { label = "command.window/quick-capture";
+              title = ":window/quick-capture#system-global"; unset = false; bindings = [] } :: rest
+        | _ -> items in
       let items = items @ if Platform.desktop then List.map (fun (id, handler) ->
           Shortcut {label = "command." ^ id; title = ":" ^ id ^ "#" ^ handler;
             unset = false; bindings = []})
@@ -422,7 +464,8 @@ let binding_conflicts id binding =
   let rows = dispatch_items () |> unique_rows in
   let group = handler (List.find (fun row -> command_id row.title = id) rows) in
   let same_context other =
-    group = other || (group = "pdf" && other = "global-prevent-default")
+    group = "system-global" || other = "system-global"
+    || group = other || (group = "pdf" && other = "global-prevent-default")
     || (global_handler group && global_handler other && coactive group other)
   in
   let candidate = canonical_binding binding in
@@ -434,7 +477,8 @@ let binding_conflicts id binding =
       if exact && same_context other then { result with exact = row :: result.exact }
       else if exact && not (global_handler group && global_handler other)
       then { result with cross_context = row :: result.cross_context }
-      else if group = other && List.exists (fun bound -> bindings_overlap binding bound.data) row.bindings
+      else if (group = other || group = "system-global" || other = "system-global")
+        && List.exists (fun bound -> bindings_overlap binding bound.data) row.bindings
       then { result with prefix = row :: result.prefix }
       else result) rows { exact = []; prefix = []; cross_context = [] }
 
@@ -467,7 +511,8 @@ let reassign_binding id value =
   let changes = List.map (fun row ->
       let peer = command_id row.title in
       peer, binding_value (List.filter (fun binding -> not (same_binding value binding)) (bindings peer))) conflicts in
-  apply_binding_changes ((id, Some (Binds (bindings id @ [value]))) :: changes)
+  let previous = if id = quick_capture_id then [] else bindings id in
+  apply_binding_changes ((id, Some (Binds (previous @ [value]))) :: changes)
 
 let reset_binding id =
   let defaults = match default_shortcut id with Binds values -> values | _ -> [] in

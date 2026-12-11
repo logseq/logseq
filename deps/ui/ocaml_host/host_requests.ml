@@ -20,14 +20,16 @@ module Lui_shell = Host_platform.Shell
 
 let log fmt = Printf.eprintf (fmt ^^ "\n%!")
 
-let open_native_window_windows executable args =
+let spawn_native_window ?(env = Unix.environment ()) ?stdin executable args =
+  let null_path = if Sys.win32 then "NUL" else "/dev/null" in
+  let null = Unix.openfile null_path [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
+  Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
+    Unix.create_process_env executable (Array.of_list (executable :: args))
+      env (Option.value stdin ~default:null) null null)
+
+let open_native_window executable args =
   try
-    let null = Unix.openfile "NUL" [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
-    let process =
-      Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
-        Unix.create_process executable (Array.of_list (executable :: args))
-          null null null)
-    in
+    let process = spawn_native_window executable args in
     ignore (Thread.create (fun () -> ignore (Unix.waitpid [] process)) ())
   with Unix.Unix_error (error, operation, _) ->
     log "open native window failed: %s: %s" operation (Unix.error_message error)
@@ -2090,18 +2092,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                  access, so spawn another host process with the deep-link
                  hash instead of handing the fragment to the system
                  browser. *)
-              let executable = Sys.executable_name in
-              if Sys.win32 then open_native_window_windows executable ["--initial-hash"; url]
-              else begin
-                let command =
-                  Printf.sprintf "%s --initial-hash %s >/dev/null 2>&1 &"
-                    (Filename.quote executable) (Filename.quote url)
-                in
-                match Sys.command command with
-                | 0 -> ()
-                | code ->
-                  filelog "open native window failed: exit=%d hash=%s" code url
-              end
+              open_native_window Sys.executable_name ["--initial-hash"; url]
             end
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
@@ -2157,16 +2148,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                     @ optional "--pdf-external-url" (jstr_opt "external_url" j)
                     @ optional "--pdf-path" (jstr_opt "path" j)
                   in
-                  if Sys.win32 then open_native_window_windows executable args
-                  else begin
-                    let command =
-                      String.concat " " (List.map Filename.quote (executable :: args))
-                      ^ " >/dev/null 2>&1 &"
-                    in
-                    match Sys.command command with
-                    | 0 -> ()
-                    | code -> filelog "pdf popout failed: exit=%d uuid=%s" code uuid
-                  end
+                  open_native_window executable args
                 | _ -> ())
              | _ -> ())
           | "window-close" -> Lui_sdl3.push_quit_event ()

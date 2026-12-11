@@ -106,10 +106,11 @@ let published_boot : (unit -> unit Js.Promise.t) ref =
 
 let boot_mark = Graph.boot_mark
 
-let run () =
+let run ?quick_capture_repo () =
   Editor_actions.after_pending_input (fun () ->
   let start_sync =
-    if Ui_services.env_native_block_controls () && not (Ui_services.env_publishing ())
+    if quick_capture_repo <> None then fun () -> ()
+    else if Ui_services.env_native_block_controls () && not (Ui_services.env_publishing ())
     then Rtc_flows.defer_start () else fun () -> () in
   apply_storage_env ();
   (* emoji-mart: registers <em-emoji> + SearchIndex *)
@@ -133,7 +134,10 @@ let run () =
   let* repo =
     Runtime.send (Action.Repos_loaded repos);
     boot_mark "repos_loaded";
-    pick_graph repos
+    match quick_capture_repo with
+    | None -> pick_graph repos
+    | Some repo when List.mem repo repos -> Js.Promise.resolve repo
+    | Some _ -> Js.Promise.reject (Failure "Quick capture graph is unavailable")
   in
   boot_mark "picked";
   (* pick_graph may have just created the repo (fresh profile -> Demo);
@@ -151,6 +155,11 @@ let run () =
   boot_mark "journal";
   Editor_actions.after_pending_input (fun () ->
   Runtime.send (Action.Boot_graph_ready (repo,config));
+  if quick_capture_repo <> None then
+    let* opened = Editor_actions.load_quick_add repo in
+    if opened then Js.Promise.resolve ()
+    else Js.Promise.reject (Failure "Quick add page is unavailable")
+  else begin
   (* initial route resolution (deep link or home) *)
   Router.resolve_initial ~config ~on_ready:(fun () ->
     boot_mark "initial route ready";
@@ -163,7 +172,8 @@ let run () =
     Ui_services.nav_replace_hash "#/";
   Graph.build_search_index repo;
   boot_mark "route";
-  Js.Promise.resolve ())))
+  Js.Promise.resolve ()
+  end)))
   |> Js.Promise.catch (fun err ->
          start_sync ();
          Ui_services.log_error ("boot failed", err);

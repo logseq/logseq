@@ -735,7 +735,8 @@ let test_quick_add_retained_store () =
       (Lui_web_extensions.extension_platform_node renderer)
       renderer.T.web_extension_registry (fun _ -> true) batch) } in
   let app = Lui_app.create_with_extensions backend renderer.T.web_extension_registry
-    Model.initial (fun model () -> model)
+    { Model.initial with repo = Some "logseq_db_First graph" }
+    (fun model repo -> { model with repo = Some repo })
     (fun _ctx ms _send -> Dialogs_view.dialog_view "quick-add" ms) in
   Runtime.schedule_flush := (fun _ -> ());
   Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
@@ -759,12 +760,19 @@ let test_quick_add_retained_store () =
       renderer.T.web_store.T.retained_nodes false in
     let contains_title () = contains_text (I18n.t "editor.quick-add/title") in
     check "empty Quick Add dialog mounts in the real web retained store" (contains_title ());
+    check "Quick Add displays the active graph without its storage prefix"
+      (contains_text "First graph");
     check "empty Quick Add dialog has no note" (not (contains_text "Note"));
     Quick_add_state.set (fun _ -> {Quick_add_state.page_uuid = Some "quick-page";
       blocks = [Test_check.block "quick-note" "Note"]});
     ignore (Lui_app.flush app);
     check "populated Quick Add dialog mounts in the real web retained store" (contains_title ());
     check "populated Quick Add dialog renders its note" (contains_text "Note");
+    ignore (Lui_app.send app "logseq_db_Another graph");
+    ignore (Lui_app.flush app);
+    check "Quick Add updates its graph label without removing the note"
+      (contains_text "Another graph" && not (contains_text "First graph")
+       && contains_text "Note");
     Quick_add_state.set (fun state -> {state with Quick_add_state.blocks = []});
     ignore (Lui_app.flush app);
     check "clearing Quick Add removes the note without unmounting its dialog"

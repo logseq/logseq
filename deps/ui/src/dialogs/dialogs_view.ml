@@ -362,12 +362,14 @@ let tag_view (tag : Dialogs_state.tag) : t =
             ~uuid:tag.uuid ~db_id:tag.db_id ~title:tag.title ]
     ; dialog_close ~key:"tag-dialog-close" Dialogs_state.close_tag ]
 
-let render (ms : Model.t Signal.signal) : t =
+let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Dialogs_state.ensure ctx;
   Dialogs_state.init ();
   let ds = Dialogs_state.signal () in
-  (keyed ~source:(reactive (fun (d : Dialogs_state.t) -> d.order) ds)
+  (keyed ~source:(reactive (fun (d : Dialogs_state.t) ->
+      if quick_capture then List.filter (( <> ) (Dialogs_state.Named "quick-add")) d.order
+      else d.order) ds)
     ~key:Fun.id ~cmp:Stdlib.compare
     ~mount:(fun layer_signal ->
       let layer = Signal.get layer_signal in

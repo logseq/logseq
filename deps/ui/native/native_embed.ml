@@ -538,7 +538,7 @@ let () =
      dispatch through the global key handler — both consumers are live *)
   Plugin_broker.chrome_wired := true
 
-let initialize_unlocked ?prefers_dark platform_code host_code (payload : string) =
+let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
     | `Assoc fields -> List.sort (fun (a, _) (b, _) -> String.compare a b) fields
@@ -565,6 +565,7 @@ let initialize_unlocked ?prefers_dark platform_code host_code (payload : string)
    | Js.Promise.Rejected error -> raise error
    | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction");
   Keyboard_capture.install ();
+  plugins_booted := Option.is_some quick_capture_repo;
   Queue.clear pending_batches;
   let os =
     match platform_code with
@@ -593,8 +594,9 @@ let initialize_unlocked ?prefers_dark platform_code host_code (payload : string)
   Logseq_katex.register registry;
   Logseq_editor.register registry;
   let app =
+    let view = if quick_capture_repo = None then View.view else View.quick_capture in
     Lui_app.create_with_extensions ~virtual_capabilities backend registry Model.initial
-      Update.apply View.view
+      Update.apply view
   in
   current_app := Some app;
   Dom_ext.doc_elements_provider := collect_elements;
@@ -693,19 +695,18 @@ let initialize_unlocked ?prefers_dark platform_code host_code (payload : string)
     (Js.Promise.then_
        (fun () ->
          (* The attached graph worker can load the cloud list for this account. *)
-         if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
-         (* Hot-load enabled portable plugin packages once a graph is
-            open — gated on the reducer actually carrying the repo; the
-            flush hook covers the still-settling case. *)
-         maybe_autoload_plugins ();
+         if quick_capture_repo = None then begin
+           if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
+           maybe_autoload_plugins ()
+         end;
          Js.Promise.resolve ())
-       (Boot.run ()));
+       (Boot.run ?quick_capture_repo ()));
   perf_mark "init.boot" t2;
   take_patches ()
 
-let initialize ?prefers_dark platform_code host_code payload =
+let initialize ?prefers_dark ?quick_capture_repo platform_code host_code payload =
   with_entry_lock (fun () ->
-    initialize_unlocked ?prefers_dark platform_code host_code payload)
+    initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_code payload)
 
 (* NOTE: never Queue.clear pending_batches at entry — a systhread yield
    inside drain/dispatch (blocking daemon IO) can let another entry emit
