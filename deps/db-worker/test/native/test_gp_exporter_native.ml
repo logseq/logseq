@@ -2295,20 +2295,21 @@ let test_update_asset_links_in_block_title () =
       Gp.update_asset_links_in_block_title title
         [ (asset_path, "UUID") ] ignored
     in
-    eq "update-asset-links" expected actual ""
+    Alcotest.(check string) "rewritten asset link preserves alt text"
+      expected actual
   in
   run
     ( "![greg-popovich-thumbs-up.png](../assets/greg-popovich-thumbs-up_1704749687791_0.png){:height 288, :width 100} says pop"
     , "assets/greg-popovich-thumbs-up_1704749687791_0.png"
-    , "[[UUID]] says pop" );
+    , "[[UUID]] greg-popovich-thumbs-up.png says pop" );
   run
     ( "![some-title](../assets/CleanShot_2022-10-12_at_15.53.20@2x_1665561216083_0.png)"
     , "assets/CleanShot_2022-10-12_at_15.53.20@2x_1665561216083_0.png"
-    , "[[UUID]]" );
+    , "[[UUID]] some-title" );
   run
     ( "[[FIRST UUID]] and ![dino!](assets/subdir/partydino.gif)"
     , "assets/subdir/partydino.gif"
-    , "[[FIRST UUID]] and [[UUID]]" )
+    , "[[FIRST UUID]] and [[UUID]] dino!" )
 
 (* cljs (hash s) for strings -> goog.string.hashCode (31-rolling, unsigned
    32-bit) — used for the hls__<name>__<hash> file renames *)
@@ -2740,10 +2741,9 @@ let test_import_external_pdf_annotations () =
            | Some (Uuid u) -> u
            | _ -> failwith "no asset uuid"
          in
-         eq "Source image link becomes an Asset reference"
-           ("Source " ^ Page_ref.to_page_ref asset_uuid)
-           (Option.value ~default:"" (get_string' source "block/title"))
-           "");
+         Alcotest.(check string) "Source image link preserves its label"
+           ("Source " ^ Page_ref.to_page_ref asset_uuid ^ " LocalDoc.pdf")
+           (Option.value ~default:"" (get_string' source "block/title")));
       check "No ignored assets"
         (ignored_count "ignored-assets" result = 0) "")
     [ ("file://D:\\assets\\LocalDoc.pdf", true)
