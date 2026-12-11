@@ -1647,6 +1647,46 @@
                                               :isComposing true
                                               :keyCode 229}))))
 
+(defn- keydown-arrow-clears-editor-action?
+  [{:keys [event-key event-target editor-input editor-action]}]
+  (let [cleared? (atom false)
+        editor-input (or editor-input #js {:id "edit-block-test" :value "/link"})
+        event #js {:key event-key
+                   :target event-target
+                   :ctrlKey false
+                   :metaKey false}]
+    (with-redefs [state/get-edit-input-id (constantly "edit-block-test")
+                  state/get-input (constantly editor-input)
+                  state/get-editor-action (constantly editor-action)
+                  state/get-state (constantly nil)
+                  state/set-state! (constantly nil)
+                  state/clear-editor-action! (fn [] (reset! cleared? true))
+                  util/get-selected-text (constantly "")
+                  cursor/pos (constantly 5)]
+      ((editor/keydown-not-matched-handler :markdown) event nil)
+      @cleared?)))
+
+(deftest keydown-not-matched-handler-keeps-command-input-on-arrows
+  (testing "arrows in /link command inputs do not close the popup"
+    (let [editor-input #js {:id "edit-block-test" :value "/link"}
+          modal-input #js {:id "modal-input-link" :value "https://logseq.com" :tagName "INPUT"}]
+      (doseq [event-key ["ArrowLeft" "ArrowRight"]]
+        (is (not (keydown-arrow-clears-editor-action?
+                  {:event-key event-key
+                   :event-target modal-input
+                   :editor-input editor-input
+                   :editor-action :input}))
+            event-key))))
+  (testing "arrows in the block editor still close slash/search popups"
+    (let [editor-input #js {:id "edit-block-test" :value "/link"}]
+      (doseq [event-key ["ArrowLeft" "ArrowRight"]]
+        (is (keydown-arrow-clears-editor-action?
+             {:event-key event-key
+              :event-target editor-input
+              :editor-input editor-input
+              :editor-action :commands})
+            event-key)))))
+
 (defn- delete-block-at-zero-pos-result
   [block & {:keys [left-sibling]}]
   (let [deleted? (atom false)

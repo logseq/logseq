@@ -2970,7 +2970,8 @@
         block (state/get-edit-block)
         property? (entity/property? block)]
     (cond
-      (and input (not= input element))
+      ;; Another text field (e.g. /link command input) has focus - do not steal it.
+      (and input (not= input element) (not (util/input? element)))
       (.focus input)
 
       (= input element)
@@ -3281,6 +3282,16 @@
                                  false)))
               :else (recur end nil display-math?))))))))
 
+(defn- event-from-edit-input?
+  "True when a keyboard event originated from the block editor textarea.
+   Command-input popups (/link, /image link) focus a different input, so
+   Left/Right there must not close the popup or move the editor caret."
+  [e input]
+  (let [target (.-target e)]
+    (or (nil? input)
+        (nil? target)
+        (identical? input target))))
+
 (defn ^:large-vars/cleanup-todo keydown-not-matched-handler
   "NOTE: Keydown cannot be used on Android platform"
   [format]
@@ -3311,7 +3322,8 @@
             (append-pending-new-block-text! key))
           (util/stop e))
 
-        (contains? #{"ArrowLeft" "ArrowRight"} key)
+        (and (contains? #{"ArrowLeft" "ArrowRight"} key)
+             (event-from-edit-input? e input))
         (state/clear-editor-action!)
 
         (and (util/native-event-is-composing? e) ;; #3218
@@ -3803,6 +3815,8 @@
 (defn shortcut-left-right [direction]
   (fn [e]
     (when (and (not (auto-complete?))
+               (or (in-page-preview?)
+                   (not (focus-in-shui-popup?)))
                (not (state/get-timestamp-block)))
       (cond
         (state/editing?)
