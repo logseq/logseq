@@ -171,6 +171,7 @@ Debug commands:
   - if `--graph` is omitted, CLI falls back to current graph config
 
 Utility commands:
+- `bot listen --graph <name> --bot <name> [--workspace <directory>]` - register a page named `<name>` with `#bot` and process ordinary top-level blocks that reference it in today's Journal
 - `completion <zsh|bash>` - generate shell completion script to stdout
 - `example <command-or-prefix...>` - show runnable command examples for a command path or command prefix (phase 1 covers Graph Inspect and Edit commands)
   - exact selector example: `logseq example upsert page`
@@ -179,6 +180,55 @@ Utility commands:
   - always prints raw markdown text, even when `--output json` or `--output edn` is set
 - `skill install` - install built-in skill to `./.agents/skills/logseq-cli/SKILL.md`
 - `skill install --global` - install built-in skill to `~/.agents/skills/logseq-cli/SKILL.md`
+
+### Journal bots
+
+Start one listener for each bot you want to run. The default agent requires a signed-in Codex CLI with App Server and `turn/steer` support.
+
+The default agent runs locally with Full Access (`danger-full-access`) and no approval prompts. It can read and write files and access the network with the permissions of the user running the listener. The `--workspace` option sets its working directory.
+
+```bash
+logseq bot listen --graph work --bot review --workspace ~/projects/release
+```
+
+When a Codex reply would exceed 2,000 UTF-16 units in the conclusion or any array entry, or 24 nonempty entries across `details`, `tasks`, and `memory`, the agent writes the full result to a Markdown report. The final JSON supplies a short conclusion and the report filename in `markdown_asset`. The listener imports the report into a local graph as a native attachment under the reply and adds a block reference to it in the conclusion. If the agent sends oversized JSON, the listener asks it once to reformat the result in the same thread. Reports use the 32 MiB attachment limit.
+
+For Devin Cloud, install a Devin CLI version that supports `acp --cloud` and sign in with `devin auth login`.
+
+```bash
+logseq bot listen --graph work --bot cloud-review --agent devin
+```
+
+The cloud listener sends the Journal outline and Bot memory to the signed-in Devin account. Each turn runs on the cloud session's VM. An edit or a new child block during execution cancels the active cloud prompt and continues with the latest outline in the same cloud session.
+
+To import attachments into a local graph, set `DEVIN_ORG_ID` and `DEVIN_API_KEY` in the listener's environment. Use a Devin personal access token or service user API key with permission to view the cloud session and download attachments (`ViewOrgSessions`). The organization ID must match the cloud session's organization. Devin CLI sign-in still handles the conversation. The attachment credential is used for the [Devin attachment API](https://docs.devin.ai/api-reference/common-flows#downloading-session-attachments).
+
+A cloud reply can include an optional `attachments` array in its final JSON:
+
+```json
+{
+  "revision": "1234",
+  "conclusion": "Created the report.",
+  "details": [],
+  "tasks": [],
+  "memory": [],
+  "attachments": [
+    {"name": "3ca9d261-45a2-report.pdf", "caption": "Download the report"}
+  ]
+}
+```
+
+The agent first uploads the file to the current session with the per-turn filename prefix provided in the prompt. The listener matches that exact filename to a file sent by Devin in the same session. It saves each download as a native asset under the reply. If a file cannot be imported, the reply includes a status block for that file and still includes the text and any successful attachments. The limits are six files per reply, 32 MiB per file, and 64 MiB total. Text replies can omit `attachments`.
+
+Reference the bot page with `[[review]]` or `[[cloud-review]]` in an ordinary top-level block in today's Journal. A request block must have no `:logseq.property.node/display-type` value. Each top-level block has its own session, and sessions run concurrently. Use the same `--agent` to continue an existing session. A new top-level request runs when the listener sees it. For a top-level block already present at startup without a saved session, the listener waits for a root edit or a TODO follow-up.
+
+To submit a follow-up, set a non-empty child block to TODO. The listener changes submitted follow-ups to DOING before sending them to the session. New TODO follow-ups can steer a running turn, and pending TODOs are picked up at startup. On success the listener removes the status and Task tag from the processed follow-ups and appends the response. If you omit `--workspace`, the listener creates a local working directory in that bot's graph-local state directory.
+
+At startup, the listener creates `[[review/memory]]`, a child page of `[[review]]`, if it is missing. You can edit the page directly. The listener reads it each turn, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
+
+Devin Cloud streams its ACP v2 plan into the top-level block's Description property (`:logseq.property/description`). The property value is a native block tree with a `Bot progress` heading and one child per plan step, in plan order. Steps are marked `[ ]` (pending), `[>]` (in progress), or `[x]` (completed). If the block already has its own Description, the plan appears beneath the existing value.
+
+The listener enables Codex's native `update_plan` tool when opening or resuming an App Server thread and listens for `turn/plan/updated`. When a step is in progress, its title appears in the same property as a line such as `Bot progress: Inspecting creator assignment paths`. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash

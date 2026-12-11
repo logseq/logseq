@@ -1636,7 +1636,7 @@ module Account_settings = struct
    Lui_elements.scoped (fun ctx ->
     let owner = ctx.Lui_ui.ui_scheduler in
     let list_state = Signal.state owner (`Loading : [`Loading | `Error | `Tokens of Js.Json.t list]) in
-    let graphs = Signal.state owner [] and graph = Signal.state owner ""
+    let graphs = Signal.state owner None and graph = Signal.state owner ""
     and access = Signal.state owner "both" and pending = Signal.state owner false
     and created = Signal.state owner None in
     let end_date = Signal.state owner (local_date (latest_pat_expiration (Ui_services.time_now ()))) in
@@ -1644,17 +1644,45 @@ module Account_settings = struct
     let get s = Signal.get (Signal.value s) and set = Runtime.signal_set in
     let url = Rtc_ops.http_base () ^ "/api/v1/personal-access-tokens" in
     let failed () = set pending false; Toast.error (pat "request-error") in
+    let set_graphs ~owned items =
+      if not (List.mem_assoc (get graph) items) then
+        set graph (Option.fold ~none:"" ~some:fst (List.nth_opt items 0));
+      set graphs (Some (owned, items))
+    in
+    let graph_option id name e2ee = id, (name ^ if e2ee then " (E2EE)" else "") in
     let reload () =
+      set list_state `Loading;
+      set graphs None;
       run ctx (graph_token_request Fetch.Get url)
         ~ok:(fun json ->
           match Option.bind (Collaborators.jfield json "tokens") Js.Json.decodeArray with
-          | Some data -> set list_state (`Tokens (Array.to_list data))
+          | Some data ->
+              set list_state (`Tokens (Array.to_list data));
+              (match Option.bind (Collaborators.jfield json "creatable-graphs") Js.Json.decodeArray with
+               | Some owned ->
+                   Array.to_list owned |> List.filter_map (fun item ->
+                       match Collaborators.jstr item "graph-id", Collaborators.jstr item "graph-name" with
+                       | Some id, Some name ->
+                           let e2ee = Option.bind (Collaborators.jfield item "graph-e2ee?")
+                               Js.Json.decodeBoolean = Some true in
+                           Some (graph_option id name e2ee)
+                       | _ -> None)
+                   |> set_graphs ~owned:true
+               | None ->
+                   run ctx (Graphs_ops.list_remote_graphs ())
+                     ~ok:(fun rows ->
+                       List.filter_map (fun (remote : Graphs_ops.remote_graph) ->
+                           if remote.ready then Some (graph_option remote.uuid remote.name remote.e2ee)
+                           else None) rows
+                       |> set_graphs ~owned:false)
+                     ~error:(fun () -> set list_state `Error))
           | None -> set list_state `Error)
         ~error:(fun () -> set list_state `Error)
     in
     let create () =
       match get graph, expiry (get end_date) with
-      | id, Some expires when id <> "" && not (get pending) ->
+      | id, Some expires when Option.exists (fun (_, items) -> List.mem_assoc id items) (get graphs)
+                             && not (get pending) ->
           set pending true;
           run ctx
             (graph_token_request Fetch.Post url ~body:(body
@@ -1675,15 +1703,6 @@ module Account_settings = struct
             ~ok:(fun _ -> set pending false; reload ()) ~error:failed) ()
     in
     reload ();
-    run ctx (Graphs_ops.list_remote_graphs ())
-      ~ok:(fun rows ->
-        let items = List.filter_map (fun (graph : Graphs_ops.remote_graph) ->
-            if graph.ready then
-              Some (graph.uuid, graph.name ^ if graph.e2ee then " (E2EE)" else "")
-            else None) rows in
-        Option.iter (fun (id, _) -> set graph id) (List.nth_opt items 0);
-        set graphs items)
-      ~error:ignore;
     let token_row item =
       let get key = Option.value ~default:"" (Collaborators.jstr item key) in
       let date key =
@@ -1710,8 +1729,9 @@ module Account_settings = struct
        column ~gap:12
          [title (pat "create-title");
           reactive (fun options width -> match options with
-            | [] -> caption (pat "no-graphs")
-            | options ->
+            | None -> Logseq_el.nothing
+            | Some (owned, []) -> caption (pat (if owned then "no-owned-graphs" else "no-graphs"))
+            | Some (_, options) ->
                 grid ~gap:12 ~columns:(if width >= 768. then 3 else 1)
                   [menu ~key:"pat-graph" (pat "graph") (Signal.value graph) options (set graph);
                    menu ~key:"pat-permission" (pat "permission") (Signal.value access)
@@ -1719,8 +1739,10 @@ module Account_settings = struct
                    expiration_picker end_date])
             (Signal.value graphs) viewport;
           row [Ui_components.button ~variant:`primary ~icon:(`app "key") ~text:(pat "create")
-            ~disabled:(reactive (fun id date busy -> id = "" || expiry date = None || busy)
-              (Signal.value graph) (Signal.value end_date) (Signal.value pending))
+            ~disabled:(reactive (fun id options date busy ->
+                not (Option.exists (fun (_, items) -> List.mem_assoc id items) options)
+                || expiry date = None || busy)
+              (Signal.value graph) (Signal.value graphs) (Signal.value end_date) (Signal.value pending))
             ~on_press:(fun _ -> create ()) []]];
        reactive (function None -> Logseq_el.nothing | Some token ->
          card ~padding:12 ~border_width:1 ~border_color:"var(--lx-gray-06)" ~corner_radius:6
@@ -1733,7 +1755,8 @@ module Account_settings = struct
          [title (pat "existing-title");
           reactive (function
             | `Loading -> caption (T.t "ui/loading")
-            | `Error -> caption (pat "request-error")
+            | `Error -> column ~gap:8
+                [caption (pat "request-error"); row [button (pat "retry-list") reload]]
             | `Tokens [] -> caption (pat "empty")
             | `Tokens xs -> column (List.map token_row xs)) (Signal.value list_state)]]))
 

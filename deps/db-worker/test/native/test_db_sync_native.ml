@@ -3113,8 +3113,8 @@ let test_apply_remote_txs_applies_db_migration_entry () =
                 (List.exists
                    (fun meta ->
                       tx_meta_get "db-migrate?" meta = Some (Bool true)
-                      && tx_meta_get "skip-validate-db?" meta
-                         = Some (Bool true))
+                      && tx_meta_get "transact-remote?" meta = Some (Bool true)
+                      && tx_meta_get "skip-validate-db?" meta <> Some (Bool true))
                    !tx_metas);
               let found =
                 Db_test_util.find_page_by_title (Datascript.db conn)
@@ -15901,9 +15901,61 @@ let test_failed_pull_does_not_confirm_journal_echo () =
           check "failed pull does not upload against an incomplete journal"
             (not (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent))))
 
+let test_desktop_snapshot_assets_do_not_block () =
+  preserve_state (fun () ->
+      Unix.putenv "LOGSEQ_OWNER_SOURCE" "electron";
+      let conn = Db_test_util.create_conn_bare () in
+      let ops = Sqlite.open_db ~path:":memory:" in
+      Fun.protect ~finally:(fun () -> Sqlite.close ops) (fun () ->
+          with_datascript_conns conn (Some ops) (fun () ->
+              let graph_id = fresh_uuid () in
+              Sync_client_op.set_meta (Sync_client_op.store test_repo)
+                "pending-snapshot-assets" graph_id;
+              let scheduled = Queue.create () in
+              Native_test_hooks.install_timers
+                ~set_timeout:(fun _ callback ->
+                  Queue.push callback scheduled;
+                  { Native_test_hooks.cancelled = false })
+                ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+              Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
+                  let downloads = Queue.create () in
+                  Sync_assets.download_missing_remote_assets_fn := (fun _ _ ->
+                      let task, resolver = Db_worker_effect.wait () in
+                      Queue.push resolver downloads;
+                      task);
+                  let request () =
+                    Sync_client.download_missing_assets test_repo graph_id
+                  in
+                  let result = request () in
+                  check "desktop asset request settles before network"
+                    (not (Db_worker_effect.is_pending result));
+                  check "request returns nil" (await_wire result = Wire.Nil);
+                  ignore (request ());
+                  check "one scheduled attempt" (Queue.length scheduled = 1);
+                  (Queue.pop scheduled) ();
+                  ignore (request ());
+                  check "one in-flight attempt" (Queue.is_empty scheduled);
+                  let pending () =
+                    Sync_client_op.get_meta ops "pending-snapshot-assets"
+                  in
+                  let complete failed =
+                    Db_worker_effect.wakeup (Queue.pop downloads)
+                      (wire_map [ "failed", Wire.Int failed ])
+                  in
+                  check "marker retained during network" (pending () = Some graph_id);
+                  complete 1;
+                  check "marker retained after asset failure" (pending () = Some graph_id);
+                  ignore (request ());
+                  (Queue.pop scheduled) ();
+                  complete 0;
+                  check "successful retry clears marker" (pending () = None)))))
+
 let () =
   Alcotest.run "db-sync-native"
-    [ ( "sync-failure-recovery"
+    [ ( "snapshot-assets"
+      , [ Alcotest.test_case "desktop-starts-background-download" `Quick
+            test_desktop_snapshot_assets_do_not_block ] )
+    ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
             test_retryable_reject_preserves_dependent_edits
         ; Alcotest.test_case "same-watermark-reject-resumes-tail" `Quick

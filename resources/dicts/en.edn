@@ -1977,7 +1977,6 @@
  :sync/download-target-exists-warning "A local graph with this name already exists."
  :sync/downloading "Downloading..."
  :sync/downloading-graph "Downloading {1} ..."
- :sync/failed-local-changes-warning "Some local changes could not sync. Recovery data is saved on this device."
  :sync/graph-count-exceed-limit "Sync graph count exceed limit"
  :sync/invitation-key-grant-incomplete "The collaborator was added, but sharing the graph encryption key could not be confirmed."
  :sync/invitation-sent "Invitation sent!"
@@ -2014,8 +2013,10 @@
  :sync.personal-access-token/expiration "Expiration"
  :sync.personal-access-token/graph "Graph"
  :sync.personal-access-token/no-graphs "No synced graphs are available."
+ :sync.personal-access-token/no-owned-graphs "No synced graphs you own are available."
  :sync.personal-access-token/permission "Permission"
  :sync.personal-access-token/request-error "The personal access token request failed. Please try again."
+ :sync.personal-access-token/retry-list "Retry loading tokens"
  :sync.personal-access-token/revoke "Revoke"
  :sync.personal-access-token/revoke-confirm "Revoke this personal access token? This cannot be undone."
 

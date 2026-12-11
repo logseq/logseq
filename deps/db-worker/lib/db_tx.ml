@@ -222,8 +222,11 @@ let should_run_pipeline (conn : conn) (db : db) (tx_meta : tx_meta) : bool =
         || tx_meta_flag tx_meta "logseq.graph-parser.exporter/new-graph?"
         || tx_meta_flag tx_meta "transact-new-graph-refs?")
 
+let remote_migration tx_meta =
+  tx_meta_flag tx_meta "rtc-tx?" && tx_meta_flag tx_meta "db-migrate?"
+
 let should_validate_pipeline_result (tx_meta : tx_meta) : bool =
-  not (tx_meta_flag tx_meta "fix-db?")
+  not (tx_meta_flag tx_meta "fix-db?" || remote_migration tx_meta)
 
 type before_validation = tx_report -> datom list
 
@@ -314,7 +317,8 @@ let rec transact_sync_ ?(before_validation : before_validation option)
                 { report with db_after = tail.db_after
                 ; tx_data = report.tx_data @ tail.tx_data }
       in
-      throw_if_page_has_block_parent report.db_after report.tx_data;
+      if not (remote_migration tx_meta) then
+        throw_if_page_has_block_parent report.db_after report.tx_data;
       let valid, errors =
         if should_validate_pipeline_result tx_meta then
           match !validate_tx_report_fn with

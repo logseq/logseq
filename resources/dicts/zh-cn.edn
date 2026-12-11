@@ -1970,7 +1970,6 @@
  :sync/download-target-exists-warning "本地已存在同名图谱。"
  :sync/downloading "下载中..."
  :sync/downloading-graph "正在下载 {1}……"
- :sync/failed-local-changes-warning "部分本地更改无法同步。用于恢复的数据已保存在此设备上。"
  :sync/graph-count-exceed-limit "同步图谱数量超出限制"
  :sync/invitation-key-grant-incomplete "已添加协作者，但无法确认图谱加密密钥是否已共享。"
  :sync/invitation-sent "邀请已发送！"
@@ -2007,8 +2006,10 @@
  :sync.personal-access-token/expiration "到期时间"
  :sync.personal-access-token/graph "图谱"
  :sync.personal-access-token/no-graphs "没有可用的同步图谱。"
+ :sync.personal-access-token/no-owned-graphs "你没有可用的自有同步图谱。"
  :sync.personal-access-token/permission "权限"
  :sync.personal-access-token/request-error "个人访问令牌请求失败，请重试。"
+ :sync.personal-access-token/retry-list "重新加载令牌"
  :sync.personal-access-token/revoke "撤销"
  :sync.personal-access-token/revoke-confirm "撤销此个人访问令牌？此操作无法撤销。"
 

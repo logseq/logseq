@@ -23,17 +23,10 @@ let path ~repo ~name =
     (Filename.concat (base_dir ()) repo_dir)
     (Filename.concat "assets" name)
 
-let ensure_parent p =
-  let dir = Filename.dirname p in
-  Db_worker_effect.bind (File_sys.mkdir_p dir) (fun () ->
-      Db_worker_effect.pure ())
-
 let read_bytes ~repo ~name = File_sys.read_binary (path ~repo ~name)
 
 let write_bytes ~repo ~name bytes =
-  let p = path ~repo ~name in
-  Db_worker_effect.bind (ensure_parent p) (fun () ->
-      File_sys.write_binary p bytes)
+  File_sys.write_text_atomic (path ~repo ~name) bytes
 
 let exists ~repo ~name = File_sys.exists (path ~repo ~name)
 

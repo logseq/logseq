@@ -144,6 +144,9 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
           | "copy-ref" ->
               h.clipboard_write ("[[" ^ uuid ^ "]]");
               Handled
+          | "copy-block-url" ->
+              Page_ops.copy_url ~block:true (Some uuid);
+              Handled
           | "copy" ->
               let title =
                 match Editor_state.find uuid with

@@ -10,6 +10,7 @@ let reconnect_max_delay_ms = 30000
 let reconnect_jitter_ms = 250
 let ws_stale_kill_interval_ms = 60_000
 let ws_stale_timeout_ms = 600_000
+let ws_connect_timeout_ms = 60_000
 
 let fail_fast = Sync_util.fail_fast
 
@@ -336,22 +337,24 @@ and close_stale_ws_loop (client : Sync_state.client)
                 && (match current.ws with
                     | Some w -> Sync_state.same_ws_endpoint w ws
                     | None -> false) ->
-             if ws_open ws then begin
+             let state = ready_state ws in
+             if state = 0 || state = 1 then begin
                let stale_ms =
                  Time.diff_monotonic_ms !(current.last_ws_message_ts)
                    (Time.monotonic_now ())
                in
-               if stale_ms >= float_of_int ws_stale_timeout_ms then begin
-                 Worker_log.warn "db-sync/ws-stale-timeout"
+               let timeout = if state = 0 then ws_connect_timeout_ms else ws_stale_timeout_ms in
+               if stale_ms >= float_of_int timeout then begin
+                 Worker_log.warn (if state = 0 then "db-sync/ws-connect-timeout" else "db-sync/ws-stale-timeout")
                    [ "repo", client.repo
                    ; "stale-ms", string_of_float stale_ms ];
                  Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
                end
              end
-             else if List.mem (ready_state ws) [ 2; 3 ] then begin
+             else if state = 2 || state = 3 then begin
                Worker_log.warn "db-sync/ws-stale-closed"
                  [ "repo", client.repo
-                 ; "ready-state", string_of_int (ready_state ws) ];
+                 ; "ready-state", string_of_int state ];
                clear_stale_ws_loop_timer current;
                clear_inflight current;
                update_online_users current [];
@@ -404,6 +407,7 @@ and connect repo (client : Sync_state.client) (url : string)
   | Some token' ->
 
       let updated = { client with Sync_state.ws = None } in
+      touch_last_ws_message updated;
       incr client.conn_gen;
       let gen = !(client.conn_gen) in
       !websocket_connect_fn
@@ -534,44 +538,53 @@ let start repo : unit Db_worker_effect.t =
           ; "base", base; "reason", "client-op-not-ready" ];
         Db_worker_effect.pure ()
       end
-      else if Some start_target =
-                (match inflight_target with
-                 | Some (r, g) -> Some (r, g)
-                 | None -> None) then
-        Db_worker_effect.pure ()
-      else if active_client_for current repo graph_id' then (
-        broadcast_rtc_state current;
-        (match current with
-         | Some c -> Sync_apply.enqueue_flush_pending repo c
-         | None -> ());
-        Db_worker_effect.pure ())
       else begin
-        start_inflight_target := Some start_target;
-        Db_worker_effect.finally
-          (stop ()
-           >>= fun () ->
-           let client = ensure_client_state repo in
-           let url =
-             Sync_transport.format_ws_url base
-               (Option.value graph_id' ~default:"")
-           in
-           ensure_client_graph_uuid repo
-             (Option.value graph_id' ~default:"");
-           let connected =
-             { client with Sync_state.graph_id = graph_id' }
-           in
-           resolve_ws_token ()
-           >>= fun token ->
-           Sync_state.with_graph_access (fun () -> connect repo connected url token)
-           >>= fun connected' ->
-           Sync_state.with_graph_access (fun () ->
-               Sync_state.db_sync_client := Some connected';
-               Db_worker_effect.pure ()))
-          (fun () ->
-             Sync_state.with_graph_access (fun () ->
-                 if !start_inflight_target = Some start_target then
-                   start_inflight_target := None;
-                 Db_worker_effect.pure ()))
+        Option.iter (Sync_assets.resume_pending_snapshot_assets repo) graph_id';
+        if Some start_target = inflight_target then
+          Db_worker_effect.pure ()
+        else if active_client_for current repo graph_id' then (
+          broadcast_rtc_state current;
+          (match current with
+           | Some c -> Sync_apply.enqueue_flush_pending repo c
+           | None -> ());
+          Db_worker_effect.pure ())
+        else begin
+          start_inflight_target := Some start_target;
+          Db_worker_effect.finally
+            (stop ()
+             >>= fun () ->
+             let client = ensure_client_state repo in
+             let url =
+               Sync_transport.format_ws_url base
+                 (Option.value graph_id' ~default:"")
+             in
+             ensure_client_graph_uuid repo
+               (Option.value graph_id' ~default:"");
+             let connected =
+               { client with Sync_state.graph_id = graph_id' }
+             in
+             resolve_ws_token ()
+             >>= fun token ->
+             Db_worker_effect.catch
+               (Sync_state.with_graph_access (fun () -> connect repo connected url token)
+                >>= fun connected' ->
+                Sync_state.with_graph_access (fun () ->
+                    Sync_state.db_sync_client := Some connected';
+                    Db_worker_effect.pure ()))
+               (fun error ->
+                  Sync_state.with_graph_access (fun () ->
+                      Worker_log.warn "db-sync/ws-initial-connect-failed"
+                        [ "repo", repo; "error", Printexc.to_string error ];
+                      Sync_state.db_sync_client := Some connected;
+                      set_ws_state connected "closed";
+                      schedule_reconnect repo connected url "connect-failed";
+                      Db_worker_effect.pure ())))
+            (fun () ->
+               Sync_state.with_graph_access (fun () ->
+                   if !start_inflight_target = Some start_target then
+                     start_inflight_target := None;
+                   Db_worker_effect.pure ()))
+        end
       end)
   | _ ->
       Worker_log.info "db-sync/start-skipped"
@@ -588,7 +601,10 @@ let request_asset_download repo asset_uuid =
   Sync_apply.request_asset_download repo asset_uuid
 
 let download_missing_assets repo graph_id =
-  Sync_assets.download_missing_remote_assets repo graph_id
+  if Sync_platform.desktop_owner () then begin
+    Sync_assets.resume_pending_snapshot_assets repo graph_id;
+    Db_worker_effect.pure Wire.Nil
+  end else Sync_assets.download_missing_remote_assets repo graph_id
 
 let retry_asset_upload repo : unit Db_worker_effect.t =
   (match current_client repo with

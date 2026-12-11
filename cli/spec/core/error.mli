@@ -2,10 +2,6 @@
 
 type code =
   | Add_id_resolution_failed
-  | Agent_bridge_already_running
-  | Agent_bridge_lock_failed
-  | Agent_master_prompt_invalid
-  | Agent_name_invalid
   | Ambiguous_page_name
   | Ambiguous_property_name
   | Ambiguous_tag_name
@@ -29,9 +25,6 @@ type code =
   | Block_link_target_not_found
   | Block_not_found
   | Browser_open_failed
-  | Codex_not_found
-  | Codex_session_id_missing
-  | Codex_start_failed
   | Config_write_failed
   | Doctor_error
   | Doctor_script_missing

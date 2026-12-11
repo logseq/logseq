@@ -2645,7 +2645,7 @@ let apply_remote_txs_once repo (client : Sync_state.client)
         @ (if db_migrate then
              [ "db-migrate?", Bool true
              ; "outliner-op", Keyword "db-migrate"
-             ; "skip-validate-db?", Bool true ]
+             ; "transact-remote?", Bool true ]
            else [])
       in
       let remote_tx_results = ref [] in

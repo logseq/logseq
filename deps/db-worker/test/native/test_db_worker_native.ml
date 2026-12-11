@@ -486,6 +486,7 @@ let test_import_finalize_cleans_temp_state () =
           ; import_id
           ; imported_datoms = 0
           ; rows_db = Some rows_db
+          ; rows_opening = None
           ; rows_imported = false
           ; repo
           ; total_datoms = None };
@@ -1076,6 +1077,7 @@ let test_release_access_handles () =
           ; import_id = "imp-1"
           ; imported_datoms = 0
           ; rows_db = None
+          ; rows_opening = None
           ; rows_imported = false
           ; repo
           ; total_datoms = None };

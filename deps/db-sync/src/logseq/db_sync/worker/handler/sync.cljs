@@ -523,9 +523,12 @@
     (import-snapshot-rows! sql "kvs" rows)))
 
 (defn- apply-client-tx-meta
-  [request-context {:keys [outliner-op tx-id]}]
+  [db request-context {:keys [outliner-op tx-id]}]
   (cond-> (merge {:op :apply-client-tx}
                  (request-context->tx-meta request-context))
+    (ldb/get-graph-rtc-e2ee? db)
+    (assoc :skip-ref-title-rewrite? true)
+
     outliner-op
     (assoc :outliner-op outliner-op)
     tx-id
@@ -537,7 +540,7 @@
 (defn- apply-large-tx-entry!
   [self conn tx-data {:keys [tx-id outliner-op]} request-context]
   (let [db-before @conn
-        tx-meta (apply-client-tx-meta request-context {:outliner-op outliner-op :tx-id tx-id})
+        tx-meta (apply-client-tx-meta db-before request-context {:outliner-op outliner-op :tx-id tx-id})
         sql (when self (.-sql ^js self))
         prev-checksum (when sql (storage/get-checksum sql))
         logical-tx-data (volatile! [])
@@ -634,7 +637,7 @@
                                                  (large-tx? tx-data))
                                           (apply-large-tx-entry! self conn tx-data tx-entry request-context)
                                           (do
-                                            (ldb/transact! conn tx-data (apply-client-tx-meta request-context tx-entry))
+                                            (ldb/transact! conn tx-data (apply-client-tx-meta db-before request-context tx-entry))
                                             true))
                                         (if (and (contains? delete-outliner-ops outliner-op)
                                                  (empty? input-tx-data))
@@ -1012,9 +1015,7 @@
                        (fn [e]
                          (log/error :db-sync/http-error {:error e})
                          (common/json-response
-                          {:error "server error"
-                           :debug-message (str e)
-                           :debug-stack (when (instance? js/Error e) (.-stack e))}
+                         {:error "server error"}
                           500)))
               resp))]
     (try
@@ -1040,7 +1041,5 @@
       (catch :default e
         (log/error :db-sync/http-error {:error e})
         (common/json-response
-         {:error "server error"
-          :debug-message (str e)
-          :debug-stack (when (instance? js/Error e) (.-stack e))}
+         {:error "server error"}
          500)))))

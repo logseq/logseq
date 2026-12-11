@@ -55,6 +55,7 @@ type import_state =
   ; import_id : string
   ; mutable imported_datoms : int
   ; mutable rows_db : Sqlite.db option
+  ; mutable rows_opening : Sqlite.db Db_worker_effect.t option
   ; mutable rows_imported : bool
   ; repo : string
   ; mutable total_datoms : int option
@@ -86,11 +87,15 @@ let is_stale_import (e : exn) : bool =
   | _ -> false
 
 let close_import_state (state : import_state) : unit Db_worker_effect.t =
-  (* cljs close-import-state!: try/catch around close, p/catch around
-     remove-storage-pool! *)
-  (match state.rows_db with
-   | Some db -> (try Sqlite.close db with _ -> ())
-   | None -> ());
+  (match state.rows_opening with
+   | Some opening -> Db_worker_effect.catch
+       (opening >>= fun db -> Db_worker_effect.pure (Some db))
+       (fun _ -> Db_worker_effect.pure None)
+   | None -> Db_worker_effect.pure state.rows_db)
+  >>= fun rows_db ->
+  Option.iter (fun db ->
+      try Sqlite.close db with error ->
+        Worker_log.warn "db-sync/close-import-db-failed" ["error", Printexc.to_string error]) rows_db;
   if Sqlite.pooled_runtime () then
     (* the rows file lives inside the download-import pool —
        remove-storage-pool! drops the whole pool *)
@@ -105,17 +110,15 @@ let close_import_state (state : import_state) : unit Db_worker_effect.t =
 let close_import_state_for_repo repo : unit Db_worker_effect.t =
   match !import_state with
   | Some state when state.repo = repo ->
-      close_import_state state >>= fun () ->
       import_state := None;
-      Db_worker_effect.pure ()
+      close_import_state state
   | _ -> Db_worker_effect.pure ()
 
 let clear_import_state import_id : unit Db_worker_effect.t =
   match !import_state with
   | Some state when state.import_id = import_id ->
-      close_import_state state >>= fun () ->
       import_state := None;
-      Db_worker_effect.pure ()
+      close_import_state state
   | _ -> Db_worker_effect.pure ()
 
 (* ---------- rows sqlite (temp kvs for streamed snapshot rows) ---------- *)
@@ -299,8 +302,11 @@ let replay_imported_rows (state : import_state) : unit Db_worker_effect.t =
       in
       let remaining = ref (snapshot_datoms_in_import_order source_conn) in
       let done_task, done_resolver = Db_worker_effect.wait () in
+      let flags = Db_tx.flags_of state.conn in
+      let skip_store = flags.skip_store in
+      flags.skip_store <- true;
       let rec step () : unit =
-        match !remaining with
+        match ignore (import_state_of state.repo state.graph_id state.import_id); !remaining with
         | [] -> Db_worker_effect.wakeup done_resolver ()
         | _ ->
             let rec take acc rem n =
@@ -314,16 +320,26 @@ let replay_imported_rows (state : import_state) : unit Db_worker_effect.t =
             remaining := rest;
             let wire_datoms = List.map Ds_wire.transit_of_datom batch in
             Db_worker_effect.on_any
-              (import_datoms_batch state.conn state.aes_key state.graph_e2ee
-                 wire_datoms
+              (Db_worker_effect.pure () >>= fun () ->
+               import_datoms_batch state.conn state.aes_key state.graph_e2ee wire_datoms
                >>= fun () ->
                log_import_progress state (List.length batch);
                Db_worker_effect.sleep 0.)
               (fun () -> step ())
               (fun e -> Db_worker_effect.reject done_resolver e)
+        | exception error -> Db_worker_effect.reject done_resolver error
       in
       step ();
-      done_task
+      Db_worker_effect.finally
+        (done_task >>= fun () ->
+         ignore (import_state_of state.repo state.graph_id state.import_id);
+         (match Datascript.storage (Conn.db state.conn) with
+          | Some storage ->
+              ignore (Datascript.reset_schema state.conn (Datascript.schema (Conn.db state.conn)));
+              Datascript.store_tail storage []
+          | None -> ());
+         Db_worker_effect.pure ())
+        (fun () -> flags.skip_store <- skip_store; Db_worker_effect.pure ())
 
 (* ---------- lifecycle ---------- *)
 
@@ -377,15 +393,22 @@ let complete_datoms_import repo graph_id remote_tx : unit Db_worker_effect.t =
          [ ("error", Printexc.to_string e) ];
        Db_worker_effect.pure ())
 
+let fetch_snapshot_aes_key repo graph_id ~graph_e2ee =
+  if not graph_e2ee then Db_worker_effect.pure Wire.Nil
+  else
+    Sync_deps.require "fetch_graph_aes_key_for_download"
+      Sync_deps.fetch_graph_aes_key_for_download repo graph_id
+    >>= function
+    | Wire.Nil ->
+        Sync_util.fail_fast "db-sync/missing-field"
+          (Wire.Map [ Wire.Keyword "repo", Wire.String repo
+                    ; Wire.Keyword "field", Wire.String "aes-key" ])
+    | key -> Db_worker_effect.pure key
+
 (* prepare-import! — total-datoms optionally recorded on the state *)
-let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
+let prepare_import_with_key repo reset graph_id ~graph_e2ee ~aes_key ?total_datoms
     ?(before_open = fun () -> Db_worker_effect.pure ()) ()
     : Wire.t Db_worker_effect.t =
-  let graph_e2ee =
-    match graph_e2ee_opt with
-    | Some b -> b
-    | None -> true
-  in
   Db_worker_effect.catch
     (let close_db_f =
        require_thread_fn Sync_deps.close_db "thread-api/db-sync-close-db"
@@ -403,6 +426,7 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
      in
      (match !import_state with
       | Some state ->
+          import_state := None;
           close_import_state state >>= fun () -> close_db_f state.repo
       | None -> Db_worker_effect.pure ())
      >>= fun () ->
@@ -414,19 +438,6 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
       else Db_worker_effect.pure ())
      >>= fun () ->
      let import_id = Uuid_gen.uuid () in
-     (if graph_e2ee then
-        Sync_deps.require "fetch_graph_aes_key_for_download"
-          Sync_deps.fetch_graph_aes_key_for_download repo graph_id
-      else Db_worker_effect.pure Wire.Nil)
-     >>= fun aes_key ->
-     (match aes_key with
-      | Wire.Nil when graph_e2ee ->
-          Sync_util.fail_fast "db-sync/missing-field"
-            (Wire.Map
-               [ Wire.Keyword "repo", Wire.String repo
-               ; Wire.Keyword "field", Wire.Keyword "aes-key" ])
-      | _ -> Db_worker_effect.pure ())
-     >>= fun () ->
      before_open () >>= fun () ->
      create_or_open_db_f repo
        (Wire.Map
@@ -449,6 +460,7 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
              ; import_id
              ; imported_datoms = 0
              ; rows_db = None
+             ; rows_opening = None
              ; rows_imported = false
              ; repo
              ; total_datoms };
@@ -459,6 +471,11 @@ let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms
        import_state := None;
        Db_worker_effect.error e)
 
+let prepare_import repo reset graph_id graph_e2ee_opt ?total_datoms () =
+  let graph_e2ee = Option.value graph_e2ee_opt ~default:true in
+  fetch_snapshot_aes_key repo graph_id ~graph_e2ee >>= fun aes_key ->
+  prepare_import_with_key repo reset graph_id ~graph_e2ee ~aes_key ?total_datoms ()
+
 (* import-rows-chunk! *)
 let import_rows_chunk (rows : (int * string * string option) list)
     graph_id import_id : bool Db_worker_effect.t =
@@ -467,11 +484,18 @@ let import_rows_chunk (rows : (int * string * string option) list)
      (match state.rows_db with
       | Some _ -> Db_worker_effect.pure ()
       | None ->
-          create_import_rows_db state.repo >>= fun rows_db ->
-          (match !import_state with
-           | Some s when s.import_id = import_id ->
-               s.rows_db <- Some rows_db
-           | _ -> ());
+          let opening =
+            match state.rows_opening with
+            | Some opening -> opening
+            | None ->
+                let opening = create_import_rows_db state.repo in
+                state.rows_opening <- Some opening;
+                opening
+          in
+          opening >>= fun rows_db ->
+          let state = import_state_of "" graph_id import_id in
+          state.rows_db <- Some rows_db;
+          state.rows_opening <- None;
           Db_worker_effect.pure ())
      >>= fun () ->
      let state = import_state_of "" graph_id import_id in
@@ -686,14 +710,8 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                     , Option.value v ~default:Wire.Nil ])
          in
          let remote_tx = ref metadata_tx in
-         (if graph_e2ee then begin
-            stage := "prepare-e2ee";
-            Sync_deps.require "fetch_graph_aes_key_for_download"
-              Sync_deps.fetch_graph_aes_key_for_download repo graph_id
-            >>= fun _ -> Db_worker_effect.pure ()
-          end
-          else Db_worker_effect.pure ())
-         >>= fun () ->
+         if graph_e2ee then stage := "prepare-e2ee";
+         fetch_snapshot_aes_key repo graph_id ~graph_e2ee >>= fun aes_key ->
          stage := "fetch-snapshot-stream";
          let url =
            match Wire.get "url" snapshot_resp with
@@ -752,7 +770,7 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
                 | Some id -> Db_worker_effect.pure id
                 | None ->
                     stage := "prepare-import";
-                    prepare_import repo (not fresh) graph_id (Some graph_e2ee)
+                    prepare_import_with_key repo (not fresh) graph_id ~graph_e2ee ~aes_key
                       ~before_open ()
                     >>= fun result ->
                     (match Wire.get "import-id" result with
@@ -822,6 +840,10 @@ let download_graph_by_id ?(fresh = false) repo graph_id graph_e2ee
          (* the graph-remote marker just landed: split server/display
             conns now so subsequent remote writes go to the base *)
          Sync_replay.split_off_server_if_remote repo;
+         if Sync_platform.desktop_owner () then
+           Sync_state.with_graph_access (fun () ->
+               Sync_client_op.mark_snapshot_assets_pending repo graph_id;
+               Sync_assets.resume_pending_snapshot_assets repo graph_id);
          rtc_download_log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"

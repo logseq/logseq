@@ -102,8 +102,6 @@ let details ~online ~repo rtc =
      @ positive "sync/assets-uploading" (List.length uploads)
      @ positive "sync/assets-downloading" (List.length downloads)
      @ [ count_row "sync/pending-server-changes" (count (fun r -> r.Model.rtc_pending_server) rtc) ]
-     @ (if count (fun r -> r.Model.rtc_failed_local) rtc > 0 then
-          [text ~value:(I18n.t "sync/failed-local-changes-warning") []] else [])
      @ (if missing = [] then [] else
           [detail_toggle ~key:"missing-files"
              ~label:(I18n.t1 "sync/missing-asset-files-count" (string_of_int missing_count))

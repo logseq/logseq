@@ -2638,6 +2638,17 @@ let link_copied_assets db blocks (target : entity) ~sibling assets =
 (* insert-blocks — full port *)
 let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_map.t)
     (opts : insert_opts) : tx_result * Block_map.t list =
+  let insert_block_tree = opts.outliner_real_op = Some "insert-block-tree" in
+  if insert_block_tree then begin
+    let seen = Hashtbl.create (List.length blocks) in
+    List.iter (fun block ->
+        match mget_uuid block "block/uuid" with
+        | Some uuid when Ldb.is_uuid_string uuid ->
+            if Hashtbl.mem seen uuid || entid_ref db (Lookup_ref ("block/uuid", Uuid uuid)) <> None
+            then invalid_arg ("Block UUID already exists: " ^ uuid);
+            Hashtbl.add seen uuid ()
+        | _ -> invalid_arg "Invalid UUID in batch block") blocks
+  end;
   let list_attr = "logseq.property/order-list-type" in
   let clipboard_snapshot = opts.outliner_op = Some "paste" && not opts.inherit_list_type in
   let blocks =
@@ -2683,6 +2694,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                   (opts.outliner_op = Some "insert-template-blocks"
                    || opts.outliner_op = Some "paste")
                   && opts.outliner_real_op <> Some "paste-text"
+                  && not insert_block_tree
                 then [ "block/refs" ]
                 else [])
           in

@@ -5113,16 +5113,18 @@ let test_sdk_write4 () =
      = None);
   (* flatten_batch: preorder fold, children before their siblings' rest,
      reversed acc — callers List.rev *)
+  let parent_uuid = "12345678-1234-4234-8234-123456789000" in
+  let child_uuid = "12345678-1234-4234-8234-123456789001" in
   let tree =
     Wire.Array
       [ wmap
           [ ("content", Wire.String "p")
-          ; ("uuid", Wire.Uuid "pu")
+          ; ("uuid", Wire.Uuid parent_uuid)
           ; ( "children"
             , Wire.Array
                 [ wmap
                     [ ("content", Wire.String "c")
-                    ; ("uuid", Wire.String "cu") ] ] ) ]
+                    ; ("uuid", Wire.String child_uuid) ] ] ) ]
       ]
   in
   let flats =
@@ -5132,7 +5134,7 @@ let test_sdk_write4 () =
   check "flatten_batch shape"
     (match flats with
      | [ (pu, "p", 1, None, _); (cu, "c", 2, Some pu', _) ] ->
-         pu = "pu" && cu = "cu" && pu' = "pu"
+         pu = parent_uuid && cu = child_uuid && pu' = parent_uuid
      | _ -> false)
 
 (* ---- Views_wire decoders ---- *)
