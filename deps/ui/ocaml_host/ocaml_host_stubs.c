@@ -3890,7 +3890,9 @@ static HGLOBAL logseq_clipboard_html(value html) {
   return handle;
 }
 
-CAMLprim value logseq_windows_write_block_formats(value text, value html, value logseq) {
+CAMLprim value logseq_windows_write_block_formats(value text, value html, value logseq,
+    value include_logseq_v) {
+  bool include_logseq = Bool_val(include_logseq_v);
   SDL_Window **windows = SDL_GetWindows(NULL);
   HWND hwnd = windows && windows[0]
     ? SDL_GetPointerProperty(SDL_GetWindowProperties(windows[0]),
@@ -3899,8 +3901,8 @@ CAMLprim value logseq_windows_write_block_formats(value text, value html, value 
   if (!hwnd) return Val_false;
 
   const UINT formats[] = {CF_UNICODETEXT, RegisterClipboardFormatW(L"HTML Format"),
-                          RegisterClipboardFormatW(L"application/logseq")};
-  if (!formats[1] || !formats[2]) return Val_false;
+                          include_logseq ? RegisterClipboardFormatW(L"application/logseq") : 0};
+  if (!formats[1] || (include_logseq && !formats[2])) return Val_false;
   char *wide = SDL_iconv_string("UTF-16LE", "UTF-8", String_val(text),
                                 caml_string_length(text) + 1);
   if (!wide) return Val_false;
@@ -3908,14 +3910,15 @@ CAMLprim value logseq_windows_write_block_formats(value text, value html, value 
   HGLOBAL data[] = {
     logseq_clipboard_copy(text_utf16, (wcslen(text_utf16) + 1) * sizeof(WCHAR)),
     logseq_clipboard_html(html),
-    logseq_clipboard_copy(String_val(logseq), caml_string_length(logseq)),
+    include_logseq ? logseq_clipboard_copy(String_val(logseq), caml_string_length(logseq)) : NULL,
   };
   SDL_free(wide);
 
+  const size_t format_count = include_logseq ? 3 : 2;
   bool ok = false;
-  if (data[0] && data[1] && data[2] && OpenClipboard(hwnd)) {
+  if (data[0] && data[1] && (!include_logseq || data[2]) && OpenClipboard(hwnd)) {
     ok = EmptyClipboard();
-    for (size_t i = 0; ok && i < 3; i++) {
+    for (size_t i = 0; ok && i < format_count; i++) {
       ok = SetClipboardData(formats[i], data[i]) != NULL;
       if (ok) data[i] = NULL;
     }
