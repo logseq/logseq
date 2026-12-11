@@ -267,12 +267,15 @@ let items_of_content ~indent_unit content =
       let after = String.sub line (level * u) (n - level * u) in
       let la = String.length after in
       if la = 1 && after.[0] = '-' then
-        (* bare "-" bullet = empty item *)
-        ( { level
-          ; text = ""
-          ; parts = [] }
-          :: flush cur items
-        , None )
+        (* A bare bullet can still own indented continuation lines. Keep it
+           pending until the next bullet or the end of the item stream. *)
+        ( flush cur items
+        , Some
+            { p_level = level
+            ; p_head = ""
+            ; p_parts = []
+            ; p_current = []
+            ; p_current_footnote = None } )
       else if la >= 2 && String.sub after 0 2 = "- " then
         let head = String.sub after 2 (la - 2) in
         let text, current_footnote =
@@ -2402,23 +2405,44 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
              Buffer.add_string b "</li>\n"
          | None ->
              let inline = inline_html n.text in
+             let empty_text_paragraph =
+               match n.text, n.parts with
+               | "", [ Paragraph_part lines ] -> (
+                   match split_html_line_segments lines with
+                   | [ Html_text_segment _ ] -> Some lines
+                   | _ -> None)
+               | _ -> None
+             in
              if inline = "" && n.parts = [] then Buffer.add_string b "<li/>\n"
-             else begin
-               Buffer.add_string b "<li>";
-               Buffer.add_string b inline;
-               let part_count = List.length n.parts in
-               List.iteri
-                 (fun part_index part ->
-                   match part with
-                   | Paragraph_part lines ->
-                       add_html_segments
-                         (split_html_line_segments lines)
-                         (part_index + 1 < part_count || n.kids <> [] || not final_block)
-                   | Footnote_part (name, first, lines) ->
-                       add_html_footnote b name first lines)
-                 n.parts;
-               Buffer.add_string b "</li>\n"
-             end));
+             else
+               match empty_text_paragraph with
+               | Some lines ->
+                   (* Pretty-printed master output puts an element-only li on
+                      separate lines when there is no head text node. *)
+                   Buffer.add_string b "<li>\n";
+                   pad b (depth + 1);
+                   add_html_segments
+                     (split_html_line_segments lines)
+                     (n.kids <> [] || not final_block);
+                   Buffer.add_string b "\n";
+                   pad b depth;
+                   Buffer.add_string b "</li>\n"
+               | None ->
+                   Buffer.add_string b "<li>";
+                   Buffer.add_string b inline;
+                   let part_count = List.length n.parts in
+                   List.iteri
+                     (fun part_index part ->
+                       match part with
+                       | Paragraph_part lines ->
+                           add_html_segments
+                             (split_html_line_segments lines)
+                             (part_index + 1 < part_count || n.kids <> []
+                              || not final_block)
+                       | Footnote_part (name, first, lines) ->
+                           add_html_footnote b name first lines)
+                     n.parts;
+                   Buffer.add_string b "</li>\n"));
     match n.kids with
     | [] -> ()
     | kids ->
