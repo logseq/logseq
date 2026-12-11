@@ -20,10 +20,10 @@ let valid_file_content path content =
 (* cljs set-file-content / config write shape: the file entity needs
    block/uuid + timestamps to pass transact validation *)
 let save repo path content =
-  if not (valid_file_content path content) then false
+  if not (valid_file_content path content) then None
   else begin
     let now_ms = Int64.of_float (Js.Date.now ()) in
-    ignore
+    Some
       (Runtime.invoke "thread-api/transact"
          [ Wire.String repo
          ; Wire.Array
@@ -38,8 +38,7 @@ let save repo path content =
          ; Wire.Nil ]
        |> Js.Promise.then_ (fun _ ->
               Sdk_config.note_file_saved repo path content;
-              Js.Promise.resolve ()));
-    true
+              Js.Promise.resolve ()))
   end
 
 (* util/get-file-ext: text after the last dot *)
@@ -53,10 +52,27 @@ let controller ~repo ~path : t =
   let draft_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let load_st = Signal.state ctx.Lui_ui.ui_scheduler Ui_effect.Loading in
   let last_saved = ref "" in
+  let pending_save = ref None in
+  let save_serial = ref 0 in
   let on_edit s = Runtime.signal_set draft_st s in
   let commit_content content =
-    if content <> !last_saved && save repo path content then
-      last_saved := content
+    if content <> !last_saved && !pending_save <> Some content then
+      match save repo path content with
+      | None -> ()
+      | Some write ->
+          incr save_serial;
+          let serial = !save_serial in
+          pending_save := Some content;
+          ignore
+            (write
+             |> Js.Promise.then_ (fun _ ->
+                    if !pending_save = Some content then pending_save := None;
+                    if serial = !save_serial then last_saved := content;
+                    Js.Promise.resolve ())
+             |> Js.Promise.catch (fun error ->
+                    if !pending_save = Some content then pending_save := None;
+                    Ui_services.log_error ("File save failed", error);
+                    Js.Promise.resolve ()))
   in
   let commit_current () =
     commit_content (Signal.get (Signal.value draft_st))
