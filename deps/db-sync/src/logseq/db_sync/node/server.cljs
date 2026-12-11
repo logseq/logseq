@@ -10,6 +10,7 @@
             [logseq.db-sync.node.config :as config]
             [logseq.db-sync.node.dispatch :as dispatch]
             [logseq.db-sync.node.graph :as graph]
+            [logseq.db-sync.node.rate-limit :as rate-limit]
             [logseq.db-sync.node.routes :as node-routes]
             [logseq.db-sync.node.storage :as storage]
             [logseq.db-sync.platform.core :as platform]
@@ -130,9 +131,6 @@
                                (graph/get-or-create-graph registry deps graph-id)
                                request)))})})
 
-(defn- unlimited-limiter []
-  #js {:limit (fn [_opts] (p/resolved #js {:success true}))})
-
 (defn start!
   [overrides]
   (let [cfg (config/normalize-config overrides)
@@ -149,8 +147,12 @@
                     (fn [graph-id]
                       (graph/delete-graph! registry deps graph-id)))
               (aset "LOGSEQ_SYNC_DO" (local-do-namespace registry deps))
-              (aset "SEMANTIC_READ_RATE_LIMITER" (unlimited-limiter))
-              (aset "SEMANTIC_WRITE_RATE_LIMITER" (unlimited-limiter)))
+              (aset "SEMANTIC_READ_RATE_LIMITER"
+                    (rate-limit/token-bucket-limiter rate-limit/semantic-read-limit
+                                                     rate-limit/semantic-read-period-s))
+              (aset "SEMANTIC_WRITE_RATE_LIMITER"
+                    (rate-limit/token-bucket-limiter rate-limit/semantic-write-limit
+                                                     rate-limit/semantic-write-period-s)))
         server (.createServer http
                               (fn [req res]
                                 (-> (p/let [request (platform-node/request-from-node req request-origin)

@@ -23,8 +23,16 @@
            (-> (p/let [_ (.put bucket "graph/image.png" body
                                #js {:httpMetadata #js {:contentType "image/png"}
                                     :customMetadata #js {:checksum "test-checksum"}})
-                       ^js stored (.get bucket "graph/image.png")]
-                 (is (= [0 255 128 7] (vec (array-seq (.-body stored)))))
+                       ^js stored (.get bucket "graph/image.png")
+                       stored-body (.-body stored)
+                       stored-buf (.arrayBuffer (js/Response. stored-body))
+                       stored-bytes (js/Uint8Array. stored-buf)]
+                 (is (instance? js/ReadableStream stored-body))
+                 (is (= 4 (.-size stored)))
+                 (is (= 0 (aget stored-bytes 0)))
+                 (is (= 255 (aget stored-bytes 1)))
+                 (is (= 128 (aget stored-bytes 2)))
+                 (is (= 7 (aget stored-bytes 3)))
                  (is (= "image/png" (aget (.-httpMetadata stored) "contentType")))
                  (is (= "test-checksum" (aget (.-customMetadata stored) "checksum"))))
                (p/catch #(is false (str %)))
