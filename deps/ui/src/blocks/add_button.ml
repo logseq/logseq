@@ -75,11 +75,11 @@ let el ?puuid ?(scope = "main") ?(library = false)
             (reactive
                (fun (has, _) -> if has then 0. else 0.5) fs)
           [ row ~key:"bab-row"
-              [ (* margin-left follows .ls-block-content-indent on the
-                   outer column: 22px flat, 6px indented — bound to the
-                   same flags signal as the class toggle *)
+              [ (* The footer shares the collapse gutter and child indent
+                   of the block that will replace it when editing starts. *)
                 Ui_parts.int_prop Lui_protocol.MarginLeft
-                  ~value:(reactive (fun (_has, indented) -> if indented then 6 else 22) fs)
+                  ~value:(reactive (fun (_has, indented) ->
+                    Tree.collapse_control_width + (if indented then Tree.children_indent else 0)) fs)
                   (row ~key:"bab-inner" ~cross:`center ~height:28 ~grow:1.
                      ~style_class:"bab-inner"
                      [ (* same bullet metrics as the block gutter dot in

@@ -1199,8 +1199,8 @@ let test_fast_numbered_enter (h : host) =
     (numbers () = [Some 1; Some 2; Some 3] && current_titles () = ["test"; ""; "next"]);
   enter "numbered-start";
   let* () = settle h 40 in
-  check "Rapid second Enter ends editing on the same numbered item"
-    (S.editing () = None && numbers () = [Some 1; Some 2; Some 3]
+  check "Rapid second Enter clears numbering and stays in the new item"
+    ((editing_now ()).S.uuid = inserted && List.mem "remove-block-property" (op_names ())
      && Option.is_some (S.find inserted) && current_titles () = ["test"; ""; "next"]
      && List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
   reset_editor ();
@@ -1327,9 +1327,9 @@ let test_master_boundary_parity (h : host) =
     ~uuid:"ordered-last" ~buffer:"" ~caret:0;
   key "ordered-last" "Enter";
   let* () = settle h 40 in
-  check "Enter ends editing on the empty numbered item before considering outdent"
-    (op_names () = [] && S.editing () = None
-     && (Option.get (S.find "ordered-last")).Model.block_order_list = Some "number");
+  check "Enter clears the empty numbered item and keeps its editor open"
+    (op_names () = ["remove-block-property"]
+     && (editing_now ()).S.uuid = "ordered-last");
   let lettered = {(Test_check.block "lettered-root" "") with
     Model.block_order_list = Some "letter"} in
   stage [lettered] ~uuid:"lettered-root" ~buffer:"" ~caret:0;

@@ -1431,7 +1431,12 @@ let bottom_pills ~profile =
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
   and previous_settings = !Settings_state.st in
   Editor_state.st:=None; Editor_state.field_sigs_opt:=None; Settings_state.st:=None;
-  let session, rows = bottom_pills_fixture profile (bottom_pills_rows ()) in
+  let icon_property = Wire.Map
+    [ Wire.kw "property-id", Wire.kw "logseq.property/icon"
+    ; Wire.kw "property", Wire.Map [Wire.kw "block/title", Wire.String "Icon"]
+    ; Wire.kw "value", Wire.Map [Wire.kw "type", Wire.kw "emoji"; Wire.kw "id", Wire.String "smile"]
+    ] in
+  let session, rows = bottom_pills_fixture profile (bottom_pills_rows () @ [icon_property]) in
   Runtime.app_flush := (fun () -> S.flush session);
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose session.S.app); Runtime.app_flush := previous_flush;
@@ -1440,6 +1445,8 @@ let bottom_pills ~profile =
     Hashtbl.remove Properties_state.areas (Properties_area.block_key "00000000-0000-4000-8000-000000000030")) (fun () ->
     let find cls = List.find (fun n -> class_has n cls) (nodes session) in
     let control () = find "bottom-property-expand-btn" in
+    check "Icon properties are omitted from bottom pills"
+      (not (List.exists (fun n -> class_has n "property-k" && button_label n = Some "Icon") (nodes session)));
     let check_prop node name value = Hashtbl.find_opt node.M.props name=Some value in
     check "Collapsed bottom properties use intrinsic fitting and retain a single 32px row"
       (List.exists (fun n -> n.M.kind="view-that-fits") (nodes session)
@@ -1600,10 +1607,39 @@ let bottom_pills_commit ~profile ~finish =
            && List.exists (fun n -> M.string_prop n "placeholder"=Some (I18n.t1 "property/set-placeholder" "Bottom Node")) (nodes session));
         done_ ()) 0)) 0)) 0)
 
+let many_text_property_rendering ~registry ~profile =
+  let open Wire in
+  let url = "https://example.com/issue" in
+  let value = Map [kw "block/uuid", Uuid "00000000-0000-4000-8000-000000000036";
+                   kw "block/title", String url] in
+  let placeholder =
+    Map [kw "block/uuid", Uuid "00000000-0000-4000-8000-000000000037";
+         kw "db/ident", kw "logseq.property/empty-placeholder"] in
+  let row = Map [kw "property-id", kw "fixture/issue-url";
+                 kw "property", Map [kw "block/title", String "Issue URL";
+                   kw "logseq.property/type", kw "url";
+                   kw "db/cardinality", kw "db.cardinality/many"];
+                 kw "value", Set [value; placeholder; Nil]] in
+  let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ ->
+      let block_uuid = "00000000-0000-4000-8000-000000000030" in
+      let ctx : Properties_value.ctx =
+        { owner_key="issue-url"; block_uuid; block_id=None
+        ; jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid
+        ; refresh=ignore; is_page=false; class_schema=false } in
+      Properties_value.view ~panel_indent:true ~hover:None ctx row) () in
+  let rendered = nodes session in
+  check "Many-valued URL properties render actual links"
+    (List.exists (fun n -> n.M.kind = "link" && M.string_prop n "url" = Some url) rendered);
+  check "Many-valued text properties only render bullet rows for actual values"
+    (List.length (List.filter (fun n -> class_has n "property-block-container") rendered) = 1);
+  ignore (Lui_app.dispose session.S.app)
+
 let run_views ~registry ~profile ~finish =
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
+  many_text_property_rendering ~registry ~profile;
   preview_block_spacing ~registry ~profile;
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;
@@ -4219,81 +4255,68 @@ let run_views ~registry ~profile ~finish =
        jump_owner=Jump_state.owner ~scope:"main" ~container:"33333333-3333-4333-8333-333333333333";
        block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
     let editor = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
-    let open_editor () =
-      let button = List.find (fun n -> n.M.kind = "button"
-        && not (List.mem (button_label n) [Some "alpha";Some "beta"])) (nodes editor) in
-      S.press editor button.M.id;
-      List.find (fun n -> n.M.kind = "text-field") (nodes editor)
+    let beta_entry session =
+      let owner_key = ctx.owner_key ^ "-22222222-2222-4222-8222-222222222222" in
+      let scope = Properties_value.text_editor_scope { ctx with owner_key } "fixture/text" in
+      List.find_opt (fun n ->
+        M.string_prop n "data-attrs" = Some (P.data_attrs_encode ["data-field-editor-scope", scope]))
+        (nodes session)
     in
-    let input = open_editor () in
-    S.submit editor input.M.id;
+    let beta = beta_entry editor in
+    check "Many Text exposes each existing value as its own editable block" (Option.is_some beta);
+    Option.iter (fun n -> S.press editor n.M.id) beta;
     ignore (Js.Global.setTimeout ~f:(fun () ->
-      check "Leaving a blank multi-value Text editor preserves existing values" (!operations = []);
-      operations := [];
-      let input = open_editor () in
-      S.text_changed editor input.M.id "gamma";
-      S.submit editor input.M.id;
+      check "Editing a many Text value retains its UUID and title, not the owner or a sibling"
+        (match Editor_state.editing () with Some e ->
+          e.uuid="22222222-2222-4222-8222-222222222222" && e.buffer="beta" | None -> false);
+      Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
+      ignore (Lui_app.dispose editor.S.app);
+      reset_editor ();
+      let url_row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
+        Wire.kw "value",Properties_data.row_value row;
+        Wire.kw "property",Wire.Map [
+          Wire.kw "db/cardinality",Wire.kw "db.cardinality/many";
+          Wire.kw "logseq.property/type",Wire.kw "url"]] in
+      let url = mount (fun _ -> Properties_value.view ~hover:None ctx url_row) in
+      let beta = beta_entry url in
+      check "Many URL values have individual existing-block edit entries" (Option.is_some beta);
+      Option.iter (fun n -> S.press url n.M.id) beta;
       ignore (Js.Global.setTimeout ~f:(fun () ->
-        check "Submitting Text in a populated multi-value editor appends one value"
-          (match !operations with
-           | [Wire.Array [Wire.Array [Wire.Keyword "create-property-text-block";
-               Wire.Array [_; Wire.Keyword "fixture/text"; Wire.String "gamma"; _]]]] -> true
-           | _ -> false);
-        let beta = List.find_opt (fun n -> n.M.kind="button" && button_label n=Some "beta") (nodes editor) in
-        check "Many Text exposes each existing value as its own editable block" (Option.is_some beta);
-        Option.iter (fun n -> S.press editor n.M.id) beta;
+        check "Editing a many URL value preserves the selected existing UUID"
+          (Editor_state.editing_uuid ()=Some "22222222-2222-4222-8222-222222222222");
+        Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
+        ignore (Lui_app.dispose url.S.app);
+        reset_editor ();
+        operations := [];
+        let prop = Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/text";
+          Wire.kw "db/cardinality",Wire.kw "db.cardinality/many"] in
+        let d : Properties_dialog.dlg_state =
+          {d_target={uuid=ctx.block_uuid;uuids=[];db_id=ctx.block_id;is_tag=false;title=""};
+           d_remove=false;d_placement=Properties_dialog.Centered;
+           d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
+        Properties_dialog.add_empty_text_block d prop;
         ignore (Js.Global.setTimeout ~f:(fun () ->
-          check "Editing a many Text value retains its UUID and title, not the owner or a sibling"
-            (match Editor_state.editing () with Some e ->
-              e.uuid="22222222-2222-4222-8222-222222222222" && e.buffer="beta" | None -> false);
-          Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
-          ignore (Lui_app.dispose editor.S.app);
-          reset_editor ();
-          let url_row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
-            Wire.kw "value",Properties_data.row_value row;
-            Wire.kw "property",Wire.Map [
-              Wire.kw "db/cardinality",Wire.kw "db.cardinality/many";
-              Wire.kw "logseq.property/type",Wire.kw "url"]] in
-          let url = mount (fun _ -> Properties_value.view ~hover:None ctx url_row) in
-          let beta = List.find_opt (fun n -> n.M.kind="button" && button_label n=Some "beta") (nodes url) in
-          check "Many URL values have individual existing-block edit entries" (Option.is_some beta);
-          Option.iter (fun n -> S.press url n.M.id) beta;
+          let uuid = Option.get (List.find_map (function
+            | Wire.Array [Wire.Array [Wire.Keyword "create-property-text-block";
+                Wire.Array [_;_;_;opts]]] -> Option.bind (Properties_data.getf opts "new-block-id") Wire.as_uuid
+            | _ -> None) !operations) in
+          let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
+            Wire.kw "property",prop;
+            Wire.kw "value",Wire.Set (Properties_data.value_elems (Properties_data.row_value row)
+              @ [value uuid ""])] in
+          let pending = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
+          List.iter (fun n -> if Hashtbl.find_opt n.M.props "appear-enabled"=Some (P.BoolValue true)
+            then S.appear pending n.M.id) (nodes pending);
           ignore (Js.Global.setTimeout ~f:(fun () ->
-            check "Editing a many URL value preserves the selected existing UUID"
-              (Editor_state.editing_uuid ()=Some "22222222-2222-4222-8222-222222222222");
+            check "A newly appended value activates its exact UUID instead of the first sibling"
+              (Editor_state.editing_uuid ()=Some uuid);
             Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
-            ignore (Lui_app.dispose url.S.app);
-            reset_editor ();
-            operations := [];
-            let prop = Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/text";
-              Wire.kw "db/cardinality",Wire.kw "db.cardinality/many"] in
-            let d : Properties_dialog.dlg_state =
-              {d_target={uuid=ctx.block_uuid;uuids=[];db_id=ctx.block_id;is_tag=false;title=""};
-               d_remove=false;d_placement=Properties_dialog.Centered;
-               d_phase=Properties_dialog.Value_edit prop;d_phase_sig=None} in
-            Properties_dialog.add_empty_text_block d prop;
-            ignore (Js.Global.setTimeout ~f:(fun () ->
-              let uuid = Option.get (List.find_map (function
-                | Wire.Array [Wire.Array [Wire.Keyword "create-property-text-block";
-                    Wire.Array [_;_;_;opts]]] -> Option.bind (Properties_data.getf opts "new-block-id") Wire.as_uuid
-                | _ -> None) !operations) in
-              let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/text";
-                Wire.kw "property",prop;
-                Wire.kw "value",Wire.Set (Properties_data.value_elems (Properties_data.row_value row)
-                  @ [value uuid ""])] in
-              let pending = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
-              List.iter (fun n -> if Hashtbl.find_opt n.M.props "appear-enabled"=Some (P.BoolValue true)
-                then S.appear pending n.M.id) (nodes pending);
-              ignore (Js.Global.setTimeout ~f:(fun () ->
-                check "A newly appended value activates its exact UUID instead of the first sibling"
-                  (Editor_state.editing_uuid ()=Some uuid);
-                Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
-                ignore (Lui_app.dispose pending.S.app);
-                Editor_state.st := previous_editor;
-                Editor_state.field_sigs_opt := previous_fields;
-                Runtime.worker := previous_worker;
-                Runtime.read_model := previous_model;
-                done_ ()) 0)) 0)) 0)) 0)) 0)) 0)
+            ignore (Lui_app.dispose pending.S.app);
+            Editor_state.st := previous_editor;
+            Editor_state.field_sigs_opt := previous_fields;
+            Runtime.worker := previous_worker;
+            Runtime.read_model := previous_model;
+            done_ ()) 0)) 0)) 0)) 0)
   in
   let property_value_completion_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
@@ -6084,10 +6107,15 @@ let run_views ~registry ~profile ~finish =
   let close_search = List.find (fun n -> n.M.kind = "button"
     && M.string_prop n "accessibility-label" = Some (I18n.t "ui/close"))
     (toolbar_descendants toolbar) in
+  let refreshes_before_close = !refreshes in
+  let limit_before_close = (Views_state.get inst).fetch_limit in
   S.press sorting close_search.M.id;
   check "closing grouped view search restores its collapsed state"
     (not (Views_state.get inst).search_open
      && not (List.exists (fun n -> n.M.id = search_input.M.id) (nodes sorting)));
+  check "Closing an empty search keeps the existing results and skips a fetch"
+    (!refreshes = refreshes_before_close
+     && (Views_state.get inst).fetch_limit = limit_before_close);
   refreshes := 0;
   let fold_controls = List.filter (fun n -> class_has n "ls-foldable-title-control")
     (nodes sorting) in

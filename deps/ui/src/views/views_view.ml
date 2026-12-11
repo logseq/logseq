@@ -1593,6 +1593,11 @@ let prepare ~current ~kind ~owner =
 
 (* One handoff from the router to the destination's mounted view. *)
 let route_views = ref None
+let journal_refs = Hashtbl.create 32
+
+let on_journals = function
+  | Model.Home | Model.Journals -> true
+  | _ -> false
 
 let publish_prepared ~repo ~route views =
   let current () =
@@ -1615,6 +1620,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
  Lui_elements.scoped (fun ctx ->
   let sched = ctx.Lui_ui.ui_scheduler in
   let repo = Runtime.repo () in
+  let route = Runtime.route () in
   let shared_inst, fresh =
     match kind with
     | V.KQuery { block_uuid } -> query_inst ?page_title ~sched ~kind ~owner block_uuid
@@ -1658,7 +1664,17 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
       Editor_state.clear_collapse_scope ~descendants:true ~scope:inst.V.collapse_scope ();
       match inst.V.kind with
       | V.KQuery _ -> ()
-      | _ -> remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
+      | _ ->
+          let state = V.get inst in
+          if kind = V.KLinkedRefs && on_journals route
+             && Runtime.repo () = repo && Runtime.route () = route
+             && not state.V.loading && state.V.view_error = None
+             && state.V.view_uuid <> "" then begin
+            if Hashtbl.length journal_refs >= 32 then Hashtbl.clear journal_refs;
+            Hashtbl.replace journal_refs (repo, owner)
+              {kind; owner; state; collapse=(fun ~current:_ -> ())}
+          end;
+          remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
   (match inst.V.kind with
    | V.KQuery _ -> query_view_el inst
    | _ -> view_el inst))
@@ -1706,7 +1722,11 @@ let query_view ?page_title block_uuid =
 (* Route placements know their row ownership before attachment. *)
 let route_view ~virtualize ~kind ~owner : t =
  Lui_elements.custom (fun ctx parent ->
-  match take_prepared ~kind ~owner with
+  let initial = match take_prepared ~kind ~owner with
+    | None when kind = V.KLinkedRefs && on_journals (Runtime.route ()) ->
+        Hashtbl.find_opt journal_refs (Runtime.repo (), owner)
+    | initial -> initial in
+  match initial with
   | None -> Lui_elements.mount ctx ?parent (view ~kind ~owner)
   | Some _ as initial ->
       let anchor = Lui_elements.mount ctx ?parent (box ~display:`contents []) in
@@ -1756,4 +1776,6 @@ let () =
               (Array.of_list (List.map (fun u -> prime_query ~sched u) uuids))
           in
           Js.Promise.resolve ());
-  ignore (Runtime.on_sync (fun _ -> refresh_live_insts ()))
+  ignore (Runtime.on_sync (fun _ ->
+    Hashtbl.clear journal_refs;
+    refresh_live_insts ()))
