@@ -200,6 +200,8 @@ let esc_text b s =
       | c -> Buffer.add_char b c)
     s
 
+let html_text = Buffer.add_string
+
 let esc_attr b s =
   String.iter
     (function
@@ -732,7 +734,7 @@ let rec inline_html s =
         end
         else false
       in
-      let esc s = esc_text b s in
+      let esc s = html_text b s in
       let raw_tag open_ close pre post =
         wrapped open_ close (fun inner ->
             Buffer.add_string b pre;
@@ -754,7 +756,7 @@ let rec inline_html s =
         else if inline_math_close s i >= 0 then begin
           let close = inline_math_close s i in
           Buffer.add_string b "<span>$";
-          esc_text b (String.sub s (i + 1) (close - i - 1));
+          html_text b (String.sub s (i + 1) (close - i - 1));
           Buffer.add_string b "$</span>";
           continue (close + 1);
           true
@@ -870,11 +872,11 @@ let rec inline_html s =
           && List.mem s.[i + 1]
                [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\'; '{'; '}' ]
         then begin
-          esc_text b (String.make 1 s.[i + 1]);
+          html_text b (String.make 1 s.[i + 1]);
           emit (i + 2)
         end
         else begin
-          esc_text b (String.make 1 s.[i]);
+          html_text b (String.make 1 s.[i]);
           emit (i + 1)
         end
       end
@@ -892,7 +894,7 @@ let add_html_footnote b name first lines =
   Buffer.add_string b "<sup id=\"fnd.";
   esc_attr b name;
   Buffer.add_string b "\">";
-  esc_text b name;
+  html_text b name;
   Buffer.add_string b "↩</sup></div>"
 
 let rtrim line =
@@ -964,7 +966,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                          done;
                          pending_breaks := 0;
                          seen_text := true;
-                         if !in_fence then esc_text b (rtrim line)
+                         if !in_fence then html_text b (rtrim line)
                          else Buffer.add_string b (inline_html (rtrim line))
                        end;
                        if fence_marker line then in_fence := not !in_fence)
