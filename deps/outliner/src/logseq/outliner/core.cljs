@@ -1577,12 +1577,33 @@
 
 (defn- sibling-property-value-restore
   "Sibling drops next to a many-cardinality property value inherit that
-   property identity. Single-value targets would replace the original value
-   without converting it back into an ordinary block, leaving it invisible."
+  property identity. Single-value targets would replace the original value
+  without converting it back into an ordinary block, leaving it invisible."
   [target-from-property]
   (when (and target-from-property
              (= :db.cardinality/many (:db/cardinality target-from-property)))
     target-from-property))
+
+(defn- first-ordinary-child-order
+  "First outline child's :block/order under `parent`, skipping `skip-id`."
+  [parent skip-id]
+  (some (fn [child]
+          (when (not= (:db/id child) skip-id)
+            (:block/order child)))
+        (ldb/sort-by-order (:block/_parent parent))))
+
+(defn- sibling-move-order
+  "Ordinary sibling drops next to a property value belong in the owner's
+  outline, so they are ordered before the first ordinary child. Property-value
+  identity restores still sit among that property's values."
+  [block target-block restore-from-property]
+  (if (and (nil? restore-from-property)
+           (:logseq.property/created-from-property target-block))
+    (db-order/gen-key nil
+                      (first-ordinary-child-order (:block/parent target-block)
+                                                  (:db/id block)))
+    (db-order/gen-key (:block/order target-block)
+                      (:block/order (ldb/get-right-sibling target-block)))))
 
 (defn- move-block-property-tx
   [block target-block sibling? block-from-property restore-from-property]
@@ -1625,8 +1646,7 @@
             not-same-page? (not= first-block-page target-page)
             page-after-move? (ldb/page? block)
             block-order (if sibling?
-                          (db-order/gen-key (:block/order target-block)
-                                            (:block/order (ldb/get-right-sibling target-block)))
+                          (sibling-move-order block target-block restore-from-property)
                           (db-order/gen-key nil
                                             (:block/order (ldb/get-down target-block))))
 
