@@ -739,6 +739,71 @@
         (drag-block! "cycle parent" "cycle child" "inside")
         (is (= before (content-tree (block-tree page-name))))))))
 
+(defn- block-property-value
+  [uuid property-name]
+  (let [result (ls-api-call! :editor.getBlockProperty uuid property-name)]
+    (if (instance? java.util.Map result)
+      (get result "value")
+      result)))
+
+(defn- property-pair-q
+  [property-name]
+  (format ".property-pair[data-property-title='%s']" property-name))
+
+(defn- drag-block-after-property-row!
+  [source-title property-name]
+  (let [source-block (w/-query
+                      (format ".ls-page-blocks .ls-block[data-block-title='%s']"
+                              source-title))
+        target (w/-query (property-pair-q property-name))
+        box (.boundingBox target)
+        options (doto (Locator$DragToOptions.)
+                  (.setTargetPosition 30 (max 2 (- (.-height box) 2)))
+                  (.setSteps 12))]
+    (.dragTo (.first (.locator source-block ".bullet-container"))
+             target
+             options)
+    (util/wait-timeout 250)))
+
+(deftest drag-next-to-single-value-text-property-keeps-original-visible-test
+  (testing "dropping a block next to a single-value text property does not hide the original value"
+    (let [page-name (p/get-page-name)
+          property-name (str "tpro-" (subs (str (random-uuid)) 0 8))
+          parent (ls-api-call! :editor.appendBlockInPage page-name "test block")
+          parent-uuid (get parent "uuid")]
+      (ls-api-call! :editor.upsertProperty property-name {:type "default"})
+      (ls-api-call! :editor.upsertBlockProperty parent-uuid property-name "missing block")
+      (assert/assert-is-visible
+       (str (property-pair-q property-name) ":has-text('missing block')"))
+      (w/click (str (property-pair-q property-name) " .property-block-container"))
+      (util/wait-editor-visible)
+      (move-editor-cursor-to-end!)
+      (k/enter)
+      (util/input "new block")
+      (util/exit-edit)
+      (assert/assert-is-visible
+       ".ls-page-blocks .ls-block[data-block-title='new block']")
+      (drag-block-after-property-row! "new block" property-name)
+      (is (= "missing block" (block-property-value parent-uuid property-name))
+          "The original property value is unchanged")
+      (assert/assert-is-visible
+       (str (property-pair-q property-name) ":has-text('missing block')"))
+      (assert/assert-is-visible
+       ".ls-page-blocks .ls-block[data-block-title='new block']")
+      (let [parent-children (->> (content-tree (block-tree page-name))
+                                 (some (fn [[title children]]
+                                         (when (= "test block" title) children))))
+            child-titles (mapv first parent-children)
+            missing-children (some (fn [[title children]]
+                                     (when (= "missing block" title) children))
+                                   parent-children)]
+        (is (some #{"new block"} child-titles)
+            "The dropped block is a sibling of the property row")
+        (is (some #{"missing block"} child-titles)
+            "The original value still exists")
+        (is (not (some (fn [[title _]] (= "new block" title)) missing-children))
+            "The dropped block is no longer nested under the original value")))))
+
 (deftest undo-history-is-scoped-to-current-graph-test
   (testing "Undo in a newly switched graph cannot consume the previous graph history"
     (let [graph-a (str "undo-a-" (random-uuid))
