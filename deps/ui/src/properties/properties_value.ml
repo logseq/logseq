@@ -866,7 +866,7 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                    in
                    Ui_components.with_props
                      [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400;
-                      Ui_components.Prop.cursor `text]
+                      Ui_components.Prop.white_space `pre_wrap; Ui_components.Prop.cursor `text]
                      (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0
                         ~text_alignment:`start ~label:title ~style_class:"pv-scalar"
                         ~main:`start ~min_height:20 ~padding:0
