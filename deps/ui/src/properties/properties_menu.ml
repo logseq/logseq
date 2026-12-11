@@ -37,6 +37,14 @@ let prop_title m = D.row_title m.row
 let prop_entity m = D.row_prop m.row
 let prop_type m = D.row_type m.row
 let closed_values m = D.row_closed_values m.row
+let prop_built_in m = D.getb (prop_entity m) "logseq.property/built-in?"
+let prop_disabled m = prop_built_in m || Ui_services.env_publishing ()
+let special_builtin_prop m =
+  List.mem (prop_ident m)
+    [ "block/title"; "block/tags"; "block/created-at"; "block/updated-at" ]
+let class_config_prop m =
+  List.mem (prop_ident m)
+    [ "logseq.property.class/extends"; "logseq.property.class/properties" ]
 
 (* cljs dropdown-editor-menuitem .inner-wrap: title (opacity .9) on the
    left; desc (text-xs, opacity .5) or a sm switch on the right *)
@@ -354,7 +362,7 @@ let rec type_submenu coordinator m ~close : t =
   let desc = Option.map I18n.t (List.assoc_opt (prop_type m) type_names) in
   (reactive
      (fun locked ->
-       if locked then
+       if locked || prop_disabled m then
          Ui_parts.pointer_enter
            ~on_pointer_enter:(fun () -> submenu_row_enter coordinator None)
            (Ui_components.with_props
@@ -468,7 +476,7 @@ let delete_confirm_dialog context m ~close =
 
 (* title/desc form for name pane + choice editing *)
 let text_form_view ~title_v ~desc_v ~title_placeholder ~desc_placeholder
-    on_save : t =
+    ?(disabled_inputs = false) on_save : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let title_st = Signal.state sched title_v in
@@ -480,12 +488,14 @@ let text_form_view ~title_v ~desc_v ~title_placeholder ~desc_placeholder
   (column ~gap:8 ~padding:8
     [ Ui_components.text_field ~placeholder:title_placeholder
         ~text:(reactive Fun.id (Signal.value title_st))
+        ~disabled:disabled_inputs
         ~on_input:(fun ev ->
           match ev with
           | t -> Signal.set title_st t)
         []
     ; Ui_components.textarea ~placeholder:desc_placeholder
         ~text:(reactive Fun.id (Signal.value desc_st))
+        ~disabled:disabled_inputs
         ~on_input:(fun text -> Signal.set desc_st text)
         []
     ; row ~main:`end_
@@ -509,6 +519,7 @@ let name_pane_view m ~close : t =
   text_form_view ~title_v:(prop_title m) ~desc_v
     ~title_placeholder:(I18n.t "property/name-placeholder")
     ~desc_placeholder:(I18n.t "property/description-placeholder")
+    ~disabled_inputs:(prop_disabled m)
     (fun new_name new_desc ->
       let new_name = String.trim new_name
       and new_desc = String.trim new_desc in
@@ -974,6 +985,12 @@ let main_items coordinator context m ~set_pane ~close =
                config_content ~icon_name:"eye-off" ~toggle:current label)
              (Signal.value checked) ])
   in
+  let disabled_config_item ~icon_name ~title ?desc () =
+    plain_row
+      (Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
+         (Ui_components.menu_item ~disabled:true
+            [ config_content ~icon_name ?desc title ]))
+  in
   let sep k = Menu_item.separator ~key:("cfg-sep-" ^ k) ~mv:8 ~mh:0 () in
   let name_description = Ui_components.with_props
     [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "1rem";
@@ -982,17 +999,35 @@ let main_items coordinator context m ~set_pane ~close =
       (Option.fold ~none:[] ~some:(fun icon -> [Icon_picker.icon_el ~size:15. icon])
          (Node_icon.own (prop_entity m))
        @ [text ~value:(prop_title m) []])) in
-  [ plain_row (config_item ~icon_name:"pencil" ~title:(I18n.t "property/name")
-      ~desc_el:name_description ~chevron:true ~min_height:44
-      ~on_press:(fun _ -> Runtime.signal_set set_pane MName) ())
-    ; type_submenu coordinator m ~close
-    ]
-    @ (if prop_type m = "node" then
-         [ plain_row (config_item ~icon_name:"hash"
+  let visibility_items =
+    if special_builtin_prop m || class_config_prop m
+       || prop_ident m = "logseq.property/enable-history?" then []
+    else
+      (if supports_position m then [position_submenu coordinator m ~close] else [])
+      @ [ toggle_view (I18n.t "property/hide-by-default")
+            "logseq.property/hide?"
+        ; toggle_view (I18n.t "property/hide-empty-value")
+            "logseq.property/hide-empty-value" ]
+  in
+  let can_delete =
+    m.owner_is_tag || D.row_is_class_schema m.row || not (class_config_prop m)
+  in
+  (if special_builtin_prop m then []
+   else
+     [ plain_row (config_item ~icon_name:"pencil" ~title:(I18n.t "property/name")
+         ~desc_el:name_description ~chevron:true ~min_height:44
+         ~on_press:(fun _ -> Runtime.signal_set set_pane MName) ()) ])
+  @ [ type_submenu coordinator m ~close ]
+  @ (if prop_type m = "node" && prop_ident m <> "logseq.property.class/extends" then
+       [ if prop_disabled m then
+           disabled_config_item ~icon_name:"hash"
+             ~title:(I18n.t "property/specify-node-tags") ()
+         else
+           plain_row (config_item ~icon_name:"hash"
              ~title:(I18n.t "property/specify-node-tags")
              ~on_press:(fun _ -> Runtime.signal_set set_pane MNodeTags) ()) ]
-       else [])
-    @ (if supports_default_value m then
+     else [])
+  @ (if supports_default_value m then
        let title = I18n.t "property/default-value" in
        let desc = if prop_type m = "checkbox" then None else
          Some (match D.getf (prop_entity m) "logseq.property/default-value" with
@@ -1016,7 +1051,7 @@ let main_items coordinator context m ~set_pane ~close =
           [ config_content ~icon_name:"settings-2" ?desc
               ~chevron:(prop_type m <> "checkbox") title ])) ]
        else [])
-    @ (if D.row_supports_choices m.row then
+  @ (if D.row_supports_choices m.row then
       [ plain_row (config_item ~icon_name:"list"
           ~title:(I18n.t "property/available-choices")
           ~desc:(match closed_values m with
@@ -1026,46 +1061,43 @@ let main_items coordinator context m ~set_pane ~close =
           ~chevron:true
           ~on_press:(fun _ -> Runtime.signal_set set_pane MChoices) ())
       ] else [])
-    @ (if D.row_supports_choices m.row
+  @ (if D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
       [ checkbox_mapping_item coordinator m ~close ] else [])
-    @ (if D.row_supports_many m.row then
+  @ (if D.row_supports_many m.row && not (prop_disabled m) then
       [ plain_row (multiple_values_item m ~close) ] else [])
-    @ [ sep "position" ]
-    @ (if supports_position m then [position_submenu coordinator m ~close] else [])
-    @ [ toggle_view (I18n.t "property/hide-by-default")
-          "logseq.property/hide?"
-      ; toggle_view (I18n.t "property/hide-empty-value")
-          "logseq.property/hide-empty-value"
-      ]
-    (* cljs: go-to / delete only when opened for an owner block *)
-    @ (if not m.has_owner then [] else
-      [ sep "owner"
-      ; plain_row (Ui_components.menu_item ~icon:(Icons.name_ref "share-3")
-          ~text:(I18n.t "property/go-to-this-property")
-          ~on_press:(fun _ ->
-            (match prop_uuid m with
-             | Some u ->
-                 Runtime.mark_nav ();
-                 Ui_services.nav_set_hash
-                   (Runtime.nav_hash ("#/page/" ^ u))
-             | None -> ());
-            close ())
-          []) ]
-    @ (if D.row_supports_choices m.row
-          && List.length (closed_values m) >= 2 then
-         [ plain_row (show_as_checkbox_item m ~close) ] else [])
-    @ [ plain_row (Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
-          ~text:
-            (I18n.t
-               (if m.owner_is_tag then "property/delete-from-tag"
-                else "property/delete-from-node"))
-          ~on_press:(fun _ ->
-            S.push_view_overlay context ~key:"property-delete"
-              ~view:(delete_confirm_dialog context m ~close)
-              ~on_escape:(fun () -> ()))
-          [])
-      ])
+  @ (if visibility_items = [] then [] else sep "position" :: visibility_items)
+  (* cljs: go-to / delete only when opened for an owner block *)
+  @ (if not m.has_owner then [] else
+       (if special_builtin_prop m then []
+        else
+          [ sep "owner"
+          ; plain_row (Ui_components.menu_item ~icon:(Icons.name_ref "share-3")
+              ~text:(I18n.t "property/go-to-this-property")
+              ~on_press:(fun _ ->
+                (match prop_uuid m with
+                 | Some u ->
+                     Runtime.mark_nav ();
+                     Ui_services.nav_set_hash
+                       (Runtime.nav_hash ("#/page/" ^ u))
+                 | None -> ());
+                close ())
+              []) ])
+       @ (if D.row_supports_choices m.row
+             && List.length (closed_values m) >= 2 then
+            [ plain_row (show_as_checkbox_item m ~close) ] else [])
+       @ (if can_delete then
+            [ plain_row (Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
+                ~text:
+                  (I18n.t
+                     (if m.owner_is_tag then "property/delete-from-tag"
+                      else "property/delete-from-node"))
+                ~on_press:(fun _ ->
+                  S.push_view_overlay context ~key:"property-delete"
+                    ~view:(delete_confirm_dialog context m ~close)
+                    ~on_escape:(fun () -> ()))
+                []) ]
+          else []))
 
 (* the pane-swapping body shared by menu_view (in-tree anchor) and
    open_menu (element anchor): MMain lists more_options + the config
