@@ -282,10 +282,15 @@ let youtube_driver frame_id start =
      if(!frame||window.logseqPlayerFrame)return;\
      window.logseqPlayerFrame=frame;%s\
      window.logseqPlayerReady=false;window.logseqPlayer=null;\
-     window.onYouTubeIframeAPIReady=function(){\
+     var register=function(){\
      if(frame&&window.YT&&YT.Player){\
-     window.logseqPlayer=new YT.Player(frame,{events:{onReady:function(){window.logseqPlayerReady=true}}});\
+     window.logseqPlayer=new YT.Player(frame,{events:{\
+     onReady:function(){window.logseqPlayerReady=true},\
+     onError:function(){window.logseqPlayerReady=false}\
+     }});\
      }};\
+     if(window.YT&&YT.Player){register();return}\
+     window.onYouTubeIframeAPIReady=register;\
      var tag=document.createElement('script');\
      tag.src='https://www.youtube.com/iframe_api';\
      document.head.appendChild(tag);\

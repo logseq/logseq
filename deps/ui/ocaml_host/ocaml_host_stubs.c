@@ -5917,16 +5917,20 @@ CAMLprim value logseq_native_media_open(value source_v, value video_v) {
 
   CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)String_val(source_v),
     caml_string_length(source_v), kCFStringEncodingUTF8, NULL);
-  if (!url) caml_invalid_argument("Invalid HTTP media URL");
+  if (!url) caml_invalid_argument("Invalid media URL");
   CFStringRef scheme = CFURLCopyScheme(url);
   CFStringRef host = CFURLCopyHostName(url);
   bool valid = scheme && host && CFStringGetLength(host) > 0
     && CFStringCompare(scheme, CFSTR("http"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+  if (!valid && !Bool_val(video_v) && scheme &&
+      CFStringCompare(scheme, CFSTR("file"), kCFCompareCaseInsensitive) == kCFCompareEqualTo)
+    valid = !host || CFStringGetLength(host) == 0 ||
+      CFStringCompare(host, CFSTR("localhost"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
   if (host) CFRelease(host);
   if (scheme) CFRelease(scheme);
   if (!valid) {
     CFRelease(url);
-    caml_invalid_argument("Invalid HTTP media URL");
+    caml_invalid_argument("Invalid media URL");
   }
   LogseqHttpMediaPlayer media = {0};
   if (Bool_val(video_v)) {

@@ -701,6 +701,9 @@ module Media_bar = struct
   let volume_slider_width = 64
   let volume_reserve = volume_slider_width + controls_gap
 
+  let controls_row controls =
+    Lui_elements.row ~height ~gap:controls_gap ~cross:`center controls
+
   let volume_fits ~has_speed width =
     width >= play_inset + (height - play_button_padding) + seek_gap
              + mute_reserve + fullscreen_reserve + volume_reserve
@@ -713,7 +716,7 @@ let video_volume_slider_id = "native-video-volume"
 let video_volume_slider ~disabled_signal ~level ~set_volume =
   Lui_elements.slider ~key:"video-volume"
     ~accessibility_identifier:video_volume_slider_id
-    ~width:Media_bar.volume_slider_width ~height:28 ~margin_bottom:4 ~corner_radius:4
+    ~width:Media_bar.volume_slider_width ~height:28 ~corner_radius:4
     ~background:"rgba(255,255,255,0.14)" ~border_color:"#666" ~foreground:"#fff"
     ~label:(I18n.t "asset/video-volume") ~disabled_signal
     ~value:(reactive (fun (volume, muted) -> if muted then 0. else volume) level)
@@ -724,7 +727,7 @@ let video_fullscreen_button ?disabled_signal ~exit on_press =
     if exit then I18n.t "asset/exit-fullscreen" else I18n.t "asset/enter-fullscreen"
   in
   Lui_elements.icon_button ~key:"fullscreen" ~variant:`ghost ~size:`icon
-    ~width:28 ~height:28 ~padding:0 ~margin_right:6 ~margin_bottom:4
+    ~width:28 ~height:28 ~padding:0 ~margin_right:6
     ~label ~tooltip:label ?disabled_signal
     ~foreground:"#fff" ~background:"rgba(255,255,255,0.14)"
     ~icon:(`app (if exit then "minimize" else "maximize")) ~on_press []
@@ -738,7 +741,7 @@ let video_speed_button ~disabled_signal ~rate ~set_rate =
         ~checked:(reactive ((=) value) rate) ~selection_placement:`leading
         ~on_press:(fun _ -> set_rate value) []) rates
   in
-  Lui_elements.box ~width:32 ~height:32 ~margin_bottom:2
+  Lui_elements.box ~width:32 ~height:32
     ~corner_radius:4 ~background:"rgba(255,255,255,0.14)"
     [ Lui_elements.menu_trigger ~key:"playback-speed"
        ~label:(I18n.t "asset/playback-speed") ~foreground:"#fff"
@@ -779,7 +782,7 @@ let open_video_fullscreen ~id ~source ~label ~controls ~has_speed ~adjust_volume
             ~background:"#000" ~border_width:0 ~corner_radius:0 ~padding:0
             ~on_dismiss:(fun _ -> close_video_fullscreen ())
             [ native_media_controls base
-                (Lui_elements.row ~gap:Media_bar.controls_gap
+                (Media_bar.controls_row
                    (controls @ [video_fullscreen_button ~exit:true close_video_fullscreen])) ]))
     in
     (* Centered dialogs normally leave a horizontal viewport gutter. *)
@@ -945,7 +948,7 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~heigh
         (Lui_elements.icon_button ~key:"mute" ~variant:`ghost ~size:`icon
         ~width:28 ~height:28 ~padding:0
         ?margin_right:(if webkit_mute then None else Some 6)
-        ?margin_bottom:(if webkit_mute then None else Some 4)
+        ?margin_bottom:(if webkit_mute || has_fullscreen then None else Some 4)
         ~label:(mute_label (1., false))
         ~disabled_signal:(Signal.value controls_disabled)
         ~tooltip:(reactive mute_label (Signal.value level))
@@ -994,13 +997,11 @@ let render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~heigh
             ~disabled_signal:(Signal.value controls_disabled)
             enter_fullscreen
         in
-        let controls_row =
-          Lui_elements.row ~gap:Media_bar.controls_gap
-            (inline_controls @ [fullscreen])
-        in
+        let controls_row = Media_bar.controls_row (inline_controls @ [fullscreen]) in
         native_media_controls ~width
           (base ~toggle_fullscreen:enter_fullscreen ~adjust_volume ()) (match raised_volume with
-            | Some slider -> Lui_elements.column ~cross:`end_ [slider; controls_row]
+            | Some slider ->
+                Lui_elements.column ~cross:`end_ ~gap:Media_bar.controls_gap [slider; controls_row]
             | None -> controls_row)
       else native_media_controls (base ()) button
     in

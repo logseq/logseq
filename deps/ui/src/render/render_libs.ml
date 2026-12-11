@@ -61,7 +61,8 @@ let youtube_driver : Js.Json.t = [%mel.raw {|
       if (window.YT && typeof window.YT.Player === 'function') {
         players.set(frame, null);
         new window.YT.Player(frame, {events: {
-          onReady: event => players.set(frame, event.target)
+          onReady: event => players.set(frame, event.target),
+          onError: () => players.set(frame, null)
         }});
       } else if (!loading) {
         loading = true;
@@ -76,25 +77,41 @@ let youtube_driver : Js.Json.t = [%mel.raw {|
         (document.head || document.documentElement).appendChild(script);
       }
     };
-    const read = () => {
-      const target = document.activeElement;
-      if (!target) return undefined;
+    const frameBefore = target => {
+      if (!target) return null;
       let last = null;
       for (const frame of document.getElementsByTagName('iframe')) {
         if (isYoutube(frame) && (frame.compareDocumentPosition(target) & 4)) last = frame;
       }
-      if (!last) return undefined;
-      const player = players.get(last);
+      return last;
+    };
+    const read = () => {
+      const frame = frameBefore(document.activeElement);
+      if (!frame) return undefined;
+      const player = players.get(frame);
       if (!player || typeof player.getCurrentTime !== 'function') return null;
       const seconds = player.getCurrentTime();
       return Number.isFinite(seconds) && seconds >= 0 ? Math.floor(seconds) : null;
     };
-    return {register, read};
+    const seek = anchor => {
+      const frame = frameBefore(anchor);
+      if (!frame) return true;
+      const player = players.get(frame);
+      if (typeof player?.seekTo !== 'function') return false;
+      const label = anchor.querySelector('.youtube-timestamp-label');
+      if (label) {
+        const seconds = label.textContent.split(':').reduce((time, part) => time * 60 + Number(part), 0);
+        player.seekTo(seconds, true);
+      }
+      return true;
+    };
+    return {register, read, seek};
   })()
 |}]
 
 external youtube_register_js : Js.Json.t -> D.el -> unit = "register" [@@mel.send]
 external youtube_read_js : Js.Json.t -> int Js.Nullable.t Js.Undefined.t = "read" [@@mel.send]
+external youtube_seek_js : Js.Json.t -> D.el -> bool = "seek" [@@mel.send]
 
 let register_youtube frame = youtube_register_js youtube_driver frame
 
@@ -214,34 +231,6 @@ and load_katex () =
       ()
   | _ -> ()
 
-(* ---------- youtube-timestamp seek ----------
-
-   Seeking uses the documented postMessage command interface
-   (works with ?enablejsapi=1). Target iframe:
-   the last youtube embed preceding the link in document order. *)
-let yt_seek : D.el -> unit =
-  [%mel.raw
-    "function (anchor) {\n\
-    \  var frames = document.getElementsByTagName('iframe'), last = null;\n\
-    \  for (var i = 0; i < frames.length; i++) {\n\
-    \    var f = frames[i], src = f.getAttribute('src') || '';\n\
-    \    var yt = src.indexOf('youtube.com') >= 0 ||\n\
-    \      src.indexOf('youtube-nocookie.com') >= 0;\n\
-    \    if (yt && (f.compareDocumentPosition(anchor) & 4)) last = f;\n\
-    \  }\n\
-    \  var label = anchor.querySelector('.youtube-timestamp-label');\n\
-    \  var t = label ? label.textContent : '';\n\
-    \  var sec = 0;\n\
-    \  t.split(':').forEach(function (p) { sec = sec * 60 + (parseInt(p, 10) || 0) });\n\
-    \  if (last && last.contentWindow) {\n\
-    \    try {\n\
-    \      last.contentWindow.postMessage(\n\
-    \        JSON.stringify({event: 'command', func: 'seekTo', args: [sec, true]}),\n\
-    \        '*');\n\
-    \    } catch (e) {}\n\
-    \  }\n\
-    \  }"]
-
 let on_doc_click ev =
   match D.ev_target ev with
   | Some t -> (
@@ -249,7 +238,8 @@ let on_doc_click ev =
       | Some anchor ->
           D.ev_prevent_default ev;
           D.ev_stop_propagation ev;
-          yt_seek anchor
+          if not (youtube_seek_js youtube_driver anchor) then
+            Toast.warning (I18n.t "youtube/player-not-ready")
       | None -> ())
   | None -> ()
 

@@ -851,19 +851,19 @@ let highlight_ops attrs page_number page alpha flash =
         items
   | _ -> []
 
-let menu_width ctx = 166. *. ctx.Lui_paint.scale
-let menu_row_h ctx = 26. *. ctx.Lui_paint.scale
-
 let color_actions = [ "yellow"; "red"; "green"; "blue"; "purple" ]
 
 let menu_actions menu =
-  if menu.pending_text <> None then color_actions @ [ "copy-text" ]
-  else if menu.pending_area <> None then color_actions
-  else if menu.hl_id = "" then [ "copy-text" ]
-  else
-    color_actions @ [ "copy"; "open" ]
-    @ (if menu.copy_text = None then [] else [ "copy-text" ])
-    @ [ "delete" ]
+  if menu.hl_id <> "" then
+    [ "copy" ] @ (if menu.copy_text = None then [] else [ "copy-text" ])
+    @ [ "open"; "delete" ]
+  else if menu.copy_text <> None then [ "copy-text" ]
+  else []
+
+let menu_colors menu =
+  if menu.hl_id <> "" || menu.pending_text <> None || menu.pending_area <> None then
+    color_actions
+  else []
 
 let menu_label attrs action =
   match action with
@@ -871,22 +871,34 @@ let menu_label attrs action =
   | "open" -> label_of attrs "linked-ref" "Open reference"
   | "copy-text" -> label_of attrs "copy-text" "Copy text"
   | "delete" -> label_of attrs "delete" "Delete"
-  | "yellow" | "red" | "green" | "blue" | "purple" -> label_of attrs action action
   | _ -> action
 
-let menu_frame ctx frame menu =
-  let width = menu_width ctx in
-  let height = menu_row_h ctx *. float (List.length (menu_actions menu)) in
-  let x = Float.min menu.menu_x (frame.x +. frame.w -. width -. 4.) in
-  let y = Float.min menu.menu_y (frame.y +. frame.h -. height -. 4.) in
-  rect (Float.max (frame.x +. 4.) x) (Float.max (frame.y +. 4.) y) width height
+let menu_layout ctx frame menu =
+  let scale = ctx.Lui_paint.scale in
+  let actions = menu_actions menu and colors = menu_colors menu in
+  let palette_height = if colors = [] then 0. else 26. *. scale in
+  let row_height = 26. *. scale in
+  let padding = 8. *. scale in
+  let width = Float.min (166. *. scale) frame.w in
+  let height = 2. *. padding +. palette_height +. row_height *. float (List.length actions) in
+  let x = Float.max frame.x (Float.min menu.menu_x (frame.x +. frame.w -. width)) in
+  let y = Float.max frame.y (Float.min menu.menu_y (frame.y +. frame.h -. height)) in
+  let outer = rect x y width height in
+  let left = x +. padding in
+  let inner_width = width -. 2. *. padding in
+  let color_width = inner_width /. float (List.length color_actions) in
+  let swatches = List.mapi (fun index action ->
+    action, rect (left +. float index *. color_width) (y +. padding) color_width palette_height)
+    colors in
+  let rows = List.mapi (fun index action ->
+    action, rect left (y +. padding +. palette_height +. float index *. row_height)
+      inner_width row_height) actions in
+  outer, swatches, rows
 
 let menu_hit ctx frame menu x y =
-  let outer = menu_frame ctx frame menu in
-  if not (inside outer x y) then None
-  else
-    let row = int_of_float ((y -. outer.y) /. menu_row_h ctx) in
-    List.nth_opt (menu_actions menu) row
+  let _, swatches, rows = menu_layout ctx frame menu in
+  List.find_map (fun (action, target) -> if inside target x y then Some action else None)
+    (swatches @ rows)
 
 let highlight_at attrs page_number bounds x y =
   let rec first = function
@@ -968,34 +980,34 @@ let icon_ops frame_rect name fg alpha =
             iopacity = alpha;
           } ]
 
-let menu_ops ctx node_id frame attrs menu fg alpha =
+let menu_ops ctx node_id frame attrs menu alpha =
+  let scale = ctx.Lui_paint.scale in
+  let outer, swatches, rows = menu_layout ctx frame menu in
   let dark = Theme_vars.current_dark () in
-  let outer = menu_frame ctx frame menu in
-  let bg = if dark then color 39 39 42 245 else color 255 255 255 245 in
-  let line = if dark then color 82 82 91 160 else color 212 212 216 160 in
-  solid_fill line (rect outer.x outer.y outer.w outer.h) alpha
-  :: solid_fill bg
-       (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha
-  :: List.concat_map
-       (fun (row, action) ->
-         let y = outer.y +. (float row *. menu_row_h ctx) in
-         let r = rect (outer.x +. 8.) y (outer.w -. 16.) (menu_row_h ctx) in
-         let color swatch =
-           solid_fill swatch
-             (rect r.x (r.y +. (r.h -. 8.) /. 2.) 8. 8.) alpha
-         in
-         let swatches =
-           match action with
-           | "yellow" -> [ color (highlight_color "yellow") ]
-           | "red" -> [ color (highlight_color "red") ]
-           | "green" -> [ color (highlight_color "green") ]
-           | "blue" -> [ color (highlight_color "blue") ]
-           | "purple" -> [ color (highlight_color "purple") ]
-           | _ -> []
-         in
-         swatches @ label_ops ctx node_id r (menu_label attrs action) fg alpha)
-       (List.mapi (fun index item -> (index, item)) (menu_actions menu))
-
+  let bg, border, hover, foreground =
+    if dark then color 39 39 42 255, color 82 82 91 255, color 63 63 70 255, color 244 244 245 255
+    else color 227 231 232 255, color 178 178 178 255, color 206 206 206 255, color 52 52 52 255
+  in
+  let px, py = !last_pointer in
+  let hovered target = inside target (px *. scale) (py *. scale) in
+  let background =
+    let radius = 4. *. scale in
+    [ rounded_fill (color 134 134 134 100) radius (rect outer.x (outer.y +. 2. *. scale) outer.w outer.h) alpha
+    ; rounded_fill border radius outer alpha
+    ; rounded_fill bg radius (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha ]
+  in
+  let palette = List.concat_map (fun (action, target) ->
+    let size = (if hovered target then 15.4 else 14.) *. scale in
+    let x = target.x +. (target.w -. size) /. 2. in
+    let y = target.y +. (target.h -. size) /. 2. in
+    [ rounded_fill (with_alpha (highlight_color action) 255) (size /. 2.) (rect x y size size) alpha ])
+    swatches in
+  let items = List.concat_map (fun (action, target) ->
+    let background =
+      if hovered target then [ rounded_fill hover (4. *. scale) target alpha ] else [] in
+    let label = rect (target.x +. 8. *. scale) target.y (target.w -. 8. *. scale) target.h in
+    background @ label_ops ctx node_id label (menu_label attrs action) foreground alpha) rows in
+  background @ palette @ items
 
 let string_matches source index needle =
   let length = String.length source and width = String.length needle in
@@ -1860,7 +1872,7 @@ let paint ~repaint ctx store node frame =
       let overlay_ops =
         (match state.menu with
          | Some menu when menu.node = id ->
-             menu_ops ctx id frame attrs menu fg alpha
+             menu_ops ctx id frame attrs menu alpha
          | _ -> [])
       in
       let before = !image_cache_clock in
@@ -2129,50 +2141,6 @@ let area_png attrs raster_scale page_number page x0 y0 x1 y1 =
             Some (base64_encode (Buffer.to_bytes encoded))
     with _ -> None
 
-
-external native_menu_popup : string -> int = "logseq_native_menu_popup"
-
-let native_pdf_menu store node_id attrs hl_id ~x ~y =
-  if not Host_platform.is_macos then false
-  else begin
-    let item tag label extra =
-      Printf.sprintf "{\"label\":\"%s\",\"tag\":%d%s}"
-        (json_escape label) tag extra
-    in
-    let dot hex = Printf.sprintf ",\"dot\":\"%s\"" hex in
-    let copy_text_item =
-      match highlight_text attrs hl_id with
-      | Some _ -> [ item 7 (label_of attrs "copy-text" "Copy text") "" ]
-      | None -> []
-    in
-    let items =
-      [ item 0 (label_of attrs "yellow" "Yellow") (dot "#facc15")
-      ; item 1 (label_of attrs "red" "Red") (dot "#ef4444")
-      ; item 2 (label_of attrs "green" "Green") (dot "#22c55e")
-      ; item 3 (label_of attrs "blue" "Blue") (dot "#3b82f6")
-      ; item 4 (label_of attrs "purple" "Purple") (dot "#a855f7")
-      ; item 5 (label_of attrs "copy-ref" "Copy reference") ""
-      ; item 6 (label_of attrs "linked-ref" "Open reference") "" ]
-      @ copy_text_item
-      @ [ item 8 (label_of attrs "delete" "Delete") "" ]
-    in
-    let spec =
-      Printf.sprintf
-        "{\"cx\":%.1f,\"cy\":%.1f,\"atop\":%.1f,\"flip\":false,\"max_h\":420,\"items\":[%s]}"
-        (x +. 72.) y y (String.concat "," items)
-    in
-    match native_menu_popup spec with
-    | 0 -> run_menu_action store node_id "yellow" hl_id; true
-    | 1 -> run_menu_action store node_id "red" hl_id; true
-    | 2 -> run_menu_action store node_id "green" hl_id; true
-    | 3 -> run_menu_action store node_id "blue" hl_id; true
-    | 4 -> run_menu_action store node_id "purple" hl_id; true
-    | 5 -> run_menu_action store node_id "copy" hl_id; true
-    | 6 -> run_menu_action store node_id "open" hl_id; true
-    | 7 -> run_menu_action store node_id "copy-text" hl_id; true
-    | 8 -> run_menu_action store node_id "delete" hl_id; true
-    | _ -> true
-  end
 
 let pdf_context scale frame =
   { Lui_paint.hooks = Lui_paint.default_hooks; scale; viewport = frame; deferred = Queue.create () }
@@ -2491,8 +2459,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
             | Some drag when drag.node = id ->
                 drag.x1 <- x *. scale;
                 drag.y1 <- y *. scale;
-                true || acc
-            | _ -> acc)
+                true
+            | _ -> acc || Option.is_some state.menu)
           states false
       in
       updated)
@@ -2526,11 +2494,9 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                 (match selected, hit with
                  | Some menu, _ -> Some menu
                  | None, Some hl_id ->
-                     if native_pdf_menu store id attrs hl_id ~x ~y then None
-                     else
-                       Some
-                         { node = id; hl_id; copy_text = highlight_text attrs hl_id;
-                           pending_text = None; pending_area = None; menu_x = x *. scale; menu_y = y *. scale }
+                     Some
+                       { node = id; hl_id; copy_text = highlight_text attrs hl_id;
+                         pending_text = None; pending_area = None; menu_x = dx; menu_y = dy }
                  | None, None -> None);
               true))
   | Lui_window.Input.Button_up (x, y, Lui_window.Input.Left, mods) -> (
