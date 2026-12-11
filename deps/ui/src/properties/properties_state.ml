@@ -101,6 +101,7 @@ type view_overlay =
   { vo_key : string
   ; vo_view : Lui_elements.t
   ; vo_on_escape : unit -> unit
+  ; vo_transient : bool
   }
 
 (* signal state is created lazily with the mounting context's scheduler —
@@ -118,12 +119,12 @@ let view_overlays_state_of (context : Lui_ui.ui_context) =
 
 let view_overlays (context : Lui_ui.ui_context) =
   (Signal.value (view_overlays_state_of context))
-let push_view_overlay context ~key ~view ~on_escape =
+let push_view_overlay ?(transient = false) context ~key ~view ~on_escape =
   incr overlay_generation;
   let s = view_overlays_state_of context in
   let cur = Runtime.signal_get s in
   let cur = List.filter (fun o -> o.vo_key <> key) cur in
-  Signal.set s (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape } ])
+  Signal.set s (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape; vo_transient = transient } ])
 
 let pop_view_overlay context =
   incr overlay_generation;
@@ -147,6 +148,15 @@ let close_all_view_overlays () =
   | Some s -> Runtime.signal_set s []
   | None -> ()
 
+let close_transient_view_overlays () =
+  (* Dismiss anchored pickers and invalidate any pending anchor measurements. *)
+  incr overlay_generation;
+  Option.iter (fun state ->
+    let overlays = Runtime.signal_get state in
+    let retained = List.filter (fun overlay -> not overlay.vo_transient) overlays in
+    if List.length retained <> List.length overlays then Signal.set state retained)
+    !view_overlays_state
+
 let view_overlay_open_key key =
   Option.fold ~none:false ~some:(fun overlays ->
     List.exists (fun overlay -> overlay.vo_key = key) (Runtime.signal_get overlays))
@@ -160,14 +170,14 @@ let view_overlay_open () =
 (* context-free push/remove for imperative openers (click handlers have
    no ui_context): the state exists once the .cp__overlays chrome has
    mounted, which always precedes the first user interaction *)
-let push_view_overlay_ctxfree ~key ~view ~on_escape =
+let push_view_overlay_ctxfree ~transient ~key ~view ~on_escape =
   incr overlay_generation;
   match !view_overlays_state with
   | Some s ->
       let cur = Runtime.signal_get s in
       let cur = List.filter (fun o -> o.vo_key <> key) cur in
       Runtime.signal_set s
-        (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape } ]);
+        (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape; vo_transient = transient } ]);
       true
   | None -> false
 

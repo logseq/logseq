@@ -96,7 +96,7 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
     | Some owner -> Ui_parts.string_prop Lui_protocol.AnchorTarget ~value:owner view
     | None -> view
   in
-  if not (S.push_view_overlay_ctxfree ~key ~view ~on_escape:(fun () -> ()))
+  if not (S.push_view_overlay_ctxfree ~transient:true ~key ~view ~on_escape:(fun () -> ()))
   then
     Ui_services.log_error
       "properties_popup: .cp__overlays host not mounted yet"

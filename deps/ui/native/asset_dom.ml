@@ -786,7 +786,7 @@ let open_video_fullscreen ~id ~source ~label ~controls ~has_speed ~adjust_volume
     Lui_ui.min_width_viewport context dialog 1.;
     dialog)
   in
-  ignore (Properties_state.push_view_overlay_ctxfree ~key:video_fullscreen_key
+  ignore (Properties_state.push_view_overlay_ctxfree ~transient:false ~key:video_fullscreen_key
             ~view ~on_escape:(fun () -> ()))
 
 let render_media_player ~uuid ~source ~label ~is_video ~audio_webm ~width ~height ~plugin_media mode using_fallback
@@ -1484,7 +1484,7 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
 
 let show_image_lightbox ~sources ~start ~alt =
   ignore
-    (Properties_state.push_view_overlay_ctxfree ~key:lightbox_key
+    (Properties_state.push_view_overlay_ctxfree ~transient:false ~key:lightbox_key
        ~view:(image_lightbox_view ~sources ~start ~alt)
        ~on_escape:clear_lightbox_handlers)
 

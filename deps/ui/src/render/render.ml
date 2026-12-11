@@ -447,15 +447,19 @@ let src_eval_el ~(code : string) ~(uuid : string) : t =
    button next to the title that opens the flashcards modal
    ([:modal/show-cards (:db/id block)] -> ls:open-cards {eid}) *)
 let practice_button ~eid =
-  Ui_components.button ~key:"pr" ~variant:`ghost ~size:`sm
-    ~label:(I18n.t "block/practice-cards")
-    ~text:(I18n.t "block/practice")
-    ~on_press:(fun _ ->
-      Ui_services.dom_dispatch_json "ls:open-cards"
-        (match eid with
-         | Some id -> Json.Object [ ("eid", Json.Number (Float.of_int id)) ]
-         | None -> Json.Null))
-    []
+  row ~key:"pr" ~main:`start
+    [ Ui_components.button ~variant:`ghost ~size:`sm ~padding_horizontal:4
+        ~style:(Slot_style.typography ~font_size:"0.75rem" ())
+        ~foreground:"hsl(var(--muted-foreground))"
+        ~label:(I18n.t "block/practice-cards")
+        ~tooltip:(I18n.t "block/practice-cards")
+        ~text:(I18n.t "block/practice")
+        ~on_press:(fun _ ->
+          Ui_services.dom_dispatch_json "ls:open-cards"
+            (match eid with
+             | Some id -> Json.Object [ ("eid", Json.Number (Float.of_int id)) ]
+             | None -> Json.Null))
+        [] ]
 
 let practice_el ~eid =
   Lui_elements.scoped (fun _ ->

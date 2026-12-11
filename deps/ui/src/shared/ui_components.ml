@@ -310,11 +310,14 @@ let with_signal_props (binds : Prop.s list) (elem : t) : t =
    owns presentation; this recipe owns the responsive card dimensions. *)
 let dialog_width viewport = if viewport >= 1024. then 768. else 672.
 
+let before_modal_mount = ref (fun () -> ())
+
 let dialog ?key ?(gap=16) ?(padding=24) ?padding_horizontal ?padding_vertical
     ?padding_top ?padding_bottom
     ?(width=dialog_width) ?(content_sized=false) ?style_class ?data_attrs
     ?text ?description ?on_dismiss children : t =
  Lui_elements.custom (fun ctx parent ->
+  !before_modal_mount ();
   let attrs = Option.value data_attrs ~default:[] in
   let data_attrs =
     if Option.is_some on_dismiss && not (List.mem_assoc "data-dismiss-on-backdrop" attrs) then
@@ -1292,13 +1295,15 @@ let flat_toolbar ~key ?(cls = "") ?opacity_signal ~label children : t =
 
    Both backends center the in-flow card through the cover column. *)
 let alert_dialog_overlay ~key children =
-  with_props
+  Lui_elements.custom (fun ctx parent ->
+   !before_modal_mount ();
+   Lui_elements.mount ctx ?parent (with_props
     [ Prop.position `fixed; Prop.inset 0.; Prop.z_index 999 ]
     (column ~key ~grow:1. ~main:`center ~cross:`center
        ~style_class:"ui__alert-dialog-overlay"
        ~background:
          "color-mix(in oklab, var(--lui-c-background) 80%, transparent)"
-       children)
+       children)))
 
 let alert_dialog_content ~key ~data_attrs children : t =
  Lui_elements.scoped (fun ctx ->

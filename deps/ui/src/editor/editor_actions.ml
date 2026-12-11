@@ -1042,11 +1042,16 @@ let ordered_block (block : Model.block) = block.block_order_list = Some "number"
 
 let has_own_order_list (block : Model.block) = Option.is_some block.block_order_list
 
+let focused_outliner_root scope =
+  if S.is_page_scope scope then
+    match Runtime.route () with Model.Block_zoom root -> Some root | _ -> None
+  else Option.bind (S.block_source scope) (fun source -> source.S.focused_root)
+
 let can_outdent_empty uuid parent index =
   index = List.length parent.Model.block_children - 1
-  && match Runtime.route () with
-     | Model.Block_zoom root -> uuid <> root && not (Model.block_has_uuid root parent)
-     | _ -> true
+  && match focused_outliner_root (S.interaction_scope ()) with
+     | Some root -> uuid <> root && not (Model.block_has_uuid root parent)
+     | None -> true
 
 (* A trailing empty item under an ordered parent can continue at the parent level. *)
 let drop_own_order_list uuid block buffer parent =
@@ -1247,6 +1252,11 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
       ; structure_owned = (fun () -> split_owned batch)
       ; structure_refresh = (fun () ->
           batch.owner.outcome <- None;
+          Option.iter (fun editing ->
+            match S.block_source editing.S.scope with
+            | Some { S.publish_blocks = Some _; _ } ->
+                Runtime.run_sync_subs [Subs_state.watch_key_uuid "entity" editing.S.uuid]
+            | _ -> ()) batch.restore;
           let* () = Ops.refresh_page_then ~owner:batch.owner
               (fun () -> Js.Promise.resolve ()) in
           Ops.require_refresh_success batch.owner)
@@ -1303,7 +1313,7 @@ let split_at_cursor uuid =
         let pos = max 0 (min pos (String.length buf)) in
         let prefix = String.sub buf 0 pos in
         let suffix = ltrim (String.sub buf selection_end (String.length buf - selection_end)) in
-        let focused_root = Runtime.route () = Model.Block_zoom uuid in
+        let focused_root = focused_outliner_root e.scope = Some uuid in
         let above = not focused_root && String.trim prefix = ""
                     && String.trim suffix <> "" in
         let source = Ops.is_source_block b in
@@ -1367,18 +1377,26 @@ let split_at_cursor uuid =
           set (fun st -> {st with S.editing = Some editing}) in
         let staged = ref false in
         (* Publish the row splice and its editor handoff in one signal flush. *)
-        optimistic_edit ~owner:batch.owner ~before_publish:(fun () ->
-            if native_editor && split_current batch then begin
-              staged := true;
-              set_editor S.set_silent
-            end) (fun p ->
-            Model.split_insert ~above ~inherit_order_list:true p ~uuid:insert_target
-              ~before:(if insert_target = uuid then before else
-                (Option.get (S.find insert_target)).Model.block_title)
-              ~new_block:
-                (Model.empty_block ~uuid:new_uuid ~title:after
-                   ~is_page:library)
-              ~sibling);
+        let before_publish () =
+          if native_editor && split_current batch then begin
+            staged := true;
+            set_editor S.set_silent
+          end in
+        let display_before = if insert_target = uuid then before else
+            (Option.get (S.find insert_target)).Model.block_title in
+        let new_block = Model.empty_block ~uuid:new_uuid ~title:after ~is_page:library in
+        (match S.block_source insert_scope with
+         | Some { S.publish_blocks = Some publish; source_blocks; _ } ->
+             Option.iter (fun blocks ->
+               before_publish ();
+               publish blocks;
+               Runtime.flush ())
+               (Model.split_insert_blocks ~above ~inherit_order_list:true (source_blocks ())
+                  ~uuid:insert_target ~before:display_before ~new_block ~sibling)
+         | _ ->
+             optimistic_edit ~owner:batch.owner ~before_publish (fun page ->
+               Model.split_insert ~above ~inherit_order_list:true page
+                 ~uuid:insert_target ~before:display_before ~new_block ~sibling));
         mark "splice";
         if split_current batch then begin
           if not !staged then set_editor S.set;

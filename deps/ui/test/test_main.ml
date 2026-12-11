@@ -4533,8 +4533,7 @@ let test_selected_uuids () =
     ; block "m" "Last" ]
   in
   let p = page tree in
-  S.extra_sources := [{ S.source_scope = "selection-side";
-    source_kind = S.Outliner; successor_scope = None; source_blocks = (fun () -> tree) }];
+  S.extra_sources := [S.make_block_source ~scope:"selection-side" ~kind:S.Outliner (fun () -> tree)];
   List.iter (fun (label, model, scope, expected) ->
       model_stub := model;
       S.st := Some (Signal.state sched
@@ -4573,8 +4572,7 @@ let test_scoped_keyboard_selection () =
           "parent" "Parent"; block "sibling" "Next sibling"] in
       model_stub := { Model.initial with route_page = Some
         (page [block "parent" "Main occurrence"; block "main-only" "Main tail"]) };
-      S.extra_sources := [{ S.source_scope = scope; source_kind = S.Outliner;
-        successor_scope = None; source_blocks = (fun () -> tree) }];
+      S.extra_sources := [S.make_block_source ~scope ~kind:S.Outliner (fun () -> tree)];
       let reset selected anchor =
         S.st := Some (Signal.state (Signal.scheduler ())
           { S.initial with selection_scope = scope;
@@ -4614,8 +4612,8 @@ let test_scoped_keyboard_selection () =
       S.extra_sources := [];
       let register_embed embed =
         let scope = Outliner_projection.embedded_scope ~scope:"main" embed in
-        S.extra_sources := [{S.source_scope = scope; source_kind = S.Outliner;
-          successor_scope = None; source_blocks = (fun () -> [S.rendered_block ~scope:"main" embed])}] in
+        S.extra_sources := [S.make_block_source ~scope ~kind:S.Outliner
+          (fun () -> [S.rendered_block ~scope:"main" embed])] in
       List.iter (fun embed ->
         model_stub := {Model.initial with route_page = Some
           (page [block "before-embed" "Before"; embed; block "after-embed" "After"])};
@@ -4678,9 +4676,8 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
-      let embedded scope owner = {S.source_scope = scope; source_kind = S.Outliner;
-        successor_scope = None;
-        source_blocks = (fun () -> [{linked with Model.block_original = Some ("link", owner)}])} in
+      let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
+        (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";
         embedded "nested-embed" "second-embed"];
       let collapsed = S.collapsed_ui_transform ~scope:"first-embed" "linked" true S.initial in

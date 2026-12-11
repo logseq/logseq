@@ -391,7 +391,28 @@ let cmdk_items () = find_attr "data-cmdk-item" "true"
 
 let test_cmdk () =
   Shared_scenarios.palette (shared_host ());
-  Shared_scenarios_cmdk.run (shared_host ())
+  Shared_scenarios_cmdk.run (shared_host ());
+  let search = Option.get !Cmdk_state.latest_t in
+  let mounted = Properties_state.push_view_overlay_ctxfree
+      ~transient:true ~key:"search-property-picker" ~view:(Lui_elements.column []) ~on_escape:ignore in
+  check "Property picker is open before opening search"
+    (mounted && Properties_state.view_overlay_open ());
+  let previous_model = !drive_model in
+  drive_model := Lui_app.model (s ()).S.app;
+  let title = Editor_actions.model_title "b1" in
+  let editing = Editor_state.mk_editing ~uuid:"b1" ~scope:"main"
+      ~buffer:title ~base:title () in
+  Editor_state.set (fun st -> { st with Editor_state.editing = Some editing });
+  flush ();
+  check "Block editing is active before opening search" (Editor_state.editing () <> None);
+  Cmdk_state.open_palette search;
+  flush ();
+  check "Opening search dismisses the property picker"
+    ((Cmdk_state.get search).open_ && not (Properties_state.view_overlay_open ()));
+  check "Opening search ends block editing" (Editor_state.editing () = None);
+  drive_model := previous_model;
+  Cmdk_state.close search;
+  flush ()
 
 (* the native host can report a shift-held keystroke with the flag
    folded into the

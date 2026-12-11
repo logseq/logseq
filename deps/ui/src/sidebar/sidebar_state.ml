@@ -186,6 +186,8 @@ let bind_editor_sources st (ctx : Lui_ui.ui_context) =
       (fun _ -> retire_missing_sources st) in
   Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription)
 
+let items_req = Ui_effect.request ()
+
 let set_items ?save_item_order st items =
   let repo = Runtime.repo () in
   List.iter (fun item ->
@@ -196,7 +198,18 @@ let set_items ?save_item_order st items =
     | _ ->
         Option.iter (fun source -> source.unregister ()) existing;
         let blocks = ref item.blocks in
+        let focused_root = match item.kind with
+          | "block" | "block-ref" -> item.uuid
+          | _ -> None in
+        let publish_blocks next =
+          ignore (Ui_effect.issue items_req);
+          blocks := next;
+          Signal.update st.items (List.map (fun (current : item) ->
+            if current.key <> item.key then current
+            else { current with blocks = next; page = Option.map
+                     (fun page -> { page with Model.page_blocks = next }) current.page })) in
         let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+          ?focused_root ~publish_blocks
           (fun () -> if Runtime.repo () = repo then !blocks else []) in
         Hashtbl.replace st.block_sources scope {repo; blocks; unregister}) items;
   Runtime.signal_set st.items items;
@@ -1152,8 +1165,6 @@ let refresh_item repo (it : item) : item Js.Promise.t =
         | None -> fallback)
       | None -> fallback)
   | _ -> fallback
-
-let items_req = Ui_effect.request ()
 
 let refresh_items repo st =
   let gen = Ui_effect.issue items_req in

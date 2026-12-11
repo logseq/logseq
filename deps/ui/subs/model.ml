@@ -529,9 +529,8 @@ let renumber_siblings ?parent blocks =
   in
   loop None 0 blocks
 
-let split_insert ?(above = false) ?(inherit_order_list = false)
-    (page : page) ~uuid ~before ~(new_block : block) ~sibling
-    : page option =
+let split_insert_blocks ?(above = false) ?(inherit_order_list = false)
+    blocks ~uuid ~before ~(new_block : block) ~sibling =
   let edit parent blocks =
     let rec splice preceding = function
       | [] -> blocks
@@ -559,9 +558,12 @@ let split_insert ?(above = false) ?(inherit_order_list = false)
     in
     splice [] blocks
   in
-  Option.map
-    (fun blocks' -> { page with page_blocks = blocks' })
-    (map_siblings_where (block_has_uuid uuid) edit page.page_blocks)
+  map_siblings_where (block_has_uuid uuid) edit blocks
+
+let split_insert ?above ?inherit_order_list page ~uuid ~before ~new_block ~sibling =
+  Option.map (fun blocks -> { page with page_blocks = blocks })
+    (split_insert_blocks ?above ?inherit_order_list page.page_blocks
+       ~uuid ~before ~new_block ~sibling)
 
 (* Remove the row from its sibling list and leave unrelated rows intact. *)
 let delete_block ?before (page : page) uuid : page option =
