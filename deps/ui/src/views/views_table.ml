@@ -2179,6 +2179,16 @@ let group_breadcrumb inst uuid : t =
   (reactive (fun blocks property -> result_breadcrumb_row ?property blocks)
     (Signal.value parents) (Signal.value property_seg)))
 
+let reference_group_breadcrumb (s : V.vstate) uuid =
+  let parents = match Hashtbl.find_opt s.V.blocks uuid with
+    | Some block ->
+        Option.fold ~none:[] ~some:(fun value -> List.map Decode.block_of_wire (W.elems value))
+          (W.get block "block.temp/reference-breadcrumb")
+    | None -> []
+  in
+  result_breadcrumb_row
+    (match parents with page :: rest when page.Model.block_is_page -> rest | _ -> parents)
+
 let ref_header inst ~key ~first ~title : t =
  Lui_elements.scoped (fun ctx ->
   let collapsed = Logseq_el.own ctx
@@ -2241,7 +2251,7 @@ let ref_grouped_list_lines inst (s : V.vstate)
           text ~font_size:"14px" ~foreground:"hsl(var(--muted-foreground))" ~value:title []
         else table_group_heading inst s g.Wr.glv) in
     header :: ref_group_body inst key s (fun () -> List.concat_map
-      (fun (uuid, rows) -> group_breadcrumb inst uuid :: List.map (block_line inst s) rows)
+      (fun (uuid, rows) -> reference_group_breadcrumb s uuid :: List.map (block_line inst s) rows)
       g.Wr.glparts)) gs)
 
 let render_list ?list_row_prefix inst s : t =

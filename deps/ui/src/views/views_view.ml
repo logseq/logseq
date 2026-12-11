@@ -435,7 +435,7 @@ let collapsed_updates_for_list_rows row_uuids blocks =
 (* Hydrate the requested window without publishing any intermediate state. *)
 let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?(on_error = fun () -> ())
-    ?(finally = fun () -> ()) (state : V.vstate) ~list_row_uuids uuids f =
+    ?(finally = fun () -> ()) ?(breadcrumb_uuids = []) (state : V.vstate) ~list_row_uuids uuids f =
   let rec references acc = function
     | W.Uuid uuid -> uuid::acc
     | W.Array values | W.List values | W.Set values -> List.fold_left references acc values
@@ -473,7 +473,8 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
       if merge then copy_blocks state.V.blocks
       else Hashtbl.create (max 16 (List.length uuids))
     in
-    Db.get_blocks uuids ~metadata
+    let breadcrumbs = V.Sset.of_list breadcrumb_uuids in
+    Db.get_blocks uuids ~metadata ~breadcrumb_for:(fun uuid -> V.Sset.mem uuid breadcrumbs)
       ~children_for:(fun uuid ->
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
@@ -487,8 +488,8 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         apply ~loaded_wire:bs blocks)
 
 let load_blocks ?(merge = false) ?(fresh = fun () -> true)
-    ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) inst uuids f =
-  fetch_blocks ~merge ~fresh ~finally (V.get inst) ~list_row_uuids uuids
+    ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
+  fetch_blocks ~merge ~fresh ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
     (fun blocks collapse ->
       collapse ~current:fresh;
       V.update inst (fun s ->
@@ -679,10 +680,10 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                                      Views_table.build_columns ~state inst []);
              blocks_loaded previews no_collapse
          | _ ->
-             let row_uuids, uuids =
+             let row_uuids, uuids, breadcrumb_uuids =
                if ref_kind inst then
                  let window = Wr.row_window data ~start:0 ~stop:limit in
-                 window.Wr.rows, window.Wr.rows @ window.Wr.headers
+                 window.Wr.rows, window.Wr.rows @ window.Wr.headers, window.Wr.breadcrumbs
                else
                  let rows = row_uuids_of window in
                  let headers = match data with
@@ -691,13 +692,13 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                    | Wr.VGroupedList gs ->
                        List.filter_map (fun g -> Wr.group_value_uuid g.Wr.glv) gs
                    | _ -> [] in
-                 rows, rows @ Views_query.collect_uuids state.V.query_view headers
+                 rows, rows @ Views_query.collect_uuids state.V.query_view headers, []
              in
              let metadata = match inst.V.kind with
                | V.KTagPage _ | V.KPropertyPage _ -> state.V.display_type <> "table"
                | _ -> true in
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
-               state ~list_row_uuids:row_uuids uuids blocks_loaded;
+               state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
              let columns_loaded all_props ~asset_class props =
                let state = { state with V.query_idents; all_props; asset_class } in
                let columns = Views_table.build_columns ~state inst props in
@@ -1295,7 +1296,8 @@ let load_more_refs inst =
       let next = Wr.row_window s.V.data ~start:s.V.fetch_limit ~stop in
       let uuids = dedupe_uuids (next.Wr.rows @ next.Wr.headers) in
       let fresh () = V.fetch_fresh inst gen in
-      load_blocks ~merge:true ~fresh ~list_row_uuids:next.Wr.rows ~fetch_limit:stop
+      load_blocks ~merge:true ~fresh ~list_row_uuids:next.Wr.rows
+        ~breadcrumb_uuids:next.Wr.breadcrumbs ~fetch_limit:stop
         ~finally:(fun () -> ref_end inst ticket) inst uuids ignore
   else
     let stop = min total (s.V.fetch_limit + Wr.ref_window) in
