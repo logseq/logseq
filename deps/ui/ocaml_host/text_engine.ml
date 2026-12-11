@@ -580,6 +580,7 @@ let is_title_flow store id =
 let is_flow_root store id =
   Lui_store.string_prop store id "style-class" = Some "ed-line"
   || Lui_store.string_prop store id "style-class" = Some "markdown-table-cell-text"
+  || Lui_store.string_prop store id "style-class" = Some "property-value-title"
   || num_prop store id "line-clamp" <> None
   || (is_title_flow store id && contains_inline_math store id)
 

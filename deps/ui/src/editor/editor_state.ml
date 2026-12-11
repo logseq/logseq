@@ -420,12 +420,13 @@ type block_source =
   { source_scope : string
   ; source_kind : block_source_kind
   ; source_blocks : unit -> Model.block list
+  ; successor_scope : (string -> string) option
   }
 
 let extra_sources : block_source list ref = ref []
 
-let add_block_source ~scope ~kind source_blocks =
-  extra_sources := { source_scope = scope; source_kind = kind; source_blocks }
+let add_block_source ~scope ~kind ?successor_scope source_blocks =
+  extra_sources := { source_scope = scope; source_kind = kind; source_blocks; successor_scope }
                    :: !extra_sources
 
 let block_source scope =
@@ -683,8 +684,8 @@ let remove_block_source ~scope =
   extra_sources := List.filter (fun source -> source.source_scope <> scope) !extra_sources;
   clear_occurrence_expansion ~scope
 
-let register_block_source ~scope ~kind source =
-  add_block_source ~scope ~kind source;
+let register_block_source ~scope ~kind ?successor_scope source =
+  add_block_source ~scope ~kind ?successor_scope source;
   fun () ->
     extra_sources := List.filter (fun entry ->
       entry.source_scope <> scope || entry.source_blocks != source) !extra_sources;

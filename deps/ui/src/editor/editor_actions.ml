@@ -1275,6 +1275,8 @@ let split_at_cursor uuid =
   match (S.editing (), S.find uuid) with
   | Some e, Some b when e.uuid = uuid ->
       let parent = lazy (S.find_parent uuid) in
+      let successor_scope =
+        Option.bind (S.block_source e.scope) (fun source -> source.S.successor_scope) in
       let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
       let t_last = ref (if perf then Ui_services.time_now () else 0.) in
       let mark name =
@@ -1287,8 +1289,10 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if ordered_block b && String.trim buf = "" then exit_edit ~select:false
-      else if drop_own_order_list uuid b buf parent then (
+      if Option.is_some successor_scope && String.trim buf = "" then
+        exit_edit ~select:false
+      else if (ordered_block b && String.trim buf = "")
+              || drop_own_order_list uuid b buf parent then (
         let remove = Ops.remove_block_property uuid "logseq.property/order-list-type" in
         let apply =
           if buffer_needs_save uuid buf then Ops.apply_parsed_and_refresh ~rest:[remove] [uuid, buf]
@@ -1310,16 +1314,22 @@ let split_at_cursor uuid =
         let library = library_context () in
         let collapsed_or_leaf =
           b.Model.block_children = [] || S.is_collapsed_in ~scope:e.S.scope uuid in
-        let sibling = not focused_root && (above || library || collapsed_or_leaf) in
-        let insert_target, insert_scope =
+        let sibling = Option.is_some successor_scope
+          || (not focused_root && (above || library || collapsed_or_leaf)) in
+        let insert_target, source_scope =
           if collapsed_or_leaf
           then S.original_owner_in_scope ~scope:e.S.scope uuid
           else uuid, e.S.scope in
+        let insert_scope = match successor_scope with
+          | Some scope -> scope new_uuid
+          | None -> source_scope in
+        let submit_on_enter = Option.is_some successor_scope in
         mark "prelude";
         let opts = Ops.history_opts ~opts:(Ops.op_opts "insert-blocks")
             ~before:(S.consume_history_before_editing e)
             ~after:(S.history_editing
-              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope ~base:after ())) () in
+              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope ~base:after
+                 ~submit_on_enter ())) () in
         (* Capture this block's debounce now, before the next editor can
            schedule a save for a UUID the worker has not inserted yet. *)
         let context = Runtime.model () in
@@ -1350,7 +1360,7 @@ let split_at_cursor uuid =
         in
         mark "ops";
         let editing = S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope
-            ~base:after () in
+            ~base:after ~submit_on_enter () in
         let set_editor set =
           (* Paint the saved title during the handoff to the new editor. *)
           S.override_title uuid (Ops.normalized_title uuid before);
@@ -3676,9 +3686,15 @@ let route_of uuid : Edit_input.route =
   let submit_on_enter () = match S.editing () with
     | Some e when e.S.uuid = uuid -> e.S.submit_on_enter
     | _ -> false in
+  let field_can_split () =
+    match S.editing () with
+    | Some e when e.S.uuid = uuid ->
+        Option.exists (fun source -> Option.is_some source.S.successor_scope)
+          (S.block_source e.S.scope)
+    | _ -> false in
   { Edit_input.split_block = (fun () ->
       if Option.is_some (draft ()) then submit_draft uuid
-      else if submit_on_enter () then exit_edit ~select:false
+      else if submit_on_enter () && not (field_can_split ()) then exit_edit ~select:false
       else if not (awaiting_insert ()) then split_at_cursor uuid)
   ; merge_prev = (fun () -> if Option.is_none (draft ()) then merge_prev uuid)
   ; indent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:true)

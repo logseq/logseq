@@ -289,6 +289,12 @@ let value_empty_p w =
   | W.Set l | W.List l | W.Array l -> List.for_all empty_placeholder_p l
   | value -> empty_placeholder_p value
 
+let text_value_blocks value =
+  value_elems value
+  |> List.filter_map (fun value ->
+    if empty_placeholder_p value then None
+    else Option.map (fun uuid -> uuid, value) (ref_uuid value))
+
 (* ---------- endpoints ---------- *)
 
 let invoke name args =

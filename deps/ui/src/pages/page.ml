@@ -1435,12 +1435,14 @@ let page_view_live (ms : Model.t Signal.signal) : t =
   let footer ~source ~body_spacing:_ ~spacing : t =
    Lui_elements.scoped (fun context ->
     let section = Signal.get source in
+    let footer_blocks (page : Model.page) =
+      if is_block_route page then
+        match page.page_blocks with block :: _ -> S.children_of block | [] -> []
+      else page.page_blocks in
     let flags = Signal.own_signal context.Lui_ui.ui_scope
         (Signal.map (fun section ->
           let page = section.Outliner_projection.page in
-          if is_block_route page then
-            (match page.page_blocks with block :: _ -> S.children_of block <> [], true | [] -> false, true)
-          else page.page_blocks <> [], false) source) in
+          footer_blocks page <> [], is_block_route page) source) in
     (column ~key:"page-footer"
       [ Ui_components.with_props [Ui_components.Prop.padding_bottom 64]
         (column ~key:"page-add" ~margin_left:(-20)
@@ -1453,7 +1455,7 @@ let page_view_live (ms : Model.t Signal.signal) : t =
               (column ~key:"page-blocks-minimum" ~style_class:"ls-page-blocks"
               [ Add_button.el ?puuid:section.page.page_uuid ~scope ~library
               ~previous_blank:(reactive (fun section collapse ->
-                Add_button.previous_blank ~scope section.Outliner_projection.page.page_blocks collapse)
+                Add_button.previous_blank ~scope (footer_blocks section.Outliner_projection.page) collapse)
                 source (S.collapse_sig ()))
               ~flags:(fun _ -> flags) () ])
           ; (match spacing with

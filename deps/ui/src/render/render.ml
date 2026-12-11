@@ -203,7 +203,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     | None, _ ->
         (* same: the mixed run may carry logseq-* children (emoji,
            katex slots) which a standard text node cannot admit *)
-        D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
+        Render_inline.title_span ~key:("btw-c-" ^ tag) ~style_class:cls ~attrs:wrap_attrs
           ((match prefix with Some p -> [ p ] | None -> [])
            @ inline_children `Text_width ~hard_breaks:(Option.is_none prefix))
 

@@ -72,6 +72,9 @@ let preview_link inner =
   D.el ~tag:"span"
     [ D.el ~tag:"span" ~style_class:"preview-ref-link" [ inner ] ]
 
+let title_span ?key ?(attrs = []) ~style_class children =
+  D.el ?key ~tag:"span" ~style_class ~attrs children
+
 
 (* ---------- emitters ---------- *)
 
@@ -2937,14 +2940,17 @@ and try_code s i =
 
 (* Markdown bold and italic use the same delimiter scan for * and _. *)
 and try_emphasis ~refs ~self ~table ~query_function marker s i =
+  let word = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false in
   let doubled = marker ^ marker in
   let delim, tag, cls =
     if Str_util.starts_at s i doubled then doubled, "b", "ed-bold"
     else marker, "i", "ed-italic"
   in
   let len = String.length delim in
-  match find_sub s (i + len) delim with
-  | j when j > i + len ->
+  if marker = "_" && i > 0 && word s.[i - 1] then None
+  else match find_sub s (i + len) delim with
+  | j when j > i + len
+           && (marker <> "_" || j + len = String.length s || not (word s.[j + len])) ->
       let children = parse_phrasing ~refs ~self ~table ~query_function (sub s (i + len) (j - i - len)) in
       Some (Styled (tag, i + len, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None

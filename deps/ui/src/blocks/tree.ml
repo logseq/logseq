@@ -301,7 +301,18 @@ let heading_attrs (b : Model.block) =
 (* -- control wrap: collapse arrow + bullet -- *)
 
 let icon_el uuid icon : t =
-  Icon_picker.icon_el ~key:("ic-" ^ uuid) ~size:14. ~cls:"ui__icon" icon
+  let key = "ic-" ^ uuid in
+  let glyph =
+    if icon.Model.icon_kind = "emoji" && Ui_services.env_native_block_controls ()
+    then Emoji_mart.emoji_char icon.icon_id else None in
+  match glyph with
+  | Some value ->
+      (* The native text leaf places the glyph on the same 24px line as
+         the block title. The emoji extension paints from its own origin. *)
+      text ~key ~value ~width:16 ~height:24 ~font_size:"14px"
+        ~margin_top:(-3) ~margin_bottom:3
+        ~style_class:"ui__icon" ~line_height:"24px" ~text_alignment:`center []
+  | None -> Icon_picker.icon_el ~key ~size:14. ~cls:"ui__icon" icon
 
 (* cljs ldb/private-tags: built-in classes hidden/locked for direct use *)
 let private_tag_ident (ident : string) : bool =

@@ -296,7 +296,10 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
             [ property_icon row ]
         else Logseq_el.nothing)
      ; Jump_state.target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_key
-       (Ui_components.with_props [Ui_components.Prop.font_weight (if icon then 500 else 400)]
+       (Ui_components.with_props
+       [Ui_components.Prop.font_size "inherit"; Ui_components.Prop.font_weight 400;
+        Ui_components.Prop.line_height "20px"; Ui_components.Prop.overflow `hidden;
+        Ui_components.Prop.text_overflow `ellipsis]
        (Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start ~grow:1.0
          ?height:(if icon then None else Some 20)
          ~min_width:0
@@ -312,9 +315,11 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
      ]))
 
 let show_panel_bullet row =
-  D.row_closed_values row <> []
-  || (match D.row_type row with "default" | "url" -> false | _ -> true)
-  || D.value_empty_p (D.row_value row)
+  match D.row_type row with
+  | ("default" | "url") when D.row_closed_values row = [] ->
+      if D.row_many row then D.text_value_blocks (D.row_value row) = []
+      else D.value_empty_p (D.row_value row)
+  | _ -> true
 
 let value_cell ~(hover : bool Signal.state option) ctx row : t =
   let ctx, row =
@@ -368,7 +373,7 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
           [ V.view ~panel_indent:true ~hover ctx row ]
       ])
 
-let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?drag_state
+let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows = []) ?drag_state
     ?(drag_list = "main") row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -399,18 +404,19 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?dra
       if Runtime.signal_get hover then (
         Signal.set hover false;
         Runtime.flush ()))
-    [ column ~width:150 ~min_width:0 ~max_width:260 ~cross:`stretch ~gap:0
+    [ Ui_parts.int_prop Lui_protocol.WidthValue ?value_signal:key_width
+      (column ~shrink:0. ~min_width:0 ~max_width:360 ~cross:`stretch ~gap:0
         ~main:`center ~min_height:28
         ~foreground:"var(--ls-primary-text-color)"
         ~style_class:"property-key-panel"
-        [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state ~drag_list row ]
+        [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state ~drag_list row ])
     ; value_cell ~hover:(Some hover) ctx row
     ])))
 
 (* Hidden and class-schema rows are independent sortable lists in master. They
    use the same drag machinery as the main panel without sharing its drop
    target or keyed identity space. *)
-let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list rows : t =
+let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ~drag_list rows : t =
   if rows = [] then Logseq_el.nothing else
   Lui_elements.scoped (fun context ->
     let drag_state = Signal.state context.Lui_ui.ui_scheduler None in
@@ -423,7 +429,7 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list ro
     keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
       ~mount:(fun row_sig ->
         let row = Signal.get row_sig in
-        panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:rows ~drag_state ~drag_list row))
+        panel_row ctx ~owner_is_tag ~owner_title ?key_width ~reorder_rows:rows ~drag_state ~drag_list row))
 
 (* Hidden-row disclosure is per block, matching master's
    *show-hidden-properties-block-ids*. It is independent from the global
@@ -511,14 +517,14 @@ let visible_panel_rows ~show_hidden active (d : S.area_data) =
             (row :: d.rows) in
         rows, []
 
-let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
+let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle ~key_width
     ~show_hidden active
     (d : S.area_data) : t list =
   let has_hidden = d.hidden <> [] in
   let _, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
   (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ctx ] else [])
-  @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~drag_list:"hidden" revealed ]
+  @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~key_width ~drag_list:"hidden" revealed ]
 
 let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
  Lui_elements.scoped (fun context ->
@@ -553,22 +559,68 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
       (Signal.value drag_state) (Signal.value foreign_version)
   in
   let row_key row = Option.value (D.row_ident row) ~default:"" in
-  column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
-    [ keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
+  let panel_width = Signal.state context.ui_scheduler 0. in
+  let intrinsic_width = Signal.state context.ui_scheduler 0. in
+  let record_width state width =
+    if width > 0. && Signal.get_state state <> width then Runtime.signal_set state width in
+  let panel_id = "property-panel-" ^ ctx.owner_key in
+  let probe_id = panel_id ^ "-label-width" in
+  let measure id state adjustment =
+    Ui_effect.task ~scope:context.ui_scope (Ui_services.dom_measure_rect id)
+      ~ok:(fun (_, _, width, _) -> if width > 0. then record_width state (width +. adjustment))
+      ~error:(fun _ -> ()) in
+  let measure_panel () = measure panel_id panel_width (-12.) in
+  let scope = context.Lui_ui.ui_scope in
+  let viewport = Ui_services.viewport_width_signal ~scheduler:context.ui_scheduler ~scope in
+  ignore (Signal.own scope (Signal.subscribe ~emit_initial:false viewport (fun _ -> measure_panel ())));
+  let key_width = Logseq_el.own context (Signal.map2
+      (fun available intrinsic ->
+        if available <= 0. || intrinsic <= 0. then 150
+        else int_of_float (min (Float.ceil intrinsic) (min 360. (Float.floor (available *. 0.45)))))
+      (Signal.value panel_width) (Signal.value intrinsic_width)) in
+  let measure_keys =
+    reactive
+      (fun _ ->
+        let shown = S.hidden_row_visible ctx.block_uuid && not owner_is_tag in
+        let active = active_hidden_row ctx (Signal.get editing_sig) d in
+        let rows, revealed = visible_panel_rows ~show_hidden:shown active d in
+        let labels = List.map D.row_title (rows @ revealed) in
+        let labels =
+          if can_toggle && not owner_is_tag && d.hidden <> [] then
+            let label = I18n.t (if shown then "property/collapse-hidden-properties"
+              else "property/show-hidden-properties") in
+            label :: labels
+          else labels in
+        Ui_components.with_props [Ui_components.Prop.position `absolute]
+          (column ~cross:`start ~foreground:"transparent"
+             ~accessibility_identifier:probe_id
+             ~data_attrs:["aria-hidden", "true"]
+             ~on_appear:(fun () -> measure probe_id intrinsic_width 22.)
+             ~on_frame:(fun frame -> if frame.width > 0. then record_width intrinsic_width (frame.width +. 22.))
+             (List.map (fun value ->
+                text ~value ~white_space:`nowrap ~font_size:"inherit"
+                  ~font_weight:400 ~line_height:"20px" []) labels)))
+      (Signal.value foreign_version) in
+  Ui_components.with_props [Ui_components.Prop.position `relative]
+    (column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
+    ~accessibility_identifier:panel_id ~on_appear:measure_panel
+    ~on_frame:(fun frame -> record_width panel_width (frame.width -. 12.))
+    [ measure_keys
+    ; keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
         ~mount:(fun row_sig ->
           let row = Signal.get row_sig in
           panel_row ctx ~owner_is_tag ~owner_title
-          ~reorder_rows:d.rows
+          ~key_width ~reorder_rows:d.rows
           ~drag_state row)
     ; reactive
         (fun _ ->
           let editing = Signal.get editing_sig in
           Logseq_el.fragment
-            (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle
+            (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle ~key_width
                ~show_hidden:(S.hidden_row_visible ctx.block_uuid)
                (active_hidden_row ctx editing d) d))
         (Signal.value foreign_version)
-    ])
+    ]))
 
 (* ---------- pills (block-below) ---------- *)
 
@@ -614,6 +666,8 @@ let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
 let bottom_pills_expanded = Signal.state_slot "bottom-pills-expanded"
 
 let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
+ let below_rows = List.filter
+   (fun row -> D.row_ident row <> Some "logseq.property/icon") below_rows in
  if below_rows = [] then Logseq_el.nothing else
  Lui_elements.scoped (fun context ->
   (* The painted block can be reconciled after saving a value. Keep
