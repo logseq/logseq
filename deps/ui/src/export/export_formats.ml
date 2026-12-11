@@ -441,157 +441,186 @@ let transform_content removals content =
            else transform_inline removals line)
     |> String.concat "\n"
 
-(* mldoc serializes inline footnote references as [name] in OPML. *)
-let opml_inline s =
-  let n = String.length s in
-  let b = Buffer.create n in
-  let next_close = Array.make n (-1) in
-  let last_close = ref (-1) in
-  for j = n - 1 downto 0 do
-    if s.[j] = ']' then last_close := j;
-    next_close.(j) <- !last_close
-  done;
-  let code_delimiter = ref 0 in
-  let backtick_run i =
-    let rec len j = if j < n && s.[j] = '`' then len (j + 1) else j - i in
-    len i
+let rtrim line =
+  let len = String.length line in
+  let rec last i =
+    if i >= 0 && (line.[i] = ' ' || line.[i] = '\t' || line.[i] = '\r') then
+      last (i - 1)
+    else i
   in
-  let ensure_math_space () =
-    if
-      Buffer.length b > 0
-      && Buffer.nth b (Buffer.length b - 1) <> ' '
-    then Buffer.add_char b ' '
-  in
-  let skip_spaces i =
-    let rec scan j = if j < n && s.[j] = ' ' then scan (j + 1) else j in
-    scan i
-  in
-  let emit_math pos =
-    let close = inline_math_close s pos in
-    ensure_math_space ();
-    Buffer.add_substring b s pos (close - pos + 1);
-    Buffer.add_char b ' ';
-    skip_spaces (close + 1)
-  in
-  let rec emit i =
-    if i < n then begin
-      if s.[i] = '`' then begin
-        let run = backtick_run i in
-        if !code_delimiter = 0 then code_delimiter := run
-        else if run = !code_delimiter then code_delimiter := 0;
-        Buffer.add_substring b s i run;
-        emit (i + run)
-      end
-      else if !code_delimiter = 0 && inline_math_close s i >= 0 then
-        emit (emit_math i)
-      else if s.[i] = ' ' then begin
-        let next = skip_spaces i in
-        if !code_delimiter = 0 && inline_math_close s next >= 0 then
-          emit (emit_math next)
-        else begin
-          Buffer.add_char b s.[i];
-          emit (i + 1)
-        end
-      end
-      else if
-        !code_delimiter = 0
-        && i + 2 < n
-        && s.[i] = '['
-        && s.[i + 1] = '^'
-      then begin
-        let close = next_close.(i + 2) in
-        if close > i + 2 then begin
-          Buffer.add_char b '[';
-          Buffer.add_substring b s (i + 2) (close - i - 2);
-          Buffer.add_char b ']';
-          emit (close + 1)
-        end
-        else begin
-          Buffer.add_char b s.[i];
-          emit (i + 1)
-        end
-      end
-      else begin
-        Buffer.add_char b s.[i];
-        emit (i + 1)
-      end
-    end
-  in
-  emit 0;
-  Buffer.contents b
+  let stop = last (len - 1) in
+  String.sub line 0 (stop + 1)
 
-(* cljs block-paragraph prepends a space and each Break_Line contributes
-   another; merge-adjacent-spaces&newlines drops such generated spaces
-   next to literal whitespace in the raw text. *)
-let opml_paragraph lines =
-  let b = Buffer.create 128 in
-  let has_output = ref false in
-  let ends_space = ref false in
-  let pending_space = ref false in
-  let add_space () =
-    if !has_output && not !ends_space then pending_space := true
-  in
-  let add_raw s =
-    if s <> "" then begin
-      if !pending_space && s.[0] <> ' ' then Buffer.add_char b ' ';
-      Buffer.add_string b s;
-      has_output := true;
-      ends_space := s.[String.length s - 1] = ' ';
-      pending_space := false
-    end
-  in
-  pending_space := true;
-  List.iter
-    (fun line ->
-      add_raw (opml_inline line);
-      add_space ())
-    lines;
-  if !pending_space then Buffer.add_char b ' ';
-  Buffer.contents b
+type html_line_segment =
+  | Html_text_segment of string list
+  | Html_fence_segment of string option * string list
+  | Html_quote_segment of string list
+  | Html_table_segment of string list
+  | Html_hr_segment
+  | Html_latex_segment of string list
 
-let opml_footnote name first lines =
-  let lines =
-    List.filter
-      (fun line -> line <> "")
-      (List.map (fun line -> opml_inline line) (first :: lines))
-  in
-  "[^" ^ name ^ "]: " ^ String.concat " " lines
+let fence_open line =
+  let line = Str_util.trim line in
+  let len = String.length line in
+  if len >= 3 && (String.sub line 0 3 = "```" || String.sub line 0 3 = "~~~")
+  then begin
+    let info = Str_util.trim (String.sub line 3 (len - 3)) in
+    let language =
+      match String.split_on_char ' ' info |> List.filter (fun part -> part <> "") with
+      | first :: _ -> Some first
+      | [] -> None
+    in
+    Some (line.[0], language)
+  end
+  else None
 
-let opml_parts parts =
-  String.concat ""
-    (List.map
-       (function
-         | Paragraph_part lines -> opml_paragraph lines
-         | Footnote_part (name, first, lines) -> opml_footnote name first lines)
-       parts)
+let fence_close marker line =
+  let line = Str_util.trim line in
+  let len = String.length line in
+  len >= 3
+  &&
+  let rec scan i = i = len || (line.[i] = marker && scan (i + 1)) in
+  scan 0
 
-let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
-    content =
-  let roots =
-    tree_of_content ~indent_unit (transform_content removals content)
-    |> keep_only_level level
+let lowercase_trim line = String.lowercase_ascii (Str_util.trim line)
+
+let quote_begin line = lowercase_trim line = "#+begin_quote"
+let quote_end line = lowercase_trim line = "#+end_quote"
+
+let latex_begin line =
+  let line = Str_util.trim line in
+  String.length line >= 6 && String.sub line 0 6 = "\\begin"
+
+let latex_end line =
+  let line = Str_util.trim line in
+  String.length line >= 4 && String.sub line 0 4 = "\\end"
+
+let single_line_latex line =
+  let line = Str_util.trim line in
+  if latex_begin line then begin
+    let open_brace = String.index_opt line '{' in
+    match open_brace with
+    | Some open_brace -> (
+        let close_brace = String.index_from_opt line open_brace '}' in
+        match close_brace with
+        | Some close_brace when close_brace > open_brace ->
+            let name =
+              String.sub line (open_brace + 1) (close_brace - open_brace - 1)
+            in
+            let end_marker = "\\end{" ^ name ^ "}" in
+            let body_start = close_brace + 1 in
+            let end_len = String.length end_marker in
+            let matches_end pos =
+              let rec scan k =
+                k = end_len
+                || (line.[pos + k] = end_marker.[k] && scan (k + 1))
+              in
+              scan 0
+            in
+            let rec find_end pos =
+              if pos + end_len > String.length line then -1
+              else if matches_end pos then pos
+              else find_end (pos + 1)
+            in
+            let end_pos = find_end body_start in
+            if end_pos > body_start then begin
+              let opening = String.sub line 0 body_start in
+              let body = String.sub line body_start (end_pos - body_start) in
+              Some [ opening; body; end_marker ]
+            end
+            else None
+        | _ -> None)
+    | None -> None
+  end
+  else None
+
+let table_row line =
+  let line = Str_util.trim line in
+  String.length line >= 2 && line.[0] = '|'
+
+let horizontal_rule line =
+  match Str_util.trim line with
+  | "---" | "***" | "___" -> true
+  | _ -> false
+
+let split_html_line_segments lines =
+  let rec collect_content marker acc lines =
+    match lines with
+    | [] -> None
+    | line :: rest ->
+        if fence_close marker line then Some (List.rev acc, rest)
+        else collect_content marker (line :: acc) rest
   in
-  let b = Buffer.create 1024 in
-  Buffer.add_string b
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>";
-  esc_text b title;
-  Buffer.add_string b "</title>\n  </head>\n  <body>\n";
-  let rec node depth (n : node) =
-    pad b depth;
-    Buffer.add_string b "<outline text=\"";
-    esc_attr b
-      (opml_inline n.text ^ opml_parts n.parts);
-    match n.kids with
-    | [] -> Buffer.add_string b "\"/>\n"
-    | kids ->
-        Buffer.add_string b "\">\n";
-        List.iter (node (depth + 1)) kids;
-        pad b depth;
-        Buffer.add_string b "</outline>\n"
+  let rec collect_until stop acc lines =
+    match lines with
+    | [] -> None
+    | line :: rest ->
+        if stop line then Some (List.rev acc, rest)
+        else collect_until stop (line :: acc) rest
   in
-  List.iter (node 2) roots;
-  Buffer.add_string b "  </body>\n</opml>";
-  Buffer.contents b
+  let flush_text text segments =
+    match text with
+    | [] -> segments
+    | text -> Html_text_segment (List.rev text) :: segments
+  in
+  let rec scan text segments lines =
+    match lines with
+    | [] -> List.rev (flush_text text segments)
+    | line :: rest -> (
+        match fence_open line with
+        | Some (marker, language) -> (
+            match collect_content marker [] rest with
+            | Some (content, after_close) ->
+                let segments = flush_text text segments in
+                scan []
+                  (Html_fence_segment (language, content) :: segments)
+                  after_close
+            | None -> scan (line :: text) segments rest)
+        | None ->
+            if quote_begin line then
+              match collect_until quote_end [] rest with
+              | Some (content, after_close) ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_quote_segment content :: segments) after_close
+              | None -> scan (line :: text) segments rest
+            else if latex_begin line then begin
+              match single_line_latex line with
+              | Some latex_lines ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_latex_segment latex_lines :: segments) rest
+              | None ->
+              let rec collect_latex acc lines =
+                match lines with
+                | [] -> None
+                | latex_line :: latex_rest ->
+                    if latex_end latex_line then
+                      Some (List.rev (latex_line :: acc), latex_rest)
+                    else collect_latex (latex_line :: acc) latex_rest
+              in
+              match collect_latex [ line ] rest with
+              | Some (latex_lines, after_close) ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_latex_segment latex_lines :: segments) after_close
+              | None -> scan (line :: text) segments rest
+            end
+            else if table_row line then begin
+              let rec take_rows acc lines =
+                match lines with
+                | row :: rows when table_row row -> take_rows (row :: acc) rows
+                | _ -> (List.rev acc, lines)
+              in
+              let rows, after_rows = take_rows [] lines in
+              let segments = flush_text text segments in
+              scan [] (Html_table_segment rows :: segments) after_rows
+            end
+            else if horizontal_rule line then begin
+              let segments = flush_text text segments in
+              scan [] (Html_hr_segment :: segments) rest
+            end
+            else scan (line :: text) segments rest)
+  in
+  scan [] [] lines
+
 
 let normalize_macro_arguments arguments =
   if String.contains arguments ',' then begin
@@ -627,6 +656,26 @@ let normalize_macro_arguments arguments =
     !pieces |> List.rev |> List.map Str_util.trim |> String.concat ","
   end
   else arguments
+
+
+let normalized_macro_text inner =
+  let inner = Str_util.trim inner in
+  let len = String.length inner in
+  let rec name_end j =
+    if j < len && inner.[j] <> ' ' && inner.[j] <> '\t' && inner.[j] <> '(' then
+      name_end (j + 1)
+    else j
+  in
+  let end_pos = name_end 0 in
+  let name = String.sub inner 0 end_pos in
+  let arguments =
+    normalize_macro_arguments
+      (Str_util.trim (String.sub inner end_pos (len - end_pos)))
+  in
+  if name = "cloze" then arguments
+  else if arguments = "" then "{{" ^ name ^ "}}"
+  else "{{" ^ name ^ "(" ^ arguments ^ ")}}"
+
 
 let split_words s =
   String.split_on_char ' ' s |> List.filter (fun part -> part <> "")
@@ -1258,6 +1307,376 @@ let entity_unicode_table =
 
 let entity_unicode name = Hashtbl.find_opt entity_unicode_table name
 
+(* mldoc serializes inline footnote references as [name] in OPML. *)
+let opml_inline s =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let next_close = Array.make n (-1) in
+  let last_close = ref (-1) in
+  for j = n - 1 downto 0 do
+    if s.[j] = ']' then last_close := j;
+    next_close.(j) <- !last_close
+  done;
+  let code_delimiter = ref 0 in
+  let backtick_run i =
+    let rec len j = if j < n && s.[j] = '`' then len (j + 1) else j - i in
+    len i
+  in
+  let ensure_math_space () =
+    if
+      Buffer.length b > 0
+      && Buffer.nth b (Buffer.length b - 1) <> ' '
+    then Buffer.add_char b ' '
+  in
+  let skip_spaces i =
+    let rec scan j = if j < n && s.[j] = ' ' then scan (j + 1) else j in
+    scan i
+  in
+  let emit_math pos =
+    let close = inline_math_close s pos in
+    ensure_math_space ();
+    Buffer.add_substring b s pos (close - pos + 1);
+    Buffer.add_char b ' ';
+    skip_spaces (close + 1)
+  in
+  let word_char c =
+    (c >= 'a' && c <= 'z')
+    || (c >= 'A' && c <= 'Z')
+    || (c >= '0' && c <= '9')
+    || c = '_' || c = '-'
+  in
+  let emphasis_at i =
+    let try_marker marker replacement =
+      let len = String.length marker in
+      if
+        i + len < n && String.sub s i len = marker
+        && (i = 0 || not (word_char s.[i - 1]))
+        && not (space_char s.[i + len])
+      then begin
+        let rec scan j =
+          if j + len > n then -1
+          else if
+            String.sub s j len = marker
+            && s.[j - 1] <> ' '
+            && (j + len >= n || not (word_char s.[j + len]))
+          then j
+          else scan (j + 1)
+        in
+        let close = scan (i + len) in
+        if close > i + len then Some (replacement, close + len, i + len, close)
+        else None
+      end
+      else None
+    in
+    match try_marker "__" "**" with
+    | Some result -> Some result
+    | None -> try_marker "_" "*"
+  in
+  let macro_close start =
+    let rec scan j =
+      if j + 1 >= n then -1
+      else if s.[j] = '}' && s.[j + 1] = '}' then j
+      else scan (j + 1)
+    in
+    scan start
+  in
+  let rec emit i =
+    if i < n then begin
+      if s.[i] = '`' then begin
+        let run = backtick_run i in
+        if !code_delimiter = 0 then code_delimiter := run
+        else if run = !code_delimiter then code_delimiter := 0;
+        Buffer.add_substring b s i run;
+        emit (i + run)
+      end
+      else if !code_delimiter = 0 && inline_math_close s i >= 0 then
+        emit (emit_math i)
+      else if s.[i] = ' ' then begin
+        let next = skip_spaces i in
+        if !code_delimiter = 0 && inline_math_close s next >= 0 then
+          emit (emit_math next)
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
+      else if !code_delimiter = 0 && s.[i] = '\\' && i + 1 < n then begin
+        let letter c =
+          (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        in
+        let rec name_end j =
+          if j < n && letter s.[j] then name_end (j + 1) else j
+        in
+        let stop = name_end (i + 1) in
+        if stop > i + 1 then begin
+          let name = String.sub s (i + 1) (stop - i - 1) in
+          let stop =
+            if stop + 1 < n && s.[stop] = '{' && s.[stop + 1] = '}' then
+              stop + 2
+            else stop
+          in
+          (match entity_unicode name with
+           | Some unicode -> Buffer.add_string b unicode
+           | None -> Buffer.add_string b name);
+          emit stop
+        end
+        else if
+          List.mem s.[i + 1]
+            [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\'; '{'; '}' ]
+        then begin
+          Buffer.add_char b s.[i + 1];
+          emit (i + 2)
+        end
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
+      else if !code_delimiter = 0 && s.[i] = '<' && not (escaped s i) then begin
+        let close = find_char_from s '>' (i + 1) in
+        if close > i + 1 then begin
+          let inner = String.sub s (i + 1) (close - i - 1) in
+          match angle_quick_link inner with
+          | Some (protocol, link) ->
+              Buffer.add_string b (protocol ^ "://" ^ link);
+              emit (close + 1)
+          | None -> (
+              match timestamp_at s i with
+              | Some (timestamp, stop) ->
+                  Buffer.add_string b timestamp;
+                  emit stop
+              | None ->
+                  Buffer.add_char b s.[i];
+                  emit (i + 1))
+        end
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
+      else if
+        !code_delimiter = 0 && i + 1 < n && s.[i] = '{' && s.[i + 1] = '{'
+      then begin
+        let close = macro_close (i + 2) in
+        if close > i + 2 then begin
+          Buffer.add_string b
+            (normalized_macro_text (String.sub s (i + 2) (close - i - 2)));
+          emit (close + 2)
+        end
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
+      else if !code_delimiter = 0 && s.[i] = '_' then begin
+        match emphasis_at i with
+        | Some (replacement, stop, inner_start, inner_stop) ->
+            Buffer.add_char b replacement.[0];
+            if String.length replacement > 1 then Buffer.add_char b replacement.[1];
+            Buffer.add_substring b s inner_start (inner_stop - inner_start);
+            Buffer.add_char b replacement.[0];
+            if String.length replacement > 1 then Buffer.add_char b replacement.[1];
+            emit stop
+        | None ->
+            Buffer.add_char b s.[i];
+            emit (i + 1)
+      end
+      else if
+        !code_delimiter = 0 && s.[i] = '['
+        && (match timestamp_at s i with Some _ -> true | None -> false)
+      then begin
+        match timestamp_at s i with
+        | Some (timestamp, stop) ->
+            Buffer.add_string b timestamp;
+            emit stop
+        | None ->
+            Buffer.add_char b s.[i];
+            emit (i + 1)
+      end
+      else if
+        !code_delimiter = 0
+        && i + 2 < n
+        && s.[i] = '['
+        && s.[i + 1] = '^'
+      then begin
+        let close = next_close.(i + 2) in
+        if close > i + 2 then begin
+          Buffer.add_char b '[';
+          Buffer.add_substring b s (i + 2) (close - i - 2);
+          Buffer.add_char b ']';
+          emit (close + 1)
+        end
+        else begin
+          Buffer.add_char b s.[i];
+          emit (i + 1)
+        end
+      end
+      else begin
+        Buffer.add_char b s.[i];
+        emit (i + 1)
+      end
+    end
+  in
+  emit 0;
+  Buffer.contents b
+
+(* cljs block-paragraph prepends a space and each Break_Line contributes
+   another; merge-adjacent-spaces&newlines drops such generated spaces
+   next to literal whitespace in the raw text. *)
+let opml_paragraph lines =
+  let b = Buffer.create 128 in
+  let has_output = ref false in
+  let ends_space = ref false in
+  let pending_space = ref false in
+  let add_space () =
+    if !has_output && not !ends_space then pending_space := true
+  in
+  let add_raw s =
+    if s <> "" then begin
+      if !pending_space && s.[0] <> ' ' then Buffer.add_char b ' ';
+      Buffer.add_string b s;
+      has_output := true;
+      ends_space := s.[String.length s - 1] = ' ';
+      pending_space := false
+    end
+  in
+  pending_space := true;
+  List.iter
+    (fun line ->
+      add_raw (opml_inline line);
+      add_space ())
+    lines;
+  if !pending_space then Buffer.add_char b ' ';
+  Buffer.contents b
+
+let strip_outline_prefix line =
+  if String.length line >= 2 && String.sub line 0 2 = "  " then
+    String.sub line 2 (String.length line - 2)
+  else line
+
+let opml_content_paragraph lines =
+  opml_paragraph (List.map (fun line -> rtrim (strip_outline_prefix line)) lines)
+
+let opml_latex lines =
+  lines
+  |> List.map (fun line -> rtrim (strip_outline_prefix line))
+  |> List.filter (fun line -> line <> "")
+  |> String.concat " "
+
+let opml_structured_paragraph lines =
+  let segments = split_html_line_segments lines in
+  let structured =
+    List.exists
+      (function
+        | Html_text_segment _ -> false
+        | Html_fence_segment _ | Html_quote_segment _ | Html_table_segment _
+        | Html_hr_segment | Html_latex_segment _ -> true)
+      segments
+  in
+  if not structured then opml_paragraph lines
+  else begin
+    let render_segment = function
+      | Html_fence_segment (_, fence_lines) -> String.concat " " fence_lines
+      | Html_quote_segment quote_lines -> opml_content_paragraph quote_lines
+      | Html_table_segment _ | Html_hr_segment -> ""
+      | Html_latex_segment latex_lines -> opml_latex latex_lines
+      | Html_text_segment text_lines -> opml_content_paragraph text_lines
+    in
+    (* mldoc still emits line-break whitespace around ignored or closed
+       block forms; fenced blocks also preserve their content indentation. *)
+    let rec loop pending_spaces acc segments =
+      match segments with
+      | [] -> String.concat "" (List.rev acc)
+      | segment :: rest -> (
+          match segment with
+          | Html_text_segment text_lines ->
+              loop 0
+                ((String.make pending_spaces ' '
+                  ^ opml_content_paragraph text_lines)
+                 :: acc)
+                rest
+          | Html_quote_segment _ ->
+              loop 1 (render_segment segment :: acc) rest
+          | Html_fence_segment _ ->
+              loop 3 (render_segment segment :: acc) rest
+          | Html_table_segment _ | Html_hr_segment ->
+              loop 1 (render_segment segment :: acc) rest
+          | Html_latex_segment _ ->
+              loop 1 (render_segment segment :: acc) rest)
+    in
+    loop 0 [] segments
+  end
+
+let opml_footnote name first lines =
+  let lines =
+    List.filter
+      (fun line -> line <> "")
+      (List.map (fun line -> opml_inline line) (first :: lines))
+  in
+  "[^" ^ name ^ "]: " ^ String.concat " " lines
+
+let opml_parts parts =
+  String.concat ""
+    (List.map
+       (function
+         | Paragraph_part lines -> opml_structured_paragraph lines
+         | Footnote_part (name, first, lines) -> opml_footnote name first lines)
+       parts)
+
+let drop_last_space text =
+  let len = String.length text in
+  if len > 0 && text.[len - 1] = ' ' then String.sub text 0 (len - 1)
+  else text
+
+let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
+    content =
+  let roots =
+    tree_of_content ~indent_unit (transform_content removals content)
+    |> keep_only_level level
+  in
+  let b = Buffer.create 1024 in
+  Buffer.add_string b
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>";
+  esc_text b title;
+  Buffer.add_string b "</title>\n  </head>\n  <body>\n";
+  let rec node depth final_block (n : node) =
+    pad b depth;
+    Buffer.add_string b "<outline text=\"";
+    let head_text = opml_inline n.text in
+    let parts_text = opml_parts n.parts in
+    let parts_text =
+      let head_len = String.length n.text in
+      let hard_break_head =
+        head_len >= 2
+        && n.text.[head_len - 1] = ' '
+        && n.text.[head_len - 2] = ' '
+      in
+      let parts_len = String.length parts_text in
+      if hard_break_head && parts_len > 0 && parts_text.[parts_len - 1] = ' ' then
+        String.sub parts_text 0 (parts_len - 1)
+      else parts_text
+    in
+    let text = head_text ^ parts_text in
+    let text = if final_block && n.kids = [] then drop_last_space text else text in
+    esc_attr b text;
+    match n.kids with
+    | [] -> Buffer.add_string b "\"/>\n"
+    | kids ->
+        Buffer.add_string b "\">\n";
+        let last_index = List.length kids - 1 in
+        List.iteri
+          (fun index kid -> node (depth + 1) (final_block && index = last_index) kid)
+          kids;
+        pad b depth;
+        Buffer.add_string b "</outline>\n"
+  in
+  let root_count = List.length roots in
+  List.iteri (fun index root -> node 2 (index = root_count - 1) root) roots;
+  Buffer.add_string b "  </body>\n</opml>";
+  Buffer.contents b
+
+
+
 (* Inline markdown-subset -> html, on already-escaped text — bold,
    italic, strike, mark, ins, code, links, page refs, tags, sub/sup,
    latex spans. Approximates cljs export-helper's mldoc inline walk. *)
@@ -1503,33 +1922,8 @@ let rec inline_html s =
         end
         else if has "{{" i then
           wrapped "{{" "}}" (fun inner ->
-              let inner = Str_util.trim inner in
-              let len = String.length inner in
-              let rec name_end j =
-                if
-                  j < len && inner.[j] <> ' ' && inner.[j] <> '\t'
-                  && inner.[j] <> '('
-                then name_end (j + 1)
-                else j
-              in
-              let end_pos = name_end 0 in
-              let name = String.sub inner 0 end_pos in
-              let arguments =
-                normalize_macro_arguments
-                  (Str_util.trim (String.sub inner end_pos (len - end_pos)))
-              in
               Buffer.add_string b "<code>";
-              if name = "cloze" then esc arguments
-              else begin
-                Buffer.add_string b "{{";
-                esc name;
-                if arguments <> "" then begin
-                  Buffer.add_char b '(';
-                  esc arguments;
-                  Buffer.add_char b ')'
-                end;
-                Buffer.add_string b "}}"
-              end;
+              esc (normalized_macro_text inner);
               Buffer.add_string b "</code>")
         else if has "_{" i then raw_tag "_{" "}" "<sub>" "</sub>"
         else if has "^{" i then raw_tag "^{" "}" "<sup>" "</sup>"
@@ -1612,186 +2006,6 @@ let add_html_footnote b name first lines =
   html_text b name;
   Buffer.add_string b "↩</sup></div>"
 
-let rtrim line =
-  let len = String.length line in
-  let rec last i =
-    if i >= 0 && (line.[i] = ' ' || line.[i] = '\t' || line.[i] = '\r') then
-      last (i - 1)
-    else i
-  in
-  let stop = last (len - 1) in
-  String.sub line 0 (stop + 1)
-
-type html_line_segment =
-  | Html_text_segment of string list
-  | Html_fence_segment of string option * string list
-  | Html_quote_segment of string list
-  | Html_table_segment of string list
-  | Html_hr_segment
-  | Html_latex_segment of string list
-
-let fence_open line =
-  let line = Str_util.trim line in
-  let len = String.length line in
-  if len >= 3 && (String.sub line 0 3 = "```" || String.sub line 0 3 = "~~~")
-  then begin
-    let info = Str_util.trim (String.sub line 3 (len - 3)) in
-    let language =
-      match String.split_on_char ' ' info |> List.filter (fun part -> part <> "") with
-      | first :: _ -> Some first
-      | [] -> None
-    in
-    Some (line.[0], language)
-  end
-  else None
-
-let fence_close marker line =
-  let line = Str_util.trim line in
-  let len = String.length line in
-  len >= 3
-  &&
-  let rec scan i = i = len || (line.[i] = marker && scan (i + 1)) in
-  scan 0
-
-let lowercase_trim line = String.lowercase_ascii (Str_util.trim line)
-
-let quote_begin line = lowercase_trim line = "#+begin_quote"
-let quote_end line = lowercase_trim line = "#+end_quote"
-
-let latex_begin line =
-  let line = Str_util.trim line in
-  String.length line >= 6 && String.sub line 0 6 = "\\begin"
-
-let latex_end line =
-  let line = Str_util.trim line in
-  String.length line >= 4 && String.sub line 0 4 = "\\end"
-
-let single_line_latex line =
-  let line = Str_util.trim line in
-  if latex_begin line then begin
-    let open_brace = String.index_opt line '{' in
-    match open_brace with
-    | Some open_brace -> (
-        let close_brace = String.index_from_opt line open_brace '}' in
-        match close_brace with
-        | Some close_brace when close_brace > open_brace ->
-            let name =
-              String.sub line (open_brace + 1) (close_brace - open_brace - 1)
-            in
-            let end_marker = "\\end{" ^ name ^ "}" in
-            let body_start = close_brace + 1 in
-            let end_len = String.length end_marker in
-            let matches_end pos =
-              let rec scan k =
-                k = end_len
-                || (line.[pos + k] = end_marker.[k] && scan (k + 1))
-              in
-              scan 0
-            in
-            let rec find_end pos =
-              if pos + end_len > String.length line then -1
-              else if matches_end pos then pos
-              else find_end (pos + 1)
-            in
-            let end_pos = find_end body_start in
-            if end_pos > body_start then begin
-              let opening = String.sub line 0 body_start in
-              let body = String.sub line body_start (end_pos - body_start) in
-              Some [ opening; body; end_marker ]
-            end
-            else None
-        | _ -> None)
-    | None -> None
-  end
-  else None
-
-let table_row line =
-  let line = Str_util.trim line in
-  String.length line >= 2 && line.[0] = '|'
-
-let horizontal_rule line =
-  match Str_util.trim line with
-  | "---" | "***" | "___" -> true
-  | _ -> false
-
-let split_html_line_segments lines =
-  let rec collect_content marker acc lines =
-    match lines with
-    | [] -> None
-    | line :: rest ->
-        if fence_close marker line then Some (List.rev acc, rest)
-        else collect_content marker (line :: acc) rest
-  in
-  let rec collect_until stop acc lines =
-    match lines with
-    | [] -> None
-    | line :: rest ->
-        if stop line then Some (List.rev acc, rest)
-        else collect_until stop (line :: acc) rest
-  in
-  let flush_text text segments =
-    match text with
-    | [] -> segments
-    | text -> Html_text_segment (List.rev text) :: segments
-  in
-  let rec scan text segments lines =
-    match lines with
-    | [] -> List.rev (flush_text text segments)
-    | line :: rest -> (
-        match fence_open line with
-        | Some (marker, language) -> (
-            match collect_content marker [] rest with
-            | Some (content, after_close) ->
-                let segments = flush_text text segments in
-                scan []
-                  (Html_fence_segment (language, content) :: segments)
-                  after_close
-            | None -> scan (line :: text) segments rest)
-        | None ->
-            if quote_begin line then
-              match collect_until quote_end [] rest with
-              | Some (content, after_close) ->
-                  let segments = flush_text text segments in
-                  scan [] (Html_quote_segment content :: segments) after_close
-              | None -> scan (line :: text) segments rest
-            else if latex_begin line then begin
-              match single_line_latex line with
-              | Some latex_lines ->
-                  let segments = flush_text text segments in
-                  scan [] (Html_latex_segment latex_lines :: segments) rest
-              | None ->
-              let rec collect_latex acc lines =
-                match lines with
-                | [] -> None
-                | latex_line :: latex_rest ->
-                    if latex_end latex_line then
-                      Some (List.rev (latex_line :: acc), latex_rest)
-                    else collect_latex (latex_line :: acc) latex_rest
-              in
-              match collect_latex [ line ] rest with
-              | Some (latex_lines, after_close) ->
-                  let segments = flush_text text segments in
-                  scan [] (Html_latex_segment latex_lines :: segments) after_close
-              | None -> scan (line :: text) segments rest
-            end
-            else if table_row line then begin
-              let rec take_rows acc lines =
-                match lines with
-                | row :: rows when table_row row -> take_rows (row :: acc) rows
-                | _ -> (List.rev acc, lines)
-              in
-              let rows, after_rows = take_rows [] lines in
-              let segments = flush_text text segments in
-              scan [] (Html_table_segment rows :: segments) after_rows
-            end
-            else if horizontal_rule line then begin
-              let segments = flush_text text segments in
-              scan [] (Html_hr_segment :: segments) rest
-            end
-            else scan (line :: text) segments rest)
-  in
-  scan [] [] lines
-
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
     tree_of_content ~indent_unit (transform_content removals content)
@@ -1840,11 +2054,6 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
         Buffer.add_string b "\n")
       lines;
     Buffer.add_string b "</pre>"
-  in
-  let strip_outline_prefix line =
-    if String.length line >= 2 && String.sub line 0 2 = "  " then
-      String.sub line 2 (String.length line - 2)
-    else line
   in
   let add_quote lines =
     Buffer.add_string b "<blockquote><p>";
