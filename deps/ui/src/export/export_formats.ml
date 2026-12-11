@@ -1052,6 +1052,31 @@ let prefixed_timestamp_at s i =
   in
   choose prefixes
 
+let cookie_at s i =
+  let n = String.length s in
+  if i < n && s.[i] = '[' then begin
+    let digit c = c >= '0' && c <= '9' in
+    let rec digits j =
+      if j < n && digit s.[j] then digits (j + 1) else j
+    in
+    let first_end = digits (i + 1) in
+    if first_end > i + 1 && first_end < n then begin
+      if s.[first_end] = '%' && first_end + 1 < n && s.[first_end + 1] = ']'
+      then Some (first_end + 2)
+      else if s.[first_end] = '/' then begin
+        let second_end = digits (first_end + 1) in
+        if
+          second_end > first_end + 1 && second_end < n
+          && s.[second_end] = ']'
+        then Some (second_end + 1)
+        else None
+      end
+      else None
+    end
+    else None
+  end
+  else None
+
 let angle_quick_link inner =
   let len = String.length inner in
   let colon = String.index_opt inner ':' in
@@ -1572,7 +1597,7 @@ let opml_inline s =
     (c >= 'a' && c <= 'z')
     || (c >= 'A' && c <= 'Z')
     || (c >= '0' && c <= '9')
-    || c = '_' || c = '-'
+    || c = '-'
   in
   let emphasis_at i =
     let try_marker marker replacement =
@@ -1971,6 +1996,27 @@ let rec inline_html s =
     && i + String.length sub < n
     && not (space_char s.[i + String.length sub])
   in
+  let ascii_alnum c =
+    (c >= 'a' && c <= 'z')
+    || (c >= 'A' && c <= 'Z')
+    || (c >= '0' && c <= '9')
+  in
+  let underscore_open sub i =
+    emphasis_open sub i && (i = 0 || not (ascii_alnum s.[i - 1]))
+  in
+  let find_underscore_close sub start =
+    let len = String.length sub in
+    let rec scan j =
+      if j + len > n then -1
+      else if
+        String.sub s j len = sub
+        && s.[j - 1] <> ' '
+        && (j + len >= n || not (ascii_alnum s.[j + len]))
+      then j
+      else scan (j + 1)
+    in
+    scan start
+  in
   let find_from sub j =
     let ls = String.length sub in
     let rec go k =
@@ -2033,7 +2079,7 @@ let rec inline_html s =
       || inline_math_close s i >= 0
       || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
       || wrapped_start_at "^{" "}" i || wrapped_start_at "`" "`" i
-      || emphasis_open "*" i || emphasis_open "_" i
+      || emphasis_open "*" i || underscore_open "_" i
       || (s.[i] = '#' && i + 1 < n && is_word s.[i + 1])
   in
   let skip_markup_separator i =
@@ -2072,6 +2118,21 @@ let rec inline_html s =
             Buffer.add_string b pre;
             Buffer.add_string b (inline_html inner);
             Buffer.add_string b post)
+      in
+      let nested_underscore_tag marker pre post =
+        if underscore_open marker i then begin
+          let len = String.length marker in
+          let close = find_underscore_close marker (i + len) in
+          if close > i + len then begin
+            Buffer.add_string b pre;
+            Buffer.add_string b (inline_html (String.sub s (i + len) (close - i - len)));
+            Buffer.add_string b post;
+            continue (close + len);
+            true
+          end
+          else false
+        end
+        else false
       in
       let step =
         if has "$$" i then
@@ -2135,7 +2196,7 @@ let rec inline_html s =
           | None -> false)
         then true
         else if emphasis_open "**" i then nested_tag "**" "**" "<b>" "</b>"
-        else if emphasis_open "__" i then nested_tag "__" "__" "<b>" "</b>"
+        else if underscore_open "__" i then nested_underscore_tag "__" "<b>" "</b>"
         else if emphasis_open "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
@@ -2174,6 +2235,14 @@ let rec inline_html s =
           else false
         end
         else if s.[i] = '[' then begin
+          match cookie_at s i with
+          | Some stop ->
+              Buffer.add_string b "<span>";
+              esc (String.sub s i (stop - i));
+              Buffer.add_string b "</span>";
+              continue stop;
+              true
+          | None -> (
           match timestamp_at s i with
           | Some (timestamp, stop) ->
               Buffer.add_string b "<span>";
@@ -2196,7 +2265,7 @@ let rec inline_html s =
                 end
                 else false
               end
-              else false
+              else false)
         end
         else if has "{{" i then
           wrapped "{{" "}}" (fun inner ->
@@ -2206,7 +2275,7 @@ let rec inline_html s =
         else if has "_{" i then raw_tag "_{" "}" "<sub>" "</sub>"
         else if has "^{" i then raw_tag "^{" "}" "<sup>" "</sup>"
         else if emphasis_open "*" i then nested_tag "*" "*" "<i>" "</i>"
-        else if emphasis_open "_" i then nested_tag "_" "_" "<i>" "</i>"
+        else if underscore_open "_" i then nested_underscore_tag "_" "<i>" "</i>"
         else if s.[i] = '#' && i + 1 < n && is_word s.[i + 1] then begin
           let tag_delims = [ ','; ';'; '.'; '!'; '?'; '\''; '"'; ':'; '#' ] in
           let j = ref (i + 1) in
