@@ -525,6 +525,32 @@ let transform_inline removals s =
     let find_close token start =
       if start > n then -1 else (close_table token).(start)
     in
+    let close_matches token i =
+      let len = String.length token in
+      i + len <= n
+      && String.sub s i len = token
+      && not (escaped s i)
+      && (len > 1 || token = "]" || token = ")"
+          || ((i + 1 >= n || s.[i + 1] <> token.[0])
+              && (i = 0 || s.[i - 1] <> token.[0])))
+    in
+    let find_emphasis_close token start =
+      let len = String.length token in
+      let rec scan j =
+        if j + len > n then -1
+        else if s.[j] = '`' && not (escaped s j) then begin
+          let rec run_len k = if k < n && s.[k] = '`' then run_len (k + 1) else k - j in
+          let run = run_len j in
+          let marker = String.make run '`' in
+          let code_close = find_close marker (j + run) in
+          if code_close >= j + run then scan (code_close + run)
+          else scan (j + run)
+        end
+        else if close_matches token j then j
+        else scan (j + 1)
+      in
+      scan start
+    in
     let backtick_run i =
       let rec len j = if j < n && s.[j] = '`' then len (j + 1) else j - i in
       len i
@@ -624,7 +650,7 @@ let transform_inline removals s =
             in
             match delimiter with
             | Some token ->
-                let close = find_close token (i + String.length token) in
+                let close = find_emphasis_close token (i + String.length token) in
                 if close > i + String.length token && close + String.length token <= stop then begin
                   Buffer.add_string b
                     (emit_range (i + String.length token) close);
@@ -1778,6 +1804,19 @@ let opml_inline s =
       then begin
         let rec scan_close j =
           if j + 2 > n then -1
+          else if s.[j] = '`' then begin
+            let rec run_len k =
+              if k < n && s.[k] = '`' then run_len (k + 1) else k - j
+            in
+            let run = run_len j in
+            let rec code_close k =
+              if k + run > n then -1
+              else if String.sub s k run = String.make run '`' then k
+              else code_close (k + 1)
+            in
+            let close = code_close (j + run) in
+            if close >= 0 then scan_close (close + run) else scan_close (j + run)
+          end
           else if String.sub s j 2 = "==" then j
           else scan_close (j + 1)
         in
@@ -2041,6 +2080,27 @@ let rec inline_html s =
   let underscore_open sub i =
     emphasis_open sub i && (i = 0 || not (ascii_alnum s.[i - 1]))
   in
+  let backtick_run_at i =
+    let rec scan j = if j < n && s.[j] = '`' then scan (j + 1) else j - i in
+    scan i
+  in
+  let code_close_at start run =
+    let marker = String.make run '`' in
+    let rec scan j =
+      if j + run > n then -1
+      else if String.sub s j run = marker then j
+      else scan (j + 1)
+    in
+    scan start
+  in
+  let skip_code scan j =
+    if s.[j] = '`' && not (escaped s j) then begin
+      let run = backtick_run_at j in
+      let close = code_close_at (j + run) run in
+      if close >= 0 then scan (close + run) else scan (j + run)
+    end
+    else scan (j + 1)
+  in
   let find_underscore_close sub start =
     let len = String.length sub in
     let rec scan j =
@@ -2050,7 +2110,16 @@ let rec inline_html s =
         && s.[j - 1] <> ' '
         && (j + len >= n || not (ascii_alnum s.[j + len]))
       then j
-      else scan (j + 1)
+      else skip_code scan j
+    in
+    scan start
+  in
+  let find_close_skip_code close start =
+    let len = String.length close in
+    let rec scan j =
+      if j + len > n then -1
+      else if String.sub s j len = close then j
+      else skip_code scan j
     in
     scan start
   in
@@ -2152,10 +2221,19 @@ let rec inline_html s =
             Buffer.add_string b post)
       in
       let nested_tag open_ close pre post =
-        wrapped open_ close (fun inner ->
+        if has open_ i then begin
+          let lo = String.length open_ in
+          let j = find_close_skip_code close (i + lo) in
+          if j > i + lo then begin
             Buffer.add_string b pre;
-            Buffer.add_string b (inline_html inner);
-            Buffer.add_string b post)
+            Buffer.add_string b (inline_html (String.sub s (i + lo) (j - i - lo)));
+            Buffer.add_string b post;
+            continue (j + String.length close);
+            true
+          end
+          else false
+        end
+        else false
       in
       let nested_underscore_tag marker pre post =
         if underscore_open marker i then begin
