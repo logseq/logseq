@@ -1368,6 +1368,17 @@ let save_pending_result ?current save =
                 { st with S.editing = Some { e with S.base = save.title } }
             | _ -> st)
     end;
+    let* () =
+      match accepted, result, save.editor with
+      | true, Some _, Some editor when editor.S.scope = "quick-add"
+           && save.context.repo = (Runtime.model ()).Model.repo
+           && Dialogs_state.is_open "quick-add" ->
+          Quick_add_state.refresh ()
+          |> Js.Promise.catch (fun error ->
+               Ui_services.log_error ("Quick add refresh failed", error);
+               Js.Promise.resolve ())
+      | _ -> Js.Promise.resolve ()
+    in
     Js.Promise.resolve (if accepted then result else None)
   in
   let write = match previous with
@@ -1952,8 +1963,6 @@ let save_committed ?(after = fun () -> ()) save =
   match result, owner with
   | Some _, Some owner when save_editor_current save
       && refresh_current ~owner save.context ->
-      if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
-        Quick_add_state.reload ();
       let* () = refresh_via_delta ~owner result in
       let* () = require_refresh_success owner in
       if refresh_current ~owner save.context && save_editor_matches save then after ();

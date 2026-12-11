@@ -41,7 +41,13 @@ let view context model send = with_shell Chrome.shell context model send
 
 let quick_capture context model send =
   let shell model_source =
-    Ui_components.with_props [ Ui_components.Prop.height_viewport 1. ]
-      (stack ~key:"quick-capture-window" [ Chrome.overlays ~quick_capture:true model_source ])
+    Lui_elements.scoped (fun ctx ->
+      Dialogs_state.ensure ctx;
+      Ui_components.with_props [ Ui_components.Prop.height_viewport 1. ]
+        (stack ~key:"quick-capture-window"
+           [ if_ ~test:(reactive (fun (state : Dialogs_state.t) ->
+               List.mem "quick-add" state.dialogs) (Dialogs_state.signal ()))
+               (Quick_add_view.body ~in_window:true model_source)
+           ; Chrome.overlays ~quick_capture:true model_source ]))
   in
   with_shell shell context model send

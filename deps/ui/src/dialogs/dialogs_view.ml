@@ -362,22 +362,14 @@ let tag_view (tag : Dialogs_state.tag) : t =
             ~uuid:tag.uuid ~db_id:tag.db_id ~title:tag.title ]
     ; dialog_close ~key:"tag-dialog-close" Dialogs_state.close_tag ]
 
-let capture_dialog ms =
-  Ui_components.with_props
-    [ Ui_components.Prop.width_viewport 1.
-    ; Ui_components.Prop.height_viewport 1.
-    ; Ui_components.Prop.max_height_viewport 1. ]
-    (dialog ~key:"quick-capture-panel" ~padding:0 ~border_width:0
-       ~background:"hsl(var(--background))" ~foreground:"inherit"
-       ~on_dismiss:(fun _ -> Dialogs_state.close_named "quick-add")
-       [ Quick_add_view.body ~in_window:true ms ])
-
 let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Dialogs_state.ensure ctx;
   Dialogs_state.init ();
   let ds = Dialogs_state.signal () in
-  (keyed ~source:(reactive (fun (d : Dialogs_state.t) -> d.order) ds)
+  (keyed ~source:(reactive (fun (d : Dialogs_state.t) ->
+      if quick_capture then List.filter (( <> ) (Dialogs_state.Named "quick-add")) d.order
+      else d.order) ds)
     ~key:Fun.id ~cmp:Stdlib.compare
     ~mount:(fun layer_signal ->
       let layer = Signal.get layer_signal in
@@ -391,7 +383,6 @@ let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =
         | Dialogs_state.Tag -> Dialogs_state.close_tag ()
       in
       (match layer with
-      | Dialogs_state.Named "quick-add" when quick_capture -> capture_dialog ms
       | Dialogs_state.Named name -> dialog_view name ms
       | Dialogs_state.Prompt ->
           reactive ~equal:(fun a b -> a.Dialogs_state.prompt == b.Dialogs_state.prompt)

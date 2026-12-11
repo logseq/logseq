@@ -6,6 +6,8 @@ open Lui_elements
 
 module U = I18n
 
+let capture_inset = 20
+
 let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Quick_add_state.ensure ctx;
@@ -26,32 +28,44 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
     Ui_components.with_props
       [Ui_components.Prop.overflow `hidden; Ui_components.Prop.text_overflow `ellipsis]
       (text ~key:"qa-graph" ~foreground:"hsl(var(--muted-foreground))"
-         ~font_size:"0.8125rem" ~max_width:310 ~white_space:`nowrap
+         ~font_size:"0.8125rem" ~max_width:240 ~white_space:`nowrap
          ~value:(reactive (fun (m : Model.t) ->
            Option.fold ~none:"" ~some:Graphs_ops.short_name m.repo) ms) [])
   in
   let title =
-    text ~key:"qa-t" ~style_class:"ls-qa-title" ~font_weight:600
+    text ~key:"qa-t" ~style_class:"ls-qa-title" ~font_weight:500
+      ?foreground:(if in_window then
+        Some "var(--lx-gray-11, hsl(var(--muted-foreground)))" else None)
       ~value:(U.t "editor.quick-add/title") []
   in
   let header =
-    row ~key:"qa-head" ~style_class:"ls-qa-head"
-      ~main:`space_between ~cross:`center ~gap:16
-      ~data_attrs:[("style", "border-bottom:1px solid hsl(var(--border));padding-bottom:0.75rem")]
-      (if in_window then
-        [ row ~gap:10 ~cross:`center
-            [title; box ~padding_horizontal:8 ~padding_vertical:3 ~corner_radius:6
-                ~background:"var(--lx-gray-03, hsl(var(--muted)))" [graph]]
-        ; Ui_components.with_props
-            [ Ui_components.Prop.focus_shadow "none"
-            ; Ui_components.Prop.focus_within_background "hsl(var(--accent))" ]
-            (Ui_components.icon_button ~key:"qa-close" ~variant:`ghost ~size:`icon
-               ~width:28 ~height:28 ~icon:(`app "x") ~label:(U.t "ui/close")
-               ~on_press:(fun _ -> Dialogs_state.close_named "quick-add") []) ]
-      else [title; graph])
+    if in_window then
+      row ~key:"qa-head" ~height:48 ~padding_horizontal:capture_inset
+        ~main:`space_between ~cross:`center ~gap:16
+        ~data_attrs:[("data-window-titlebar", "true")]
+        [ title
+        ; row ~gap:12 ~cross:`center
+            [ row ~key:"qa-destination" ~gap:6 ~cross:`center
+                ~padding_horizontal:9 ~padding_vertical:4 ~corner_radius:6
+                ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+                [ icon ~name:(`app "database") ~width:14 ~height:14
+                    ~foreground:"hsl(var(--muted-foreground))" []
+                ; graph ]
+            ; Ui_components.with_props
+                [ Ui_components.Prop.focus_shadow "none"
+                ; Ui_components.Prop.focus_within_background "var(--lx-gray-04, hsl(var(--muted)))" ]
+                (Ui_components.icon_button ~key:"qa-close" ~variant:`ghost ~size:`icon
+                   ~width:28 ~height:28 ~icon:(`app "x") ~label:(U.t "ui/close")
+                   ~on_press:(fun _ -> Dialogs_state.close_named "quick-add") []) ] ]
+    else
+      row ~key:"qa-head" ~style_class:"ls-qa-head"
+        ~main:`space_between ~cross:`center ~gap:16
+        ~data_attrs:[("style", "border-bottom:1px solid hsl(var(--border));padding-bottom:0.75rem")]
+        [title; graph]
   in
   let editor =
     box ~key:"qa-c" ~style_class:"ls-qa-content"
+          ?margin_left:(if in_window then Some (-10) else None)
           ~data_attrs:(if in_window then [] else [("style", "margin-left:-1.5rem")])
           (* cljs .page-blocks-inner[data-cid] marks the editable
              container region — carried as the a11y id until the
@@ -77,18 +91,17 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
               blocks_sig ]
   in
   let editor =
-    if in_window then scroll ~key:"qa-scroll" ~grow:1. ~min_height:0
-      ~orientation:`vertical [editor]
+    if in_window then
+      Ui_components.with_props [Ui_components.Prop.padding_right capture_inset]
+        (scroll ~key:"qa-scroll" ~grow:1. ~min_height:0
+           ~orientation:`vertical ~padding_vertical:9 [editor])
     else editor
   in
-  let node =
-    column ~key:"qa-root" ~style_class:"ls-quick-add"
-      ~padding:(if in_window then 16 else 0)
-      ~gap:(if in_window then 10 else 16) ~grow:1. ~min_width:384
-      [ header
-      ; editor
-      ; row ~key:"qa-btns" ~style_class:"ls-qa-btns"
-          ~main:`end_
+  let footer =
+    row ~key:"qa-btns" ~style_class:"ls-qa-btns" ~main:`end_ ~cross:`center
+      ?height:(if in_window then Some 48 else None)
+      ?padding_horizontal:(if in_window then Some capture_inset else None)
+      ?background:(if in_window then Some "var(--lx-gray-02, hsl(var(--muted)))" else None)
           [ let shortcut =
               match Keymap_data.bindings "editor/quick-add" with
               | binding :: _ ->
@@ -101,7 +114,13 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
               ~on_press:(fun _ -> Editor_actions.quick_add_blocks_to_today ())
               [ row ~key:"qa-add-inner" ~gap:8 ~cross:`center
                   (shortcut @ [text ~value:(U.t "editor.quick-add/add-to-today") []]) ] ]
-
-      ]
   in
-  node)
+  let divider key = box ~key ~height:1 ~background:"hsl(var(--border))" [] in
+  let panel =
+    column ~key:"qa-root" ~style_class:"ls-quick-add" ~cross:`stretch
+      ~gap:(if in_window then 0 else 16) ~grow:1. ~min_width:384 ~min_height:0
+      (if in_window then [header; divider "qa-header-rule"; editor; divider "qa-footer-rule"; footer]
+       else [header; editor; footer])
+  in
+  if in_window then Ui_components.with_props [Ui_components.Prop.height_viewport 1.] panel
+  else panel)

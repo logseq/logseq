@@ -1386,7 +1386,7 @@ let () =
   in
   let capture_window = Option.is_some quick_capture_repo in
   let width = Option.value width_override ~default:(if capture_window then 570 else 1440)
-  and height = Option.value height_override ~default:(if capture_window then 286 else 900) in
+  and height = Option.value height_override ~default:(if capture_window then 220 else 900) in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
     | None -> if Host_platform.is_macos then "cocoa" else if Sys.win32 then "cpu" else "" in
@@ -5377,6 +5377,14 @@ let () =
          if dismissed then invalidate_component_paint ()
      | _ -> ());
     match input with
+    | Input.Key_down (Input.Escape, mods, false)
+      when capture_window && mods = Input.mods_none
+           && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+           && (Ui.ime ui).Lui_ime.marked_text = ""
+           && not (Keyboard_capture.active ()) ->
+        on_component_input ();
+        close_window ();
+        []
     | Input.Wheel_mods (_, dy, mods)
       when mods.ctrl
            && Asset_dom.zoom_lightbox_by_wheel ~capture_anchor:capture_lightbox_wheel_anchor dy ->
