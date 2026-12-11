@@ -1537,7 +1537,7 @@ module Account_settings = struct
          ~on_press:(fun _ -> Runtime.signal_set opened (not (Signal.get (Signal.value opened)))) [];
        if_ ~test:(Signal.value opened)
           (Ui_components.menu_card ~key:(key ^ "-menu") ~anchor:`below ~anchor_alignment:`start
-             ~on_dismiss:(fun _ -> close ())
+             ~max_height:288 ~on_dismiss:(fun _ -> close ())
              (List.map (fun (id, name) -> Ui_components.dropdown_menu_item ~key:id ~text:name
                 ~selected:(reactive ((=) id) selected)
                 ~on_press:(fun _ -> close (); on_select id) []) options))]))
@@ -1556,7 +1556,9 @@ module Account_settings = struct
       | Some day ->
           let end_ = Dates.shift_day day 1 -. 1. in
           let now = Ui_services.time_now () in
-          if end_ > now && day <= latest_pat_expiration now then Some end_ else None
+          (* Master's :max is only browser input chrome; form validation
+             accepts any parseable future date. *)
+          if end_ > now then Some end_ else None
 
   let local_date value =
     let date = Dates.fields value in
@@ -1580,8 +1582,10 @@ module Account_settings = struct
              ~month_label:T.calendar_month_label ~day_label:T.calendar_day_label
              ~translate:T.t ~initial_focus_day:true
              ~on_pick:(fun ts ->
-               let date = local_date ts in
-               if Option.is_some (expiry date) then (close (); set value date)) ()])
+               (* Browser date inputs commit the chosen value and let form
+                  validation decide; silently rejecting the pick leaves a
+                  stale valid date and the wrong Create state. *)
+               close (); set value (local_date ts)) ()])
         (Signal.value value)
     in
     (column ~key:"pat-expiration" ~min_width:0 ~gap:4
