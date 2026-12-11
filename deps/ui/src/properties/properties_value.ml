@@ -278,7 +278,7 @@ let gather_exclusions tag_ids f =
     Js.Promise.resolve ())
 
 (* choice shown for owner? — scoped choices need a tag intersection;
-   choices excluded on any of the owner's tags are hidden *)
+   exclusions apply only to unscoped global choices *)
 let choice_visible choice tag_ids exclusions =
   let cid = D.entity_id_of choice in
   let scoped =
@@ -290,7 +290,9 @@ let choice_visible choice tag_ids exclusions =
     scoped = [] || List.exists (fun t -> List.mem t tag_ids) scoped
   in
   let excluded =
-    match cid with Some c -> List.mem c exclusions | None -> false
+    match cid with
+    | Some c -> scoped = [] && List.mem c exclusions
+    | None -> false
   in
   scoped_ok && not excluded
 

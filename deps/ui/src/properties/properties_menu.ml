@@ -665,8 +665,9 @@ let choice_visible ctx choice =
   let excluded =
     match cid with
     | Some id ->
-        List.mem id ctx.tag_exclusion_ids
-        || (scoped_ids = [] && List.mem id ctx.owner_exclusion_ids)
+        scoped_ids = []
+        && (List.mem id ctx.tag_exclusion_ids
+            || List.mem id ctx.owner_exclusion_ids)
     | None -> false
   in
   scope_ok && not excluded
