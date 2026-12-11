@@ -223,6 +223,18 @@ let escaped s pos =
 let inline_math_close s pos =
   let n = String.length s in
   if
+    pos + 3 < n && s.[pos] = '$' && s.[pos + 1] = '$'
+    && s.[pos + 2] <> ' ' && not (escaped s pos)
+  then begin
+    let rec close i =
+      if i + 1 >= n then -1
+      else if s.[i] = '$' && s.[i + 1] = '$' && not (escaped s i) then i + 1
+      else close (i + 1)
+    in
+    let close = close (pos + 2) in
+    if close > pos + 3 && s.[close - 2] <> ' ' then close else -1
+  end
+  else if
     pos + 2 < n && s.[pos] = '$' && s.[pos + 1] <> '$'
     && s.[pos + 1] <> ' ' && not (escaped s pos)
   then begin
@@ -526,7 +538,15 @@ let single_line_latex line =
             if end_pos > body_start then begin
               let opening = String.sub line 0 body_start in
               let body = String.sub line body_start (end_pos - body_start) in
-              Some [ opening; body; end_marker ]
+              let trailing_start = end_pos + end_len in
+              let trailing =
+                if trailing_start < String.length line then
+                  Str_util.trim
+                    (String.sub line trailing_start
+                       (String.length line - trailing_start))
+                else ""
+              in
+              Some ([ opening; body; end_marker ], trailing)
             end
             else None
         | _ -> None)
@@ -585,8 +605,11 @@ let split_html_line_segments lines =
               | None -> scan (line :: text) segments rest
             else if latex_begin line then begin
               match single_line_latex line with
-              | Some latex_lines ->
+              | Some (latex_lines, trailing) ->
                   let segments = flush_text text segments in
+                  let rest =
+                    if trailing = "" then rest else ("  " ^ trailing) :: rest
+                  in
                   scan [] (Html_latex_segment latex_lines :: segments) rest
               | None ->
               let rec collect_latex acc lines =
@@ -1380,6 +1403,34 @@ let opml_inline s =
     in
     scan start
   in
+  let protected_markup_end i =
+    let find_char ch start =
+      let rec scan j =
+        if j >= n then -1 else if s.[j] = ch then j else scan (j + 1)
+      in
+      scan start
+    in
+    if i + 1 < n && s.[i] = '[' && s.[i + 1] = '[' && not (escaped s i) then begin
+      let rec scan j =
+        if j + 1 >= n then -1
+        else if s.[j] = ']' && s.[j + 1] = ']' then j + 2
+        else scan (j + 1)
+      in
+      scan (i + 2)
+    end
+    else if s.[i] = '[' && not (escaped s i) then begin
+      let label_close = find_char ']' (i + 1) in
+      if
+        label_close > i + 1 && label_close + 1 < n
+        && s.[label_close + 1] = '('
+      then begin
+        let url_close = find_char ')' (label_close + 2) in
+        if url_close >= label_close + 2 then url_close + 1 else -1
+      end
+      else -1
+    end
+    else -1
+  in
   let rec emit i =
     if i < n then begin
       if s.[i] = '`' then begin
@@ -1467,6 +1518,14 @@ let opml_inline s =
           Buffer.add_char b s.[i];
           emit (i + 1)
         end
+      end
+      else if
+        !code_delimiter = 0 && s.[i] = '['
+        && protected_markup_end i > i
+      then begin
+        let stop = protected_markup_end i in
+        Buffer.add_substring b s i (stop - i);
+        emit stop
       end
       else if !code_delimiter = 0 && s.[i] = '_' then begin
         match emphasis_at i with
@@ -1563,8 +1622,17 @@ let opml_latex lines =
   |> List.filter (fun line -> line <> "")
   |> String.concat " "
 
-let opml_structured_paragraph lines =
-  let segments = split_html_line_segments lines in
+let opml_structured_paragraph ?head lines =
+  let segments =
+    match head with
+    | Some head when fence_open head <> None ->
+        let candidate = head :: lines in
+        let candidate_segments = split_html_line_segments candidate in
+        (match candidate_segments with
+         | Html_fence_segment _ :: _ -> candidate_segments
+         | _ -> split_html_line_segments lines)
+    | _ -> split_html_line_segments lines
+  in
   let structured =
     List.exists
       (function
@@ -1615,11 +1683,14 @@ let opml_footnote name first lines =
   in
   "[^" ^ name ^ "]: " ^ String.concat " " lines
 
-let opml_parts parts =
+let opml_parts ?head parts =
   String.concat ""
-    (List.map
-       (function
-         | Paragraph_part lines -> opml_structured_paragraph lines
+    (List.mapi
+       (fun index part ->
+         match part with
+         | Paragraph_part lines ->
+             let head = if index = 0 then head else None in
+             opml_structured_paragraph ?head lines
          | Footnote_part (name, first, lines) -> opml_footnote name first lines)
        parts)
 
@@ -1627,6 +1698,14 @@ let drop_last_space text =
   let len = String.length text in
   if len > 0 && text.[len - 1] = ' ' then String.sub text 0 (len - 1)
   else text
+
+let head_fence_consumed head parts =
+  match parts with
+  | Paragraph_part lines :: _ -> (
+      match split_html_line_segments (head :: lines) with
+      | Html_fence_segment _ :: _ -> true
+      | _ -> false)
+  | [] | Footnote_part _ :: _ -> false
 
 let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
     content =
@@ -1642,8 +1721,10 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
   let rec node depth final_block (n : node) =
     pad b depth;
     Buffer.add_string b "<outline text=\"";
-    let head_text = opml_inline n.text in
-    let parts_text = opml_parts n.parts in
+    let head_text =
+      if head_fence_consumed n.text n.parts then "" else opml_inline n.text
+    in
+    let parts_text = opml_parts ~head:n.text n.parts in
     let parts_text =
       let head_len = String.length n.text in
       let hard_break_head =
