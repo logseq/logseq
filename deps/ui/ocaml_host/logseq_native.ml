@@ -35,7 +35,8 @@ external native_titlebar_insets : int -> int -> float * float * float
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
-external register_quick_capture : unit -> bool = "logseq_native_register_quick_capture"
+external supports_quick_capture_key : string -> bool = "logseq_native_supports_quick_capture_key"
+external register_quick_capture : int -> string -> bool = "logseq_native_register_quick_capture"
 external unregister_quick_capture : unit -> unit = "logseq_native_unregister_quick_capture"
 external show_quick_capture : int -> unit = "logseq_native_show_quick_capture"
 external activate_quick_capture : int -> unit = "logseq_native_activate_quick_capture"
@@ -1385,6 +1386,14 @@ let () =
     | _ -> None
   in
   let capture_window = Option.is_some quick_capture_repo in
+  let global_capture = Host_platform.is_macos && not capture_window in
+  let capture_hotkey = Atomic.make None in
+  if global_capture then begin
+    Keymap_data.quick_capture_support := Some supports_quick_capture_key;
+    Keymap_data.on_shortcuts_changed := (fun () ->
+      Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ());
+      Bridge.wakeup ())
+  end;
   let width = Option.value width_override ~default:(if capture_window then 570 else 1440)
   and height = Option.value height_override ~default:(if capture_window then 220 else 900) in
   let env = match Sys.getenv_opt "LUI_GPU" with
@@ -5623,8 +5632,66 @@ let () =
         capture_child := Some pid) repo
     end
   in
-  let capture_registered = ref false in
-  let next_capture_registration = ref 0. in
+  let capture_registered = ref None in
+  (* A single window per profile owns the system registration. The shared
+     preference file lets another window change the binding or take over. *)
+  let capture_lock = if global_capture then begin
+      let directory = Platform_native.app_support_dir () in
+      Platform_native.mkdir_p directory;
+      Some (Unix.openfile (Filename.concat directory "quick-capture.lock")
+        [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600)
+    end else None in
+  let owns_capture_lock = ref false in
+  let capture_preferences = ref None in
+  let next_capture_poll = ref 0. in
+  let capture_failure = ref None in
+  let sync_capture_hotkey now =
+    Option.iter (fun descriptor ->
+      let poll = now >= !next_capture_poll in
+      if poll then begin
+        next_capture_poll := now +. 0.5;
+        if not !owns_capture_lock then begin
+          match Unix.lockf descriptor Unix.F_TLOCK 0 with
+          | () -> owns_capture_lock := true
+          | exception Unix.Unix_error ((Unix.EACCES | Unix.EAGAIN), _, _) -> ()
+        end;
+        let stamp path =
+          match Unix.stat path with
+          | state -> Some state.Unix.st_ino
+          | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None in
+        let preferences = Some (stamp (Platform_native.state_file ()),
+                               stamp (Platform_native.deferred_preferences_file ())) in
+        if preferences <> !capture_preferences then begin
+          capture_preferences := preferences;
+          Native_embed.with_entry_lock (fun () ->
+            Platform_native.with_state_lock Platform_native.reload_state_unlocked;
+            Keymap_data.reload_shortcuts ();
+            Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ()))
+        end
+      end;
+      if !owns_capture_lock then begin
+        let desired = Atomic.get capture_hotkey in
+        if !capture_failure <> desired then capture_failure := None;
+        let target = if !window_has_focus && Keyboard_capture.active () then None else desired in
+        if target <> !capture_registered && (poll || !capture_failure = None) then begin
+          unregister_quick_capture ();
+          capture_registered := None;
+          match target with
+          | Some {Keymap_data.modifiers; key} ->
+              if register_quick_capture modifiers key then begin
+                capture_registered := target;
+                capture_failure := None;
+                Daemon_client.boot_mark "Quick capture hotkey registered"
+              end else if !capture_failure <> target then begin
+                capture_failure := target;
+                warn "Unable to register the macOS Quick Capture hotkey";
+                Host.enqueue (fun () ->
+                  Toast.error (I18n.t "keymap/global-shortcut-unavailable"))
+              end
+          | _ -> ()
+        end
+      end) capture_lock
+  in
   let capture_dialog_seen = ref false in
   let capture_visible = ref false in
   let native_popup_seen = ref 0 in
@@ -5694,7 +5761,8 @@ let () =
          | Sdl.Event.User code when code = Bridge.wakeup_event_code ->
              Bridge.note_wakeup_event_consumed ()
          | Sdl.Event.User code when code = quick_capture_event
-             && !capture_registered ->
+             && Option.is_some !capture_registered
+             && not (!window_has_focus && Keyboard_capture.active ()) ->
              (try open_capture_window () with
               | Unix.Unix_error (error, operation, _) ->
                   warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error))
@@ -7494,12 +7562,7 @@ let () =
     previous_loop := Some t0;
     Lui_shell.pump ();
     poll_network t0;
-    if Host_platform.is_macos && not capture_window
-       && not !capture_registered && t0 >= !next_capture_registration then begin
-      next_capture_registration := t0 +. 2.;
-      capture_registered := register_quick_capture ();
-      if !capture_registered then Daemon_client.boot_mark "Quick capture hotkey registered"
-    end;
+    sync_capture_hotkey t0;
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
     (* First raise_window call blocks ~70ms on macOS; defer the
@@ -8056,6 +8119,7 @@ let () =
           if Float.is_finite deadline then
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
+        let timeout = if global_capture then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
@@ -8080,7 +8144,9 @@ let () =
   Host_images.dispose images;
   Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
-  if Host_platform.is_macos && not capture_window then unregister_quick_capture ();
+  Option.iter (fun descriptor ->
+    unregister_quick_capture ();
+    Unix.close descriptor) capture_lock;
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
   Logseq_codemirror.dispose_mounted ();

@@ -896,6 +896,9 @@ let keymap_th ~key ~collapsed ~on_press label =
 let keymap_editor st editing (r : Keymap_data.row) : t =
  Lui_elements.scoped (fun ctx ->
   let id = Keymap_data.command_id r.title in
+  let global_capture = id = Keymap_data.quick_capture_id in
+  let valid_shortcut value =
+    not global_capture || Option.is_some (Keymap_data.quick_capture_hotkey value) in
   let draft = Signal.state ctx.Lui_ui.ui_scheduler ([], false) in
   let saved = Signal.state ctx.ui_scheduler (Keymap_data.revision (), None, "") in
   let timer = ref None in
@@ -928,12 +931,13 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
   let accept () =
     let keys, _ = Runtime.signal_get draft in
     let value = String.concat " " keys in
-    if keys <> [] && not (Keymap_data.already_bound id value) then
+    if keys <> [] && valid_shortcut value && not (Keymap_data.already_bound id value) then
       let conflicts = Keymap_data.binding_conflicts id value in
-      let message = if conflicts.exact = [] then T.t "keymap/shortcut-added"
+      let message = if conflicts.exact = [] then
+          T.t (if global_capture then "keymap/shortcut-updated" else "keymap/shortcut-added")
         else T.t1 "keymap/reassigned-from"
           (String.concat ", " (List.map keymap_label conflicts.exact)) in
-      persist ~undo:(conflicts.exact <> [] || conflicts.prefix <> [])
+      persist ~undo:(global_capture || conflicts.exact <> [] || conflicts.prefix <> [])
         message (fun () -> Keymap_data.reassign_binding id value)
   in
   let record ev =
@@ -956,7 +960,7 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
     else match Keymap_record.key ev with
       | None -> ()
       | Some key ->
-          let keys = if evaluated then [key] else strokes @ [key] in
+          let keys = if global_capture || evaluated then [key] else strokes @ [key] in
           if List.length keys <= 5 then begin
             cancel ();
             Runtime.signal_set draft (keys, false);
@@ -991,13 +995,16 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
                           |> List.filter (fun value -> not (Keymap_data.same_binding value binding.data)) in
                         Keymap_data.apply_binding_changes [id, Keymap_data.binding_value bindings])) [] ])
               (current ()).bindings)) (Signal.value saved)
-        ; text ~value:(T.t "keymap/press-a-shortcut") []
+        ; text ~value:(T.t (if global_capture then "keymap/press-a-global-shortcut"
+                            else "keymap/press-a-shortcut")) []
         ; reactive (fun (strokes, _) -> keymap_recorded_keys ~wrap:true strokes)
             (Signal.value draft)
         ; reactive (fun (strokes, _) ->
             let value = String.concat " " strokes in
             column ~gap:4 ~min_width:0
-              ((if Keymap_data.already_bound id value then
+              (if strokes <> [] && not (valid_shortcut value) then
+                 [text ~value:(T.t "keymap/invalid-global-shortcut") []]
+               else ((if Keymap_data.already_bound id value then
                   [text ~value:(T.t "keymap/already-bound") []]
                 else []) @
                (let conflicts = Keymap_data.binding_conflicts id value in
@@ -1008,7 +1015,7 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
                     [text ~value:(T.t "keymap/deactivates-chord") [];
                      text ~value:(keymap_label peer) []]) conflicts.prefix
                 @ List.map (fun row ->
-                  text ~value:(T.t1 "keymap/also-used-for-action" (keymap_label row)) []) conflicts.cross_context)))
+                  text ~value:(T.t1 "keymap/also-used-for-action" (keymap_label row)) []) conflicts.cross_context))))
             (Signal.value draft)
         ; reactive (fun (_, snapshot, message) ->
             row ~gap:8 ~min_width:0 ~flex_wrap:`wrap

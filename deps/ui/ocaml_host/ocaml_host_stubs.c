@@ -271,6 +271,46 @@ static void *logseq_cocoa_window(SDL_Window *window) {
 static EventHotKeyRef quick_capture_key;
 static EventHandlerRef quick_capture_handler;
 static const UInt32 quick_capture_event = 0x4c535143;
+static UInt32 quick_capture_id;
+
+/* The native recorder reports the unshifted key at each SDL scancode. */
+static int quick_capture_keycode(const char *key) {
+  static const int letters[] = {
+    kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F,
+    kVK_ANSI_G, kVK_ANSI_H, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L,
+    kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_Q, kVK_ANSI_R,
+    kVK_ANSI_S, kVK_ANSI_T, kVK_ANSI_U, kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X,
+    kVK_ANSI_Y, kVK_ANSI_Z
+  };
+  static const int digits[] = {
+    kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
+    kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9
+  };
+  if (key[0] && !key[1]) {
+    if (key[0] >= 'a' && key[0] <= 'z') return letters[key[0] - 'a'];
+    if (key[0] >= '0' && key[0] <= '9') return digits[key[0] - '0'];
+  }
+  static const struct { const char *name; int code; } named[] = {
+    {"space", kVK_Space}, {"enter", kVK_Return}, {"tab", kVK_Tab},
+    {"delete", kVK_ForwardDelete}, {"home", kVK_Home}, {"end", kVK_End},
+    {"pageup", kVK_PageUp}, {"pagedown", kVK_PageDown},
+    {"up", kVK_UpArrow}, {"down", kVK_DownArrow},
+    {"left", kVK_LeftArrow}, {"right", kVK_RightArrow},
+    {"f1", kVK_F1}, {"f2", kVK_F2}, {"f3", kVK_F3}, {"f4", kVK_F4},
+    {"f5", kVK_F5}, {"f6", kVK_F6}, {"f7", kVK_F7}, {"f8", kVK_F8},
+    {"f9", kVK_F9}, {"f10", kVK_F10}, {"f11", kVK_F11}, {"f12", kVK_F12},
+    {"f13", kVK_F13}, {"f14", kVK_F14}, {"f15", kVK_F15}, {"f16", kVK_F16},
+    {"f17", kVK_F17}, {"f18", kVK_F18}, {"f19", kVK_F19}, {"f20", kVK_F20},
+    {"-", kVK_ANSI_Minus}, {"=", kVK_ANSI_Equal}, {"`", kVK_ANSI_Grave},
+    {"'", kVK_ANSI_Quote}, {";", kVK_ANSI_Semicolon}, {"/", kVK_ANSI_Slash},
+    {",", kVK_ANSI_Comma}, {".", kVK_ANSI_Period}, {"\\", kVK_ANSI_Backslash},
+    {"open-square-bracket", kVK_ANSI_LeftBracket},
+    {"close-square-bracket", kVK_ANSI_RightBracket}
+  };
+  for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i)
+    if (strcmp(key, named[i].name) == 0) return named[i].code;
+  return -1;
+}
 
 static OSStatus quick_capture_pressed(EventHandlerCallRef next, EventRef event,
                                       void *context) {
@@ -279,7 +319,7 @@ static OSStatus quick_capture_pressed(EventHandlerCallRef next, EventRef event,
   EventHotKeyID key = {0};
   if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
                         NULL, sizeof(key), NULL, &key) != noErr ||
-      key.signature != quick_capture_event || key.id != 1)
+      key.signature != quick_capture_event || key.id != quick_capture_id)
     return eventNotHandledErr;
   SDL_Event request = {0};
   request.type = SDL_EVENT_USER;
@@ -289,21 +329,35 @@ static OSStatus quick_capture_pressed(EventHandlerCallRef next, EventRef event,
 }
 #endif
 
-CAMLprim value logseq_native_register_quick_capture(value unit_v) {
-  (void)unit_v;
+CAMLprim value logseq_native_supports_quick_capture_key(value key_v) {
 #if defined(__APPLE__)
-  if (quick_capture_key) return Val_true;
+  return Val_bool(quick_capture_keycode(String_val(key_v)) >= 0);
+#else
+  (void)key_v;
+  return Val_false;
+#endif
+}
+
+CAMLprim value logseq_native_register_quick_capture(value modifiers_v, value key_v) {
+#if defined(__APPLE__)
+  int keycode = quick_capture_keycode(String_val(key_v));
+  if (keycode < 0) return Val_false;
+  int mask = Int_val(modifiers_v);
+  UInt32 modifiers = ((mask & 1) ? cmdKey : 0) | ((mask & 2) ? controlKey : 0) |
+                     ((mask & 4) ? optionKey : 0) | ((mask & 8) ? shiftKey : 0);
   if (!quick_capture_handler) {
     EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyReleased};
     if (InstallApplicationEventHandler(quick_capture_pressed, 1, &event, NULL,
                                        &quick_capture_handler) != noErr)
       return Val_false;
   }
-  EventHotKeyID identifier = {quick_capture_event, 1};
-  return Val_bool(RegisterEventHotKey(kVK_ANSI_E, controlKey | optionKey | cmdKey,
-                    identifier, GetApplicationEventTarget(), 0,
+  EventHotKeyID identifier = {quick_capture_event, ++quick_capture_id};
+  return Val_bool(RegisterEventHotKey((UInt32)keycode, modifiers,
+                    identifier, GetApplicationEventTarget(), kEventHotKeyExclusive,
                     &quick_capture_key) == noErr);
 #else
+  (void)modifiers_v;
+  (void)key_v;
   return Val_false;
 #endif
 }

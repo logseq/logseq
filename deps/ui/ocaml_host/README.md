@@ -38,8 +38,9 @@ payloads are invalid; rebuild the launcher and OCaml entry together.
 
 ## Quick capture on macOS
 
-With Logseq running, press Control–Option–Command–E from any app to open
-Quick Add in a floating window. The panel shows the graph from the last
+With Logseq running, press Command–Shift–L from any app to open Quick Add
+in a floating window. In **Settings → Keymap**, find **Global Quick Add**
+to change, disable, or reset the shortcut. The panel shows the graph from the last
 active Logseq window. Use Command–E or **Add to today** to submit the
 blocks to its journal. Closing the panel leaves edits in that graph's
 Quick Add draft.

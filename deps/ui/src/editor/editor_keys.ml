@@ -894,7 +894,7 @@ let chord_table () =
        (fun (row : Keymap_data.row) ->
           let cid = Keymap_data.command_id row.title in
           match Keymap_data.handler row, Keymap_data.effective_shortcut cid with
-          | ("auto-complete" | "pdf"), _ -> []
+          | ("auto-complete" | "pdf" | "system-global"), _ -> []
           | _, Commands_data.Binds bs ->
               List.map
                 (fun b ->
