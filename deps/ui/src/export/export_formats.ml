@@ -128,24 +128,76 @@ let org_block_end name line =
 let ignored_org_block name =
   not (List.mem name [ "quote"; "src"; "example" ])
 
-let fence_marker line =
+let blank_prefix_length line =
   let len = String.length line in
-  let rec blanks i =
-    if i < len && (line.[i] = ' ' || line.[i] = '\t') then blanks (i + 1) else i
+  let rec scan i =
+    if i < len && (line.[i] = ' ' || line.[i] = '\t') then scan (i + 1) else i
   in
-  let start = blanks 0 in
+  scan 0
+
+let bullet_indent line =
+  let len = String.length line in
+  let indent = blank_prefix_length line in
+  if
+    indent < len && line.[indent] = '-'
+    && (indent + 1 = len || line.[indent + 1] = ' ')
+  then Some indent
+  else None
+
+let line_context_level line =
+  match bullet_indent line with
+  | Some indent -> indent
+  | None -> blank_prefix_length line
+
+let bullet_boundary line level =
+  match bullet_indent line with
+  | Some indent -> indent <= level
+  | None -> false
+
+let fence_token line =
+  let len = String.length line in
+  let start = blank_prefix_length line in
   let start =
     if start + 1 < len && line.[start] = '-' && line.[start + 1] = ' ' then
-      blanks (start + 2)
+      blank_prefix_length (String.sub line (start + 2) (len - start - 2))
+      + start + 2
     else start
   in
-  let rec marker_run marker i count =
-    if i < len && line.[i] = marker then marker_run marker (i + 1) (count + 1)
-    else count
-  in
-  start < len
-  && (line.[start] = '`' || line.[start] = '~')
-  && marker_run line.[start] start 0 >= 3
+  if start >= len || (line.[start] <> '`' && line.[start] <> '~') then None
+  else begin
+    let marker = line.[start] in
+    let rec marker_end i =
+      if i < len && line.[i] = marker then marker_end (i + 1) else i
+    in
+    let stop = marker_end start in
+    let count = stop - start in
+    if count < 3 then None
+    else begin
+      let rest = Str_util.trim (String.sub line stop (len - stop)) in
+      (* Backtick fence info strings cannot contain another backtick; such a
+         leading run is inline code instead of a block fence. *)
+      if marker = '`' && String.contains rest '`' then None
+      else Some (marker, count, rest = "")
+    end
+  end
+
+(* Return the fence state after consuming [line], and whether the line is the
+   fence boundary or fence content whose inline text must be left untouched. *)
+let advance_fence_state state line =
+  match state with
+  | Some (marker, marker_len, level) ->
+      if bullet_boundary line level then (None, false)
+      else (
+        match fence_token line with
+        | Some (close_marker, close_len, true)
+          when close_marker = marker && close_len >= marker_len ->
+            (None, true)
+        | _ -> (state, true))
+  | None -> (
+      match fence_token line with
+      | Some (marker, marker_len, _) ->
+          (Some (marker, marker_len, line_context_level line), true)
+      | None -> (None, false))
 
 (* cljs export ignores CommentBlock, Custom, Export and related mldoc block
    forms. Keep the bullet itself when the opening marker is the block head. *)
@@ -154,25 +206,30 @@ let strip_ignored_org_blocks content =
   let count = Array.length lines in
   let removals = Array.make count false in
   let replace_with_bullet = Array.make count false in
-  let in_fence = ref false in
+  let fence_state = ref None in
   let protected_org_block = ref None in
   let rec scan i =
     if i < count then begin
       let line = lines.(i) in
       match !protected_org_block with
-      | Some protected_name ->
-          if org_block_end protected_name line then protected_org_block := None;
-          scan (i + 1)
-      | None ->
-          if fence_marker line then begin
-            in_fence := not !in_fence;
+      | Some (protected_name, protected_level) ->
+          if bullet_boundary line protected_level then begin
+            protected_org_block := None;
+            scan i
+          end
+          else begin
+            if org_block_end protected_name line then protected_org_block := None;
             scan (i + 1)
           end
-          else if !in_fence then scan (i + 1)
+      | None ->
+          let next_fence_state, in_fence = advance_fence_state !fence_state line in
+          fence_state := next_fence_state;
+          if in_fence then scan (i + 1)
           else
             match org_block_begin line with
             | Some (name, _) when not (ignored_org_block name) ->
-                if name <> "quote" then protected_org_block := Some name;
+                if name <> "quote" then
+                  protected_org_block := Some (name, line_context_level line);
                 scan (i + 1)
             | Some (name, bullet_head) -> (
                 let rec find_close j =
@@ -592,14 +649,13 @@ let transform_inline removals s =
 let transform_content removals content =
   if removals = no_removals then content
   else
-    let in_fence = ref false in
-    String.split_on_char '\n' content
+    let fence_state = ref None in
+    String.split_on_char '
+' content
     |> List.map (fun line ->
-           if fence_marker line then begin
-             in_fence := not !in_fence;
-             line
-           end
-           else if !in_fence then line
+           let next_state, in_fence = advance_fence_state !fence_state line in
+           fence_state := next_state;
+           if in_fence then line
            else transform_inline removals line)
     |> String.concat "\n"
 
