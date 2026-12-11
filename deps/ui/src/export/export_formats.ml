@@ -728,7 +728,10 @@ let rec timestamp_at s i =
     if close > i + 1 then
       let body = String.sub s (i + 1) (close - i - 1) in
       match normalize_timestamp_body body with
-      | Some normalized ->
+      | Some normalized
+        when not
+               (s.[i] = '[' && close + 1 < n && s.[close + 1] = '('
+                && find_char_from s ')' (close + 2) >= 0) ->
           let rendered =
             (if s.[i] = '<' then "<" ^ normalized ^ ">"
              else "[" ^ normalized ^ "]")
@@ -744,6 +747,7 @@ let rec timestamp_at s i =
                 Some (rendered ^ "--" ^ stop_text, stop_end)
             | None -> Some (rendered, close_next)
           else Some (rendered, close_next)
+      | Some _ -> None
       | None -> None
     else None
   end
