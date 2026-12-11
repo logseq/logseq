@@ -861,7 +861,7 @@ let choices_pane_view m hover : t =
   let default_choice_id = ref (Option.bind
     (D.getf (prop_entity m) "logseq.property/default-value") D.entity_id_of) in
   let refresh () = S.refresh_all (); refetch () in
-  let choice_children choice close =
+  let choice_children choice close ctx =
     let cid = D.entity_id_of choice in
     let scoped_ids =
       Option.fold ~none:[] ~some:(fun w -> List.filter_map D.entity_id_of (W.elems w))
@@ -871,7 +871,7 @@ let choices_pane_view m hover : t =
     let scoped_elsewhere = scoped_ids <> [] && not owner_scoped in
     let owner_excluded =
       match cid with
-      | Some id -> List.mem id (Runtime.signal_get scope_ctx_st).owner_exclusion_ids
+      | Some id -> List.mem id ctx.owner_exclusion_ids
       | None -> false
     in
     (match prop_type m, scoped_elsewhere, prop_uuid m, cid with
@@ -1003,7 +1003,7 @@ let choices_pane_view m hover : t =
                           Js.Promise.resolve ())) [] ] ])
         (Signal.value candidates))
   in
-  let choice_row choice =
+  let choice_row choice ctx =
     Lui_elements.scoped (fun context ->
       let icon = Signal.state context.ui_scheduler (Node_icon.own choice) in
       let change_icon icon =
@@ -1026,7 +1026,7 @@ let choices_pane_view m hover : t =
             (fun toggle ->
               Ui_components.icon_button ~icon:(`app "dots") ~variant:`ghost ~size:`sm
                 ~label:(I18n.t "property/more-settings") ~on_press:(fun _ -> toggle ()) [])
-            (fun close -> column ~gap:0 (choice_children choice close)) ])
+            (fun close -> column ~gap:0 (choice_children choice close ctx)) ])
   in
   column ~gap:0
     [ reactive
@@ -1057,7 +1057,9 @@ let choices_pane_view m hover : t =
                   (Signal.value show_hidden_st) (Signal.value preview))
                 ~key:(fun c -> Option.value (D.entity_uuid_of c) ~default:(D.ref_title c))
                 ~cmp:String.compare
-                ~mount:(fun choice -> reactive choice_row choice) ] ]
+                ~mount:(fun choice ->
+                  reactive (fun choice ctx -> choice_row choice ctx) choice
+                    (Signal.value scope_ctx_st)) ] ]
     ; nested_popup hover ~role:`dialog ~width:260
         (fun toggle -> Ui_components.menu_item ~icon:(`app "plus")
           ~disabled:(Ui_services.env_publishing ()) ~text:(I18n.t "property/add-choice")
