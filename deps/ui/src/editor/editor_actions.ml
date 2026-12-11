@@ -3944,39 +3944,35 @@ let quick_add_open_dialog puuid blocks =
 
 (* cljs show-quick-add: ensure an empty block exists on the "Quick add"
    page, then open the dialog *)
+let load_quick_add repo =
+  let* page =
+    Runtime.invoke2 "thread-api/get-case-page" (Wire.String repo)
+      (Wire.String quick_add_page_title)
+  in
+  match Option.bind (Decode.page_of_summary page) (fun p -> p.Model.page_uuid) with
+  | None -> Js.Promise.resolve false
+  | Some puuid when Runtime.repo () = repo ->
+      let* blocks = fetch_qa_blocks repo puuid in
+      let* blocks =
+        match blocks with
+        | _ :: _ -> Js.Promise.resolve blocks
+        | [] when Runtime.repo () <> repo -> Js.Promise.resolve []
+        | [] ->
+            let uuid = Ui_services.env_random_uuid () in
+            let* () = Ops.apply ~opts:(Ops.op_opts "insert-blocks")
+              [Ops.insert_blocks [Ops.block_map ~title:"" uuid] puuid ~sibling:false] in
+            fetch_qa_blocks repo puuid
+      in
+      if Runtime.repo () <> repo then Js.Promise.resolve false
+      else begin
+        quick_add_open_dialog puuid blocks;
+        Js.Promise.resolve true
+      end
+  | Some _ -> Js.Promise.resolve false
+
 let open_quick_add () =
-  match (Runtime.model ()).Model.repo with
-  | None -> ()
-  | Some repo ->
-      ignore
-        (let* page_w =
-          Runtime.invoke2 "thread-api/get-case-page" (Wire.String repo)
-            (Wire.String quick_add_page_title)
-        in
-        match Decode.page_of_summary page_w with
-        | None -> Js.Promise.resolve ()
-        | Some page -> (
-            match page.Model.page_uuid with
-            | None -> Js.Promise.resolve ()
-            | Some puuid ->
-                (let* blocks = fetch_qa_blocks repo puuid in
-                match blocks with
-                | _ :: _ ->
-                    quick_add_open_dialog puuid blocks;
-                    Js.Promise.resolve ()
-                | [] ->
-                    let nu = Ui_services.env_random_uuid () in
-                    let* () =
-                      Ops.apply
-                        ~opts:(Ops.op_opts "insert-blocks")
-                        [ Ops.insert_blocks
-                            [ Ops.block_map ~title:"" nu ]
-                            puuid ~sibling:false ]
-                    in
-                    let* blocks = fetch_qa_blocks repo puuid in
-                    quick_add_open_dialog
-                      puuid blocks;
-                    Js.Promise.resolve ())))
+  Option.iter (fun repo -> ignore (load_quick_add repo))
+    (Runtime.model ()).Model.repo
 
 (* move every "Quick add" child to the end of today's journal *)
 let move_qa_blocks_to_today repo uuids =
@@ -4014,22 +4010,34 @@ let move_qa_blocks_to_today repo uuids =
         (I18n.t "journal/add-blocks-to-today-success");
       Js.Promise.resolve ()
 
+let quick_add_submitting = ref false
+
 (* cljs quick-add-blocks!: save the live edit, then move everything *)
 let quick_add_blocks_to_today () =
   match (Runtime.model ()).Model.repo with
-  | None -> ()
-  | Some repo ->
-      blur_commit ();
-      let uuids =
-        List.filter_map
-          (fun b -> b.Model.block_uuid)
-          (Quick_add_state.value ()).Quick_add_state.blocks
+  | Some repo when not !quick_add_submitting ->
+      quick_add_submitting := true;
+      let submit =
+        after_pending_input (fun () ->
+          match List.filter_map (fun b -> b.Model.block_uuid)
+              (Quick_add_state.value ()).Quick_add_state.blocks with
+          | [] ->
+              Dialogs_state.close_named "quick-add";
+              Quick_add_state.reset ();
+              Js.Promise.resolve ()
+          | uuids -> move_qa_blocks_to_today repo uuids)
       in
-      match uuids with
-      | [] ->
-          Dialogs_state.close_named "quick-add";
-          Quick_add_state.reset ()
-      | _ -> ignore (move_qa_blocks_to_today repo uuids)
+      ignore
+        (submit
+         |> Js.Promise.then_ (fun () ->
+              quick_add_submitting := false;
+              Js.Promise.resolve ())
+         |> Js.Promise.catch (fun error ->
+              quick_add_submitting := false;
+              Ui_services.log_error ("Quick add failed", error);
+              Toast.error (I18n.t "ui/save-changes-error");
+              Js.Promise.resolve ()))
+  | _ -> ()
 
 let quick_add () =
   if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then

@@ -1108,10 +1108,7 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
   in
   let name_of (m : Model.t) =
     match m.repo with
-    | Some r ->
-        if String.length r > 10 && String.sub r 0 10 = "logseq_db_"
-        then String.sub r 10 (String.length r - 10)
-        else r
+    | Some repo -> Graphs_ops.short_name repo
     | None -> t "graph.switch/select-prompt"
   in
   (box ~key:"gsel" ~padding_horizontal:12

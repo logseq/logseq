@@ -8,7 +8,7 @@ let () =
     Properties_state.close_transient_view_overlays ();
     Editor_actions.blur_commit ())
 
-let view _context model_source _send : t =
+let with_shell shell _context model_source _send : t =
  Lui_elements.scoped (fun ctx ->
   Runtime.model_source := Some model_source;
   Runtime.app_scheduler := Some ctx.Lui_ui.ui_scheduler;
@@ -35,4 +35,13 @@ let view _context model_source _send : t =
           Ui_components.Prop.font_weight Ui_theme.typography.weight_regular;
           Ui_components.Prop.line_height "var(--lx-line-height)";
         ]
-        (Chrome.shell model_source))))
+        (shell model_source))))
+
+let view context model send = with_shell Chrome.shell context model send
+
+let quick_capture context model send =
+  let shell model_source =
+    Ui_components.with_props [ Ui_components.Prop.height_viewport 1. ]
+      (stack ~key:"quick-capture-window" [ Chrome.overlays ~quick_capture:true model_source ])
+  in
+  with_shell shell context model send

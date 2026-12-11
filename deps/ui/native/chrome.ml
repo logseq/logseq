@@ -548,7 +548,7 @@ let detail_column (ms : Model.t Signal.signal) : t =
    child list so nav-time reconciles can't tear down a freshly
    mounted overlay mid-batch). cljs mounts them via portals, which
    are their own container nodes anyway. *)
-let overlays (ms : Model.t Signal.signal) =
+let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
   (* .cp__overlays is an imperative handle — popups_state el_closest
      walks ancestors to it; the class anchor is unchanged.
      A fixed cover overlay hosts the independently promoted popups.
@@ -564,7 +564,7 @@ let overlays (ms : Model.t Signal.signal) =
         (box ~key:"overlays-wrap" ~grow:1.
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
     ; Left_sidebar_view.menus ms
-    ; Dialogs_view.render ms
+    ; Dialogs_view.render ~quick_capture ms
     ; Cards_view.render ms
     ; Popups_view.render ms
     ; Toasts_view.render ms

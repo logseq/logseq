@@ -571,7 +571,12 @@ let cmdk_badge ?(compact=false) ~key ~value () : t =
    [min_slot] is the 20px floor combo/separate keys get; standalone
    keycaps (tooltips) stay content-sized. Inner glyphs carry typography
    only; their semantic class must not introduce another keycap cell. *)
-let keycap ~key ~boxed ~glow ~min_slot ~value : t =
+let shortcut_foreground ~on_primary =
+  if on_primary then "hsl(var(--primary-foreground))"
+  else "var(--lx-gray-12, var(--rx-gray-12))"
+
+let styled_keycap ~key ~boxed ~glow ~min_slot ~value ~on_primary : t =
+  let foreground = shortcut_foreground ~on_primary in
   let binds =
     (if boxed then
        [ ( Prop.background "var(--lx-gray-06-alpha, var(--rx-gray-06-alpha))" )
@@ -597,10 +602,10 @@ let keycap ~key ~boxed ~glow ~min_slot ~value : t =
        ~height:20
        ?min_width:(if min_slot > 0 then Some min_slot else None)
        ~padding_horizontal:4
-       ~foreground:"var(--lx-gray-12, var(--rx-gray-12))"
+       ~foreground
        [ with_props
            [ Prop.font_size "var(--lx-text-header)"
-           ; Prop.foreground "var(--lx-gray-12, var(--rx-gray-12))"
+           ; Prop.foreground foreground
            ; Prop.font_weight 400
            ; Prop.line_height "16px"
            ; Prop.letter_spacing (-0.5)
@@ -618,6 +623,9 @@ let keycap ~key ~boxed ~glow ~min_slot ~value : t =
            (kbd
               ~style_class:(if boxed then "" else "shui-shortcut-key")
               ~value []) ])
+
+let keycap ~key ~boxed ~glow ~min_slot ~value =
+  styled_keycap ~key ~boxed ~glow ~min_slot ~value ~on_primary:false
 
 (* 1px divider between combo keys (width 0 + no paint inside hints —
    combo just isn't used there). *)
@@ -656,6 +664,20 @@ let shortcut_combo ~key ~glow ?(natural_height = false) children : t =
 let shortcut_separate ~key ~glow:_ children : t =
   row ~key ~style_class:"shui-shortcut-separate" ~cross:`center ~gap:4
     children
+
+let shortcut_keycaps ~key ~style ?(glow = true) ?(natural_height = false)
+    ?(on_primary = false) labels =
+  let separate = style = `separate in
+  let cells =
+    List.concat (List.mapi (fun index label ->
+      let suffix = string_of_int index in
+      let cap = styled_keycap ~key:("key-" ^ suffix) ~boxed:separate
+          ~glow:(separate && glow) ~min_slot:20 ~value:label ~on_primary in
+      if separate || index = 0 then [cap]
+      else [keycap_separator ~key:("separator-" ^ suffix); cap]) labels)
+  in
+  if separate then shortcut_separate ~key ~glow cells
+  else shortcut_combo ~key ~glow ~natural_height cells
 
 let shortcut_chord ~key ?data_binding children : t =
   row ~key ~style_class:"shui-shortcut-chord" ~cross:`center ~gap:8

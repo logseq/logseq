@@ -51,7 +51,11 @@
 #include <webp/encode.h>
 #endif
 #if defined(__APPLE__)
+#include <Carbon/Carbon.h>
 #include <limits.h>
+#include <objc/objc.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <Security/Security.h>
 #endif
@@ -260,6 +264,105 @@ static void *logseq_cocoa_window(SDL_Window *window) {
                                SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
 }
 #endif
+
+/* Register a single chord with the macOS hot-key dispatcher. The handler
+   only enqueues an SDL event, leaving graph and editor state on the UI thread. */
+#if defined(__APPLE__)
+static EventHotKeyRef quick_capture_key;
+static EventHandlerRef quick_capture_handler;
+static const UInt32 quick_capture_event = 0x4c535143;
+
+static OSStatus quick_capture_pressed(EventHandlerCallRef next, EventRef event,
+                                      void *context) {
+  (void)next;
+  (void)context;
+  EventHotKeyID key = {0};
+  if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
+                        NULL, sizeof(key), NULL, &key) != noErr ||
+      key.signature != quick_capture_event || key.id != 1)
+    return eventNotHandledErr;
+  SDL_Event request = {0};
+  request.type = SDL_EVENT_USER;
+  request.user.code = (Sint32)quick_capture_event;
+  SDL_PushEvent(&request);
+  return noErr;
+}
+#endif
+
+CAMLprim value logseq_native_register_quick_capture(value unit_v) {
+  (void)unit_v;
+#if defined(__APPLE__)
+  if (quick_capture_key) return Val_true;
+  if (!quick_capture_handler) {
+    EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyReleased};
+    if (InstallApplicationEventHandler(quick_capture_pressed, 1, &event, NULL,
+                                       &quick_capture_handler) != noErr)
+      return Val_false;
+  }
+  EventHotKeyID identifier = {quick_capture_event, 1};
+  return Val_bool(RegisterEventHotKey(kVK_ANSI_E, controlKey | optionKey | cmdKey,
+                    identifier, GetApplicationEventTarget(), 0,
+                    &quick_capture_key) == noErr);
+#else
+  return Val_false;
+#endif
+}
+
+CAMLprim value logseq_native_unregister_quick_capture(value unit_v) {
+  (void)unit_v;
+#if defined(__APPLE__)
+  if (quick_capture_key) UnregisterEventHotKey(quick_capture_key);
+  if (quick_capture_handler) RemoveEventHandler(quick_capture_handler);
+  quick_capture_key = NULL;
+  quick_capture_handler = NULL;
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_native_show_quick_capture(value window_v) {
+#if defined(__APPLE__)
+  id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(window_v)));
+  if (!window) caml_invalid_argument("Quick capture requires a Cocoa window");
+  id app = ((id (*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+  ((BOOL (*)(id, SEL, long))objc_msgSend)(
+      app, sel_registerName("setActivationPolicy:"), 1L /* Accessory */);
+  ((void (*)(id, SEL, long))objc_msgSend)(
+      window, sel_registerName("setLevel:"), CGWindowLevelForKey(kCGFloatingWindowLevelKey));
+  const unsigned long move_to_active_space = 1UL << 1;
+  const unsigned long full_screen_auxiliary = 1UL << 8;
+  ((void (*)(id, SEL, unsigned long))objc_msgSend)(
+      window, sel_registerName("setCollectionBehavior:"),
+      move_to_active_space | full_screen_auxiliary);
+  SEL activate = sel_registerName("activate");
+  if (((BOOL (*)(id, SEL, SEL))objc_msgSend)(
+          app, sel_registerName("respondsToSelector:"), activate))
+    ((void (*)(id, SEL))objc_msgSend)(app, activate);
+  else
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(
+        app, sel_registerName("activateIgnoringOtherApps:"), YES);
+  ((void (*)(id, SEL, id))objc_msgSend)(
+      window, sel_registerName("makeKeyAndOrderFront:"), nil);
+#else
+  (void)window_v;
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_native_activate_quick_capture(value pid_v) {
+#if defined(__APPLE__)
+  id app = ((id (*)(Class, SEL, pid_t))objc_msgSend)(
+      objc_getClass("NSRunningApplication"),
+      sel_registerName("runningApplicationWithProcessIdentifier:"),
+      (pid_t)Int_val(pid_v));
+  if (app)
+    ((BOOL (*)(id, SEL, unsigned long))objc_msgSend)(
+        app, sel_registerName("activateWithOptions:"), 1UL /* ActivateAllWindows */);
+#else
+  (void)pid_v;
+#endif
+  return Val_unit;
+}
 
 static const char *logseq_window_key = "logseq-native-window";
 
@@ -560,9 +663,6 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 #endif
 
 #if defined(__APPLE__)
-#include <objc/objc.h>
-#include <objc/message.h>
-#include <objc/runtime.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreMedia/CMTime.h>

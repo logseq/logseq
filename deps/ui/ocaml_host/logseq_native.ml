@@ -35,6 +35,23 @@ external native_titlebar_insets : int -> int -> float * float * float
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
+external register_quick_capture : unit -> bool = "logseq_native_register_quick_capture"
+external unregister_quick_capture : unit -> unit = "logseq_native_unregister_quick_capture"
+external show_quick_capture : int -> unit = "logseq_native_show_quick_capture"
+external activate_quick_capture : int -> unit = "logseq_native_activate_quick_capture"
+
+let quick_capture_event = 0x4c535143
+
+let quick_capture_repo =
+  let rec find i =
+    if i >= Array.length Sys.argv then None
+    else if Sys.argv.(i) <> "--quick-capture" then find (i + 1)
+    else if not Host_platform.is_macos || i + 1 >= Array.length Sys.argv
+            || Sys.argv.(i + 1) = "" then
+      invalid_arg "Quick capture requires a macOS host and a graph"
+    else Some Sys.argv.(i + 1)
+  in
+  find 1
 
 external native_ax_window : int -> nativeint = "logseq_native_ax_window"
 
@@ -1367,8 +1384,9 @@ let () =
     | Some x, Some y -> Some (x, y)
     | _ -> None
   in
-  let width = Option.value width_override ~default:1440
-  and height = Option.value height_override ~default:900 in
+  let capture_window = Option.is_some quick_capture_repo in
+  let width = Option.value width_override ~default:(if capture_window then 570 else 1440)
+  and height = Option.value height_override ~default:(if capture_window then 286 else 900) in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
     | None -> if Host_platform.is_macos then "cocoa" else if Sys.win32 then "cpu" else "" in
@@ -1451,9 +1469,11 @@ let () =
     Domain.spawn
       (fun () ->
         Virt_list.enable_table_windows ();
-        Native_embed.initialize ?prefers_dark Host_platform.platform_code 0
+        Native_embed.initialize ?prefers_dark ?quick_capture_repo Host_platform.platform_code 0
           {|{"paintsCaret":true}|})
   in
+  if capture_window then
+    sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
        display its candidate list. SDL reads the hint during initialization. *)
@@ -1468,7 +1488,8 @@ let () =
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.doublebuffer 1);
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
-    let base = if Sys.win32 then Sdl.Window.(base + hidden) else base in
+    let base = if capture_window then Sdl.Window.(base + borderless + hidden)
+               else if Sys.win32 then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -1592,12 +1613,14 @@ let () =
      server never routes clicks to it. raise_window re-keys the window;
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
-  Sdl.raise_window !win;
-  native_activate ();
-  native_titlebar_blend ();
+  if not capture_window then begin
+    Sdl.raise_window !win;
+    native_activate ();
+    native_titlebar_blend ()
+  end;
   if Host_platform.is_macos then
     native_metal_noanim (Sdl.get_window_id !win);
-  if Host_platform.is_macos then native_install_menus ();
+  if Host_platform.is_macos && not capture_window then native_install_menus ();
   let drawable () =
     if software_window then Sdl.get_window_size !win
     else Sdl.get_window_size_in_pixels !win
@@ -3564,6 +3587,24 @@ let () =
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
+  let capture_closing = ref false in
+  let close_window () =
+    if not capture_window then quit := true
+    else if not !capture_closing then begin
+      capture_closing := true;
+      Host.enqueue (fun () ->
+        ignore
+          (Native_embed.prepare_window_close ()
+           |> Js.Promise.then_ (fun () -> quit := true; Js.Promise.resolve ())
+           |> Js.Promise.catch (fun error ->
+                capture_closing := false;
+                warn "Quick capture close failed: %s" (Printexc.to_string error);
+                if not (Dialogs_state.is_open "quick-add") then
+                  Dialogs_state.open_ "quick-add";
+                Toast.error (I18n.t "ui/save-changes-error");
+                Js.Promise.resolve ())))
+    end
+  in
   let last_online = ref None in
   let next_network_check = ref 0. in
   let poll_network now =
@@ -3755,7 +3796,7 @@ let () =
       Dom_ext.note_active_node id;
       focused_text_input id
     | Ime_rect r -> set_ime_rect r
-    | Quit -> quit := true
+    | Quit -> close_window ()
   and apply_actions acts = List.iter apply_action acts
   and push_titlebar_insets () =
     (* Re-apply every call: AppKit resets traffic lights on layout.
@@ -5531,6 +5572,53 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
+  let last_focused_repo = ref None in
+  let record_capture_graph () =
+    let repo = if !window_has_focus then (Runtime.model ()).Model.repo else None in
+    if repo <> !last_focused_repo then begin
+      last_focused_repo := repo;
+      Option.iter (fun repo -> Platform_native.local_storage_set "ls-last-repo" repo) repo
+    end
+  in
+  let capture_child = ref None in
+  let open_capture_window () =
+    let existing =
+      match !capture_child with
+      | Some pid -> fst (Unix.waitpid [Unix.WNOHANG] pid) = 0
+      | None -> false
+    in
+    if existing then Option.iter activate_quick_capture !capture_child
+    else begin
+      capture_child := None;
+      let local_repo = (Runtime.model ()).Model.repo in
+      let repo =
+        if !window_has_focus then local_repo
+        else
+          Platform_native.with_state_lock (fun () ->
+            Platform_native.reload_state_unlocked ();
+            match Platform_native.local_storage_get "ls-last-repo" with
+            | Some _ as recent -> recent
+            | None -> local_repo)
+      in
+      Option.iter (fun repo ->
+        let hash = "#/?graph-repo=" ^ Ui_services.uri_encode_component repo in
+        (* Ordinary windows and this accessory use the same graph daemon.
+           The parent's debug input pipe belongs to its own SDL window. *)
+        let env =
+          Unix.environment () |> Array.to_list
+          |> List.filter (fun value ->
+            not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
+          |> Array.of_list
+        in
+        let pid = Host_requests.spawn_native_window ~env Sys.executable_name
+          ["--initial-hash"; hash; "--quick-capture"; repo] in
+        capture_child := Some pid) repo
+    end
+  in
+  let capture_registered = ref false in
+  let next_capture_registration = ref 0. in
+  let capture_dialog_seen = ref false in
+  let capture_visible = ref false in
   let native_popup_seen = ref 0 in
   let present_native_popup_menu ~use_native_popup_menus =
     if use_native_popup_menus && !window_has_focus then begin
@@ -5597,6 +5685,11 @@ let () =
         (match event.kind with
          | Sdl.Event.User code when code = Bridge.wakeup_event_code ->
              Bridge.note_wakeup_event_consumed ()
+         | Sdl.Event.User code when code = quick_capture_event
+             && !capture_registered ->
+             (try open_capture_window () with
+              | Unix.Unix_error (error, operation, _) ->
+                  warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error))
          | _ -> ());
         (match event.kind with
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
@@ -7054,7 +7147,7 @@ let () =
     | Some ("" | "0") | None -> false
     | Some _ -> true
   in
-  let raises_left = ref 3 in
+  let raises_left = ref (if capture_window then 0 else 3) in
   (* (focused id, caret, shadow, rect x/y/w) of the last caret push.
      Unchanged frames skip Input.Caret so a focused field does not
      dirty the painter every tick. *)
@@ -7393,6 +7486,12 @@ let () =
     previous_loop := Some t0;
     Lui_shell.pump ();
     poll_network t0;
+    if Host_platform.is_macos && not capture_window
+       && not !capture_registered && t0 >= !next_capture_registration then begin
+      next_capture_registration := t0 +. 2.;
+      capture_registered := register_quick_capture ();
+      if !capture_registered then Daemon_client.boot_mark "Quick capture hotkey registered"
+    end;
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
     (* First raise_window call blocks ~70ms on macOS; defer the
@@ -7418,6 +7517,18 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
+    if capture_window then begin
+      let opened = Dialogs_state.is_open "quick-add" in
+      if opened then capture_dialog_seen := true
+      else if !capture_dialog_seen then close_window ();
+      if not !capture_visible &&
+         (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
+      then begin
+        capture_visible := true;
+        Sdl.show_window !win;
+        show_quick_capture (Sdl.get_window_id !win)
+      end
+    end else if Host_platform.is_macos then record_capture_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
@@ -7961,6 +8072,7 @@ let () =
   Host_images.dispose images;
   Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
+  if Host_platform.is_macos && not capture_window then unregister_quick_capture ();
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
   Logseq_codemirror.dispose_mounted ();

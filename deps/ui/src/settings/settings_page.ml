@@ -419,25 +419,8 @@ let editor_pane ctx =
    outer shui-shortcut-chord (cljs chord-sequence-keys); stroke groups
    are visual only so they are not read as alternative bindings. *)
 let keymap_stroke_combo ~key stroke =
-  let keys = Keymap_record.keycaps stroke in
-  Ui_components.shortcut_combo ~key:(key ^ "sc") ~glow:true
-    (List.concat
-       (List.mapi
-          (fun i k ->
-            (if i > 0 then
-               [ Ui_components.keycap_separator
-                   ~key:(key ^ "s" ^ string_of_int i) ]
-             else [])
-            @ [
-                Ui_components.keycap
-                  ~key:(key ^ "k" ^ string_of_int i)
-                  ~boxed:false ~glow:true ~min_slot:20
-                  ~value:
-                    (if k = Cmdk_view.g_opt () then
-                       Cmdk_view.print_shortcut_key (Cmdk_host.services ()) k
-                     else k);
-              ])
-          keys))
+  Ui_components.shortcut_keycaps ~key:(key ^ "sc") ~style:`combo
+    (Keymap_record.keycaps stroke)
 
 let keymap_binding ~key (b : Keymap_data.binding) =
   let open Keymap_data in
@@ -470,35 +453,9 @@ let keymap_binding ~key (b : Keymap_data.binding) =
             row ~key:(key ^ "d") ~cross:`center
               ~data_attrs:[ ("data-shortcut-binding", b.data) ]
               [
-                (let cells =
-                   List.concat
-                     (List.mapi
-                        (fun i k ->
-                          (if i > 0 && b.kind = "combo" then
-                             [
-                               Ui_components.keycap_separator
-                                 ~key:(key ^ "s" ^ string_of_int i);
-                             ]
-                           else [])
-                          @ [
-                              Ui_components.keycap
-                                ~key:(key ^ "k" ^ string_of_int i)
-                                ~boxed:(b.kind = "separate") ~glow:true
-                                ~min_slot:20
-                                ~value:
-                                  (if k = Cmdk_view.g_opt () then
-                                     Cmdk_view.print_shortcut_key
-                                       (Cmdk_host.services ()) k
-                                   else k);
-                            ])
-                        b.keys)
-                 in
-                 if b.kind = "combo" then
-                   Ui_components.shortcut_combo ~key:(key ^ "sc") ~glow:true
-                     cells
-                 else
-                   Ui_components.shortcut_separate ~key:(key ^ "sc") ~glow:false
-                     cells);
+                Ui_components.shortcut_keycaps ~key:(key ^ "sc")
+                  ~style:(if b.kind = "combo" then `combo else `separate) b.keys;
+
               ];
           ];
       ]
