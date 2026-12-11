@@ -1687,6 +1687,19 @@
               :editor-action :commands})
             event-key)))))
 
+(deftest allow-editor-cursor-shortcut-in-popup-test
+  (testing "table-cell editor is the block textarea inside a Shui popup"
+    (is (true? (#'editor/allow-editor-cursor-shortcut? true false true))
+        "remapped left/right still run when the edit input has focus"))
+  (testing "/link command inputs are popup controls, not the edit input"
+    (is (false? (#'editor/allow-editor-cursor-shortcut? true false false))
+        "left/right stay native in /link fields"))
+  (testing "ordinary editing is unchanged"
+    (is (true? (#'editor/allow-editor-cursor-shortcut? false false true)))
+    (is (true? (#'editor/allow-editor-cursor-shortcut? false false false))))
+  (testing "page preview still allows cursor shortcuts"
+    (is (true? (#'editor/allow-editor-cursor-shortcut? true true false)))))
+
 (defn- delete-block-at-zero-pos-result
   [block & {:keys [left-sibling]}]
   (let [deleted? (atom false)

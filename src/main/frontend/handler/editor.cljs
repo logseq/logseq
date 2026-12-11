@@ -3736,6 +3736,21 @@
           (.closest ".ls-preview-popup")
           (nil?) (not)))
 
+(defn- allow-editor-cursor-shortcut?
+  "Left/right shortcuts should run for the block editor, including when that
+   textarea is mounted inside a table-cell popup. Skip them for other popup
+   controls such as /link command inputs."
+  [popup-focus? page-preview? edit-input-focused?]
+  (or page-preview?
+      (not popup-focus?)
+      edit-input-focused?))
+
+(defn- focused-edit-input?
+  []
+  (let [input (state/get-input)
+        el js/document.activeElement]
+    (boolean (and input el (identical? input el)))))
+
 (defn shortcut-up-down [direction]
   (fn [e]
     (state/pub-event! [:editor/hide-action-bar])
@@ -3815,8 +3830,10 @@
 (defn shortcut-left-right [direction]
   (fn [e]
     (when (and (not (auto-complete?))
-               (or (in-page-preview?)
-                   (not (focus-in-shui-popup?)))
+               (allow-editor-cursor-shortcut?
+                (boolean (focus-in-shui-popup?))
+                (in-page-preview?)
+                (focused-edit-input?))
                (not (state/get-timestamp-block)))
       (cond
         (state/editing?)
