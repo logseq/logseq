@@ -1332,7 +1332,6 @@ let rec inline_html s =
       wrapped_start_at "[[" "]]" i || image_link_start_at i
       || footnote_ref_start_at i || bracket_link_start_at i
       || emphasis_open "**" i || emphasis_open "__" i
-      || emphasis_open "~~" i || emphasis_open "++" i
       || emphasis_open "^^" i || wrapped_start_at "$$" "$$" i
       || inline_math_close s i >= 0
       || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
@@ -1440,8 +1439,6 @@ let rec inline_html s =
         then true
         else if emphasis_open "**" i then nested_tag "**" "**" "<b>" "</b>"
         else if emphasis_open "__" i then nested_tag "__" "__" "<b>" "</b>"
-        else if emphasis_open "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
-        else if emphasis_open "++" i then nested_tag "++" "++" "<ins>" "</ins>"
         else if emphasis_open "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
@@ -1539,8 +1536,18 @@ let rec inline_html s =
         else if emphasis_open "*" i then nested_tag "*" "*" "<i>" "</i>"
         else if emphasis_open "_" i then nested_tag "_" "_" "<i>" "</i>"
         else if s.[i] = '#' && i + 1 < n && is_word s.[i + 1] then begin
+          let tag_delims = [ ','; ';'; '.'; '!'; '?'; '\''; '"'; ':'; '#' ] in
           let j = ref (i + 1) in
-          while !j < n && is_word s.[!j] do incr j done;
+          let scanning = ref true in
+          while !scanning && !j < n do
+            let c = s.[!j] in
+            if space_char c || c = '[' then scanning := false
+            else if
+              List.mem c tag_delims
+              && (!j + 1 >= n || space_char s.[!j + 1])
+            then scanning := false
+            else incr j
+          done;
           let tag = String.sub s (i + 1) (!j - i - 1) in
           Buffer.add_string b "<a>#";
           esc tag;
