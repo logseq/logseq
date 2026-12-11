@@ -905,6 +905,355 @@ let raw_html_pair_at s i =
   end
   else None
 
+let entity_unicode_table =
+  let table = Hashtbl.create 512 in
+  List.iter
+    (fun (name, unicode) -> Hashtbl.add table name unicode)
+    [
+      ( "Agrave", "À" );
+      ( "agrave", "à" );
+      ( "Aacute", "Á" );
+      ( "aacute", "á" );
+      ( "Acirc", "Â" );
+      ( "acirc", "â" );
+      ( "Atilde", "Ã" );
+      ( "atilde", "ã" );
+      ( "Auml", "Ä" );
+      ( "auml", "ä" );
+      ( "Aring", "Å" );
+      ( "AA", "Å" );
+      ( "aring", "å" );
+      ( "AElig", "Æ" );
+      ( "aelig", "æ" );
+      ( "Ccedil", "Ç" );
+      ( "ccedil", "ç" );
+      ( "Egrave", "È" );
+      ( "egrave", "è" );
+      ( "Eacute", "É" );
+      ( "eacute", "é" );
+      ( "Ecirc", "Ê" );
+      ( "ecirc", "ê" );
+      ( "Euml", "Ë" );
+      ( "euml", "ë" );
+      ( "Igrave", "Ì" );
+      ( "igrave", "ì" );
+      ( "Iacute", "Í" );
+      ( "iacute", "í" );
+      ( "Icirc", "Î" );
+      ( "icirc", "î" );
+      ( "Iuml", "Ï" );
+      ( "iuml", "ï" );
+      ( "Ntilde", "Ñ" );
+      ( "ntilde", "ñ" );
+      ( "Ograve", "Ò" );
+      ( "ograve", "ò" );
+      ( "Oacute", "Ó" );
+      ( "oacute", "ó" );
+      ( "Ocirc", "Ô" );
+      ( "ocirc", "ô" );
+      ( "Otilde", "Õ" );
+      ( "otilde", "õ" );
+      ( "Ouml", "Ö" );
+      ( "ouml", "ö" );
+      ( "Oslash", "Ø" );
+      ( "oslash", "ø" );
+      ( "OElig", "Œ" );
+      ( "oelig", "œ" );
+      ( "Scaron", "Š" );
+      ( "scaron", "š" );
+      ( "szlig", "ß" );
+      ( "Ugrave", "Ù" );
+      ( "ugrave", "ù" );
+      ( "Uacute", "Ú" );
+      ( "uacute", "ú" );
+      ( "Ucirc", "Û" );
+      ( "ucirc", "û" );
+      ( "Uuml", "Ü" );
+      ( "uuml", "ü" );
+      ( "Yacute", "Ý" );
+      ( "yacute", "ý" );
+      ( "Yuml", "Ÿ" );
+      ( "yuml", "ÿ" );
+      ( "fnof", "ƒ" );
+      ( "real", "ℜ" );
+      ( "image", "ℑ" );
+      ( "weierp", "℘" );
+      ( "Alpha", "Α" );
+      ( "alpha", "α" );
+      ( "Beta", "Β" );
+      ( "beta", "β" );
+      ( "Gamma", "Γ" );
+      ( "gamma", "γ" );
+      ( "Delta", "Δ" );
+      ( "delta", "δ" );
+      ( "Epsilon", "Ε" );
+      ( "epsilon", "ε" );
+      ( "varepsilon", "ε" );
+      ( "Zeta", "Ζ" );
+      ( "zeta", "ζ" );
+      ( "Eta", "Η" );
+      ( "eta", "η" );
+      ( "Theta", "Θ" );
+      ( "theta", "θ" );
+      ( "thetasym", "ϑ" );
+      ( "vartheta", "ϑ" );
+      ( "Iota", "Ι" );
+      ( "iota", "ι" );
+      ( "Kappa", "Κ" );
+      ( "kappa", "κ" );
+      ( "Lambda", "Λ" );
+      ( "lambda", "λ" );
+      ( "Mu", "Μ" );
+      ( "mu", "μ" );
+      ( "nu", "ν" );
+      ( "Nu", "Ν" );
+      ( "Xi", "Ξ" );
+      ( "xi", "ξ" );
+      ( "Omicron", "Ο" );
+      ( "omicron", "ο" );
+      ( "Pi", "Π" );
+      ( "pi", "π" );
+      ( "Rho", "Ρ" );
+      ( "rho", "ρ" );
+      ( "Sigma", "Σ" );
+      ( "sigma", "σ" );
+      ( "sigmaf", "ς" );
+      ( "varsigma", "ς" );
+      ( "Tau", "Τ" );
+      ( "Upsilon", "Υ" );
+      ( "upsih", "ϒ" );
+      ( "upsilon", "υ" );
+      ( "Phi", "Φ" );
+      ( "phi", "φ" );
+      ( "Chi", "Χ" );
+      ( "chi", "χ" );
+      ( "acutex", "𝑥́" );
+      ( "Psi", "Ψ" );
+      ( "psi", "ψ" );
+      ( "tau", "τ" );
+      ( "Omega", "Ω" );
+      ( "omega", "ω" );
+      ( "piv", "ϖ" );
+      ( "partial", "∂" );
+      ( "alefsym", "ℵ" );
+      ( "ETH", "Ð" );
+      ( "eth", "ð" );
+      ( "THORN", "Þ" );
+      ( "thorn", "þ" );
+      ( "dots", "…" );
+      ( "hellip", "…" );
+      ( "middot", "·" );
+      ( "iexcl", "¡" );
+      ( "iquest", "¿" );
+      ( "shy", "" );
+      ( "ndash", "–" );
+      ( "mdash", "—" );
+      ( "quot", "\"" );
+      ( "acute", "´" );
+      ( "ldquo", "“" );
+      ( "rdquo", "”" );
+      ( "bdquo", "„" );
+      ( "lsquo", "‘" );
+      ( "rsquo", "’" );
+      ( "sbquo", "‚" );
+      ( "laquo", "«" );
+      ( "raquo", "»" );
+      ( "lsaquo", "‹" );
+      ( "rsaquo", "›" );
+      ( "circ", "ˆ" );
+      ( "vert", "|" );
+      ( "brvbar", "¦" );
+      ( "sect", "§" );
+      ( "amp", "&" );
+      ( "lt", "<" );
+      ( "gt", ">" );
+      ( "tilde", "~" );
+      ( "dagger", "†" );
+      ( "Dagger", "‡" );
+      ( "nbsp", " " );
+      ( "ensp", " " );
+      ( "emsp", " " );
+      ( "thinsp", " " );
+      ( "curren", "¤" );
+      ( "cent", "¢" );
+      ( "pound", "£" );
+      ( "yen", "¥" );
+      ( "euro", "€" );
+      ( "EUR", "€" );
+      ( "EURdig", "€" );
+      ( "EURhv", "€" );
+      ( "EURcr", "€" );
+      ( "EURtm", "€" );
+      ( "copy", "©" );
+      ( "reg", "®" );
+      ( "trade", "™" );
+      ( "minus", "−" );
+      ( "pm", "±" );
+      ( "plusmn", "±" );
+      ( "times", "×" );
+      ( "frasl", "⁄" );
+      ( "div", "÷" );
+      ( "frac12", "½" );
+      ( "frac14", "¼" );
+      ( "frac34", "¾" );
+      ( "permil", "‰" );
+      ( "sup1", "¹" );
+      ( "sup2", "²" );
+      ( "sup3", "³" );
+      ( "radic", "√" );
+      ( "sum", "∑" );
+      ( "prod", "∏" );
+      ( "micro", "µ" );
+      ( "macr", "¯" );
+      ( "deg", "°" );
+      ( "prime", "′" );
+      ( "Prime", "″" );
+      ( "infin", "∞" );
+      ( "infty", "∞" );
+      ( "prop", "∝" );
+      ( "proptp", "∝" );
+      ( "not", "¬" );
+      ( "land", "∧" );
+      ( "wedge", "∧" );
+      ( "lor", "∨" );
+      ( "vee", "∨" );
+      ( "cap", "∩" );
+      ( "cup", "∪" );
+      ( "int", "∫" );
+      ( "there4", "∴" );
+      ( "sim", "∼" );
+      ( "cong", "≅" );
+      ( "simeq", "≅" );
+      ( "asymp", "≈" );
+      ( "approx", "≈" );
+      ( "ne", "≠" );
+      ( "neq", "≠" );
+      ( "equiv", "≡" );
+      ( "le", "≤" );
+      ( "ge", "≥" );
+      ( "sub", "⊂" );
+      ( "subset", "⊂" );
+      ( "sup", "⊃" );
+      ( "supset", "⊃" );
+      ( "nsub", "⊄" );
+      ( "sube", "⊆" );
+      ( "nsup", "⊅" );
+      ( "supe", "⊇" );
+      ( "forall", "∀" );
+      ( "exist", "∃" );
+      ( "exists", "∃" );
+      ( "empty", "∅" );
+      ( "emptyset", "∅" );
+      ( "isin", "∈" );
+      ( "in", "∈" );
+      ( "notin", "∉" );
+      ( "ni", "∋" );
+      ( "nabla", "∇" );
+      ( "ang", "∠" );
+      ( "angle", "∠" );
+      ( "perp", "⊥" );
+      ( "sdot", "⋅" );
+      ( "cdot", "⋅" );
+      ( "lceil", "⌈" );
+      ( "rceil", "⌉" );
+      ( "lfloor", "⌊" );
+      ( "rfloor", "⌋" );
+      ( "lang", "⟨" );
+      ( "rang", "⟩" );
+      ( "larr", "←" );
+      ( "leftarrow", "←" );
+      ( "gets", "←" );
+      ( "lArr", "⇐" );
+      ( "Leftarrow", "⇐" );
+      ( "uarr", "↑" );
+      ( "uparrow", "↑" );
+      ( "uArr", "⇑" );
+      ( "Uparrow", "⇑" );
+      ( "rarr", "→" );
+      ( "to", "→" );
+      ( "rightarrow", "→" );
+      ( "rArr", "⇒" );
+      ( "Rightarrow", "⇒" );
+      ( "darr", "↓" );
+      ( "downarrow", "↓" );
+      ( "dArr", "⇓" );
+      ( "Downarrow", "⇓" );
+      ( "harr", "↔" );
+      ( "leftrightarrow", "↔" );
+      ( "hArr", "⇔" );
+      ( "Leftrightarrow", "⇔" );
+      ( "crarr", "↵" );
+      ( "hookleftarrow", "↵" );
+      ( "arccos", "arccos" );
+      ( "arcsin", "arcsin" );
+      ( "arctan", "arctan" );
+      ( "arg", "arg" );
+      ( "cos", "cos" );
+      ( "cosh", "cosh" );
+      ( "cot", "cot" );
+      ( "coth", "coth" );
+      ( "csc", "csc" );
+      ( "deg", "deg" );
+      ( "det", "det" );
+      ( "dim", "dim" );
+      ( "exp", "exp" );
+      ( "gcd", "gcd" );
+      ( "hom", "hom" );
+      ( "inf", "inf" );
+      ( "ker", "ker" );
+      ( "lg", "lg" );
+      ( "lim", "lim" );
+      ( "liminf", "liminf" );
+      ( "limsup", "limsup" );
+      ( "ln", "ln" );
+      ( "log", "log" );
+      ( "max", "max" );
+      ( "min", "min" );
+      ( "Pr", "Pr" );
+      ( "sec", "sec" );
+      ( "sin", "sin" );
+      ( "sinh", "sinh" );
+      ( "sup", "sup" );
+      ( "tan", "tan" );
+      ( "tanh", "tanh" );
+      ( "bull", "•" );
+      ( "bullet", "•" );
+      ( "star", "⋆" );
+      ( "lowast", "∗" );
+      ( "ast", "*" );
+      ( "odot", "ʘ" );
+      ( "oplus", "⊕" );
+      ( "otimes", "⊗" );
+      ( "checkmark", "✓" );
+      ( "para", "¶" );
+      ( "ordf", "ª" );
+      ( "ordm", "º" );
+      ( "cedil", "¸" );
+      ( "oline", "‾" );
+      ( "uml", "¨" );
+      ( "zwnj", "‌" );
+      ( "zwj", "‍" );
+      ( "lrm", "‎" );
+      ( "rlm", "‏" );
+      ( "smile", "⌣" );
+      ( "smiley", "☺" );
+      ( "blacksmile", "☻" );
+      ( "sad", "☹" );
+      ( "clubs", "♣" );
+      ( "clubsuit", "♣" );
+      ( "spades", "♠" );
+      ( "spadesuit", "♠" );
+      ( "hearts", "♥" );
+      ( "heartsuit", "♥" );
+      ( "diams", "♦" );
+      ( "diamondsuit", "♦" );
+      ( "Diamond", "⋄" );
+      ( "loz", "◊" );
+    ];
+  table
+
+let entity_unicode name = Hashtbl.find_opt entity_unicode_table name
+
 (* Inline markdown-subset -> html, on already-escaped text — bold,
    italic, strike, mark, ins, code, links, page refs, tags, sub/sup,
    latex spans. Approximates cljs export-helper's mldoc inline walk. *)
@@ -1198,13 +1547,37 @@ let rec inline_html s =
         else false
       in
       if not step then begin
-        if
-          s.[i] = '\\' && i + 1 < n
-          && List.mem s.[i + 1]
-               [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\'; '{'; '}' ]
-        then begin
-          esc_text b (String.make 1 s.[i + 1]);
-          emit (i + 2)
+        if s.[i] = '\\' && i + 1 < n then begin
+          let letter c =
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+          in
+          let rec name_end j =
+            if j < n && letter s.[j] then name_end (j + 1) else j
+          in
+          let stop = name_end (i + 1) in
+          if stop > i + 1 then begin
+            let name = String.sub s (i + 1) (stop - i - 1) in
+            let stop =
+              if stop + 1 < n && s.[stop] = '{' && s.[stop + 1] = '}' then
+                stop + 2
+              else stop
+            in
+            (match entity_unicode name with
+             | Some unicode -> Buffer.add_string b unicode
+             | None -> esc_text b name);
+            emit stop
+          end
+          else if
+            List.mem s.[i + 1]
+              [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\'; '{'; '}' ]
+          then begin
+            esc_text b (String.make 1 s.[i + 1]);
+            emit (i + 2)
+          end
+          else begin
+            esc_text b (String.make 1 s.[i]);
+            emit (i + 1)
+          end
         end
         else begin
           esc_text b (String.make 1 s.[i]);
