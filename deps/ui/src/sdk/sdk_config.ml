@@ -73,7 +73,170 @@ let start_of_week config =
        | Some _ -> invalid_arg "Graph start-of-week must be an integer between zero and six")
   | _ -> invalid_arg "Graph configuration must be an EDN map"
 
-let validate_config config = ignore (start_of_week config);config
+exception Config_duplicate_key of string
+exception Config_schema_error of string list
+
+let lookup_entry entries name = List.assoc_opt (Wire.Keyword name) entries
+
+let is_int = function Wire.Int _ | Wire.Int64 _ -> true | _ -> false
+let is_bool = function Wire.Bool _ -> true | _ -> false
+let is_string = function Wire.String _ -> true | _ -> false
+let is_keyword = function Wire.Keyword _ -> true | _ -> false
+let is_map = function Wire.Map _ -> true | _ -> false
+let is_some = function Wire.Nil -> false | _ -> true
+let is_sequential = function Wire.Array _ | Wire.List _ -> true | _ -> false
+let vector_all pred = function Wire.Array values -> List.for_all pred values | _ -> false
+
+let enum_keyword names = function
+  | Wire.Keyword name -> List.mem name names
+  | _ -> false
+
+let string_or_false_or_string_vector value =
+  match value with
+  | Wire.String _ | Wire.Bool false -> true
+  | Wire.Array values -> List.for_all is_string values
+  | _ -> false
+
+let string_or_string_vector value =
+  match value with
+  | Wire.String _ -> true
+  | Wire.Array values -> List.for_all is_string values
+  | _ -> false
+
+let string_or_keyword = function Wire.String _ | Wire.Keyword _ -> true | _ -> false
+
+let map_of key_pred value_pred = function
+  | Wire.Map entries -> List.for_all (fun (key, value) -> key_pred key && value_pred value) entries
+  | _ -> false
+
+let optional_map entries_spec = function
+  | Wire.Map entries ->
+      List.for_all
+        (fun (name, pred) ->
+          match lookup_entry entries name with
+          | None -> true
+          | Some value -> pred value)
+        entries_spec
+  | _ -> false
+
+let command_tuple = function
+  | Wire.Array [ Wire.String _; Wire.String _ ] -> true
+  | Wire.Array [ Wire.String _; Wire.Array values ] -> List.for_all is_some values
+  | _ -> false
+
+let duplicate_key value =
+  let rec walk value =
+    match value with
+    | Wire.Map entries ->
+        let seen = Hashtbl.create (max 4 (List.length entries)) in
+        let rec entries_duplicate = function
+          | [] -> None
+          | (key, value) :: rest ->
+              let repr = Edn.to_string key in
+              if Hashtbl.mem seen repr then Some repr
+              else begin
+                Hashtbl.add seen repr ();
+                match walk value with
+                | Some _ as duplicate -> duplicate
+                | None -> entries_duplicate rest
+              end
+        in
+        entries_duplicate entries
+    | Wire.Array values | Wire.List values | Wire.Set values ->
+        List.find_map walk values
+    | Wire.Tagged (_, value) -> walk value
+    | _ -> None
+  in
+  walk value
+
+let config_schema_errors entries =
+  let week_day = function
+    | Wire.Int day -> day >= 0 && day <= 6
+    | Wire.Int64 day -> day >= Int64.zero && day <= Int64.of_int 6
+    | _ -> false
+  in
+  let rules =
+    [ ("meta/version", is_int, "an integer")
+    ; ("ui/enable-tooltip?", is_bool, "a boolean")
+    ; ("ui/show-brackets?", is_bool, "a boolean")
+    ; ("feature/enable-search-remove-accents?", is_bool, "a boolean")
+    ; ("feature/enable-flashcards?", is_bool, "a boolean")
+    ; ("feature/disable-scheduled-and-deadline-query?", is_bool, "a boolean")
+    ; ("scheduled/future-days", is_int, "an integer")
+    ; ("start-of-week", week_day, "an integer between zero and six")
+    ; ("custom-css-url", is_string, "a string")
+    ; ("custom-js-url", is_string, "a string")
+    ; ("export/bullet-indentation", enum_keyword [ "eight-spaces"; "four-spaces"; "two-spaces"; "tab" ],
+       "one of :eight-spaces, :four-spaces, :two-spaces, or :tab")
+    ; ("publishing/all-pages-public?", is_bool, "a boolean")
+    ; ("default-home",
+       optional_map
+         [ ("page", is_string)
+         ; ("sidebar", string_or_string_vector) ],
+       "a valid default-home map")
+    ; ("shortcuts", map_of is_keyword string_or_false_or_string_vector,
+       "a keyword map of shortcut strings, false, or string vectors")
+    ; ("shortcut/doc-mode-enter-for-new-block?", is_bool, "a boolean")
+    ; ("block/title-max-length", is_int, "an integer")
+    ; ("ui/show-command-doc?", is_bool, "a boolean")
+    ; ("ui/show-empty-bullets?", is_bool, "a boolean")
+    ; ("ui/show-full-blocks?", is_bool, "a boolean")
+    ; ("ui/hide-empty-properties?", is_bool, "a boolean")
+    ; ("ui/auto-expand-block-refs?", is_bool, "a boolean")
+    ; ("query/views", map_of is_keyword is_sequential,
+       "a keyword map of sequential queries")
+    ; ("query/result-transforms", map_of is_keyword is_sequential,
+       "a keyword map of sequential transforms")
+    ; ("default-queries",
+       optional_map [ ("journals", vector_all is_map) ],
+       "a valid default-queries map")
+    ; ("commands", vector_all command_tuple,
+       "a vector of [label command] tuples")
+    ; ("outliner/block-title-collapse-enabled?", is_bool, "a boolean")
+    ; ("macros", map_of string_or_keyword is_string,
+       "a string/keyword map of macro strings")
+    ; ("ref/default-open-blocks-level", is_int, "an integer")
+    ; ("mobile/photo",
+       optional_map
+         [ ("allow-editing?", is_bool)
+         ; ("quality", is_int) ],
+       "a valid mobile photo map")
+    ; ("mobile",
+       optional_map
+         [ ("gestures/disabled-in-block-with-tags", vector_all is_string) ],
+       "a valid mobile map")
+    ; ("editor/extra-codemirror-options", is_map, "a map")
+    ; ("editor/logical-outdenting?", is_bool, "a boolean")
+    ; ("editor/preferred-pasting-file?", is_bool, "a boolean")
+    ; ("quick-capture-templates",
+       optional_map [ ("text", is_string); ("media", is_string) ],
+       "a valid quick-capture-templates map")
+    ; ("quick-capture-options",
+       optional_map
+         [ ("insert-today?", is_bool)
+         ; ("redirect-page?", is_bool)
+         ; ("default-page", is_string)
+         ; ("prettify-url?", is_bool) ],
+       "a valid quick-capture-options map") ]
+  in
+  List.concat_map
+    (fun (name, pred, expected) ->
+      match lookup_entry entries name with
+      | None -> []
+      | Some value when pred value -> []
+      | Some _ -> [ ":" ^ name ^ " should be " ^ expected ])
+    rules
+
+let validate_config config =
+  match config with
+  | Wire.Map entries ->
+      (match duplicate_key config with
+       | Some key -> raise (Config_duplicate_key key)
+       | None ->
+           match config_schema_errors entries with
+           | [] -> config
+           | errors -> raise (Config_schema_error errors))
+  | _ -> invalid_arg "Graph configuration must be an EDN map"
 
 (* Graph preferences number Monday as zero; host calendar weekdays start at Sunday. *)
 let calendar_week_starts_on () =
@@ -82,6 +245,11 @@ let calendar_week_starts_on () =
 let report_config_error ?(path = config_path) = function
   | Edn.Parse_error _ -> Toast.error (I18n.t1 "file.config/read-failed-title" path)
   | Sys_error _ -> Toast.error (I18n.t1 "file.config/read-failed-title" path)
+  | Config_duplicate_key key ->
+      Toast.error (I18n.tf "file/config-duplicate-keys" [ path; key ])
+  | Config_schema_error errors ->
+      Toast.error
+        (I18n.t1 "file.config/error-title" path ^ "\n" ^ String.concat "\n" errors)
   | Invalid_argument _ -> Toast.error (I18n.t1 "file.config/invalid-title" path)
   | error -> raise error
 
@@ -96,7 +264,7 @@ let note_file_saved repo path content =
         (* :custom-css-url may have changed — re-apply like cljs
            restore-repo-config! → add-style-if-exists! *)
         ignore (Custom_css.reset_for_repo repo)
-    | exception (Edn.Parse_error _ | Invalid_argument _ as error) -> report_config_error error
+    | exception (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) -> report_config_error error
   else Custom_css.on_file_saved path content
 
 let read_repo_config repo =
@@ -108,7 +276,7 @@ let read_repo_config repo =
     | Wire.String text ->
         (match parse_config text with
          | config -> config
-         | exception (Edn.Parse_error _ | Invalid_argument _ as error) ->
+         | exception (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
              report_config_error error;raise error)
     | _ -> invalid_arg "Graph configuration file must be text" in
   Js.Promise.resolve config
@@ -128,7 +296,7 @@ let read_config repo =
         | Some text ->
             (match Edn.parse text with
              | config -> config
-             | exception (Edn.Parse_error _ | Invalid_argument _ as error) ->
+             | exception (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
                  report_config_error ~path:global_config_path error;
                  raise error) in
       let* graph = read_repo_config repo in
@@ -137,7 +305,7 @@ let read_config repo =
        | config ->
            global_config := global;
            Js.Promise.resolve config
-       | exception (Invalid_argument _ as error) ->
+       | exception (Invalid_argument _ | Config_duplicate_key _ | Config_schema_error _ as error) ->
            report_config_error ~path:global_config_path error;
            raise error)
 
