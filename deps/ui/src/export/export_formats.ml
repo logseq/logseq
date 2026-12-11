@@ -890,15 +890,19 @@ let add_html_footnote b name first lines =
 let fence_marker line =
   let line = Str_util.trim line in
   let len = String.length line in
-  let info i =
-    Str_util.trim (String.sub line i (len - i))
+  let run_len c =
+    let rec go i = if i < len && line.[i] = c then go (i + 1) else i in
+    go 0
   in
-  len >= 3
-  && if String.sub line 0 3 = "```" then
-       let rest = info 3 in
-       not (String.contains rest '`')
-     else if String.sub line 0 3 = "~~~" then true
-     else false
+  if len >= 3 && line.[0] = '`' then begin
+    let run = run_len '`' in
+    run >= 3
+    &&
+    let rest = Str_util.trim (String.sub line run (len - run)) in
+    not (String.contains rest '`')
+  end
+  else if len >= 3 && line.[0] = '~' then run_len '~' >= 3
+  else false
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
