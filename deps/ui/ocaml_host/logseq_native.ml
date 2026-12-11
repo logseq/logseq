@@ -5531,9 +5531,8 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
-  let use_native_popup_menus = Ui_services.env_component_menus () in
   let native_popup_seen = ref 0 in
-  let present_native_popup_menu () =
+  let present_native_popup_menu ~use_native_popup_menus =
     if use_native_popup_menus && !window_has_focus then begin
       let menu = Ui.overlay_top ui in
       if menu <> !native_popup_seen then begin
@@ -5970,6 +5969,8 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = Domain.join init_d in
+  let use_native_popup_menus =
+    Native_embed.with_entry_lock Ui_services.env_component_menus in
   Daemon_client.boot_mark "app initialized";
   apply_patches init_patches;
   Daemon_client.boot_mark "init patches applied";
@@ -7615,7 +7616,7 @@ let () =
               (linux_editor_model keyboard_focus));
     Renderer_metrics.record_phase metrics Accessibility ((perf_s () -. a11y_started) *. 1000.);
     if drain_accessibility_actions () then last_busy := t0;
-    present_native_popup_menu ();
+    present_native_popup_menu ~use_native_popup_menus;
     let input_change = Text_engine.tick_input text_engine ui ~now:(perf_s ()) in
     (* Caret geometry is text-entry only, and only when the anchor
        moved. A non-editable focus must not run this every frame. *)
