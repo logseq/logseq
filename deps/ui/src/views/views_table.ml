@@ -885,22 +885,41 @@ let open_property_menu inst ~anchor (c : V.column) (p : W.t) =
     | V.KTagPage u | V.KPropertyPage u -> u
     | _ -> ""
   in
-  let owner_id, owner_title =
-    match inst.V.kind, !Runtime.current_page with
-    | V.KTagPage _, Some page -> page.Model.page_db_id, page.Model.page_title
-    | _ -> Properties_data.entity_id_of p, c.V.c_name
+  let open_with_owner owner_id owner_title =
+    Properties_menu.open_menu ~anchor ~owner_uuid
+      ~owner_id
+      ~owner_is_tag:
+        (match inst.V.kind with V.KTagPage _ -> true | _ -> false)
+      ~owner_title
+      ~refresh:(fun () -> refresh inst)
+      ~more_options:(column_menuitem_els inst c p)
+      ~with_title:false
+      (W.Map
+         [ (W.Keyword "property", p)
+         ; (W.Keyword "property-id", W.Keyword c.V.c_id) ])
   in
-  Properties_menu.open_menu ~anchor ~owner_uuid
-    ~owner_id
-    ~owner_is_tag:
-      (match inst.V.kind with V.KTagPage _ -> true | _ -> false)
-    ~owner_title
-    ~refresh:(fun () -> refresh inst)
-    ~more_options:(column_menuitem_els inst c p)
-    ~with_title:false
-    (W.Map
-       [ (W.Keyword "property", p)
-       ; (W.Keyword "property-id", W.Keyword c.V.c_id) ])
+  match inst.V.kind with
+  | V.KTagPage uuid -> (
+      match !Runtime.current_page with
+      | Some page when page.Model.page_uuid = Some uuid ->
+          open_with_owner page.Model.page_db_id page.Model.page_title
+      | _ ->
+          let open Promise_ext in
+          let repo = Runtime.repo () and route = Runtime.route () in
+          ignore
+            ((let* owner = Properties_data.entity_by_uuid uuid in
+              if Runtime.repo () = repo && Runtime.route () = route then begin
+                let owner = Properties_data.untag owner in
+                open_with_owner
+                  (Properties_data.entity_id_of owner)
+                  (Option.value
+                     ~default:"" (Properties_data.entity_title_of owner))
+              end;
+              Js.Promise.resolve ())
+             |> Js.Promise.catch (fun _ ->
+               Ui_services.log_error_message "[views] property owner lookup failed";
+               Js.Promise.resolve ())))
+  | _ -> open_with_owner (Properties_data.entity_id_of p) c.V.c_name
 
 (* open the column menu with the header cell as anchor — the cell carries
    an id so the click handler can resolve the live element *)
