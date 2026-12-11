@@ -198,10 +198,13 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
   let username = Option.value (Rtc_flows.username ()) ~default:"" in
   let email = Option.value (Rtc_flows.email ()) ~default:"" in
   let masked = Signal.state ctx.Lui_ui.ui_scheduler true in
+  let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let maskedv = (Signal.value masked) in
   (* e2e requires div[role='menuitem'] — role/tabindex ride data_attrs;
      data-menu-tail keeps it out of the open-time initial highlight *)
   (box ~key:"acct-user" ~style_class:"ui__dropdown-menu-item group"
+    ~on_pointer_enter:(fun _ -> Signal.set hovered true)
+    ~on_pointer_leave:(fun _ -> Signal.set hovered false)
     ~data_attrs:
       [ ("style", "width:100%")
       ; ("role", "menuitem"); ("tabindex", "-1"); ("data-menu-tail", "") ]
@@ -212,20 +215,22 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
              (hover-reveal via .group) *)
           row ~key:"u-top" ~main:`space_between ~cross:`center ~grow:1.
             [ text ~key:"u-name" ~font_weight:700 ~value:username []
-            ; Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon
-                ~style_class:"ui__button as-ghost"
-                ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
-                ~on_press:(fun _ ->
-                  (let* () = Rtc_flows.sign_out () in
-                   on_sign_out ();
-                   Runtime.send (Action.Page_menu_set None);
-                   Runtime.flush ();
-                   Js.Promise.resolve ())
-                  |> Js.Promise.catch (fun _ ->
-                       Toast.error (I18n.t "account/sign-out-error");
-                       Js.Promise.resolve ())
-                  |> ignore)
-                []
+            ; Ui_parts.float_prop Lui_protocol.Opacity
+                ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered))
+                (Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon
+                   ~style_class:"ui__button as-ghost"
+                   ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
+                   ~on_press:(fun _ ->
+                     (let* () = Rtc_flows.sign_out () in
+                      on_sign_out ();
+                      Runtime.send (Action.Page_menu_set None);
+                      Runtime.flush ();
+                      Js.Promise.resolve ())
+                     |> Js.Promise.catch (fun _ ->
+                          Toast.error (I18n.t "account/sign-out-error");
+                          Js.Promise.resolve ())
+                     |> ignore)
+                   [])
             ]
         ; row ~key:"u-mail" ~cross:`center
             [ text ~key:"u-addr-t"

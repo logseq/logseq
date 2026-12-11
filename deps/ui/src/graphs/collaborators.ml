@@ -246,9 +246,10 @@ let members_view ms ~in_settings ~repo ~session : t =
     let status_st = Signal.state ctx.ui_scheduler `Loading in
     let email_st = Signal.state ctx.ui_scheduler "" in
     let inviting_st = Signal.state ctx.ui_scheduler false in
-    let invite_disabled = Logseq_el.own ctx
-        (Signal.map2 (fun email inviting -> String.trim email = "" || inviting)
-           (Signal.value email_st) (Signal.value inviting_st)) in
+    (* Master's invite button stays enabled while empty; submit itself is
+       the validation gate, so an empty click is simply a no-op. Disable
+       only while an invitation request is in flight. *)
+    let invite_disabled = Signal.value inviting_st in
     let current () =
       Ui_effect.alive ctx.ui_scope && Runtime.repo () = repo
       && Option.equal ( == ) (Rtc_flows.graph_session ()) (Some session)
