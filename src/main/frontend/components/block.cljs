@@ -2461,7 +2461,7 @@
         fold-button-right? (state/use-enable-fold-button-right?)
         own-number-list? (:own-order-number-list? config)
         order-list? (boolean own-number-list?)
-        order-list-idx (:own-order-list-index config)
+        order-list-index (str (:own-order-list-index config))
         page-title? (:page-title? config)
         collapsable-page-title? (or page-title? (:collapsable-page-title? config))
         collapsable? (and (not (entity/leaf-property-value? block))
@@ -2481,6 +2481,9 @@
                                         :is-with-icon with-icon?
                                         :bullet-closed collapsed?
                                         :bullet-hidden (:hide-bullet? config)}])}
+       (and order-list? (> (count order-list-index) 1))
+       (assoc :data-wide-order-list-marker true)
+
        heading (assoc :data-heading heading
                       :style {"--ls-block-icon-size" (str icon-size "px")}))
      (when (and (not page-title?) editing-user)
@@ -2537,7 +2540,7 @@
                                         selected?
                                         (assoc :class "selected"))
                          (when order-list?
-                           [:label (str order-list-idx ".")])])
+                           [:label (str order-list-index ".")])])
                       (when with-icon? icon)]]
              bullet' (cond
                        (and (or (mobile-util/native-platform?)
