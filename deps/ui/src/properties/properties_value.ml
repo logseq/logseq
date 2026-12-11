@@ -331,7 +331,7 @@ let reference_keys value =
    get-property-node-selector-data, filtering re-queries the worker via
    search-blocks (cljs property-value-select-node). on_pick gets the
    chosen entity's db/id. *)
-let node_items_source ~opening_block ~block ~block_uuid ~prop ~on_pick =
+let node_items_source ~block_uuid ~prop ~on_pick =
   let choice_value row = Option.value (D.getf row "value") ~default:row in
   let to_item v =
     let value = choice_value v in
@@ -366,8 +366,21 @@ let node_items_source ~opening_block ~block ~block_uuid ~prop ~on_pick =
   let selector_data =
     let* property_id in
     match property_id with
-    | Some property_id -> D.node_selector_data ~property_id ~block
+    | Some property_id ->
+        D.node_selector_data ~choices_only:(not classes_only) ~property_id
+          ~block:(D.uuid_ref block_uuid)
     | None -> Js.Promise.resolve W.Nil
+  in
+  let opening =
+    let* data = selector_data in
+    let* current =
+      if data = W.Nil then D.entity_by_uuid block_uuid
+      else Js.Promise.resolve (Option.get (D.getf data "block")) in
+    let current = D.untag current in
+    let ident = Option.value (D.getk prop "db/ident") ~default:"" in
+    let value = Option.value (D.getf current ident) ~default:W.Nil in
+    let* keys = reference_keys value in
+    Js.Promise.resolve (current, value, keys)
   in
   let page_item data =
     let all_classes = Option.fold ~none:[] ~some:W.elems (D.getf data "all-classes") in
@@ -429,14 +442,7 @@ let node_items_source ~opening_block ~block ~block_uuid ~prop ~on_pick =
     match property_id with
     | Some _ ->
         let* data = selector_data in
-        let* current = match opening_block with
-          | Some request -> request
-          | None -> D.entity_by_uuid block_uuid in
-        let current = D.untag current in
-        let property_ident = Option.value (D.getk prop "db/ident") ~default:"" in
-        let* selected_keys =
-          reference_keys (Option.value (D.getf current property_ident) ~default:W.Nil)
-        in
+        let* current, _, selected_keys = opening in
         let options =
           match D.getf data (if classes_only then "class-options" else "initial-choices") with
           | Some v -> W.elems v
@@ -520,7 +526,7 @@ let node_items_source ~opening_block ~block ~block_uuid ~prop ~on_pick =
       in
       searched
   in
-  (initial, on_search)
+  (opening, initial, on_search)
 
 (* icon id for a closed-choice value — the value's own
    logseq.property/icon map; "line-dashed" for the empty placeholder
@@ -606,24 +612,20 @@ let picker_content ?selected_keys ?(multiple_choices = false)
   content)
 
 let open_value_picker ?(presentation = Sel.Standard) ?(freeze_anchor = false) anchor_id build =
-  let key = ref None in
-  let content = Lui_elements.scoped (fun context ->
-    let closed = ref false in
-    let alive () = not !closed && Ui_effect.alive context.Lui_ui.ui_scope in
-    let close () =
-      if alive () then (
-        closed := true;
-        Option.iter S.remove_view_overlay !key)
-    in
-    (build ~alive ~close))
-  in
-  match Ui_services.dom_by_id anchor_id with
-  | Some anchor ->
+  Option.iter (fun anchor ->
+    Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
+      let content = Lui_elements.scoped (fun context ->
+        let closed = ref false in
+        let alive () = not !closed && Ui_effect.alive context.Lui_ui.ui_scope in
+        let close () =
+          if alive () then begin
+            closed := true;
+            S.remove_view_overlay key
+          end in
+        build ~alive ~close) in
       let padding = if presentation = Sel.Node_picker then 4 else 0 in
-      key := Some
-        (Properties_popup.open_anchored ~freeze_anchor
-           ~padding anchor content)
-  | None -> ()
+      ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true
+        ~freeze_anchor ~padding anchor content))) (Ui_services.dom_by_id anchor_id)
 
 (* Closed values share a searchable property chooser on both hosts. *)
 let closed_value_popup ~on_dismiss content =
@@ -1210,6 +1212,7 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive := false);
   let dismiss = on_dismiss in
   let on_dismiss () = if !alive then (alive := false; dismiss ()) in
+  (Ui_parts.string_prop Lui_protocol.AnchorTarget ~value:anchor_target
   (Ui_components.with_props [Ui_components.Prop.overflow `auto;Ui_components.card_shadow]
   (popover ~target:(Anchor {side = `below; source; align = `start; offset = 0.; align_offset = 0.})
     ~max_height:(max 0 (int_of_float (Ui_services.dom_viewport_height ())-16))
@@ -1225,7 +1228,7 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            ~value:(W.Keyword "logseq.property/empty-placeholder") in
            S.refresh_all ();
            on_dismiss ();
-           Js.Promise.resolve ())) ~on_dismiss])))
+           Js.Promise.resolve ())) ~on_dismiss]))))
 
 let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
@@ -1300,11 +1303,11 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
        Js.Promise.resolve ())))
   else Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive := false);
   let open_picker () =
-    let key = "date-picker-" ^ anchor_id ^ "-" ^ Properties_popup.next_key () in
-    let dismiss () = S.remove_view_overlay key in
-    S.push_view_overlay context ~key
-      ~view:(date_picker_pop ~anchor_target:anchor_id ctx ~ident ~is_datetime ~value
-        ~on_dismiss:dismiss) ~on_escape:(fun () -> ());
+    Properties_popup.toggle_value anchor_id (fun ~key ~generation:_ ->
+      let dismiss () = S.remove_view_overlay key in
+      S.push_view_overlay context ~key
+        ~view:(date_picker_pop ~anchor_target:anchor_id ctx ~ident ~is_datetime ~value
+          ~on_dismiss:dismiss) ~on_escape:(fun () -> ()));
     Runtime.flush ()
   in
   (* cljs reveals .property-panel-edit-btn while the pointer is over
@@ -1536,7 +1539,7 @@ let extends_view ?(table_view = false) ~jump_target ctx row : t =
     | Some property_id ->
         ignore
           (let* data =
-             D.node_selector_data ~property_id
+             D.node_selector_data ~choices_only:false ~property_id
                ~block:(D.uuid_ref ctx.block_uuid)
            in
            let selected =
@@ -1767,38 +1770,25 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
       (D.value_elems (D.row_value row))))
     else row in
   let anchor_id = "property-node-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
-  let key = "node-picker:" ^ anchor_id in
-  let pending = ref None in
   let activate () =
-    if S.view_overlay_open_key key then S.remove_view_overlay key
-    else match !pending with
-    | Some _ -> pending := None
-    | None ->
-        let anchor = Ui_services.dom_by_id anchor_id in
-        let request = Some (ref ()) in
-        pending := request;
+    Option.iter (fun anchor ->
+      Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
         let origin = Runtime.repo (), Runtime.route () in
-        incr S.overlay_generation;
-        let generation = !S.overlay_generation in
+        (* Request the anchor rect while the worker prepares the choices. *)
+        ignore (anchor.Ui_services.rect_pending ());
         let current () =
-          Ui_effect.alive context.ui_scope && !pending == request
+          Ui_effect.alive context.ui_scope
           && origin = (Runtime.repo (), Runtime.route ())
           && generation = !S.overlay_generation in
         ignore (
           (let on_pick = ref ignore in
-           let opening_block = D.entity_by_uuid ctx.block_uuid in
            let prop = D.row_prop row in
-           let initial_choices, search_nodes =
-             node_items_source ~opening_block:(Some opening_block) ~block:(D.uuid_ref ctx.block_uuid)
-               ~block_uuid:ctx.block_uuid ~prop ~on_pick:(fun id -> !on_pick id)
+           let opening, initial_choices, search_nodes =
+             node_items_source ~block_uuid:ctx.block_uuid ~prop ~on_pick:(fun id -> !on_pick id)
            in
-           let* opened_block = opening_block in
-           let opening_value = Option.value (D.getf (D.untag opened_block) ident) ~default:W.Nil in
-           let* keys = reference_keys opening_value in
+           let* _, opening_value, keys = opening in
            let* items = initial_choices in
-           let anchor = if current () then anchor else None in
-           if !pending == request then pending := None;
-           Option.iter (fun anchor ->
+           if current () then begin
              let content = Lui_elements.scoped (fun popup ->
                let selected = Signal.state popup.ui_scheduler keys in
                let alive () = Ui_effect.alive popup.ui_scope
@@ -1849,14 +1839,16 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
                          if String.trim query = "" then Js.Promise.resolve items
                          else search_nodes query)) items]))
              in
-             ignore (Properties_popup.open_anchored ~key ~keep_anchor:true
-               ~freeze_anchor:table_many ~padding:4 anchor content)) anchor;
+             ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true
+               ~freeze_anchor:table_many ~padding:4 anchor content)
+           end;
            Js.Promise.resolve ())
           |> Js.Promise.catch (fun error ->
-            if !pending == request then (
-              pending := None;
-              Ui_services.log_error ("Could not open property value picker", error));
-            Js.Promise.resolve ()))
+            if current () then begin
+              S.remove_view_overlay key;
+              Ui_services.log_error ("Could not open property value picker", error)
+            end;
+            Js.Promise.resolve ())))) (Ui_services.dom_by_id anchor_id)
   in
   let chips = ref_chips ~table_view:table_many ~plain ~bottom_pill ~bottom_expanded
     ?on_activate:(if bottom_pill then Some activate else None) row in
@@ -2087,23 +2079,24 @@ and table_many_text_values_view ctx row : t =
          | _ -> ())
   in
   let activate () =
-    (match List.find_map D.ref_uuid values with
-     | Some value_uuid ->
-         set_pending_edit ~owner_key:(ctx.owner_key ^ "-" ^ value_uuid)
-           ~block_uuid:ctx.block_uuid ~ident ~value_uuid ()
-     | None -> ());
-    match Ui_services.dom_by_id anchor_id with
-    | Some anchor ->
+    Option.iter (fun anchor ->
+      Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
+        (match List.find_map D.ref_uuid values with
+         | Some value_uuid ->
+             set_pending_edit ~owner_key:(ctx.owner_key ^ "-" ^ value_uuid)
+               ~block_uuid:ctx.block_uuid ~ident ~value_uuid ()
+         | None -> ());
         let (_, _, anchor_width, _) = anchor.Ui_services.rect () in
         let width = max 160 (int_of_float anchor_width - 18) in
         ignore
-          (Properties_popup.open_anchored ~modal:true ~padding:4 ~width:(width + 16) anchor
+          (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true
+             ~modal:true ~padding:4 ~width:(width + 16) anchor
              (Lui_elements.scoped (fun popup_context ->
                 Signal.on_dispose popup_context.Lui_ui.ui_scope close_popup_edit;
                 column ~width ~max_width:width ~min_width:0 ~padding_vertical:2
                   ~style_class:"ls-table-block"
-                  [ view ~table_view:false ~hover:None ctx row ])))
-    | None -> ()
+                  [ view ~table_view:false ~hover:None ctx row ])))))
+      (Ui_services.dom_by_id anchor_id)
   in
   let comma () =
     Ui_components.with_props [ Ui_components.Prop.margin_right 4 ]

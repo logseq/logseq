@@ -823,6 +823,7 @@ let block_left_chips ~page_title ~scope ~uuid : t =
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":left:" ^ key) uuid key in
             row ~gap:4 ~cross:`center ~margin_top:(if page_title then 15 else 0)
+              ?min_height:(if page_title then None else Some 24) ~shrink:0.
               ~style_class:"positioned-properties block-left"
               (List.map
                  (fun r ->

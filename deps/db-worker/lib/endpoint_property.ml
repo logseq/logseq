@@ -510,17 +510,21 @@ let property_node_selector_data db (option : Wire.t) : Wire.t =
   | None -> Wire.nil
   | Some property ->
       let property_ident = property.pv_ident in
+      let choices_only = Wire.get "node-choices-only?" option = Some (Wire.Bool true) in
       let all_classes =
+        if choices_only then [] else
         get_all_class_entities db ~except_root_class:false
           ~except_private_tags:false ~except_extends_hidden_tags:false
       in
       let class_options =
+        if choices_only then [] else
         get_all_classes_maps db ~except_root_class:true
           ~except_private_tags:
             (property_ident <> "logseq.property/template-applied-to")
           ~except_extends_hidden_tags:false
       in
       let extends_class_options =
+        if choices_only then [] else
         get_all_classes_maps db ~except_root_class:true
           ~except_private_tags:true ~except_extends_hidden_tags:true
       in
@@ -549,6 +553,7 @@ let property_node_selector_data db (option : Wire.t) : Wire.t =
         property_ident = "logseq.property.class/extends"
       in
       let class_ids =
+        if choices_only then [] else
         let ids =
           List.map (fun (c : entity) -> c.id) all_classes
           @ List.map (fun (c : entity) -> c.id) classes
@@ -618,6 +623,7 @@ let property_node_selector_data db (option : Wire.t) : Wire.t =
           , structured_children_by_class_id )
         ; (Wire.keyword "extends-by-class-id", extends_by_class_id)
         ; (Wire.keyword "selected-nodes", Wire.Array selected_nodes)
+        ; (Wire.keyword "block", Option.fold ~none:Wire.Nil ~some:Ds_wire.entity_map_wire block)
         ; ( Wire.keyword "initial-choices"
           , property_node_selector_initial_choices db property
               non_root_classes option ) ]

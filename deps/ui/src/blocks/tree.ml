@@ -1308,7 +1308,7 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ?(depth = 0) ~
           else
             row ~key:("br-" ^ key)
               ~style_class:"ls-block-right"
-              ~gap:4 ~cross:`center
+              ~min_height:24 ~gap:4 ~cross:`center
               ~data_attrs:
                 [ ( "style"
                   , "flex-shrink:0;\
@@ -1321,7 +1321,7 @@ and row_main ?page_title ?extras ?inherited_query ?(flat = false) ?(depth = 0) ~
   let block_line =
     row ~key:("row-" ^ key)
       ~style_class:"block-row"
-      ~grow:1. ~gap:4 ~cross:`center
+      ~grow:1. ~gap:4 ~cross:`start
       ~min_width:0
       ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
        ; (if Comments.is_comments_area b then
@@ -1743,12 +1743,12 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = []) ?highlight
                                 ~style_class:"block-content-or-editor-inner"
                                 [ row ~key:("row-" ^ key)
                                     ~style_class:"block-row"
-                                    ~grow:1. ~gap:4 ~cross:`center
+                                    ~grow:1. ~gap:4 ~cross:`start
                                     [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
                                     ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b
                                     ; row ~key:("br-" ^ key)
                                         ~style_class:"ls-block-right"
-                                        ~gap:4 ~cross:`center
+                                        ~min_height:24 ~gap:4 ~cross:`center
                                         ~data_attrs:
                                           [ ( "style"
                                             , "flex-shrink:0;\

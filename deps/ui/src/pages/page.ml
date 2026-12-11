@@ -1164,17 +1164,77 @@ let not_found_view name : t =
             ~value:((I18n.page_not_found ()) ^ name) [] ]
     ]
 
-(* cljs library/add-pages: secondary button opens a page-picker popup *)
-let library_add_pages_button : t =
- Lui_elements.scoped (fun _ ->
-  (box ~key:"lib-add" ~padding_horizontal:4
-    [ Ui_components.button ~key:"lib-add-btn" ~variant:`secondary ~icon:(`app "plus")
-        ~text:(I18n.t "library/add-existing-pages")
-        ~style_class:"ui__button"
-        ~on_press:(fun _ -> Runtime.send Action.Toggle_search)
-        []
-    ]
-  ))
+let library_page_picker ~repo ~library_uuid =
+  Lui_elements.scoped (fun context ->
+    let selected = Signal.state context.Lui_ui.ui_scheduler [] in
+    let pending = Hashtbl.create 7 in
+    let alive () = Ui_effect.alive context.ui_scope && Runtime.repo () = repo in
+    let toggle uuid id () =
+      if alive () && not (Hashtbl.mem pending uuid) then begin
+        Hashtbl.add pending uuid ();
+        let keys = Runtime.signal_get selected in
+        let remove = List.mem uuid keys in
+        let write =
+          if remove then
+            let* _ = Runtime.invoke "thread-api/transact"
+              [ Wire.String repo
+              ; Wire.Array [Wire.Array [Wire.kw "db/retract"; Wire.Int id; Wire.kw "block/parent"]]
+              ; Wire.Map [Wire.kw "outliner-op", Wire.kw "save-block"]
+              ; Wire.Nil ] in
+            Js.Promise.resolve true
+          else
+            let* result =
+              Outliner_ops.apply_result [Outliner_ops.move_blocks_bottom [uuid] library_uuid] in
+            Js.Promise.resolve (Option.is_some result)
+        in
+        ignore ((let* changed = write in
+          Hashtbl.remove pending uuid;
+          if changed && alive () then begin
+            let keys = Runtime.signal_get selected in
+            Runtime.signal_set selected
+              (if remove then List.filter ((<>) uuid) keys else uuid :: keys)
+          end;
+          Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Hashtbl.remove pending uuid;
+          Ui_services.log_error ("Could not update Library membership", error);
+          Js.Promise.resolve ()))
+      end in
+    let search query =
+      if String.trim query = "" || not (alive ()) then Js.Promise.resolve []
+      else
+        let* results = Runtime.invoke3 "thread-api/search-blocks"
+          (Wire.String repo) (Wire.String query)
+          (Wire.Map [Wire.kw "enable-snippet?", Wire.Bool false;
+                     Wire.kw "page-only?", Wire.Bool true;
+                     Wire.kw "library-page-search?", Wire.Bool true]) in
+        Js.Promise.resolve (List.filter_map (fun result ->
+          match Wire.map_get_uuid result "block/uuid", Wire.map_get_int result "db/id",
+                Wire.map_get_string result "block/title" with
+          | Some uuid, Some id, Some title ->
+              Some (Properties_select.item ~key:uuid title (toggle uuid id))
+          | _ -> None) (Wire.elems results)) in
+    column ~min_height:120 ~min_width:224
+      [ Properties_select.view ~compact:true ~multiple_choices:true ~show_empty_result:false
+          ~placeholder:(I18n.t "library/add-pages") ~selected_keys:(Signal.value selected)
+          ~on_search:(Some search) [] ])
+
+let library_add_pages_button library_uuid : t =
+  let anchor_id = "library-add-pages" in
+  row ~key:"lib-add" ~main:`start ~padding_horizontal:4 ~margin_top:16
+    [ Ui_components.with_props
+        [ Ui_components.Prop.hover_foreground "hsl(var(--foreground))" ]
+        (Ui_components.button ~key:"lib-add-btn" ~accessibility_identifier:anchor_id
+           ~variant:`secondary ~size:`sm ~icon:(`app "plus") ~main:`start
+           ~foreground:"hsl(var(--muted-foreground))"
+           ~text:(I18n.t "library/add-existing-pages") ~style_class:"ui__button"
+           ~on_press:(fun _ ->
+             Option.iter (fun anchor ->
+               Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
+                 ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true
+                   ~padding:4 anchor (library_page_picker ~repo:(Runtime.repo ()) ~library_uuid))))
+               (Ui_services.dom_by_id anchor_id))
+           []) ]
 
 let empty_state () : t =
   column ~key:"empty" ~style_class:"page"
@@ -1222,6 +1282,9 @@ let title_row (m : Model.t) (page : Model.page) : t =
 (* reactive bodies mount a single node — display:contents keeps the segment
    transparent to .page-inner's grid so its children lay out like the
    direct rows the static build emitted *)
+let library_add_pages (page : Model.page) =
+  Option.to_list (Option.map library_add_pages_button page.page_uuid)
+
 let top_view (m : Model.t) : t =
   match m.route_page with
   | None -> Logseq_el.nothing
@@ -1232,7 +1295,7 @@ let top_view (m : Model.t) : t =
              (zoom_breadcrumbs page)
        | Model.Library ->
            box ~key:"ptl" ~display:`contents
-             [ title_row m page; library_add_pages_button ]
+             (title_row m page :: library_add_pages page)
        | _ ->
            if is_block_route page then
              (* cljs (when (and block? (not sidebar?)) breadcrumb) — a
@@ -1248,7 +1311,7 @@ let top_view (m : Model.t) : t =
                        blocks list inside .page-inner *)
                     Properties_area.bidi_area page ]
                 @
-                if page.page_is_library then [ library_add_pages_button ]
+                if page.page_is_library then library_add_pages page
                 else []))
 
 let top_key (p : Model.page option) =
