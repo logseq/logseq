@@ -5716,7 +5716,7 @@ let () =
             | converted, _ -> converted
         in
         let input =
-          if Atomic.get renderer_reload_pending then
+          if Atomic.get renderer_reload_pending || !quit_preparing then
             match input with
             | Some (Input.Move _ | Input.Button_down _ | Input.Button_up _
                    | Input.Wheel _ | Input.Wheel_mods _ | Input.Key_down _
