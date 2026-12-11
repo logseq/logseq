@@ -636,7 +636,109 @@ let edit_choice_view m choice ~close ~refresh =
       refresh ();
       Js.Promise.resolve ())
 
+type choice_scope_context =
+  { class_owner : bool
+  ; scope_ids : int list
+  ; tag_exclusion_ids : int list
+  ; owner_exclusion_ids : int list
+  }
+
+let empty_choice_scope_context (m : menu_ctx) =
+  { class_owner = m.owner_is_tag
+  ; scope_ids = (if m.owner_is_tag then Option.to_list m.owner_id else [])
+  ; tag_exclusion_ids = []
+  ; owner_exclusion_ids = []
+  }
+
+let choice_scope_ids choice =
+  match D.getf choice "logseq.property/choice-classes" with
+  | Some w -> List.filter_map D.entity_id_of (W.elems w)
+  | None -> []
+
+let choice_visible ctx choice =
+  let scoped_ids = choice_scope_ids choice in
+  let cid = D.entity_id_of choice in
+  let scope_ok =
+    scoped_ids = []
+    || List.exists (fun id -> List.mem id ctx.scope_ids) scoped_ids
+  in
+  let excluded =
+    match cid with
+    | Some id ->
+        scoped_ids = []
+        && (List.mem id ctx.tag_exclusion_ids
+            || List.mem id ctx.owner_exclusion_ids)
+    | None -> false
+  in
+  scope_ok && not excluded
+
+let hidden_excluded_choice ctx choice =
+  ctx.class_owner && choice_scope_ids choice = []
+  &&
+  match D.entity_id_of choice with
+  | Some id -> List.mem id ctx.owner_exclusion_ids
+  | None -> false
+
+let hidden_scoped_choice ctx choice =
+  ctx.class_owner && choice_scope_ids choice <> []
+  && not (choice_visible ctx choice)
+
+let ids_field entity key =
+  match D.getf entity key with
+  | Some w -> List.filter_map D.entity_id_of (W.elems w)
+  | None -> []
+
+let exclusion_ids entity =
+  ids_field entity "logseq.property/choice-exclusions"
+
+let fetch_choice_scope_context m context st =
+  if not m.has_owner || m.owner_uuid = "" then ()
+  else
+    ignore
+      (let* owner =
+         Runtime.invoke3 "thread-api/pull" (D.repo ())
+           (W.String
+              "[:block/uuid {:block/tags [:db/id {:logseq.property/choice-exclusions [:db/id]}]} {:logseq.property/choice-exclusions [:db/id]}]"
+           )
+           (D.uuid_ref m.owner_uuid)
+       in
+       if Ui_effect.alive context.Lui_ui.ui_scope then (
+         let owner = D.untag owner in
+         let tags =
+           match D.getf owner "block/tags" with
+           | Some w -> W.elems w
+           | None -> []
+         in
+         let tag_ids = List.filter_map D.entity_id_of tags in
+         let tag_exclusion_ids = List.concat_map exclusion_ids tags in
+         let owner_exclusion_ids =
+           if m.owner_is_tag then exclusion_ids owner else []
+         in
+         Runtime.signal_set st
+           { class_owner = m.owner_is_tag
+           ; scope_ids =
+               (if m.owner_is_tag then Option.to_list m.owner_id else [])
+               @ tag_ids
+           ; tag_exclusion_ids
+           ; owner_exclusion_ids
+           });
+       Js.Promise.resolve ())
+
 (* choices pane: scrollable list + add + per-choice edit *)
+let partition_choices ctx choices =
+  let visible = List.filter (choice_visible ctx) choices in
+  let hidden =
+    if ctx.class_owner then
+      List.filter (hidden_excluded_choice ctx) choices
+      @ List.filter (hidden_scoped_choice ctx) choices
+    else []
+  in
+  visible, hidden
+
+let displayed_choices ctx show_hidden choices =
+  let visible, hidden = partition_choices ctx choices in
+  visible @ if show_hidden then hidden else []
+
 let move_choice ~source ~target items =
   let is id item = D.entity_uuid_of item = Some id in
   match List.find_index (is source) items, List.find_index (is target) items with
@@ -655,6 +757,10 @@ let choices_pane_view m hover : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let choices_st : W.t list Signal.state = Signal.state sched (closed_values m) in
+  let scope_ctx_st =
+    Signal.state sched (empty_choice_scope_context m)
+  in
+  let show_hidden_st = Signal.state sched false in
   let refetch () =
     ignore
       (let* w = D.closed_values (W.Keyword (prop_ident m)) in
@@ -662,6 +768,7 @@ let choices_pane_view m hover : t =
        Js.Promise.resolve ())
   in
   refetch ();
+  fetch_choice_scope_context m context scope_ctx_st;
   let preview = Signal.state sched None in
   let saving_order = Signal.state sched false in
   incr submenu_dom_seq;
@@ -672,10 +779,15 @@ let choices_pane_view m hover : t =
     drag_cleanup := None
   in
   Signal.on_dispose context.ui_scope finish_drag;
+  let current_displayed_choices () =
+    let ctx = Runtime.signal_get scope_ctx_st in
+    displayed_choices ctx (Runtime.signal_get show_hidden_st)
+      (Runtime.signal_get choices_st)
+  in
   let drag source (detail : pointer_detail) =
     if detail.button = 0 && not (Runtime.signal_get saving_order) then (
       finish_drag ();
-      let initial = Runtime.signal_get choices_st in
+      let initial = current_displayed_choices () in
       let hit (event : Ui_services.ev) =
         (* The visible rows keep their slots as the preview changes. Resolve the
            target from the original choice occupying the slot under the pointer. *)
@@ -690,6 +802,7 @@ let choices_pane_view m hover : t =
       in
       let target = ref None in
       let active = ref false in
+      let saw_primary_move = ref false in
       let settle () =
         finish_drag ();
         hover.set_child None;
@@ -697,7 +810,8 @@ let choices_pane_view m hover : t =
       in
       let cancel () = settle () in
       let move (event : Ui_services.ev) =
-        if event.buttons land 1 = 0 then cancel ()
+        if event.buttons land 1 <> 0 then saw_primary_move := true;
+        if event.buttons land 1 = 0 && !saw_primary_move then cancel ()
         else if !active || Float.abs (event.y -. detail.y) >= 5. then (
           active := true;
           let next = hit event in
@@ -748,7 +862,7 @@ let choices_pane_view m hover : t =
   let default_choice_id = ref (Option.bind
     (D.getf (prop_entity m) "logseq.property/default-value") D.entity_id_of) in
   let refresh () = S.refresh_all (); refetch () in
-  let choice_children choice close =
+  let choice_children choice close ctx =
     let cid = D.entity_id_of choice in
     let scoped_ids =
       Option.fold ~none:[] ~some:(fun w -> List.filter_map D.entity_id_of (W.elems w))
@@ -756,6 +870,11 @@ let choices_pane_view m hover : t =
     in
     let owner_scoped = Option.fold ~none:false ~some:(fun id -> List.mem id scoped_ids) m.owner_id in
     let scoped_elsewhere = scoped_ids <> [] && not owner_scoped in
+    let owner_excluded =
+      match cid with
+      | Some id -> List.mem id ctx.owner_exclusion_ids
+      | None -> false
+    in
     (match prop_type m, scoped_elsewhere, prop_uuid m, cid with
        | ("default" | "number"), false, Some pu, Some cid ->
            let is_default = !default_choice_id = Some cid in
@@ -779,17 +898,31 @@ let choices_pane_view m hover : t =
        | _ -> [])
     @ (match m.owner_is_tag, m.owner_id, cid with
        | true, Some owner_id, Some cid ->
-           [ Ui_components.menu_item
-               ~text:(I18n.t1 "property/hide-for-tag" m.owner_title)
-               ~on_press:(fun _ ->
-                 ignore
-                   (D.set_block_property ~block_uuid:m.owner_uuid
-                      ~ident:"logseq.property/choice-exclusions"
-                      ~value:(W.Int cid));
-                 S.refresh_all ();
-                 close ())
-               []
-           ]
+           (if scoped_ids = [] then
+              [ Ui_components.menu_item
+                  ~text:(I18n.t1 "property/hide-for-tag" m.owner_title)
+                  ~checked:owner_excluded ~selection_placement:`leading
+                  ~on_press:(fun _ ->
+                    let write =
+                      if owner_excluded then
+                        D.delete_property_value ~block_uuid:m.owner_uuid
+                          ~ident:"logseq.property/choice-exclusions"
+                          ~value:(W.Int cid)
+                      else
+                        D.set_block_property ~block_uuid:m.owner_uuid
+                          ~ident:"logseq.property/choice-exclusions"
+                          ~value:(W.Int cid)
+                    in
+                    ignore
+                      (let* result = write in
+                       Outliner_ops.check_loader_result result;
+                       fetch_choice_scope_context m context scope_ctx_st;
+                       close ();
+                       refresh ();
+                       Js.Promise.resolve ()))
+                  []
+              ]
+            else [])
            @ (if owner_scoped then
                 [ Ui_components.menu_item
                     ~text:
@@ -873,7 +1006,7 @@ let choices_pane_view m hover : t =
                           Js.Promise.resolve ())) [] ] ])
         (Signal.value candidates))
   in
-  let choice_row choice =
+  let choice_row choice ctx =
     Lui_elements.scoped (fun context ->
       let icon = Signal.state context.ui_scheduler (Node_icon.own choice) in
       let change_icon icon =
@@ -884,7 +1017,7 @@ let choices_pane_view m hover : t =
       in
       let uuid = Option.get (D.entity_uuid_of choice) in
       row ~gap:0 ~cross:`center ~data_attrs:["data-choice-id", uuid; "data-choice-list", list_id]
-        [ Ui_components.icon_button ~icon:(`app "grip-vertical") ~variant:`ghost ~size:`sm
+        [ Ui_components.icon_button ~icon:(`app "grip-vertical") ~variant:`ghost ~size:`sm ~width:28
             ~label:(I18n.t "property/drag-to-reorder") ~on_pointer_down:(drag uuid)
             ~disabled:(Ui_services.env_publishing ()) []
         ; icon_control ~on_chosen:change_icon hover ~label:(I18n.t "property/set-icon") icon
@@ -896,16 +1029,40 @@ let choices_pane_view m hover : t =
             (fun toggle ->
               Ui_components.icon_button ~icon:(`app "dots") ~variant:`ghost ~size:`sm
                 ~label:(I18n.t "property/more-settings") ~on_press:(fun _ -> toggle ()) [])
-            (fun close -> column ~gap:0 (choice_children choice close)) ])
+            (fun close -> column ~gap:0 (choice_children choice close ctx)) ])
   in
   column ~gap:0
-    [ scroll ~max_height:240
+    [ reactive
+        (fun choices ctx show_hidden ->
+          let _, hidden = partition_choices ctx choices in
+          if ctx.class_owner && hidden <> [] then
+            row ~main:`start
+              [ Ui_components.button ~variant:`ghost ~size:`sm
+                  ~text_alignment:`start
+                  ~text:
+                    (if show_hidden then I18n.t "property/hide-hidden-choices"
+                     else I18n.t "property/show-hidden-choices")
+                  ~on_press:(fun _ ->
+                    Runtime.signal_set show_hidden_st (not show_hidden))
+                  [] ]
+          else column [])
+        (Signal.value choices_st) (Signal.value scope_ctx_st)
+        (Signal.value show_hidden_st)
+    ; scroll ~max_height:240
         [ column ~key:"choices"
-            [ keyed ~source:(reactive (fun choices preview -> Option.value preview ~default:choices)
-                (Signal.value choices_st) (Signal.value preview))
+            [ keyed
+                ~source:(reactive
+                  (fun choices ctx show_hidden preview ->
+                    match preview with
+                    | Some order -> order
+                    | None -> displayed_choices ctx show_hidden choices)
+                  (Signal.value choices_st) (Signal.value scope_ctx_st)
+                  (Signal.value show_hidden_st) (Signal.value preview))
                 ~key:(fun c -> Option.value (D.entity_uuid_of c) ~default:(D.ref_title c))
                 ~cmp:String.compare
-                ~mount:(fun choice -> reactive choice_row choice) ] ]
+                ~mount:(fun choice ->
+                  reactive (fun choice ctx -> choice_row choice ctx) choice
+                    (Signal.value scope_ctx_st)) ] ]
     ; nested_popup hover ~role:`dialog ~width:260
         (fun toggle -> Ui_components.menu_item ~icon:(`app "plus")
           ~disabled:(Ui_services.env_publishing ()) ~text:(I18n.t "property/add-choice")
