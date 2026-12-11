@@ -696,7 +696,7 @@ let value_edit_view d prop : t =
          Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
     else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
       let initial, on_search =
-        V.node_items_source ~block:(D.uuid_ref d.d_target.uuid)
+        V.node_items_source ~opening_block:None ~block:(D.uuid_ref d.d_target.uuid)
           ~block_uuid:d.d_target.uuid ~prop
           ~on_pick
       in

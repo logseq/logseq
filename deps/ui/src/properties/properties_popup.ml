@@ -123,10 +123,10 @@ let measure_anchor ~is_current (anchor : Ui_services.el) f =
   in
   go 4
 
-let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) ?anchor_offset
+let open_from_anchor ?key ?(keep_anchor = false) ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) ?anchor_offset
     ?anchor_alignment_offset ?(anchor_alignment = `start) ?fill_available ?modal ~right
     (anchor : Ui_services.el) content =
-  let key = next_key () in
+  let key = match key with Some key -> key | None -> next_key () in
   incr S.overlay_generation;
   let generation = !S.overlay_generation in
   let anchor_target =
@@ -152,7 +152,7 @@ let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) 
           (* Keep snapshot placement while including portaled controls in
              the modal scope of the element that opened them. *)
           let owner =
-            if Option.is_some (anchor.Ui_services.closest "[data-dismiss-on-backdrop]")
+            if keep_anchor || Option.is_some (anchor.Ui_services.closest "[data-dismiss-on-backdrop]")
             then anchor_target else None
           in
           Some (Rect {x; y; width = w; height = h}), owner
@@ -169,9 +169,9 @@ let open_from_anchor ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) 
         ~anchor_alignment_offset ~right ~x ~y content);
   key
 
-let open_anchored ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
+let open_anchored ?key ?keep_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
     ?anchor_alignment ?fill_available ?modal anchor content =
-  open_from_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
+  open_from_anchor ?key ?keep_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
     ?anchor_alignment ?fill_available ?modal
     ~right:false anchor content
 

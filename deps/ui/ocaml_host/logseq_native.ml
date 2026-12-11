@@ -2092,6 +2092,14 @@ let () =
         else if Lui_paint.popup_kind kind then false
         else clipped_before_scroll parent
   in
+  let retained_scroll = ref None in
+  let rec retain_scroll_position store id =
+    match Lui_store.parent store id with
+    | Some parent when Ui.scrollable store parent && Ui.scroll_offset ui parent > 0. ->
+        retained_scroll := Some (parent, Lui_store.layout_rev store)
+    | Some parent -> retain_scroll_position store parent
+    | None -> ()
+  in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
@@ -2110,7 +2118,21 @@ let () =
            | None -> Some y)
       | _ -> Some y
     in
-    Option.iter (Ui.set_scroll_cap ui id) cap_y;
+    Option.iter (fun cap ->
+      let cap = match !retained_scroll with
+        | Some (scroll, before) when id = scroll ->
+            (* A fold near the bottom must not pull the viewport up to
+               the new end. The extra range shrinks as the user scrolls
+               back and disappears once the content covers the offset. *)
+            let offset = Ui.scroll_offset ui id in
+            if offset > cap +. 0.5 then offset
+            else begin
+              if Lui_store.layout_rev (store_of ()) <> before || offset = 0. then
+                retained_scroll := None;
+              cap
+            end
+        | _ -> cap in
+      Ui.set_scroll_cap ui id cap) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -3629,6 +3651,10 @@ let () =
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
       in
       let node = Lui_protocol.event_node ev in
+      (match ev with
+       | Press _ when Lui_query.data_attr store node "data-retain-scroll-position" = Some "true" ->
+           retain_scroll_position store node
+       | _ -> ());
       (match Lui_store.string_prop store node "style-class" with
        | Some c -> dbg "dispatch %s node=%d class=%s" name node c
        | None -> dbg "dispatch %s node=%d" name node);

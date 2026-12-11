@@ -147,6 +147,11 @@ let close_all_view_overlays () =
   | Some s -> Runtime.signal_set s []
   | None -> ()
 
+let view_overlay_open_key key =
+  Option.fold ~none:false ~some:(fun overlays ->
+    List.exists (fun overlay -> overlay.vo_key = key) (Runtime.signal_get overlays))
+    !view_overlays_state
+
 let view_overlay_open () =
   match !view_overlays_state with
   | Some s -> Runtime.signal_get s <> []

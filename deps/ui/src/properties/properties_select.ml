@@ -237,19 +237,15 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                            in
                            let checkbox =
                            Ui_components.with_props
-                             ([Ui_components.Prop.hover_background highlight_background;
-                               Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
-                              @ if node_picker then
-                                  [Ui_components.Prop.padding_top
-                                     (if it.it_has_header then 10 else 6)]
-                                else [])
+                             [Ui_components.Prop.hover_background highlight_background;
+                              Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
                              (Ui_components.checkbox ~key:(item_key index)
                                ?gap:(if node_picker then Some 4 else None)
                                ?main:(if node_picker then Some `start else None)
                                ~height:row_height
                                ~min_height:row_height
-                               ~padding_horizontal:8
-                               ~padding_vertical:(if node_picker then 6 else 4)
+                               ~padding_horizontal:(if node_picker then 0 else 8)
+                               ~padding_vertical:4
                                ~corner_radius:4
                                ~grow:1.0 ~label:title ~text:title
                                ~background:(reactive (fun state ->

@@ -171,6 +171,8 @@
 (rule
  (copy ../src/graphs/rtc_flows.ml rtc_flows.ml))
 (rule
+ (copy ../src/graphs/rtc_indicator.ml rtc_indicator.ml))
+(rule
  (copy ../src/graphs/rtc_ops.ml rtc_ops.ml))
 (rule
  (copy ../src/graphs/zip.ml zip.ml))

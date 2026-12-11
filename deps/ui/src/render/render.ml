@@ -522,33 +522,58 @@ let table_sep_row cells =
          && String.contains c '-')
        cells
 
+let markdown_table ~self ?query_function header groups : t =
+  let wrapper_class =
+    "table-wrapper classic-table force-visible-scrollbar markdown-table" in
+  let parse = Render_inline.parse ~self ?query_function in
+  Lui_elements.scoped (fun context ->
+    if Lui_ui.host context = Lui_protocol.GenericHost then begin
+      let rows = Option.to_list header @ List.concat groups in
+      let count = List.fold_left (fun n cells -> max n (List.length cells)) 0 rows in
+      (* Share the column sizes across all rows. Short token columns leave
+         the remaining width to cells that need to wrap prose. *)
+      let widths = Array.make count (Some 0) in
+      List.iter (List.iteri (fun index cell ->
+        widths.(index) <- Option.bind widths.(index) (fun longest ->
+          if String.length cell <= 8 &&
+             String.for_all (function
+               | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' | '-' | '.' -> true
+               | _ -> false) cell
+          then Some (max longest (String.length cell))
+          else None))) rows;
+      let row_el ~heading cells =
+        let cells = Array.of_list cells in
+        row ~cross:`stretch ~min_width:0
+          (Array.to_list (Array.mapi (fun index width ->
+             let cell = if index < Array.length cells then cells.(index) else "" in
+             let width, grow, white_space = match width with
+               | Some n -> (max 36 (14 + n * 9), 0., `nowrap)
+               | None -> (0, 1., `normal) in
+             column ~width ~grow ~shrink:0. ~min_width:0 ~padding:6
+               ~border_width:1 ~border_color:"var(--ls-border-color)"
+               ?background:(if heading then Some
+                 "var(--lx-gray-03, var(--ls-tertiary-background-color))" else None)
+               [paragraph ~style_class:"markdown-table-cell-text" ~margin:0
+                  ~min_width:0 ~white_space (parse cell)])
+             widths))
+      in
+      column ~style_class:wrapper_class ~container_relative_frame:`horizontal
+        ~cross:`stretch ~min_width:0
+        (Option.fold ~none:[] ~some:(fun cells -> [row_el ~heading:true cells]) header
+         @ List.concat_map (List.map (row_el ~heading:false)) groups)
+    end else
+      let row_el tag cells =
+        D.el ~tag:"tr" (List.map (fun cell ->
+          D.el ~tag ~attrs:[("scope", "col")] (parse cell)) cells) in
+      D.el ~tag:"div" ~style_class:wrapper_class
+        [D.el ~tag:"table"
+           ~attrs:[("border", "2"); ("cellspacing", "0"); ("cellpadding", "6");
+                   ("rules", "groups"); ("frame", "hsides")]
+           (Option.fold ~none:[] ~some:(fun cells ->
+              [D.el ~tag:"thead" [row_el "th" cells]]) header
+            @ List.map (fun group -> D.el ~tag:"tbody" (List.map (row_el "td") group)) groups)])
+
 let table_el ~self lines : t =
-  let cell_el tag cell =
-    (* cljs tr: every cell carries scope=col + .org-left; contents are
-       map-inline parsed. data-style is the native backend's inline-style
-       channel (the web DOM ignores the attribute): the lui-core.css
-       .classic-table cell border/padding + header fill are stylesheet
-       rules the native renderer cannot see *)
-    D.el ~tag
-      ~attrs:
-        [ ("scope", "col")
-        ; ("data-cell-flow", "inline")
-        ; ( "data-style"
-          , "border:1px solid var(--ls-border-color);padding:6px;\
-             min-width:0;flex:1"
-            ^ (if tag = "th" then
-                 ";background:var(--lx-gray-03,\
-                  var(--ls-tertiary-background-color));\
-                  white-space:nowrap"
-               else "") )
-        ]
-      (Render_inline.parse ~self cell)
-  in
-  let row_el tag cells =
-    D.el ~tag:"tr"
-      ~attrs:[ ("data-style", "display:flex;flex-direction:row;width:100%") ]
-      (List.map (cell_el tag) cells)
-  in
   let rows = List.map table_cells lines in
   let header, body =
     match rows with
@@ -564,22 +589,7 @@ let table_el ~self lines : t =
       ([], []) body
   in
   let groups = List.rev (List.rev cur :: groups) in
-  D.el ~tag:"div"
-    ~style_class:
-      "table-wrapper classic-table force-visible-scrollbar markdown-table"
-    [ D.el ~tag:"table"
-        ~attrs:
-          [ ("border", "2"); ("cellspacing", "0")
-          ; ("cellpadding", "6"); ("rules", "groups")
-          ; ("frame", "hsides") ]
-        ((match header with
-          | Some cells ->
-              [ D.el ~tag:"thead" [ row_el "th" cells ] ]
-          | None -> [])
-         @ List.map
-             (fun g ->
-               D.el ~tag:"tbody" (List.map (row_el "td") g))
-             groups) ]
+  markdown_table ~self header groups
 
 (* split a multi-line title into mldoc-level segments — Quote (> ),
    Table (| ) and plain paragraphs — rendered as siblings like cljs
@@ -768,56 +778,9 @@ let table_parts s =
   | _ -> None
 
 let table_el ~self ?query_function (header, rows) : t =
-  let cell tag c =
-    (* data-style: native inline-style channel — cell border/padding +
-       header fill live in lui-core.css rules the native renderer
-       cannot see *)
-    D.el ~tag
-      ~attrs:
-        [ ("scope", "col")
-        ; ("data-cell-flow", "inline")
-        ; ( "data-style"
-          , "border:1px solid var(--ls-border-color);padding:6px;\
-             min-width:0;flex:1"
-            ^ (if tag = "th" then
-                 ";background:var(--lx-gray-03,\
-                  var(--ls-tertiary-background-color));\
-                  white-space:nowrap"
-               else "") )
-        ]
-      (Render_inline.parse ~self ?query_function c)
-  in
-  D.el ~key:("tbody-" ^ self) ~tag:"div" ~style_class:"block-body"
-    [ D.el ~tag:"div"
-        ~style_class:
-          "table-wrapper classic-table force-visible-scrollbar markdown-table"
-        [ D.el ~tag:"table"
-            ~attrs:
-              [ ("border", "2"); ("cellspacing", "0"); ("cellpadding", "6")
-              ; ("rules", "groups"); ("frame", "hsides")
-              ; ("data-style", "width:98%") ]
-            [ D.el ~tag:"colgroup"
-                (List.map
-                   (fun _ -> D.el ~tag:"col" [])
-                   header)
-            ; D.el ~tag:"thead"
-                [ D.el ~tag:"tr"
-                    ~attrs:
-                      [ ( "data-style"
-                        , "display:flex;flex-direction:row;width:100%" )
-                      ]
-                    (List.map (cell "th") header) ]
-            ; D.el ~tag:"tbody"
-                (List.map
-                   (fun r ->
-                     D.el ~tag:"tr"
-                       ~attrs:
-                         [ ( "data-style"
-                           , "display:flex;flex-direction:row;width:100%"
-                           )
-                         ]
-                       (List.map (cell "td") r))
-                   rows) ] ] ]
+  column ~key:("tbody-" ^ self) ~style_class:"block-body"
+    ~grow:1. ~min_width:0 ~cross:`stretch
+    [markdown_table ~self ?query_function (Some header) [rows]]
 
 let horizontal_rule s =
   let s = String.trim s in
@@ -868,7 +831,7 @@ let title_outer_kind (b : Model.block) =
         let s = b.Model.block_title in
         if src_block s <> None || src_eval_parts s <> None then
           Some `flex
-        else if quote_body s <> None || horizontal_rule s
+        else if quote_body s <> None || horizontal_rule s || table_parts s <> None
              || snd (Str_util.footnote_parts s) <> [] then Some `block
         else Some `inline
 

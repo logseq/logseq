@@ -1261,7 +1261,7 @@ let can_split_optimistically uuid =
   | Some e, Some b when e.S.uuid = uuid ->
       String.trim e.S.buffer <> "" ||
       (let parent = lazy (S.find_parent uuid) in
-       not (drop_own_order_list uuid b e.S.buffer parent)
+       not (ordered_block b || drop_own_order_list uuid b e.S.buffer parent)
        && match Lazy.force parent with
        | Some (Some parent, idx) -> idx <> List.length parent.Model.block_children - 1
        | _ -> true)
@@ -1283,7 +1283,8 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if drop_own_order_list uuid b buf parent then (
+      if ordered_block b && String.trim buf = "" then exit_edit ~select:false
+      else if drop_own_order_list uuid b buf parent then (
         let remove = Ops.remove_block_property uuid "logseq.property/order-list-type" in
         let apply =
           if buffer_needs_save uuid buf then Ops.apply_parsed_and_refresh ~rest:[remove] [uuid, buf]
@@ -1357,7 +1358,7 @@ let split_at_cursor uuid =
               staged := true;
               set_editor S.set_silent
             end) (fun p ->
-            Model.split_insert ~above p ~uuid:insert_target
+            Model.split_insert ~above ~inherit_order_list:true p ~uuid:insert_target
               ~before:(if insert_target = uuid then before else
                 (Option.get (S.find insert_target)).Model.block_title)
               ~new_block:

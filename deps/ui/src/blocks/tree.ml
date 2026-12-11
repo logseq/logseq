@@ -172,11 +172,19 @@ let node_icon ~(library : bool) (b : Model.block) : Model.icon option =
       ~fallback:(if has_default then Some (Node_icon.tabler "file") else None)
   else None
 
-let number_width = 32
 let list_icon_width = 18
 
+let order_marker (b : Model.block) =
+  match b.block_order_marker, b.block_order_index with
+  | Some marker, _ -> marker ^ "."
+  | None, Some index -> string_of_int index ^ "."
+  | None, None -> ""
+
+let number_width b = max 22 (String.length (order_marker b) * 9 + 4)
+
 let bullet_size ~library (b : Model.block) =
-  if b.block_order_list = Some "number" then number_width + list_icon_width
+  if b.block_order_list = Some "number" then
+    number_width b + (if node_icon ~library b = None then 0 else list_icon_width)
   else if node_icon ~library b = None then 16
   else match block_heading_lvl b with
     | Some 1 -> 28 | Some 2 -> 24 | Some 3 -> 20
@@ -187,8 +195,10 @@ let children_indent = 30
 let collapse_control_width = 22
 
 let guide_offset ~library b =
-  collapse_control_width + bullet_size ~library b / 2 - children_indent
-  - (if b.Model.block_order_list = Some "number" then 3 else 0)
+  let center =
+    if b.Model.block_order_list = Some "number" then number_width b / 2 - 3
+    else bullet_size ~library b / 2 in
+  collapse_control_width + center - children_indent
 
 let native_collapse_rail_props =
   [ Ui_components.Prop.cursor `pointer
@@ -494,7 +504,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
         [ arrow ]
   in
   let control_size = bullet_size ~library b in
-  let bullet_height = if order_list then 16 else control_size in
+  let bullet_height = if order_list then 24 else control_size in
   let accessible_preview_bullet =
     scope = "preview" && Ui_services.env_native_block_controls ()
     && Ui_services.env_is_mac () in
@@ -603,15 +613,15 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain ?
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
                         editing)
                    (if order_list then
-                      let marker = match b.Model.block_order_marker, b.Model.block_order_index with
-                        | Some marker, _ -> marker
-                        | None, Some index -> string_of_int index
-                        | None, None -> "" in
-                      [ row ~width:list_icon_width ~main:`center
-                          (match node_icon ~library b with
-                           | Some icon -> [icon_el uuid icon] | None -> []);
-                        row ~width:number_width ~main:`end_
-                          [label ~key:("ol-" ^ uuid) ~value:(if marker = "" then "" else marker ^ ".") []] ]
+                      [ text ~key:("ol-" ^ uuid) ~value:(order_marker b)
+                          ~width:(number_width b) ~text_alignment:`center
+                          ~line_height:"24px" ~white_space:`nowrap
+                          ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))" [] ]
+                      @ (match node_icon ~library b with
+                         | Some icon ->
+                             [row ~width:list_icon_width ~main:`center ~cross:`center
+                                [icon_el uuid icon]]
+                         | None -> [])
                     else [ (match node_icon ~library b with
                       | Some icon -> icon_el uuid icon
                       | None

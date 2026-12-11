@@ -80,11 +80,12 @@ let rec settle (h : host) n : unit Js.Promise.t =
 
 let rec block_w (b : Model.block) : W.t =
   W.Map
-    [ W.Keyword "block/uuid", W.Uuid (Option.get b.Model.block_uuid)
+    ([ W.Keyword "block/uuid", W.Uuid (Option.get b.Model.block_uuid)
     ; W.Keyword "block/title", W.String b.Model.block_title
     ; W.Keyword "block/children",
       W.List (List.map block_w b.Model.block_children)
-    ]
+    ] @ Option.to_list (Option.map (fun order_type ->
+      W.Keyword "logseq.property/order-list-type", W.String order_type) b.block_order_list))
 
 let page_w (p : Model.page) : W.t =
   W.List (List.map block_w p.Model.page_blocks)
@@ -1181,6 +1182,30 @@ let test_enter_split (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_fast_numbered_enter (h : host) =
+  let* () = settle h 40 in
+  let item uuid title index =
+    { (Test_check.block uuid title) with
+      Model.block_order_list = Some "number"; block_order_index = Some index } in
+  stage_page h [item "numbered-start" "test" 1; item "numbered-following" "next" 2];
+  set_editing ~uuid:"numbered-start" ~buffer:"test" ~caret:4 ~base:"test";
+  install_worker ~repo:h.repo h;
+  let enter uuid = Editor_keys.apply_input uuid (EI.Key (EM.key_ev "Enter", false)) in
+  let numbers () = List.map (fun b -> b.Model.block_order_index)
+      (Option.get !Runtime.current_page).Model.page_blocks in
+  enter "numbered-start";
+  let inserted = (editing_now ()).S.uuid in
+  check "Enter publishes the inserted marker and shifted siblings together"
+    (numbers () = [Some 1; Some 2; Some 3] && current_titles () = ["test"; ""; "next"]);
+  enter "numbered-start";
+  let* () = settle h 40 in
+  check "Rapid second Enter ends editing on the same numbered item"
+    (S.editing () = None && numbers () = [Some 1; Some 2; Some 3]
+     && Option.is_some (S.find inserted) && current_titles () = ["test"; ""; "next"]
+     && List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_fast_enter_backspace_empty_new_block (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "abcd" ];
@@ -1302,10 +1327,9 @@ let test_master_boundary_parity (h : host) =
     ~uuid:"ordered-last" ~buffer:"" ~caret:0;
   key "ordered-last" "Enter";
   let* () = settle h 40 in
-  check "Enter removes the standalone number before considering outdent"
-    (op_names () = ["remove-block-property"]
-     && (editing_now ()).S.uuid = "ordered-last"
-     && (editing_now ()).S.model.EM.caret = 0);
+  check "Enter ends editing on the empty numbered item before considering outdent"
+    (op_names () = [] && S.editing () = None
+     && (Option.get (S.find "ordered-last")).Model.block_order_list = Some "number");
   let lettered = {(Test_check.block "lettered-root" "") with
     Model.block_order_list = Some "letter"} in
   stage [lettered] ~uuid:"lettered-root" ~buffer:"" ~caret:0;
@@ -4297,6 +4321,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in

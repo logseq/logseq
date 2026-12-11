@@ -53,15 +53,10 @@ let query_block_ent uuid : W.t =
     ; kw "logseq.property.view/type", kw
         (if flag_view uuid "query-list" then "logseq.property.view/type.list"
          else "logseq.property.view/type.table")
-    ; kw "logseq.property/query", W.Map [ kw "block/uuid", W.Uuid vbu ]
-    ; ( kw "block/children"
-      , W.Array
-          [ W.Map
-              [ kw "block/uuid", W.Uuid vbu
-              ; kw "block/title"
-              , W.String
-                  (Option.value (Hashtbl.find_opt query_src uuid)
-                     ~default:"") ] ] ) ]
+    ; kw "logseq.property/query",
+        W.Map [kw "block/uuid", W.Uuid vbu;
+               kw "block/title", W.String
+                 (Option.value (Hashtbl.find_opt query_src uuid) ~default:"")] ]
 
 let view_ent uuid title ty : W.t =
   let extra =
@@ -220,6 +215,7 @@ let slot_value (rk : W.t) : W.t option =
           kw "properties",W.Array [kw "block/title"]])
   | W.Array (W.Keyword "view-data" :: W.Uuid vu :: _) ->
       Some (view_data_value vu)
+  | W.Array [W.Keyword "block-ref-count"; W.Uuid _] -> Some (W.Int 0)
   | W.Array (W.Keyword "query" :: spec :: _) -> Some (query_value spec)
   | _ -> None
 
@@ -265,6 +261,10 @@ let scripted_response (name : string) (args : W.t list) : W.t =
   | "thread-api/get-file-content" -> W.String "{}"
   | "thread-api/pull-many" when List.nth_opt args 1=Some (W.String "[:db/id]") ->
       W.Array (W.elems (List.nth args 2) |> List.map (fun _ -> W.Map [kw "db/id",W.Int 99]))
+  | "thread-api/pull-many" when List.nth_opt args 1 = Some (W.String Views_query.query_block_selector) ->
+      W.Array (List.filter_map (function
+        | W.Array [W.Keyword "block/uuid"; W.Uuid uuid] -> Some (ent_for uuid)
+        | _ -> None) (W.elems (List.nth args 2)))
   | "thread-api/get-view-data" ->
       let rows = Option.value (Hashtbl.find_opt query_rows "") ~default:[] in
       W.Map [kw "count",W.Int (List.length rows);kw "rows",W.Array (List.map (fun u -> W.Uuid u) rows)]

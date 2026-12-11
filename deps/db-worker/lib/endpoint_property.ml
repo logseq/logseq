@@ -290,6 +290,47 @@ let () =
   Dispatcher.register "thread-api/get-property-closed-values"
     get_property_closed_values
 
+(* Reorder among a property's choices, without moving the value block or
+   modifying its assignments. Compute the key from the current database order. *)
+let reorder_property_closed_value args =
+  let repo = repo_arg args in
+  let conn = Endpoint_transaction.require_conn repo in
+  let db = Datascript.db conn in
+  match args with
+  | [_; property_ref; Wire.Uuid source; Wire.Uuid target; Wire.Bool after] ->
+      let property = Option.get (entity_of_arg db property_ref) in
+      let choices = Outliner_property.closed_values_of property in
+      let uuid choice = Ldb.uuid_value choice "block/uuid" in
+      let source = List.find_opt (fun choice -> uuid choice = Some source) choices in
+      let target = List.find_opt (fun choice -> uuid choice = Some target) choices in
+      (match source, target with
+       | Some source, Some target when source.id <> target.id ->
+           let rec neighbors previous = function
+             | [] -> assert false
+             | (choice : entity) :: next when choice.id = target.id ->
+                 if after then Some choice, List.nth_opt next 0 else previous, Some choice
+             | choice :: next -> neighbors (Some choice) next
+           in
+           let remaining = List.filter (fun (choice : entity) -> choice.id <> source.id) choices in
+           let left, right = neighbors None remaining in
+           let order = Db_order.gen_key
+               (Option.bind left Db_order.order_of) (Option.bind right Db_order.order_of) in
+           let tx =
+             [ Wire.Map [Wire.Keyword "db/id", Wire.Int source.id;
+                         Wire.Keyword "block/order", Wire.String order]
+             ; Outliner_blocks.block_with_updated_at
+                 (Wire.Map [Wire.Keyword "db/id", Wire.Int property.id]) ]
+           in
+           Worker_state.set_db_latest_tx_time repo;
+           ignore (Db_transact.transact conn tx ["outliner-op", Keyword "save-block"])
+       | _ -> ());
+      let db = Datascript.db conn in
+      pure (property_closed_values db (Option.get (Ldb.ent_of_id db property.id)))
+  | _ -> invalid_arg "Expected a property, two choice UUIDs and a drop direction"
+
+let () =
+  Dispatcher.register "thread-api/reorder-property-closed-value" reorder_property_closed_value
+
 (* get-property-values option decode *)
 let get_property_values_of_option db (property_ident : string) (option : Wire.t)
     : Wire.t =

@@ -452,6 +452,14 @@ let image_extension ext =
     [ "gif"; "svg"; "jpeg"; "jpe"; "jfif"; "ico"; "png"; "jpg"; "bmp"; "webp"; "avif";
       "cr2"; "jxl"; "heic"; "heif" ]
 
+let image_block_dimensions (b : Model.block) =
+  let natural_width = Option.value b.block_asset_width ~default:250 in
+  let width = max 1 (Option.value b.block_asset_resize ~default:(min 250 natural_width)) in
+  let height = match b.block_asset_width, b.block_asset_height with
+    | Some w, Some h when w > 0 && h > 0 -> width * h / w
+    | _ -> width * 3 / 4 in
+  width, max 1 height
+
 type asset_measurement =
   { measure_node : int
   ; measure_uuid : string
@@ -1562,7 +1570,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
              open_image_lightbox ~numbering:`From_clicked
                ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
-           let img_width = b.Model.block_asset_resize in
+           let width, height = image_block_dimensions b in
            Ui_parts.pressable
              ~on_press:(fun _ -> open_ ())
              (Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
@@ -1575,11 +1583,10 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                       Lui_elements.mount context ?parent
                         (Lui_elements.image ~url:source
                            ~accessibility_identifier:("asset-img-" ^ uuid)
-                           ~alt:file ?width:img_width
-                           ~max_width:(Option.value img_width ~default:250) [])
+                           ~alt:file ~width ~height [])
                     in
                     (match b.Model.block_asset_width, b.Model.block_asset_height with
-                     | None, None ->
+                     | None, _ | _, None ->
                          register_asset_measurement node uuid source;
                          Signal.on_dispose context.Lui_ui.ui_scope
                            (fun () -> finish_asset_measurement node)
@@ -1627,8 +1634,12 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
             (fun ready ->
               if ready then content
               else
-                Lui_elements.text
-                  ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [])
+                let message = Lui_elements.text
+                    ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [] in
+                if image_extension ext then
+                  let width, height = image_block_dimensions b in
+                  Lui_elements.box ~width ~height [message]
+                else message)
             (Signal.value ready))
   | _ -> content
 

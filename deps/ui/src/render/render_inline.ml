@@ -490,6 +490,8 @@ let external_link ?(label = "") href label_els =
           emit_json phase rect
     in
     link ~url:href ~target:`blank
+      ?foreground:(if local then None else
+        Some "var(--lx-accent-11, var(--ls-link-text-color))")
       ?icon:(if local then Some (`app "file") else None)
       ?on_press:(if local && Daemon_client.is_electron ()
         then Some (fun _ -> Ui_services.env_open_url href) else None)
@@ -565,8 +567,10 @@ let image_el ~src ~alt ~width ~height =
            (row ~corner_radius:4 ~cross:`start
               [D.el ~tag:"img"
                  ~attrs:
-                   [ ("src", src); ("alt", alt); ("loading", "lazy")
-                   ; ("referrerpolicy", "no-referrer") ]
+                   ([ ("src", src); ("alt", alt); ("loading", "lazy")
+                    ; ("referrerpolicy", "no-referrer") ]
+                    @ Option.to_list (Option.map (fun w -> "width", string_of_int w) width)
+                    @ Option.to_list (Option.map (fun h -> "height", string_of_int h) height))
                  []]) ]))
 
 (* cljs asset-link pdf branch: a ![alt](x.pdf) embed renders

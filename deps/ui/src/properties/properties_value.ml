@@ -331,14 +331,14 @@ let reference_keys value =
    get-property-node-selector-data, filtering re-queries the worker via
    search-blocks (cljs property-value-select-node). on_pick gets the
    chosen entity's db/id. *)
-let node_items_source ~block ~block_uuid ~prop ~on_pick =
+let node_items_source ~opening_block ~block ~block_uuid ~prop ~on_pick =
   let choice_value row = Option.value (D.getf row "value") ~default:row in
   let to_item v =
     let value = choice_value v in
     match D.entity_id_of value with
     | Some id ->
         let title = Option.value (D.gets v "label") ~default:(D.ref_title value) in
-        Some (Sel.item ~key:("entity-" ^ string_of_int id) ~has_header:true
+        Some (Sel.item ~key:("entity-" ^ string_of_int id)
           title (fun () -> on_pick id))
     | None -> None
   in
@@ -429,7 +429,9 @@ let node_items_source ~block ~block_uuid ~prop ~on_pick =
     match property_id with
     | Some _ ->
         let* data = selector_data in
-        let* current = D.entity_by_uuid block_uuid in
+        let* current = match opening_block with
+          | Some request -> request
+          | None -> D.entity_by_uuid block_uuid in
         let current = D.untag current in
         let property_ident = Option.value (D.getk prop "db/ident") ~default:"" in
         let* selected_keys =
@@ -1753,7 +1755,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
 (* node/page/class/asset: ref chips + picker button *)
 let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
- Lui_elements.scoped (fun _ ->
+ Lui_elements.scoped (fun context ->
   let ident = D.row_ident row |> Option.value ~default:"" in
   let many = D.row_many row in
   let plain = not table_view && List.mem (D.row_type row) ["node";"page";"class";"property"] in
@@ -1765,88 +1767,97 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
       (D.value_elems (D.row_value row))))
     else row in
   let anchor_id = "property-node-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
+  let key = "node-picker:" ^ anchor_id in
+  let pending = ref None in
   let activate () =
-    open_value_picker ~presentation:Sel.Node_picker anchor_id
-           ~freeze_anchor:(table_view && many)
-           (fun ~alive ~close -> Lui_elements.scoped (fun context' ->
-           let selected = Signal.state context'.Lui_ui.ui_scheduler [] in
+    if S.view_overlay_open_key key then S.remove_view_overlay key
+    else match !pending with
+    | Some _ -> pending := None
+    | None ->
+        let anchor = Ui_services.dom_by_id anchor_id in
+        let request = Some (ref ()) in
+        pending := request;
+        let origin = Runtime.repo (), Runtime.route () in
+        incr S.overlay_generation;
+        let generation = !S.overlay_generation in
+        let current () =
+          Ui_effect.alive context.ui_scope && !pending == request
+          && origin = (Runtime.repo (), Runtime.route ())
+          && generation = !S.overlay_generation in
+        ignore (
+          (let on_pick = ref ignore in
            let opening_block = D.entity_by_uuid ctx.block_uuid in
-           let block = D.uuid_ref ctx.block_uuid in
            let prop = D.row_prop row in
-           let on_pick id =
-             ignore (let* opened_block = opening_block in
-               let* block = D.entity_by_uuid ctx.block_uuid in
-               let current = Option.value (D.getf (D.untag block) ident) ~default:W.Nil in
-               let* keys = reference_keys current in
-               let key = "entity-" ^ string_of_int id in
-               let remove = many && List.mem key keys in
-               let* _ = if remove then
-                 D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Int id)
-                 else select_reference ctx row id in
-               if alive () then
-                 Runtime.signal_set selected (if remove then List.filter ((<>) key) keys
-                   else if many then key :: keys else [key]);
-               (* Dismiss before the refresh: rebuilding the property owner can
-                  retire the popup scope first, making a later close a no-op. *)
-               if not many
-                  || (table_view && remove
-                      && List.length (D.value_elems (Option.value
-                           (D.getf (D.untag opened_block) ident) ~default:W.Nil)) <= 1)
-               then close ();
-               S.refresh_all ();
-               Js.Promise.resolve ())
-           in
            let initial_choices, search_nodes =
-            node_items_source ~block ~block_uuid:ctx.block_uuid ~prop ~on_pick
+             node_items_source ~opening_block:(Some opening_block) ~block:(D.uuid_ref ctx.block_uuid)
+               ~block_uuid:ctx.block_uuid ~prop ~on_pick:(fun id -> !on_pick id)
            in
-           let clear_item current =
-             let same_default key =
-               match D.getf prop key with
-               | Some default -> default = current
-               | None -> false
+           let* opened_block = opening_block in
+           let opening_value = Option.value (D.getf (D.untag opened_block) ident) ~default:W.Nil in
+           let* keys = reference_keys opening_value in
+           let* items = initial_choices in
+           let anchor = if current () then anchor else None in
+           if !pending == request then pending := None;
+           Option.iter (fun anchor ->
+             let content = Lui_elements.scoped (fun popup ->
+               let selected = Signal.state popup.ui_scheduler keys in
+               let alive () = Ui_effect.alive popup.ui_scope
+                 && origin = (Runtime.repo (), Runtime.route ()) in
+               let close () = if alive () then S.remove_view_overlay key in
+               on_pick := (fun id ->
+                 ignore (let* block = D.entity_by_uuid ctx.block_uuid in
+                   let value = Option.value (D.getf (D.untag block) ident) ~default:W.Nil in
+                   let* keys = reference_keys value in
+                   if not (alive ()) then Js.Promise.resolve () else
+                     let id_key = "entity-" ^ string_of_int id in
+                     let remove = many && List.mem id_key keys in
+                     let* _ = if remove then
+                       D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Int id)
+                     else select_reference ctx row id in
+                     if alive () then (
+                       Runtime.signal_set selected (if remove then List.filter ((<>) id_key) keys
+                         else if many then id_key :: keys else [id_key]);
+                       if not many || (table_view && remove
+                         && List.length (D.value_elems opening_value) <= 1)
+                       then close ());
+                     S.refresh_all ();
+                     Js.Promise.resolve ()));
+               let same_default key = D.getf prop key = Some opening_value in
+               let items =
+                 if many || D.value_empty_p opening_value
+                    || ident = "logseq.property.class/extends"
+                    || ident = "logseq.property.view/type"
+                    || same_default "logseq.property/default-value"
+                    || same_default "logseq.property/scalar-default-value"
+                 then items
+                 else List.take 99 items @
+                   [Sel.item ~key:"clear-value" ~icon:"x" (I18n.t "property/clear-value")
+                      (fun () ->
+                        ignore (let* _ = D.remove_block_property ~block_uuid:ctx.block_uuid ~ident in
+                          close ();
+                          S.refresh_all ();
+                          Js.Promise.resolve ()))]
+               in
+               Ui_components.with_props [Ui_components.Prop.max_height_viewport 0.75]
+                 (column ~min_width:224
+                    [Sel.view ~selected_keys:(Signal.value selected) ~multiple_choices:many
+                       ~presentation:Sel.Node_picker ~clear_input_on_choice:true
+                       ~placeholder:(I18n.t1 "property/set-placeholder" (D.row_title row))
+                       ?new_option:(if List.mem (D.row_type row) ["node"; "page"; "class"] then
+                         Some (new_node ctx row ~close:(if many then ignore else close)) else None)
+                       ~on_search:(Some (fun query ->
+                         if String.trim query = "" then Js.Promise.resolve items
+                         else search_nodes query)) items]))
              in
-             if many || D.value_empty_p current
-                || ident = "logseq.property.class/extends"
-                || ident = "logseq.property.view/type"
-                || same_default "logseq.property/default-value"
-                || same_default "logseq.property/scalar-default-value"
-             then None
-             else
-               Some
-                 (Sel.item ~key:"clear-value" ~icon:"x"
-                    (I18n.t "property/clear-value")
-                    (fun () ->
-                      ignore
-                        (let* _ =
-                           D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
-                         in
-                         close ();
-                         S.refresh_all ();
-                         Js.Promise.resolve ())))
-           in
-           let initial =
-             let* current = opening_block in
-             let value = Option.value (D.getf (D.untag current) ident) ~default:W.Nil in
-             let* keys = reference_keys value in
-             if alive () then Runtime.signal_set selected keys;
-             let* items = initial_choices in
-             Js.Promise.resolve
-               (match clear_item value with
-                | Some item -> List.take 99 items @ [ item ]
-                | None -> items)
-           in
-           let on_search q =
-             if String.trim q = "" then initial else search_nodes q
-           in
-           (picker_content ~selected_keys:(Signal.value selected)
-              ~multiple_choices:many
-              ~presentation:Sel.Node_picker
-              ~clear_input_on_choice:true
-              ~placeholder:
-                (I18n.t1 "property/set-placeholder" (D.row_title row))
-              ~new_option:(if List.mem (D.row_type row) ["node";"page";"class"] then
-                Some (new_node ctx row ~close:(if many then (fun () -> ()) else close)) else None)
-              ~initial ~on_search ()))) in
+             ignore (Properties_popup.open_anchored ~key ~keep_anchor:true
+               ~freeze_anchor:table_many ~padding:4 anchor content)) anchor;
+           Js.Promise.resolve ())
+          |> Js.Promise.catch (fun error ->
+            if !pending == request then (
+              pending := None;
+              Ui_services.log_error ("Could not open property value picker", error));
+            Js.Promise.resolve ()))
+  in
   let chips = ref_chips ~table_view:table_many ~plain ~bottom_pill ~bottom_expanded
     ?on_activate:(if bottom_pill then Some activate else None) row in
   let table_value_height = if table_tags && chips <> [] then 20 else 24 in
