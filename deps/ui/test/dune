@@ -1,6 +1,6 @@
 (melange.emit
  (target ui_test)
- (modules test_main test_check stub_dom fake_worker test_drive
+ (modules test_main test_check layout_model_test stub_dom fake_worker test_drive
          test_drive_sidebar test_lui_apply edit_model_test edit_view_test
          edit_view_web_test edit_flow_test editor_bench editor_probe views_drive
          shared_ui_regression_test ui_dom_web_regression_test theme_web_test bug_report_drive handbook_scenarios handbook_drive

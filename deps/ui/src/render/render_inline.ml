@@ -80,6 +80,13 @@ let preview_link inner =
    hover previews (popups_view a[data-ref]) and cljs-parity selectors
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
+(* installed by sidebar_state at startup — render_inline sits below it in
+   the dependency graph, so the gesture dispatch arrives through this
+   hook rather than a direct reference *)
+let page_ref_gesture_press :
+    (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref =
+  ref (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ _ -> ())
+
 let page_link ~(tag : bool) ?label ?uuid_sig name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
@@ -126,27 +133,62 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
               "var(--lx-accent-11, var(--ls-link-text-hover-color))" )
         ; Ui_components.Prop.position `relative ]
   in
+  (* native (GenericHost) has no DOM click delegation: the anchor itself
+     carries the gesture-aware press handler — modifiers pick the tiling
+     target through the same backend-neutral dispatcher the DOM path uses *)
+  let native_press =
+    match Lui_ui.host context with
+    | Lui_protocol.GenericHost ->
+        (* the press target is the ref text itself — the same name-based
+           navigation the DOM path falls back to before data-uuid resolves *)
+        Some
+          (fun (detail : Lui_protocol.pointer_detail) ->
+            let m = detail.Lui_protocol.modifiers in
+            !page_ref_gesture_press
+              ~ctrl:(m land 1 <> 0) ~shift:(m land 2 <> 0)
+              ~meta:(m land 4 <> 0) ~alt:(m land 16 <> 0) name)
+    | _ -> None
+  in
   (match uuid_sig with
   | None ->
       (* cljs anchors carry the label as a bare text child *)
       hover
-        (link ~url:(url name) ~target:`self_ ~style_class:cls
-           ~data_attrs:(base @ tag_style)
-           ~foreground:fg ~text:txt [])
+        (match native_press with
+         | Some press ->
+             text ~value:txt ~style_class:cls
+               ~data_attrs:(base @ tag_style)
+               ~foreground:fg
+               ~on_press_detail:press []
+         | None ->
+             link ~url:(url name) ~target:`self_ ~style_class:cls
+               ~data_attrs:(base @ tag_style)
+               ~foreground:fg ~text:txt [])
   | Some u_sig ->
       (* cljs sets :data-uuid on the anchor once the page entity resolves;
          attrs apply is replace-semantic so emit the whole set *)
       hover
-        (link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
-           ~target:`self_ ~style_class:cls ~text:txt
-           ~foreground:fg
-           ~data_attrs:
-          (reactive
-             (fun u ->
-               tag_style
-               @ if u = "" then base else ("data-uuid", u) :: base)
-             u_sig)
-           [])))
+        (match native_press with
+         | Some press ->
+             text ~value:txt ~style_class:cls
+               ~foreground:fg
+               ~data_attrs:
+              (reactive
+                 (fun u ->
+                   tag_style
+                   @ if u = "" then base else ("data-uuid", u) :: base)
+                 u_sig)
+               ~on_press_detail:press []
+         | None ->
+             link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
+               ~target:`self_ ~style_class:cls ~text:txt
+               ~foreground:fg
+               ~data_attrs:
+              (reactive
+                 (fun u ->
+                   tag_style
+                   @ if u = "" then base else ("data-uuid", u) :: base)
+                 u_sig)
+               [])))
 
 (* ---- pull memoization ----
    Every [[name]]/uuid anchor used to fire its own thread-api/pull per
@@ -533,8 +575,9 @@ let block_ref_anchor uuid : t =
        [] )))
 
 let block_ref uuid =
-  D.el ~tag:"span" ~style_class:"page-reference"
-    ~attrs:[ ("data-ref", uuid) ]
+  Lui_elements.text ~as_:`Span ~style_class:"page-reference"
+    ~data_attrs:[ ("data-ref", uuid) ]
+    ~value:""
     [ block_ref_anchor uuid ]
 
 (* cljs .as-plain-image-link / asset-container sizes the image at its

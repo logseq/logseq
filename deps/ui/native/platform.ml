@@ -330,6 +330,11 @@ let event_target_of : (int -> Js.Json.t option) ref = ref (fun _ -> None)
 let dom_target_at : (float -> float -> Js.Json.t option) ref =
   ref (fun _ _ -> None)
 
+(* live scroll offset for a runtime node, installed by the host — element
+   snapshots only carry static props, so without this hook scrollTop
+   reads on native always fall back to 0 *)
+let scroll_top_of : (string -> float option) ref = ref (fun _ -> None)
+
 let event_listed events name =
   List.exists
     (fun e -> e = name)

@@ -9,6 +9,17 @@
 
 module Svs = Cmdk_services
 
+(* tiling layout installs per-pane history navigation here at startup;
+   the default falls back to browser-style route history — cmdk_state
+   sits below layout_state in the dependency graph *)
+let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
+(* page navigation from cmdk: the tiling layout claims it when the
+   focused pane is not the route-driven main leaf — returning true means
+   handled, false falls back to the route hash *)
+let page_nav_hook : (string -> bool) ref = ref (fun _ -> false)
+let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
+
+
 module Find_in_page = struct
   type state =
     { query : string
@@ -1168,74 +1179,9 @@ let on_composition st composing =
 
 (* -- open/close ------------------------------------------------------ *)
 
-(* cljs components/cmdk/state.cljs: the global palette's last query and
-   filter persist per repo in localStorage "ls-cmdk-last-search" and are
-   restored on the next default-context open *)
-let last_search_key = "ls-cmdk-last-search"
-
-let filter_name = function
-  | G_nodes -> Some "nodes"
-  | G_commands -> Some "commands"
-  | G_files -> Some "files"
-  | G_themes -> Some "themes"
-  | G_codes -> Some "codes"
-  | G_current_page -> Some "current-page"
-  | _ -> None
-
-let filter_of_name = function
-  | "nodes" -> Some G_nodes
-  | "commands" -> Some G_commands
-  | "files" -> Some G_files
-  | "themes" -> Some G_themes
-  | "codes" -> Some G_codes
-  | "current-page" -> Some G_current_page
-  | _ -> None
-
-let save_last_search (svs : Svs.t) (v : view) =
-  let repo = Option.value (svs.Svs.repo ()) ~default:"__no-repo__" in
-  let entry =
-    Json.Obj
-      [ "query", Json.Str v.input
-      ; ( "filter-group"
-        , (match Option.bind v.filter filter_name with
-           | Some s -> Json.Str s
-           | None -> Json.Null) )
-      ; "updated-at", Json.Num (svs.Svs.now_ms ()) ]
-  in
-  let map =
-    match Ui_services.storage_get last_search_key with
-    | Some s -> (
-        try
-          match Json.get_obj (Json.decode s) with
-          | Some o -> o
-          | None -> []
-        with _ -> [])
-    | None -> []
-  in
-  let map = (repo, entry) :: List.remove_assoc repo map in
-  Ui_services.storage_set last_search_key (Json.encode (Json.Obj map))
-
-let load_last_search (svs : Svs.t) : (string * group_id option) option =
-  let repo = Option.value (svs.Svs.repo ()) ~default:"__no-repo__" in
-  match Ui_services.storage_get last_search_key with
-  | None -> None
-  | Some s -> (
-      try
-        match Json.member repo (Json.decode s) with
-        | Some eo -> (
-            let q =
-              match Json.member "query" eo with
-              | Some (Json.Str s) -> s
-              | _ -> ""
-            in
-            let fg =
-              match Json.member "filter-group" eo with
-              | Some (Json.Str s) -> filter_of_name s
-              | _ -> None
-            in
-            Some (q, fg))
-        | None -> None
-      with _ -> None)
+(* cljs components/cmdk/state.cljs — the query itself intentionally
+   does NOT persist: every open starts empty, a restored query reads as
+   stale state and risks opening the wrong page *)
 
 let cancel_requests st =
   st.composing := false;
@@ -1253,19 +1199,18 @@ let open_palette ?(move = false) st =
      in one batch, which the store/dom replay cannot survive *)
   let svs = st.svs in
   let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
-  let saved = if move then None else load_last_search svs in
+  (* every open starts empty — a restored query reads as stale state
+     and risks opening the wrong page *)
   set_in st (fun v ->
           { v with groups = []; hl = -1; recents = []; files = []
-          ; input = (match saved with Some (q, _) -> q | None -> "")
+          ; input = ""
           ; move_mode = move
           ; mouse = false
           ; edited = false
           ; filter_results = None
           (* cljs move-selected-blocks opens via go-to-search! :nodes,
              which pins the nodes filter — keeps recents/filters out *)
-          ; filter =
-              (if move then Some G_nodes
-               else match saved with Some (_, g) -> g | None -> None)
+          ; filter = (if move then Some G_nodes else None)
           ; tip
           ; persist = true });
   set_in st (fun v -> { v with open_ = true });
@@ -1282,16 +1227,6 @@ let open_palette ?(move = false) st =
 
 let close st =
   cancel_requests st;
-  let v = get st in
-  (* cljs persist-cmdk-query-state! runs on unmount and every committed
-     action; move mode is outside the default context. A command-palette
-     session (persist = false) must not overwrite the last real search
-     with its forced Commands filter. Embedded searches intentionally
-     never write the modal's saved query, including committed actions. A
-     command dispatched while the modal is already closed must not rewrite
-     that saved query either. *)
-  if v.open_ && v.persist && not v.move_mode && not v.sidebar then
-    save_last_search st.svs v;
   set_in st (fun v -> { v with open_ = v.sidebar; persist = not v.sidebar })
 
 let clear_filter st =
@@ -1376,7 +1311,8 @@ let goto_page ?anchor st _repo uuid =
     | Some anchor -> hash ^ (if String.contains hash '?' then "&" else "?")
         ^ "anchor=" ^ anchor
     | None -> hash in
-  if Ui_services.nav_hash () = hash then
+  if !page_nav_hook uuid then ()
+  else if Ui_services.nav_hash () = hash then
     Option.iter st.svs.Svs.jump_to_anchor anchor
   else Ui_services.nav_set_hash hash
 
@@ -1700,8 +1636,8 @@ let shortcut_action cid : (unit -> unit) option =
   match cid with
   | "page/toggle-favorite" -> Some st.svs.Svs.sidebar_toggle_favorite
   | "misc/copy" -> Some (fun () -> st.svs.Svs.copy_selection ())
-  | "go/backward" -> Some (fun () -> Ui_services.nav_back ())
-  | "go/forward" -> Some (fun () -> Ui_services.nav_forward ())
+  | "go/backward" -> Some (fun () -> !nav_back_hook ())
+  | "go/forward" -> Some (fun () -> !nav_fwd_hook ())
   | "sidebar/clear" -> Some st.svs.Svs.sidebar_clear
   | "sidebar/close-top" -> Some st.svs.Svs.sidebar_close_top
   | "ui/toggle-contents" -> Some st.svs.Svs.sidebar_ensure_contents
@@ -1929,6 +1865,14 @@ and run_command st repo (cid : string) =
       close st; st.svs.Svs.show_data cid (List.nth_opt (target_uuids st) 0)
   | "dev/recompute-checksum" | "dev/export-client-ops-sqlite" ->
       close st; st.svs.Svs.export_data cid None
+  | "dev/performance-debug" ->
+      let on =
+        match Ui_services.storage_get "dev-performance-bar" with
+        | Some "true" | Some "1" -> true
+        | _ -> false
+      in
+      Ui_services.storage_set "dev-performance-bar" (if on then "false" else "true");
+      close st
   | "dev/gc-graph" ->
       close st;
       Option.iter (fun repo -> ignore (st.svs.Svs.invoke "thread-api/gc-graph"
@@ -2085,6 +2029,33 @@ let run_highlighted_sidebar st =
       | (Open_page uuid | Open_block uuid) when not v.move_mode ->
           close st;
           st.svs.Svs.sidebar_open_uuid uuid
+      | _ -> run_item st it)
+  | None -> ()
+
+(* keyboard-first tiling gestures — backend-neutral counterparts of the
+   modifier-click dispatcher: alt+enter opens the highlighted page in a
+   new tab of the main column, alt+shift+enter splits it to the right *)
+(* ctrl+alt+enter opens the highlighted page as a floating pane *)
+let run_highlighted_floating st =
+  let v = get st in
+  match highlighted_item v with
+  | Some it -> (
+      match it.act with
+      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
+          close st;
+          st.svs.Svs.layout_open_floating_uuid uuid
+      | _ -> run_item st it)
+  | None -> ()
+
+let run_highlighted_layout st ~split =
+  let v = get st in
+  match highlighted_item v with
+  | Some it -> (
+      match it.act with
+      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
+          close st;
+          if split then st.svs.Svs.layout_open_split_uuid uuid
+          else st.svs.Svs.layout_open_tab_uuid uuid
       | _ -> run_item st it)
   | None -> ()
 

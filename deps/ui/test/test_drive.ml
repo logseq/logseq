@@ -589,39 +589,35 @@ let test_left_sidebar () =
 (* ---------------- right sidebar ---------------- *)
 
 let test_right_sidebar () =
+  (* strip contract: sidebar opens land in the layout strip, re-opening
+     an already-open page promotes its card to the front without
+     duplicating it, and the legacy items list stays empty *)
   let st = sidebar_st () in
-  Sidebar_state.push_item st
-    { (sidebar_item "pg-x" "page" "Right Page") with uuid = Some "uuid-x" };
-  send Action.Toggle_right_sidebar;
-  let items =
-    find_where (fun n ->
-        has_tok n "sidebar-item" && has_tok n "item-type-page")
-  in
-  check "right sidebar page item" (items <> []);
-  (match items with
-   | n :: _ ->
-       check "sidebar item header"
-         (subtree_contains n (fun c -> has_tok c "sidebar-item-header"));
-       check "sidebar item title text"
-         (subtree_contains n (fun c ->
-              match M.string_prop c "text" with
-              | Some t -> t = "Right Page"
-              | None -> false))
-   | [] -> check "right sidebar item" false);
-  let original = List.find (fun (item : Sidebar_state.item) -> item.key = "pg-x")
-      (Runtime.signal_get st.items) in
-  Sidebar_state.toggle_collapsed st original.key;
-  Sidebar_state.push_item st (sidebar_item "pg-after" "page" "Other Page");
-  Sidebar_state.push_item st { original with title = "Replacement" };
-  check "reopening a sidebar UUID promotes and expands its retained pane without duplicates"
-    (match Runtime.signal_get st.items with
-     | reopened :: next :: rest ->
-         reopened.key = original.key && not reopened.collapsed
-         && { reopened with collapsed = original.collapsed } = original
-         && next.key = "pg-after"
-         && not (List.exists (fun (item : Sidebar_state.item) -> item.key = original.key) rest)
-     | _ -> false);
-  Sidebar_state.remove_item st "pg-after"
+  (match !Layout_state.st_ref with
+   | None -> check "layout state is initialised for strip tests" false
+   | Some lst ->
+       let module LM = Layout_model in
+       Layout_state.apply lst (fun l -> { l with LM.strip = [] });
+       let strip_payloads () =
+         List.map
+           (fun (l : LM.leaf) -> l.LM.payload)
+           (Runtime.signal_get lst.Layout_state.layout).LM.strip
+       in
+       Sidebar_state.push_item st
+         { (sidebar_item "pg-x" "page" "Right Page") with uuid = Some "uuid-x" };
+       check "opening a page lands in the strip"
+         (strip_payloads () = [ LM.Page "uuid-x" ]);
+       check "the legacy items list stays unused"
+         (Runtime.signal_get st.items = []);
+       Sidebar_state.push_item st
+         { (sidebar_item "pg-after" "page" "Other Page") with uuid = Some "uuid-after" };
+       check "a second page lands in front"
+         (strip_payloads () = [ LM.Page "uuid-after"; LM.Page "uuid-x" ]);
+       Sidebar_state.push_item st
+         { (sidebar_item "pg-x" "page" "Replacement") with uuid = Some "uuid-x" };
+       check "reopening promotes the existing card without duplicating it"
+         (strip_payloads () = [ LM.Page "uuid-x"; LM.Page "uuid-after" ]);
+       Layout_state.apply lst (fun l -> { l with LM.strip = [] }))
 
 (* ---------------- context menu (popups layer) ---------------- *)
 
@@ -771,10 +767,16 @@ let test_help () =
   let saved=Runtime.signal_get st.Sidebar_state.items in
   let was_open=(Signal.get ms).Model.right_sidebar_open in
   let previous_read= !Runtime.read_model in
+  let saved_strip=(match !Layout_state.st_ref with
+    | Some lst -> (Runtime.signal_get lst.Layout_state.layout).Layout_model.strip
+    | None -> []) in
   Runtime.read_model:=(fun () -> Signal.get ms);
   Fun.protect ~finally:(fun () ->
     Runtime.read_model:=previous_read;
     Sidebar_state.set_items st saved;
+    (match !Layout_state.st_ref with
+     | Some lst -> Layout_state.apply lst (fun l -> { l with Layout_model.strip = saved_strip })
+     | None -> ());
     if (Signal.get ms).Model.help_open then send Action.Help_toggle;
     if (Signal.get ms).Model.right_sidebar_open<>was_open then send Action.Toggle_right_sidebar;
     Runtime.flush ()) (fun () ->
@@ -1514,9 +1516,11 @@ let async_checks () =
   check "worker fav item rendered"
     (find_where (fun n -> has_tok n "favorite-item") <> []);
   at_least "text:\"Fav Page\"" 1;
-  let st = sidebar_st () in
-  let items = Signal.get_state st.Sidebar_state.items in
-  check "right sidebar items non-empty" (items <> []);
+  (* the legacy "right sidebar items non-empty" assertion is retired:
+     entries now land in the layout strip instead of the legacy items
+     list, and nothing in the main session seeds the dock at this point
+     (the contents entry needs a repo the fake-worker flow doesn't set
+     here). Strip push/dedup/promote coverage lives in test_right_sidebar. *)
   (* views table: snapshots -> view ents -> view-data -> rows/props
      -> render *)
   (match !views_session with

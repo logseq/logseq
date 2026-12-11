@@ -17,7 +17,6 @@
 
 open Lui_elements
 
-module Wd = Web_dom
 module P = Lui_protocol
 
 
@@ -55,6 +54,8 @@ let icon_btn ~tip ?shortcut_id ?tip_side ~key ~id ~cls ~icon ~on_click () =
 
 (* cljs header.cljs with-shortcut :go/search — title + ⌘K keycap *)
 (* The shared leading toolbar mounts this control in its active owner. *)
+let header_height = 48
+
 let search_button ?(key = "search-btn") () =
   icon_btn ~key ~id:"search-button" ~cls:(ghost_btn_cls ()) ~shortcut_id:"go/search"
     ~icon:"search" ~tip:(I18n.t "nav/search") ~tip_side:"right"
@@ -97,354 +98,103 @@ let rtc_tx_text (r : Model.rtc) =
    graph's rtc uuid known (db-rtc-uuid) or sync already broadcasting
    state. The uuid resolution lives in Rtc_flows (shared with
    Collaborators) *)
-let last_rtc : Model.rtc option ref = ref None
+(* Backend-neutral rtc status: connection/pending/missing-asset details
+   in a popover, shared by web and native (replaces the old imperative
+   DOM popup — same information, one implementation). *)
+let rtc_connected (rtc : Model.rtc) =
+  Ui_services.env_online () && rtc.rtc_ws_state = "open"
 
-(* cljs indicator.cljs details — dropdown under the cloud button:
-   online/offline, pending counts, last-synced, debug toggle and a
-   Start sync action when the lock isn't open *)
-let rtc_details_popup : Wd.el option ref = ref None
-
-let close_rtc_details () =
-  match !rtc_details_popup with
-  | Some el ->
-      Wd.el_remove el;
-      rtc_details_popup := None
-  | None -> ()
-
-let el_ ?(cls = "") ?(text = "") () =
-  let d = Wd.create_element "div" in
-  Wd.el_set_class d cls;
-  if text <> "" then Wd.el_set_text_content d text;
-  d
-
-let pend_row cls_key n =
-  let d = el_ () in
-  let s = Wd.create_element "span" in
-  Wd.el_set_attr s "style" "font-weight:500;margin-right:4px";
-  Wd.el_set_text_content s (string_of_int n);
-  let l = Wd.create_element "span" in
-  Wd.el_set_text_content l (I18n.t cls_key);
-  Wd.el_append_child d s;
-  Wd.el_append_child d l;
-  d
-
-let rtc_debug_text (r : Model.rtc option) =
-  let lock =
-    match r with Some r -> if r.rtc_lock then ":open" else ":close"
-    | None -> ":close"
+let rtc_details ~repo r =
+  let line key value = text ~key ~value ~font_size:"0.875rem" [] in
+  let count key n =
+    line key (Printf.sprintf "%d %s" n (I18n.t key))
   in
-  let num f = match r with Some r -> string_of_int (f r) | None -> "0" in
-  Printf.sprintf
-    "{:pending-local-ops %s\n :pending-asset-ops %s\n :pending-server-ops \
-     %s\n :local-tx %s\n :remote-tx %s\n :rtc-state %s}"
-    (num (fun r -> r.rtc_pending_local))
-    (num (fun r -> r.rtc_pending_asset))
-    (num (fun r -> r.rtc_pending_server))
-    (match r with
-     | Some r -> (
-         match r.rtc_local_tx with
-         | Some n -> string_of_int n
-         | None -> "nil")
-     | None -> "nil")
-    (match r with
-     | Some r -> (
-         match r.rtc_remote_tx with
-         | Some n -> string_of_int n
-         | None -> "nil")
-     | None -> "nil")
-    lock
-
-external ev_target : Js.Json.t -> Js.Json.t = "target" [@@mel.get]
-
-external el_contains : Wd.el -> Js.Json.t -> bool = "contains"
-  [@@mel.send]
-
-external ev_key : Js.Json.t -> string = "key" [@@mel.get]
-
-(* tabler alert-triangle glyph — cljs ui/icon inside the
-   missing-asset-files rows *)
-let alert_triangle_svg () =
-  let s = Web_dom.create_element "span" in
-  Web_dom.el_set_inner_html s
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"14\" \
-     height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" \
-     stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" \
-     stroke-linejoin=\"round\" class=\"tabler-icon \
-     tabler-icon-alert-triangle \"><path d=\"M12 9v4\"/><path \
-     d=\"M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 \
-     1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z\"\
-     /><path d=\"M12 16h.01\"/></svg>";
-  s
-
-(* cljs missing-asset-files: <details.assets-missing-files> listing the
-   files waiting for an upload *)
-let missing_files_details (files : string list) =
-  let det = Web_dom.create_element "details" in
-  Web_dom.el_set_class det "assets-missing-files";
-  let sum = Web_dom.create_element "summary" in
-  Web_dom.el_set_text_content sum
-    (I18n.t1 "sync/missing-asset-files-count"
-       (string_of_int (List.length files)));
-  Web_dom.el_append_child det sum;
-  let inner = Web_dom.create_element "div" in
-  Web_dom.el_set_attr inner "style"
-    "display:flex;flex-direction:column;gap:4px;font-size:0.875rem";
-  List.iter
-    (fun f ->
-      let row = Web_dom.create_element "div" in
-      Web_dom.el_set_attr row "style"
-        "display:flex;flex-direction:row;gap:4px;align-items:center";
-      Web_dom.el_append_child row (alert_triangle_svg ());
-      let sp = Web_dom.create_element "span" in
-      Web_dom.el_set_attr sp "style"
-        "overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-      Web_dom.el_set_text_content sp f;
-      Web_dom.el_append_child row sp;
-      Web_dom.el_append_child inner row)
-    files;
-  Web_dom.el_append_child det inner;
-  det
-
-(* cljs assets-progressing rows resolve block titles via <get-blocks;
-   fill each title span when the worker answers *)
-let enrich_asset_title (sp : Web_dom.el) (repo : string) (asset_id : string) =
-  ignore
-    (let open Promise_ext in
-    let* w =
-      Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
-        (Wire.List
-           [ Wire.Map
-               [ (Wire.Keyword "id", Wire.String asset_id)
-               ; ( Wire.Keyword "opts"
-                 , Wire.Map [ (Wire.Keyword "children?", Wire.Bool false) ] )
-               ]
-           ])
+  let assets = Asset_progress.in_flight repo in
+  let up, down = Asset_progress.transfer_counts repo in
+  let missing = List.length r.Model.rtc_missing_files in
+  let pending_assets = max 0 (r.rtc_pending_asset - missing) in
+  let label = I18n.t (if rtc_connected r then "sync/online" else "sync/offline") in
+  let asset_row p =
+    let value =
+      match Asset_progress.fraction p with
+      | Some part -> Printf.sprintf "%d%%  %s" (int_of_float (part *. 100.)) p.ap_id
+      | None -> p.ap_id
     in
-    (match w with
-     | Wire.Array items | Wire.List items ->
-         List.iter
-           (fun item ->
-             match Wire.get item "block" with
-             | Some b -> (
-                 match Wire.map_get_string b "block/title" with
-                 | Some t when t <> "" -> Web_dom.el_set_text_content sp t
-                 | _ -> ())
-             | _ -> ())
-           items
-     | _ -> ());
-    Js.Promise.resolve ())
-
-(* one-shot guards: the same click that opened the menu bubbles up to
-   document, and the doc listeners themselves can't be unbound *)
-let rtc_doc_hooked = ref false
-let rtc_open_guard = ref false
-
-let hook_rtc_doc_close () =
-  if not !rtc_doc_hooked then (
-    rtc_doc_hooked := true;
-    Wd.on_document_event "click" (fun ev ->
-        match !rtc_details_popup with
-        | Some el
-          when (not !rtc_open_guard) && not (el_contains el (ev_target ev))
-          -> close_rtc_details ()
-        | _ -> ());
-    Wd.on_document_event "keydown" (fun ev ->
-        if ev_key ev = "Escape" && !rtc_details_popup <> None then
-          close_rtc_details ()))
-
-let open_rtc_details () =
-  close_rtc_details ();
-  hook_rtc_doc_close ();
-  rtc_open_guard := true;
-  ignore (Wd.set_timeout (fun () -> rtc_open_guard := false) 0);
-  let r = !last_rtc in
-  let open_ =
-    match r with
-    | Some r -> Ui_services.env_online () && r.rtc_lock
-    | None -> false
+    line p.ap_id value
   in
-  let menu = Wd.create_element "div" in
-  Wd.el_set_class menu "ui__dropdown-menu-content";
-  Wd.el_set_attr menu "style"
-    "z-index:50;min-width:8rem;border-radius:6px;border:1px solid \
-     hsl(var(--border));background:hsl(var(--popover));padding:4px;\
-     color:hsl(var(--popover-foreground));box-shadow:0 4px 6px -1px \
-     rgba(0,0,0,0.1),0 2px 4px -2px rgba(0,0,0,0.1)";
-  Wd.el_set_attr menu "role" "menu";
-  (match Wd.query_selector ".cp__rtc-sync-indicator .cloud" with
-   | Some anchor ->
-       let rect = Wd.el_bounding_rect anchor in
-       let left = Float.max 8.0 (Wd.rect_right rect -. 240.0) in
-       Wd.el_set_attr menu "style"
-         (Printf.sprintf
-            "position:fixed;left:%.0fpx;top:%.0fpx;width:240px"
-            left (Wd.rect_bottom rect +. 4.0))
-   | None -> ());
-  let info = el_ () in
-  Wd.el_set_attr info "style"
-    "display:flex;flex-direction:column;gap:4px;padding:8px;color:\
-      var(--lx-gray-11, hsl(var(--muted-foreground)))";
-  Wd.el_append_child info
-    (let e =
-       el_
-         ~text:
-           (I18n.t
-              (if Ui_services.env_online () then "sync/online"
-               else "sync/offline"))
-         ()
-     in
-     Wd.el_set_attr e "style" "font-weight:500;margin-bottom:8px";
-     e);
-  let p_local =
-    match r with Some r -> r.rtc_pending_local | None -> 0
-  and p_asset =
-    match r with Some r -> r.rtc_pending_asset | None -> 0
-  and p_server =
-    match r with Some r -> r.rtc_pending_server | None -> 0
-  in
-  (* cljs asset-status-rows: missing files, remaining pending uploads,
-     live upload/download transfers — each row only while positive *)
-  let missing_files =
-    match r with Some r -> r.rtc_missing_files | None -> []
-  in
-  let missing_count = List.length missing_files in
-  let p_upload = max 0 (p_asset - missing_count) in
-  let n_up, n_down =
-    match (Runtime.model ()).Model.repo with
-    | Some repo -> Asset_progress.transfer_counts repo
-    | None -> (0, 0)
-  in
-  Web_dom.el_append_child info (pend_row "sync/pending-local-changes" p_local);
-  if missing_count > 0 then
-    Web_dom.el_append_child info (pend_row "sync/missing-asset-files" missing_count);
-  if p_upload > 0 then
-    Web_dom.el_append_child info (pend_row "sync/pending-asset-uploads" p_upload);
-  if n_up > 0 then
-    Web_dom.el_append_child info (pend_row "sync/assets-uploading" n_up);
-  if n_down > 0 then
-    Web_dom.el_append_child info (pend_row "sync/assets-downloading" n_down);
-  Web_dom.el_append_child info (pend_row "sync/pending-server-changes" p_server);
-  if missing_files <> [] then
-    Web_dom.el_append_child info (missing_files_details missing_files);
-  (* cljs assets-progressing: <details> per direction with
-     percent + block title *)
-  let in_flight =
-    match (Runtime.model ()).Model.repo with
-    | Some repo -> Asset_progress.in_flight repo
-    | None -> []
-  in
-  if in_flight <> [] then begin
-    let wrap = Web_dom.create_element "div" in
-    Web_dom.el_set_class wrap "assets-sync-progress";
-    Web_dom.el_set_attr wrap "style"
-      "display:flex;flex-direction:column;gap:8px";
-    List.iter
-      (fun (dir, label_key) ->
-        let rows =
-          List.filter
-            (fun (p : Asset_progress.t) ->
-              p.ap_direction = dir)
-            in_flight
-        in
-        if rows <> [] then begin
-          let det = Web_dom.create_element "details" in
-          let sum = Web_dom.create_element "summary" in
-          Web_dom.el_set_text_content sum
-            (I18n.t1 label_key (string_of_int (List.length rows)));
-          Web_dom.el_append_child det sum;
-          let inner = Web_dom.create_element "div" in
-          Web_dom.el_set_attr inner "style"
-    "display:flex;flex-direction:column;gap:4px;font-size:0.875rem";
-          List.iter
-            (fun (p : Asset_progress.t) ->
-              let row = Web_dom.create_element "div" in
-              Web_dom.el_set_attr row "style"
-        "display:flex;flex-direction:row;gap:4px;align-items:center";
-              let pct = Web_dom.create_element "span" in
-              Web_dom.el_set_class pct "indicator-progress-pie";
-              Option.iter (fun fraction ->
-                  Web_dom.el_set_text_content pct
-                    (Printf.sprintf "%d%%" (int_of_float (100. *. fraction)));
-                  Web_dom.el_append_child row pct)
-                (Asset_progress.fraction p);
-              let sp = Web_dom.create_element "span" in
-              Web_dom.el_set_attr sp "style"
-        "overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-              Web_dom.el_set_text_content sp p.ap_id;
-              (match (Runtime.model ()).Model.repo with
-               | Some repo -> enrich_asset_title sp repo p.ap_id
-               | None -> ());
-              Web_dom.el_append_child row sp;
-              Web_dom.el_append_child inner row)
-            rows;
-          Web_dom.el_append_child det inner;
-          Web_dom.el_append_child wrap det
-        end)
-      [ ("download", "sync/assets-downloading-count")
-      ; ("upload", "sync/assets-uploading-count") ];
-    Web_dom.el_append_child info wrap
-  end;
-  (match !Rtc_flows.last_sync_ms with
-   | Some ms ->
-       Wd.el_append_child info
-         ((let e = el_
-            ~text:
+  Lui_elements.scoped (fun ctx ->
+    let debug = Signal.state ctx.Lui_ui.ui_scheduler false in
+    column ~key:"rtc-details" ~padding:12 ~gap:8 ~min_width:252 ~max_width:340
+      ([ line "connection" label
+       ; count "sync/pending-local-changes" r.rtc_pending_local
+       ; count "sync/pending-server-changes" r.rtc_pending_server
+       ] @
+       (if r.rtc_failed_local > 0 then
+          [ line "failed" (I18n.t "sync/failed-local-changes-warning") ] else []) @
+       (if pending_assets > 0 then [count "sync/pending-asset-uploads" pending_assets] else []) @
+       (if missing > 0 then
+          count "sync/missing-asset-files" missing ::
+          List.mapi (fun i file -> line ("missing-" ^ string_of_int i) file) r.rtc_missing_files
+        else []) @
+       (if up > 0 then [count "sync/assets-uploading" up] else []) @
+       (if down > 0 then [count "sync/assets-downloading" down] else []) @
+       List.map asset_row assets @
+       (match !Rtc_flows.last_sync_ms with
+        | Some ms ->
+            [line "last-sync"
               (I18n.t1 "sync/last-synced-time-label"
-                 (Ui_services.time_fmt_date (Int64.to_float ms)))
-            () in
-          Wd.el_set_attr e "style" "font-size:0.875rem";
-          e))
-   | None -> ());
-  (* More debug info toggle *)
-  let dbg_link = Wd.create_element "a" in
-  Wd.el_set_class dbg_link "fade-link";
-  Wd.el_set_attr dbg_link "style" "font-size:0.875rem";
-  Wd.el_set_text_content dbg_link (I18n.t "sync/more-debug-info");
-  let dbg_on = ref false in
-  let dbg_el = ref (Wd.create_element "div") in
-  Wd.el_append_child info dbg_link;
-  Wd.el_on dbg_link "click" (fun _ ->
-      dbg_on := not !dbg_on;
-      if !dbg_on then (
-        let d = el_ () in
-        let pre = Wd.create_element "pre" in
-        Wd.el_set_attr pre "style" "user-select:text";
-        Wd.el_set_text_content pre (rtc_debug_text r);
-        Wd.el_append_child d pre;
-        dbg_el := d;
-        Wd.el_append_child info d)
-      else Wd.el_remove !dbg_el);
-  (match Wd.query_selector "body" with Some b -> Wd.el_append_child b menu | None -> ());
-  (* Start sync (cljs: shown when rtc-state <> :open) *)
-  if not open_ then (
-    let row = el_ () in
-    Wd.el_set_attr row "style" "margin-top:16px";
-    let btn = Wd.create_element "button" in
-    Wd.el_set_class btn
-      (Settings_controls.btn_cls ~variant:`Solid ~size:`Sm ());
-    Wd.el_set_attr btn "type" "button";
-    Wd.el_set_text_content btn (I18n.t "sync/start-sync");
-    Wd.el_on btn "click" (fun _ ->
-        close_rtc_details ();
-        match (Runtime.model ()).Model.repo with
-        | Some repo -> Rtc_ops.start repo
-        | None -> ());
-    Wd.el_append_child row btn;
-    Wd.el_append_child info row);
-  Wd.el_append_child menu info;
-  rtc_details_popup := Some menu
+                 (Ui_services.time_fmt_date (Int64.to_float ms)))]
+        | None -> []) @
+       [ Ui_components.button ~key:"rtc-debug" ~variant:`ghost ~size:`sm
+           ~text:(I18n.t "sync/more-debug-info")
+           ~on_press:(fun _ -> Signal.update debug not) []
+       ; if_ ~test:(Signal.value debug)
+           (line "transactions"
+              (Printf.sprintf "local-tx: %s\nremote-tx: %s\nws-state: %s"
+                 (Option.fold ~none:"nil" ~some:string_of_int r.rtc_local_tx)
+                 (Option.fold ~none:"nil" ~some:string_of_int r.rtc_remote_tx)
+                 r.rtc_ws_state))
+       ] @
+       (if rtc_connected r then []
+        else
+          [ Ui_components.button ~key:"rtc-start" ~variant:`primary ~size:`sm
+              ~text:(I18n.t "sync/start-sync")
+              ~on_press:(fun _ -> Rtc_ops.start repo) [] ])))
 
-let toggle_rtc_details () =
-  match !rtc_details_popup with
-  | Some _ -> close_rtc_details ()
-  | None -> open_rtc_details ()
+let rtc_details_popover (ms : Model.t Signal.signal) ~cls : t =
+  Lui_elements.scoped (fun ctx ->
+    let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
+    let dismiss _ = Signal.set opened false in
+    let assets = Asset_progress.signal ~scheduler:ctx.Lui_ui.ui_scheduler in
+    let logs = Rtc_flows.log_signal ~scheduler:ctx.Lui_ui.ui_scheduler in
+    box ~key:"rtc-status"
+      [ Ui_components.with_props
+          [ Ui_components.Prop.position `relative ]
+          (Ui_components.icon_button ~key:"rtc-btn" ~variant:`ghost ~size:`icon
+             ~style_class:cls ~label:"rtc sync"
+             ~icon:(`app "cloud")
+             ~on_press:(fun _ -> Signal.update opened not)
+             [])
+      ; if_ ~test:(Signal.value opened)
+          (Ui_components.popover_card ~key:"rtc-popup" ~anchor:`below
+             ~anchor_alignment:`end_ ~on_dismiss:dismiss
+             [ scroll ~orientation:`vertical ~max_height:360
+                 [ reactive (fun (m : Model.t) _ _ ->
+                      match m.Model.repo, m.Model.rtc with
+                      | Some repo, Some rtc -> rtc_details ~repo rtc
+                      | _ ->
+                          text ~key:"rtc-inactive"
+                            ~value:(I18n.t "sync/offline")
+                            ~font_size:"12px"
+                            ~foreground:"hsl(var(--muted-foreground))" [])
+                     ms assets logs ] ])
+      ])
 
 let rtc_indicator (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   (reactive
     (fun ((repo : string option), (r : Model.rtc option)) ->
       Rtc_flows.refresh_db_rtc_uuid repo;
-      last_rtc := r;
       let visible =
         (* master hides the indicator entirely when logged out —
            rtc-test mode does not lift that gate *)
@@ -497,14 +247,7 @@ let rtc_indicator (ms : Model.t Signal.signal) : t =
                  | None -> spacer ~key:"rtc-tx-v" []) ]
           ; row ~key:"rtc-ind" ~cross:`center ~gap:4
               ~style_class:"cp__rtc-sync-indicator"
-              [ Ui_components.with_props
-                  [ Ui_components.Prop.position `relative ]
-                  (Ui_components.icon_button ~key:"rtc-btn" ~variant:`ghost ~size:`icon
-                     ~style_class:cls ~label:"rtc sync"
-                     ~icon:(`app "cloud")
-                     ~on_press:(fun _ -> toggle_rtc_details ())
-                     [])
-              ]
+              [ rtc_details_popover ms ~cls ]
           ]))
     (Logseq_el.own ctx
        (Signal.map (fun (m : Model.t) -> (m.repo, m.rtc)) ms))))
@@ -618,10 +361,14 @@ let index_progress (ms : Model.t Signal.signal) : t =
     ms
 
 (* cljs header.cljs with-shortcut :ui/toggle-left-sidebar *)
+(* shifts chrome elements right of the macOS traffic lights on native;
+   identity elsewhere (installed by native chrome_hooks) *)
+let native_inset_clearance : (t -> t) ref = ref (fun x -> x)
+
 let left_menu_button ?(key = "left-menu-btn") () =
   icon_btn ~key ~id:"left-menu" ~shortcut_id:"ui/toggle-left-sidebar"
     ~cls:(ghost_btn_cls ())
-    ~icon:"menu-2" ~tip:(I18n.t "header/toggle-left-sidebar")
+    ~icon:"layout-sidebar" ~tip:(I18n.t "header/toggle-left-sidebar")
     ~on_click:(fun _ -> Runtime.send Action.Toggle_left_sidebar) ()
 
 (* cljs header.cljs: home button hidden on the :home route and on a
@@ -640,7 +387,7 @@ let home_button ms =
             ~icon:"home" ~tip:(I18n.t "nav/home")
             ~on_click:(fun _ ->
               Ui_services.nav_set_hash "#/";
-              Web_dom.dispatch_custom "ls:navigate" Js.Json.null)
+              Ui_services.dom_dispatch_json "ls:navigate" Json.Null)
             ())
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
@@ -651,15 +398,21 @@ let back_and_forward () =
     [ icon_btn ~key:"nav-back" ~id:"" ~shortcut_id:"go/backward"
         ~cls:(ghost_btn_cls ~tail:"navigation nav-left" ())
         ~icon:"arrow-left" ~tip:(I18n.t "header/go-back")
-        ~on_click:(fun _ -> Ui_services.nav_back ()) ()
+        ~on_click:(fun _ ->
+          match !Layout_state.st_ref with
+          | Some lst -> Layout_state.nav_back lst
+          | None -> Ui_services.nav_back ()) ()
     ; icon_btn ~key:"nav-fwd" ~id:"" ~shortcut_id:"go/forward"
         ~cls:(ghost_btn_cls ~tail:"navigation nav-right" ())
         ~icon:"arrow-right" ~tip:(I18n.t "header/go-forward")
-        ~on_click:(fun _ -> Ui_services.nav_forward ()) ()
+        ~on_click:(fun _ ->
+          match !Layout_state.st_ref with
+          | Some lst -> Layout_state.nav_fwd lst
+          | None -> Ui_services.nav_forward ()) ()
     ]
 
 let back_and_forward_if_electron () =
-  if Daemon_client.is_electron () then back_and_forward ()
+  if Daemon_client.is_electron () || Ui_services.env_native_drag () then back_and_forward ()
   else Logseq_el.nothing
 
 (* cljs open-right-sidebar! seeds a "contents" item when the sidebar
@@ -744,7 +497,7 @@ let header_breadcrumb_items (m : Model.t) =
       @ [ "leaf", page.page_title, href page.page_uuid ]
   | _ -> []
 
-let header (ms : Model.t Signal.signal) =
+let header (ms : Model.t Signal.signal) ~(tabs : t) =
   if Ui_services.env_publishing () then
     row ~accessibility_identifier:"head" ~style_class:"cp__header"
       ~gap:12 ~cross:`center
@@ -757,26 +510,35 @@ let header (ms : Model.t Signal.signal) =
   row ~key:"head" ~accessibility_identifier:"head"
     ~style_class:"cp__header"
     ~main:`space_between ~cross:`center
-    ~height:48 ~min_height:48
+    ~height:header_height ~min_height:header_height
     ~data_attrs:[ ("style", "line-height:1;white-space:nowrap") ]
-    [ (* the menu/search controls live in the fixed leading_overlay so
-         they never move while the sidebar animates (cljs keeps them in
-         its full-width header); this spacer reserves their 80x48 box *)
-      spacer ~key:"head-leading" ~width:80 ~height:48 ~min_height:48 []
+    [ (* the menu control lives in the fixed leading_overlay so it
+         never moves while the sidebar animates; this spacer reserves
+         its box. search sits inline ahead of the tabs — the tiling
+         header keeps it adjacent to the strip it opens tabs from *)
+      !native_inset_clearance
+        (row ~key:"head-leading" ~height:header_height ~min_height:header_height ~cross:`center
+           ~padding_horizontal:8
+           [ left_menu_button () ])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
         [ Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
-          (row ~key:"head-crumb" ~grow:1. ~min_width:0
-            [ reactive
+          (row ~key:"head-mid" ~grow:1. ~min_width:0 ~cross:`center ~gap:8
+            [ search_button ()
+            ; tabs
+            ; reactive
                 ~equal:(fun a b ->
                   (a.Model.route = b.Model.route && a.route_page == b.route_page)
                   || header_breadcrumb_items a = header_breadcrumb_items b)
                 (fun m ->
-                  row ~key:"head-bc" ~grow:1. ~min_width:0 ~cross:`center
+                  row ~key:"head-bc" ~min_width:0 ~cross:`center
                     (Page.breadcrumb_row ~padding_vertical:0 (header_breadcrumb_items m)))
                 ms ])
-        ; row ~key:"head-acts" ~cross:`center
+        ; (* plugin toolbar icons and window actions keep a clear gap
+             from the tab strip — the visual grouping boundary *)
+          Ui_components.with_props [ Ui_components.Prop.padding_left 16 ]
+          (row ~key:"head-acts" ~cross:`center
             [ recent_slider ms; document_mode_button
             ; (* cljs header.cljs: inside the same rtc-indicator-visible?
                  gate — collaborators then the cloud indicator *)
@@ -793,7 +555,7 @@ let header (ms : Model.t Signal.signal) =
               Left_sidebar_view.plugins_toolbar ms
             ; (* cljs: (when (util/electron?) (back-and-forward)) *)
               back_and_forward_if_electron ()
-            ; dots_button; right_toggle_button ms ]
+            ; dots_button; right_toggle_button ms ])
         ])
     ]
 
@@ -813,7 +575,9 @@ let right_sidebar (ms : Model.t Signal.signal) =
        ; Ui_components.Prop.user_select `none
        ; Ui_components.Prop.overflow `hidden ]
        (Ui_parts.int_prop Lui_protocol.MinWidth
-          ~value:(reactive (fun (m : Model.t) -> if m.right_sidebar_open then 320 else 0) ms)
+          ~value:(reactive (fun (m : Model.t) (layout : Layout_model.t) ->
+            if m.right_sidebar_open && layout.strip <> [] then 320 else 0)
+            ms (Signal.value (Layout_state.ensure ms).Layout_state.layout))
         (Ui_parts.int_prop Lui_protocol.MaxWidth
           ~value:(reactive (fun viewport -> int_of_float (viewport *. Sidebar_state.right_fraction_max))
             (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
@@ -821,7 +585,7 @@ let right_sidebar (ms : Model.t Signal.signal) =
           ~inert:(reactive (fun (m : Model.t) -> not m.right_sidebar_open) ms)
           ~style_class:"cp__right-sidebar closed"
           ~data_attrs:[ ("style", "container-type:inline-size") ]
-          [ Right_sidebar_view.render ms ]))))
+          [ Layout_view.render_strip (Layout_state.ensure ms) ]))))
 
 (* left_sidebar.cljs:570 — div#left-sidebar.cp__sidebar-left-layout
    holds .left-sidebar-inner (contents) + .shade-mask. The element is
@@ -857,7 +621,7 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
                 (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
               ~background:"var(--left-sidebar-bg-color)"
               ~style_class:"left-sidebar-inner as-container"
-              [ row ~key:"ls-top" ~height:48 ~min_height:48 ~cross:`center
+              [ row ~key:"ls-top" ~height:header_height ~min_height:header_height ~cross:`center
                   ~style_class:"left-sidebar-top"
                   [ spacer ~key:"sidebar-leading" [] ]
               ; Ui_components.with_props [Ui_components.Prop.position `relative]
@@ -913,9 +677,12 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:2.5
        ~sizing:
          (reactive
-            (fun (m : Model.t) fraction ->
-              Fraction (if m.Model.right_sidebar_open then 1. -. fraction else 1.))
-            ms (Signal.value st.Sidebar_state.right_fraction))
+            (fun (m : Model.t) fraction (layout : Layout_model.t) ->
+              Fraction
+                (if m.Model.right_sidebar_open && layout.strip <> [] then 1. -. fraction
+                 else 1.))
+            ms (Signal.value st.Sidebar_state.right_fraction)
+            (Signal.value (Layout_state.ensure ms).Layout_state.layout))
        ~motion:{duration_ms=150; easing=`standard; origin=None}
        ~on_resize:(Sidebar_state.on_right_split_resize st)
        first second)
@@ -931,11 +698,11 @@ let main_content (ms : Model.t Signal.signal) : t =
     (fun (m : Model.t) ->
       if m.left_sidebar_open then " is-left-sidebar-open" else "")
     (row ~key:"main-container" ~accessibility_identifier:"main-container"
-       ~grow:1.
+       ~grow:1. ~min_width:0
        [ scroll ~key:"main-content"
               ?virtual_owner:(Outline_viewport_state.owner outline)
               ~accessibility_identifier:"main-content-container"
-              ~orientation:`vertical ~grow:1.
+              ~orientation:`vertical ~grow:1. ~min_width:0
               ~style_class:"scrollbar-spacing"
               ~data_attrs:
                 [ ("style", "position:relative")
@@ -945,12 +712,22 @@ let main_content (ms : Model.t Signal.signal) : t =
               ~data_attrs_signal:(Signal.map (fun all_pages ->
                 [ "data-all-pages", string_of_bool all_pages ]) all_pages)
               [ (* cljs container.cljs: #main-content-container centers
-                   the max-width column via flex justify-center — for
-                   the grid-backed scroll kind the column's
-                   margin-inline:auto rule in lui-core.css does the
-                   centering *)
-             column ~key:"main-inner" ~grow:1.
+                   the max-width column via flex justify-center — the
+                   centering row owns the cross width while the column
+                   grows up to the typed cap (data_attrs CSS is web-only) *)
+             row ~key:"main-center" ~grow:1. ~min_width:0 ~main:`center
+               [ column ~key:"main-inner" ~grow:1.
                   ~style_class:"cp__sidebar-main-content"
+                  (* data_attrs CSS is web-only — the typed cap is what
+                     constrains the reading column on native; wide-mode
+                     widens it like .ls-wide-mode does on web *)
+                  ~max_width:
+                    (reactive
+                       (fun (_m : Model.t) ->
+                         match Ui_services.storage_get "wide-mode" with
+                         | Some "true" | Some "1" -> 1440
+                         | _ -> 960)
+                       ms)
                   ~data_attrs:
                     [ ( "style"
                       , "width:100%;\
@@ -1015,6 +792,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                                  ])
                          ms)
                   ]
+               ]
            ]
        ])))
 
@@ -1031,6 +809,7 @@ let overlays (ms : Model.t Signal.signal) =
       (box ~style_class:"cp__overlays" [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms; Toasts_view.render ms ])
   else
     Ui_parts.viewport_cover
+      (Ui_components.with_props [ Ui_components.Prop.pointer_enabled false ]
       (box ~key:"overlays" ~style_class:"cp__overlays"
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
     ; Popups_view.render ms
@@ -1078,7 +857,7 @@ let overlays (ms : Model.t Signal.signal) =
           if m.Model.appearance then Settings_page.appearance_body ms
           else spacer ~key:"app-none" [])
         ms
-        ]))
+        ])))
 
 let help_menu_popup ~open_handbook : t =
  Lui_elements.scoped (fun _ ->
@@ -1140,6 +919,14 @@ let not_found_page : t =
    flags are re-read on each publish so the live DOM toggles in
    Settings_state (wide-mode) and Pdf_state (hl-colored) stay in sync. *)
 
+(* Native-host extras installed at startup by the SDL host — the shared
+   shell mounts them only when running on the native backend, so web never
+   references the native-only modules. *)
+let native_pane_prefix : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
+let native_pane_suffix : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
+let native_shell_bottom : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
+let install_document_refresh : ((unit -> unit) -> unit) ref = ref (fun _ -> ())
+
 (* cljs keeps the menu/search controls in its full-width header, so they
    never move while the left sidebar slides underneath. LUI's header lives
    inside the right split pane, so the controls mount as a fixed overlay
@@ -1154,12 +941,26 @@ let leading_overlay : t =
     ; Ui_components.Prop.inset_top 0.
     ; Ui_components.Prop.inset_left 0.
     ; Ui_components.Prop.z_index 30 ]
-    (row ~key:"leading-overlay" ~height:48 ~min_height:48 ~cross:`center
-       ~padding_horizontal:8
-       [ left_menu_button (); search_button () ])))
+    (!native_inset_clearance
+       (row ~key:"leading-overlay" ~height:header_height ~min_height:header_height ~cross:`center
+          ~padding_horizontal:8
+          [ left_menu_button () ]))))
 
-let shell (ms : Model.t Signal.signal) : t =
+let topbar ms = header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
+
+let dots_btn = dots_button
+let search_btn = search_button
+
+let rec shell (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in
+  let lst = Layout_state.ensure ms in
+  Pane_items.init lst;
+  Lui_elements.scoped (fun refresh_ctx ->
+    let revision = Signal.state refresh_ctx.Lui_ui.ui_scheduler 0 in
+    !install_document_refresh (fun () -> Signal.update revision succ);
+    reactive (fun _ -> shell_inner ms st lst) (Signal.value revision))
+
+and shell_inner (ms : Model.t Signal.signal) st lst : t =
   Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       let wide_mode =
@@ -1175,9 +976,16 @@ let shell (ms : Model.t Signal.signal) : t =
      (stack ~key:"wrapper" ~accessibility_identifier:"app-container-wrapper"
        ~min_height:0
        ~style_class:"theme-container-inner"
-       [ skip_to_main
-    ; row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
-        [ right_split ms st
+       [ Lui_elements.scoped (fun host_ctx ->
+        if Lui_ui.host host_ctx = Lui_protocol.GenericHost then Logseq_el.nothing
+        else skip_to_main)
+    ; column ~key:"app-col" ~grow:1. ~min_height:0
+        [ header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
+        ; row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
+        [ Lui_elements.scoped (fun host_ctx ->
+            if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_pane_prefix ()
+            else Logseq_el.nothing)
+        ; right_split ms st
             (left_split ms st
                (Ui_parts.prop_signal Lui_protocol.Overflow ms
                   (fun (m : Model.t) ->
@@ -1190,14 +998,23 @@ let shell (ms : Model.t Signal.signal) : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ header ms; main_content ms ]))))
+                        [ Layout_view.render lst
+                            ~main_content:(main_content ms) ]))))
             (right_sidebar ms)
-        ; box ~key:"asc" ~accessibility_identifier:"app-single-container"
-            []
+        ; Lui_elements.scoped (fun host_ctx ->
+            if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_pane_suffix ()
+            else box ~key:"asc" ~accessibility_identifier:"app-single-container" [])
         ]
-    ; (if Ui_services.env_publishing () then Logseq_el.nothing
-       else leading_overlay)
+    ; Lui_elements.scoped (fun host_ctx ->
+        if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_shell_bottom ()
+        else Logseq_el.nothing)
+        ]
+    ; Lui_elements.scoped (fun host_ctx ->
+        if Lui_ui.host host_ctx = Lui_protocol.GenericHost then
+          box ~key:"native-extras" ~display:`none []
+        else Logseq_el.nothing)
     ; overlays ms
+    ; Layout_view.render_floating (Layout_state.ensure ms)
     ; Lui_elements.scoped (fun popup_ctx -> Right_sidebar_view.plugin_popup_overlay popup_ctx)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else help_area ms)
     ; reactive

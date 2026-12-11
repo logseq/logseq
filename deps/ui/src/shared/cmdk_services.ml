@@ -167,6 +167,9 @@ type t =
     (* -- sidebar --------------------------------------------------------------- *)
   ; sidebar_add_search : string -> unit
   ; sidebar_open_uuid : string -> unit
+  ; layout_open_tab_uuid : string -> unit
+  ; layout_open_split_uuid : string -> unit
+  ; layout_open_floating_uuid : string -> unit
   ; sidebar_open_today : unit -> unit
   ; sidebar_open_uuids : string list -> unit (* right-open + open each *)
   ; sidebar_clear : unit -> unit

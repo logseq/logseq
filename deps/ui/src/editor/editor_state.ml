@@ -715,8 +715,9 @@ let blocks_in_scope scope =
   match builtin_blocks_in_scope scope with
   | Some blocks -> blocks
   | None ->
-      let source = List.find (fun source -> source.source_scope = scope) !extra_sources in
-      source.source_blocks ()
+      match List.find_opt (fun source -> source.source_scope = scope) !extra_sources with
+      | Some source -> source.source_blocks ()
+      | None -> []
 
 let outliner_blocks_in_scope scope =
   match builtin_blocks_in_scope scope with

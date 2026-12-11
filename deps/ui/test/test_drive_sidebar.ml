@@ -48,7 +48,7 @@ let cmdk_instance_ownership () =
   let main = Option.get !C.latest_t in
   let previous_view = C.get main and previous_services = !C.services_ref in
   let previous_items = Runtime.signal_get state.items in
-  let previous_saved = Ui_services.storage_get C.last_search_key in
+  let previous_saved = Ui_services.storage_get "ls-cmdk-last-search" in
   let model = Drive.Session.read_model session in
   let panel query = { (push_item ("search-" ^ query) query) with kind = "search" } in
   let first = panel "Instance action" and second = panel "Second query" in
@@ -65,8 +65,8 @@ let cmdk_instance_ownership () =
     C.services_ref := previous_services;
     C.set main previous_view;
     (match previous_saved with
-     | Some saved -> Ui_services.storage_set C.last_search_key saved
-     | None -> Ui_services.storage_remove C.last_search_key);
+     | Some saved -> Ui_services.storage_set "ls-cmdk-last-search" saved
+     | None -> Ui_services.storage_remove "ls-cmdk-last-search");
     if (Drive.Session.read_model session).Model.left_sidebar_open <> model.Model.left_sidebar_open then
       Runtime.send Action.Toggle_left_sidebar;
     if (Drive.Session.read_model session).Model.right_sidebar_open <> model.Model.right_sidebar_open then
@@ -80,7 +80,7 @@ let cmdk_instance_ownership () =
         plugin_commands = (fun () -> [])};
       C.set main {previous_view with input = "modal retained"; sidebar = false; persist = true};
       C.close main;
-      let saved = Ui_services.storage_get C.last_search_key in
+      let saved = Ui_services.storage_get "ls-cmdk-last-search" in
       if not model.Model.right_sidebar_open then Runtime.send Action.Toggle_right_sidebar;
       Sidebar_state.set_items state [first; second];
       Runtime.flush ();
@@ -101,7 +101,7 @@ let cmdk_instance_ownership () =
       Drive.Session.press session target.M.id;
       Runtime.flush ();
       check "sidebar actions keep the modal's saved query"
-        (Ui_services.storage_get C.last_search_key = saved) in
+        (Ui_services.storage_get "ls-cmdk-last-search" = saved) in
   try run (); cleanup () with exn -> cleanup (); raise exn
 
 let block_instance_ownership () =

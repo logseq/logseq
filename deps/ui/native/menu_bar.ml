@@ -10,8 +10,19 @@ let install () =
   (* Mouse X1/X2 navigation buttons arrive as dedicated platform events
      rather than key events, so keymap shortcut recording cannot capture
      them as keystrokes. *)
-  Platform.add_event_listener "nav-back" (fun _ -> Ui_services.nav_back ());
-  Platform.add_event_listener "nav-forward" (fun _ -> Ui_services.nav_forward ());
+  (* mouse X1/X2 navigation: per-pane history of the focused leaf when
+     it has entries (the tiling model owns navigation inside panes);
+     otherwise the browser-style route history still handles non-pane
+     navigation *)
+  let pane_nav backward =
+    match !Layout_state.st_ref with
+    | Some lst ->
+        if backward then Layout_state.nav_back lst else Layout_state.nav_fwd lst
+    | None ->
+        if backward then Ui_services.nav_back () else Ui_services.nav_forward ()
+  in
+  Platform.add_event_listener "nav-back" (fun _ -> pane_nav true);
+  Platform.add_event_listener "nav-forward" (fun _ -> pane_nav false);
   Platform.add_event_listener "menu-toggle-right-sidebar" (fun _ ->
       Runtime.send Action.Toggle_right_sidebar;
       Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref);

@@ -205,22 +205,31 @@ let view_el inst : t =
   Lui_elements.custom (fun ctx parent ->
     if inst.V.kind <> V.KLinkedRefs then Lui_elements.mount ctx ?parent inner
     else
-      let show =
-        D.own ctx
-          (Signal.map
-             (fun (s : V.vstate) ->
-               let settled_empty =
-                 (not s.V.loading)
-                 && s.V.data <> Wr.VEmpty
-                 && s.V.items_count = 0
-                 && Wr.row_count s.V.data = 0
-                 && s.V.view_error = None
-                 && s.V.filters = [] && s.V.input = ""
-                 && s.V.ref_includes = [] && s.V.ref_excludes = []
-               in
-               not settled_empty)
-             (Signal.value inst.V.st))
-      in
+      (* the hide decision is made exactly once, at the first settled
+         load: a page with no mentions never shows the section, a page
+         with mentions keeps it mounted for the rest of the mount's
+         life. Continuous evaluation would unmount the section on every
+         refetch's transient empty window — the violent flicker this
+         replaces — and live-hiding on genuine zero is not worth the
+         reload churn *)
+      let show_st = Signal.state ctx.Lui_ui.ui_scheduler true in
+      let decided = ref false in
+      ignore
+        (Signal.own ctx.Lui_ui.ui_scope
+           (Signal.subscribe ~emit_initial:true (Signal.value inst.V.st)
+              (fun (s : V.vstate) ->
+                if (not !decided) && (not s.V.loading) && s.V.data <> Wr.VEmpty then begin
+                  decided := true;
+                  let settled_empty =
+                    s.V.items_count = 0
+                    && Wr.row_count s.V.data = 0
+                    && s.V.view_error = None
+                    && s.V.filters = [] && s.V.input = ""
+                    && s.V.ref_includes = [] && s.V.ref_excludes = []
+                  in
+                  if settled_empty then Signal.set show_st false
+                end)));
+      let show = D.own ctx (Signal.value show_st) in
       Lui_elements.mount ctx ?parent (if_ ~test:show inner))
 
 (* cljs custom-query: .views-query-inner holds [builder?; results] —
@@ -1492,6 +1501,25 @@ let install_ops () =
    the same context share their source editor and function macro results. *)
 let query_insts : (string * string * string option, V.inst) Hashtbl.t = Hashtbl.create 8
 
+(* linked/unlinked refs instances are cached by owner across remounts:
+   layout rebuilds (focus changes, tab close, pane structure) can
+   unmount and remount the section, and a fresh instance per remount
+   both re-queries needlessly and repaints through the empty loading
+   state — the flicker. The cached instance keeps its rows; the mount
+   refresh updates them in place. Bounded crudely: past the cap the
+   table resets rather than growing with every page ever visited *)
+let ref_insts : (string * W.t, V.inst) Hashtbl.t = Hashtbl.create 8
+
+let ref_inst ~sched ~kind ~owner =
+  let key = (Runtime.repo (), owner) in
+  if Hashtbl.length ref_insts > 64 then Hashtbl.reset ref_insts;
+  match Hashtbl.find_opt ref_insts key with
+  | Some inst -> (inst, false)
+  | None ->
+      let inst = V.make ~sched ~kind ~feature:(feature_of_kind kind) ~owner in
+      Hashtbl.replace ref_insts key inst;
+      (inst, true)
+
 (* Currently-mounted instances are refreshed on sync-db-changes.
    Queries stay registered until their last view unmounts. *)
 let live : (int, V.inst) Hashtbl.t = Hashtbl.create 16
@@ -1612,6 +1640,13 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
   let shared_inst, fresh =
     match kind with
     | V.KQuery { block_uuid } -> query_inst ?page_title ~sched ~kind ~owner block_uuid
+    | V.KLinkedRefs | V.KUnlinkedRefs -> (
+        match initial with
+        | Some prepared ->
+            (* route-prepared state is fresher than any cache entry *)
+            (V.make_with_state ~sched ~kind ~feature:(feature_of_kind kind) ~owner
+               prepared.state, true)
+        | None -> ref_inst ~sched ~kind ~owner)
     | _ ->
         let state = match initial with
           | Some prepared -> prepared.state
@@ -1640,6 +1675,11 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
           if Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo then
           (match kind, initial with
            | V.KQuery _, _ -> refresh inst
+           | (V.KLinkedRefs | V.KUnlinkedRefs), None when not fresh ->
+               (* cache-hit remount: the instance already holds its view
+                  list and rows — refresh in place instead of rerunning
+                  the whole load pipeline *)
+               refresh inst
            | V.KLinkedRefs, Some _ ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
