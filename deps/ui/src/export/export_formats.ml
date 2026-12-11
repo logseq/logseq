@@ -200,6 +200,8 @@ let esc_text b s =
       | c -> Buffer.add_char b c)
     s
 
+let html_text = Buffer.add_string
+
 let esc_attr b s =
   String.iter
     (function
@@ -626,6 +628,636 @@ let normalize_macro_arguments arguments =
   end
   else arguments
 
+let split_words s =
+  String.split_on_char ' ' s |> List.filter (fun part -> part <> "")
+
+let digit_string s =
+  s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s
+
+let parse_date_token token =
+  match String.split_on_char '-' token with
+  | [ year; month; day ]
+    when digit_string year && digit_string month && digit_string day ->
+      Some (int_of_string year, int_of_string month, int_of_string day)
+  | _ -> None
+
+let parse_time_token token =
+  try
+    Scanf.sscanf token "%d:%d" (fun hour minute -> Some (hour, minute))
+  with _ -> None
+
+let parse_repetition_token token =
+  let len = String.length token in
+  if len < 2 || (token.[0] <> '+' && token.[0] <> '.') then None
+  else begin
+    let kind, start =
+      if token.[1] <> '+' then ("+", 1)
+      else if token.[0] = '+' then ("++", 2)
+      else (".", 2)
+    in
+    if start >= len || not (digit_string (String.make 1 token.[start])) then
+      None
+    else begin
+      let rec digits_stop j =
+        if j < len && token.[j] >= '0' && token.[j] <= '9' then
+          digits_stop (j + 1)
+        else j
+      in
+      let stop = digits_stop start in
+      if stop < len then
+        match int_of_string_opt (String.sub token start (stop - start)) with
+        | Some n ->
+            let duration = token.[stop] in
+            if List.mem duration [ 'h'; 'd'; 'w'; 'm'; 'y' ] then
+              Some (Printf.sprintf "%s%d%c" kind n duration)
+            else None
+        | None -> None
+      else None
+    end
+  end
+
+let normalize_timestamp_body body =
+  match split_words body with
+  | date_token :: wday :: rest
+    when String.for_all
+           (fun c ->
+             (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+           wday -> (
+      match parse_date_token date_token with
+      | Some (year, month, day) -> (
+          match rest with
+          | _ :: _ :: _ :: _ -> None
+          | _ ->
+              let time, repetition =
+                match rest with
+                | [] -> (None, None)
+                | [ token ] ->
+                    if token <> "" && (token.[0] = '+' || token.[0] = '.') then
+                      (None, parse_repetition_token token)
+                    else (parse_time_token token, None)
+                | [ time_token; repetition_token ] ->
+                    (parse_time_token time_token, parse_repetition_token repetition_token)
+                | _ -> (None, None)
+              in
+              let time =
+                match time with
+                | Some (hour, minute) -> Printf.sprintf " %02d:%02d" hour minute
+                | None -> ""
+              in
+              let repetition =
+                match repetition with
+                | Some repetition -> " " ^ repetition
+                | None -> ""
+              in
+              Some
+                (Printf.sprintf "%d-%02d-%02d %s%s%s" year month day wday
+                   time repetition))
+      | None -> None)
+  | _ -> None
+
+let find_char_from s ch start =
+  let n = String.length s in
+  let rec go i =
+    if i >= n then -1
+    else if s.[i] = ch then i
+    else go (i + 1)
+  in
+  go start
+
+let rec timestamp_at s i =
+  let n = String.length s in
+  if i < n && (s.[i] = '<' || s.[i] = '[') then begin
+    let close_char = if s.[i] = '<' then '>' else ']' in
+    let close = find_char_from s close_char (i + 1) in
+    if close > i + 1 then
+      let body = String.sub s (i + 1) (close - i - 1) in
+      match normalize_timestamp_body body with
+      | Some normalized
+        when not
+               (s.[i] = '[' && close + 1 < n && s.[close + 1] = '('
+                && find_char_from s ')' (close + 2) >= 0) ->
+          let rendered =
+            (if s.[i] = '<' then "<" ^ normalized ^ ">"
+             else "[" ^ normalized ^ "]")
+          in
+          let close_next = close + 1 in
+          if
+            close_next + 2 < n
+            && String.sub s close_next 2 = "--"
+            && (s.[close_next + 2] = '<' || s.[close_next + 2] = '[')
+          then
+            match timestamp_at s (close_next + 2) with
+            | Some (stop_text, stop_end) ->
+                Some (rendered ^ "--" ^ stop_text, stop_end)
+            | None -> Some (rendered, close_next)
+          else Some (rendered, close_next)
+      | Some _ -> None
+      | None -> None
+    else None
+  end
+  else None
+
+let prefixed_timestamp_at s i =
+  let prefixes = [ "SCHEDULED: "; "DEADLINE: "; "CLOSED: "; "CLOCK: " ] in
+  let rec choose = function
+    | [] -> None
+    | prefix :: rest ->
+        let len = String.length prefix in
+        if
+          i + len <= String.length s
+          && String.sub s i len = prefix
+        then
+          match timestamp_at s (i + len) with
+          | Some (timestamp, stop) -> Some (prefix ^ timestamp, stop)
+          | None -> choose rest
+        else choose rest
+  in
+  choose prefixes
+
+let angle_quick_link inner =
+  let len = String.length inner in
+  let colon = String.index_opt inner ':' in
+  match colon with
+  | None -> None
+  | Some colon ->
+      let is_scheme_first c =
+        (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9')
+      in
+      let is_scheme_char c = is_scheme_first c || List.mem c [ '+'; '-'; '.' ] in
+      let valid_scheme =
+        colon > 0 && is_scheme_first inner.[0]
+        &&
+        let rec scan j =
+          if j = colon then true
+          else is_scheme_char inner.[j] && scan (j + 1)
+        in
+        scan 1
+      in
+      if not valid_scheme then None
+      else begin
+        let protocol = String.sub inner 0 colon in
+        let after = String.sub inner (colon + 1) (len - colon - 1) in
+        let link =
+          if String.length after >= 2 && String.sub after 0 2 = "//" then
+            String.sub after 2 (String.length after - 2)
+          else after
+        in
+        let valid_link =
+          link <> ""
+          && String.for_all
+               (fun c -> not (List.mem c [ ' '; '\t'; '\r'; '\n'; '>' ]))
+               link
+        in
+        if valid_link then Some (protocol, link) else None
+      end
+
+let angle_email inner =
+  let at = String.index_opt inner '@' in
+  match at with
+  | Some at when at > 0 && at + 1 < String.length inner ->
+      let valid_part part extra =
+        part <> ""
+        && String.for_all
+             (fun c ->
+               not
+                 (List.mem c
+                    ([ '<'; '>'; '@'; ','; ' '; '\r'; '\n'; '\t' ] @ extra)))
+             part
+      in
+      let local_part = String.sub inner 0 at in
+      let domain =
+        String.sub inner (at + 1) (String.length inner - at - 1)
+      in
+      if valid_part local_part [] && valid_part domain [ '\''; '\"' ] then
+        Some inner
+      else None
+  | _ -> None
+
+let known_html_tags =
+  String.split_on_char '|'
+    "a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|dd|del|dfn|div|dl|dt|em|embed|fieldset|figcaption|figure|footer|form|h1|h2|h3|h4|h5|h6|head|header|hr|html|i|iframe|img|input|ins|kbd|keygen|label|legend|li|link|main|map|mark|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|param|pre|progress|q|rb|rp|rt|rtc|ruby|s|samp|script|section|select|small|source|span|strong|style|sub|sup|table|tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|details|summary|wbr"
+
+let raw_html_pair_at s i =
+  let n = String.length s in
+  if
+    i + 2 < n && s.[i] = '<'
+    && ((s.[i + 1] >= 'a' && s.[i + 1] <= 'z')
+        || (s.[i + 1] >= 'A' && s.[i + 1] <= 'Z'))
+  then begin
+    let rec tag_end j =
+      if j < n && s.[j] <> ' ' && s.[j] <> '\t' && s.[j] <> '>' then
+        tag_end (j + 1)
+      else j
+    in
+    let stop = tag_end (i + 1) in
+    let tag = String.sub s (i + 1) (stop - i - 1) in
+    if List.mem (String.lowercase_ascii tag) known_html_tags then begin
+      let open_close = find_char_from s '>' stop in
+      if
+        open_close >= stop
+        && s.[open_close - 1] <> '/'
+      then begin
+        let close_tag = "</" ^ String.lowercase_ascii tag ^ ">" in
+        let lower = String.lowercase_ascii s in
+        let close_len = String.length close_tag in
+        let matches_close j =
+          let rec scan k =
+            k = close_len
+            || (lower.[j + k] = close_tag.[k] && scan (k + 1))
+          in
+          scan 0
+        in
+        let lower_tag = String.lowercase_ascii tag in
+        let open_prefix = "<" ^ lower_tag in
+        let open_len = String.length open_prefix in
+        let matches_open j =
+          j + open_len <= n
+          &&
+          let rec scan_prefix k =
+            k = open_len
+            || (lower.[j + k] = open_prefix.[k] && scan_prefix (k + 1))
+          in
+          scan_prefix 0
+          &&
+          (j + open_len < n
+           &&
+           match lower.[j + open_len] with
+           | '>' | ' ' | '\t' | '\r' | '\n' -> true
+           | _ -> false)
+        in
+        let rec scan_nested j depth =
+          if j >= n then -1
+          else if j + close_len <= n && matches_close j then
+            if depth = 1 then j else scan_nested (j + 1) (depth - 1)
+          else if matches_open j then begin
+            let open_end = find_char_from lower '>' (j + open_len) in
+            if open_end < 0 then -1
+            else if lower.[open_end - 1] = '/' then
+              scan_nested (open_end + 1) depth
+            else scan_nested (open_end + 1) (depth + 1)
+          end
+          else scan_nested (j + 1) depth
+        in
+        let close_start = scan_nested (open_close + 1) 1 in
+        if close_start >= 0 then Some (close_start + close_len) else None
+      end
+      else None
+    end
+    else None
+  end
+  else None
+
+let entity_unicode_table =
+  let table = Hashtbl.create 512 in
+  List.iter
+    (fun (name, unicode) -> Hashtbl.add table name unicode)
+    [
+      ( "Agrave", "À" );
+      ( "agrave", "à" );
+      ( "Aacute", "Á" );
+      ( "aacute", "á" );
+      ( "Acirc", "Â" );
+      ( "acirc", "â" );
+      ( "Atilde", "Ã" );
+      ( "atilde", "ã" );
+      ( "Auml", "Ä" );
+      ( "auml", "ä" );
+      ( "Aring", "Å" );
+      ( "AA", "Å" );
+      ( "aring", "å" );
+      ( "AElig", "Æ" );
+      ( "aelig", "æ" );
+      ( "Ccedil", "Ç" );
+      ( "ccedil", "ç" );
+      ( "Egrave", "È" );
+      ( "egrave", "è" );
+      ( "Eacute", "É" );
+      ( "eacute", "é" );
+      ( "Ecirc", "Ê" );
+      ( "ecirc", "ê" );
+      ( "Euml", "Ë" );
+      ( "euml", "ë" );
+      ( "Igrave", "Ì" );
+      ( "igrave", "ì" );
+      ( "Iacute", "Í" );
+      ( "iacute", "í" );
+      ( "Icirc", "Î" );
+      ( "icirc", "î" );
+      ( "Iuml", "Ï" );
+      ( "iuml", "ï" );
+      ( "Ntilde", "Ñ" );
+      ( "ntilde", "ñ" );
+      ( "Ograve", "Ò" );
+      ( "ograve", "ò" );
+      ( "Oacute", "Ó" );
+      ( "oacute", "ó" );
+      ( "Ocirc", "Ô" );
+      ( "ocirc", "ô" );
+      ( "Otilde", "Õ" );
+      ( "otilde", "õ" );
+      ( "Ouml", "Ö" );
+      ( "ouml", "ö" );
+      ( "Oslash", "Ø" );
+      ( "oslash", "ø" );
+      ( "OElig", "Œ" );
+      ( "oelig", "œ" );
+      ( "Scaron", "Š" );
+      ( "scaron", "š" );
+      ( "szlig", "ß" );
+      ( "Ugrave", "Ù" );
+      ( "ugrave", "ù" );
+      ( "Uacute", "Ú" );
+      ( "uacute", "ú" );
+      ( "Ucirc", "Û" );
+      ( "ucirc", "û" );
+      ( "Uuml", "Ü" );
+      ( "uuml", "ü" );
+      ( "Yacute", "Ý" );
+      ( "yacute", "ý" );
+      ( "Yuml", "Ÿ" );
+      ( "yuml", "ÿ" );
+      ( "fnof", "ƒ" );
+      ( "real", "ℜ" );
+      ( "image", "ℑ" );
+      ( "weierp", "℘" );
+      ( "Alpha", "Α" );
+      ( "alpha", "α" );
+      ( "Beta", "Β" );
+      ( "beta", "β" );
+      ( "Gamma", "Γ" );
+      ( "gamma", "γ" );
+      ( "Delta", "Δ" );
+      ( "delta", "δ" );
+      ( "Epsilon", "Ε" );
+      ( "epsilon", "ε" );
+      ( "varepsilon", "ε" );
+      ( "Zeta", "Ζ" );
+      ( "zeta", "ζ" );
+      ( "Eta", "Η" );
+      ( "eta", "η" );
+      ( "Theta", "Θ" );
+      ( "theta", "θ" );
+      ( "thetasym", "ϑ" );
+      ( "vartheta", "ϑ" );
+      ( "Iota", "Ι" );
+      ( "iota", "ι" );
+      ( "Kappa", "Κ" );
+      ( "kappa", "κ" );
+      ( "Lambda", "Λ" );
+      ( "lambda", "λ" );
+      ( "Mu", "Μ" );
+      ( "mu", "μ" );
+      ( "nu", "ν" );
+      ( "Nu", "Ν" );
+      ( "Xi", "Ξ" );
+      ( "xi", "ξ" );
+      ( "Omicron", "Ο" );
+      ( "omicron", "ο" );
+      ( "Pi", "Π" );
+      ( "pi", "π" );
+      ( "Rho", "Ρ" );
+      ( "rho", "ρ" );
+      ( "Sigma", "Σ" );
+      ( "sigma", "σ" );
+      ( "sigmaf", "ς" );
+      ( "varsigma", "ς" );
+      ( "Tau", "Τ" );
+      ( "Upsilon", "Υ" );
+      ( "upsih", "ϒ" );
+      ( "upsilon", "υ" );
+      ( "Phi", "Φ" );
+      ( "phi", "φ" );
+      ( "Chi", "Χ" );
+      ( "chi", "χ" );
+      ( "acutex", "𝑥́" );
+      ( "Psi", "Ψ" );
+      ( "psi", "ψ" );
+      ( "tau", "τ" );
+      ( "Omega", "Ω" );
+      ( "omega", "ω" );
+      ( "piv", "ϖ" );
+      ( "partial", "∂" );
+      ( "alefsym", "ℵ" );
+      ( "ETH", "Ð" );
+      ( "eth", "ð" );
+      ( "THORN", "Þ" );
+      ( "thorn", "þ" );
+      ( "dots", "…" );
+      ( "hellip", "…" );
+      ( "middot", "·" );
+      ( "iexcl", "¡" );
+      ( "iquest", "¿" );
+      ( "shy", "" );
+      ( "ndash", "–" );
+      ( "mdash", "—" );
+      ( "quot", "\"" );
+      ( "acute", "´" );
+      ( "ldquo", "“" );
+      ( "rdquo", "”" );
+      ( "bdquo", "„" );
+      ( "lsquo", "‘" );
+      ( "rsquo", "’" );
+      ( "sbquo", "‚" );
+      ( "laquo", "«" );
+      ( "raquo", "»" );
+      ( "lsaquo", "‹" );
+      ( "rsaquo", "›" );
+      ( "circ", "ˆ" );
+      ( "vert", "|" );
+      ( "brvbar", "¦" );
+      ( "sect", "§" );
+      ( "amp", "&" );
+      ( "lt", "<" );
+      ( "gt", ">" );
+      ( "tilde", "~" );
+      ( "dagger", "†" );
+      ( "Dagger", "‡" );
+      ( "nbsp", " " );
+      ( "ensp", " " );
+      ( "emsp", " " );
+      ( "thinsp", " " );
+      ( "curren", "¤" );
+      ( "cent", "¢" );
+      ( "pound", "£" );
+      ( "yen", "¥" );
+      ( "euro", "€" );
+      ( "EUR", "€" );
+      ( "EURdig", "€" );
+      ( "EURhv", "€" );
+      ( "EURcr", "€" );
+      ( "EURtm", "€" );
+      ( "copy", "©" );
+      ( "reg", "®" );
+      ( "trade", "™" );
+      ( "minus", "−" );
+      ( "pm", "±" );
+      ( "plusmn", "±" );
+      ( "times", "×" );
+      ( "frasl", "⁄" );
+      ( "div", "÷" );
+      ( "frac12", "½" );
+      ( "frac14", "¼" );
+      ( "frac34", "¾" );
+      ( "permil", "‰" );
+      ( "sup1", "¹" );
+      ( "sup2", "²" );
+      ( "sup3", "³" );
+      ( "radic", "√" );
+      ( "sum", "∑" );
+      ( "prod", "∏" );
+      ( "micro", "µ" );
+      ( "macr", "¯" );
+      ( "deg", "°" );
+      ( "prime", "′" );
+      ( "Prime", "″" );
+      ( "infin", "∞" );
+      ( "infty", "∞" );
+      ( "prop", "∝" );
+      ( "proptp", "∝" );
+      ( "not", "¬" );
+      ( "land", "∧" );
+      ( "wedge", "∧" );
+      ( "lor", "∨" );
+      ( "vee", "∨" );
+      ( "cap", "∩" );
+      ( "cup", "∪" );
+      ( "int", "∫" );
+      ( "there4", "∴" );
+      ( "sim", "∼" );
+      ( "cong", "≅" );
+      ( "simeq", "≅" );
+      ( "asymp", "≈" );
+      ( "approx", "≈" );
+      ( "ne", "≠" );
+      ( "neq", "≠" );
+      ( "equiv", "≡" );
+      ( "le", "≤" );
+      ( "ge", "≥" );
+      ( "sub", "⊂" );
+      ( "subset", "⊂" );
+      ( "sup", "⊃" );
+      ( "supset", "⊃" );
+      ( "nsub", "⊄" );
+      ( "sube", "⊆" );
+      ( "nsup", "⊅" );
+      ( "supe", "⊇" );
+      ( "forall", "∀" );
+      ( "exist", "∃" );
+      ( "exists", "∃" );
+      ( "empty", "∅" );
+      ( "emptyset", "∅" );
+      ( "isin", "∈" );
+      ( "in", "∈" );
+      ( "notin", "∉" );
+      ( "ni", "∋" );
+      ( "nabla", "∇" );
+      ( "ang", "∠" );
+      ( "angle", "∠" );
+      ( "perp", "⊥" );
+      ( "sdot", "⋅" );
+      ( "cdot", "⋅" );
+      ( "lceil", "⌈" );
+      ( "rceil", "⌉" );
+      ( "lfloor", "⌊" );
+      ( "rfloor", "⌋" );
+      ( "lang", "⟨" );
+      ( "rang", "⟩" );
+      ( "larr", "←" );
+      ( "leftarrow", "←" );
+      ( "gets", "←" );
+      ( "lArr", "⇐" );
+      ( "Leftarrow", "⇐" );
+      ( "uarr", "↑" );
+      ( "uparrow", "↑" );
+      ( "uArr", "⇑" );
+      ( "Uparrow", "⇑" );
+      ( "rarr", "→" );
+      ( "to", "→" );
+      ( "rightarrow", "→" );
+      ( "rArr", "⇒" );
+      ( "Rightarrow", "⇒" );
+      ( "darr", "↓" );
+      ( "downarrow", "↓" );
+      ( "dArr", "⇓" );
+      ( "Downarrow", "⇓" );
+      ( "harr", "↔" );
+      ( "leftrightarrow", "↔" );
+      ( "hArr", "⇔" );
+      ( "Leftrightarrow", "⇔" );
+      ( "crarr", "↵" );
+      ( "hookleftarrow", "↵" );
+      ( "arccos", "arccos" );
+      ( "arcsin", "arcsin" );
+      ( "arctan", "arctan" );
+      ( "arg", "arg" );
+      ( "cos", "cos" );
+      ( "cosh", "cosh" );
+      ( "cot", "cot" );
+      ( "coth", "coth" );
+      ( "csc", "csc" );
+      ( "deg", "deg" );
+      ( "det", "det" );
+      ( "dim", "dim" );
+      ( "exp", "exp" );
+      ( "gcd", "gcd" );
+      ( "hom", "hom" );
+      ( "inf", "inf" );
+      ( "ker", "ker" );
+      ( "lg", "lg" );
+      ( "lim", "lim" );
+      ( "liminf", "liminf" );
+      ( "limsup", "limsup" );
+      ( "ln", "ln" );
+      ( "log", "log" );
+      ( "max", "max" );
+      ( "min", "min" );
+      ( "Pr", "Pr" );
+      ( "sec", "sec" );
+      ( "sin", "sin" );
+      ( "sinh", "sinh" );
+      ( "sup", "sup" );
+      ( "tan", "tan" );
+      ( "tanh", "tanh" );
+      ( "bull", "•" );
+      ( "bullet", "•" );
+      ( "star", "⋆" );
+      ( "lowast", "∗" );
+      ( "ast", "*" );
+      ( "odot", "ʘ" );
+      ( "oplus", "⊕" );
+      ( "otimes", "⊗" );
+      ( "checkmark", "✓" );
+      ( "para", "¶" );
+      ( "ordf", "ª" );
+      ( "ordm", "º" );
+      ( "cedil", "¸" );
+      ( "oline", "‾" );
+      ( "uml", "¨" );
+      ( "zwnj", "‌" );
+      ( "zwj", "‍" );
+      ( "lrm", "‎" );
+      ( "rlm", "‏" );
+      ( "smile", "⌣" );
+      ( "smiley", "☺" );
+      ( "blacksmile", "☻" );
+      ( "sad", "☹" );
+      ( "clubs", "♣" );
+      ( "clubsuit", "♣" );
+      ( "spades", "♠" );
+      ( "spadesuit", "♠" );
+      ( "hearts", "♥" );
+      ( "heartsuit", "♥" );
+      ( "diams", "♦" );
+      ( "diamondsuit", "♦" );
+      ( "Diamond", "⋄" );
+      ( "loz", "◊" );
+    ];
+  table
+
+let entity_unicode name = Hashtbl.find_opt entity_unicode_table name
+
 (* Inline markdown-subset -> html, on already-escaped text — bold,
    italic, strike, mark, ins, code, links, page refs, tags, sub/sup,
    latex spans. Approximates cljs export-helper's mldoc inline walk. *)
@@ -700,7 +1332,6 @@ let rec inline_html s =
       wrapped_start_at "[[" "]]" i || image_link_start_at i
       || footnote_ref_start_at i || bracket_link_start_at i
       || emphasis_open "**" i || emphasis_open "__" i
-      || emphasis_open "~~" i || emphasis_open "++" i
       || emphasis_open "^^" i || wrapped_start_at "$$" "$$" i
       || inline_math_close s i >= 0
       || wrapped_start_at "{{" "}}" i || wrapped_start_at "_{" "}" i
@@ -732,7 +1363,7 @@ let rec inline_html s =
         end
         else false
       in
-      let esc s = esc_text b s in
+      let esc s = html_text b s in
       let raw_tag open_ close pre post =
         wrapped open_ close (fun inner ->
             Buffer.add_string b pre;
@@ -754,16 +1385,60 @@ let rec inline_html s =
         else if inline_math_close s i >= 0 then begin
           let close = inline_math_close s i in
           Buffer.add_string b "<span>$";
-          esc_text b (String.sub s (i + 1) (close - i - 1));
+          html_text b (String.sub s (i + 1) (close - i - 1));
           Buffer.add_string b "$</span>";
           continue (close + 1);
           true
         end
         else if has "`" i then raw_tag "`" "`" "<code>" "</code>"
+        else if s.[i] = '<' && not (escaped s i) then begin
+          let close = find_char_from s '>' (i + 1) in
+          if close > i + 1 then begin
+            let inner = String.sub s (i + 1) (close - i - 1) in
+            match angle_quick_link inner with
+            | Some (protocol, link) ->
+                Buffer.add_string b "<a href=\"";
+                esc_attr b (protocol ^ "://" ^ link);
+                Buffer.add_string b "\">";
+                Buffer.add_string b inner;
+                Buffer.add_string b "</a>";
+                continue (close + 1);
+                true
+            | None -> (
+                match timestamp_at s i with
+                | Some (timestamp, stop) ->
+                    Buffer.add_string b "<span>";
+                    Buffer.add_string b timestamp;
+                    Buffer.add_string b "</span>";
+                    continue stop;
+                    true
+                | None -> (
+                    match raw_html_pair_at s i with
+                    | Some stop ->
+                        continue stop;
+                        true
+                    | None -> (
+                        match angle_email inner with
+                        | Some email ->
+                            esc email;
+                            continue (close + 1);
+                            true
+                        | None -> false)))
+          end
+          else false
+        end
+        else if (
+          match prefixed_timestamp_at s i with
+          | Some (timestamp, stop) ->
+              Buffer.add_string b "<span>";
+              Buffer.add_string b timestamp;
+              Buffer.add_string b "</span>";
+              continue stop;
+              true
+          | None -> false)
+        then true
         else if emphasis_open "**" i then nested_tag "**" "**" "<b>" "</b>"
         else if emphasis_open "__" i then nested_tag "__" "__" "<b>" "</b>"
-        else if emphasis_open "~~" i then nested_tag "~~" "~~" "<del>" "</del>"
-        else if emphasis_open "++" i then nested_tag "++" "++" "<ins>" "</ins>"
         else if emphasis_open "^^" i then nested_tag "^^" "^^" "<mark>" "</mark>"
         else if has "[[" i then
           wrapped "[[" "]]" (fun inner ->
@@ -802,21 +1477,29 @@ let rec inline_html s =
           else false
         end
         else if s.[i] = '[' then begin
-          let j = find_from "](" (i + 1) in
-          if j > i + 1 then begin
-            let k = find_from ")" (j + 2) in
-            if k > j + 2 then begin
-              Buffer.add_string b "<a href=\"";
-              esc_attr b (String.sub s (j + 2) (k - j - 2));
-              Buffer.add_string b "\">";
-              esc (String.sub s (i + 1) (j - i - 1));
-              Buffer.add_string b "</a>";
-              continue (k + 1);
+          match timestamp_at s i with
+          | Some (timestamp, stop) ->
+              Buffer.add_string b "<span>";
+              Buffer.add_string b timestamp;
+              Buffer.add_string b "</span>";
+              continue stop;
               true
-            end
-            else false
-          end
-          else false
+          | None ->
+              let j = find_from "](" (i + 1) in
+              if j > i + 1 then begin
+                let k = find_from ")" (j + 2) in
+                if k > j + 2 then begin
+                  Buffer.add_string b "<a href=\"";
+                  esc_attr b (String.sub s (j + 2) (k - j - 2));
+                  Buffer.add_string b "\">";
+                  esc (String.sub s (i + 1) (j - i - 1));
+                  Buffer.add_string b "</a>";
+                  continue (k + 1);
+                  true
+                end
+                else false
+              end
+              else false
         end
         else if has "{{" i then
           wrapped "{{" "}}" (fun inner ->
@@ -853,8 +1536,18 @@ let rec inline_html s =
         else if emphasis_open "*" i then nested_tag "*" "*" "<i>" "</i>"
         else if emphasis_open "_" i then nested_tag "_" "_" "<i>" "</i>"
         else if s.[i] = '#' && i + 1 < n && is_word s.[i + 1] then begin
+          let tag_delims = [ ','; ';'; '.'; '!'; '?'; '\''; '"'; ':'; '#' ] in
           let j = ref (i + 1) in
-          while !j < n && is_word s.[!j] do incr j done;
+          let scanning = ref true in
+          while !scanning && !j < n do
+            let c = s.[!j] in
+            if space_char c || c = '[' then scanning := false
+            else if
+              List.mem c tag_delims
+              && (!j + 1 >= n || space_char s.[!j + 1])
+            then scanning := false
+            else incr j
+          done;
           let tag = String.sub s (i + 1) (!j - i - 1) in
           Buffer.add_string b "<a>#";
           esc tag;
@@ -865,16 +1558,40 @@ let rec inline_html s =
         else false
       in
       if not step then begin
-        if
-          s.[i] = '\\' && i + 1 < n
-          && List.mem s.[i + 1]
-               [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\'; '{'; '}' ]
-        then begin
-          esc_text b (String.make 1 s.[i + 1]);
-          emit (i + 2)
+        if s.[i] = '\\' && i + 1 < n then begin
+          let letter c =
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+          in
+          let rec name_end j =
+            if j < n && letter s.[j] then name_end (j + 1) else j
+          in
+          let stop = name_end (i + 1) in
+          if stop > i + 1 then begin
+            let name = String.sub s (i + 1) (stop - i - 1) in
+            let stop =
+              if stop + 1 < n && s.[stop] = '{' && s.[stop + 1] = '}' then
+                stop + 2
+              else stop
+            in
+            (match entity_unicode name with
+             | Some unicode -> Buffer.add_string b unicode
+             | None -> html_text b name);
+            emit stop
+          end
+          else if
+            List.mem s.[i + 1]
+              [ '*'; '_'; '`'; '['; ']'; '('; ')'; '#'; '~'; '^'; '+'; '\\'; '{'; '}' ]
+          then begin
+            html_text b (String.make 1 s.[i + 1]);
+            emit (i + 2)
+          end
+          else begin
+            html_text b (String.make 1 s.[i]);
+            emit (i + 1)
+          end
         end
         else begin
-          esc_text b (String.make 1 s.[i]);
+          html_text b (String.make 1 s.[i]);
           emit (i + 1)
         end
       end
@@ -892,7 +1609,7 @@ let add_html_footnote b name first lines =
   Buffer.add_string b "<sup id=\"fnd.";
   esc_attr b name;
   Buffer.add_string b "\">";
-  esc_text b name;
+  html_text b name;
   Buffer.add_string b "↩</sup></div>"
 
 let rtrim line =
@@ -905,22 +1622,175 @@ let rtrim line =
   let stop = last (len - 1) in
   String.sub line 0 (stop + 1)
 
-let fence_marker line =
+type html_line_segment =
+  | Html_text_segment of string list
+  | Html_fence_segment of string option * string list
+  | Html_quote_segment of string list
+  | Html_table_segment of string list
+  | Html_hr_segment
+  | Html_latex_segment of string list
+
+let fence_open line =
   let line = Str_util.trim line in
   let len = String.length line in
-  let run_len c =
-    let rec go i = if i < len && line.[i] = c then go (i + 1) else i in
-    go 0
-  in
-  if len >= 3 && line.[0] = '`' then begin
-    let run = run_len '`' in
-    run >= 3
-    &&
-    let rest = Str_util.trim (String.sub line run (len - run)) in
-    not (String.contains rest '`')
+  if len >= 3 && (String.sub line 0 3 = "```" || String.sub line 0 3 = "~~~")
+  then begin
+    let info = Str_util.trim (String.sub line 3 (len - 3)) in
+    let language =
+      match String.split_on_char ' ' info |> List.filter (fun part -> part <> "") with
+      | first :: _ -> Some first
+      | [] -> None
+    in
+    Some (line.[0], language)
   end
-  else if len >= 3 && line.[0] = '~' then run_len '~' >= 3
-  else false
+  else None
+
+let fence_close marker line =
+  let line = Str_util.trim line in
+  let len = String.length line in
+  len >= 3
+  &&
+  let rec scan i = i = len || (line.[i] = marker && scan (i + 1)) in
+  scan 0
+
+let lowercase_trim line = String.lowercase_ascii (Str_util.trim line)
+
+let quote_begin line = lowercase_trim line = "#+begin_quote"
+let quote_end line = lowercase_trim line = "#+end_quote"
+
+let latex_begin line =
+  let line = Str_util.trim line in
+  String.length line >= 6 && String.sub line 0 6 = "\\begin"
+
+let latex_end line =
+  let line = Str_util.trim line in
+  String.length line >= 4 && String.sub line 0 4 = "\\end"
+
+let single_line_latex line =
+  let line = Str_util.trim line in
+  if latex_begin line then begin
+    let open_brace = String.index_opt line '{' in
+    match open_brace with
+    | Some open_brace -> (
+        let close_brace = String.index_from_opt line open_brace '}' in
+        match close_brace with
+        | Some close_brace when close_brace > open_brace ->
+            let name =
+              String.sub line (open_brace + 1) (close_brace - open_brace - 1)
+            in
+            let end_marker = "\\end{" ^ name ^ "}" in
+            let body_start = close_brace + 1 in
+            let end_len = String.length end_marker in
+            let matches_end pos =
+              let rec scan k =
+                k = end_len
+                || (line.[pos + k] = end_marker.[k] && scan (k + 1))
+              in
+              scan 0
+            in
+            let rec find_end pos =
+              if pos + end_len > String.length line then -1
+              else if matches_end pos then pos
+              else find_end (pos + 1)
+            in
+            let end_pos = find_end body_start in
+            if end_pos > body_start then begin
+              let opening = String.sub line 0 body_start in
+              let body = String.sub line body_start (end_pos - body_start) in
+              Some [ opening; body; end_marker ]
+            end
+            else None
+        | _ -> None)
+    | None -> None
+  end
+  else None
+
+let table_row line =
+  let line = Str_util.trim line in
+  String.length line >= 2 && line.[0] = '|'
+
+let horizontal_rule line =
+  match Str_util.trim line with
+  | "---" | "***" | "___" -> true
+  | _ -> false
+
+let split_html_line_segments lines =
+  let rec collect_content marker acc lines =
+    match lines with
+    | [] -> None
+    | line :: rest ->
+        if fence_close marker line then Some (List.rev acc, rest)
+        else collect_content marker (line :: acc) rest
+  in
+  let rec collect_until stop acc lines =
+    match lines with
+    | [] -> None
+    | line :: rest ->
+        if stop line then Some (List.rev acc, rest)
+        else collect_until stop (line :: acc) rest
+  in
+  let flush_text text segments =
+    match text with
+    | [] -> segments
+    | text -> Html_text_segment (List.rev text) :: segments
+  in
+  let rec scan text segments lines =
+    match lines with
+    | [] -> List.rev (flush_text text segments)
+    | line :: rest -> (
+        match fence_open line with
+        | Some (marker, language) -> (
+            match collect_content marker [] rest with
+            | Some (content, after_close) ->
+                let segments = flush_text text segments in
+                scan []
+                  (Html_fence_segment (language, content) :: segments)
+                  after_close
+            | None -> scan (line :: text) segments rest)
+        | None ->
+            if quote_begin line then
+              match collect_until quote_end [] rest with
+              | Some (content, after_close) ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_quote_segment content :: segments) after_close
+              | None -> scan (line :: text) segments rest
+            else if latex_begin line then begin
+              match single_line_latex line with
+              | Some latex_lines ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_latex_segment latex_lines :: segments) rest
+              | None ->
+              let rec collect_latex acc lines =
+                match lines with
+                | [] -> None
+                | latex_line :: latex_rest ->
+                    if latex_end latex_line then
+                      Some (List.rev (latex_line :: acc), latex_rest)
+                    else collect_latex (latex_line :: acc) latex_rest
+              in
+              match collect_latex [ line ] rest with
+              | Some (latex_lines, after_close) ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_latex_segment latex_lines :: segments) after_close
+              | None -> scan (line :: text) segments rest
+            end
+            else if table_row line then begin
+              let rec take_rows acc lines =
+                match lines with
+                | row :: rows when table_row row -> take_rows (row :: acc) rows
+                | _ -> (List.rev acc, lines)
+              in
+              let rows, after_rows = take_rows [] lines in
+              let segments = flush_text text segments in
+              scan [] (Html_table_segment rows :: segments) after_rows
+            end
+            else if horizontal_rule line then begin
+              let segments = flush_text text segments in
+              scan [] (Html_hr_segment :: segments) rest
+            end
+            else scan (line :: text) segments rest)
+  in
+  scan [] [] lines
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
@@ -929,6 +1799,145 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   in
   let b = Buffer.create 1024 in
   Buffer.add_string b "<ul>\n";
+  let add_text_paragraph ~boundary lines =
+    Buffer.add_string b "<p>";
+    let pending_breaks = ref 0 in
+    let seen_text = ref false in
+    List.iter
+      (fun line ->
+        if line = "" then incr pending_breaks
+        else begin
+          if !seen_text then Buffer.add_string b "<br/>";
+          for _ = 1 to !pending_breaks do
+            Buffer.add_string b "<br/>"
+          done;
+          pending_breaks := 0;
+          seen_text := true;
+          Buffer.add_string b (inline_html (rtrim line))
+        end)
+      lines;
+    if boundary then begin
+      if !seen_text then Buffer.add_string b "<br/>";
+      for _ = 1 to !pending_breaks do
+        Buffer.add_string b "<br/>"
+      done
+    end;
+    Buffer.add_string b "</p>"
+  in
+  let add_fence language lines =
+    Buffer.add_string b "<pre";
+    (match language with
+     | Some language ->
+         Buffer.add_string b " data-lang=\"";
+         esc_attr b language;
+         Buffer.add_string b "\""
+     | None -> ());
+    Buffer.add_string b ">";
+    List.iter
+      (fun line ->
+        if Str_util.trim line = "" then Buffer.add_string b "  "
+        else html_text b (rtrim line);
+        Buffer.add_string b "\n")
+      lines;
+    Buffer.add_string b "</pre>"
+  in
+  let strip_outline_prefix line =
+    if String.length line >= 2 && String.sub line 0 2 = "  " then
+      String.sub line 2 (String.length line - 2)
+    else line
+  in
+  let add_quote lines =
+    Buffer.add_string b "<blockquote><p>";
+    List.iter
+      (fun line ->
+        if Str_util.trim line <> "" then
+          Buffer.add_string b (inline_html (rtrim (strip_outline_prefix line)));
+        Buffer.add_string b "<br/>")
+      lines;
+    Buffer.add_string b "</p></blockquote>"
+  in
+  let add_latex lines =
+    Buffer.add_string b "<pre>";
+    List.iteri
+      (fun index line ->
+        if index > 0 then Buffer.add_string b "<br/>";
+        html_text b (rtrim (strip_outline_prefix line)))
+      lines;
+    Buffer.add_string b "</pre>"
+  in
+  let table_cells line =
+    let line = Str_util.trim (strip_outline_prefix line) in
+    let len = String.length line in
+    let line =
+      if len > 0 && line.[0] = '|' then String.sub line 1 (len - 1) else line
+    in
+    let len = String.length line in
+    let line =
+      if len > 0 && line.[len - 1] = '|' then String.sub line 0 (len - 1)
+      else line
+    in
+    String.split_on_char '|' line |> List.map Str_util.trim
+  in
+  let separator_cells cells =
+    cells <> []
+    && List.for_all
+         (fun cell ->
+           cell <> ""
+           && String.for_all
+                (fun c -> c = '-' || c = ':' || c = ' ')
+                cell
+           && String.contains cell '-')
+         cells
+  in
+  let add_table rows =
+    Buffer.add_string b "<table style=\"width:100%\">";
+    let header_done = ref false in
+    List.iter
+      (fun row ->
+        let cells = table_cells row in
+        if not (separator_cells cells) then begin
+          let cell_tag = if !header_done then "td" else "th" in
+          Buffer.add_string b "<tr>";
+          List.iter
+            (fun cell ->
+              Buffer.add_char b '<';
+              Buffer.add_string b cell_tag;
+              Buffer.add_char b '>';
+              Buffer.add_string b (inline_html cell);
+              Buffer.add_string b "</";
+              Buffer.add_string b cell_tag;
+              Buffer.add_char b '>')
+            cells;
+          Buffer.add_string b "</tr>";
+          header_done := true
+        end)
+      rows;
+    Buffer.add_string b "</table>"
+  in
+  let add_html_segments segments trailing_boundary =
+    let segment_count = List.length segments in
+    List.iteri
+      (fun segment_index segment ->
+        match segment with
+        | Html_text_segment lines ->
+            add_text_paragraph
+              ~boundary:(segment_index + 1 < segment_count || trailing_boundary)
+              lines
+        | Html_fence_segment (language, lines) -> add_fence language lines
+        | Html_quote_segment lines -> add_quote lines
+        | Html_table_segment rows -> add_table rows
+        | Html_hr_segment -> Buffer.add_string b "<hr/>"
+        | Html_latex_segment lines -> add_latex lines)
+      segments
+  in
+  let head_structured_segments text parts =
+    match parts with
+    | [ Paragraph_part lines ] -> (
+        match split_html_line_segments (text :: lines) with
+        | Html_text_segment _ :: _ | [] -> None
+        | segments -> Some segments)
+    | _ -> None
+  in
   let rec node depth (n : node) =
     pad b depth;
     (match n.text, n.parts with
@@ -939,48 +1948,48 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
          Buffer.add_string b "\n";
          pad b depth;
          Buffer.add_string b "</li>\n"
-     | _ ->
-         let inline = inline_html n.text in
-         if inline = "" && n.parts = [] then Buffer.add_string b "<li/>\n"
-         else begin
-           Buffer.add_string b "<li>";
-           Buffer.add_string b inline;
-           let part_count = List.length n.parts in
-           let in_fence = ref (fence_marker n.text) in
-           List.iteri
-             (fun part_index part ->
-               match part with
-               | Paragraph_part lines ->
-                   Buffer.add_string b "<p>";
-                   let pending_breaks = ref 0 in
-                   let seen_text = ref false in
-                   List.iter
-                     (fun line ->
-                       if line = "" then incr pending_breaks
-                       else begin
-                         if !seen_text then Buffer.add_string b "<br/>";
-                         for _ = 1 to !pending_breaks do
-                           Buffer.add_string b "<br/>"
-                         done;
-                         pending_breaks := 0;
-                         seen_text := true;
-                         if !in_fence then esc_text b (rtrim line)
-                         else Buffer.add_string b (inline_html (rtrim line))
-                       end;
-                       if fence_marker line then in_fence := not !in_fence)
-                     lines;
-                   if part_index + 1 < part_count then begin
-                     if !seen_text then Buffer.add_string b "<br/>";
-                     for _ = 1 to !pending_breaks do
-                       Buffer.add_string b "<br/>"
-                     done
-                   end;
-                   Buffer.add_string b "</p>"
-               | Footnote_part (name, first, lines) ->
-                   add_html_footnote b name first lines)
-             n.parts;
-           Buffer.add_string b "</li>\n"
-         end);
+     | _ -> (
+         match head_structured_segments n.text n.parts with
+         | Some segments ->
+             Buffer.add_string b "<li>\n";
+             let segment_count = List.length segments in
+             List.iteri
+               (fun segment_index segment ->
+                 pad b (depth + 1);
+                 (match segment with
+                  | Html_text_segment lines ->
+                      add_text_paragraph
+                        ~boundary:(segment_index + 1 < segment_count)
+                        lines
+                  | Html_fence_segment (language, lines) ->
+                      add_fence language lines
+                  | Html_quote_segment lines -> add_quote lines
+                  | Html_table_segment rows -> add_table rows
+                  | Html_hr_segment -> Buffer.add_string b "<hr/>"
+                  | Html_latex_segment lines -> add_latex lines);
+                 Buffer.add_string b "\n")
+               segments;
+             pad b depth;
+             Buffer.add_string b "</li>\n"
+         | None ->
+             let inline = inline_html n.text in
+             if inline = "" && n.parts = [] then Buffer.add_string b "<li/>\n"
+             else begin
+               Buffer.add_string b "<li>";
+               Buffer.add_string b inline;
+               let part_count = List.length n.parts in
+               List.iteri
+                 (fun part_index part ->
+                   match part with
+                   | Paragraph_part lines ->
+                       add_html_segments
+                         (split_html_line_segments lines)
+                         (part_index + 1 < part_count)
+                   | Footnote_part (name, first, lines) ->
+                       add_html_footnote b name first lines)
+                 n.parts;
+               Buffer.add_string b "</li>\n"
+             end));
     match n.kids with
     | [] -> ()
     | kids ->
