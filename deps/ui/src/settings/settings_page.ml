@@ -623,7 +623,8 @@ let keymap_recorder st : t =
   let clear () =
     cancel ();
     Runtime.signal_set st
-      { (Runtime.signal_get st) with km_keys = []; km_committed = false }
+      { (Runtime.signal_get st) with km_keys = []; km_committed = false };
+    keymap_focus_recorder ()
   in
   let record ev =
     let model = Runtime.signal_get st in
