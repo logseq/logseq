@@ -7,10 +7,17 @@
             [logseq.db-sync.worker.ws :as ws]
             [promesa.core :as p]))
 
-(defn handle-ws-message! [^js self ^js ws raw]
+(defn- dispatch-ws-message! [^js self ^js ws raw]
   (let [message (-> raw protocol/parse-message ws/coerce-ws-client-message)]
-    (if-not (map? message)
+    (cond
+      (not (map? message))
       (ws/send! ws {:type "error" :message "invalid request"})
+
+      (and (contains? #{"hello" "pull"} (:type message))
+           (not (sync-handler/snapshot-upload-finished? self)))
+      (.close ws 1013 "snapshot upload in progress")
+
+      :else
       (case (:type message)
         "hello"
         (let [checksum (sync-handler/current-checksum self)]
@@ -37,7 +44,11 @@
               since (if (some? raw-since) (sync-handler/parse-int raw-since) 0)]
           (if (or (and (some? raw-since) (not (number? since))) (neg? since))
             (ws/send! ws {:type "error" :message "invalid since"})
-            (ws/send! ws (sync-handler/pull-response self since))))
+            (let [response (sync-handler/pull-response self since)]
+              (ws/send! ws response)
+              ;; Clients that follow changed notifications also continue the pull.
+              (when-let [head-t (:head-t response)]
+                (ws/send! ws {:type "changed" :t head-t})))))
 
         ;; "snapshot"
         ;; (send! ws (snapshot-response self))
@@ -65,6 +76,19 @@
 
         (ws/send! ws {:type "error" :message "unknown type"})))))
 
+(defn handle-ws-message! [^js self ^js ws raw]
+  (if (or (.-ws-admitted? self) (nil? (some-> self .-env (aget "DB"))))
+    (dispatch-ws-message! self ws raw)
+    (let [graph-id (or (aget self "graph-id")
+                       (when-let [attachment (.deserializeAttachment ws)]
+                         (presence/attachment->graph-id attachment)))]
+      (p/let [ready? (and graph-id (sync-handler/<ready-for-sync? self graph-id))]
+        (if ready?
+          (do
+            (set! (.-ws-admitted? self) true)
+            (dispatch-ws-message! self ws raw))
+          (.close ws 1013 "graph not ready"))))))
+
 (defn handle-ws [^js self request]
   (let [graph-id (sync-handler/graph-id-from-request request)]
     (p/let [ready-for-sync? (sync-handler/<ready-for-sync? self graph-id)]
@@ -75,6 +99,7 @@
               server (aget pair 1)
               state (.-state self)]
           (aset self "graph-id" graph-id)
+          (set! (.-ws-admitted? self) true)
           (.acceptWebSocket state server)
           (let [token (auth/token-from-request request)
                 claims (auth/unsafe-jwt-claims token)

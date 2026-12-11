@@ -352,8 +352,16 @@ let render_journals db _key _runtime =
          (List.of_seq (Ldb.get_latest_journals db))) )
 
 let render_recycle_roots db _key _runtime =
+  let rows =
+    if Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true) then
+      q_string db
+        ~inputs:[ Arg_scalar (Result_value (Int64 (Ldb.recycle_retention_cutoff (Time.now ())))) ]
+        "[:find [?e ...] :in $ ?cutoff :where
+          [?e :logseq.property/deleted-at ?deleted-at] [(> ?deleted-at ?cutoff)]]"
+    else q_string db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
+  in
   let roots =
-    q_string db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
+    rows
     |> List.filter_map (function
            | [ Result_entity id ] -> Ldb.ent_of_id db id
            | _ -> None)

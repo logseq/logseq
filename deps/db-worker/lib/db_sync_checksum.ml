@@ -15,13 +15,24 @@ let sub_step acc v = mask32 (acc - v)
 
 let hash_code (fnv, djb) code = (fnv_step fnv code, djb_step djb code)
 
-(* cljs digest-string — the 2 hashes live in loop locals so hashing a
-   string costs no pair per char *)
+(* The wire checksum hashes JS UTF-16 code units. Native strings are UTF-8,
+   so only the ASCII prefix can be hashed directly on every runtime. *)
 let digest_string (fnv, djb) (value : string) =
+  let length = String.length value in
   let rec loop idx fnv djb =
-    if idx < String.length value then
+    if idx < length then
       let code = Char.code value.[idx] in
-      loop (idx + 1) (fnv_step fnv code) (djb_step djb code)
+      if code < 0x80 then
+        loop (idx + 1) (fnv_step fnv code) (djb_step djb code)
+      else
+        let units = Unicode.utf16_units (String.sub value idx (length - idx)) in
+        let rec hash_units idx fnv djb =
+          if idx = Array.length units then (fnv, djb)
+          else
+            let code = units.(idx) in
+            hash_units (idx + 1) (fnv_step fnv code) (djb_step djb code)
+        in
+        hash_units 0 fnv djb
     else (fnv, djb)
   in
   loop 0 fnv djb
@@ -115,22 +126,6 @@ let normalize_checksum_value db attr (v : value) : value =
   | "block/page", Ref eid -> Option.value (get_block_uuid db eid) ~default:Nil
   | _ -> v
 
-let entity_values db eid e2ee : (string * value) list =
-  let attrs = relevant_attrs e2ee in
-  List.of_seq (datoms db Eavt ~e:eid ())
-  |> List.filter_map (fun (d : datom) ->
-         if List.mem d.a attrs then
-           let v =
-             match d.a with
-             | "block/parent" | "block/page" ->
-                 (match d.v with
-                  | Ref e -> Option.value (get_block_uuid db e) ~default:Nil
-                  | _ -> Nil)
-             | _ -> d.v
-           in
-           Some (d.a, v)
-         else None)
-
 (* cljs page-tag-eids: tag eids ldb/page? looks for. *)
 let page_tag_eids (db : db) : entity_id list =
   List.filter_map
@@ -142,6 +137,65 @@ let first_datom_v db eid attr : value option =
   match find_datom db Eavt ~e:eid ~a:attr () with
   | Some d -> Some d.v
   | None -> None
+
+let large_title_object_attr = "logseq.property.sync/large-title-object"
+let large_title_byte_limit = 4096
+
+let oversized_title title =
+  let length = String.length title in
+  if length > large_title_byte_limit then true
+  else if length * 3 <= large_title_byte_limit then false
+  else
+    let units = Unicode.utf16_units title in
+    let rec loop i bytes =
+      if bytes > large_title_byte_limit then true
+      else if i = Array.length units then false
+      else
+        let u = units.(i) in
+        if u < 0x80 then loop (i + 1) (bytes + 1)
+        else if u < 0x800 then loop (i + 1) (bytes + 2)
+        else if u >= 0xD800 && u <= 0xDBFF && i + 1 < Array.length units
+                && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF
+        then loop (i + 2) (bytes + 4)
+        else loop (i + 1) (bytes + 3)
+    in
+    loop 0 0
+
+let title_checksum title =
+  digest_string (fnv_offset, djb_offset) title |> checksum_of_state
+
+let checksum_title db eid value =
+  match value with
+  | String title when title = "" || oversized_title title ->
+      (match first_datom_v db eid large_title_object_attr with
+       | Some (Map fields)
+         when List.assoc_opt (Keyword "asset-type") fields = Some (String "txt") ->
+           (match List.assoc_opt (Keyword "title-checksum") fields with
+            | Some (String checksum)
+              when valid_checksum checksum
+                   && (title = "" || title_checksum title = checksum) ->
+                Keyword ("logseq.sync.large-title/" ^ checksum)
+            | None -> String ""
+            | _ -> value)
+       | _ -> value)
+  | _ -> value
+
+let entity_values db eid e2ee : (string * value) list =
+  let attrs = relevant_attrs e2ee in
+  List.of_seq (datoms db Eavt ~e:eid ())
+  |> List.filter_map (fun (d : datom) ->
+         if List.mem d.a attrs then
+           let v =
+             match d.a with
+             | "block/parent" | "block/page" ->
+                 (match d.v with
+                  | Ref e -> Option.value (get_block_uuid db e) ~default:Nil
+                  | _ -> Nil)
+             | "block/title" -> checksum_title db eid d.v
+             | _ -> d.v
+           in
+           Some (d.a, v)
+         else None)
 
 (* cljs checksum-eligible-entity? — callers that check eligibility on many
    entities pass a per-db [tag_eids]; the two-arity form (cljs 2-arity,
@@ -197,7 +251,9 @@ let entity_checksum_tuples db eid e2ee : Tuple_set.t =
            (fun acc (d : datom) ->
               if List.mem d.a attrs then
                 Tuple_set.add
-                  (entity_uuid, d.a, normalize_checksum_value db d.a d.v)
+                  (entity_uuid, d.a,
+                   if d.a = "block/title" then checksum_title db eid d.v
+                   else normalize_checksum_value db d.a d.v)
                   acc
               else acc)
            Tuple_set.empty
@@ -227,14 +283,6 @@ let add_digest (sum_fnv, sum_djb) (fnv, djb) =
 
 let subtract_digest (sum_fnv, sum_djb) (fnv, djb) =
   (sub_step sum_fnv fnv, sub_step sum_djb djb)
-
-let db_checksum_tuples db e2ee : Tuple.t list =
-  let tag_eids = page_tag_eids db in
-  List.of_seq (datoms db Avet ~a:"block/uuid" ())
-  |> List.concat_map (fun (d : datom) ->
-         if checksum_eligible_entity ~tag_eids db d.e then
-           Tuple_set.elements (entity_checksum_tuples db d.e e2ee)
-         else [])
 
 (* tx-data items: datoms from a tx-report, or raw tx-op vectors. *)
 type tx_item =
@@ -400,7 +448,13 @@ let net_tuple_delta db_before db_after e2ee (tx_data : tx_item list)
     let touched_uuids =
       touched_checksum_uuids db_before db_after effective_eids
     in
-    if duplicate_block_uuid db_before db_after touched_uuids then begin
+    if duplicate_block_uuid db_before db_after touched_uuids
+       || Int_set.exists
+            (fun eid ->
+               block_uuid_datom_count db_before eid > 1
+               || block_uuid_datom_count db_after eid > 1)
+            effective_eids
+    then begin
       let peer_eids =
         Str_set.fold
           (fun u acc ->
@@ -472,19 +526,25 @@ let get_graph_rtc_e2ee db : bool =
 
 let recompute_checksum db : string =
   let e2ee = get_graph_rtc_e2ee db in
-  let tuples = db_checksum_tuples db e2ee in
-  List.fold_left
-    (fun st tuple -> add_digest st (tuple_digest tuple))
-    (0, 0) tuples
+  let tag_eids = page_tag_eids db in
+  datoms db Avet ~a:"block/uuid" ()
+  |> Seq.fold_left
+       (fun sum (d : datom) ->
+          if checksum_eligible_entity ~tag_eids db d.e then
+            Tuple_set.fold
+              (fun tuple acc -> add_digest acc (tuple_digest tuple))
+              (entity_checksum_tuples db d.e e2ee) sum
+          else sum)
+       (0, 0)
   |> checksum_of_state
 
 let recompute_checksum_diagnostics db : Wire.t =
   let e2ee = get_graph_rtc_e2ee db in
   let attrs = relevant_attrs e2ee in
   let eids =
-    List.of_seq (datoms db Eavt ())
-    |> List.filter_map (fun (d : datom) ->
-           if List.mem d.a attrs then Some d.e else None)
+    datoms db Aevt ~a:"block/uuid" ()
+    |> Seq.map (fun (d : datom) -> d.e)
+    |> List.of_seq
     |> List.sort_uniq compare
   in
   let block_map eid =
@@ -539,6 +599,10 @@ let update_checksum checksum ~db_before ~db_after ~tx_data =
     (* E2EE mode changes the global digest semantics; deltas invalid. *)
     recompute_checksum db_after
   else if tx_data = [] then checksum
+  else if List.exists (fun item -> tx_item_attr item = Some "db/ident") tx_data
+          && page_tag_eids db_before <> page_tag_eids db_after then
+    (* A class identity change affects eligibility even for untouched blocks. *)
+    recompute_checksum db_after
   else
     let initial_state =
       if valid_checksum checksum then state_of_checksum checksum

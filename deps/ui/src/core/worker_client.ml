@@ -119,7 +119,7 @@ let invoke t name args =
       let* _ = t.invoke_fn "thread-api/sync-app-state" [ app_state ] in
       let* _ = t.invoke_fn "thread-api/set-db-sync-config" [ config ] in
       t.invoke_fn "thread-api/db-sync-download-graph-by-id"
-        [ repo; uuid; e2ee; Wire.Bool false; schema ]
+        [ repo; uuid; e2ee; Wire.Bool true; schema ]
   | _ -> t.invoke_fn name args
 
 let invoke1 t name a = invoke t name [ a ]

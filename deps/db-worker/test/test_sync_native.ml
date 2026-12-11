@@ -103,9 +103,9 @@ let set_sync_config http_base =
   Worker_state.set_db_sync_config
     (Wire.Map [ kw "http-base", Wire.String http_base ])
 
-let set_auth_token () =
+let set_auth_token ?(token = "test-token") () =
   Worker_state.merge_state
-    (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ])
+    (Wire.Map [ kw "auth/id-token", Wire.String token ])
 
 let clear_sync_hooks () =
   Sync_deps.fetch_json := None;
@@ -124,6 +124,30 @@ let frame_bytes data =
   Bytes.blit_string data 0 out 4 len;
   Bytes.unsafe_to_string out
 
+let read_blank_snapshot () =
+  let db = Sqlite.open_db ~path:"" in
+  let chunk =
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+        Graph_store.create_kvs_table db;
+        let conn = create_conn ~schema:(Db_schema.schema ()) () in
+        ignore (store ~storage:(Graph_store.storage db) (Conn.db conn));
+        let rows =
+          Sqlite.query db ~sql:"select addr, content, addresses from kvs order by addr" ~bind:[||]
+          |> List.map (fun row ->
+              match row with
+              | [| Sqlite.Integer addr; Sqlite.Text content; addresses |] ->
+                  let addresses = match addresses with Sqlite.Text s -> Wire.String s | _ -> Wire.Nil in
+                  Wire.Array [ Wire.Int64 addr; Wire.String content; addresses ]
+              | _ -> failwith "unexpected snapshot row")
+        in
+        frame_bytes (Db_sync_snapshot.encode_rows (Wire.Array rows)))
+  in
+  let unread = ref (Some chunk) in
+  fun () ->
+    let chunk = !unread in
+    unread := None;
+    Db_worker_effect.pure chunk
+
 let asset_schema_edn =
   "{:db/ident {:db/unique :db.unique/identity}
     :block/uuid {:db/unique :db.unique/identity}
@@ -134,7 +158,7 @@ let asset_schema_edn =
     :logseq.property.asset/size {}
     :logseq.property.asset/remote-metadata {:db/valueType :db.type/ref :db/isComponent true}}"
 
-let asset_conn asset_uuid =
+let asset_conn ?(checksum = "sha-256-value") asset_uuid =
   let schema = Datascript.schema_of_edn_string asset_schema_edn in
   let conn = Datascript.create_conn ~schema () in
   ignore
@@ -142,9 +166,9 @@ let asset_conn asset_uuid =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\"
              :logseq.property.asset/type \"png\"
-             :logseq.property.asset/checksum \"sha-256-value\"
-             :logseq.property.asset/remote-metadata {:checksum \"sha-256-value\" :type \"png\"}}]"
-          asset_uuid));
+             :logseq.property.asset/checksum %S
+             :logseq.property.asset/remote-metadata {:checksum %S :type \"png\"}}]"
+          asset_uuid checksum checksum));
   conn
 
 (* ---- util_test.cljs ---- *)
@@ -347,8 +371,8 @@ let () =
   let rows n = [ Wire.Array [ Wire.Int n; Wire.String "a"; Wire.Nil ] ] in
   await
     (Sync_upload.upload_snapshot_rows_batches [ rows 1; rows 2; rows 3 ]
-       ~base:"https://sync.example.test" ~graph_id:"graph-1"
-       ~first_batch:true ~finished:true ~checksum:"abc+123=" ~auth_fetch);
+       ~endpoint:"https://sync.example.test/sync/graph-1/snapshot/upload"
+       ~first_batch:true ~receipt:"upload-receipt" ~attempt:1 ~auth_fetch);
   let urls = List.rev_map fst !calls in
   let contains s needle =
     let hl = String.length s and nl = String.length needle in
@@ -363,12 +387,11 @@ let () =
     (List.length urls = 3);
   (match urls with
    | [ u1; u2; u3 ] ->
-       check "upload flags: first resets, last finishes, checksum encoded"
+       check "upload flags: first resets and all batches stage data"
          (contains u1 "reset=true" && contains u1 "finished=false"
           && contains u2 "reset=false" && contains u2 "finished=false"
-          && contains u3 "reset=false" && contains u3 "finished=true"
-          && contains u3 "checksum=abc%2B123%3D")
-   | _ -> check "upload flags: first resets, last finishes, checksum encoded" false)
+          && contains u3 "reset=false" && contains u3 "finished=false")
+   | _ -> check "upload flags: first resets and all batches stage data" false)
 
 let () =
   let d e v : Datascript.datom =
@@ -389,11 +412,21 @@ let () =
               - Sync_upload.snapshot_frame_header_bytes
      | _ -> false)
 
+let graph_test_token = "e30.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.sig"
+
+let empty_graph_test_response ~e2ee body =
+  let creation_id = match Wire.get "creation-id" (Json_codec.parse (Option.get body)) with
+    | Some (Wire.String id) -> id | _ -> failwith "missing graph creation id" in
+  let graph_id = await (Sync_upload.graph_id_from_creation ~mode:Sync_client_op.Empty_graph
+                          ~owner:"test-user" ~creation_id) in
+  Wire.kw_map [ "graph-id", Wire.String graph_id; "graph-e2ee?", Wire.Bool e2ee
+              ; "graph-ready-for-use?", Wire.Bool true ]
+
 let () =
   let repo = "repo-new-encrypted-remote" in
-  let graph_id = "d0b8c38e-8846-4724-86da-eb7ee1d81fd5" in
+  let graph_id = ref "" in
   let calls = ref [] in
-  let fetch url ?(meth = "GET") ?(headers = []) ?body:_ ?response_schema:_
+  let fetch url ?(meth = "GET") ?(headers = []) ?body ?response_schema:_
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
     ignore headers;
     if meth = "GET" then begin
@@ -403,10 +436,9 @@ let () =
     end
     else begin
       calls := "create-remote-graph" :: !calls;
-      Db_worker_effect.pure
-        (Wire.Map
-           [ kw "graph-id", Wire.String graph_id
-           ; kw "graph-e2ee?", Wire.Bool true ])
+      let graph = empty_graph_test_response ~e2ee:true body in
+      (match Wire.get "graph-id" graph with Some (Wire.String id) -> graph_id := id | _ -> assert false);
+      Db_worker_effect.pure graph
     end
   in
   Sync_deps.fetch_json := Some fetch;
@@ -423,7 +455,7 @@ let () =
   Fun.protect
     (fun () ->
       set_sync_config "https://sync.example.test";
-      set_auth_token ();
+      set_auth_token ~token:graph_test_token ();
       let schema = Datascript.schema_of_edn_string
           "{:db/ident {:db/unique :db.unique/identity}}" in
       let conn = Datascript.create_conn ~schema () in
@@ -437,13 +469,13 @@ let () =
              ~graph_ready_for_use:true)
       in
       check "create-remote-graph returns new graph"
-        (wire_get "graph-id" result = Some (Wire.String graph_id)
+        (wire_get "graph-id" result = Some (Wire.String !graph_id)
          && wire_get "graph-e2ee?" result = Some (Wire.Bool true));
       Sync_replay.rebuild_display repo ~jump_tx_data:[];
       let display = Option.get (Worker_state.datascript_conn repo) in
       check "created graph identity survives display rebuild"
         (Ldb.get_graph_rtc_e2ee (Datascript.db display) = Some (Datascript.Bool true)
-         && Ldb.get_graph_rtc_uuid (Datascript.db display) = Some (Datascript.Uuid graph_id));
+         && Ldb.get_graph_rtc_uuid (Datascript.db display) = Some (Datascript.Uuid !graph_id));
       check "create-remote-graph call order (e2ee)"
         (List.rev !calls
          = [ "list-remote-graphs"; "preflight:true"; "ensure-rsa"
@@ -456,7 +488,8 @@ let () =
 
 let () =
   let calls = ref [] in
-  let fetch url ?(meth = "GET") ?(headers = []) ?body:_ ?response_schema:_
+  let repo = "repo-new-unencrypted-remote" in
+  let fetch url ?(meth = "GET") ?(headers = []) ?body ?response_schema:_
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
     ignore (url, headers);
     if meth = "GET" then begin
@@ -466,10 +499,7 @@ let () =
     end
     else begin
       calls := "create-remote-graph" :: !calls;
-      Db_worker_effect.pure
-        (Wire.Map
-           [ kw "graph-id", Wire.String "new-graph-id"
-           ; kw "graph-e2ee?", Wire.Bool false ])
+      Db_worker_effect.pure (empty_graph_test_response ~e2ee:false body)
     end
   in
   Sync_deps.fetch_json := Some fetch;
@@ -486,15 +516,15 @@ let () =
   Fun.protect
     (fun () ->
       set_sync_config "https://sync.example.test";
-      set_auth_token ();
+      set_auth_token ~token:graph_test_token ();
       ignore
         (await
-           (Sync_upload.create_remote_graph "repo-2" ~graph_e2ee:false
+           (Sync_upload.create_remote_graph repo ~graph_e2ee:false
               ~graph_ready_for_use:true));
       check "non-e2ee create skips ensure-rsa"
         (List.rev !calls
          = [ "list-remote-graphs"; "preflight:false"; "create-remote-graph" ]))
-    ~finally:clear_sync_hooks
+    ~finally:(fun () -> Sync_state.close_client_ops_conn repo; clear_sync_hooks ())
 
 let () =
   let calls = ref [] in
@@ -627,22 +657,34 @@ let () =
        (fun batch -> batches := batch :: !batches; Db_worker_effect.pure ()));
   check "stream-snapshot-row-batches detects a split gzip prefix without metadata"
     (List.rev !batches = [ rows ]);
-  sent := false;
-  batches := [];
-  let read_truncated () =
-    read () >>= fun chunk ->
-    Db_worker_effect.pure
-      (Option.map (fun bytes -> String.sub bytes 0 (String.length bytes - 1)) chunk)
+  let consume expected_rows bytes =
+    let unread = ref (Some bytes) in
+    let delivered = ref [] in
+    let read () =
+      let chunk = !unread in
+      unread := None;
+      Db_worker_effect.pure chunk
+    in
+    let task =
+      Sync_download.stream_snapshot_row_batches ~expected_rows read 1000 (fun batch ->
+          delivered := batch;
+          Db_worker_effect.pure ())
+    in
+    task, delivered
   in
-  let failure =
-    await_error
-      (Sync_download.stream_snapshot_row_batches read_truncated 1000 (fun batch ->
-           batches := batch :: !batches;
-           Db_worker_effect.pure ()))
-  in
+  let task, delivered = consume 2 payload in
+  await task;
+  check "snapshot delivers all declared rows" (!delivered = rows);
+  let task, delivered = consume 3 payload in
+  ignore (await_error task);
+  check "a complete frame at EOF can still be a truncated snapshot" (!delivered = []);
+  let task, delivered = consume 1 payload in
+  ignore (await_error task);
+  check "extra snapshot rows are rejected before delivery" (!delivered = []);
+  let task, delivered = consume 2 (String.sub payload 0 (String.length payload - 1)) in
   check "a truncated frame rejects the download without emitting a batch"
-    (match failure with
-     | Dispatcher.Exn_info ("incomplete framed buffer", _) -> !batches = []
+    (match await_error task with
+     | Dispatcher.Exn_info ("incomplete framed buffer", _) -> !delivered = []
      | _ -> false)
 
 let () =
@@ -675,7 +717,7 @@ let () =
     Some
       (fun _req on_response ->
          calls := "snapshot-stream" :: !calls;
-         on_response 200 [] (fun () -> Db_worker_effect.pure None));
+         on_response 200 [ "x-snapshot-t", "42" ] (read_blank_snapshot ()));
   Fun.protect
     (fun () ->
       set_sync_config "https://sync.example.test";
@@ -754,7 +796,7 @@ let () =
 
 let () =
   List.iter
-    (fun cursor ->
+    (fun position ->
        let requests = ref [] in
        Sync_deps.fetch_json :=
          Some
@@ -763,44 +805,45 @@ let () =
               requests := url :: !requests;
               Db_worker_effect.pure
                 (Wire.Map
-                   [ kw "t", cursor
+                   [ kw "t", Wire.Int 7
                    ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
        Sync_deps.http_send_stream :=
          Some (fun _req on_response ->
-           on_response 200 [] (fun () -> Db_worker_effect.pure None));
+           on_response 200 [ "x-snapshot-t", string_of_int position ] (read_blank_snapshot ()));
        Fun.protect
          (fun () ->
             set_sync_config "https://sync.example.test";
             set_auth_token ();
             let result = await (Sync_download.download_graph_by_id "repo" "graph-1" false) in
             check "download uses snapshot journal position without pull"
-              (wire_get "remote-tx" result = Some cursor
+              (wire_get "remote-tx" result = Some (Wire.Int position)
                && List.rev !requests = [ "https://sync.example.test/sync/graph-1/snapshot/download" ]))
          ~finally:clear_sync_hooks)
-    [ Wire.Int 0; Wire.Int 42 ];
+    [ 0; 42 ];
   List.iter
-    (fun cursor ->
-       let stream_started = ref false in
+    (fun position ->
+       let body_read = ref false in
        Sync_deps.fetch_json :=
          Some
            (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_
                 ?error_schema:_ () ->
               Db_worker_effect.pure
                 (Wire.Map
-                   [ kw "t", cursor
+                   [ kw "t", Wire.Int 42
                    ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
        Sync_deps.http_send_stream :=
          Some (fun _req on_response ->
-           stream_started := true;
-           on_response 200 [] (fun () -> Db_worker_effect.pure None));
+           on_response 200 [ "x-snapshot-t", position ] (fun () ->
+               body_read := true;
+               Db_worker_effect.pure None));
        Fun.protect
          (fun () ->
             set_sync_config "https://sync.example.test";
             set_auth_token ();
             ignore (await_error (Sync_download.download_graph_by_id "repo" "graph-1" false));
-            check "invalid snapshot position fails before streaming" (not !stream_started))
+            check "invalid stream position fails before reading the body" (not !body_read))
          ~finally:clear_sync_hooks)
-    [ Wire.Nil; Wire.Int (-1); Wire.Float 1.5; Wire.String "42" ]
+    [ ""; "-1"; "1.5"; "unknown" ]
 
 let () =
   let check_stream_url server_url expected_url =
@@ -814,7 +857,7 @@ let () =
     Sync_deps.http_send_stream :=
       Some (fun req on_response ->
         stream_url := Some req.Http_bytes.url;
-        on_response 200 [] (fun () -> Db_worker_effect.pure None));
+        on_response 200 [ "x-snapshot-t", "0" ] (read_blank_snapshot ()));
     Fun.protect
       (fun () ->
          set_sync_config "https://sync.example.test/proxy";
@@ -831,6 +874,80 @@ let () =
     "https://assets.example.test/graph-1.snapshot?X-Amz-Signature=abc"
   in
   check_stream_url external_url external_url
+
+let () =
+  List.iter (fun row_count ->
+      Sync_deps.fetch_json :=
+        Some (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          Db_worker_effect.pure
+            (Wire.Map [ kw "t", Wire.Int 11
+                      ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+      Sync_deps.http_send_stream :=
+        Some (fun _req on_response ->
+          on_response 200 [ "x-snapshot-t", "11"; "x-snapshot-row-count", row_count ]
+            (fun () -> Db_worker_effect.pure None));
+      Fun.protect
+        (fun () ->
+           set_sync_config "https://sync.example.test";
+           set_auth_token ();
+           let error = await_error (Sync_download.download_graph_by_id "repo" "graph-1" false) in
+           check ("discard snapshot with invalid or unfulfilled row count " ^ row_count)
+             (match error with Dispatcher.Exn_info ("db-sync download failed", _) -> true | _ -> false))
+        ~finally:clear_sync_hooks)
+    [ "1"; "-1" ]
+
+let () =
+  let repo = "snapshot-checksum-replacement" in
+  let graph_id = fresh_uuid () in
+  let download_headers = ref [ "x-snapshot-t", "12"; "x-snapshot-checksum", "0000000000000001" ] in
+  Sync_deps.fetch_json :=
+    Some (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+      Db_worker_effect.pure
+        (Wire.Map [ kw "t", Wire.Int 11
+                  ; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+  Sync_deps.http_send_stream :=
+    Some (fun _req on_response -> on_response 200 !download_headers (read_blank_snapshot ()));
+  Fun.protect
+    ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo; clear_sync_hooks ())
+    (fun () ->
+       set_sync_config "https://sync.example.test";
+       set_auth_token ();
+       ignore (await (Endpoint_lifecycle.create_or_open_db
+         [ Wire.String repo
+         ; Wire.kw_map [ "creating-remote-graph?", Wire.Bool true
+                       ; "close-other-db?", Wire.Bool false ] ]));
+       let old_graph = Worker_state.datascript_conn repo in
+       let pending = Sync_client_op.get_pending_local_tx_ids repo () in
+       let error = await_error (Sync_download.download_graph_by_id repo graph_id false) in
+       check "a complete snapshot with the wrong checksum is rejected"
+         (Wire.get "error-message" (Sync_util.ex_data error) = Some (Wire.String "snapshot checksum mismatch"));
+       check "a rejected snapshot preserves the graph and its outbox"
+         (Option.equal ( == ) old_graph (Worker_state.datascript_conn repo)
+          && pending <> [] && pending = Sync_client_op.get_pending_local_tx_ids repo ()
+          && Sync_client_op.get_local_tx repo = Some 0);
+       List.iter (fun headers ->
+           download_headers := headers;
+           let error = await_error (Sync_download.download_graph_by_id repo graph_id false) in
+           check "an invalid or unbound snapshot checksum is rejected before replacing the graph"
+             (Wire.get "stage" (Sync_util.ex_data error) = Some (Wire.String "fetch-snapshot-stream")
+              && Option.equal ( == ) old_graph (Worker_state.datascript_conn repo)
+              && pending = Sync_client_op.get_pending_local_tx_ids repo ()))
+         [ [ "x-snapshot-t", "12"; "x-snapshot-checksum", "not hex" ]
+         ; [ "x-snapshot-checksum", "0000000000000000" ] ];
+       download_headers := [ "x-snapshot-t", "12"; "x-snapshot-checksum", "0000000000000000" ];
+       let result = await (Sync_download.download_graph_by_id repo graph_id false) in
+       check "an accepted checksum covers the position from the stream"
+         (Wire.get "remote-tx" result = Some (Wire.Int 12)
+          && Sync_client_op.get_local_tx repo = Some 12
+          && Sync_client_op.get_local_checksum repo = Some "0000000000000000"
+          && Sync_client_op.get_local_checksum_covered_tx repo =
+             Option.map (fun conn -> (Conn.db conn).max_tx) (Worker_state.datascript_conn repo));
+       Endpoint_lifecycle.close_db_aux repo;
+       ignore (await (Endpoint_lifecycle.create_or_open_db
+         [ Wire.String repo; Wire.kw_map [ "close-other-db?", Wire.Bool false ] ]));
+       check "reopening retains the verified checksum and journal position"
+         (Sync_client_op.get_local_tx repo = Some 12
+          && Sync_client_op.get_local_checksum repo = Some "0000000000000000"))
 
 (* ---- assets_test.cljs ---- *)
 
@@ -988,12 +1105,12 @@ let () =
   let repo = "asset-upload-repo" in
   let graph_id = "graph-1" in
   let asset_uuid = fresh_uuid () in
-  let checksum = "sha-256-value" in
+  let asset_bytes = "\x01\x02\x03" in
+  let checksum = await (Crypto.sha256_hex asset_bytes) in
   let conn = asset_conn asset_uuid in
   Worker_state.set_datascript_conn repo conn;
   set_sync_config "https://sync.example.test";
   set_auth_token ();
-  let asset_bytes = "\x01\x02\x03" in
   await
     (Asset_store.write_bytes ~repo ~name:(asset_uuid ^ ".png") asset_bytes);
   let encrypted_payload =
@@ -1008,7 +1125,7 @@ let () =
   let prev_http = !Sync_assets.http_send_fn in
   Sync_deps.graph_e2ee := Some (fun _ -> true);
   Sync_deps.ensure_graph_aes_key :=
-    Some (fun _ -> Db_worker_effect.pure (Wire.String "aes-key"));
+    Some (fun _ _ -> Db_worker_effect.pure (Wire.String "aes-key"));
   Sync_deps.encrypt_bytes :=
     Some
       (fun _key payload ->
@@ -1217,6 +1334,17 @@ let () =
     ~finally:(fun () ->
       Sync_assets.download_remote_asset_fn := prev_download)
 
+let () =
+  let repo = "repo-legacy-built-in-repair" in
+  with_client_ops_db repo (fun _ ->
+      let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      ignore (Datascript.transact_conn_string conn
+        "[{:db/ident :logseq.kv/graph-remote? :kv/value true}
+          {:db/ident :logseq.kv/graph-initial-schema-version :kv/value {:major 65 :minor 27}}]");
+      Endpoint_lifecycle.maybe_enqueue_built_in_sync_repair repo conn true;
+      check "graphs created before 65.28 still queue the built-in repair"
+        (Sync_client_op.get_pending_local_tx_ids repo () = [Endpoint_lifecycle.built_in_sync_repair_tx_id]))
+
 (* ---- built-in sync repair tx-data shape (cljs parity) ---- *)
 (* cljs db-core/built-in-sync-repair-tx-data ground truth (cljs replay output):
    [idents; repeat-type(a0); closed-values(a1..a3); default-patch(a4);
@@ -1309,7 +1437,7 @@ let await_network task =
   Mutex.unlock mutex;
   match value with Ok value -> value | Error exn -> raise exn
 
-let with_asset_server f =
+let with_asset_server ?(before_get = fun _ -> ()) f =
   let stored = Hashtbl.create 4 in
   let server =
     Http_server.create (fun req res ->
@@ -1324,6 +1452,7 @@ let with_asset_server f =
                 (await (Http_server.read_body_buffer req));
               200, ""
           | "GET" ->
+              before_get path;
               (match Hashtbl.find_opt stored path with
                | Some body -> 200, body
                | None -> 404, "missing asset")
@@ -1342,6 +1471,7 @@ let with_asset_server f =
 let () =
   with_asset_server (fun base stored ->
       let payload = String.init 256 Char.chr in
+      let checksum = await (Crypto.sha256_hex payload) in
       Hashtbl.replace stored "/binary" payload;
       (try
          let response =
@@ -1365,18 +1495,15 @@ let () =
            let label = if e2ee then "encrypted" else "plain" in
            let uploader = "native-asset-uploader-" ^ label in
            let receiver = "native-asset-receiver-" ^ label in
-           let asset_id = fresh_uuid () in
+           let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
            let key = Wire.Binary (String.init 32 Char.chr) in
            let previous_key = !Sync_deps.ensure_graph_aes_key in
            Sync_crypt.init ();
-           Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure key);
+           Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
            List.iter
              (fun repo ->
-                let conn = asset_conn asset_id in
-                ignore
-                  (Datascript.transact_conn_string conn
-                     (Printf.sprintf
-                        "[{:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value %b}]" e2ee));
+                let conn = asset_conn ~checksum asset_id in
+                Sync_download.set_graph_sync_metadata conn graph_id e2ee;
                 Worker_state.set_datascript_conn repo conn)
              [ uploader; receiver ];
            set_sync_config base;
@@ -1387,9 +1514,9 @@ let () =
                 try
                   await (Asset_store.write_bytes ~repo:uploader ~name:(asset_id ^ ".png") payload);
                   await_network
-                    (Sync_assets.upload_remote_asset uploader (Some "graph") asset_id
-                       (Some "png") (Some "sha-256-value"));
-                  let uploaded = Hashtbl.find stored ("/assets/graph/" ^ asset_id ^ ".png") in
+                    (Sync_assets.upload_remote_asset uploader (Some graph_id) asset_id
+                       (Some "png") (Some checksum));
+                  let uploaded = Hashtbl.find stored ("/assets/" ^ graph_id ^ "/" ^ asset_id ^ ".png") in
                   if e2ee then begin
                     check "encrypted asset upload is nonempty ciphertext"
                       (String.length uploaded > String.length payload && uploaded <> payload);
@@ -1397,15 +1524,14 @@ let () =
                       (await (Sync_crypt.decrypt_uint8array_impl key (Transit_codec.of_string uploaded)) = payload)
                   end else check "plain asset upload preserves bytes" (uploaded = payload);
                   await_network
-                    (Sync_assets.download_remote_asset_impl receiver (Some "graph") asset_id (Some "png"));
-                  Worker_state.drop_datascript_conn receiver;
-                  check (label ^ " asset downloads and reopens in another client")
+                    (Sync_assets.download_remote_asset_impl receiver (Some graph_id) asset_id (Some "png"));
+                  check (label ^ " asset downloads to another client")
                     (await (Asset_store.read_bytes ~repo:receiver ~name:(asset_id ^ ".png")) = payload);
                   let missing_id = fresh_uuid () in
                   let failure =
                     try
                       await_network
-                        (Sync_assets.download_remote_asset_impl receiver (Some "graph") missing_id (Some "png"));
+                        (Sync_assets.download_remote_asset_impl receiver (Some graph_id) missing_id (Some "png"));
                       None
                     with exn -> Some exn
                   in
@@ -1425,6 +1551,202 @@ let () =
                Sync_deps.ensure_graph_aes_key := previous_key;
                Worker_state.set_db_sync_config Wire.Nil))
         [ false; true ])
+
+let () =
+  let repo = "native-asset-changed-before-read" in
+  let asset_id = fresh_uuid () in
+  let graph_id = "graph" in
+  let name = asset_id ^ ".png" in
+  let path = "/assets/" ^ graph_id ^ "/" ^ name in
+  with_asset_server (fun base stored ->
+      let checksum = await (Crypto.sha256_hex "old bytes") in
+      let previous_config = Worker_state.db_sync_config () in
+      set_sync_config base;
+      set_auth_token ();
+      Fun.protect
+        ~finally:(fun () -> Worker_state.set_db_sync_config previous_config)
+        (fun () ->
+           await (Asset_store.write_bytes ~repo ~name "new bytes");
+           let result =
+             try
+               await_network (Sync_assets.upload_remote_asset repo (Some graph_id) asset_id
+                                (Some "png") (Some checksum));
+               None
+             with error -> Some error
+           in
+           check "native upload rejects bytes changed since the queued checksum"
+             (Option.exists (fun error -> Sync_util.ex_message error = "asset bytes do not match the queued checksum") result);
+           check "mismatched bytes never reach the remote asset store" (not (Hashtbl.mem stored path))))
+
+let () =
+  let repo = "native-asset-download-with-pending-edit" in
+  let asset_id = fresh_uuid () in
+  let graph_id = fresh_uuid () in
+  let name = asset_id ^ ".png" in
+  let path = "/assets/" ^ graph_id ^ "/" ^ name in
+  let before_get requested_path =
+    if requested_path = path then
+      Sync_client_op.add_asset_ops repo
+        [ Wire.Array
+            [ kw "update-asset"; Wire.Int 11
+            ; Wire.Map [ kw "block-uuid", Wire.Uuid asset_id ] ] ]
+  in
+  with_asset_server ~before_get (fun base stored ->
+      with_client_ops_db repo (fun _ ->
+          let checksum = await (Crypto.sha256_hex "remote bytes") in
+          let conn = asset_conn ~checksum asset_id in
+          Sync_download.set_graph_sync_metadata conn graph_id false;
+          Worker_state.set_datascript_conn repo conn;
+          Hashtbl.replace stored path "remote bytes";
+          let client = { (Sync_state.new_client repo) with graph_id = Some graph_id } in
+          let previous_config = Worker_state.db_sync_config () in
+          set_sync_config base;
+          set_auth_token ();
+          Fun.protect
+            ~finally:(fun () ->
+              Worker_state.drop_datascript_conn repo;
+              Worker_state.set_db_sync_config previous_config)
+            (fun () ->
+               Sync_assets.request_asset_download repo asset_id
+                 ~current_client:(fun _ -> Some client)
+                 ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                 ~broadcast_rtc_state:ignore;
+               await_network !(client.asset_queue);
+               check "native on-demand download saved the response"
+                 (await (Asset_store.read_bytes ~repo ~name) = "remote bytes");
+               check "native on-demand download keeps edits queued during the GET"
+                 (Sync_client_op.get_unpushed_asset_ops_count repo = 1))))
+
+let () =
+  List.iter (fun changed_during_get ->
+      let repo = if changed_during_get then "native-asset-download-raced-edit" else "native-asset-download-mismatched-bytes" in
+      let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
+      let name = asset_id ^ ".png" in
+      let path = "/assets/" ^ graph_id ^ "/" ^ name in
+      let original = "original bytes" in
+      let edited = "new local bytes" in
+      let conn = asset_conn ~checksum:(await (Crypto.sha256_hex original)) asset_id in
+      Sync_download.set_graph_sync_metadata conn graph_id false;
+      let before_get requested_path =
+        if changed_during_get && requested_path = path then begin
+          await (Asset_store.write_bytes ~repo ~name edited);
+          let checksum = await (Crypto.sha256_hex edited) in
+          ignore (Datascript.transact_conn conn
+            [ Add (Lookup_ref ("block/uuid", Uuid asset_id), "logseq.property.asset/checksum", String checksum) ])
+        end
+      in
+      let previous_config = Worker_state.db_sync_config () in
+      Worker_state.set_datascript_conn repo conn;
+      Fun.protect
+        ~finally:(fun () ->
+          Worker_state.drop_datascript_conn repo;
+          Worker_state.set_db_sync_config previous_config)
+        (fun () -> with_asset_server ~before_get (fun base stored ->
+             set_sync_config base;
+             set_auth_token ();
+             Hashtbl.replace stored path (if changed_during_get then original else "wrong remote bytes");
+             let download () =
+               await_network (Sync_assets.download_remote_asset_impl repo (Some graph_id) asset_id (Some "png"))
+             in
+             let rejected =
+               try download (); false
+               with error -> Sync_util.ex_message error = "asset bytes do not match the current checksum"
+             in
+             if changed_during_get then
+               check "a stale native GET preserves bytes edited during the transfer"
+                 (rejected && await (Asset_store.read_bytes ~repo ~name) = edited)
+             else begin
+               check "an HTTP 200 with the wrong checksum is not saved"
+                 (rejected && not (await (Asset_store.exists ~repo ~name)));
+               Hashtbl.replace stored path original;
+               download ();
+               check "a correct retry after a checksum mismatch is saved"
+                 (await (Asset_store.read_bytes ~repo ~name) = original)
+             end))) [false; true]
+
+let () =
+  List.iter (fun encrypted ->
+      List.iter (fun (change, label) ->
+          let graph = fresh_uuid () and asset_id = fresh_uuid () in
+          let repo = "native-asset-download-" ^ label ^ (if encrypted then "-e2ee" else "-plain") in
+          let name = asset_id ^ ".png" in
+          let path = "/assets/" ^ graph ^ "/" ^ name in
+          let payload = "bytes belonging to the original graph" in
+          let checksum = await (Crypto.sha256_hex payload) in
+          let original = asset_conn ~checksum asset_id in
+          let replacement =
+            match change with
+            | `Replace -> asset_conn (fresh_uuid ())
+            | `Reopen | `Delete -> asset_conn ~checksum asset_id
+          in
+          Sync_download.set_graph_sync_metadata original graph encrypted;
+          Sync_download.set_graph_sync_metadata replacement
+            (if change = `Replace then fresh_uuid () else graph) encrypted;
+          let previous_config = Worker_state.db_sync_config () in
+          let previous_key = !Sync_deps.ensure_graph_aes_key in
+          let key = Wire.Binary (String.init 32 Char.chr) in
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
+          Worker_state.set_datascript_conn repo original;
+          let before_get requested_path =
+            if requested_path = path then
+              Sync_state.with_graph_access (fun () ->
+                  match change with
+                  | `Replace | `Reopen -> Worker_state.set_datascript_conn repo replacement
+                  | `Delete -> ignore (Datascript.transact_conn original
+                      [ RetractEntity (Lookup_ref ("block/uuid", Uuid asset_id)) ]))
+          in
+          Fun.protect
+            ~finally:(fun () ->
+              Worker_state.drop_datascript_conn repo;
+              Worker_state.set_db_sync_config previous_config;
+              Sync_deps.ensure_graph_aes_key := previous_key)
+            (fun () -> with_asset_server ~before_get (fun base stored ->
+                 set_sync_config base;
+                 set_auth_token ();
+                 let body = if encrypted then
+                     Transit_codec.to_string (await (Sync_crypt.encrypt_uint8array_impl key payload))
+                   else payload in
+                 Hashtbl.replace stored path body;
+                 let rejected = try
+                     await_network (Sync_assets.download_remote_asset_impl repo (Some graph) asset_id (Some "png"));
+                     false
+                   with Dispatcher.Exn_info _ -> true in
+                 check ("a late response leaves no file after " ^ label)
+                   (rejected && not (await (Asset_store.exists ~repo ~name))))))
+        [ `Replace, "graph replacement"; `Reopen, "graph reopen"; `Delete, "asset deletion" ])
+    [ false; true ]
+
+let () =
+  let repo = "native-asset-download-retry-after-reopen" in
+  let graph = fresh_uuid () and asset = fresh_uuid () in
+  let previous_download = !Sync_assets.download_remote_asset_fn in
+  let old_fetch, cancel_old = Db_worker_effect.wait () in
+  let new_fetch, finish_new = Db_worker_effect.wait () in
+  let fetches = ref 0 in
+  Sync_assets.download_remote_asset_fn := (fun _ _ _ _ ->
+      incr fetches;
+      if !fetches = 1 then old_fetch else new_fetch);
+  let open_conn () =
+    let conn = asset_conn asset in
+    Sync_download.set_graph_sync_metadata conn graph false;
+    Worker_state.set_datascript_conn repo conn
+  in
+  let download () = Sync_assets.download_remote_asset_if_missing repo graph asset "png" in
+  Fun.protect
+    ~finally:(fun () ->
+      Sync_assets.download_remote_asset_fn := previous_download;
+      Worker_state.drop_datascript_conn repo)
+    (fun () ->
+       open_conn ();
+       let old = download () in
+       open_conn ();
+       let current = download () in
+       check "a reopened graph starts a fresh asset download" (!fetches = 2 && old != current);
+       Db_worker_effect.reject cancel_old (Failure "old download cancelled");
+       ignore (await_error old);
+       check "late cancellation cannot clear the current download reservation" (download () == current);
+       Db_worker_effect.wakeup finish_new ();
+       check "the current download completes after the old download is cancelled" (await current))
 
 (* ---- summary ---- *)
 

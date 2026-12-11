@@ -62,6 +62,18 @@
     (is (number? (:t @sent)))
     (is (string? (:checksum @sent)))))
 
+(deftest existing-socket-reconnects-instead-of-reading-unfinished-snapshot-test
+  (let [sql (test-sql/make-sql)
+        self #js {:sql sql :schema-ready true}]
+    (storage/set-meta! sql :snapshot-uploading? true)
+    (doseq [message [{:type "hello" :client "test"} {:type "pull" :since 0}]]
+      (let [closed (atom nil)
+            socket #js {:readyState 1
+                        :close (fn [code _reason] (reset! closed code))
+                        :send (fn [_message] (is false "Unexpected sync response"))}]
+        (ws-handler/handle-ws-message! self socket (protocol/encode-message message))
+        (is (= 1013 @closed))))))
+
 (deftest hello-message-omits-nil-checksum-test
   (let [sql (test-sql/make-sql)
         conn (storage/open-conn sql)

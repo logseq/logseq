@@ -17,9 +17,10 @@ val maybe_input_e2ee_password_gen :
   input_password:(unit -> unit Js.Promise.t) -> unit -> unit Js.Promise.t
 val maybe_input_e2ee_password : Env.t -> unit Js.Promise.t
 val new_graph_helper :
+  ?sync_timeout_ms:float ->
   Env.t -> string -> enable_sync:bool -> graph_e2ee:bool -> bool Js.Promise.t
 val new_graph :
-  Env.t ->
+  ?sync_timeout_ms:float -> Env.t ->
   string -> enable_sync:bool -> ?graph_e2ee:bool -> unit -> unit Js.Promise.t
 val wait_for_remote_graph : Env.t -> string -> unit Js.Promise.t
 val wait_rtc_idle : Env.t -> timeout_ms:float -> unit Js.Promise.t

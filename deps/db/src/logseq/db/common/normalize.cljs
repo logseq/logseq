@@ -155,8 +155,8 @@
 
 (defn- ref-value-type?
   [db-after db-before attr]
-  (or (= :db.type/ref (:db/valueType (d/entity db-after attr)))
-      (= :db.type/ref (:db/valueType (d/entity db-before attr)))))
+  (or (= :db.type/ref (get-in (d/schema db-after) [attr :db/valueType]))
+      (= :db.type/ref (get-in (d/schema db-before) [attr :db/valueType]))))
 
 (defn normalize-datom
   [db-after db-before [e a v t added]]

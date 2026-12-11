@@ -28,7 +28,7 @@ let graph_aes_key repo : Wire.t option Db_worker_effect.t =
   match Worker_state.datascript_conn repo with
   | Some conn
     when Sync_deps.require "graph_e2ee" Sync_deps.graph_e2ee (Conn.db conn) ->
-      Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo
+      Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo None
       >>= fun aes_key ->
       (match aes_key with
        | Wire.Nil ->
@@ -117,12 +117,37 @@ let mark_asset_write_finish repo asset_id =
 let read_asset_bytes repo asset_id asset_type : string Db_worker_effect.t =
   Asset_store.read_bytes ~repo ~name:(asset_file_name asset_id asset_type)
 
-let write_asset_bytes repo asset_id asset_type payload : unit Db_worker_effect.t =
-  Asset_store.write_bytes ~repo ~name:(asset_file_name asset_id asset_type)
-    payload
-  >>= fun () ->
-  mark_asset_write_finish repo asset_id;
-  Db_worker_effect.pure ()
+(* Only writes that passed the graph check can hold up a same-path graph
+   change. HTTP and decryption never delay graph lifecycle operations. *)
+let asset_writes = Hashtbl.create 4
+
+let write_asset_bytes repo asset_id asset_type payload =
+  let name = asset_file_name asset_id asset_type in
+  let write = Asset_store.write_bytes ~repo ~name payload in
+  if not (Db_worker_effect.is_pending write) then write
+  else begin
+    let path = Asset_store.path ~repo ~name:"" in
+    let writes = Option.value (Hashtbl.find_opt asset_writes path) ~default:[] in
+    Hashtbl.replace asset_writes path (write :: writes);
+    Db_worker_effect.finally write (fun () ->
+        Sync_state.with_graph_access (fun () ->
+            let writes = Option.value (Hashtbl.find_opt asset_writes path) ~default:[] in
+            match List.filter (fun task -> task != write) writes with
+            | [] -> Hashtbl.remove asset_writes path
+            | remaining -> Hashtbl.replace asset_writes path remaining);
+        Db_worker_effect.pure ())
+  end
+
+let rec after_asset_writes repo f =
+  Sync_state.with_graph_access (fun () ->
+      let path = Asset_store.path ~repo ~name:"" in
+      let writes = Option.value (Hashtbl.find_opt asset_writes path) ~default:[] in
+      match List.filter Db_worker_effect.is_pending writes with
+      | [] -> f ()
+      | writes ->
+          Db_worker_effect.all (List.map (fun write ->
+              Db_worker_effect.catch write (fun _ -> Db_worker_effect.pure ())) writes)
+          >>= fun _ -> after_asset_writes repo f)
 
 let http_base () : string option =
   Sync_auth.http_base_url (Worker_state.db_sync_config ())
@@ -221,6 +246,15 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
                 (err "rtc.exception/read-asset-failed" "read-asset failed"))
          >>= fun asset_bytes ->
          clear_missing_asset_upload_file repo asset_id;
+         Crypto.sha256_hex asset_bytes >>= fun actual_checksum ->
+         (if actual_checksum = cs then Db_worker_effect.pure ()
+          else begin
+            Worker_log.warn "db-sync/asset-upload-checksum-mismatch"
+              [ "repo", repo; "asset-uuid", asset_id ];
+            Db_worker_effect.error
+              (err "rtc.exception/upload-asset-failed" "asset bytes do not match the queued checksum")
+          end)
+         >>= fun () ->
          let size = String.length asset_bytes in
          (match aes_key with
           | None -> Db_worker_effect.pure (asset_bytes, false)
@@ -271,41 +305,28 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
 (* test hook — cljs tests rebind upload-remote-asset! *)
 let upload_remote_asset_fn = ref upload_remote_asset
 
-let drop_asset_op repo asset_uuid reason data ~current_client ~broadcast_rtc_state
-    : unit Db_worker_effect.t =
-  Worker_log.warn "db-sync/drop-asset-op"
-    [ ("repo", repo); ("asset-uuid", asset_uuid); ("reason", reason) ];
-  ignore data;
-  clear_missing_asset_upload_file repo asset_uuid;
-  Sync_client_op.remove_asset_op repo asset_uuid;
-  (match current_client repo with
-   | Some client -> broadcast_rtc_state client
-   | None -> ());
-  Db_worker_effect.pure ()
-
-(* process-asset-op! — asset-op = {:block/uuid u, :update-asset|:remove-asset [...]} *)
-let process_asset_op repo graph_id (asset_op : Wire.t)
+let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op)
     ~current_client ~broadcast_rtc_state : unit Db_worker_effect.t =
-  (* cljs (when-not asset-uuid fail-fast): "" is truthy — only an
-     absent/non-uuid :block/uuid fails *)
-  let asset_uuid_opt =
-    match Wire.get "block/uuid" asset_op with
-    | Some (Wire.Uuid u) | Some (Wire.String u) -> Some u
-    | _ -> None
+  let asset_uuid = asset_op.uuid in
+  let is_pending () =
+    Option.exists (( == ) db) (Sync_state.client_ops_conn_opt repo)
+    && Sync_client_op.asset_op_is_pending db asset_op
   in
-  let asset_uuid = Option.value asset_uuid_opt ~default:"" in
-  let op_type =
-    if Wire.get "update-asset" asset_op <> None then "update-asset"
-    else if Wire.get "remove-asset" asset_op <> None then "remove-asset"
-    else "unknown"
+  let complete () =
+    clear_missing_asset_upload_file repo asset_uuid;
+    Sync_client_op.complete_asset_op db asset_op;
+    Option.iter broadcast_rtc_state (current_client repo);
+    Db_worker_effect.pure ()
   in
-  if asset_uuid_opt = None then
-    Sync_util.fail_fast "db-sync/missing-field"
-      (Wire.Map
-         [ Wire.Keyword "repo", Wire.String repo
-         ; Wire.Keyword "field", Wire.Keyword "asset-uuid"
-         ; Wire.Keyword "op", Wire.Keyword op_type ])
-  else if op_type = "update-asset" then
+  let drop reason =
+    Worker_log.warn "db-sync/drop-asset-op"
+      [ "repo", repo; "asset-uuid", asset_uuid; "reason", reason ];
+    complete ()
+  in
+  if not (is_pending ()) then Db_worker_effect.pure ()
+  else match asset_op.kind with
+  | Remove_asset -> complete ()
+  | Update_asset ->
     match Worker_state.datascript_conn repo with
     | None ->
         Sync_util.fail_fast "db-sync/missing-db"
@@ -338,50 +359,40 @@ let process_asset_op repo graph_id (asset_op : Wire.t)
         in
         (match (ent, asset_type, checksum) with
          | None, _, _ ->
-             drop_asset_op repo asset_uuid "missing-asset-entity"
-               [ ("op", "update-asset") ]
-               ~current_client ~broadcast_rtc_state
+             drop "missing-asset-entity"
          | _, None, _ | _, Some "", _ ->
-             drop_asset_op repo asset_uuid "missing-asset-type"
-               [ ("op", "update-asset") ]
-               ~current_client ~broadcast_rtc_state
+             drop "missing-asset-type"
          | _, _, None | _, _, Some "" ->
-             drop_asset_op repo asset_uuid "missing-checksum"
-               [ ("op", "update-asset") ]
-               ~current_client ~broadcast_rtc_state
+             drop "missing-checksum"
          | _, _, _ when size > max_asset_size ->
              Worker_log.info "db-sync/asset-too-large"
                [ ("repo", repo); ("asset-uuid", asset_uuid)
                ; ("size", string_of_int size) ];
-             clear_missing_asset_upload_file repo asset_uuid;
-             Sync_client_op.remove_asset_op repo asset_uuid;
-             (match current_client repo with
-              | Some client -> broadcast_rtc_state client
-              | None -> ());
-             Db_worker_effect.pure ()
+             complete ()
          | Some _, Some at, Some cs ->
              Db_worker_effect.catch
                (!upload_remote_asset_fn repo (Some graph_id) asset_uuid (Some at) (Some cs)
                 >>= fun () ->
                 Sync_state.with_graph_access (fun () ->
-                    (* RTC may have rebuilt the display while the upload ran. *)
-                    (match Worker_state.datascript_conn repo with
-                     | Some conn when
-                         Option.is_some (entity (Conn.db conn)
-                           (Lookup_ref ("block/uuid", Uuid asset_uuid))) ->
-                         ignore
-                           (!Db_transact.transact_fn conn
-                              [ Wire.Map
-                                  [ Wire.Keyword "block/uuid", Wire.Uuid asset_uuid
-                                  ; Wire.Keyword "logseq.property.asset/remote-metadata"
-                                  , Wire.Map
-                                      [ Wire.Keyword "checksum", Wire.String cs
-                                      ; Wire.Keyword "type", Wire.String at ] ] ]
-                              [ ("persist-op?", Bool true) ])
-                     | _ -> ());
-                    Sync_client_op.remove_asset_op repo asset_uuid;
-                    Option.iter broadcast_rtc_state (current_client repo);
-                    Db_worker_effect.pure ()))
+                    if not (is_pending ()) then Db_worker_effect.pure ()
+                    else begin
+                      (* Find the current display after any intervening rebase. *)
+                      (match Worker_state.datascript_conn repo with
+                       | Some conn when
+                           Option.is_some (entity (Conn.db conn)
+                             (Lookup_ref ("block/uuid", Uuid asset_uuid))) ->
+                           ignore
+                             (!Db_transact.transact_fn conn
+                                [ Wire.Map
+                                    [ Wire.Keyword "block/uuid", Wire.Uuid asset_uuid
+                                    ; Wire.Keyword "logseq.property.asset/remote-metadata"
+                                    , Wire.Map
+                                        [ Wire.Keyword "checksum", Wire.String cs
+                                        ; Wire.Keyword "type", Wire.String at ] ] ]
+                                [ ("persist-op?", Bool true) ])
+                       | _ -> ());
+                      complete ()
+                    end))
                (fun e ->
                   match e with
                   | Dispatcher.Exn_info (_, kvs) ->
@@ -403,48 +414,30 @@ let process_asset_op repo graph_id (asset_op : Wire.t)
                         [ ("repo", repo); ("asset-uuid", asset_uuid)
                         ; ("error", Printexc.to_string e) ];
                       Db_worker_effect.pure ()))
-  else if op_type = "remove-asset" then begin
-    clear_missing_asset_upload_file repo asset_uuid;
-    Db_worker_effect.catch
-      (Sync_client_op.remove_asset_op repo asset_uuid;
-       (match current_client repo with
-        | Some client -> broadcast_rtc_state client
-        | None -> ());
-       Db_worker_effect.pure ())
-      (fun e ->
-         Worker_log.error "db-sync/asset-delete-failed"
-           [ ("repo", repo); ("asset-uuid", asset_uuid)
-           ; ("error", Printexc.to_string e) ];
-         Db_worker_effect.pure ())
-  end
-  else Db_worker_effect.pure ()
-
 (* process-asset-ops! — pop-queue + 10 workers *)
 let process_asset_ops repo (client : Sync_state.client)
     ~current_client ~broadcast_rtc_state : unit Db_worker_effect.t =
-  let asset_ops = Sync_client_op.get_all_asset_ops repo in
+  let db = Sync_client_op.store repo in
+  let asset_ops = Sync_client_op.queued_asset_ops db in
   match (client.Sync_state.graph_id, asset_ops) with
   | Some graph_id, _ :: _ ->
       let queue = ref asset_ops in
-      let pop () =
-        match !queue with
-        | [] -> None
-        | x :: rest -> queue := rest; Some x
-      in
       let rec worker () : unit Db_worker_effect.t =
-        match pop () with
-        | Some asset_op ->
-            (* cljs p/catch outside the recur: a failed op kills this
-               parallel slot instead of draining the queue *)
-            Db_worker_effect.catch
-              (process_asset_op repo graph_id asset_op ~current_client
-                 ~broadcast_rtc_state
-               >>= worker)
-              (fun e ->
-                 Worker_log.error "db-sync/process-asset-op-loop-failed"
-                   [ ("repo", repo); ("error", Printexc.to_string e) ];
-                 Db_worker_effect.pure ())
+        let next =
+          Sync_state.with_graph_access (fun () ->
+              match !queue with
+              | asset_op :: rest when Option.exists (( == ) db) (Sync_state.client_ops_conn_opt repo) ->
+                  queue := rest;
+                  Some (process_asset_op repo graph_id db asset_op ~current_client ~broadcast_rtc_state)
+              | _ -> None)
+        in
+        match next with
         | None -> Db_worker_effect.pure ()
+        | Some upload ->
+            Db_worker_effect.catch (upload >>= worker) (fun e ->
+                Worker_log.error "db-sync/process-asset-op-loop-failed"
+                  [ "repo", repo; "error", Printexc.to_string e ];
+                Db_worker_effect.pure ())
       in
       let n = min 10 (List.length asset_ops) in
       Db_worker_effect.all (List.init n (fun _ -> worker ())) >>= fun _ ->
@@ -460,8 +453,12 @@ let enqueue_asset_task (client : Sync_state.client)
 
 let enqueue_asset_sync_impl repo (client : Sync_state.client) ~enqueue_asset_task
     ~current_client ~broadcast_rtc_state =
+  let generation = !(client.conn_gen) in
   enqueue_asset_task client (fun () ->
-      process_asset_ops repo client ~current_client ~broadcast_rtc_state)
+      Sync_state.with_graph_access (fun () ->
+          if !(client.conn_gen) = generation then
+            process_asset_ops repo client ~current_client ~broadcast_rtc_state
+          else Db_worker_effect.pure ()))
 
 (* test hook — cljs tests rebind enqueue-asset-sync! (same convention as
    download_remote_asset_fn). *)
@@ -490,14 +487,45 @@ let header_opt name (headers : (string * string) list) =
   | Some (_, v) -> Some v
   | None -> None
 
+let current_asset_checksum db asset_uuid asset_type =
+  Option.bind (Db_view.uuid_to_eid db asset_uuid) (fun eid ->
+      if Db_sync_checksum.first_datom_v db eid "logseq.property.asset/type" <> Some (String asset_type)
+      then None
+      else
+        match Db_sync_checksum.first_datom_v db eid "logseq.property.asset/checksum" with
+        | Some (String checksum) when checksum <> "" -> Some checksum
+        | _ ->
+            Option.bind (Db_sync_checksum.first_datom_v db eid "logseq.property.asset/remote-metadata")
+              (fun metadata ->
+                 match Wire.get "checksum" (Ds_wire.transit_of_value metadata) with
+                 | Some (Wire.String checksum) when checksum <> "" -> Some checksum
+                 | _ -> None))
+
+let download_source_is_current repo source =
+  Option.equal ( == ) source (Worker_state.datascript_conn repo)
+
+let download_target_changed () =
+  err "rtc.exception/download-asset-failed" "The graph changed during asset download"
+
 (* download-remote-asset! *)
 let download_remote_asset_impl repo graph_id asset_uuid asset_type
     : unit Db_worker_effect.t =
-  match (http_base (), graph_id, asset_type) with
-  | Some base, Some gid, Some at
+  let source = Sync_state.with_graph_access (fun () -> Worker_state.datascript_conn repo) in
+  match http_base (), graph_id, asset_type, source with
+  | Some base, Some gid, Some at, Some conn
     when base <> "" && gid <> "" && at <> "" ->
+      let is_current () =
+        download_source_is_current repo source && Sync_util.get_graph_id repo = Some gid
+      in
+      let notify loaded total =
+        Sync_state.with_graph_access (fun () ->
+            if is_current () then notify_asset_progress repo asset_uuid "download" loaded total)
+      in
       Db_worker_effect.catch
-        (graph_aes_key repo >>= fun aes_key ->
+        (Sync_state.with_graph_access (fun () ->
+             if is_current () then graph_aes_key repo
+             else Db_worker_effect.error (download_target_changed ()))
+         >>= fun aes_key ->
          let asset_id = asset_uuid in
          let get_url = asset_url base gid asset_id at in
          Db_worker_effect.finally
@@ -519,7 +547,7 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                 in
                 let body = Buffer.create 16384 in
                 let last_percent = ref 0 in
-                notify_asset_progress repo asset_id "download" 0 (if total > 0 then total else -1);
+                notify 0 (if total > 0 then total else -1);
                 let rec collect () =
                   read () >>= function
                   | None ->
@@ -533,21 +561,36 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                         let percent = int_of_float (100. *. float_of_int loaded /. float_of_int total) in
                         if percent > !last_percent && loaded < total then begin
                           last_percent := percent;
-                          notify_asset_progress repo asset_id "download" loaded total
+                          notify loaded total
                         end
                       end;
                       collect ()
                 in
                 collect ())
             >>= fun body ->
-            match aes_key with
-            | None -> write_asset_bytes repo asset_id at body
-            | Some key ->
-                let untransited = Transit_codec.of_string body in
-                Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited
-                >>= fun decrypted -> write_asset_bytes repo asset_id at decrypted)
+            (match aes_key with
+             | None -> Db_worker_effect.pure body
+             | Some key ->
+                 let untransited = Transit_codec.of_string body in
+                 Sync_deps.require "decrypt_bytes" Sync_deps.decrypt_bytes key untransited)
+            >>= fun bytes ->
+            Crypto.sha256_hex bytes >>= fun actual_checksum ->
+            Sync_state.with_graph_access (fun () ->
+                if not (is_current ()) then Db_worker_effect.error (download_target_changed ())
+                else match current_asset_checksum (Conn.db conn) asset_id at with
+                  | Some checksum when checksum = actual_checksum -> write_asset_bytes repo asset_id at bytes
+                  | Some _ -> Db_worker_effect.error (err "rtc.exception/download-asset-failed"
+                      "asset bytes do not match the current checksum")
+                  | None -> Db_worker_effect.error (err "rtc.exception/download-asset-failed"
+                      "asset no longer has a verifiable remote file"))
+            >>= fun () ->
+            Sync_state.with_graph_access (fun () ->
+                if is_current () then begin
+                  mark_asset_write_finish repo asset_id;
+                  Db_worker_effect.pure ()
+                end else Db_worker_effect.error (download_target_changed ())))
            (fun () ->
-             notify_asset_progress repo asset_id "download" 0 0;
+             notify 0 0;
              Db_worker_effect.pure ()))
         (fun e ->
            match e with
@@ -582,28 +625,34 @@ let pending_downloads = Hashtbl.create 16
    the download before checking storage so both callers share one result. *)
 let download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
   let key = repo, graph_id, asset_uuid, asset_type in
-  let task, start =
+  let source, task, start =
     Sync_state.with_graph_access (fun () ->
+        let source = Worker_state.datascript_conn repo in
         match Hashtbl.find_opt pending_downloads key with
-        | Some task -> task, None
-        | None ->
+        | Some (existing, task) when Option.equal ( == ) source existing -> source, task, None
+        | _ ->
             let task, resolver = Db_worker_effect.wait () in
-            Hashtbl.add pending_downloads key task;
-            task, Some resolver)
+            Hashtbl.replace pending_downloads key (source, task);
+            source, task, Some resolver)
   in
   Option.iter (fun resolver ->
     let download =
       Db_worker_effect.pure () >>= fun () ->
       Asset_store.exists ~repo ~name:(asset_file_name asset_uuid asset_type)
       >>= fun exists ->
-      if exists then Db_worker_effect.pure false
-      else
-        download_remote_asset repo (Some graph_id) asset_uuid (Some asset_type)
-        >>= fun () -> Db_worker_effect.pure true
+      Sync_state.with_graph_access (fun () ->
+          if not (download_source_is_current repo source) then Db_worker_effect.error (download_target_changed ())
+          else if exists then Db_worker_effect.pure false
+          else
+            download_remote_asset repo (Some graph_id) asset_uuid (Some asset_type)
+            >>= fun () -> Db_worker_effect.pure true)
     in
     let download =
       Db_worker_effect.finally download (fun () ->
-          Sync_state.with_graph_access (fun () -> Hashtbl.remove pending_downloads key);
+          Sync_state.with_graph_access (fun () ->
+              match Hashtbl.find_opt pending_downloads key with
+              | Some (_, current) when current == task -> Hashtbl.remove pending_downloads key
+              | _ -> ());
           Db_worker_effect.pure ())
     in
     Db_worker_effect.on_any download
@@ -628,36 +677,37 @@ let request_asset_download repo asset_uuid ~current_client ~enqueue_asset_task
   | Some client ->
       (match client.Sync_state.graph_id with
        | Some graph_id ->
+           let source = Worker_state.datascript_conn repo in
            enqueue_asset_task client (fun () ->
-               match Worker_state.datascript_conn repo with
-               | Some conn ->
-                   (match
-                      entity (Conn.db conn)
-                        (Lookup_ref ("block/uuid", Uuid asset_uuid))
-                    with
-                    | Some ent ->
-                        let asset_type =
-                          match Ldb.value ent "logseq.property.asset/type" with
-                          | Some (String s) -> Some s
-                          | _ -> None
-                        in
-                        (match asset_type with
-                         | Some asset_type when asset_type <> ""
-                             && Ldb.value ent "logseq.property.asset/remote-metadata" <> None ->
-                             Db_worker_effect.catch
-                               (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
-                                >>= fun downloaded ->
-                                if downloaded then begin
-                                  Sync_client_op.remove_asset_op repo asset_uuid;
-                                  broadcast_rtc_state client
-                                end;
-                                Db_worker_effect.pure ())
-                               (fun e ->
-                                  log_request_asset_download_failed repo asset_uuid e;
-                                  Db_worker_effect.error e)
-                         | _ -> Db_worker_effect.pure ())
-                    | None -> Db_worker_effect.pure ())
-               | None -> Db_worker_effect.pure ())
+               Sync_state.with_graph_access (fun () ->
+                 match source with
+                 | Some conn when download_source_is_current repo source ->
+                     (match
+                        entity (Conn.db conn)
+                          (Lookup_ref ("block/uuid", Uuid asset_uuid))
+                      with
+                      | Some ent ->
+                          let asset_type =
+                            match Ldb.value ent "logseq.property.asset/type" with
+                            | Some (String s) -> Some s
+                            | _ -> None
+                          in
+                          (match asset_type with
+                           | Some asset_type when asset_type <> ""
+                               && Ldb.value ent "logseq.property.asset/remote-metadata" <> None ->
+                               Db_worker_effect.catch
+                                 (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
+                                  >>= fun downloaded ->
+                                  Sync_state.with_graph_access (fun () ->
+                                      if downloaded && download_source_is_current repo source then
+                                        Option.iter broadcast_rtc_state (current_client repo));
+                                  Db_worker_effect.pure ())
+                                 (fun e ->
+                                    log_request_asset_download_failed repo asset_uuid e;
+                                    Db_worker_effect.error e)
+                           | _ -> Db_worker_effect.pure ())
+                      | None -> Db_worker_effect.pure ())
+                 | _ -> Db_worker_effect.pure ()))
        | None -> ())
   | None -> ()
 
@@ -713,11 +763,15 @@ let download_asset_batch ~parallelism repo graph_id candidates :
   let downloaded = ref 0 in
   let skipped_existing = ref 0 in
   let failed = ref 0 in
+  let source = Worker_state.datascript_conn repo in
   let rec worker () : unit Db_worker_effect.t =
     match pop () with
     | Some (asset_uuid, asset_type) ->
         Db_worker_effect.catch
-          (download_remote_asset_if_missing repo graph_id asset_uuid asset_type
+          (Sync_state.with_graph_access (fun () ->
+               if download_source_is_current repo source then
+                 download_remote_asset_if_missing repo graph_id asset_uuid asset_type
+               else Db_worker_effect.error (download_target_changed ()))
            >>= fun did_download ->
            if did_download then incr downloaded else incr skipped_existing;
            Db_worker_effect.pure ())
@@ -741,24 +795,25 @@ let download_remote_assets_if_missing_impl repo graph_id candidates =
   download_asset_batch ~parallelism:remote_asset_download_parallelism
     repo graph_id candidates
 
+let remote_asset_download_candidates_for_eids db eids =
+  List.filter_map
+    (fun eid ->
+       Option.bind (entity db (Entity_id eid)) (fun asset ->
+           match Ldb.value asset "block/uuid", Ldb.value asset "logseq.property.asset/type" with
+           | Some (Uuid uuid), Some (String typ) -> Some (uuid, typ)
+           | _ -> None))
+    eids
+  |> distinct
+
 (* remote-asset-download-candidates-in-tx *)
 let remote_asset_download_candidates_in_tx db (tx_data : datom list)
     : (string * string) list =
   List.filter_map
     (fun (d : datom) ->
-       if d.a = "logseq.property.asset/remote-metadata" && d.added then
-         match entity db (Entity_id d.e) with
-         | Some asset ->
-             (match
-                ( Ldb.value asset "block/uuid"
-                , Ldb.value asset "logseq.property.asset/type" )
-              with
-              | Some (Uuid u), Some (String t) -> Some (u, t)
-              | _ -> None)
-         | None -> None
+       if d.a = "logseq.property.asset/remote-metadata" && d.added then Some d.e
        else None)
     tx_data
-  |> distinct
+  |> remote_asset_download_candidates_for_eids db
 
 (* download-remote-assets-if-missing! — rebindable like
    download_remote_asset_fn so tests can stub the download path. *)

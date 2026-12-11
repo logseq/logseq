@@ -137,7 +137,6 @@ let preserve_state (f : unit -> 'a) : 'a =
   let remote_tx_prev = Hashtbl.copy Sync_apply.repo_latest_remote_tx in
   let remote_ck_prev = Hashtbl.copy Sync_apply.repo_latest_remote_checksum in
   let stopped_prev = Hashtbl.copy Sync_apply.repo_upload_stopped in
-  let large_up_prev = Hashtbl.copy Sync_apply.repo_large_upload_progress in
   let remote_asserted_prev =
     Hashtbl.copy Sync_state.remote_asserted_keys
   in
@@ -227,10 +226,6 @@ let preserve_state (f : unit -> 'a) : 'a =
       Hashtbl.reset Sync_apply.repo_upload_stopped;
       Hashtbl.iter
         (Hashtbl.replace Sync_apply.repo_upload_stopped) stopped_prev;
-      Hashtbl.reset Sync_apply.repo_large_upload_progress;
-      Hashtbl.iter
-        (Hashtbl.replace Sync_apply.repo_large_upload_progress)
-        large_up_prev;
       Hashtbl.reset Sync_state.remote_asserted_keys;
       Hashtbl.iter
         (Hashtbl.replace Sync_state.remote_asserted_keys)
@@ -745,18 +740,25 @@ let server_apply_entry (server_conn : conn) (entry : Wire.t) : unit =
 (* cljs upload-pending-and-assert-converged! *)
 let upload_pending_and_assert_converged (conn : conn)
     (server_conn : conn) : unit =
-  let tx_entries, drop_tx_ids, _drop_txs =
-    Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some conn)
-      (Sync_apply.pending_tx_rows test_repo ())
+  let rec upload = function
+    | [] -> ()
+    | pending ->
+        let tx_entries, drop_tx_ids, _ =
+          Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some conn) pending
+        in
+        List.iter (server_apply_entry server_conn) tx_entries;
+        let tx_ids =
+          drop_tx_ids @ List.filter_map (wire_get_str "tx-id") tx_entries
+        in
+        check "upload confirms a prefix"
+          (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo tx_ids > 0);
+        upload (Sync_apply.pending_tx_rows test_repo ())
   in
-  List.iter (server_apply_entry server_conn) tx_entries;
+  upload (Sync_apply.pending_tx_rows test_repo ());
   check "client/server checksums converge"
     (Db_sync_checksum.recompute_checksum (Datascript.db conn)
      = Db_sync_checksum.recompute_checksum (Datascript.db server_conn));
-  let tx_ids =
-    drop_tx_ids @ List.filter_map (wire_get_str "tx-id") tx_entries
-  in
-  ignore (Sync_apply.mark_pending_txs_false test_repo tx_ids);
+  !Sync_apply.rebuild_display_fn test_repo;
   check "pending empty after upload"
     (Sync_apply.pending_txs test_repo () = [])
 
@@ -766,14 +768,27 @@ let fake_ws ?(ready_state = 1) ?(on_send = fun _ -> ())
     ?(on_close = fun () -> ()) () : Sync_state.ws_endpoint =
   Sync_state.fake_ws ~ready_state ~on_send ~on_close ()
 
+let set_upload_request (client : Sync_state.client) ids =
+  client.upload_request := Some
+    { Sync_state.entries = List.map (fun id -> id, id) ids
+    ; outliner_ops = []
+    ; t_before = Some 0
+    ; sent_at = Time.monotonic_now ()
+    ; response = Awaiting_response None }
+
+let requested_tx_ids (client : Sync_state.client) =
+  match !(client.upload_request) with
+  | Some request -> List.map snd request.entries
+  | None -> []
+
 let mk_client ?(graph_id = Some "graph-1") ?(ws : Sync_state.ws_endpoint option)
-    ?(inflight = []) ?(pending_pull_since = None) ?(online_users = [])
+    ?(upload_ids = []) ?(pending_pull_since = None) ?(online_users = [])
     ?(ws_state = "open") ?(repo = test_repo) () : Sync_state.client =
   let c = Sync_state.new_client repo in
   c.graph_id <- graph_id;
   c.ws <- ws;
-  c.inflight := inflight;
-  c.pending_pull_since := pending_pull_since;
+  if upload_ids <> [] then set_upload_request c upload_ids;
+  Option.iter (fun since -> Sync_state.note_journal_request c (Pull since)) pending_pull_since;
   c.online_users := online_users;
   c.ws_state := ws_state;
   c
@@ -1023,12 +1038,30 @@ let payload_tx_entry (payload : Wire.t) : Wire.t =
 let uploaded_tx_of (tx_entry : Wire.t) : Wire.t list =
   wire_tx_items (read_transit_str (str_field "tx" tx_entry))
 
-(* cljs ack-upload-response! + bump remote/local t + flush again *)
-let ack_and_reflush (client : Sync_state.client) (remote_tx : int) : unit =
-  Sync_apply.ack_upload_response test_repo client;
+let ack_and_reflush (client : Sync_state.client) tx_entry (remote_tx : int) : unit =
+  Sync_apply.finish_upload_request client;
+  Sync_client_op.confirm_upload_fragments test_repo ~through:remote_tx
+    [ str_field "tx-id" tx_entry, remote_tx ];
   Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo remote_tx;
   Sync_client_op.update_local_tx test_repo remote_tx;
   await_unit (Sync_apply.flush_pending test_repo client)
+
+let confirm_prepared_fragments tx_entries =
+  let sent_after = Option.value (Sync_client_op.get_local_tx test_repo) ~default:0 in
+  let receipts = List.filter_map
+      (fun entry ->
+         Option.map
+           (fun parent_id ->
+              let id = Sync_client_op.register_upload_fragment test_repo ~parent_id ~sent_after
+                  (Wire.as_seq (Option.get (Wire.get "tx-data" entry))) in
+              id, sent_after + 1)
+           (wire_get_str "large-upload-original-tx-id" entry))
+      tx_entries in
+  if receipts <> [] then begin
+    let through = sent_after + 1 in
+    Sync_client_op.confirm_upload_fragments test_repo ~through receipts;
+    Sync_client_op.update_local_tx test_repo through
+  end
 
 (* ---------- tests ---------- *)
 
@@ -1337,11 +1370,11 @@ let test_flush_pending_splits_large_upload_request () =
       let uploaded_tx = uploaded_tx_of tx_entry in
       check "type tx/batch"
         (Wire.get "type" payload = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       check "first chunk 4999" (List.length uploaded_tx = 4999);
-      check "inflight empty" (!(client.inflight) = []);
-      ack_and_reflush client 1;
+      check "the fragment keeps its parent request" (requested_tx_ids client = [ tx_id ]);
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let uploaded2 = uploaded_tx_of tx_entry2 in
@@ -1350,7 +1383,7 @@ let test_flush_pending_splits_large_upload_request () =
       check "second tx-id"
         (wire_string_opt (Wire.get "tx-id" tx_entry2) = Some tx_id);
       check "second chunk 2" (List.length uploaded2 = 2);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-waits-for-large-upload-chunk-ack-test ...) *)
 let test_flush_pending_waits_for_large_upload_chunk_ack () =
@@ -1376,8 +1409,8 @@ let test_flush_pending_waits_for_large_upload_chunk_ack () =
            let uploaded_tx = uploaded_tx_of tx_entry in
            check "type tx/batch"
              (Wire.get "type" payload = Some (Wire.String "tx/batch"));
-           check "nil tx-id"
-             (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+           check "first chunk has its own ID"
+             (str_field "tx-id" tx_entry <> tx_id);
            check "5000 chunk" (List.length uploaded_tx = 5000))
         !sent)
 
@@ -1435,15 +1468,15 @@ let test_flush_pending_splits_large_upload_request_with_dependent_blocks () =
       let tx_entry = payload_tx_entry payload in
       check "type tx/batch"
         (Wire.get "type" payload = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       let first_uploaded_tx = uploaded_tx_of tx_entry in
       check "first chunk 5000" (List.length first_uploaded_tx = 5000);
       check "parent-tx tail"
         (List.for_all2 wire_equal
            (list_sub first_uploaded_tx 4993 7)
            parent_tx);
-      ack_and_reflush client 1;
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let second_uploaded_tx = uploaded_tx_of tx_entry2 in
@@ -1457,7 +1490,7 @@ let test_flush_pending_splits_large_upload_request_with_dependent_blocks () =
         (List.for_all2 wire_equal
            (first_uploaded_tx @ second_uploaded_tx)
            tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-does-not-overgroup-existing-lookup-refs-test ...) *)
 let test_flush_pending_does_not_overgroup_existing_lookup_refs () =
@@ -1476,10 +1509,10 @@ let test_flush_pending_does_not_overgroup_existing_lookup_refs () =
       let first_uploaded_tx = uploaded_tx_of tx_entry in
       check "type tx/batch"
         (Wire.get "type" (List.hd !sent) = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       check "first chunk 5000" (List.length first_uploaded_tx = 5000);
-      ack_and_reflush client 1;
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let second_uploaded_tx = uploaded_tx_of tx_entry2 in
@@ -1492,7 +1525,7 @@ let test_flush_pending_does_not_overgroup_existing_lookup_refs () =
         (List.for_all2 wire_equal
            (first_uploaded_tx @ second_uploaded_tx)
            tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-splits-large-delete-upload-request-test ...) *)
 let test_flush_pending_splits_large_delete_upload_request () =
@@ -1509,10 +1542,10 @@ let test_flush_pending_splits_large_delete_upload_request () =
       let first_uploaded_tx = uploaded_tx_of tx_entry in
       check "type tx/batch"
         (Wire.get "type" (List.hd !sent) = Some (Wire.String "tx/batch"));
-      check "first chunk nil tx-id"
-        (wire_nil_or_absent (Wire.get "tx-id" tx_entry));
+      check "first chunk has its own ID"
+        (str_field "tx-id" tx_entry <> tx_id);
       check "first chunk 5000" (List.length first_uploaded_tx = 5000);
-      ack_and_reflush client 1;
+      ack_and_reflush client tx_entry 1;
       let payload2 = List.nth !sent 1 in
       let tx_entry2 = payload_tx_entry payload2 in
       let second_uploaded_tx = uploaded_tx_of tx_entry2 in
@@ -1525,7 +1558,7 @@ let test_flush_pending_splits_large_delete_upload_request () =
         (List.for_all2 wire_equal
            (first_uploaded_tx @ second_uploaded_tx)
            tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* cljs mentions-tempid? *)
 let mentions_tempid (tempids : string list) (item : Wire.t) : bool =
@@ -1598,8 +1631,7 @@ let test_large_upload_chunks_keep_value_replacement_in_one_request () =
                               requests (Printexc.to_string exn))
                            false)
                     tx_entries;
-                  Sync_apply.commit_large_upload_progress test_repo
-                    tx_entries;
+                  confirm_prepared_fragments tx_entries;
                   ignore
                     (Sync_apply.mark_pending_txs_false test_repo
                        (List.filter_map (wire_get_str "tx-id") tx_entries));
@@ -1649,7 +1681,7 @@ let test_flush_pending_keeps_oversized_tempid_group_in_one_request () =
       check "5001 chunk" (List.length uploaded_tx = 5001);
       check "whole tx-data"
         (List.for_all2 wire_equal uploaded_tx tx_data);
-      check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]))
+      check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
 (* (deftest flush-pending-reports-upload-response-timeout-test ...) *)
 let test_flush_pending_reports_upload_response_timeout () =
@@ -1687,7 +1719,7 @@ let test_flush_pending_reports_upload_response_timeout () =
               check "type tx/batch"
                 (Wire.get "type" (List.hd !sent)
                  = Some (Wire.String "tx/batch"));
-              check "inflight [tx-id]" (!(client.inflight) = [ tx_id ]);
+              check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]);
               check "timeout 2min" (!timeout_ms = Some (2 * 60 * 1000));
               check "timeout cb set" (!timeout_cb <> None);
               (Option.get !timeout_cb) ();
@@ -1719,18 +1751,24 @@ let test_flush_pending_reports_upload_response_timeout () =
                  = Some (Wire.Array [ Wire.String "save-block" ]));
               check "error message"
                 (msg = "Sync upload request did not get response");
+              await_unit (Sync_apply.flush_pending test_repo client);
+              check "closing the socket holds the upload slot" (List.length !sent = 1);
+              await_unit (Sync_handle_message.handle_message_effect test_repo client
+                (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
+                          ; "txs", Wire.Array []; "t", Wire.Int 0 ]));
+              check "a late response leaves the closing upload slot held"
+                (requested_tx_ids client = [ tx_id ] && List.length !sent = 1);
               events := [];
+              Sync_apply.finish_upload_request client;
               (* cljs (aset (:ws client) "readyState" 3) + second timeout *)
               Sync_state.set_fake_ws_ready_state
                 (Option.get client.ws) 3;
-              Sync_apply.start_upload_response_timeout client
-                { Sync_state.tx_ids = [ tx_id ]
+              Sync_apply.start_upload_request client
+                { Sync_state.entries = [ tx_id, tx_id ]
                 ; outliner_ops = [ "save-block" ]
-                ; large_upload_progress = []
                 ; t_before = Some 0
-                ; tx_datas = []
                 ; sent_at = Time.monotonic_now ()
-                ; timer = None };
+                ; response = Awaiting_response None };
               (Option.get !timeout_cb) ();
               check "no events when ws closed" (!events = []));
           ignore (Sync_apply.mark_pending_txs_false test_repo [ tx_id ])))
@@ -1773,7 +1811,7 @@ let test_start_active_client_flushes_pending_local_txs () =
            check "tx-ids"
              (List.map (str_field "tx-id") (payload_txs first) = [ tx_id ])
        | [] -> Alcotest.fail "nothing sent");
-      check "inflight" (!(client.Sync_state.inflight) = [ tx_id ]))
+      check "inflight" (requested_tx_ids client = [ tx_id ]))
 
 (* cljs receive-queue-failure-updates-last-sync-error-test *)
 let test_receive_queue_failure_updates_last_sync_error () =
@@ -1997,8 +2035,12 @@ let with_pull_ok_prelude (f : unit -> 'a) : 'a =
   Hashtbl.remove Sync_apply.repo_latest_remote_tx test_repo;
   Sync_deps.graph_e2ee := Some (fun _ -> false);
   Sync_deps.ensure_graph_aes_key :=
-    Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+    Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
   f ()
+
+let empty_journal_row ?tx_id t =
+  wire_map ([ "t", Wire.Int t; "tx", Wire.String "[]" ]
+            @ Option.to_list (Option.map (fun id -> "tx-id", Wire.String id) tx_id))
 
 (* cljs pull-ok-with-older-remote-tx-is-ignored-test *)
 let test_pull_ok_with_older_remote_tx_is_ignored () =
@@ -2067,7 +2109,7 @@ let test_pull_ok_out_of_order_stale_response_is_ignored () =
           ; "checksum", Wire.String new_checksum
           ; ( "txs"
             , Wire.Array
-                [ wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
+                [ empty_journal_row 1; wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
             ) ]
       in
       let raw_stale =
@@ -2279,7 +2321,7 @@ let test_tx_reject_db_transact_failed_marks_inflight_op_failed () =
                                       (Wire.String "bad") ])) )
                       ; "outliner-op", kw "save-block" ])) ) ]
       in
-      let client = mk_client ~inflight:[ tx_id ] () in
+      let client = mk_client ~upload_ids:[ tx_id ] () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 tx_id ];
@@ -2294,7 +2336,7 @@ let test_tx_reject_db_transact_failed_marks_inflight_op_failed () =
               check "reason"
                 (Wire.get "reason" data
                  = Some (Wire.String "db transact failed"));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let ent = client_op_tx_row ops tx_id in
               check "pending 0" (tx_row_int ent 1 = 0);
               check "failed 1" (tx_row_int ent 2 = 1)))
@@ -2324,7 +2366,7 @@ let test_tx_reject_db_transact_failed_rolls_back_rejected_local_delete () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String tx_id ]
           in
-          let client = mk_client ~inflight:[ tx_id ] () in
+          let client = mk_client ~upload_ids:[ tx_id ] () in
           check "child deleted"
             (ent_by_block_uuid (Datascript.db conn) child_uuid = None);
           match
@@ -2335,7 +2377,7 @@ let test_tx_reject_db_transact_failed_rolls_back_rejected_local_delete () =
               let data = rejected_data error in
               check "type"
                 (Wire.get "type" data = Some (kw "db-sync/tx-rejected"));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let ent = client_op_tx_row ops tx_id in
               check "pending 0" (tx_row_int ent 1 = 0);
               check "failed 1" (tx_row_int ent 2 = 1);
@@ -2377,7 +2419,7 @@ let test_tx_reject_db_transact_failed_keeps_checksum_aligned () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String tx_id ]
           in
-          let client = mk_client ~inflight:[ tx_id ] () in
+          let client = mk_client ~upload_ids:[ tx_id ] () in
           check "child deleted"
             (ent_by_block_uuid (Datascript.db conn) child_uuid = None);
           check "checksum after delete"
@@ -2454,7 +2496,7 @@ let test_tx_reject_db_transact_failed_rolls_back_property_value_delete () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String tx_id ]
           in
-          let client = mk_client ~inflight:[ tx_id ] () in
+          let client = mk_client ~upload_ids:[ tx_id ] () in
           check "parent deleted"
             (ent_by_block_uuid (Datascript.db conn) parent_uuid = None);
           check "property value deleted"
@@ -2518,7 +2560,7 @@ let test_tx_reject_db_transact_failed_rebase_keeps_checksum_aligned () =
               ; "t", Wire.Int 3
               ; "failed-tx-id", Wire.String delete_tx_id ]
           in
-          let client = mk_client ~inflight () in
+          let client = mk_client ~upload_ids:inflight () in
           check "child deleted"
             (ent_by_block_uuid (Datascript.db conn) deleted_uuid = None);
           check "checksum before reject"
@@ -2566,7 +2608,7 @@ let test_tx_reject_db_transact_failed_selectively_updates_inflight_ops () =
       in
       let client =
         mk_client
-          ~inflight:[ success_tx_id; failed_tx_id; untouched_tx_id ]
+          ~upload_ids:[ success_tx_id; failed_tx_id; untouched_tx_id ]
           ()
       in
       with_datascript_conns conn (Some ops) (fun () ->
@@ -2585,11 +2627,11 @@ let test_tx_reject_db_transact_failed_selectively_updates_inflight_ops () =
               check "reason"
                 (Wire.get "reason" data
                  = Some (Wire.String "db transact failed"));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let success_ent = client_op_tx_row ops success_tx_id in
               let failed_ent = client_op_tx_row ops failed_tx_id in
               let untouched_ent = client_op_tx_row ops untouched_tx_id in
-              check "success pending 0" (tx_row_int success_ent 1 = 0);
+              check "accepted edit waits for its receipt" (tx_row_int success_ent 1 = 1);
               check "success not failed" (tx_row_int success_ent 2 <> 1);
               check "failed pending 0" (tx_row_int failed_ent 1 = 0);
               check "failed 1" (tx_row_int failed_ent 2 = 1);
@@ -2612,7 +2654,7 @@ let test_tx_reject_missing_blocks_marks_failed_tx_failed () =
           ; "missing-block-uuids"
           , Wire.Array [ Wire.String missing_uuid ] ]
       in
-      let client = mk_client ~inflight:[ failed_tx_id ] () in
+      let client = mk_client ~upload_ids:[ failed_tx_id ] () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 ~outliner_op:"save-block"
@@ -2633,7 +2675,7 @@ let test_tx_reject_missing_blocks_marks_failed_tx_failed () =
               check "missing-block-uuids"
                 (Wire.get "missing-block-uuids" data
                  = Some (Wire.Array [ Wire.Uuid missing_uuid ]));
-              check "inflight cleared" (!(client.inflight) = []);
+              check "inflight cleared" (requested_tx_ids client = []);
               let failed_ent = client_op_tx_row ops failed_tx_id in
               check "pending 0" (tx_row_int failed_ent 1 = 0);
               check "failed 1" (tx_row_int failed_ent 2 = 1);
@@ -2660,7 +2702,7 @@ let test_tx_reject_stale_keeps_inflight_op_pending () =
           ; "reason", Wire.String "stale"
           ; "t", Wire.Int 3 ]
       in
-      let client = mk_client ~ws ~inflight:[ tx_id ] () in
+      let client = mk_client ~ws ~upload_ids:[ tx_id ] () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 tx_id ];
@@ -2672,7 +2714,7 @@ let test_tx_reject_stale_keeps_inflight_op_pending () =
                  Wire.get "type" m = Some (Wire.String "pull")
                  && Wire.get "since" m = Some (Wire.Int 0)
              | _ -> false);
-          check "inflight kept" (!(client.inflight) = [ tx_id ]);
+          check "stale response retires the request" (!(client.upload_request) = None);
           let ent = client_op_tx_row ops tx_id in
           check "pending 1" (tx_row_int ent 1 = 1);
           check "not failed" (tx_row_int ent 2 <> 1)))
@@ -2703,7 +2745,7 @@ let test_tx_reject_stale_dedupes_pull_request () =
                  && Wire.get "since" m = Some (Wire.Int 0)
              | _ -> false);
           check "pending-pull-since 0"
-            (!(client.pending_pull_since) = Some 0)))
+            (Sync_state.pending_pull_since client = Some 0)))
 
 (* cljs changed-message-dedupes-pull-request-test *)
 let test_changed_message_dedupes_pull_request () =
@@ -2728,20 +2770,25 @@ let test_changed_message_dedupes_pull_request () =
                  && Wire.get "since" m = Some (Wire.Int 3)
              | _ -> false);
           check "pending-pull-since 3"
-            (!(client.pending_pull_since) = Some 3)))
+            (Sync_state.pending_pull_since client = Some 3)))
 
 (* cljs pull-ok-clears-pending-pull-request-marker-test *)
 let test_pull_ok_clears_pending_pull_request_marker () =
   preserve_state (fun () ->
+      let conn, ops, _, _, _, _ = setup_parent_child () in
       let raw_message =
         msg_json
           [ "type", Wire.String "pull/ok"; "t", Wire.Int 4
-          ; "txs", Wire.Array [] ]
+          ; "txs", Wire.Array [ empty_journal_row 4 ] ]
       in
       let client = mk_client ~pending_pull_since:(Some 3) () in
-      with_local_tx 3 (fun () ->
-          Sync_handle_message.handle_message test_repo client raw_message;
-          check "marker cleared" (!(client.pending_pull_since) = None)))
+      with_datascript_conns conn (Some ops) (fun () ->
+          with_pull_ok_prelude (fun () ->
+              Sync_client_op.update_local_tx test_repo 3;
+              await_unit (Sync_handle_message.handle_message_effect test_repo client raw_message);
+              check "the empty journal row advances the cursor and clears the deadline"
+                (Sync_client_op.get_local_tx test_repo = Some 4
+                 && Sync_state.pending_pull_since client = None))))
 
 (* 5f6e3a4cd9: cljs tx-item-ref-block-uuids inspects positions 1 and 3 on
    ANY vector — a short op like [:db/retractEntity [:block/uuid u]] carries
@@ -2863,7 +2910,7 @@ let test_hello_clears_pending_pull_marker () =
           with_hello_redefs (fun () ->
               Sync_handle_message.handle_message test_repo client
                 raw_message;
-              check "marker cleared" (!(client.pending_pull_since) = None))))
+              check "marker cleared" (Sync_state.pending_pull_since client = None))))
 
 (* cljs hello-checksum-mismatch-logs-warning-test *)
 let test_hello_checksum_mismatch_logs_warning () =
@@ -2944,7 +2991,7 @@ let test_pull_ok_without_checksum_is_accepted () =
           [ "type", Wire.String "pull/ok"; "t", Wire.Int 2
           ; ( "txs"
             , Wire.Array
-                [ wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
+                [ empty_journal_row 1; wire_map [ "t", Wire.Int 2; "tx", Wire.String new_tx ] ]
             ) ]
       in
       let client = mk_client () in
@@ -3827,10 +3874,22 @@ let test_graph_becoming_remote_starts_from_full_checksum () =
    stale stored one left by local edits. cljs stubs the temp-sqlite +
    network fns; the native port runs the real temp-sqlite path and stubs
    the http layer via Sync_deps.fetch_json. *)
-let test_upload_after_local_edits_stores_and_sends_full_checksum () =
+let snapshot_test_token = "e30.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.sig"
+
+let snapshot_test_create_response body =
+  let creation_id =
+    match Option.bind body (fun json -> Wire.get "creation-id" (Json_codec.parse json)) with
+    | Some (Wire.String id) -> id
+    | _ -> failwith "Missing snapshot graph reservation"
+  in
+  let graph_id = await_task (Sync_upload.graph_id_from_creation ~mode:Sync_client_op.Snapshot ~owner:"test-user" ~creation_id) in
+  graph_id, wire_map
+    [ "graph-id", Wire.String graph_id; "graph-e2ee?", Wire.Bool false; "graph-ready-for-use?", Wire.Bool false ]
+
+let test_upload_after_local_edits_stores_and_sends_full_checksum
+    ?(edit_during_upload = false) ?(lost_response = false) ~title () =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
-      let graph_id = fresh_uuid () in
       let urls = ref [] in
       with_datascript_conns conn (Some ops) (fun () ->
           (* stored by an app version that kept the checksum on every
@@ -3843,7 +3902,7 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum () =
           ignore
             (Db_transact.transact conn
                [ db_add (Wire.Int parent.id) "block/title"
-                   (Wire.String "local edit before upload")
+                   (Wire.String title)
                ; Wire.Map
                    [ Wire.Keyword "db/ident"
                    , Wire.Keyword "logseq.kv/graph-rtc-e2ee?"
@@ -3852,24 +3911,66 @@ let test_upload_after_local_edits_stores_and_sends_full_checksum () =
           Worker_state.set_db_sync_config
             (wire_map
                [ "http-base", Wire.String "https://sync.example.test" ]);
-          Sync_util.auth_token_fn := (fun () -> Some "token");
+          Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
           Sync_deps.preflight_upload_e2ee :=
             Some (fun _repo _e2ee -> Db_worker_effect.pure ());
+          let late_pending = ref [] in
+          let receipt = ref None in
           Sync_deps.fetch_json :=
             Some
-              (fun url ?(meth = "GET") ?headers:_ ?body:_ ?response_schema:_
+              (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_
                    ?error_schema:_ () ->
                  urls := url :: !urls;
-                 Db_worker_effect.pure
+                 (if edit_during_upload && contains_sub url "finished=true" then begin
+                    let display = Option.get (Worker_state.datascript_conn test_repo) in
+                    let already_pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+                    ignore (Db_transact.transact display
+                      [ db_add (Wire.Int parent.id) "block/title" (Wire.String "Edit during upload") ]
+                      [ "outliner-op", Keyword "save-block" ]);
+                    late_pending := Sync_client_op.get_pending_local_tx_ids test_repo ()
+                      |> List.filter (fun id -> not (List.mem id already_pending));
+                    check "one new pending edit is queued during upload" (List.length !late_pending = 1)
+                  end);
+                 if lost_response && contains_sub url "finished=true" then begin
+                   receipt := List.find_opt (String.starts_with ~prefix:"receipt=")
+                     (String.split_on_char '&' url);
+                   Db_worker_effect.error (Failure "Lost upload response")
+                 end else if lost_response && meth = "GET" && contains_sub url "/snapshot/upload?" then begin
+                   check "publication status uses GET" (meth = "GET");
+                   check "publication status checks the final request's receipt"
+                     (match !receipt with Some query -> Sync_transport.ends_with url query | None -> false);
+                   let query = Option.get !receipt in
+                   let id = String.sub query 8 (String.length query - 8) in
+                   Db_worker_effect.pure (wire_map [ "receipt", Wire.String id ])
+                 end else
+                   Db_worker_effect.pure
                    (if Sync_transport.ends_with url "/graphs" then
                       if meth = "GET" then
                         wire_map [ "graphs", Wire.Array [] ]
-                      else
-                        wire_map
-                          [ "graph-id", Wire.String graph_id
-                          ; "graph-e2ee?", Wire.Bool false ]
+                      else snd (snapshot_test_create_response body)
                     else wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ]));
-          ignore (await_task (Sync_upload.upload_graph test_repo));
+          let upload () = ignore (await_task (Sync_upload.upload_graph test_repo)) in
+          if Db_sync_checksum.oversized_title title then begin
+            Native_test_hooks.install_http
+              ~send:(fun (req : Native_test_hooks.http_req) ->
+                check "asset upload carries the original title" (req.body = Some title);
+                Db_worker_effect.pure
+                  { Native_test_hooks.status = 200; headers = []; body = "" })
+              ~send_binary:(fun _ -> Db_worker_effect.pure "");
+            Fun.protect upload ~finally:Native_test_hooks.restore_http;
+            check "confirmed graph retains the uploaded object reference"
+              (Option.is_some
+                (Db_sync_checksum.first_datom_v (Conn.db conn) parent.id
+                   Sync_large_title.large_title_object_attr))
+          end else upload ();
+          if edit_during_upload then begin
+            check "edit made after the snapshot remains pending"
+              (Sync_client_op.get_pending_local_tx_ids test_repo () = !late_pending);
+            let display = Option.get (Worker_state.datascript_conn test_repo) in
+            let block = Option.get (Ldb.ent_of_id (Conn.db display) parent.id) in
+            check "post-snapshot local edit stays visible"
+              (Ldb.string_value block "block/title" = Some "Edit during upload")
+          end;
           let recomputed =
             Db_sync_checksum.recompute_checksum (Datascript.db conn)
           in
@@ -4477,16 +4578,15 @@ let process_pending_asset_op (asset_uuid : string) : bool * int * int =
         ; wire_map [ "block-uuid", Wire.Uuid asset_uuid ] ] ];
   let fail_fast_called = ref false in
   let broadcast_count = ref 0 in
-  let asset_op = List.hd (Sync_client_op.get_all_asset_ops test_repo) in
+  let client = mk_client () in
   Sync_util.fail_fast_fn :=
     (fun tag _data ->
        fail_fast_called := true;
        Sync_util.ex_info tag []);
   (try
      await_unit
-       (Sync_assets.process_asset_op test_repo "graph-id" asset_op
-          ~current_client:(fun _ ->
-             Some (Sync_state.new_client test_repo))
+       (Sync_assets.process_asset_ops test_repo client
+          ~current_client:(fun _ -> Some client)
           ~broadcast_rtc_state:(fun _ -> incr broadcast_count))
    with _ -> ());
   ( !fail_fast_called, !broadcast_count
@@ -4679,6 +4779,72 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
                   | None -> false)
               | None -> false);
            check "broadcasts" (!broadcast_count = 3)))
+
+let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let asset_uuid = fresh_uuid () in
+      let asset_ref = Lookup_ref ("block/uuid", Uuid asset_uuid) in
+      let asset_checksum = "logseq.property.asset/checksum" in
+      let create_asset conn checksum =
+        Datascript.transact_conn conn
+          [ Datascript.Entity
+              { db_id = None
+              ; attrs =
+                  [ "block/uuid", One_value (Uuid asset_uuid)
+                  ; "block/title", One_value (String "asset.png")
+                  ; "logseq.property.asset/type", One_value (String "png")
+                  ; asset_checksum, One_value (String checksum)
+                  ; "block/tags", One_value (Ref_to (Ident "logseq.class/Asset")) ] } ]
+      in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let queue report =
+            Sync_asset_db_listener.generate_asset_ops test_repo ~db_after:report.db_after ~tx_data:report.tx_data
+          in
+          queue (create_asset conn "old-checksum");
+          let client = mk_client () in
+          let completion, uploaded = Db_worker_effect.wait () in
+          let checksums = ref [] in
+          Sync_assets.upload_remote_asset_fn :=
+            (fun _ _ _ _ checksum ->
+               checksums := Option.get checksum :: !checksums;
+               if checksum = Some "old-checksum" then completion else Db_worker_effect.pure ());
+          Db_transact.transact_fn := (fun conn tx_data _ ->
+              Some (Datascript.transact_conn_string conn
+                      ("[" ^ String.concat " " (List.map Ds_wire.edn_of_transit tx_data) ^ "]")));
+          let process () =
+            Sync_assets.process_asset_ops test_repo client
+              ~current_client:(fun _ -> Some client) ~broadcast_rtc_state:ignore
+          in
+          let old_upload = process () in
+          check "old upload is in flight"
+            (Db_worker_effect.is_pending old_upload && !checksums = [ "old-checksum" ]);
+          let finish_with live_conn =
+            let asset_metadata () =
+              let asset = Option.get (entity (Conn.db live_conn) asset_ref) in
+              Option.bind (Ldb.value asset "logseq.property.asset/remote-metadata")
+                (fun metadata -> Wire.get "checksum" (Ds_wire.transit_of_value metadata))
+            in
+            Db_worker_effect.wakeup uploaded ();
+            await_unit old_upload;
+            check "the completed upload leaves the newer operation pending"
+              (Sync_client_op.get_unpushed_asset_ops_count test_repo = 1);
+            check "the old checksum was never published" (asset_metadata () = None);
+            await_unit (process ());
+            check "the next upload confirms the new checksum"
+              (!checksums = [ "new-checksum"; "old-checksum" ]
+               && asset_metadata () = Some (Wire.String "new-checksum")
+               && Sync_client_op.get_unpushed_asset_ops_count test_repo = 0)
+          in
+          if replace_graph then begin
+            let replacement, replacement_ops, _, _, _, _ = setup_parent_child () in
+            with_datascript_conns replacement (Some replacement_ops) (fun () ->
+                queue (create_asset replacement "new-checksum");
+                finish_with replacement)
+          end else begin
+            queue (Datascript.transact_conn conn [ Add (asset_ref, asset_checksum, String "new-checksum") ]);
+            finish_with conn
+          end))
 
 (* cljs (:forward-outliner-ops e) [0] [1] [0] :block/title *)
 let op_entry_first_block_title (ops : Wire.t list) : string option =
@@ -5023,7 +5189,7 @@ let test_apply_remote_txs_reverses_parent_insert_with_existing_child () =
              e2ee so graph-e2ee? is false and the aes key is never used. *)
           Sync_deps.graph_e2ee := Some (fun _ -> false);
           Sync_deps.ensure_graph_aes_key :=
-            Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+            Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
           let pending_tx_id = fresh_uuid () in
           let reversed_item =
             db_retract_entity (block_uuid_lookup (Wire.Uuid inserted_parent_uuid))
@@ -5103,7 +5269,7 @@ let test_apply_remote_txs_drops_stale_save_block_reverse () =
           in
           Sync_deps.graph_e2ee := Some (fun _ -> false);
           Sync_deps.ensure_graph_aes_key :=
-            Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+            Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
           seed_client_op_txs test_repo
             [ seed_tx ~created_at:1 ~outliner_op:"save-block"
                 ~forward_ops:
@@ -5548,7 +5714,7 @@ let test_rebase_replays_direct_set_block_property_without_semantic_ops () =
         (fun () ->
            Sync_deps.graph_e2ee := Some (fun _ -> false);
            Sync_deps.ensure_graph_aes_key :=
-             Some (fun _ -> Db_worker_effect.pure Wire.Nil);
+             Some (fun _ _ -> Db_worker_effect.pure Wire.Nil);
            with_datascript_conns conn_a (Some ops) (fun () ->
                let block =
                  Option.get
@@ -6214,7 +6380,7 @@ let op_arg (entry : Wire.t) (i : int) : Wire.t =
 let wire_no_e2ee () : unit =
   Sync_deps.graph_e2ee := Some (fun _ -> false);
   Sync_deps.ensure_graph_aes_key :=
-    Some (fun _ -> Db_worker_effect.pure Wire.Nil)
+    Some (fun _ _ -> Db_worker_effect.pure Wire.Nil)
 
 let wire_gen_undo_ops () : unit =
   Sync_deps.gen_undo_ops :=
@@ -7941,6 +8107,7 @@ let test_rebase_drops_pending_reaction_tx_when_target_deleted () =
 (* cljs tx-batch-ok-removes-acked-pending-txs-test *)
 let test_tx_batch_ok_removes_acked_pending_txs () =
   preserve_state (fun () ->
+      wire_no_e2ee ();
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let client = mk_client () in
       let raw =
@@ -7951,36 +8118,32 @@ let test_tx_batch_ok_removes_acked_pending_txs () =
           page_create conn "Ack Page" ~uuid:(fresh_uuid ()) ();
           let pending_before = Sync_apply.pending_txs test_repo () in
           check "pending" (pending_before <> []);
-          client.inflight
-          := List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
-               pending_before;
+          set_upload_request client (List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id) pending_before);
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
-          check "pending cleared"
-            (Sync_apply.pending_txs test_repo () = []);
+          check "inflight cleared" (requested_tx_ids client = []);
+          let tx_id = (List.hd pending_before).tx_id in
+          check "pending until journal receipt" (Sync_apply.pending_txs test_repo () = pending_before);
           (* journal truth: local-tx advances only when the journal echo
              lands — the batch-ok requests a pull of the own window *)
           Sync_handle_message.handle_message test_repo client
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-               ; "txs", Wire.Array [] ]);
+               ; "txs", Wire.Array [ empty_journal_row ~tx_id 1 ] ]);
           check "local tx 1"
-            (Sync_client_op.get_local_tx test_repo = Some 1)))
+            (Sync_client_op.get_local_tx test_repo = Some 1 && Sync_apply.pending_txs test_repo () = [])))
 
 (* cljs tx-batch-ok-broadcasts-cleared-pending-state-test *)
 let test_tx_batch_ok_broadcasts_cleared_pending_state () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let client = mk_client () in
-      let raw =
-        msg_json
-          [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0; "txs", Wire.Array []; "t", Wire.Int 1 ]
-      in
       with_datascript_conns conn (Some ops) (fun () ->
           page_create conn "Ack Page" ~uuid:(fresh_uuid ()) ();
-          client.inflight
-          := List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
-               (Sync_apply.pending_txs test_repo ());
+          let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
+          set_upload_request client [ tx_id ];
+          let raw = msg_json
+              [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0; "t", Wire.Int 1
+              ; "txs", Wire.Array [ empty_journal_row ~tx_id 1 ] ] in
           with_broadcast_capture (fun broadcasts ->
               Sync_handle_message.handle_message test_repo client raw;
               let rtc_bcasts =
@@ -8000,6 +8163,7 @@ let test_tx_batch_ok_broadcasts_cleared_pending_state () =
 (* cljs tx-batch-ok-removes-only-inflight-acked-pending-txs-test *)
 let test_tx_batch_ok_removes_only_inflight_acked_pending_txs () =
   preserve_state (fun () ->
+      wire_no_e2ee ();
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let client = mk_client () in
       let raw =
@@ -8013,23 +8177,24 @@ let test_tx_batch_ok_removes_only_inflight_acked_pending_txs () =
           let acked_tx_id = (List.nth pending_before 0).tx_id in
           let unacked_tx_id = (List.nth pending_before 1).tx_id in
           check "2 pending" (List.length pending_before = 2);
-          client.inflight := [ acked_tx_id ];
+          set_upload_request client [ acked_tx_id ];
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
+          check "inflight cleared" (requested_tx_ids client = []);
+          Sync_handle_message.handle_message test_repo client
+            (msg_json
+               [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
+               ; "txs", Wire.Array [ empty_journal_row ~tx_id:acked_tx_id 1 ] ]);
           check "unacked stays"
             (List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
                (Sync_apply.pending_txs test_repo ())
              = [ unacked_tx_id ]);
-          Sync_handle_message.handle_message test_repo client
-            (msg_json
-               [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-               ; "txs", Wire.Array [] ]);
           check "local tx 1"
             (Sync_client_op.get_local_tx test_repo = Some 1)))
 
 (* cljs tx-batch-ok-does-not-anchor-remote-checksum-after-acked-pending-txs-test *)
 let test_tx_batch_ok_does_not_anchor_remote_checksum () =
   preserve_state (fun () ->
+      wire_no_e2ee ();
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let remote_checksum = "bad-remote-checksum" in
       let client = mk_client () in
@@ -8047,20 +8212,18 @@ let test_tx_batch_ok_does_not_anchor_remote_checksum () =
           check "pending" (pending_before <> []);
           Sync_client_op.update_local_checksum test_repo local_checksum
             (Datascript.db conn).max_tx;
-          client.inflight
-          := List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id)
-               pending_before;
+          set_upload_request client (List.map (fun (p : Sync_client_op.local_tx_entry) -> p.tx_id) pending_before);
           Sync_state.dev_or_test := true;
           Sync_log_and_state.rtc_log := Wire.Nil;
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
-          check "pending cleared"
-            (Sync_apply.pending_txs test_repo () = []);
+          check "inflight cleared" (requested_tx_ids client = []);
+          let tx_id = (List.hd pending_before).tx_id in
+          check "pending until journal receipt" (Sync_apply.pending_txs test_repo () = pending_before);
           Sync_handle_message.handle_message test_repo client
             (msg_json
                [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
                ; "checksum", Wire.String remote_checksum
-               ; "txs", Wire.Array [] ]);
+               ; "txs", Wire.Array [ empty_journal_row ~tx_id 1 ] ]);
           check "local tx 1"
             (Sync_client_op.get_local_tx test_repo = Some 1);
           check "local checksum stays"
@@ -8180,7 +8343,9 @@ let test_pending_op_not_written_to_server_conn () =
 
 (* Exercise the same sanitize/transact/journal boundary as server ingest. *)
 let journal_uploaded_entry server t entry =
-  let op = wire_get_str "outliner-op" entry in
+  let op = match Wire.get "outliner-op" entry with
+    | Some (Wire.Keyword op | Wire.String op) -> Some op
+    | _ -> None in
   let delete = op = Some "delete-blocks" || op = Some "delete-page" in
   let items =
     uploaded_tx_of entry
@@ -8191,7 +8356,10 @@ let journal_uploaded_entry server t entry =
          ~retract_touched_descendants:delete
     |> List.map Ds_wire.transit_of_value
   in
-  let report = Db_transact.transact server items [ "op", Keyword "apply-client-tx" ] in
+  let migration_flags =
+    if op = Some "db-migrate" then Sync_apply.migration_tx_flags else [] in
+  let report = Db_transact.transact server items
+      (("op", Keyword "apply-client-tx") :: migration_flags) in
   let journal = match report with
     | Some r -> Sync_apply.normalize_tx_data r.db_after r.db_before r.tx_data
     | None -> []
@@ -8203,10 +8371,11 @@ let journal_uploaded_entry server t entry =
        ; Option.map (fun id -> "tx-id", id) (Wire.get "tx-id" entry)
        ; Option.map (fun op -> "outliner-op", op) (Wire.get "outliner-op" entry) ])
 
-let pull_journal client t rows =
+let pull_journal ?head client t rows =
   Sync_handle_message.handle_message test_repo client
-    (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int t
-              ; "txs", Wire.Array rows ])
+    (msg_json ([ "type", Wire.String "pull/ok"; "t", Wire.Int t
+               ; "txs", Wire.Array rows ]
+               @ Option.to_list (Option.map (fun t -> "head-t", Wire.Int t) head)))
 
 let with_remote_upload f =
   preserve_state (fun () ->
@@ -8225,10 +8394,92 @@ let with_remote_upload f =
           Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
           f display confirmed server client sent parent child1 child2 child3))
 
+let test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges () =
+  with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      raw_transact_string display
+        [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String "Offline title") ];
+      let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      await_unit (Sync_apply.flush_pending test_repo client);
+      check "the normal save was sent" (requested_tx_ids client = pending && pending <> []);
+      ignore (Datascript.transact_conn server [ RetractEntity (Entity_id child.id) ]);
+      let remote = Db_sync_checksum.recompute_checksum (Conn.db server) in
+      check "the rejection describes a different graph at the same cursor"
+        (Sync_client_op.get_local_tx test_repo = Some 0
+         && remote <> Db_sync_checksum.recompute_checksum (Conn.db confirmed));
+      let raw = msg_json
+        [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"
+        ; "t", Wire.Int 0; "checksum", Wire.String remote; "failed-tx-id", Wire.String (List.hd pending)
+        ; "missing-block-uuids", Wire.Array [ Wire.String uuid ] ] in
+      ignore (handle_message_error test_repo client raw);
+      check "the rejection does not discard the edit before repair"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = pending))
+
 let ack_journal client before t rows =
   await_unit (Sync_handle_message.handle_message_effect test_repo client
     (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int before
               ; "t", Wire.Int t; "txs", Wire.Array rows ]))
+
+let test_stale_upload_retries_after_pull () =
+  with_remote_upload (fun display confirmed server client sent _parent local other _ ->
+      let title uuid text =
+        db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String text) in
+      let local_uuid = ent_block_uuid local and other_uuid = ent_block_uuid other in
+      ignore (Db_transact.transact display [ title local_uuid "Local edit" ]
+                [ "outliner-op", Keyword "save-block" ]);
+      let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      let batches () = List.filter (fun row -> Wire.get "type" row = Some (Wire.String "tx/batch")) !sent in
+      await_unit (Sync_apply.flush_pending test_repo client);
+      Alcotest.(check int) "first upload is in flight" 1 (List.length (batches ()));
+      let foreign = journal_uploaded_entry server 1 (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", kw "save-block"
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ title other_uuid "Remote edit" ])) ]) in
+      Sync_handle_message.handle_message test_repo client
+        (msg_json [ "type", Wire.String "tx/reject"; "reason", Wire.String "stale"; "t", Wire.Int 1 ]);
+      await_task !(client.send_queue);
+      check "the stale reject keeps the edit in the outbox"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = pending);
+      pull_journal client 1 [ foreign ];
+      await_task !(client.send_queue);
+      Alcotest.(check (option int)) "the same socket covers the remote journal"
+        (Some 1) (Sync_client_op.get_local_tx test_repo);
+      Alcotest.(check int) "the same socket retries the upload after catch-up" 2 (List.length (batches ()));
+      let upload = payload_tx_entry (List.nth (batches ()) 1) in
+      ack_journal client 1 2 [ journal_uploaded_entry server 2 upload ];
+      check "the retried edit settles" (Sync_client_op.get_pending_local_tx_ids test_repo () = []);
+      Alcotest.(check string) "the confirmed checksums agree"
+        (Db_sync_checksum.recompute_checksum (Conn.db server))
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)))
+
+let test_pull_does_not_forget_the_active_upload () =
+  with_remote_upload (fun display confirmed server client sent _parent first second _ ->
+      let save block title =
+        ignore (Db_transact.transact display
+          [ db_add (block_uuid_lookup (entity_block_uuid block)) "block/title" (Wire.String title) ]
+          [ "outliner-op", Keyword "save-block" ]) in
+      save first "Accepted edit";
+      save second "Rejected edit";
+      await_unit (Sync_apply.flush_pending test_repo client);
+      let accepted, rejected = match payload_txs (List.hd !sent) with
+        | [ accepted; rejected ] -> accepted, rejected
+        | _ -> Alcotest.fail "expected two entries in the upload" in
+      pull_journal client 1 [ journal_uploaded_entry server 1 accepted ];
+      await_task !(client.send_queue);
+      let accepted_id = str_field "tx-id" accepted and rejected_id = str_field "tx-id" rejected in
+      check "applied prefix settles only the accepted entry"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = [ rejected_id ]);
+      let reject = msg_json
+          [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"; "t", Wire.Int 1
+          ; "success-tx-ids", Wire.Array [ Wire.String accepted_id ]
+          ; "failed-tx-id", Wire.String rejected_id ] in
+      ignore (handle_message_error test_repo client reject);
+      check "the reject can still identify the row that failed"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = []
+         && Sync_client_op.get_failed_local_tx_count test_repo = 1);
+      Alcotest.(check string) "confirmed graph retains the accepted prefix"
+        (Db_sync_checksum.recompute_checksum (Conn.db server))
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)))
 
 let check_no_pull sent =
   check "ACK does not request an echo pull"
@@ -8248,7 +8499,7 @@ let test_batch_ack_confirms_chunk_without_pull () =
       Sync_client_op.update_local_tx_resolved test_repo tx_id (Wire.Array items);
       await_unit (Sync_apply.flush_pending test_repo client);
       let entry = payload_tx_entry (List.hd !sent) in
-      check "intermediate chunk has no id" (Wire.get "tx-id" entry = None);
+      check "intermediate chunk has its own ID" (str_field "tx-id" entry <> tx_id);
       let sent_count = List.length !sent in
       await_unit (Sync_apply.flush_pending test_repo client);
       check "intermediate chunk waits for its ACK" (List.length !sent = sent_count);
@@ -8261,6 +8512,697 @@ let test_batch_ack_confirms_chunk_without_pull () =
       check "chunk reaches confirmed conn"
         (Ldb.value (Option.get (ent_by_block_uuid (Datascript.db confirmed) (ent_block_uuid child1))) "block/title"
          = Some (String "chunk edit")))
+
+let test_large_grouped_title_edit_keeps_rows_after_author_ack () =
+  with_remote_upload (fun display confirmed server client sent parent c1 c2 c3 ->
+      List.iter (fun conn ->
+          let page = Option.get (Datascript.entity (Conn.db conn) (Ident "logseq.class/Page")) in
+          let page_uuid = "00000002-1979-7410-8100-000000000000" in
+          ignore (Datascript.transact_conn ~tx_meta:[ "persist-op?", Bool false ] conn
+                    (Add (Entity_id page.id, "block/uuid", Uuid page_uuid)
+                    :: List.map (fun e -> Add (Entity_id e.id, "block/title", String "")) [ parent; c1; c2; c3 ])))
+        [ display; confirmed; server ];
+      let user_uuid = fresh_uuid () in
+      let token = "e30." ^ b64url_encode
+          (Printf.sprintf {|{"sub":"%s","cognito:username":"collaborator"}|} user_uuid) ^ ".sig" in
+      let claims = Option.get (Worker_util.parse_jwt token) in
+      let user =
+        Worker_pipeline.gen_created_by_block claims
+        |> List.filter (fun (a, _) -> a <> "logseq.property.user/name" && a <> "logseq.property.user/email")
+      in
+      ignore (Db_tx.transact_sync display [ Block_map.to_tx_op (Conn.db display) user ]
+                [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+      check "local author has no pending entry"
+        (ent_by_block_uuid (Conn.db display) user_uuid <> None
+         && ent_by_block_uuid (Conn.db server) user_uuid = None
+         && Sync_apply.pending_tx_rows test_repo () = []);
+      set_id_token token;
+      let blocks = List.mapi (fun i e -> ent_block_uuid e, "Edited " ^ string_of_int i) [ parent; c1; c2; c3 ] in
+      ignore (Db_transact.transact display
+                (List.map (fun (uuid, title) ->
+                     db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title)) blocks)
+                [ "outliner-op", Keyword "save-block" ]);
+      check "the grouped title edit has one pending entry"
+        (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+      let prev_cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect
+        ~finally:(fun () -> Sync_apply.max_upload_request_datoms := prev_cap)
+        (fun () ->
+          Sync_apply.max_upload_request_datoms := 6;
+          let rec upload count =
+            if Sync_apply.pending_tx_rows test_repo () <> [] then begin
+              check "upload drained within fifteen requests" (count < 15);
+              await_unit (Sync_apply.flush_pending test_repo client);
+              let entry = payload_tx_entry (List.nth !sent count) in
+              if count = 0 then begin
+                check "the first chunk creates the local author"
+                  (List.exists (fun item ->
+                       Sync_apply.tx_item_attr item = kw "block/uuid"
+                       && List.nth (Wire.as_seq item) 3 = Wire.Uuid user_uuid)
+                     (uploaded_tx_of entry));
+              end;
+              let row = journal_uploaded_entry server (count + 1) entry in
+              ack_journal client count (count + 1) [ row ];
+              await_task !(client.send_queue);
+              upload (count + 1)
+            end
+          in
+          upload 0);
+      check "the client retired the logical operation"
+        (Sync_apply.pending_tx_rows test_repo () = []);
+      Alcotest.(check string) "client and server checksums agree after the ACK"
+        (Db_sync_checksum.recompute_checksum (Conn.db server))
+        (Db_sync_checksum.recompute_checksum (Conn.db display));
+      let title_of db uuid =
+        Option.bind (ent_by_block_uuid db uuid) (fun e -> Ldb.string_value e "block/title")
+      in
+      List.iter (fun (uuid, title) ->
+          Alcotest.(check (option string)) ("server title for " ^ uuid)
+            (Some title) (title_of (Conn.db server) uuid))
+        blocks)
+
+let test_fragment_reject_preserves_committed_prefix ~retryable () =
+  with_remote_upload (fun display confirmed server client sent _p child _c2 _c3 ->
+      let child_uuid = ent_block_uuid child in
+      let child_ref = block_uuid_lookup (Wire.Uuid child_uuid) in
+      let set_title title = db_add child_ref "block/title" (Wire.String title) in
+      let tx_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            ~tx_data_v:(Wire.Array (List.map set_title [ "accepted"; "rejected"; "tail" ]))
+            tx_id ];
+      let cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap)
+        (fun () ->
+          Sync_apply.max_upload_request_datoms := 1;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let first = payload_tx_entry (List.hd !sent) in
+          ack_journal client 0 1 [ journal_uploaded_entry server 1 first ];
+          await_task !(client.send_queue);
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let second = payload_tx_entry (List.nth !sent 1) in
+          let rejected_fragment = str_field "tx-id" second in
+          check "the rejected upload has a distinct wire ID"
+            (rejected_fragment <> tx_id && rejected_fragment <> str_field "tx-id" first);
+          check "the server received only the next fragment"
+            (List.for_all2 wire_equal (uploaded_tx_of second) [ set_title "rejected" ]);
+          let error =
+            expect_reject_error (fun () ->
+                await_unit (Sync_handle_message.handle_message_effect test_repo client
+                  (msg_json [ "type", Wire.String "tx/reject"
+                            ; "reason", Wire.String "db transact failed"
+                            ; "retryable", Wire.Bool retryable
+                            ; "t", Wire.Int 1
+                            ; "failed-tx-id", Wire.String rejected_fragment ])))
+          in
+          check "the server's fragment UUID is reported"
+            (Wire.get "failed-tx-id" (rejected_data error) = Some (Wire.Uuid rejected_fragment));
+          check "only a temporary rejection leaves the edit pending"
+            (List.map (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id)
+               (Sync_apply.pending_tx_rows test_repo ())
+             = if retryable then [ tx_id ] else []);
+          List.iter
+            (fun conn ->
+               check "the confirmed prefix survives rejection"
+                 (Option.bind (ent_by_block_uuid (Conn.db conn) child_uuid)
+                    (fun e -> Ldb.string_value e "block/title") = Some "accepted"))
+            [ confirmed; server ];
+          if not retryable then
+            Alcotest.(check string) "the display contains only the accepted prefix"
+              (Db_sync_checksum.recompute_checksum (Conn.db server))
+              (Db_sync_checksum.recompute_checksum (Conn.db display))))
+
+type lost_fragment_outcome = Committed_then_edited | Committed_then_deleted | Not_committed
+
+let test_reopen_after_lost_fragment_ack ?(paged = false) outcome () =
+  with_remote_upload (fun display _confirmed server client sent _p c1 c2 c3 ->
+      let saved =
+        [ ent_block_uuid c1, "Author A first"; ent_block_uuid c2, "Author A second" ]
+      in
+      let title_of conn uuid =
+        Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+          (fun e -> Ldb.string_value e "block/title")
+      in
+      let save_title uuid title =
+        db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title)
+      in
+      let change op item =
+        wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", kw op
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ item ])) ]
+      in
+      let edit uuid title = change "save-block" (save_title uuid title) in
+      ignore (Db_transact.transact display
+        (List.map (fun (uuid, title) -> save_title uuid title) saved)
+        [ "outliner-op", Keyword "save-block" ]);
+      check "one logical user edit" (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+      let cap = !Sync_apply.max_upload_request_datoms in
+      let path = Filename.temp_file "lost-upload-fragment-" ".sqlite" in
+      Sys.remove path;
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_apply.max_upload_request_datoms := cap;
+          if Sys.file_exists path then Sys.remove path)
+        (fun () ->
+           Sync_apply.max_upload_request_datoms := 1;
+           await_unit (Sync_apply.flush_pending test_repo client);
+           let entry = payload_tx_entry (List.hd !sent) in
+           let first, tail =
+             let chunk = uploaded_tx_of entry in
+             match List.partition (fun (uuid, title) ->
+                 List.exists (fun item ->
+                     match Wire.as_seq item with
+                     | op :: e :: a :: v :: _ ->
+                         op = kw "db/add" && a = kw "block/title"
+                         && e = block_uuid_lookup (Wire.Uuid uuid) && v = Wire.String title
+                     | _ -> false)
+                   chunk) saved with
+             | [ first ], [ tail ] -> first, tail
+             | _ -> Alcotest.fail "first upload contains one of the saved titles"
+           in
+           let later = "Author B edited after the first upload" in
+           let rows, expected =
+             match outcome with
+             | Committed_then_edited ->
+                 let fragment = journal_uploaded_entry server 1 entry in
+                 let remote =
+                   wire_map
+                     [ "tx-id", Wire.String (fresh_uuid ())
+                     ; "outliner-op", kw "save-block"
+                     ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                         [ save_title (fst first) later
+                         ; save_title (fst tail) "Author B concurrent title" ])) ] in
+                 [ fragment; journal_uploaded_entry server 2 remote ], Some later
+             | Committed_then_deleted ->
+                 let fragment = journal_uploaded_entry server 1 entry in
+                 let delete = db_retract_entity (block_uuid_lookup (Wire.Uuid (fst first))) in
+                 [ fragment; journal_uploaded_entry server 2 (change "delete-blocks" delete) ], None
+             | Not_committed ->
+                 (* Advancing the journal without the fragment's ID
+                    leaves the attempted edit due for retry. *)
+                 [ journal_uploaded_entry server 1 (edit (ent_block_uuid c3) later) ], Some (snd first)
+           in
+           Sqlite.backup (Sync_state.client_ops_conn test_repo) ~dst_path:path;
+           let reopened = Sqlite.open_db ~path in
+           Fun.protect ~finally:(fun () -> Sqlite.close reopened) (fun () ->
+               with_client_ops_db reopened (fun () ->
+                   let through = List.length rows in
+                   let client, sent = sent_client () in
+                   if paged then begin
+                     pull_journal ~head:through client 1 [ List.hd rows ];
+                     await_task !(client.send_queue);
+                     sent := []
+                   end;
+                   pull_journal client through (if paged then List.tl rows else rows);
+                   await_task !(client.send_queue);
+                   Alcotest.(check (option string)) "projection reflects the confirmed prefix"
+                     expected (title_of display (fst first));
+                   (match outcome with
+                    | Committed_then_edited ->
+                        let conflicts uuid =
+                          Sync_client_op.get_sync_conflicts test_repo uuid
+                          |> List.map (fun (row : Sync_client_op.sync_conflict) -> row.value) in
+                        Alcotest.(check (list string)) "a receipted title has no conflict"
+                          [] (conflicts (fst first));
+                        Alcotest.(check (list string)) "an unsent title still conflicts"
+                          [ "Author B concurrent title" ] (conflicts (fst tail))
+                    | _ -> ());
+                   let rec drain t i =
+                     if Sync_apply.pending_tx_rows test_repo () <> [] then begin
+                       check "upload completes within ten requests" (i < 10);
+                       await_unit (Sync_apply.flush_pending test_repo client);
+                       let entry = payload_tx_entry (List.nth !sent i) in
+                       ack_journal client t (t + 1) [ journal_uploaded_entry server (t + 1) entry ];
+                       await_task !(client.send_queue);
+                       drain (t + 1) (i + 1)
+                     end
+                   in
+                   drain through 0;
+                   Alcotest.(check (option string)) "unsent second edit reaches the server"
+                     (Some (snd tail)) (title_of server (fst tail));
+                   Alcotest.(check (option string)) "server keeps the correct order of title edits"
+                     expected (title_of server (fst first));
+                   Alcotest.(check string) "client and server checksums converge"
+                     (Db_sync_checksum.recompute_checksum (Conn.db server))
+                     (Db_sync_checksum.recompute_checksum (Conn.db display))))))
+
+let test_own_fragment_does_not_conflict_with_newer_edit () =
+  with_remote_upload (fun display _confirmed server client sent _p first second _c3 ->
+      let title uuid value =
+        db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String value) in
+      let save items =
+        ignore (Db_transact.transact display items [ "outliner-op", Keyword "save-block" ]) in
+      save [ title (ent_block_uuid first) "Earlier left"; title (ent_block_uuid second) "Earlier right" ];
+      let logical_id = List.hd (Sync_client_op.get_pending_local_tx_ids test_repo ()) in
+      let cap = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap) (fun () ->
+          Sync_apply.max_upload_request_datoms := 1;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let entry = payload_tx_entry (List.hd !sent) in
+          check "the first request carries a fragment ID" (str_field "tx-id" entry <> logical_id);
+          let touched = List.find_map (fun item ->
+              if Sync_apply.tx_item_attr item = kw "block/title" && Sync_apply.tx_item_add item then
+                Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.tx_item_entity item)
+              else None) (uploaded_tx_of entry) |> Option.get in
+          let fragment = journal_uploaded_entry server 1 entry in
+          save [ title touched "Newer local title" ];
+          let reconnected, _ = sent_client () in
+          pull_journal reconnected 1 [ fragment ];
+          await_task !(reconnected.send_queue);
+          check "the newer unsent title is still displayed"
+            (Option.bind (ent_by_block_uuid (Conn.db display) touched)
+               (fun e -> Ldb.string_value e "block/title") = Some "Newer local title");
+          check "the earlier title from this client does not create a conflict"
+            (Sync_client_op.get_sync_conflicts test_repo touched = [])))
+
+let test_title_conflicts_follow_the_latest_foreign_value ~paged () =
+  with_remote_upload (fun display confirmed server client _sent _p block _c2 _c3 ->
+      let id = ent_block_uuid block in
+      let item value = db_add (block_uuid_lookup (Wire.Uuid id)) "block/title" (Wire.String value) in
+      let title conn =
+        Option.bind (ent_by_block_uuid (Conn.db conn) id) (fun e -> Ldb.string_value e "block/title") in
+      let journal t value =
+        journal_uploaded_entry server t (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", kw "save-block"
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ item value ])) ]) in
+      ignore (Db_transact.transact display [ item "Shared title" ]
+                [ "outliner-op", Keyword "save-block" ]);
+      ignore (Sync_apply.set_upload_stopped test_repo true);
+      Fun.protect ~finally:(fun () -> ignore (Sync_apply.set_upload_stopped test_repo false)) (fun () ->
+          let first = journal 1 "Intermediate remote title" in
+          let second = journal 2 "Shared title" in
+          if paged then begin
+            pull_journal ~head:2 client 1 [ first ];
+            await_task !(client.send_queue);
+            check "the first page has a genuine conflict"
+              (List.map (fun (conflict : Sync_client_op.sync_conflict) -> conflict.value)
+                 (Sync_client_op.get_sync_conflicts test_repo id) = [ "Intermediate remote title" ])
+          end;
+          pull_journal client 2 (if paged then [ second ] else [ first; second ]);
+          await_task !(client.send_queue);
+          check "the two titles converge before the local edit uploads"
+            (title display = Some "Shared title" && title confirmed = title display
+             && List.length (Sync_client_op.get_pending_local_tx_ids test_repo ()) = 1);
+          Alcotest.(check int) "a superseded foreign title leaves no conflict"
+            0 (List.length (Sync_client_op.get_sync_conflicts test_repo id))))
+
+let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_first = true) outcome () =
+  with_remote_upload (fun display confirmed server client sent parent edited target _ ->
+      let edited_uuid = ent_block_uuid edited and target_uuid = ent_block_uuid target in
+      let copied_uuid = fresh_uuid () in
+      let entity_ref uuid = block_uuid_lookup (Wire.Uuid uuid) in
+      let title_change uuid title = db_add (entity_ref uuid) "block/title" (Wire.String title) in
+      let journal t op items =
+        journal_uploaded_entry server t (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ())
+          ; "outliner-op", Wire.String op
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]) in
+      let title conn uuid =
+        Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+          (fun e -> Ldb.string_value e "block/title") in
+      List.iter (fun conn ->
+          ignore (Datascript.transact_conn conn ~tx_meta:[ "rtc-tx?", Bool true ]
+            [ Add (Lookup_ref ("block/uuid", Uuid target_uuid), "block/title", String "") ]))
+        [ display; confirmed; server ];
+      let save = save_block_op (wire_map
+          [ "block/uuid", Wire.Uuid edited_uuid; "block/title", Wire.String "Local title" ])
+          (wire_map []) in
+      let paste = Wire.Array
+          [ kw "insert-blocks"
+          ; Wire.Array
+              [ Wire.Array [ wire_map [ "block/uuid", Wire.Uuid (fresh_uuid ())
+                                      ; "block/title", Wire.String "Replacement" ]
+                           ; wire_map [ "block/uuid", Wire.Uuid copied_uuid
+                                      ; "block/title", Wire.String "Pasted content" ] ]
+              ; Wire.Uuid target_uuid
+              ; wire_map [ "keep-uuid?", Wire.Bool true; "sibling?", Wire.Bool true
+                         ; "replace-empty-target?", Wire.Bool true ] ] ] in
+      ignore (apply_ops display [ save; paste ] (local_tx_meta_with_outliner_op "paste"));
+      let pending =
+        match Sync_apply.pending_tx_rows test_repo () with
+        | [ pending ] -> pending
+        | _ -> Alcotest.fail "save and paste must share one outbox row" in
+      check "the outbox records both semantic operations"
+        (List.length (Lazy.force pending.forward_outliner_ops) = 2);
+      (* Select the valid ordering in which the independent save's datoms
+         precede the paste. Normalization can interleave these datoms. *)
+      let save_items, paste_items =
+        List.partition (fun item -> Sync_apply.tx_item_entity item = entity_ref edited_uuid)
+          (Sync_apply.tx_items_of pending.tx) in
+      let first_items, remaining_save_items =
+        match first_save_attr with
+        | None -> save_items, []
+        | Some attr ->
+            let first, remaining =
+              List.partition (fun item -> Sync_apply.tx_item_attr item = kw attr) save_items in
+            check "the save has separate title and timestamp writes" (first <> [] && remaining <> []);
+            first, remaining in
+      let outbox_items = first_items @ remaining_save_items @ paste_items in
+      Sqlite.exec (Sync_state.client_ops_conn test_repo)
+        ~sql:"update client_ops set normalized_tx_data = ? where tx_id = ?"
+        ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array outbox_items))
+               ; Sqlite.Text pending.tx_id |];
+      Alcotest.(check (option string)) "the combined edit saves the local title"
+        (Some "Local title") (title display edited_uuid);
+      let limit = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := limit) (fun () ->
+          Sync_apply.max_upload_request_datoms := List.length first_items;
+          let title_is_pending = not send_first || first_save_attr = Some "block/updated-at" in
+          let original_title = title server edited_uuid in
+          let t, accepted =
+            if not send_first then 0, []
+            else begin
+              await_unit (Sync_apply.flush_pending test_repo client);
+              let title_fragment = payload_tx_entry (List.hd !sent) in
+              check "the title uses a distinct fragment UUID"
+                (wire_get_str "tx-id" title_fragment <> Some pending.tx_id);
+              if outcome = Not_committed then 0, []
+              else begin
+                let row = journal_uploaded_entry server 1 title_fragment in
+                Alcotest.(check (option string)) "the first fragment applies only its fields"
+                  (if title_is_pending then original_title else Some "Local title")
+                  (title server edited_uuid);
+                1, [ row ]
+              end
+            end in
+          check "the paste is still unsent" (ent_by_block_uuid (Conn.db server) copied_uuid = None);
+          (* Disconnect with no reply. The journal distinguishes an
+             acceptance from an upload that never committed. *)
+          let later =
+            match outcome with
+            | Committed_then_deleted ->
+                journal (t + 1) "delete-blocks" [ db_retract_entity (entity_ref edited_uuid) ]
+            | Committed_then_edited | Not_committed ->
+                journal (t + 1) "save-block" [ title_change edited_uuid "Later remote title" ] in
+          let deletion = journal (t + 2) "delete-blocks" [ db_retract_entity (entity_ref target_uuid) ] in
+          let reopened, resumed = sent_client () in
+          Sync_apply.max_upload_request_datoms := limit;
+          pull_journal reopened (t + 2) (accepted @ [ later; deletion ]);
+          await_task !(reopened.send_queue);
+          let remote_title =
+            if outcome = Committed_then_deleted then None else Some "Later remote title" in
+          Alcotest.(check (option string)) "the projection catches up with the remote edit"
+            remote_title (title display edited_uuid);
+          begin
+            await_unit (Sync_apply.flush_pending test_repo reopened);
+            let entry =
+              match !resumed with
+              | [ message ] -> payload_tx_entry message
+              | _ -> Alcotest.fail "the rebased paste must remain uploadable" in
+            ack_journal reopened (t + 2) (t + 3) [ journal_uploaded_entry server (t + 3) entry ];
+            let expected_title =
+              if outcome = Not_committed then Some "Local title" else remote_title in
+            Alcotest.(check (option string)) "the rebased tail saves the title only if it never committed"
+              expected_title (title server edited_uuid);
+            Alcotest.(check (option string)) "the paste survives the deleted destination"
+              (Some "Pasted content") (title server copied_uuid);
+            let pasted = Option.get (ent_by_block_uuid (Conn.db server) copied_uuid) in
+            check "paste uses the surviving ancestor"
+              (Option.map ent_block_uuid (Ldb.ref_ent pasted "block/parent") = Some (ent_block_uuid parent));
+            if title_is_pending then begin
+              let failed = Sync_client_op.get_unconfirmed_local_txs test_repo in
+              check "the unresolved title remains in the failed outbox"
+                (Sync_client_op.get_failed_local_tx_count test_repo = 1
+                 && match failed with
+                     | [ saved ] ->
+                        let items = Sync_apply.tx_items_of saved.tx in
+                        saved.tx_id <> pending.tx_id
+                        && List.for_all (fun item ->
+                             Sync_apply.tx_item_entity item = entity_ref edited_uuid) items
+                        && List.exists (fun item ->
+                             Sync_apply.tx_item_attr item = kw "block/title"
+                             && Sync_apply.item_nth item 3 = Wire.String "Local title") items
+                    | _ -> false);
+              check "the successful paste does not remain pending"
+                (Sync_client_op.get_pending_local_tx_ids test_repo () = [])
+            end
+          end))
+
+let test_offline_rebase_keeps_save_after_its_local_creation () =
+  with_remote_upload (fun display confirmed server client sent _ host target _ ->
+      let saved = fresh_uuid () and copied = fresh_uuid () in
+      let target_uuid = ent_block_uuid target in
+      let find conn uuid = ent_by_block_uuid (Conn.db conn) uuid in
+      let block uuid title =
+        wire_map [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ] in
+      let insert blocks target opts =
+        Outliner_op_construct.op_entry "insert-blocks"
+          [ Wire.Array blocks; Wire.Uuid target
+          ; wire_map (("keep-uuid?", Wire.Bool true) :: opts) ] in
+      List.iter (fun conn ->
+          ignore (Datascript.transact_conn conn ~tx_meta:[ "rtc-tx?", Bool true ]
+            [ Add (Lookup_ref ("block/uuid", Uuid target_uuid), "block/title", String "") ]))
+        [ display; confirmed; server ];
+      ignore (apply_ops display
+        [ insert [ block saved "New block" ] (ent_block_uuid host) []
+        ; save_block_op (block saved "Edited after creation") (wire_map [])
+        ; insert [ block (fresh_uuid ()) "Replacement"; block copied "Independent copy" ]
+            target_uuid [ "sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true ] ]
+        (local_tx_meta_with_outliner_op "paste"));
+      check "the save initially targets a locally created block"
+        (find confirmed saved = None
+         && Option.bind (find display saved) (fun e -> Ldb.string_value e "block/title")
+            = Some "Edited after creation");
+      check "the editor operations share an outbox row"
+        (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+      let deletion = journal_uploaded_entry server 1 (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ()); "outliner-op", Wire.String "delete-blocks"
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+              [ db_retract_entity (block_uuid_lookup (Wire.Uuid target_uuid)) ])) ]) in
+      pull_journal client 1 [ deletion ];
+      await_task !(client.send_queue);
+      let entry =
+        match !sent with
+        | [ message ] -> payload_tx_entry message
+        | _ -> Alcotest.fail "the rebased edit must remain uploadable" in
+      ack_journal client 1 2 [ journal_uploaded_entry server 2 entry ];
+      check "the rebase keeps the save on the earlier creation"
+        (Option.bind (find server saved) (fun e -> Ldb.string_value e "block/title")
+         = Some "Edited after creation");
+      check "the independent paste survives"
+        (Option.bind (find server copied) (fun e -> Ldb.string_value e "block/title")
+         = Some "Independent copy");
+      check "the save stays out of the failed queue"
+        (Sync_client_op.get_failed_local_tx_count test_repo = 0))
+
+let test_failed_save_split_rolls_back_with_pending_rewrite () =
+  preserve_state (fun () ->
+      let conn, ops, _, child, other, _ = setup_parent_child () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let tx_id = fresh_uuid () in
+          let title block value =
+            db_add (block_uuid_lookup (entity_block_uuid block)) "block/title" (Wire.String value) in
+          let failed = title child "Unsent title" in
+          let pending = title other "Independent content" in
+          let original = Wire.Array [ failed; pending ] in
+          seed_client_op_txs test_repo [ seed_tx ~tx_data_v:original tx_id ];
+          let rewrite () =
+            Sync_client_op.update_local_tx_resolved test_repo tx_id
+              ~failed_saves:([ failed ], []) (Wire.Array [ pending ]) in
+          Sqlite.exec ops
+            ~sql:{|create trigger fail_rebase before update of normalized_tx_data on client_ops
+                    begin select raise(abort, 'test rebase write failure'); end|}
+            ~bind:[||];
+          let rejected = match rewrite () with () -> false | exception _ -> true in
+          check "the failed rewrite is surfaced" rejected;
+          let read_parent () = Option.get (Sync_client_op.get_local_tx_entry test_repo tx_id) in
+          check "rollback preserves the unsplit row without a second copy"
+            ((read_parent ()).tx = original && Sync_client_op.get_failed_local_tx_count test_repo = 0);
+          Sqlite.exec ops ~sql:"drop trigger fail_rebase" ~bind:[||];
+          rewrite ();
+          check "a retry archives once and keeps the pending queue position"
+            ((read_parent ()).tx = Wire.Array [ pending ]
+             && Sync_client_op.get_failed_local_tx_count test_repo = 1
+             && Sync_client_op.get_pending_local_tx_ids test_repo () = [ tx_id ])))
+
+let test_fragment_rebase_keeps_committed_creation_deleted () =
+  with_remote_upload (fun display confirmed server client sent parent host target _ ->
+      let first_uuid = fresh_uuid () and second_uuid = fresh_uuid () in
+      let target_uuid = ent_block_uuid target in
+      let entity_ref uuid = block_uuid_lookup (Wire.Uuid uuid) in
+      let find conn uuid = ent_by_block_uuid (Conn.db conn) uuid in
+      let insert target blocks opts =
+        Outliner_op_construct.op_entry "insert-blocks"
+          [ Wire.Array (List.map (fun (uuid, title) -> wire_map
+              [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String title ]) blocks)
+          ; Wire.Uuid target
+          ; wire_map (("keep-uuid?", Wire.Bool true) :: opts) ] in
+      List.iter (fun conn ->
+          ignore (Datascript.transact_conn conn ~tx_meta:[ "rtc-tx?", Bool true ]
+            [ Add (Lookup_ref ("block/uuid", Uuid target_uuid), "block/title", String "") ]))
+        [ display; confirmed; server ];
+      ignore (apply_ops display
+        [ insert (ent_block_uuid host) [ first_uuid, "First paste" ] []
+        ; insert target_uuid
+            [ fresh_uuid (), "Replacement"; second_uuid, "Independent paste" ]
+            [ "sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true ] ]
+        (local_tx_meta_with_outliner_op "paste"));
+      let pending = match Sync_apply.pending_tx_rows test_repo () with
+        | [ pending ] -> pending
+        | _ -> Alcotest.fail "the pastes must share one outbox row" in
+      let items = Sync_apply.tx_items_of pending.tx in
+      let first_items, remaining =
+        List.partition (fun item ->
+            Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.tx_item_entity item)
+            = Some first_uuid) items in
+      check "the two paste operations create distinct blocks"
+        (first_items <> [] && remaining <> [] && find display second_uuid <> None);
+      (* Keep these independent groups in the order in which the edits ran. *)
+      Sqlite.exec (Sync_state.client_ops_conn test_repo)
+        ~sql:"update client_ops set normalized_tx_data = ? where tx_id = ?"
+        ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array (first_items @ remaining)))
+               ; Sqlite.Text pending.tx_id |];
+      let old_limit = !Sync_apply.max_upload_request_datoms in
+      Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := old_limit) (fun () ->
+          Sync_apply.max_upload_request_datoms := List.length first_items;
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let first_entry = payload_tx_entry (List.hd !sent) in
+          check "the creation is its own upload fragment"
+            (wire_get_str "tx-id" first_entry <> Some pending.tx_id);
+          let first_row = journal_uploaded_entry server 1 first_entry in
+          check "only the first paste has reached the server"
+            (find server first_uuid <> None && find server second_uuid = None);
+          let deletion = journal_uploaded_entry server 2 (wire_map
+              [ "tx-id", Wire.String (fresh_uuid ())
+              ; "outliner-op", Wire.String "delete-blocks"
+              ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                  (List.map (fun id -> db_retract_entity (entity_ref id)) [ first_uuid; target_uuid ]))) ]) in
+          let reopened, resumed = sent_client () in
+          Sync_apply.max_upload_request_datoms := old_limit;
+          pull_journal reopened 2 [ first_row; deletion ];
+          await_task !(reopened.send_queue);
+          check "the applied journal keeps the first paste deleted" (find confirmed first_uuid = None);
+          let tail = match !resumed with
+            | [ message ] -> payload_tx_entry message
+            | _ -> Alcotest.fail "the independent paste still needs to upload" in
+          ack_journal reopened 2 3 [ journal_uploaded_entry server 3 tail ];
+          check "the first paste is not re-created" (find server first_uuid = None);
+          let pasted = Option.get (find server second_uuid) in
+          check "the independent paste keeps its title and parent"
+            (Ldb.string_value pasted "block/title" = Some "Independent paste"
+             && Option.map ent_block_uuid (Ldb.ref_ent pasted "block/parent") = Some (ent_block_uuid parent));
+          Alcotest.(check string) "the confirmed graph converges"
+            (Db_sync_checksum.recompute_checksum (Conn.db server))
+            (Db_sync_checksum.recompute_checksum (Conn.db confirmed))))
+
+let test_client_ops_schema_preserves_legacy_pending_intent () =
+  let db = Sqlite.open_db ~path:":memory:" in
+  Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+      Sqlite.exec db ~sql:Sync_client_op.client_ops_sql ~bind:[||];
+      Sqlite.exec db ~sql:"alter table client_ops drop column rebase_outliner_ops" ~bind:[||];
+      let id = fresh_uuid () in
+      let save = save_block_op (wire_map [ "block/uuid", Wire.Uuid (fresh_uuid ()) ]) (wire_map []) in
+      Sqlite.exec db
+        ~sql:"insert into client_ops (kind, created_at, pending, tx_id, forward_outliner_ops) values ('tx', 1, 1, ?, ?)"
+        ~bind:[| Sqlite.Text id; Sqlite.Text (Transit_codec.to_string (Wire.Array [ save ])) |];
+      Sync_client_op.ensure_schema db;
+      with_client_ops_db db (fun () ->
+          match Sync_client_op.get_pending_tx_rows test_repo () with
+          | [ row ] ->
+              check "the upgrade preserves the original pending intent"
+                (row.tx_id = id && Lazy.force row.forward_outliner_ops = [ save ])
+          | _ -> Alcotest.fail "expected the existing pending row after upgrade"))
+
+let test_paste_rebases_twice_before_send ~committed_title () =
+  with_remote_upload (fun display confirmed server initial initial_sends grandparent edited parent _ ->
+      let anchor = fresh_uuid () and copy = fresh_uuid () in
+      let uuid = ent_block_uuid in
+      let ref_ id = block_uuid_lookup (Wire.Uuid id) in
+      let page = Option.get (Ldb.ref_ent parent "block/page") in
+      let anchor_eid = Wire.String anchor in
+      let new_anchor =
+        [ db_add anchor_eid "block/uuid" (Wire.Uuid anchor)
+        ; db_add anchor_eid "block/title" (Wire.String "Anchor")
+        ; db_add anchor_eid "block/parent" (ref_ (uuid parent))
+        ; db_add anchor_eid "block/page" (ref_ (uuid page))
+        ; db_add anchor_eid "block/order" (Wire.String "a0")
+        ; db_add anchor_eid "block/created-at" (Wire.Int 1)
+        ; db_add anchor_eid "block/updated-at" (Wire.Int 1) ] in
+      List.iter (fun conn -> ignore (Db_transact.transact conn new_anchor [ "rtc-tx?", Bool true ]))
+        [ display; confirmed; server ];
+      let paste = Outliner_op_construct.op_entry "insert-blocks"
+          [ Wire.Array [ wire_map [ "block/uuid", Wire.Uuid copy; "block/title", Wire.String "Offline paste" ] ]
+          ; Wire.Uuid anchor
+          ; wire_map [ "keep-uuid?", Wire.Bool true; "sibling?", Wire.Bool false ] ] in
+      let ops =
+        if committed_title then
+          [ save_block_op
+              (wire_map [ "block/uuid", Wire.Uuid (uuid edited); "block/title", Wire.String "Original local title" ])
+              (wire_map [])
+          ; paste ]
+        else [ paste ] in
+      ignore (apply_ops display ops (local_tx_meta_with_outliner_op "paste"));
+      let pending = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
+      let client_ops = Sync_state.client_ops_conn test_repo in
+      let journal t op items =
+        journal_uploaded_entry server t (wire_map
+          [ "tx-id", Wire.String (fresh_uuid ()); "outliner-op", Wire.String op
+          ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]) in
+      let delete t target = journal t "delete-blocks" [ db_retract_entity (ref_ target) ] in
+      let title conn id =
+        Option.bind (ent_by_block_uuid (Conn.db conn) id) (fun e -> Ldb.string_value e "block/title") in
+      let limit = !Sync_apply.max_upload_request_datoms in
+      let started, prefix =
+        if committed_title then begin
+          let saved, rest = List.partition
+              (fun item -> Sync_apply.tx_item_entity item = ref_ (uuid edited))
+              (Sync_apply.tx_items_of pending.tx) in
+          Sqlite.exec client_ops
+            ~sql:"update client_ops set normalized_tx_data = ? where tx_id = ?"
+            ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array (saved @ rest))); Sqlite.Text pending.tx_id |];
+          let first =
+            Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := limit) (fun () ->
+                Sync_apply.max_upload_request_datoms := List.length saved;
+                await_unit (Sync_apply.flush_pending test_repo initial);
+                payload_tx_entry (List.hd !initial_sends)) in
+          let accepted = journal_uploaded_entry server 1 first in
+          check "the accepted fragment saves the original title"
+            (title server (uuid edited) = Some "Original local title");
+          let later = journal 2 "save-block"
+              [ db_add (ref_ (uuid edited)) "block/title" (Wire.String "Later remote title") ] in
+          2, [ accepted; later ]
+        end else 0, [] in
+      let client, sent = sent_client () in
+      ignore (Sync_apply.set_upload_stopped test_repo true);
+      Fun.protect ~finally:(fun () -> ignore (Sync_apply.set_upload_stopped test_repo false)) (fun () ->
+          let prepared_parent () =
+            let entries, _, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                (Some display) (Sync_apply.pending_tx_rows test_repo ()) in
+            let items = match entries with
+              | [ entry ] -> Sync_apply.tx_items_of (Option.get (Wire.get "tx-data" entry))
+              | _ -> Alcotest.fail "the offline paste remains uploadable" in
+            List.find_map (fun item ->
+                if Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.tx_item_entity item) = Some copy
+                   && Sync_apply.tx_item_attr item = kw "block/parent" && Sync_apply.tx_item_add item
+                then Sync_apply.tx_item_block_uuid (Conn.db display) (Sync_apply.item_nth item 3)
+                else None) items in
+          pull_journal client (started + 1) (prefix @ [ delete (started + 1) anchor ]);
+          await_task !(client.send_queue);
+          Alcotest.(check (option string)) "first preparation chooses the nearest surviving parent"
+            (Some (uuid parent)) (prepared_parent ());
+          check "history still uses the resolved transaction"
+            (Option.bind (Sync_client_op.history_action_ops_by_tx_id test_repo pending.tx_id)
+               (List.assoc_opt "db-sync/forward-outliner-ops") = Some Wire.Nil);
+          pull_journal client (started + 2) [ delete (started + 2) (uuid parent) ];
+          await_task !(client.send_queue);
+          Alcotest.(check (option string)) "second preparation chooses the surviving grandparent"
+            (Some (uuid grandparent)) (prepared_parent ());
+          ignore (Sync_apply.set_upload_stopped test_repo false);
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let entry = payload_tx_entry (List.hd !sent) in
+          ack_journal client (started + 2) (started + 3) [ journal_uploaded_entry server (started + 3) entry ];
+          check "settlement discards the pending rebase intent"
+            (Sqlite.query client_ops
+               ~sql:"select tx_id from client_ops where tx_id = ? and rebase_outliner_ops is not null"
+               ~bind:[| Sqlite.Text pending.tx_id |] = []);
+          check "the original paste reaches the surviving grandparent"
+            (Option.bind (ent_by_block_uuid (Conn.db server) copy)
+               (fun e -> Option.map uuid (Ldb.ref_ent e "block/parent")) = Some (uuid grandparent));
+          if committed_title then
+            Alcotest.(check (option string)) "repeated rebase keeps the later title after its receipt"
+              (Some "Later remote title") (title server (uuid edited))))
 
 let test_batch_ack_preserves_upload_cycle_drop () =
   with_remote_upload (fun _display confirmed server client sent _parent child1 child2 _c3 ->
@@ -8319,7 +9261,7 @@ let test_empty_own_journal_removes_discarded_overlay () =
       let before_title = Ldb.value child1 "block/title" in
       raw_transact_string display [ db_add (Wire.Int child1.id) "block/title" (Wire.String "discarded edit") ];
       let row = List.hd (Sync_apply.pending_txs test_repo ()) in
-      client.inflight := [ row.tx_id ];
+      set_upload_request client [ row.tx_id ];
       with_broadcast_capture (fun broadcasts ->
           ack_journal client 0 1
             [ wire_map [ "t", Wire.Int 1; "tx-id", Wire.String row.tx_id
@@ -8389,10 +9331,10 @@ let test_batch_ack_skips_overlapping_pull_rows () =
         ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
             [ db_retract_entity (block_uuid_lookup (entity_block_uuid child1)) ])) ] in
       let first = journal_uploaded_entry server 1 delete_entry in
-      client.pending_pull_since := Some 0;
+      Sync_state.note_journal_request client (Pull 0);
       ack_journal client 0 1 [ first ];
       check "ACK confirms the first prefix" (Sync_client_op.get_local_tx test_repo = Some 1);
-      check "ACK leaves the outstanding pull marker" (!(client.pending_pull_since) = Some 0);
+      check "ACK leaves the outstanding pull marker" (Sync_state.pending_pull_since client = Some 0);
       let second_entry = wire_map
         [ "tx", Wire.String (Transit_codec.to_string (Wire.Array
             [ db_add (block_uuid_lookup (entity_block_uuid child2)) "block/title" (Wire.String "next remote edit") ])) ] in
@@ -8418,10 +9360,10 @@ let test_batch_ack_duplicate_keeps_display () =
       check "duplicate keeps display snapshot" (Datascript.db display == display_before);
       raw_transact_string display [ db_add (Wire.Int child1.id) "block/title" (Wire.String "next upload") ];
       await_unit (Sync_apply.flush_pending test_repo client);
-      let next_ids = !(client.inflight) in
+      let next_ids = (requested_tx_ids client) in
       check "next upload is inflight" (next_ids <> []);
       ack_journal client 0 1 [ row ];
-      check "old ACK cannot clear the next upload" (!(client.inflight) = next_ids);
+      check "old ACK cannot clear the next upload" (requested_tx_ids client = next_ids);
       check "next upload stays pending" (Sync_apply.pending_txs test_repo () <> []);
       check_no_pull sent)
 
@@ -8434,10 +9376,44 @@ let test_batch_ack_missing_prefix_pulls_without_applying () =
       ack_journal client 1 2 [ row ];
       check "missing prefix keeps confirmed snapshot" (Datascript.db confirmed == before);
       check "missing prefix keeps cursor" (Sync_client_op.get_local_tx test_repo = Some 0);
-      check "missing prefix requests the journal" (!(client.pending_pull_since) = Some 0);
+      check "missing prefix requests the journal" (Sync_state.pending_pull_since client = Some 0);
       check "pull starts at confirmed cursor"
         (List.exists (fun message -> Wire.get "type" message = Some (Wire.String "pull")
             && Wire.get "since" message = Some (Wire.Int 0)) !sent))
+
+let test_batch_ack_without_inline_journal_requests_pull () =
+  with_remote_upload (fun display confirmed server client sent _parent first_child child _c3 ->
+      let confirmed_before = Conn.db confirmed in
+      raw_transact_string display [ db_add (Wire.Int first_child.id) "block/title" (Wire.String "accepted first edit") ];
+      raw_transact_string display [ db_add (Wire.Int child.id) "block/title" (Wire.String "accepted upload") ];
+      await_unit (Sync_apply.flush_pending test_repo client);
+      let rows = Wire.as_seq (Option.get (Wire.get "txs" (List.hd !sent))) in
+      let first = journal_uploaded_entry server 1 (List.nth rows 0) in
+      let last = journal_uploaded_entry server 2 (List.nth rows 1) in
+      ack_journal client 0 2 [];
+      await_task !(client.send_queue);
+      check "acceptance alone leaves the cursor and confirmed graph unchanged"
+        (Sync_client_op.get_local_tx test_repo = Some 0 && Conn.db confirmed == confirmed_before);
+      check "accepted upload clears the request without recording an invalid window"
+        (requested_tx_ids client = [] && !(client.last_sync_error) = None);
+      check "the deferred journal is requested from the applied cursor"
+        (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
+                               && Wire.get "since" msg = Some (Wire.Int 0)) !sent);
+      pull_journal ~head:2 client 1 [ first ];
+      await_task !(client.send_queue);
+      check "the prefix advances only to the first page" (Sync_client_op.get_local_tx test_repo = Some 1);
+      check "the accepted edit stays visible while its journal page is outstanding"
+        (Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db display) (ent_block_uuid child)))
+           "block/title" = Some "accepted upload");
+      check "the outbox still covers the accepted edit until journal replay"
+        (List.length (Sync_apply.pending_txs test_repo ()) = 1);
+      pull_journal client 2 [ last ];
+      await_task !(client.send_queue);
+      check "the terminal page brings the cursor to the accepted position"
+        (Sync_client_op.get_local_tx test_repo = Some 2 && Sync_apply.pending_txs test_repo () = []);
+      check "client and server graph checksums agree"
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+         = Db_sync_checksum.recompute_checksum (Conn.db server)))
 
 let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
   with_remote_upload (fun _display confirmed _server client _sent _parent _c1 _c2 _c3 ->
@@ -8449,7 +9425,545 @@ let test_batch_ack_failed_apply_keeps_cursor_and_pulls () =
       check "failed ACK keeps confirmed snapshot" (Datascript.db confirmed == before);
       check "failed ACK keeps cursor" (Sync_client_op.get_local_tx test_repo = Some 0);
       check "failed ACK records error" (!(client.last_sync_error) <> None);
-      check "failed ACK requests recovery" (!(client.pending_pull_since) = Some 0))
+      check "failed ACK requests recovery" (Sync_state.pending_pull_since client = Some 0))
+
+let test_journal_catchup_does_not_wait_for_title_download () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let base = "https://sync.test" in
+      let title = String.make 5021 'r' in
+      let uuid = ent_block_uuid child in
+      let subject = block_uuid_lookup (Wire.Uuid uuid) in
+      let attr = Sync_large_title.large_title_object_attr in
+      let asset = fresh_uuid () in
+      let obj = Wire.Map
+          ((kw "title-checksum", Wire.String (Db_sync_checksum.title_checksum title))
+           :: Wire.as_map (Sync_large_title.large_title_object_wire asset "txt")) in
+      let server_edit t items =
+        journal_uploaded_entry server t (wire_map
+          [ "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ])
+      in
+      let first = server_edit 1 [ db_add subject "block/title" (Wire.String ""); db_add subject attr obj ] in
+      let second = server_edit 2
+          [ db_retract subject attr obj; db_add subject "block/title" (Wire.String "newer title") ] in
+      let held, release = Db_worker_effect.wait () in
+      let requested = ref false in
+      let response = { Native_test_hooks.status = 200; headers = []; body = title } in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      Native_test_hooks.install_http
+        ~send:(fun (req : Native_test_hooks.http_req) ->
+          check "only the journal's title asset is requested"
+            (req.method_ = "GET" && req.url = Sync_large_title.asset_url base
+                (Option.get client.graph_id) asset "txt");
+          requested := true;
+          held)
+        ~send_binary:(fun _ -> Alcotest.fail "plaintext title uses a text request");
+      Fun.protect ~finally:(fun () ->
+          if Db_worker_effect.is_pending held then Db_worker_effect.wakeup release response;
+          Native_test_hooks.restore_http ()) (fun () ->
+          let receive t head rows =
+            Sync_client.enqueue_receive_message client (fun () ->
+                Sync_handle_message.handle_message_effect test_repo client
+                  (msg_json ([ "type", Wire.String "pull/ok"; "t", Wire.Int t; "txs", Wire.Array rows ]
+                             @ Option.to_list (Option.map (fun t -> "head-t", Wire.Int t) head))))
+          in
+          let current_title conn =
+            Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+              (fun block -> Ldb.string_value block "block/title")
+          in
+          receive 1 (Some 2) [ first ];
+          check "the first page is applied while its title is downloading"
+            (!requested && Db_worker_effect.is_pending held && Sync_client_op.get_local_tx test_repo = Some 1);
+          await_task !(client.send_queue);
+          check "the next page is requested while the title is downloading"
+            (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
+                                    && Wire.get "since" msg = Some (Wire.Int 1)) !sent);
+          receive 2 None [ second ];
+          await_task !(client.receive_queue);
+          check "the newer edit lands before the download finishes"
+            (Sync_client_op.get_local_tx test_repo = Some 2 && current_title display = Some "newer title");
+          Db_worker_effect.wakeup release response;
+          await_task !(client.asset_queue);
+          check "the older title response preserves the newer edit and checksum"
+            (current_title display = Some "newer title"
+             && Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+                = Db_sync_checksum.recompute_checksum (Conn.db server))))
+
+let test_reconnect_recovers_unresolved_journal_title () =
+  with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
+      let base = "https://sync.test" in
+      let graph_id = Option.get client.graph_id in
+      let title = String.make 5100 't' ^ " recovered" in
+      let uuid = ent_block_uuid child in
+      let subject = block_uuid_lookup (Wire.Uuid uuid) in
+      let asset = fresh_uuid () in
+      let attr = Sync_large_title.large_title_object_attr in
+      let obj = Wire.Map
+          ((kw "title-checksum", Wire.String (Db_sync_checksum.title_checksum title))
+           :: Wire.as_map (Sync_large_title.large_title_object_wire asset "txt")) in
+      let row = journal_uploaded_entry server 1 (wire_map
+          [ "tx", Wire.String (Transit_codec.to_string (Wire.Array
+              [ db_add subject "block/title" (Wire.String ""); db_add subject attr obj ])) ]) in
+      let held, release = Db_worker_effect.wait () in
+      let downloads = ref 0 in
+      let response = { Native_test_hooks.status = 200; headers = []; body = title } in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      Native_test_hooks.install_http
+        ~send:(fun (request : Native_test_hooks.http_req) ->
+          check "only the unresolved title is fetched"
+            (request.method_ = "GET" && request.url = Sync_large_title.asset_url base graph_id asset "txt");
+          incr downloads;
+          if !downloads = 1 then held else Db_worker_effect.pure response)
+        ~send_binary:(fun _ -> Alcotest.fail "plaintext title uses a text request");
+      Fun.protect ~finally:(fun () ->
+          if Db_worker_effect.is_pending held then Db_worker_effect.wakeup release response;
+          Native_test_hooks.restore_http ()) (fun () ->
+          let current_title c =
+            Option.bind (ent_by_block_uuid (Conn.db c) uuid) (fun e -> Ldb.string_value e "block/title") in
+          pull_journal client 1 [ row ];
+          check "the journal cursor commits while the first title request is suspended"
+            (!downloads = 1 && Sync_client_op.get_local_tx test_repo = Some 1
+             && current_title confirmed = Some "");
+          Sync_client.stop_client client;
+          Db_worker_effect.wakeup release response;
+          await_task !(client.asset_queue);
+          check "the old request leaves the durable placeholder in place"
+            (current_title confirmed = Some "");
+          let replacement = mk_client ~graph_id:(Some graph_id) ~ws:(fake_ws ()) () in
+          let checksum = Db_sync_checksum.recompute_checksum (Conn.db server) in
+          Sync_state.db_sync_client := Some replacement;
+          await_unit (Sync_handle_message.handle_message_effect test_repo replacement
+            (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 1; "checksum", Wire.String checksum ]));
+          await_task !(replacement.asset_queue);
+          check "the next hello restores the title from its durable object"
+            (!downloads = 2 && current_title confirmed = Some title && current_title display = Some title);
+          check "title recovery preserves the cursor and checksum"
+            (Sync_client_op.get_local_tx test_repo = Some 1
+             && Db_sync_checksum.recompute_checksum (Conn.db confirmed) = checksum)))
+
+let test_reconnect_fences_a_decrypting_journal () =
+  with_remote_upload (fun _display confirmed server client _sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          let connect () =
+            ignore (Sync_client.connect test_repo client "wss://sync.test/graph" (Some "test-token"));
+            client.ws <- Some (fake_ws ());
+            let receive = Option.get !on_event in
+            receive Web_socket.Open;
+            receive
+          in
+          let child_ref = block_uuid_lookup (entity_block_uuid child) in
+          let server_edit t title =
+            journal_uploaded_entry server t (wire_map
+              [ "tx", Wire.String (Transit_codec.to_string
+                  (Wire.Array [ db_add child_ref "block/title" (Wire.String title) ])) ]) in
+          let first = server_edit 1 "before reconnect" in
+          let second = server_edit 2 "after reconnect" in
+          let initial = connect () in
+          let dispatch receive message = receive (Web_socket.Message (msg_json message)) in
+          dispatch initial [ "type", Wire.String "hello"; "t", Wire.Int 2 ];
+          let decrypt, resolver = Db_worker_effect.wait () in
+          let held_items = ref None in
+          Sync_deps.graph_e2ee := Some (fun _ -> true);
+          Sync_deps.ensure_graph_aes_key :=
+            Some (fun _ _ -> Db_worker_effect.pure (Wire.String "graph key"));
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> held_items := Some items; decrypt);
+          dispatch initial [ "type", Wire.String "pull/ok"; "t", Wire.Int 1; "head-t", Wire.Int 2
+                            ; "txs", Wire.Array [ first ] ];
+          let old_queue = !(client.receive_queue) in
+          check "the old journal is waiting for decryption"
+            (Option.is_some !held_items && Db_worker_effect.is_pending old_queue);
+          initial (Web_socket.Close (1006, "network changed"));
+          let replacement = connect () in
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+          dispatch replacement [ "type", Wire.String "hello"; "t", Wire.Int 2 ];
+          dispatch replacement [ "type", Wire.String "pull/ok"; "t", Wire.Int 2
+                                ; "txs", Wire.Array [ first; second ] ];
+          check "the new socket reaches the head without the old decryption"
+            (Sync_client_op.get_local_tx test_repo = Some 2 && Db_worker_effect.is_pending old_queue);
+          let latest = Conn.db confirmed in
+          Db_worker_effect.wakeup resolver (Option.get !held_items);
+          await_task old_queue;
+          check "the old decoded page preserves the replacement graph and cursor"
+            (Conn.db confirmed == latest && Sync_client_op.get_local_tx test_repo = Some 2
+             && Ldb.string_value (Option.get (ent_by_block_uuid latest (ent_block_uuid child)))
+                  "block/title" = Some "after reconnect"
+             && !(client.last_sync_error) = None)))
+
+let test_reconnect_fences_a_preparing_upload ~encrypted () =
+  with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_http ();
+          Native_test_hooks.restore_timers ()) (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          let connect sent =
+            ignore (Sync_client.connect test_repo client "wss://sync.test/graph" (Some "test-token"));
+            client.ws <- Some (fake_ws ~on_send:(fun raw ->
+                let message = Json_codec.parse raw in
+                if Wire.get "type" message = Some (Wire.String "tx/batch") then
+                  sent := message :: !sent) ());
+            let receive = Option.get !on_event in
+            receive Web_socket.Open;
+            receive (Web_socket.Message (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 0 ]));
+            receive
+          in
+          let initial_sent = ref [] in
+          let initial = connect initial_sent in
+          let deferred, resolver = Db_worker_effect.wait () in
+          let waiting = ref false in
+          let hold_first result =
+            if !waiting then Db_worker_effect.pure result
+            else begin
+              waiting := true;
+              deferred >>= fun () -> Db_worker_effect.pure result
+            end
+          in
+          Sync_deps.graph_e2ee := Some (fun _ -> encrypted);
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
+              Db_worker_effect.pure (if encrypted then Wire.String "graph key" else Wire.Nil));
+          Sync_deps.encrypt_tx_data := Some (fun _ items -> hold_first items);
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+          let title = if encrypted then "edit queued before disconnect" else String.make 5000 'x' in
+          let assets = Hashtbl.create 2 in
+          Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+          Native_test_hooks.install_http
+            ~send:(fun request ->
+                let response body = { Native_test_hooks.status = 200; headers = []; body } in
+                match request.method_ with
+                | "PUT" ->
+                    Hashtbl.replace assets request.url (Option.get request.body);
+                    hold_first (response "")
+                | "GET" -> Db_worker_effect.pure (response (Hashtbl.find assets request.url))
+                | _ -> failwith "unexpected request while offloading a long title")
+            ~send_binary:(fun _ -> failwith "unexpected byte request while offloading a long title");
+          raw_transact_string display [ db_add (Wire.Int child.id) "block/title" (Wire.String title) ];
+          let old_queue = !(client.send_queue) in
+          check "the old upload is still preparing"
+            (!waiting && Db_worker_effect.is_pending old_queue && !initial_sent = []);
+          initial (Web_socket.Close (1006, "network changed"));
+          let sent = ref [] in
+          let replacement = connect sent in
+          let sent_before_old_completion = !sent in
+          let active_request = !(client.upload_request) in
+          Db_worker_effect.wakeup resolver ();
+          await_task old_queue;
+          check "replacement uploads the pending edit before the old task completes"
+            (List.length sent_before_old_completion = 1);
+          check "the old task cannot send or replace the live request"
+            (!sent = sent_before_old_completion && !(client.upload_request) == active_request
+             && !(client.last_sync_error) = None);
+          let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
+          replacement (Web_socket.Message (msg_json
+              [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
+              ; "t", Wire.Int 1; "txs", Wire.Array [ row ] ]));
+          check "the replacement confirms the edit once"
+            (Sync_client_op.get_local_tx test_repo = Some 1
+             && Sync_apply.pending_txs test_repo () = [] && !initial_sent = []
+             && Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db confirmed) (ent_block_uuid child)))
+                  "block/title" = Some title
+             && Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+                = Db_sync_checksum.recompute_checksum (Conn.db server))))
+
+let test_hello_watchdog_and_journal_admission () =
+  with_remote_upload (fun display confirmed _server client sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      let tick = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ f -> tick := Some f; { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          let url = "wss://sync.test/graph" in
+          let connect () =
+            ignore (Sync_client.connect test_repo client url (Some "test-token"));
+            let ws = fake_ws ~on_send:(fun raw -> sent := Json_codec.parse raw :: !sent) () in
+            client.ws <- Some ws;
+            (Option.get !on_event) Web_socket.Open;
+            ws
+          in
+          let has_sent typ = List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String typ)) !sent in
+          client.ws <- None;
+          let ws = connect () in
+          check "the new socket sends hello" (has_sent "hello" && Sync_state.awaiting_hello client);
+          let receive = Option.get !on_event in
+          let before = Conn.db confirmed in
+          client.reconnect := { attempt = 2; timer = None };
+          receive (Web_socket.Message (msg_json [ "type", Wire.String "pong" ]));
+          await_task !(client.receive_queue);
+          check "unrelated traffic keeps reconnect backoff"
+            ((!(client.reconnect)).attempt = 2);
+          raw_transact_string display
+            [ db_add (Wire.Int child.id) "block/title" (Wire.String "pending while the socket opens") ];
+          await_unit (Sync_apply.flush_pending test_repo client);
+          check "a cached remote cursor cannot authorize an upload before hello" (not (has_sent "tx/batch"));
+          receive (Web_socket.Message (msg_json [ "type", Wire.String "changed"; "t", Wire.Int 1 ]));
+          await_task !(client.receive_queue);
+          await_task !(client.send_queue);
+          check "a change notice does not replace hello" (not (has_sent "pull"));
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws url;
+          (Option.get !tick) ();
+          check "an unanswered hello expires on an otherwise active socket"
+            (Sync_state.ws_endpoint_ready_state ws = 3);
+          check "expiry preserves confirmed state and the outbox"
+            (Sync_client_op.get_local_tx test_repo = Some 0 && Conn.db confirmed == before
+             && Sync_client_op.get_pending_local_tx_count test_repo = 1);
+          let replacement = connect () in
+          let receive = Option.get !on_event in
+          receive (Web_socket.Message (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 0 ]));
+          await_task !(client.receive_queue);
+          await_task !(client.send_queue);
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client replacement url;
+          (Option.get !tick) ();
+          check "a valid hello keeps the replacement open and releases its upload"
+            (not (Sync_state.awaiting_hello client) && Sync_state.ws_endpoint_ready_state replacement = 1
+             && has_sent "tx/batch")))
+
+let test_pull_watchdog_ignores_unrelated_traffic () =
+  with_remote_upload (fun _display confirmed _server client _sent _parent _child _c2 _c3 ->
+      let ws = Option.get client.ws in
+      let watchdog = ref None in
+      let watchdog_tick () = (Option.get !watchdog) () in
+      let dispatch message =
+        await_unit (Sync_handle_message.handle_message_effect test_repo client (msg_json message))
+      in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ tick ->
+          watchdog := Some tick;
+          { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () -> Sync_client.stop_client client; Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_client.close_stale_ws_loop client ws "wss://sync.test/graph";
+          watchdog_tick ();
+          check "the watchdog leaves an idle socket open" (Sync_state.ws_endpoint_ready_state ws = 1);
+          dispatch [ "type", Wire.String "hello"; "t", Wire.Int 1 ];
+          check "a pull is outstanding at zero" (Sync_state.pending_pull_since client = Some 0);
+          dispatch [ "type", Wire.String "pong" ];
+          Sync_client.touch_last_ws_message client;
+          let original = Conn.db confirmed in
+          watchdog_tick ();
+          check "a fresh pull does not expire"
+            (Sync_state.ws_endpoint_ready_state ws = 1);
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws "wss://sync.test/graph";
+          watchdog_tick ();
+          check "an unanswered pull expires even when other messages arrive"
+            (Sync_state.ws_endpoint_ready_state ws = 3);
+          check "timeout preserves the known graph and cursor"
+            (Conn.db confirmed == original && Sync_client_op.get_local_tx test_repo = Some 0);
+          let replacement = fake_ws () in
+          let tick_old_socket = Option.get !watchdog in
+          client.ws <- Some replacement;
+          tick_old_socket ();
+          check "the old timer leaves a replacement socket open"
+            (Sync_state.ws_endpoint_ready_state replacement = 1);
+          dispatch [ "type", Wire.String "hello"; "t", Wire.Int 1 ];
+          pull_journal client 1 [ empty_journal_row 1 ];
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client replacement "wss://sync.test/graph";
+          watchdog_tick ();
+          check "a covered pull has no timeout"
+            (Sync_state.pending_pull_since client = None
+             && Sync_client_op.get_local_tx test_repo = Some 1
+             && Sync_state.ws_endpoint_ready_state replacement = 1);
+          let blocked_send, resolve = Db_worker_effect.wait () in
+          client.send_queue := blocked_send;
+          Sync_handle_message.request_pull client 1;
+          let sent_on_new_socket = ref false in
+          client.ws <- Some (fake_ws ~on_send:(fun _ -> sent_on_new_socket := true) ());
+          Db_worker_effect.wakeup resolve ();
+          await_task !(client.send_queue);
+          check "a queued pull belongs to the socket that requested it"
+            (not !sent_on_new_socket && Sync_state.pending_pull_since client = None)))
+
+let test_received_pull_keeps_its_deadline_until_applied () =
+  with_remote_upload (fun _display confirmed _server client _sent _parent _child _c2 _c3 ->
+      let ws = Option.get client.ws in
+      let original = Conn.db confirmed in
+      let waiting, release = Db_worker_effect.wait () in
+      let fetching_key = ref false in
+      let watchdog = ref None in
+      Sync_state.db_sync_client := Some client;
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ tick ->
+          watchdog := Some tick;
+          { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Db_worker_effect.wakeup release (Wire.String "graph key");
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_deps.graph_e2ee := Some (fun _ -> true);
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> fetching_key := true; waiting);
+          Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+          await_unit (Sync_handle_message.handle_message_effect test_repo client
+                        (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 1 ]));
+          pull_journal client 1 [ empty_journal_row 1 ];
+          check "the response has arrived and is waiting for its graph key"
+            (!fetching_key && Db_worker_effect.is_pending waiting);
+          Sync_client.touch_last_ws_message client;
+          Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws "wss://sync.test/graph";
+          (Option.get !watchdog) ();
+          check "the original deadline closes the socket while the page is blocked"
+            (Sync_state.ws_endpoint_ready_state ws = 3);
+          check "the blocked page leaves the known graph and cursor intact"
+            (Conn.db confirmed == original && Sync_client_op.get_local_tx test_repo = Some 0)))
+
+let test_inline_upload_echo_keeps_deadline_until_applied () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let ws = Option.get client.ws in
+      let original = Conn.db confirmed in
+      with_timeout_capture (fun timeout _ ->
+          raw_transact_string display
+            [ db_add (Wire.Int child.id) "block/title" (Wire.String "accepted upload") ];
+          await_unit (Sync_apply.flush_pending test_repo client);
+          let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
+          let waiting, release = Db_worker_effect.wait () in
+          let decrypting = ref false in
+          Fun.protect
+            ~finally:(fun () ->
+              Sync_client.stop_client client;
+              Db_worker_effect.wakeup release ())
+            (fun () ->
+              Sync_deps.graph_e2ee := Some (fun _ -> true);
+              Sync_deps.ensure_graph_aes_key := Some (fun _ _ ->
+                  Db_worker_effect.pure (Wire.String "graph key"));
+              Sync_deps.decrypt_tx_data := Some (fun _ items ->
+                  decrypting := true;
+                  Db_worker_effect.map (fun () -> items) waiting);
+              Sync_client.enqueue_receive_message client (fun () ->
+                  Sync_handle_message.handle_message_effect test_repo client
+                    (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
+                              ; "t", Wire.Int 1; "txs", Wire.Array [ row ] ]));
+              check "the server accepted the upload and the client is still decoding the echo"
+                (!decrypting && Db_worker_effect.is_pending waiting);
+              (Option.get !timeout) ();
+              check "the upload deadline closes the socket while the echo waits"
+                (Sync_state.ws_endpoint_ready_state ws = 3);
+              check "the pending edit and last covered graph are still recoverable"
+                (Sync_client_op.get_local_tx test_repo = Some 0
+                 && Conn.db confirmed == original
+                 && List.length (Sync_apply.pending_txs test_repo ()) = 1))))
+
+let test_pending_upload_keeps_other_graphs_keys_isolated () =
+  let lookup_key = !Sync_deps.ensure_graph_aes_key in
+  with_remote_upload (fun _display _confirmed _server uploading _sent _parent _child _c2 _c3 ->
+      let uploading_id = Option.get uploading.graph_id in
+      let other_id = fresh_uuid () in
+      let other_repo = "other-encrypted-graph-" ^ other_id in
+      let other_conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      raw_transact_string other_conn
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-uuid"; "kv/value", Wire.Uuid other_id ]
+        ; wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool true ] ];
+      let upload_key = Wire.String "uploading graph key" in
+      let other_key = Wire.String "other graph key" in
+      let waiting, resolver = Db_worker_effect.wait () in
+      let lookup = !Sync_crypt.ensure_graph_aes_key_fn in
+      Worker_state.set_datascript_conn other_repo other_conn;
+      Hashtbl.replace Sync_crypt.graph_aes_keys other_id other_key;
+      Sync_deps.graph_e2ee := Some (fun _ -> true);
+      Sync_deps.ensure_graph_aes_key := lookup_key;
+      Sync_crypt.ensure_graph_aes_key_fn := (fun repo graph_id ->
+          if graph_id = Some uploading_id then waiting
+          else lookup repo graph_id);
+      Fun.protect ~finally:(fun () ->
+          Sync_crypt.ensure_graph_aes_key_fn := lookup;
+          Hashtbl.remove Sync_crypt.graph_aes_keys other_id;
+          Worker_state.drop_datascript_conn other_repo) (fun () ->
+          let upload = Sync_apply.upload_aes_key test_repo uploading [ Wire.Nil ] in
+          let other = Sync_assets.graph_aes_key other_repo in
+          let other_finished = not (Db_worker_effect.is_pending other) in
+          Db_worker_effect.wakeup resolver (Some upload_key);
+          check "the uploading graph receives its own key" (await_wire upload = upload_key);
+          check "the other graph receives its own key" (await_task other = Some other_key);
+          check "the other graph key lookup did not wait for the upload" other_finished))
+
+let test_pull_reconnects_after_transient_key_failure ~replace_socket () =
+  with_remote_upload (fun _display confirmed server client sent _parent child _c2 _c3 ->
+      let original = Conn.db confirmed in
+      let title = "edit already accepted by the server" in
+      let entry = wire_map [ "tx", Wire.String (Transit_codec.to_string (Wire.Array
+          [ db_add (block_uuid_lookup (entity_block_uuid child)) "block/title" (Wire.String title) ])) ] in
+      let row = journal_uploaded_entry server 1 entry in
+      let hello () =
+        await_unit (Sync_handle_message.handle_message_effect test_repo client
+          (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 1 ]));
+        await_task !(client.send_queue)
+      in
+      hello ();
+      check "the first pull starts at zero" (Sync_state.pending_pull_since client = Some 0);
+      let first_socket = Option.get client.ws in
+      let failed_key, resolver = Db_worker_effect.wait () in
+      Sync_deps.graph_e2ee := Some (fun _ -> true);
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> failed_key);
+      let received = Sync_handle_message.handle_message_effect test_repo client
+          (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int 1; "txs", Wire.Array [ row ] ]) in
+      check "the journal waits for the key" (Db_worker_effect.is_pending received);
+      let reconnect_socket = fake_ws ~on_send:(fun raw -> sent := Json_codec.parse raw :: !sent) () in
+      if replace_socket then client.ws <- Some reconnect_socket;
+      Db_worker_effect.reject resolver (Failure "temporary key fetch failure");
+      await_unit received;
+      check "the confirmed graph and cursor stay at the previous position"
+        (Conn.db confirmed == original && Sync_client_op.get_local_tx test_repo = Some 0);
+      if replace_socket then begin
+        check "the failed read leaves the replacement connection open"
+          (Sync_state.ws_endpoint_ready_state reconnect_socket = 1);
+        check "the old read does not report an error on the replacement connection"
+          (!(client.last_sync_error) = None)
+      end else begin
+        check "a failed pull closes its live socket to resume through reconnect"
+          (Sync_state.ws_endpoint_ready_state first_socket = 3);
+        client.ws <- Some reconnect_socket
+      end;
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure (Wire.String "recovered key"));
+      Sync_deps.decrypt_tx_data := Some (fun _ items -> Db_worker_effect.pure items);
+      sent := [];
+      hello ();
+      check "the new hello requests the same unapplied position"
+        (List.exists (fun msg -> Wire.get "type" msg = Some (Wire.String "pull")
+          && Wire.get "since" msg = Some (Wire.Int 0)) !sent);
+      pull_journal client 1 [ row ];
+      await_task !(client.send_queue);
+      check "the recovered pull applies the accepted edit once"
+        (Sync_client_op.get_local_tx test_repo = Some 1
+          && Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db confirmed) (ent_block_uuid child)))
+               "block/title" = Some title);
+      check "the replicas agree after recovery"
+        (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+           = Db_sync_checksum.recompute_checksum (Conn.db server)))
 
 let test_batch_ack_awaits_decryption_and_preserves_later_edit () =
   with_remote_upload (fun display confirmed server client sent _parent child1 _c2 _c3 ->
@@ -8458,7 +9972,7 @@ let test_batch_ack_awaits_decryption_and_preserves_later_edit () =
       let row = journal_uploaded_entry server 1 (payload_tx_entry (List.hd !sent)) in
       let deferred, resolver = Db_worker_effect.wait () in
       Sync_deps.graph_e2ee := Some (fun _ -> true);
-      Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure (Wire.String "test-key"));
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure (Wire.String "test-key"));
       Sync_deps.decrypt_tx_data := Some (fun _ _ -> deferred);
       let task = Sync_handle_message.handle_message_effect test_repo client
         (msg_json [ "type", Wire.String "tx/batch/ok"; "t-before", Wire.Int 0
@@ -8496,7 +10010,7 @@ let test_tx_batch_ok_applies_op_to_server_conn () =
           let pending = Sync_apply.pending_txs test_repo () in
           check "1 pending" (List.length pending = 1);
           let client = mk_client () in
-          client.inflight := [ (List.hd pending).tx_id ];
+          set_upload_request client [ (List.hd pending).tx_id ];
           let echo_tx =
             Transit_codec.to_string
               (Wire.Array
@@ -8510,7 +10024,8 @@ let test_tx_batch_ok_applies_op_to_server_conn () =
                  , Wire.Array
                      [ wire_map
                          [ "t", Wire.Int 1
-                         ; "tx", Wire.String echo_tx ] ] ) ]);
+                         ; "tx", Wire.String echo_tx
+                         ; "tx-id", Wire.String (List.hd pending).tx_id ] ] ) ]);
           check "pending cleared" (Sync_apply.pending_txs test_repo () = []);
           check "server conn has edit"
             (Ldb.value
@@ -8617,7 +10132,7 @@ let test_tx_batch_ok_stale_ack_does_not_regress_checksum_state () =
           Sync_state.dev_or_test := true;
           Sync_log_and_state.rtc_log := Wire.Nil;
           Sync_handle_message.handle_message test_repo client raw;
-          check "inflight cleared" (!(client.inflight) = []);
+          check "inflight cleared" (requested_tx_ids client = []);
           check "local tx stays 5"
             (Sync_client_op.get_local_tx test_repo = Some 5);
           check "latest remote tx stays 5"
@@ -10025,7 +11540,7 @@ let test_encrypted_journal_text_replacement ~attr ~same_text ~add_first () =
                 "block/title" (Wire.String "pending local edit") ];
           let pending = Sync_apply.pending_txs test_repo () in
           Sync_deps.graph_e2ee := Some (fun _ -> true);
-          Sync_deps.ensure_graph_aes_key := Some (fun _ -> Db_worker_effect.pure key);
+          Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
           Sync_deps.decrypt_tx_data := Some (fun raw_key items ->
               Db_worker_effect.map Wire.as_seq
                 (Sync_crypt.decrypt_tx_data (Wire.Binary raw_key) (Wire.Array items)));
@@ -10984,6 +12499,8 @@ let test_historical_nil_refs_recovered_on_rebase () =
   check "both missing targets are materialized from the historical metadata"
     (List.mem (Wire.Uuid first) recovered_uuids
      && List.mem (Wire.Uuid second) recovered_uuids);
+  check "the explicitly unlinked target is not materialized"
+    (not (List.mem (Wire.Uuid removed) recovered_uuids));
   let malformed =
     Cljs_map.dissoc_list block [ Outliner_op_construct.rebase_refs_key ]
   in
@@ -11796,6 +13313,61 @@ let test_upload_preparation_processes_datoms_in_batches () =
   check "progress"
     (!progress_calls = [ 2, 5; 4, 5; 5, 5 ])
 
+let test_upload_preparation_encrypts_snapshot_titles_and_names () =
+  preserve_state (fun () ->
+      Sync_crypt.init ();
+      let source, _, _, child, _, _ = setup_parent_child () in
+      raw_transact_string source
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool true ] ];
+      let page = Option.get (Ldb.ref_ent child "block/page") in
+      let key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let graph_id = fresh_uuid () in
+      let sql, snapshot = await_task
+          (Sync_upload.prepare_upload_temp_sqlite test_repo graph_id source
+             ~aes_key:key ~update_progress:ignore) in
+      Fun.protect ~finally:(fun () ->
+          await_unit (Sync_temp_sqlite.cleanup_temp_sqlite graph_id sql)) (fun () ->
+          let db = Conn.db snapshot in
+          let restored = Datascript.create_conn ~schema:(Datascript.schema db) () in
+          let datoms = List.of_seq (Seq.map Ds_wire.transit_of_datom (Datascript.datoms db Eavt ())) in
+          await_unit (Sync_download.import_datoms_batch restored key true datoms);
+          let check_encrypted entity attribute =
+            let uploaded = Option.get (ent_by_block_uuid db (ent_block_uuid entity)) in
+            let plaintext = Option.get (Ldb.string_value entity attribute) in
+            let ciphertext = Option.get (Ldb.string_value uploaded attribute) in
+            check ("snapshot stores encrypted " ^ attribute) (ciphertext <> plaintext);
+            let downloaded = Option.get (ent_by_block_uuid (Conn.db restored) (ent_block_uuid entity)) in
+            check ("snapshot restores " ^ attribute)
+              (Ldb.string_value downloaded attribute = Some plaintext)
+          in
+          check_encrypted child "block/title";
+          check_encrypted page "block/name";
+          check "the encrypted snapshot has the same structural checksum as plaintext"
+            (Db_sync_checksum.recompute_checksum db =
+             Db_sync_checksum.recompute_checksum (Conn.db source))))
+
+let test_legacy_e2ee_snapshot_preserves_transit_shaped_plaintext () =
+  preserve_state (fun () ->
+      Sync_crypt.init ();
+      let source, _, _, child, _, _ = setup_parent_child () in
+      raw_transact_string source
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool true ] ];
+      let key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let uuid = ent_block_uuid child in
+      List.iter (fun title ->
+          raw_transact_string source [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title) ];
+          let db = Conn.db source in
+          let target = Datascript.create_conn ~schema:(Datascript.schema db) () in
+          let datoms = List.of_seq (Seq.map Ds_wire.transit_of_datom (Datascript.datoms db Eavt ())) in
+          await_unit (Sync_download.import_datoms_batch target key true datoms);
+          let restored = Option.get (ent_by_block_uuid (Conn.db target) uuid) in
+          Alcotest.(check (option string)) ("preserved legacy title " ^ title)
+            (Some title) (Ldb.string_value restored "block/title"))
+        [ "0"; "true"; "null"; "[1,2]"; {|"quoted"|}; {|{"title":1}|}; "普通标题" ];
+      let wrong_key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let ciphertext = await_task (Sync_crypt.encrypt_text_value_impl key "0") in
+      ignore (await_error (Sync_crypt.decrypt_text_value_impl wrong_key ciphertext)))
+
 (* cljs upload-large-title-encrypts-transit-payload-test *)
 let test_upload_large_title_encrypts_transit_payload () =
   preserve_state (fun () ->
@@ -11905,7 +13477,7 @@ let test_rehydrate_large_title () =
                     ~tx_data:(Some tx_data)
                     ~download_fn
                     ~graph_e2ee:(fun () -> false)
-                    ~ensure_graph_aes_key:(fun _ ->
+                    ~ensure_graph_aes_key:(fun ~graph_id:_ ->
                       Db_worker_effect.pure Wire.Nil)
                     ~conn:(Some conn));
                check "download called with obj"
@@ -11916,6 +13488,100 @@ let test_rehydrate_large_title () =
                check "title rehydrated"
                  (Ldb.value block' "block/title"
                   = Some (String "rehydrated-title"))))
+
+let test_rehydrate_large_title_with_graph_key ~encrypted () =
+  preserve_state (fun () ->
+      Sync_crypt.init ();
+      let conn, _, _, child, _, _ = setup_parent_child () in
+      let graph_id = fresh_uuid () in
+      let asset_id = fresh_uuid () in
+      let title = String.make 5000 'x' ^ "同步" in
+      let key = await_wire (!Sync_crypt.generate_aes_key_fn ()) in
+      let body = if encrypted then await_task (Sync_crypt.encrypt_text_value_impl key title) else title in
+      let e = Wire.Int child.id in
+      let ref_attr = Sync_large_title.large_title_object_attr in
+      let object_ref = Sync_large_title.large_title_object_wire asset_id "txt" in
+      let placeholder = [ db_add e "block/title" (Wire.String ""); db_add e ref_attr object_ref ] in
+      raw_transact_string conn
+        ([ wire_map [ "db/ident", kw "logseq.kv/graph-uuid"; "kv/value", Wire.Uuid graph_id ]
+         ; wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool encrypted ] ]
+         @ placeholder);
+      let base = "https://sync.test" in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      let check_request (request : Native_test_hooks.http_req) =
+        check "fetch the object in the synced graph"
+          (request.method_ = "GET" && request.url = Sync_large_title.asset_url base graph_id asset_id "txt")
+      in
+      Native_test_hooks.install_http
+        ~send:(fun request ->
+          check "plaintext titles use a text response" (not encrypted);
+          check_request request;
+          Db_worker_effect.pure { Native_test_hooks.status = 200; headers = []; body })
+        ~send_binary:(fun request ->
+          check "encrypted titles use a byte response" encrypted;
+          check_request request;
+          Db_worker_effect.pure body);
+      if encrypted then Hashtbl.replace Sync_crypt.graph_aes_keys graph_id key;
+      Fun.protect ~finally:(fun () ->
+          Hashtbl.remove Sync_crypt.graph_aes_keys graph_id;
+          Native_test_hooks.restore_http ()) (fun () ->
+          with_datascript_conns conn None (fun () ->
+              await_unit (Sync_apply.rehydrate_large_titles_from_db test_repo graph_id);
+              let restored = Option.get (Ldb.ent_of_id (Conn.db conn) child.id) in
+              Alcotest.(check (option string)) "restore the original title"
+                (Some title) (Ldb.string_value restored "block/title"))))
+
+let test_large_title_download_keeps_newer_inline_edit () =
+  preserve_state (fun () ->
+      let conn, ops, _parent, child, _c2, _c3 = setup_parent_child () in
+      let e = Wire.Int child.id in
+      let attr = Sync_large_title.large_title_object_attr in
+      let obj = Sync_large_title.large_title_object_wire "title-1" "txt" in
+      let items = [ db_add e "block/title" (Wire.String ""); db_add e attr obj ] in
+      let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+        raw_transact_string conn
+          [ db_add e "block/title" (Wire.String "new inline edit") ];
+        Db_worker_effect.pure (String.make 5000 'x')
+      in
+      with_datascript_conns conn (Some ops) (fun () ->
+          raw_transact_string conn items;
+          await_unit
+            (Sync_large_title.rehydrate_large_titles test_repo
+               ~graph_id:(Some "graph-1") ~tx_data:(Some items) ~download_fn
+               ~graph_e2ee:(fun () -> false)
+               ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+               ~conn:(Some conn));
+          let updated = Option.get (Ldb.ent_of_id (Conn.db conn) child.id) in
+          Alcotest.(check (option string)) "late asset does not overwrite inline edit"
+            (Some "new inline edit") (Ldb.string_value updated "block/title")))
+
+let test_offloaded_title_checksum_survives_hydration () =
+  let title = String.make 4101 'a' in
+  let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
+  let e = Entity_id 1 in
+  let attr = Sync_large_title.large_title_object_attr in
+  let marker = Map [ Keyword "asset-type", String "txt"
+                   ; Keyword "asset-uuid", String "title-1"
+                   ; Keyword "title-checksum", String (Db_sync_checksum.title_checksum title) ] in
+  let base = Datascript.empty_db ~schema:(Db_schema.schema ()) ()
+      |> Datascript.db_with [ Add (e, "block/uuid", uuid); Add (e, "block/name", String "page") ] in
+  let offload = Datascript.with_tx base [ Add (e, "block/title", String ""); Add (e, attr, marker) ] in
+  let check_digest label expected (tx : tx_report) =
+    let recomputed = Db_sync_checksum.recompute_checksum tx.db_after in
+    let incremental =
+      Db_sync_checksum.update_checksum (Db_sync_checksum.recompute_checksum tx.db_before)
+        ~db_before:tx.db_before ~db_after:tx.db_after ~tx_data:tx.tx_data
+    in
+    Alcotest.(check string) (label ^ " recompute") expected recomputed;
+    Alcotest.(check string) (label ^ " incremental") expected incremental
+  in
+  check_digest "server snapshot" "520f1b407ce46f48" offload;
+  check_digest "hydrated client" "520f1b407ce46f48"
+    (Datascript.with_tx offload.db_after [ Add (e, "block/title", String title) ]);
+  let legacy = Datascript.db_with [ Add (e, attr, Sync_large_title.large_title_object "old" "txt") ]
+      offload.db_after in
+  check_digest "legacy hydrated client" (Db_sync_checksum.recompute_checksum legacy)
+    (Datascript.with_tx legacy [ Add (e, "block/title", String title) ])
 
 (* cljs rehydrate-large-title-tempid-test *)
 let test_rehydrate_large_title_tempid () =
@@ -11968,7 +13634,7 @@ let test_rehydrate_large_title_tempid () =
                     ~tx_data:(Some tx_data)
                     ~download_fn
                     ~graph_e2ee:(fun () -> false)
-                    ~ensure_graph_aes_key:(fun _ ->
+                    ~ensure_graph_aes_key:(fun ~graph_id:_ ->
                       Db_worker_effect.pure Wire.Nil)
                     ~conn:(Some conn));
                check "download called with obj"
@@ -12025,12 +13691,13 @@ let test_rehydrate_dual_conn_remote_graph () =
           in
           check "conn split into server + display" (server_conn == conn);
           check "display is a separate conn" (not (display == conn));
-          (* offload the confirmed block's title on the server conn *)
-          raw_transact_string conn
-            [ db_add (Wire.Int confirmed_id) "block/title"
-                (Wire.String "")
-            ; db_add (Wire.Int confirmed_id)
-                "logseq.property.sync/large-title-object" confirmed_obj ];
+          (* Journal replay has established the same placeholder in both views. *)
+          List.iter (fun target ->
+              raw_transact_string target
+                [ db_add (Wire.Int confirmed_id) "block/title" (Wire.String "")
+                ; db_add (Wire.Int confirmed_id)
+                    "logseq.property.sync/large-title-object" confirmed_obj ])
+            [ conn; display ];
           (* a pending-created block only exists on the display conn *)
           let page =
             Option.get
@@ -12074,7 +13741,7 @@ let test_rehydrate_dual_conn_remote_graph () =
                ~tx_data:(Some tx_data)
                ~download_fn
                ~graph_e2ee:(fun () -> false)
-               ~ensure_graph_aes_key:(fun _ ->
+               ~ensure_graph_aes_key:(fun ~graph_id:_ ->
                  Db_worker_effect.pure Wire.Nil)
                ~conn:(Some display));
           let server_confirmed =
@@ -12889,8 +14556,7 @@ let test_outliner_upload_chunks_preserve_entities_and_acknowledgment () =
                                 advancing the cursor *)
                              server_apply_entry server_conn entry)
                           tx_entries;
-                        Sync_apply.commit_large_upload_progress test_repo
-                          tx_entries;
+                        confirm_prepared_fragments tx_entries;
                         ignore
                           (Sync_apply.mark_pending_txs_false test_repo
                              (List.filter_map
@@ -14171,6 +15837,154 @@ let test_tuple_digest_matches_cljs_str_format () =
     "keyword value keeps colon" "8abd67ddbbf807ef"
     (checksum_of (digest (u, "block/tags", Keyword "logseq.class/Page")))
 
+let test_normalized_local_tx_preserves_schema_references () =
+  let source = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+  let replica = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+  let page = fresh_uuid () and block = fresh_uuid () in
+  raw_transact_string replica [ wire_map [ "db/ident", kw "local-only/eid" ] ];
+  let report = Option.get (Db_transact.transact source
+      [ wire_map [ "db/id", Wire.Int (-1); "block/uuid", Wire.Uuid page
+                 ; "block/name", Wire.String "new-page"; "block/title", Wire.String "New page" ]
+      ; wire_map [ "block/uuid", Wire.Uuid block; "block/title", Wire.String "New block"
+                 ; "block/page", Wire.Int (-1); "block/parent", Wire.Int (-1)
+                 ; "block/order", Wire.String "a0"; "block/created-at", Wire.Int 1 ] ]
+      [ "outliner-op", Keyword "insert-blocks" ]) in
+  let tx_data, _ = Sync_apply.normalized_local_tx_data report in
+  ignore (Db_transact.transact replica tx_data [ "rtc-tx?", Bool true ]);
+  let replicated = Option.get (ent_by_block_uuid (Conn.db replica) block) in
+  List.iter (fun attr ->
+      let uuid = Option.bind (Ldb.ref_ent replicated attr) (fun entity -> Ldb.uuid_value entity "block/uuid") in
+      Alcotest.(check (option string)) attr (Some page) uuid)
+    [ "block/page"; "block/parent" ];
+  check "the portable transaction preserves checksum inputs"
+    (Db_sync_checksum.recompute_checksum (Conn.db source)
+     = Db_sync_checksum.recompute_checksum (Conn.db replica))
+
+let test_unicode_checksum_matches_cljs_replay () =
+  let schema = Datascript.schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
+  let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
+  let e = Entity_id 17 in
+  let db =
+    Datascript.empty_db ~schema ()
+    |> Datascript.db_with
+         [ Add (e, "block/uuid", uuid)
+         ; Add (e, "block/name", String "𐐷-café")
+         ; Add (e, "block/title", String "中文🙂 café e\u{0301}") ]
+  in
+  let check_checksum label expected actual =
+    Alcotest.(check string) label expected actual
+  in
+  let before = Db_sync_checksum.recompute_checksum db in
+  check_checksum "Unicode snapshot" "33be0e894dfdda13" before;
+  let tx = Datascript.with_tx db [ Add (e, "block/title", String "漢字🚀 hélène") ] in
+  let incremental =
+    Db_sync_checksum.update_checksum before ~db_before:db ~db_after:tx.db_after ~tx_data:tx.tx_data
+  in
+  check_checksum "Unicode journal replay" "f6316f9583773d55" incremental;
+  check_checksum "Unicode recompute" incremental (Db_sync_checksum.recompute_checksum tx.db_after);
+  check_checksum "empty confirmed row preserves checksum" incremental
+    (Db_sync_checksum.update_checksum incremental ~db_before:tx.db_after
+       ~db_after:tx.db_after ~tx_data:[]);
+  let e2ee = Datascript.with_tx tx.db_after
+      [ Add (Temp_id "flag", "db/ident", Keyword "logseq.kv/graph-rtc-e2ee?")
+      ; Add (Temp_id "flag", "kv/value", Bool true) ] in
+  check_checksum "E2EE switches to structural checksum" "3960442260e738d6"
+    (Db_sync_checksum.update_checksum incremental ~db_before:tx.db_after
+       ~db_after:e2ee.db_after ~tx_data:e2ee.tx_data)
+
+let test_checksum_counts_entity_with_two_uuid_datoms () =
+  let schema = Datascript.schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
+  let datom a v = { e = 1; a; v; tx = 536870913; added = true } in
+  let db =
+    Datascript.init_db ~schema
+      [ datom "block/uuid" (Uuid "0180a55d-0000-7000-0000-000000000001")
+      ; datom "block/uuid" (Uuid "0180a55d-0000-7000-0000-000000000002")
+      ; datom "block/name" (String "page")
+      ; datom "block/title" (String "Old") ]
+  in
+  let tx = Datascript.with_tx db [ Add (Entity_id 1, "block/title", String "New") ] in
+  let incremental =
+    Db_sync_checksum.update_checksum (Db_sync_checksum.recompute_checksum db)
+      ~db_before:db ~db_after:tx.db_after ~tx_data:tx.tx_data
+  in
+  Alcotest.(check string) "both UUID datoms retain their multiplicity"
+    (Db_sync_checksum.recompute_checksum tx.db_after) incremental
+
+let test_checksum_follows_tag_eligibility_after_ident_change () =
+  let db =
+    Datascript.empty_db ~schema:(Db_schema.schema ()) ()
+    |> Datascript.db_with
+         [ Add (Entity_id 1, "db/ident", Keyword "logseq.class/Page")
+         ; Add (Entity_id 2, "block/uuid", Uuid "0180a55d-0000-7000-0000-000000000001")
+         ; Add (Entity_id 2, "block/tags", Ref 1)
+         ; Add (Entity_id 2, "block/title", String "Page identified only by tag") ]
+  in
+  let before = Db_sync_checksum.recompute_checksum db in
+  check "tag makes block eligible" (before <> "0000000000000000");
+  let tx = Datascript.with_tx db
+      [ Add (Entity_id 1, "db/ident", Keyword "test/ordinary-tag") ] in
+  Alcotest.(check string) "untouched block stops contributing"
+    (Db_sync_checksum.recompute_checksum tx.db_after)
+    (Db_sync_checksum.update_checksum before ~db_before:db ~db_after:tx.db_after ~tx_data:tx.tx_data)
+
+let test_changed_discards_previous_revision_checksum () =
+  preserve_state (fun () ->
+      let update fields =
+        ignore (Sync_handle_message.update_latest_remote_state test_repo (wire_map fields))
+      in
+      update [ "type", Wire.String "hello"; "t", Wire.Int 10;
+               "checksum", Wire.String "0123456789abcdef" ];
+      update [ "type", Wire.String "changed"; "t", Wire.Int 11 ];
+      check "watermark moves to 11" (Sync_apply.latest_remote_tx test_repo = Some 11);
+      check "v10 checksum is absent at v11" (Sync_apply.latest_remote_checksum test_repo = None);
+      update [ "type", Wire.String "pull/ok"; "t", Wire.Int 11;
+               "checksum", Wire.String "fedcba9876543210" ];
+      update [ "type", Wire.String "changed"; "t", Wire.Int 11 ];
+      check "same-watermark notification preserves the paired checksum"
+        (Sync_apply.latest_remote_checksum test_repo = Some "fedcba9876543210"))
+
+let test_reopen_recomputes_legacy_checksum_at_current_commit () =
+  preserve_state (fun () ->
+      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          ignore (Datascript.transact_conn conn
+            [ Add (Entity_id parent.id, "block/title", String "中文🙂") ]);
+          let db = Conn.db conn in
+          let legacy = "eb6b4d339cd4f3f7" in
+          let store = Sync_client_op.store test_repo in
+          Sqlite.exec store ~sql:"delete from sync_meta where key = 'db-sync/checksum-format'" ~bind:[||];
+          Sync_client_op.set_meta store "db-sync/checksum" legacy;
+          Sync_client_op.set_meta store "db-sync/checksum-covered-tx" (string_of_int db.max_tx);
+          Sync_client.reconcile_local_checksum test_repo conn;
+          Alcotest.(check (option string)) "reopen refreshes checksum at the same commit"
+            (Some (Db_sync_checksum.recompute_checksum db))
+            (Sync_client_op.get_local_checksum test_repo)))
+
+let test_checksum_and_covered_commit_write_atomically () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let old_checksum = "0123456789abcdef" in
+          Sync_client_op.update_local_checksum test_repo old_checksum 1;
+          Sqlite.exec ops
+            ~sql:{|create trigger reject_checksum_checkpoint
+                   before update on sync_meta
+                   when new.key = 'db-sync/checksum-covered-tx'
+                   begin select raise(abort, 'injected checkpoint write failure'); end|}
+            ~bind:[||];
+          let failed =
+            try
+              Sync_client_op.update_local_checksum test_repo "fedcba9876543210" 2;
+              false
+            with _ -> true
+          in
+          check "checkpoint write failed" failed;
+          Alcotest.(check (option string)) "old checksum survives rejected write"
+            (Some old_checksum) (Sync_client_op.get_local_checksum test_repo);
+          check "old covered commit survives rejected write"
+            (Sync_client_op.get_local_checksum_covered_tx test_repo = Some 1)))
+
 (* cljs checksum-eligible-entity? reads raw datom values: tag membership
    checks (:v tag-datom) against the class eid set — a literal keyword tag
    value never matches — and (not (:v built-in?-datom)) treats only
@@ -14304,10 +16118,11 @@ let test_reopened_graph_keeps_max_tx_of_pipeline_transaction () =
              | Some e -> Ldb.value e "block/title" = Some (String "edited")
              | None -> false);
           with_datascript_conns reopened (Some ops) (fun () ->
-              Sync_client_op.update_local_checksum test_repo "stale" max_tx;
+              let current_format_checksum = "0123456789abcdef" in
+              Sync_client_op.update_local_checksum test_repo current_format_checksum max_tx;
               Sync_client.reconcile_local_checksum test_repo reopened;
               check "stored checksum still covers the reopened graph"
-                (Sync_client_op.get_local_checksum test_repo = Some "stale"))))
+                (Sync_client_op.get_local_checksum test_repo = Some current_format_checksum))))
 
 (* The display projection reads the server conn's storage pages lazily
    (each PSet carries its own set_storage) but must never reach a
@@ -14846,26 +16661,6 @@ let test_prepare_upload_parent_fallback_sends_uuid_ref () =
               | _ -> Alcotest.fail "no tx-data")
           | _ -> Alcotest.fail "expected one tx entry"))
 
-(* the exempt flag is a persisted client_ops meta: set once by an
-   exempt gc purge, it must survive reads until a fresh server-image
-   anchor clears it *)
-let test_checksum_exempted_flag_lifecycle () =
-  preserve_state (fun () ->
-      let ops = new_client_ops_db () in
-      Hashtbl.replace Sync_state.client_ops_conns test_repo ops;
-      Fun.protect
-        ~finally:(fun () ->
-          Hashtbl.remove Sync_state.client_ops_conns test_repo)
-        (fun () ->
-          check "absent key reads unexempted"
-            (not (Sync_client_op.checksum_exempted test_repo));
-          Sync_client_op.mark_checksum_exempted test_repo;
-          check "mark persists exempted"
-            (Sync_client_op.checksum_exempted test_repo);
-          Sync_client_op.clear_checksum_exempted test_repo;
-          check "clear re-arms checks"
-            (not (Sync_client_op.checksum_exempted test_repo))))
-
 (* a pending attr-retract's reversed restore applies only while the
    attr is still absent: a forward db/retract writes nothing, so the
    forward-value guard must not demand the conn hold the removed value
@@ -15245,53 +17040,6 @@ let test_unapply_row_failure_blocks_done () =
           check "done marker withheld on row failure"
             (not (Sync_client_op.pending_unapply_done test_repo))))
 
-(* an exempt tx with no stored anchor must not store "": the stored
-   checksum anchors on the pre-tx image — the same value the normal
-   anchor branch computes *)
-let test_exempt_no_anchor_recomputes_before_image () =
-  preserve_state (fun () ->
-      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
-      mark_graph_remote conn;
-      with_datascript_conns conn (Some ops) (fun () ->
-          let db_before = Datascript.db conn in
-          let report =
-            Option.get
-              (Db_transact.transact conn
-                 [ db_add (Wire.Int parent.id) "block/title"
-                     (Wire.String "gc purged") ]
-                 [ "checksum-exempt?", Bool true ])
-          in
-          Sync_client.update_local_sync_checksum test_repo report;
-          check "exempt no-anchor stores the pre-tx image checksum"
-            (Sync_client_op.get_local_checksum test_repo
-             = Some (Db_sync_checksum.recompute_checksum db_before));
-          check "exempt tx persists the flag"
-            (Sync_client_op.checksum_exempted test_repo);
-          check "covered commit still advances"
-            (Sync_client_op.get_local_checksum_covered_tx test_repo
-             = Some report.db_after.max_tx)))
-
-(* while exempted, reconcile advances covered_tx without overwriting
-   the server-image checksum with a local recompute *)
-let test_reconcile_exempted_skips_heal () =
-  preserve_state (fun () ->
-      let conn, ops, _parent, _c1, _c2, _c3 = setup_parent_child () in
-      mark_graph_remote conn;
-      with_datascript_conns conn (Some ops) (fun () ->
-          (* stored covered_tx of 0 vs the live max_tx is the "last
-             commit's checksum write never landed" gap — while exempted
-             the checksum is a server image, so heal must only advance
-             covered_tx, not overwrite with a local recompute *)
-          Sync_client_op.update_local_checksum test_repo "server-image" 0;
-          Sync_client_op.mark_checksum_exempted test_repo;
-          Sync_client.reconcile_local_checksum test_repo conn;
-          check "exempted reconcile keeps the server-image checksum"
-            (Sync_client_op.get_local_checksum test_repo
-             = Some "server-image");
-          check "covered commit advances past the gap"
-            (Sync_client_op.get_local_checksum_covered_tx test_repo
-             = Some (Datascript.db conn).max_tx)))
-
 (* cljs bookkeeping-timestamps-do-not-revalidate-entities-test — an
    entity that is already invalid on the server must not fail txs that
    only stamp it with :block/updated-at/:block/created-at *)
@@ -15416,13 +17164,14 @@ let test_stamps_on_missing_entities_are_dropped () =
       in
       check "sanitize output" (result = expected))
 
-let test_partial_reject_pulls_accepted_prefix () =
+let test_partial_reject_pulls_accepted_prefix ~missing_block () =
   preserve_state (fun () ->
       wire_no_e2ee ();
-      let conn, ops, parent, child1, child2, _ = setup_parent_child () in
+      let conn, ops, parent, child1, child2, child3 = setup_parent_child () in
       let parent_uuid = ent_block_uuid parent in
       let child1_uuid = ent_block_uuid child1 in
       let child2_uuid = ent_block_uuid child2 in
+      let child3_uuid = ent_block_uuid child3 in
       let child1_title = Ldb.value child1 "block/title" in
       mark_graph_remote conn;
       with_datascript_conns conn (Some ops) (fun () ->
@@ -15436,25 +17185,27 @@ let test_partial_reject_pulls_accepted_prefix () =
                  Outliner_core.default_save_opts Block_map.empty)
           in
           save parent_uuid "accepted title";
+          save child3_uuid "accepted later title";
           save child1_uuid "rejected title";
           save child2_uuid "pending tail";
           let rows = Sync_apply.pending_txs test_repo () in
-          let accepted = List.nth rows 0 and rejected = List.nth rows 1 in
-          let tail = List.nth rows 2 in
+          let accepted = List.nth rows 0 and accepted_later = List.nth rows 1 in
+          let rejected = List.nth rows 2 and tail = List.nth rows 3 in
           let sent = ref [] in
           let ws = fake_ws ~on_send:(fun raw ->
               sent := Json_codec.parse raw :: !sent) () in
           let client = mk_client ~ws
-              ~inflight:[ accepted.tx_id; rejected.tx_id; tail.tx_id ] () in
+              ~upload_ids:[ accepted.tx_id; accepted_later.tx_id; rejected.tx_id; tail.tx_id ] () in
           ignore
             (expect_reject_error (fun () ->
                  Sync_handle_message.handle_message test_repo client
                    (msg_json
-                      [ "type", Wire.String "tx/reject"
+                      ([ "type", Wire.String "tx/reject"
                       ; "reason", Wire.String "db transact failed"
-                      ; "t", Wire.Int 1
-                      ; "success-tx-ids", Wire.Array [ Wire.String accepted.tx_id ]
-                      ; "failed-tx-id", Wire.String rejected.tx_id ])));
+                      ; "t", Wire.Int 2
+                      ; "success-tx-ids", Wire.Array [ Wire.String accepted.tx_id; Wire.String accepted_later.tx_id ]
+                      ; "failed-tx-id", Wire.String rejected.tx_id ]
+                      @ if missing_block then [ "missing-block-uuids", Wire.Array [ Wire.Uuid child1_uuid ] ] else []))));
           await_task !(client.send_queue);
           check "accepted prefix requests pull from original watermark"
             (List.exists (fun m ->
@@ -15467,27 +17218,44 @@ let test_partial_reject_pulls_accepted_prefix () =
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db conn) parent_uuid))
                "block/title" <> Some (String "accepted title"));
           Sync_apply.flush_pending_fn := (fun _ _ -> Db_worker_effect.pure ());
-          await_unit
-            (Sync_handle_message.handle_message_effect test_repo client
-               (msg_json
-                  [ "type", Wire.String "pull/ok"; "t", Wire.Int 1
-                  ; "txs", Wire.Array
-                      [ wire_map
-                          [ "t", Wire.Int 1
-                          ; "tx", Wire.String (Transit_codec.to_string accepted.tx) ] ] ]));
+          let receipt t (edit : Sync_client_op.local_tx_entry) =
+            wire_map [ "t", Wire.Int t; "tx-id", Wire.String edit.tx_id
+                     ; "tx", Wire.String (Transit_codec.to_string edit.tx) ]
+          in
+          let tail_ids = (if missing_block then [ rejected.tx_id ] else []) @ [ tail.tx_id ] in
+          let upload_frames () =
+            List.filter (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent
+          in
+          pull_journal ~head:2 client 1 [ receipt 1 accepted ];
           check "local prefix catches up" (Sync_client_op.get_local_tx test_repo = Some 1);
           check "accepted edit reaches confirmed state"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db conn) parent_uuid))
                "block/title" = Some (String "accepted title"));
-          check "rejected edit removed after echo"
+          let expected_title = if missing_block then Some (String "rejected title") else child1_title in
+          check "the visible title reflects the rejection's disposition"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db display) child1_uuid))
-               "block/title" = child1_title);
+               "block/title" = expected_title);
+          check "accepted edit on the next page remains visible"
+            (Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db display) child3_uuid))
+               "block/title" = Some "accepted later title");
+          check "accepted edit remains queued until its receipt"
+            (Sync_client_op.get_pending_local_tx_ids test_repo () = accepted_later.tx_id :: tail_ids);
+          await_unit (Sync_apply.flush_pending test_repo client);
+          check "a partial receipt does not open another upload" (upload_frames () = []);
+          pull_journal client 2 [ receipt 2 accepted_later ];
+          check "terminal receipt confirms the second accepted edit"
+            (Sync_client_op.get_pending_local_tx_ids test_repo () = tail_ids);
           check "unprocessed tail remains visible"
             (Ldb.value (Option.get (ent_by_block_uuid (Conn.db display) child2_uuid))
                "block/title" = Some (String "pending tail"));
           await_unit (Sync_apply.flush_pending test_repo client);
-          check "tail resumes uploading"
-            (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent)))
+          check "upload retries the remaining entries from the accepted prefix"
+            (match upload_frames () with
+             | [ frame ] ->
+                 Wire.get "t-before" frame = Some (Wire.Int 2)
+                 && List.map (fun tx -> str_field "tx-id" tx)
+                      (Wire.as_seq (Option.get (Wire.get "txs" frame))) = tail_ids
+             | _ -> false)))
 
 let test_uuid_text_title_uploads () =
   preserve_state (fun () ->
@@ -15590,7 +17358,8 @@ let test_upload_rebase_releases_temporary_db outcome () =
               if outcome = `Exception && !rewrites = 2 then failwith "rebase interrupted";
               rewrite db block);
           let result =
-            try Ok (Sync_replay.rebase_pending_entry test_repo conn entry)
+            let receipts = lazy (Sync_client_op.acknowledged_upload_fragments test_repo) in
+            try Ok (Sync_replay.rebase_pending_entry receipts test_repo conn entry)
             with e -> Error e in
           Db_tx.transact_pipeline_fn := Some pipeline;
           Sync_deps.rewrite_block_title_with_retracted_refs := Some rewrite;
@@ -15615,7 +17384,7 @@ let test_upload_rebase_releases_temporary_db outcome () =
           Gc.full_major ();
           check "temporary database can be collected" (not (Weak.check temporary_db 0))))
 
-let test_retryable_reject_preserves_dependent_edits () =
+let test_retryable_reject_preserves_dependent_edits ~reason ~include_failed_id () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let conn, ops, parent, _, _, _ = setup_parent_child () in
@@ -15642,9 +17411,11 @@ let test_retryable_reject_preserves_dependent_edits () =
           ignore (expect_reject_error (fun () ->
               Sync_handle_message.handle_message test_repo client
                 (msg_json
-                   [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"
-                   ; "t", Wire.Int 0; "retryable", Wire.Bool true
-                   ; "failed-tx-id", Wire.String (List.hd original).tx_id ])));
+                   ([ "type", Wire.String "tx/reject"; "reason", Wire.String reason
+                    ; "t", Wire.Int 0; "retryable", Wire.Bool true ]
+                    @ if include_failed_id
+                      then [ "failed-tx-id", Wire.String (List.hd original).tx_id ]
+                      else []))));
           check "all dependent edits remain pending"
             (List.map (fun (r : Sync_client_op.local_tx_entry) -> r.tx_id)
                (Sync_apply.pending_txs test_repo ())
@@ -15659,7 +17430,7 @@ let test_retryable_reject_preserves_dependent_edits () =
           await_task !(retry.send_queue);
           check "handshake uploads original edits in order"
             (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent);
-          check "both edits are retried" (List.length !(retry.inflight) = 2)))
+          check "both edits are retried" (List.length (requested_tx_ids retry) = 2)))
 
 let test_reject_at_same_watermark_uploads_tail () =
   preserve_state (fun () ->
@@ -15693,7 +17464,7 @@ let test_reject_at_same_watermark_uploads_tail () =
                                   ; "txs", Wire.Array [] ]));
           await_task !(client.send_queue);
           check "independent tail uploads without another user edit"
-            (!(client.inflight) = [ tail.tx_id ])))
+            (requested_tx_ids client = [ tail.tx_id ])))
 
 let test_cleanup_keeps_unsynced_failed_edits () =
   preserve_state (fun () ->
@@ -15727,6 +17498,58 @@ let test_cleanup_keeps_unsynced_failed_edits () =
                 ~finally:(fun () ->
                   Hashtbl.replace Sync_state.client_ops_conns test_repo ops;
                 Sqlite.close reopened)) ~finally:(fun () -> Sys.remove path)))
+
+let test_upload_keeps_insert_with_deleted_ref_target () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn, ops, parent, target, _, _ = setup_parent_child () in
+      let page = Option.get (Ldb.ref_ent parent "block/page") in
+      let block_uuid = fresh_uuid () and target_uuid = ent_block_uuid target in
+      let title = "Keep this note ((" ^ target_uuid ^ "))" in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          ignore (await_task (Endpoint_transaction.transact
+            [ Wire.String test_repo
+            ; Wire.Array [ wire_map
+                  [ "block/uuid", Wire.Uuid block_uuid
+                  ; "block/title", Wire.String title
+                  ; "block/parent", Wire.Int parent.id
+                  ; "block/page", Wire.Int page.id
+                  ; "block/order", Wire.String (Db_order.gen_key_from_max ())
+                  ; "block/created-at", Wire.Int 1
+                  ; "block/updated-at", Wire.Int 1
+                  ; "block/refs", Wire.Array [ Wire.Int target.id ] ] ]
+            ; local_tx_meta ]));
+          let pending = List.hd (Sync_apply.pending_txs test_repo ()) in
+          let target_ref = block_uuid_lookup (Wire.Uuid target_uuid) in
+          let has_ref = List.exists (fun item ->
+              Sync_apply.item_nth item 2 = kw "block/refs"
+              && Sync_apply.item_nth item 3 = target_ref) in
+          check "the outbox records a reference to the other block"
+            (has_ref (Sync_apply.tx_items_of pending.tx));
+          await_unit (Sync_replay.apply_remote_tx test_repo (mk_client ())
+              [ Wire.Array [ kw "db/retractEntity"; target_ref ] ]);
+          let server = Option.get (Sync_state.server_conn test_repo) in
+          check "the reference target is gone on the confirmed graph"
+            (ent_by_block_uuid (Conn.db server) target_uuid = None);
+          let live = Option.get (Worker_state.datascript_conn test_repo) in
+          let entries, _, drops = Sync_apply.prepare_upload_tx_entries
+              ~repo:test_repo ~server_db:(Conn.db server) (Some live)
+              (Sync_apply.pending_tx_rows test_repo ()) in
+          check "the new block stays eligible for upload" (drops = [] && List.length entries = 1);
+          let items = Sync_apply.tx_items_of (Option.get (Wire.get "tx-data" (List.hd entries))) in
+          check "the upload omits the stale reference and keeps the original title"
+            (not (has_ref items) && List.exists (fun item ->
+                Sync_apply.item_nth item 2 = kw "block/title"
+                && Sync_apply.item_nth item 3 = Wire.String title) items);
+          let receiving = Datascript.conn_from_db (Conn.db server) in
+          ignore (Db_transact.transact receiving items []);
+          let inserted = Option.get (ent_by_block_uuid (Conn.db receiving) block_uuid) in
+          check "the receiver keeps the note at the original location"
+            (Ldb.string_value inserted "block/title" = Some title
+             && Option.map (fun (e : entity) -> e.id) (Ldb.ref_ent inserted "block/parent") = Some parent.id
+             && Option.map (fun (e : entity) -> e.id) (Ldb.ref_ent inserted "block/page") = Some page.id
+             && Ldb.ref_ents inserted "block/refs" = [])))
 
 let test_upload_rebase_missing_property_ref_keeps_content_and_tail () =
   preserve_state (fun () ->
@@ -15800,7 +17623,7 @@ let test_repeated_rejections_preserve_reconnect_backoff () =
                 event (Web_socket.Message (msg_json
                     [ "type", Wire.String "hello"; "t", Wire.Int 0 ]));
                 await_task !(client.receive_queue);
-                client.inflight := [ tx_id ];
+                set_upload_request client [ tx_id ];
                 event (Web_socket.Message (msg_json
                     [ "type", Wire.String "tx/reject"; "reason", Wire.String "db transact failed"
                     ; "t", Wire.Int 0; "retryable", Wire.Bool true
@@ -15863,6 +17686,1745 @@ let test_lost_ack_journal_confirms_before_pending_overlay () =
              = Some "later acknowledged remote edit");
           check "confirmed operation is not retransmitted"
             (not (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent))))
+
+let test_remote_hard_delete_wins_over_offline_status_update () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      let status = "logseq.property/status" in
+      let block = Option.get (ent_by_block_uuid (Conn.db display) uuid) in
+      Outliner_property.set_block_property display (Wire.Int block.id) status
+        (Wire.String "Done");
+      let pending = Sync_apply.pending_txs test_repo () in
+      check "offline status is queued" (pending <> []);
+      let row =
+        journal_uploaded_entry server 1
+          (wire_map
+             [ "tx-id", Wire.String (fresh_uuid ())
+             ; "outliner-op", Wire.String "delete-blocks"
+             ; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                 [ Wire.Array [ kw "db/retractEntity"; block_uuid_lookup (Wire.Uuid uuid) ] ])) ])
+      in
+      pull_journal client 1 [ row ];
+      await_task !(client.send_queue);
+      check "client cursor covers deletion" (Sync_client_op.get_local_tx test_repo = Some 1);
+      List.iter (fun conn ->
+          check "the deleted block stays absent" (ent_by_block_uuid (Conn.db conn) uuid = None))
+        [ server; confirmed; display ];
+      check "no stale status update was sent"
+        (not (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent));
+      check "stale edit is no longer pending" (Sync_apply.pending_txs test_repo () = []))
+
+let test_pull_requires_complete_journal_prefix () =
+  with_remote_upload (fun _display _confirmed _server _client _sent _parent _c1 _c2 _c3 ->
+      let row = empty_journal_row in
+      Sync_client_op.update_local_tx test_repo 9;
+      List.iter
+        (fun rows ->
+           let closed = ref false in
+           let client = mk_client ~ws:(fake_ws ~on_close:(fun () -> closed := true) ()) () in
+           pull_journal client 11 rows;
+           await_task !(client.send_queue);
+           check "incomplete or unordered pull leaves durable cursor unchanged"
+             (Sync_client_op.get_local_tx test_repo = Some 9);
+           check "invalid pull causes reconnect" !closed)
+        [ []; [ row 11 ]; [ row 10 ]; [ row 11; row 10 ]; [ row 10; row 10; row 11 ] ];
+      let client = mk_client () in
+      pull_journal client 11 [ row 9; row 10; row 11 ];
+      await_task !(client.send_queue);
+      check "overlapping pull with complete suffix advances cursor"
+        (Sync_client_op.get_local_tx test_repo = Some 11))
+
+let test_pull_rejects_narrowed_journal_position () =
+  with_remote_upload (fun _display _confirmed _server client _sent _p _c1 _c2 _c3 ->
+      Sync_client_op.update_local_tx test_repo 9;
+      check "the JSON decoder preserves the smallest signed 64-bit integer"
+        (Json_codec.parse (Int64.to_string Int64.min_int) = Wire.Int64 Int64.min_int);
+      let malformed =
+        wire_map [ "t", Wire.Int64 (Int64.add Int64.min_int 10L); "tx", Wire.String "[]" ]
+      in
+      let rejected =
+        try
+          await_unit (Sync_handle_message.handle_message_effect test_repo client
+              (msg_json [ "type", Wire.String "pull/ok"; "t", Wire.Int 11
+                        ; "txs", Wire.Array [ malformed; empty_journal_row 11 ] ]));
+          false
+        with Dispatcher.Exn_info _ -> true
+      in
+      check "out-of-range position leaves the cursor unchanged"
+        (Sync_client_op.get_local_tx test_repo = Some 9);
+      check "out-of-range position is rejected by protocol coercion" rejected;
+      pull_journal client 11 [ empty_journal_row 10; empty_journal_row 11 ];
+      await_task !(client.send_queue);
+      check "valid empty journal rows advance the cursor"
+        (Sync_client_op.get_local_tx test_repo = Some 11))
+
+let test_paged_pull_preserves_upload_receipt () =
+  with_remote_upload (fun _display confirmed _server client sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      let child_ref = block_uuid_lookup (Wire.Uuid uuid) in
+      let edit title = db_add child_ref "block/title" (Wire.String title) in
+      let first, last = edit "First journal row", edit "Final journal row" in
+      let parent_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~tx_data_v:(Wire.Array [ first; last ]) parent_id ];
+      let receipt_id = Sync_client_op.register_upload_fragment test_repo ~parent_id ~sent_after:0
+          [ first; last ] in
+      let row t fields item =
+        wire_map ([ "t", Wire.Int t
+                  ; "tx", Wire.String (Transit_codec.to_string (Wire.Array [ item ])) ] @ fields)
+      in
+      let cached_head = Hashtbl.find_opt Sync_apply.repo_latest_remote_tx test_repo in
+      check "initial server head" (cached_head = Some 0);
+      pull_journal ~head:3 client 1 [ row 1 [] first ];
+      await_task !(client.send_queue);
+      check "only the first journal row is durable" (Sync_client_op.get_local_tx test_repo = Some 1);
+      check "unconfirmed fragment remains pending"
+        (not (Hashtbl.mem (Sync_client_op.acknowledged_upload_fragments test_repo).by_parent parent_id));
+      check "the client continues from its applied cursor on learning the server head"
+        (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "pull")
+                              && Wire.get "since" m = Some (Wire.Int 1)) !sent);
+      (* A replacement socket resumes from the durable cursor. The no-op at
+         position 3 is a real row and must be covered before the head is saved. *)
+      let reconnect = mk_client () in
+      pull_journal reconnect 3
+        [ row 2 [ "tx-id", Wire.String receipt_id ] last; empty_journal_row 3 ];
+      await_task !(reconnect.send_queue);
+      check "terminal page advances over the empty row" (Sync_client_op.get_local_tx test_repo = Some 3);
+      check "the original fragment is recognized after reconnect"
+        (Hashtbl.find_opt (Sync_client_op.acknowledged_upload_fragments test_repo).by_parent parent_id
+         = Some [ [ first; last ] ]);
+      check "confirmed graph carries the final mutation"
+        (Option.bind (ent_by_block_uuid (Conn.db confirmed) uuid)
+           (fun e -> Ldb.string_value e "block/title") = Some "Final journal row"))
+
+let with_journal_files f =
+  let graph_path = Filename.temp_file "sync-replay-graph-" ".sqlite" in
+  let ops_path = Filename.temp_file "sync-replay-ops-" ".sqlite" in
+  let reopen run =
+    let sql = Sqlite.open_db ~path:graph_path in
+    let ops = Sqlite.open_db ~path:ops_path in
+    Worker_state.set_sqlite_conn test_repo sql;
+    Fun.protect (fun () -> run sql ops) ~finally:(fun () ->
+        Worker_state.drop_sqlite_conn test_repo;
+        Sqlite.close sql;
+        Sqlite.close ops)
+  in
+  Fun.protect (fun () -> f reopen)
+    ~finally:(fun () -> List.iter Sys.remove [ graph_path; ops_path ])
+
+let persist_journal_test_graph sql source =
+  Graph_store.create_kvs_table sql;
+  let db = Conn.db source in
+  Datascript.conn_from_datoms ~schema:(Datascript.schema db)
+    ~storage:(Graph_store.storage sql) (List.of_seq (Datascript.datoms db Eavt ()))
+
+let check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted =
+  preserve_state (fun () ->
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      raw_transact_string source
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool encrypted ] ];
+      ignore (Db_tx.transact source
+        (Outliner_recycle.recycle_blocks_tx_data (Conn.db source) [ child ]
+           ~now_ms:(Time.epoch_ms 1L) ()));
+      let old_checksum = Db_sync_checksum.recompute_checksum (Conn.db source) in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "the legacy purge removes the expired block" (Outliner_recycle.gc conn ());
+                  let store = Sync_client_op.store test_repo in
+                  Sync_client_op.set_meta store "db-sync/checksum-exempted" "1";
+                  Sync_client_op.update_local_checksum test_repo old_checksum (Conn.db conn).max_tx;
+                  if lost_write then
+                    ignore (Datascript.transact_conn conn
+                      [ Add (Entity_id parent.id, "block/order", String "a9") ])));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let expected = Db_sync_checksum.recompute_checksum (Conn.db conn) in
+                  check "the legacy checksum differs from the persisted graph" (old_checksum <> expected);
+                  Sync_client.reconcile_local_checksum test_repo conn;
+                  check "the reopened checksum describes the committed graph"
+                    (Sync_client_op.get_local_checksum test_repo = Some expected);
+                  check "the reopened checksum covers the committed revision"
+                    (Sync_client_op.get_local_checksum_covered_tx test_repo = Some (Conn.db conn).max_tx);
+                  check "future checksum updates use the regular path"
+                    (not (Sync_client_op.has_legacy_recycle_checksum test_repo))))))
+
+let test_reopen_reanchors_legacy_recycle_checksum ~lost_write () =
+  check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted:false;
+  check_reopen_reanchors_legacy_recycle_checksum ~lost_write ~encrypted:true
+
+let test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted () =
+  with_remote_upload (fun display confirmed server client sent _parent child _c2 _c3 ->
+      let uuid = ent_block_uuid child in
+      let flags = [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool encrypted ] ] in
+      raw_transact_string confirmed flags;
+      raw_transact_string server flags;
+      raw_transact_string display
+        [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String "Offline title") ];
+      let queued = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      check "ordinary edit is queued" (List.length queued = 1);
+      List.iter (fun conn ->
+          let target = Option.get (ent_by_block_uuid (Conn.db conn) uuid) in
+          ignore (Db_tx.transact conn
+            (Outliner_recycle.recycle_blocks_tx_data (Conn.db conn) [ target ] ~now_ms:(Time.epoch_ms 1L) ())))
+        [ confirmed; server ];
+      check "the legacy client purges the expired block locally" (Outliner_recycle.gc confirmed ());
+      check "the server still has a target for the edit"
+        (ent_by_block_uuid (Conn.db confirmed) uuid = None
+         && Option.is_some (ent_by_block_uuid (Conn.db server) uuid));
+      let remote = Db_sync_checksum.recompute_checksum (Conn.db server) in
+      Sync_client.reconcile_local_checksum test_repo confirmed;
+      check "the stored local digest describes the purged graph"
+        (Sync_client_op.get_local_checksum test_repo <> Some remote);
+      await_unit (Sync_handle_message.handle_message_effect test_repo client
+        (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 0; "checksum", Wire.String remote ]));
+      await_task !(client.send_queue);
+      check "an equal cursor with a different graph keeps the old outbox"
+        (Sync_client_op.get_pending_local_tx_ids test_repo () = queued);
+      check "no upload is prepared on the divergent base" (!sent = []))
+
+let test_sync_start_ignores_a_remote_graph_with_the_same_name () =
+  preserve_state (fun () ->
+      let conn, ops, _, _, _, _ = setup_parent_child () in
+      let unrelated_id = fresh_uuid () in
+      raw_transact_string conn
+        [ wire_map [ "db/ident", kw "logseq.kv/graph-remote?"; "kv/value", Wire.Bool true ] ];
+      with_datascript_conns conn (Some ops) (fun () ->
+          Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+          Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+          Sync_deps.fetch_json := Some
+            (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+               Db_worker_effect.pure (wire_map [ "graphs", Wire.Array
+                 [ wire_map [ "graph-id", Wire.String unrelated_id
+                            ; "graph-name", Wire.String (Sync_upload.strip_db_version_prefix test_repo) ] ] ]));
+          check "the local graph has a seeded cursor and no cloud identity"
+            (Sync_client_op.get_local_tx test_repo = Some 0 && Sync_util.get_graph_id test_repo = None);
+          check "RTC stays unbound when the only match is the graph name"
+            (await_task (Sync_client.resolve_start_graph_id test_repo) = None)))
+
+let with_cloud_bootstrap_repo f =
+  preserve_state (fun () ->
+      let original_dir = Sys.getenv "LOGSEQ_WORKER_DB_DIR" in
+      let directory = Filename.temp_file "logseq-cloud-bootstrap-" "" in
+      Sys.remove directory;
+      Unix.mkdir directory 0o700;
+      Unix.putenv "LOGSEQ_WORKER_DB_DIR" directory;
+      let rec remove_tree path =
+        if Sys.is_directory path then begin
+          Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+          Unix.rmdir path
+        end else Sys.remove path
+      in
+      let repo = "logseq_db_cloud-bootstrap-" ^ fresh_uuid () in
+      Fun.protect (fun () -> f repo) ~finally:(fun () ->
+          Endpoint_lifecycle.close_db_aux repo;
+          Unix.putenv "LOGSEQ_WORKER_DB_DIR" original_dir;
+          remove_tree directory))
+
+let open_cloud_bootstrap_repo ?before_restore repo opts =
+  let before_restore = Option.map (fun inject db -> inject db; None) before_restore in
+  Endpoint_lifecycle.create_or_open_db ?before_restore
+    [ Wire.String repo; Wire.kw_map (("close-other-db?", Wire.Bool false) :: opts) ]
+
+let with_open_cloud_bootstrap_repo ?before_restore repo opts f =
+  ignore (await_task (open_cloud_bootstrap_repo ?before_restore repo opts));
+  Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
+    ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
+
+let test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let page = fresh_uuid () in
+      let graph_id = fresh_uuid () in
+      let old_title = "Journal before schema upgrade" in
+      let title db =
+        Option.bind (ent_by_block_uuid db page) (fun e -> Ldb.string_value e "block/title") in
+      let confirmed_db () = Conn.db (Option.get (Sync_state.server_conn repo)) in
+      let day = 20241216 in
+      let checksum, repaired_title =
+        with_open_cloud_bootstrap_repo repo [] (fun conn ->
+            page_create conn old_title ~uuid:page ();
+            let page_ref = Wire.Array [ kw "block/uuid"; Wire.Uuid page ] in
+            let ident key = Wire.Array [ kw "db/ident"; kw key ] in
+            ignore (Db_transact.transact conn
+                      [ db_add page_ref "block/journal-day" (Wire.Int day)
+                      ; db_add page_ref "block/tags" (ident "logseq.class/Journal")
+                      ; db_add (ident "logseq.kv/schema-version") "kv/value"
+                          (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 37 ]) ]
+                      [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+            Sync_upload.set_graph_sync_metadata repo graph_id e2ee;
+            Sync_client_op.update_graph_uuid repo (Some graph_id);
+            Sync_client_op.update_local_tx repo 1;
+            ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo
+                      (Sync_client_op.get_pending_local_tx_ids repo ()));
+            Sync_client_op.mark_pending_unapply_done repo;
+            let db = Conn.db conn in
+            check "the persisted journal has the old title" (title db = Some old_title);
+            (Db_sync_checksum.recompute_checksum db,
+             Ldb.journal_title_of_day day (Ldb.journal_title_format db)))
+      in
+      let migration_ids = with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "the server cursor remains at the old journal position"
+            (Sync_client_op.get_local_tx repo = Some 1);
+          check "the migration has not changed the confirmed journal title"
+            (title (confirmed_db ()) = Some old_title);
+          check "the checksum still covers the old journal position"
+            (Sync_client_op.get_local_checksum repo = Some checksum);
+          check "the local journal already shows the repaired title"
+            (title (Conn.db display) = Some repaired_title);
+          let ids = Sync_client_op.get_pending_local_tx_ids repo () in
+          check "the migration is queued for upload" (ids <> []);
+          ids)
+      in
+      with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "reopening still leaves the confirmed journal intact"
+            (title (confirmed_db ()) = Some old_title);
+          check "reopening replays the migration into the display"
+            (title (Conn.db display) = Some repaired_title);
+          check "reopening does not enqueue another migration"
+            (Sync_client_op.get_pending_local_tx_ids repo () = migration_ids);
+          let uploads, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo (Some display)
+              (Sync_client_op.get_pending_tx_rows repo ()) in
+          check "all migration entries can be uploaded"
+            (dropped = [] && List.map (str_field "tx-id") uploads = migration_ids);
+          let rows = List.mapi (fun index entry ->
+              Cljs_map.assoc entry "t" (Wire.Int (index + 2))) uploads in
+          let last = 1 + List.length rows in
+          let client = mk_client ~repo ~graph_id:(Some graph_id) () in
+          let journal = Sync_replay.journal_target repo client ~first:1 ~last in
+          await_unit (Sync_replay.apply_remote_txs ~journal repo client rows);
+          check "the journal acknowledges the pending migration"
+            (Sync_client_op.get_pending_local_tx_ids repo () = []);
+          check "the cursor advances to the confirmed migration"
+            (Sync_client_op.get_local_tx repo = Some last);
+          check "the confirmed checksum describes the migrated graph"
+            (Sync_client_op.get_local_checksum repo =
+             Some (Db_sync_checksum.recompute_checksum (confirmed_db ()))));
+      with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "the acknowledged title survives reopen"
+            (title (confirmed_db ()) = Some repaired_title
+             && title (Conn.db display) = Some repaired_title);
+          check "the acknowledged migration remains settled"
+            (Sync_client_op.get_pending_local_tx_ids repo () = [])))
+
+let test_reopen_after_migration_outbox_write_fails () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let graph_id = fresh_uuid () in
+      let heading = "logseq.property/heading" in
+      let heading_is_built_in db =
+        Option.bind (Ldb.ent_of_ref db (Ident heading))
+          (fun e -> Ldb.value e "logseq.property/built-in?") = Some (Bool true)
+      in
+      with_open_cloud_bootstrap_repo repo [] (fun conn ->
+          let ident key = Wire.Array [ kw "db/ident"; kw key ] in
+          raw_transact_string conn
+            [ db_add (ident heading) "logseq.property/built-in?" (Wire.Bool false)
+            ; db_add (ident "logseq.kv/schema-version") "kv/value"
+                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 38 ]) ];
+          Sync_upload.set_graph_sync_metadata repo graph_id false;
+          Sync_client_op.update_graph_uuid repo (Some graph_id);
+          Sync_client_op.update_local_tx repo 1;
+          ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo
+                    (Sync_client_op.get_pending_local_tx_ids repo ()));
+          Sync_client_op.mark_pending_unapply_done repo;
+          check "the old graph needs the built-in property repair"
+            (not (heading_is_built_in (Conn.db conn))));
+      let ops () = Sync_client_op.store repo in
+      Sqlite.exec (ops ()) ~bind:[||]
+        ~sql:{|create trigger fail_migration_repair_enqueue before insert on client_ops
+               when new.kind = 'tx' and new.outliner_op = 'db-migrate'
+                 and exists (select 1 from client_ops where outliner_op = 'db-migrate')
+               begin select raise(abort, 'injected migration repair failure'); end|};
+      let observed_uploads = ref [] in
+      Sync_apply.flush_pending_fn := (fun repo _ ->
+          observed_uploads := List.length (Sync_client_op.get_pending_local_tx_ids repo ()) :: !observed_uploads;
+          Db_worker_effect.pure ());
+      let start_client () =
+        Sync_state.db_sync_client := Some (mk_client ~repo ~graph_id:(Some graph_id) ()) in
+      start_client ();
+      let error = await_error (open_cloud_bootstrap_repo repo []) in
+      check "opening fails at the second migration outbox write"
+        (Regexp.test (Regexp.compile "insert into client_ops.*CONSTRAINT") (Printexc.to_string error));
+      check "the failed write leaves no partial migration in the outbox"
+        (Sync_client_op.get_pending_local_tx_ids repo () = []);
+      check "the active client cannot upload part of the migration"
+        (!observed_uploads = []);
+      Sqlite.exec (ops ()) ~sql:"drop trigger fail_migration_repair_enqueue" ~bind:[||];
+      start_client ();
+      with_open_cloud_bootstrap_repo repo [] (fun display ->
+          check "reopening repairs the built-in property"
+            (heading_is_built_in (Conn.db display));
+          let confirmed = Conn.db (Option.get (Sync_state.server_conn repo)) in
+          check "the repair has not modified confirmed state"
+            (not (heading_is_built_in confirmed));
+          check "both migration reports are queued"
+            (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 2);
+          check "uploads only see the complete migration"
+            (!observed_uploads <> [] && List.for_all (( = ) 2) !observed_uploads)))
+
+let test_three_clients_catch_up_to_split_migration ~e2ee () =
+  with_cloud_bootstrap_repo (fun writer ->
+      let interrupted = writer ^ "-interrupted" in
+      let late = writer ^ "-late" in
+      let graph_id = fresh_uuid () in
+      let heading = "logseq.property/heading" in
+      let heading_is_built_in db =
+        Option.bind (Ldb.ent_of_ref db (Ident heading))
+          (fun entity -> Ldb.value entity "logseq.property/built-in?") = Some (Bool true)
+      in
+      let bind repo =
+        Sync_client_op.update_graph_uuid repo (Some graph_id);
+        Sync_client_op.update_local_tx repo 1;
+        Sync_client_op.mark_pending_unapply_done repo
+      in
+      let source = with_open_cloud_bootstrap_repo writer [] (fun conn ->
+          let ident key = Wire.Array [ kw "db/ident"; kw key ] in
+          raw_transact_string conn
+            [ db_add (ident heading) "logseq.property/built-in?" (Wire.Bool false)
+            ; db_add (ident "logseq.kv/schema-version") "kv/value"
+                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 38 ]) ];
+          Sync_upload.set_graph_sync_metadata writer graph_id e2ee;
+          ignore (Sync_apply.mark_pending_txs_false ~rebuild:false writer
+                    (Sync_client_op.get_pending_local_tx_ids writer ()));
+          bind writer;
+          let db = Conn.db conn in
+          Datascript.conn_from_datoms ~schema:(Datascript.schema db)
+            (List.of_seq (Datascript.datoms db Eavt ()))) in
+      let server = Datascript.conn_from_db (Conn.db source) in
+      let apply repo rows =
+        let decoded = List.map (fun row ->
+            Cljs_map.assoc row "tx-data" (read_transit_str (str_field "tx" row))) rows in
+        let client = mk_client ~repo ~graph_id:(Some graph_id) () in
+        let first = Option.get (Sync_client_op.get_local_tx repo) in
+        let journal = Sync_replay.journal_target repo client ~first ~last:(first + List.length rows) in
+        await_unit (Sync_replay.apply_remote_txs ~journal repo client decoded)
+      in
+      let upload position entry =
+        let tx = Option.get (Wire.get "tx-data" entry) in
+        journal_uploaded_entry server position
+          (Cljs_map.assoc entry "tx" (Wire.String (Transit_codec.to_string tx)))
+      in
+      let uploads repo display =
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo (Some display)
+            (Sync_client_op.get_pending_tx_rows repo ()) in
+        check "migration upload preparation keeps all entries" (dropped = []);
+        entries
+      in
+      let with_old_replica repo f =
+        (* Start from the same pre-migration graph without generating a
+           local upgrade before the receiver can consume the journal. *)
+        with_open_cloud_bootstrap_repo repo
+          ~before_restore:(fun sql -> ignore (persist_journal_test_graph sql source))
+          [ "sync-download-graph?", Wire.Bool true ] (fun display ->
+            bind repo;
+            f display)
+      in
+      let version_row = with_open_cloud_bootstrap_repo writer [] (fun display ->
+          match uploads writer display with
+          | [ version; repair ] ->
+              let row = upload 2 version in
+              apply writer [ row ];
+              check "the version receipt leaves the repair queued"
+                (Sync_client_op.get_pending_local_tx_ids writer () = [ str_field "tx-id" repair ]);
+              row
+          | _ -> Alcotest.fail "expected a version entry and a separate built-in repair") in
+      with_old_replica interrupted (fun display ->
+          apply interrupted [ version_row ];
+          check "the first receiver has the version but still awaits the repair"
+            (Sync_client_op.get_local_tx interrupted = Some 2
+             && not (heading_is_built_in (Conn.db display))));
+      let check_complete repo display =
+        check "the replica reaches the complete journal prefix"
+          (Sync_client_op.get_local_tx repo = Some 3);
+        check "the server commits the property repair"
+          (heading_is_built_in (Conn.db server));
+        let confirmed = Conn.db (Option.get (Sync_state.server_conn repo)) in
+        check "the replica applies the repair to confirmed state"
+          (heading_is_built_in confirmed);
+        check "the replica displays the repaired property"
+          (heading_is_built_in (Conn.db display));
+        check "the replica agrees with the server checksum"
+          (Sync_client_op.get_local_checksum repo =
+           Some (Db_sync_checksum.recompute_checksum (Conn.db server)));
+        check "the migration has no remaining local operations"
+          (Sync_client_op.get_pending_local_tx_ids repo () = [])
+      in
+      with_old_replica late (fun late_display ->
+          let repair_row = with_open_cloud_bootstrap_repo writer [] (fun display ->
+              match uploads writer display with
+              | [ repair ] ->
+                  check "the sender replays the repair before it resumes uploading"
+                    (heading_is_built_in (Conn.db display));
+                  let row = upload 3 repair in
+                  apply writer [ row ];
+                  check_complete writer display;
+                  row
+              | _ -> Alcotest.fail "expected exactly the original repair after reopening") in
+          with_open_cloud_bootstrap_repo interrupted [] (fun display ->
+              check "reopening at the version prefix does not enqueue a duplicate migration"
+                (Sync_client_op.get_pending_local_tx_ids interrupted () = []);
+              apply interrupted [ repair_row ];
+              check_complete interrupted display);
+          apply late [ version_row; repair_row ];
+          check_complete late late_display))
+
+let test_reopen_a_new_cloud_graph_with_a_pending_bootstrap () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let with_open opts f = with_open_cloud_bootstrap_repo repo opts f in
+      let page_id = fresh_uuid () in
+      let pending = with_open [ "creating-remote-graph?", Wire.Bool true ] (fun display ->
+          check "the pending outbox contains the graph bootstrap"
+            (Sync_client_op.get_pending_local_tx_ids repo () <> []);
+          page_create display "Offline page in a new cloud graph" ~uuid:page_id ();
+          let pending = Sync_client_op.get_pending_local_tx_ids repo () in
+          check "the bootstrap and the page are queued" (List.length pending >= 2);
+          pending)
+      in
+      with_open [] (fun display ->
+          let reopened_ids = Sync_client_op.get_pending_local_tx_ids repo () in
+          check "reopen keeps the original bootstrap and the offline page queued"
+            (List.for_all (fun id -> List.mem id reopened_ids) pending);
+          check "a current bootstrap does not queue the legacy repair ahead of its own schema"
+            (not (List.mem Endpoint_lifecycle.built_in_sync_repair_tx_id reopened_ids));
+          check "the offline page is visible after reopening"
+            (Option.is_some (ent_by_block_uuid (Conn.db display) page_id))))
+
+let test_reopen_after_bootstrap_enqueue_fails () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let open_ops () = Sync_client_op.store repo in
+      Sqlite.exec (open_ops ()) ~bind:[||]
+        ~sql:{|create trigger fail_bootstrap_enqueue before insert on client_ops
+               when new.kind = 'tx' begin select raise(abort, 'injected bootstrap failure'); end|};
+      let error = await_error (open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool true ]) in
+      check ("the first open fails at the bootstrap outbox write (" ^ Printexc.to_string error ^ ")")
+        (Regexp.test (Regexp.compile "insert into client_ops.*CONSTRAINT") (Printexc.to_string error));
+      check "the failed write did not enqueue the bootstrap"
+        (Sync_client_op.get_pending_local_tx_ids repo () = []);
+      Sqlite.exec (open_ops ()) ~sql:"drop trigger fail_bootstrap_enqueue" ~bind:[||];
+      with_open_cloud_bootstrap_repo repo [] (fun _ ->
+          check "reopening a seeded graph recovers exactly one bootstrap transaction"
+            (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 1)))
+
+let test_reopen_after_bootstrap_intent_clear_fails () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let before_restore db =
+        Sync_journal_store.create_bootstrap_outbox_table db;
+        Sqlite.exec db ~bind:[||]
+          ~sql:{|create trigger fail_bootstrap_clear before delete on sync_bootstrap_outbox
+                 begin select raise(abort, 'injected bootstrap clear failure'); end|}
+      in
+      let error = await_error
+          (open_cloud_bootstrap_repo ~before_restore repo [ "creating-remote-graph?", Wire.Bool true ]) in
+      check ("the first open fails clearing the graph-side intent (" ^ Printexc.to_string error ^ ")")
+        (Regexp.test (Regexp.compile "delete from sync_bootstrap_outbox.*CONSTRAINT") (Printexc.to_string error));
+      let queued = Sync_client_op.get_pending_local_tx_ids repo () in
+      check "the outbox committed exactly one row before clearing the intent" (List.length queued = 1);
+      let graph = Sqlite.open_db ~path:(Endpoint_lifecycle.db_path repo) in
+      Fun.protect ~finally:(fun () -> Sqlite.close graph) (fun () ->
+          check "the intent records the same transaction ID as the outbox"
+            (Option.map (fun (intent : Sync_journal_store.bootstrap_outbox) -> intent.tx_id)
+               (Sync_journal_store.pending_bootstrap_outbox graph) = List.nth_opt queued 0);
+          Sqlite.exec graph ~sql:"drop trigger fail_bootstrap_clear" ~bind:[||]);
+      with_open_cloud_bootstrap_repo repo [] (fun _ ->
+          check "reopen keeps the original transaction without a duplicate"
+            (Sync_client_op.get_pending_local_tx_ids repo () = queued);
+          let graph = Option.get (Worker_state.sqlite_conn repo) in
+          check "the intent is cleared after recovery"
+            (Sync_journal_store.pending_bootstrap_outbox graph = None)))
+
+let test_bootstrap_seed_and_intent_commit_together () =
+  with_cloud_bootstrap_repo (fun repo ->
+      let before_restore db =
+        Sync_journal_store.create_bootstrap_outbox_table db;
+        Sqlite.exec db ~bind:[||]
+          ~sql:{|create trigger fail_bootstrap_seed before insert on kvs
+                 when exists (select 1 from sync_bootstrap_outbox)
+                 begin select raise(abort, 'injected bootstrap seed failure'); end|}
+      in
+      let error = await_error
+          (open_cloud_bootstrap_repo ~before_restore repo [ "creating-remote-graph?", Wire.Bool true ]) in
+      check ("the first open fails during the graph seed write (" ^ Printexc.to_string error ^ ")")
+        (Regexp.test (Regexp.compile "into kvs.*CONSTRAINT") (Printexc.to_string error));
+      check "the failed graph commit did not enqueue a bootstrap"
+        (Sync_client_op.get_pending_local_tx_ids repo () = []);
+      let graph = Sqlite.open_db ~path:(Endpoint_lifecycle.db_path repo) in
+      Fun.protect ~finally:(fun () -> Sqlite.close graph) (fun () ->
+          check "the seed commit rolled back the graph-side intent"
+            (Sync_journal_store.pending_bootstrap_outbox graph = None);
+          Sqlite.exec graph ~sql:"drop trigger fail_bootstrap_seed" ~bind:[||]);
+      with_open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool true ] (fun _ ->
+          check "retrying graph creation enqueues exactly one bootstrap transaction"
+            (List.length (Sync_client_op.get_pending_local_tx_ids repo ()) = 1)))
+
+let test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      let initial = Sqlite_create_graph.initial_tx_data ~db:(Conn.db source)
+          ~config_content:Templates.config_edn ~creating_remote_graph:true () in
+      ignore (Datascript.transact_conn source initial ~tx_meta:[ "initial-db?", Bool true ]);
+      let page_id = fresh_uuid () in
+      let server_id = ref None and requests = ref 0 in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json := Some
+        (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+           check "empty graph creation uses only the graphs endpoint" (Sync_transport.ends_with url "/graphs");
+           if meth = "GET" then
+             Db_worker_effect.pure (wire_map [ "graphs", Wire.Array
+               (Option.to_list (Option.map (fun id ->
+                    wire_map [ "graph-id", Wire.String id
+                             ; "graph-name", Wire.String (Sync_upload.strip_db_version_prefix test_repo) ])
+                  !server_id)) ])
+           else begin
+             incr requests;
+             let request = Json_codec.parse (Option.get body) in
+             check "an empty cloud graph is created ready for normal journal writes"
+               (Wire.get "graph-ready-for-use?" request = Some (Wire.Bool true));
+             let creation_id = match Wire.get "creation-id" request with
+               | Some (Wire.String id) -> id | _ -> failwith "missing empty graph creation id" in
+             let expected_id = await_task
+               (Sync_upload.graph_id_from_creation ~mode:Sync_client_op.Empty_graph
+                  ~owner:"test-user" ~creation_id) in
+             match !server_id with
+             | None ->
+                 server_id := Some expected_id;
+                 Db_worker_effect.error (Failure "Lost empty cloud graph create response")
+             | Some id ->
+                 check "the retry reserves the same identity" (expected_id = id);
+                 Db_worker_effect.pure (wire_map [ "graph-id", Wire.String id; "graph-e2ee?", Wire.Bool false
+                                                ; "graph-ready-for-use?", Wire.Bool true ])
+           end);
+      let pending = ref [] in
+      let create () = Sync_upload.create_remote_graph test_repo ~graph_e2ee:false ~graph_ready_for_use:true in
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  ignore (await_error (create ()));
+                  check "the server committed the cloud graph before the response was lost" (!requests = 1);
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  page_create display "Offline empty-graph edit" ~uuid:page_id ();
+                  pending := Sync_client_op.get_pending_local_tx_ids test_repo ();
+                  check "the local edit is durable in the outbox" (List.length !pending = 1)));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  if via_reconnect then begin
+                    let graph_id = Option.get !server_id in
+                    check "RTC resolves the persisted empty graph reservation"
+                      (await_task (Sync_client.resolve_start_graph_id test_repo) = !server_id);
+                    check "RTC recovers the empty graph before opening a socket"
+                      (await_task (Sync_upload.resume_graph_setup test_repo ~graph_id ~is_current:(fun () -> true)))
+                  end else
+                    check "an explicit create retry confirms the reserved graph"
+                      (Wire.get "graph-id" (await_task (create ())) =
+                       Option.map (fun id -> Wire.String id) !server_id);
+                  check "the original remote graph is adopted"
+                    (Sync_util.get_graph_id test_repo = !server_id && !requests = 2);
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  check "reattachment preserves the queued edit"
+                    (Sync_client_op.get_pending_local_tx_ids test_repo () = !pending
+                     && Option.is_some (ent_by_block_uuid (Conn.db display) page_id));
+                  check "the new journal starts at zero"
+                    (Sync_client_op.get_local_tx test_repo = Some 0)))))
+
+let test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      let uuid = ent_block_uuid parent in
+      let remote = ref None in
+      let create_count = ref 0 in
+      let owner = ref snapshot_test_token in
+      let base = "https://sync.example.test" in
+      Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+      Sync_util.auth_token_fn := (fun () -> Some !owner);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json :=
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+            if Sync_transport.ends_with url "/graphs" then
+              if meth = "GET" then
+                Db_worker_effect.pure (wire_map [ "graphs", Wire.Array (Option.to_list !remote) ])
+              else begin
+                incr create_count;
+                let graph_id, response = snapshot_test_create_response body in
+                match !remote with
+                | None ->
+                    remote := Some response;
+                    Db_worker_effect.error (Failure "Lost graph creation response")
+                | Some graph ->
+                    check "create is retried with the original identity"
+                      (Some (Wire.String graph_id) = Wire.get "graph-id" graph);
+                    Db_worker_effect.pure graph
+              end
+            else begin
+              let graph_id =
+                match Wire.get "graph-id" (Option.get !remote) with
+                | Some (Wire.String id) -> id | _ -> failwith "missing reserved graph id" in
+              check "snapshot rows target the reserved graph" (contains_sub url ("/sync/" ^ graph_id));
+              Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
+            end);
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              raw_transact_string conn
+                [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool false ] ];
+              with_datascript_conns conn (Some ops) (fun () ->
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "the remote graph exists even though the response failed" (Option.is_some !remote)));
+          if interrupt_local_attach then
+            reopen (fun sql ops ->
+                let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+                with_datascript_conns conn (Some ops) (fun () ->
+                    Sqlite.exec ops ~bind:[||]
+                      ~sql:{|create trigger interrupt_attach before update on sync_meta
+                             when new.key = 'pending-snapshot-publication'
+                             begin select raise(abort, 'interrupted snapshot attach'); end|};
+                    ignore (await_error (Sync_upload.upload_graph test_repo));
+                    check "the graph identity was written before the interruption"
+                      (Option.is_some (Sync_util.get_graph_id test_repo));
+                    check "upload did not start before the captured outbox committed" (!create_count = 2);
+                    Sqlite.exec ops ~bind:[||] ~sql:"drop trigger interrupt_attach"));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "reconnect resolves the durable reservation before consulting graph names"
+                    (Option.map (fun id -> Wire.String id) (await_task (Sync_client.resolve_start_graph_id test_repo))
+                     = Wire.get "graph-id" (Option.get !remote));
+                  if interrupt_local_attach then
+                    check "reopen waits to split the base until the captured outbox is durable"
+                      (Sync_state.server_conn test_repo = None)
+                  else
+                    check "an unacknowledged creation has not changed the local graph identity"
+                      (Sync_util.get_graph_id test_repo = None);
+                  ignore (Db_transact.transact conn
+                    [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String "Edit after create") ]
+                    [ "outliner-op", Keyword "save-block" ]);
+                  let original_owner = !owner in
+                  let requests_before_resume = !create_count in
+                  owner := "e30.eyJzdWIiOiJvdGhlci11c2VyIn0.sig";
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "a second account never sends the old creation request"
+                    (!create_count = requests_before_resume);
+                  owner := original_owner;
+                  Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String "https://other.example.test" ]);
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "a new server never receives the old creation request"
+                    (!create_count = requests_before_resume);
+                  Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
+                  let result = await_task (Sync_upload.upload_graph test_repo) in
+                  check "upload resumed with only one graph identity"
+                    (!create_count = requests_before_resume + 1
+                     && Wire.get "graph-id" result = Wire.get "graph-id" (Option.get !remote));
+                  let base_conn = Option.get (Sync_state.confirmed_conn test_repo) in
+                  check "the resumed snapshot includes edits made before the next capture"
+                    (Option.bind (ent_by_block_uuid (Conn.db base_conn) uuid)
+                       (fun entity -> Ldb.string_value entity "block/title") = Some "Edit after create")))))
+
+let test_reopen_during_snapshot_staging ~via_reconnect () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      let uuid = ent_block_uuid parent in
+      let graph_id = ref "" in
+      let created = ref false in
+      let reopened = ref false in
+      let reset_count = ref 0 in
+      let pending_after_capture = ref [] in
+      let edit conn title =
+        ignore (Db_transact.transact conn
+          [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title) ]
+          [ "outliner-op", Keyword "save-block" ])
+      in
+      let title conn =
+        Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+          (fun entity -> Ldb.string_value entity "block/title")
+      in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json :=
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+            if Sync_transport.ends_with url "/graphs" then
+              if meth = "GET" then
+                Db_worker_effect.pure (wire_map [ "graphs", Wire.Array [] ])
+              else begin
+                check "the retry does not create a second remote graph" (not !created);
+                created := true;
+                let id, graph = snapshot_test_create_response body in
+                graph_id := id;
+                Db_worker_effect.pure graph
+              end
+            else if meth = "POST" then begin
+              check "requests target the original graph" (contains_sub url ("/sync/" ^ !graph_id));
+              if contains_sub url "reset=true" then incr reset_count;
+              if not !reopened then begin
+                check "the first request stages rows before publication" (contains_sub url "finished=false");
+                let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+                edit (Option.get (Worker_state.datascript_conn test_repo)) "Edited during staging";
+                pending_after_capture := List.filter (fun id -> not (List.mem id pending))
+                  (Sync_client_op.get_pending_local_tx_ids test_repo ());
+                Db_worker_effect.error (Failure "Network lost during snapshot staging")
+              end else
+                Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
+            end else Db_worker_effect.error (Failure "No receipt has been published"));
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              raw_transact_string conn
+                [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool false ] ];
+              with_datascript_conns conn (Some ops) (fun () ->
+                  edit conn "Initial snapshot edit";
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "the graph was created and its first batch was attempted"
+                    (!created && !reset_count = 1 && List.length !pending_after_capture = 1)));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  reopened := true;
+                  if via_reconnect then begin
+                    Sqlite.exec ops ~sql:"delete from sync_meta where key = 'local-tx'" ~bind:[||];
+                    check "the snapshot marker makes reconnect eligible without a journal cursor"
+                      (Sync_client.client_op_ready test_repo);
+                    check "reconnect finishes staging and publication"
+                      (await_task (Sync_upload.resume_graph_setup test_repo ~graph_id:!graph_id
+                                     ~is_current:(fun () -> true)))
+                  end else
+                    check "the existing graph is published after reopening"
+                      (Wire.get "graph-id" (await_task (Sync_upload.upload_graph test_repo))
+                       = Some (Wire.String !graph_id));
+                  check "the retry reset the incomplete staging attempt" (!reset_count = 2);
+                  let base = Option.get (Sync_state.confirmed_conn test_repo) in
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  check "the base includes the initial edit"
+                    (title base = Some "Initial snapshot edit");
+                  check "the outbox still displays the edit made during staging"
+                    (title display = Some "Edited during staging"
+                     && Sync_client_op.get_pending_local_tx_ids test_repo () = !pending_after_capture)))))
+
+let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      let uuid = ent_block_uuid parent in
+      let graph_id = ref "" in
+      let receipt_query = ref None in
+      let final_url = ref None in
+      let staged_rows = ref false in
+      let captured_tx_ids = ref [] in
+      let late_tx_ids = ref [] in
+      let reopened = ref false in
+      let resumed_requests = ref [] in
+      let save_title conn title =
+        ignore (Db_transact.transact conn
+          [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title) ]
+          [ "outliner-op", Keyword "save-block" ])
+      in
+      let title conn =
+        Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+          (fun entity -> Ldb.string_value entity "block/title")
+      in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json :=
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+            if !reopened then resumed_requests := meth :: !resumed_requests;
+            if Sync_transport.ends_with url "/graphs" then
+              Db_worker_effect.pure
+                (if meth = "GET" then wire_map [ "graphs", Wire.Array [] ]
+                 else
+                   let id, graph = snapshot_test_create_response body in
+                   graph_id := id;
+                   graph)
+            else if meth = "POST" && contains_sub url "finished=true" then begin
+              if !reopened then begin
+                check "retry uses the original publication URL" (!final_url = Some url);
+                check "retry has no snapshot data to import"
+                  (!staged_rows
+                   && body = Some (Sync_upload.frame_bytes (Sync_upload.encode_snapshot_rows [])));
+                Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 0 ])
+              end else if !final_url = None then begin
+                final_url := Some url;
+                receipt_query := List.find_opt (String.starts_with ~prefix:"receipt=")
+                  (String.split_on_char '&' url);
+                let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+                let display = Option.get (Worker_state.datascript_conn test_repo) in
+                save_title display "Edited after capture";
+                late_tx_ids := List.filter (fun id -> not (List.mem id pending))
+                  (Sync_client_op.get_pending_local_tx_ids test_repo ());
+                Db_worker_effect.error (Failure "Final upload or response lost")
+              end else Db_worker_effect.error (Failure "Client is still offline")
+            end else if meth = "POST" && contains_sub url "finished=false" then begin
+              check "data request carries snapshot rows"
+                (Option.fold ~none:false ~some:(fun data -> String.length data > 6) body);
+              staged_rows := true;
+              Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
+            end else if !reopened then begin
+              let query = Option.get !receipt_query in
+              check "restart checks the receipt from the final POST"
+                (meth = "GET" && Sync_transport.ends_with url query);
+              if final_reaches_server then Db_worker_effect.pure
+                (wire_map [ "receipt", Wire.String (String.sub query 8 (String.length query - 8)) ])
+              else Db_worker_effect.error (Failure "The server has not published this receipt")
+            end else Db_worker_effect.error (Failure "Client went offline"));
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              raw_transact_string conn
+                [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"
+                           ; "kv/value", Wire.Bool false ] ];
+              with_datascript_conns conn (Some ops) (fun () ->
+                  save_title conn "Captured by snapshot";
+                  captured_tx_ids := Sync_client_op.get_pending_local_tx_ids test_repo ();
+                  check "the snapshot contains a pending local edit"
+                    (List.length !captured_tx_ids = 1);
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "a local edit followed the capture" (List.length !late_tx_ids = 1)));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let confirmed = Option.get (Sync_state.server_conn test_repo) in
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  check "reopen keeps the edit already in the published base"
+                    (title confirmed = Some "Captured by snapshot");
+                  check "reopen still projects the later edit"
+                    (title display = Some "Edited after capture");
+                  let resume () = await_task
+                    (Sync_upload.resume_graph_setup test_repo ~graph_id:!graph_id
+                       ~is_current:(fun () -> true)) in
+                  check "an unavailable receipt keeps the upload unresolved" (not (resume ()));
+                  let pending = Option.get (Sync_client_op.snapshot_publication test_repo) in
+                  let receipt = match pending.phase with
+                    | Finalizing final -> final.receipt
+                    | Creating _ | Staging _ -> failwith "snapshot did not reach finalization" in
+                  check "an unconfirmed snapshot has no published journal generation"
+                    (Sync_client_op.journal_generation test_repo <> receipt);
+                  check "captured edit stays in local history while the receipt is unknown"
+                    (Sync_client_op.get_local_tx_entry test_repo (List.hd !captured_tx_ids) <> None);
+                  reopened := true;
+                  check "reopen resolves publication" (resume ());
+                  Alcotest.(check (list string)) "recovery finalizes in one request"
+                    [ "POST" ] (List.rev !resumed_requests);
+                  check "only the post-capture edit is still pending"
+                    (Sync_client_op.get_pending_local_tx_ids test_repo () = !late_tx_ids);
+                  check "confirmed cursor starts at the durable published snapshot"
+                    (Sync_client_op.get_local_tx test_repo = Some 0
+                     && Sync_journal_store.checkpoint sql ~graph_id:!graph_id
+                          ~generation:(Sync_client_op.journal_generation test_repo) = Some 0);
+                  check "confirming the snapshot preserves the later local edit"
+                    (title display = Some "Edited after capture");
+                  check "the confirmed receipt is no longer pending"
+                    (Sync_client_op.snapshot_publication test_repo = None)))))
+
+type journal_commit_fault = Graph_checkpoint | Outbox | Processed_cursor
+
+let test_recycle_expiration_keeps_remote_restore_replayable () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      let parent_uuid = ent_block_uuid parent in
+      ignore (Db_tx.transact source
+        (Outliner_recycle.recycle_blocks_tx_data (Conn.db source) [ child ]
+           ~now_ms:(Time.epoch_ms 1L) ()));
+      let authoritative = Datascript.conn_from_db (Conn.db source) in
+      let recycled = Option.get (ent_by_block_uuid (Conn.db authoritative) uuid) in
+      let restored = Db_tx.transact authoritative
+        (Outliner_recycle.restore_tx_data (Conn.db authoritative) recycled) in
+      let expected = Db_sync_checksum.recompute_checksum restored.db_after in
+      let items = Sync_apply.normalize_tx_data restored.db_after restored.db_before restored.tx_data in
+      let row = wire_map
+        [ "t", Wire.Int 1
+        ; "outliner-op", Wire.String "restore-recycled"
+        ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ] in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  Endpoint_transaction.maybe_run_recycle_gc test_repo;
+                  let _, roots = Render_resource.render_recycle_roots (Conn.db conn) []
+                    { Render_resource.repo = Some test_repo } in
+                  check "expired items are hidden from the recycle list" (roots = Wire.Array [])));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let client = mk_client () in
+                  pull_journal client 1 [ row ];
+                  await_task !(client.send_queue);
+                  check "the journal accepted the restore after reopening"
+                    (Sync_client_op.get_local_tx test_repo = Some 1);
+                  let db = Conn.db conn in
+                  let live = Option.get (ent_by_block_uuid db uuid) in
+                  check "the restored block is back under its original parent"
+                    (Option.map ent_block_uuid (Ldb.ref_ent live "block/parent") = Some parent_uuid);
+                  check "the checkpoint covers the restored graph"
+                    (Sync_journal_store.checkpoint sql ~graph_id:"graph-1"
+                       ~generation:(Sync_client_op.journal_generation test_repo) = Some 1);
+                  check "both replicas have the same checksum after restore"
+                    (Db_sync_checksum.recompute_checksum db = expected
+                     && Sync_client_op.get_local_checksum test_repo = Some expected)))))
+
+let test_expired_recycled_page_is_not_reopened_by_name () =
+  preserve_state (fun () ->
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let page = Option.get (Ldb.ref_ent parent "block/page") in
+      let uuid = ent_block_uuid page in
+      let title = "Archived project notes" in
+      ignore (Db_tx.transact source
+        [ Add (Entity_id page.id, "block/title", String title)
+        ; Add (Entity_id page.id, "block/name", String (Ldb.page_name_sanity_lc title)) ]);
+      let nested_title = title ^ "/Index" in
+      let _, nested_uuid = Outliner_page.create_bang source nested_title
+        ~opts:(fun () -> Outliner_page.create (Conn.db source) nested_title ~split_namespace:true ()) () in
+      let nested_uuid = Option.get nested_uuid in
+      let page = Option.get (ent_by_block_uuid (Conn.db source) uuid) in
+      ignore (Db_tx.transact source
+        (Outliner_recycle.recycle_page_tx_data (Conn.db source) page
+           ~now_ms:(Time.epoch_ms 1L) ()));
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql _ -> ignore (persist_journal_test_graph sql source));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "the retained page is absent from name lookup before creation"
+                    (Ldb.get_page (Conn.db conn) (String title) = None);
+                  let create_page ?(split_namespace = false) title =
+                    ignore (apply_ops conn
+                      [ Wire.Array [ kw "create-page";
+                                     Wire.Array [ Wire.String title;
+                                         wire_map [ "split-namespace?", Wire.Bool split_namespace ] ] ] ]
+                      local_tx_meta)
+                  in
+                  create_page title;
+                  let db = Conn.db conn in
+                  let old = Option.get (ent_by_block_uuid db uuid) in
+                  check "creating a page by name leaves the expired page recycled"
+                    (Ldb.recycled old);
+                  let visible = Option.get (Ldb.get_page db (String title)) in
+                  let new_uuid = ent_block_uuid visible in
+                  check "the name resolves to a new live page"
+                    (new_uuid <> uuid && not (Ldb.recycled visible));
+                  check "exact title lookup also finds the new page"
+                    (Option.map ent_block_uuid (Ldb.get_case_page db (String title)) = Some new_uuid);
+                  check "the new page does not inherit the recycled page's blocks"
+                    (Seq.is_empty (datoms db Avet ~a:"block/page" ~v:(Ref visible.id) ()));
+                  create_page title;
+                  let db = Conn.db conn in
+                  check "opening the same title again reuses the live page"
+                    (Option.map ent_block_uuid (Ldb.get_page db (String title)) = Some new_uuid
+                     && List.length (Ldb.pages_by_name db title) = 2);
+                  create_page ~split_namespace:true nested_title;
+                  let db = Conn.db conn in
+                  let old_nested = Option.get (ent_by_block_uuid db nested_uuid) in
+                  check "creating a namespace page leaves the old child in the expired tree"
+                    (Option.map ent_block_uuid (Ldb.ref_ent old_nested "block/parent") = Some uuid);
+                  let nested = Option.get (Ldb.get_page db (String nested_title)) in
+                  check "the new namespace path has a fresh child under the new page"
+                    (ent_block_uuid nested <> nested_uuid
+                     && Option.map ent_block_uuid (Ldb.ref_ent nested "block/parent") = Some new_uuid)))))
+
+let test_reopen_journal_at_commit_boundary fault () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      let child_ref = block_uuid_lookup (Wire.Uuid uuid) in
+      let parent_uuid = ent_block_uuid parent in
+      let parent_ref = block_uuid_lookup (Wire.Uuid parent_uuid) in
+      let title_update = db_add child_ref "block/title" (Wire.String "Before hard delete") in
+      let tx_id = fresh_uuid () in
+      let journal ?tx_id t items =
+        wire_map ([ "t", Wire.Int t
+                  ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]
+                  @ (match tx_id with Some id -> [ "tx-id", Wire.String id ] | None -> []))
+      in
+      let rows =
+        [ journal ~tx_id 1 [ title_update ]
+        ; journal 2 [ Wire.Array [ kw "db/retractEntity"; child_ref ] ] ]
+      in
+      let graph_committed = fault <> Graph_checkpoint in
+      let get_checkpoint sql =
+        Sync_journal_store.checkpoint sql ~graph_id:"graph-1"
+          ~generation:(Sync_client_op.journal_generation test_repo)
+      in
+      let deliver t rows =
+        let client = mk_client () in
+        pull_journal client t rows;
+        await_task !(client.send_queue)
+      in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  seed_client_op_txs test_repo
+                    [ seed_tx ~created_at:1 ~tx_data_v:(Wire.Array [ title_update ]) tx_id ];
+                  let target, trigger =
+                    match fault with
+                    | Graph_checkpoint -> sql, "insert on sync_journal_checkpoint when new.t > 0"
+                    | Outbox -> ops, "update on client_ops when old.pending = 1 and new.pending = 0"
+                    | Processed_cursor -> ops, "update on sync_meta when new.key = 'local-tx'"
+                  in
+                  Sqlite.exec target ~bind:[||]
+                    ~sql:("create trigger interrupt_commit before " ^ trigger
+                          ^ " begin select raise(abort, 'interrupted journal'); end");
+                  deliver 2 rows;
+                  check "processed cursor is behind the response"
+                    (Sync_client_op.get_local_tx test_repo = Some 0);
+                  check "graph and graph checkpoint committed together"
+                    (get_checkpoint sql = Some (if graph_committed then 2 else 0))));
+          with_dbs (fun sql ops ->
+              let target = if fault = Graph_checkpoint then sql else ops in
+              Sqlite.exec target ~sql:"drop trigger interrupt_commit" ~bind:[||];
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "disk graph matches the checkpoint"
+                    ((ent_by_block_uuid (Conn.db conn) uuid = None) = graph_committed);
+                  check "outbox reflects whether retirement reached disk"
+                    ((Sync_apply.pending_tx_rows test_repo () = []) = (fault = Processed_cursor));
+                  deliver 2 [ List.nth rows 1 ];
+                  check "checkpoint still requires the whole journal for confirmation"
+                    (Sync_client_op.get_local_tx test_repo = Some 0);
+                  if graph_committed then begin
+                    let client = mk_client () in
+                    pull_journal ~head:4 client 1 [ List.hd rows ];
+                    await_task !(client.send_queue);
+                    check "recovery can process a page before its graph checkpoint"
+                      (Sync_client_op.get_local_tx test_repo = Some 1 && get_checkpoint sql = Some 2);
+                    check "recovery does not replay the already covered page"
+                      (ent_by_block_uuid (Conn.db conn) uuid = None)
+                  end;
+                  let tail =
+                    if fault = Processed_cursor then
+                      [ journal 3 [ db_add parent_ref "block/title" (Wire.String "Unapplied suffix") ] ]
+                    else [ journal 3 [] ]
+                  in
+                  deliver 4 (rows @ tail @ [ journal 4 [] ]);
+                  check "recovery advances through the empty journal row"
+                    (Sync_client_op.get_local_tx test_repo = Some 4 && get_checkpoint sql = Some 4);
+                  if fault = Processed_cursor then
+                    check "recovery applies the suffix beyond the graph checkpoint"
+                      (Option.bind (ent_by_block_uuid (Conn.db conn) parent_uuid)
+                         (fun entity -> Ldb.string_value entity "block/title") = Some "Unapplied suffix");
+                  check "recovery preserves the deletion"
+                    (ent_by_block_uuid (Conn.db conn) uuid = None);
+                  check "recovery retires the journaled upload"
+                    (Sync_apply.pending_tx_rows test_repo () = []);
+                  Sync_client_op.reset_local_tx test_repo;
+                  check "reset invalidates the previous journal checkpoint" (get_checkpoint sql = None);
+                  deliver 1
+                    [ journal 1 [ db_add parent_ref "block/title" (Wire.String "New journal") ] ];
+                  check "the new journal can start at one with the same graph ID"
+                    (get_checkpoint sql = Some 1
+                     && Sync_client_op.get_local_tx test_repo = Some 1
+                     && Option.bind (ent_by_block_uuid (Conn.db conn) parent_uuid)
+                          (fun entity -> Ldb.string_value entity "block/title") = Some "New journal")))))
+
+let test_restart_keeps_insert_ancestor_after_remote_delete ~legacy () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let parent_uuid = ent_block_uuid parent
+      and target_uuid = ent_block_uuid child
+      and inserted_uuid = fresh_uuid () in
+      let page_uuid = ent_block_uuid (Option.get (Ldb.ref_ent child "block/page")) in
+      let row =
+        wire_map [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string
+                     (Wire.Array [ tx_retract_entity (block_uuid_lookup (Wire.Uuid target_uuid)) ])) ]
+      in
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let target = Option.get (ent_by_block_uuid (Conn.db display) target_uuid) in
+                  ignore (Outliner_core.insert_blocks_conn display
+                            [ Block_map.of_transit (wire_map
+                                [ "block/uuid", Wire.Uuid inserted_uuid
+                                ; "block/title", Wire.String "Offline insert" ]) ]
+                            (Block_map.of_entity target)
+                            { Outliner_core.default_insert_opts with keep_uuid = true }
+                            Block_map.empty);
+                  if legacy then begin
+                    let pending = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
+                    let ops_without_ancestors =
+                      Lazy.force pending.forward_outliner_ops
+                      |> List.map (fun op ->
+                           match Outliner_op.op_of_entry op with
+                           | Some ("insert-blocks", [ blocks; target; opts ]) ->
+                               Outliner_op_construct.op_entry "insert-blocks"
+                                 [ blocks; target; Cljs_map.dissoc opts Sync_apply.placement_ancestors_key ]
+                           | _ -> op)
+                    in
+                    Sqlite.exec ops
+                      ~sql:"update client_ops set forward_outliner_ops = ? where tx_id = ?"
+                      ~bind:[| Sqlite.Text (Transit_codec.to_string (Wire.Array ops_without_ancestors))
+                             ; Sqlite.Text pending.tx_id |]
+                  end;
+                  let client = mk_client () in
+                  pull_journal client 1 [ row ];
+                  await_task !(client.send_queue);
+                  check "delete is applied while insert is still queued"
+                    (ent_by_block_uuid (Conn.db conn) target_uuid = None
+                     && List.length (Sync_apply.pending_tx_rows test_repo ()) = 1)));
+          reopen (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  check "reopen discards the in-memory deletion ancestry"
+                    (Sync_state.remote_deleted_parent test_repo target_uuid = None);
+                  let entries, dropped, _ =
+                    Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+                      (Sync_apply.pending_tx_rows test_repo ())
+                  in
+                  check "insert is still uploadable after reopen"
+                    (List.length entries = 1 && dropped = []);
+                  List.iter (server_apply_entry conn) entries;
+                  let entity = Option.get (ent_by_block_uuid (Conn.db conn) inserted_uuid) in
+                  let expected = if legacy then page_uuid else parent_uuid in
+                  Alcotest.(check (option string)) "insert uses its surviving placement"
+                    (Some expected) (Option.map ent_block_uuid (Ldb.ref_ent entity "block/parent"));
+                  check "insert keeps the offline text"
+                    (Ldb.string_value entity "block/title" = Some "Offline insert")))))
+
+let test_move_to_deleted_sibling_across_restart ?(relocate = false) ~restart () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      let from_page = fresh_uuid () and to_page = fresh_uuid () and remote_page = fresh_uuid () in
+      let moved = fresh_uuid () and parent = fresh_uuid () and sibling = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "from" :block/uuid #uuid "%s" :block/name "from" :block/title "From"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "to" :block/uuid #uuid "%s" :block/name "to" :block/title "To"
+             :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/name "remote" :block/title "Remote"
+             :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Move me" :block/page "from" :block/parent "from"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent" :block/page "to" :block/parent "to"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Sibling" :block/page "to" :block/parent "parent"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}]|}
+        from_page to_page remote_page moved parent sibling));
+      mark_graph_remote source;
+      let prepare () =
+        let display = Option.get (Worker_state.datascript_conn test_repo) in
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+            (Sync_apply.pending_tx_rows test_repo ()) in
+        check "the move has a valid placement on the destination page"
+          (List.length entries = 1 && dropped = []);
+        let server = Option.get (Sync_state.server_conn test_repo) in
+        List.iter (server_apply_entry server) entries;
+        let current = Option.get (ent_by_block_uuid (Conn.db server) moved) in
+        Alcotest.(check (option string)) "the moved block lands on its intended page"
+          (Some to_page) (Option.map ent_block_uuid (Ldb.ref_ent current "block/page")) in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let ent = fun u -> Option.get (ent_by_block_uuid (Conn.db display) u) in
+                  move_blocks display [ent moved] (ent sibling) true;
+                  check "the ordinary move is queued" (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+                  let client = mk_client () in
+                  let ref_ uuid = block_uuid_lookup (Wire.Uuid uuid) in
+                  let journal t txs = wire_map [ "t", Wire.Int t; "tx",
+                      Wire.String (Transit_codec.to_string (Wire.Array txs)) ] in
+                  if relocate then begin
+                    pull_journal client 1 [ journal 1
+                      [ db_add (ref_ sibling) "block/parent" (ref_ remote_page)
+                      ; db_add (ref_ sibling) "block/page" (ref_ remote_page) ] ];
+                    check "the destination sibling is now on a third page"
+                      (let sibling = Option.get (ent_by_block_uuid (Conn.db conn) sibling) in
+                       Option.map ent_block_uuid (Ldb.ref_ent sibling "block/page") = Some remote_page)
+                  end;
+                  let delete u = tx_retract_entity (block_uuid_lookup (Wire.Uuid u)) in
+                  let t = if relocate then 2 else 1 in
+                  pull_journal client t [ journal t [ delete sibling; delete parent ] ];
+                  check "the accepted deletion removes only the destination parent and sibling"
+                    (ent_by_block_uuid (Conn.db conn) parent = None
+                     && ent_by_block_uuid (Conn.db conn) sibling = None
+                     && Option.is_some (ent_by_block_uuid (Conn.db conn) moved));
+                  if not restart then prepare ()));
+          if restart then
+            with_dbs (fun sql ops ->
+                let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+                with_datascript_conns conn (Some ops) (fun () ->
+                    check "reopen has lost the volatile ancestor map"
+                      (Sync_state.remote_deleted_parent test_repo sibling = None);
+                    prepare ()))))
+
+let test_deleted_sibling_keeps_its_recorded_order () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      let page = fresh_uuid () and left = fresh_uuid () and first = fresh_uuid () in
+      let target = fresh_uuid () and right = fresh_uuid () and second = fresh_uuid () in
+      let child uuid title order = Printf.sprintf
+        {|{:block/uuid #uuid "%s" :block/title %S :block/page "page" :block/parent "page"
+            :block/order %S :block/created-at 1 :block/updated-at 1}|} uuid title order in
+      let page_data = Printf.sprintf
+        {|{:db/id "page" :block/uuid #uuid "%s" :block/name "order" :block/title "Order"
+            :block/created-at 1 :block/updated-at 1}|} page in
+      ignore (Datascript.transact_conn_string source ("[" ^ String.concat " "
+        [ page_data; child left "Left" "a0"; child first "First moved" "a1";
+          child target "Target" "a2"; child right "Right" "a3";
+          child second "Second moved" "a4" ] ^ "]"));
+      mark_graph_remote source;
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let ent id = Option.get (ent_by_block_uuid (Conn.db display) id) in
+                  move_blocks display [ ent first; ent second ] (ent target) true;
+                  let delete = tx_retract_entity (block_uuid_lookup (Wire.Uuid target)) in
+                  pull_journal (mk_client ()) 1 [ wire_map [ "t", Wire.Int 1; "tx",
+                    Wire.String (Transit_codec.to_string (Wire.Array [ delete ])) ] ]));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let pending = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
+                  let receipts = lazy (Sync_client_op.acknowledged_upload_fragments test_repo) in
+                  check "the move resolves after its target disappeared and the replica reopened"
+                    (Sync_replay.rebase_pending_entry receipts test_repo conn pending);
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                    (Some display) (Sync_apply.pending_tx_rows test_repo ()) in
+                  check "the resolved move can upload" (List.length entries = 1 && dropped = []);
+                  List.iter (server_apply_entry conn) entries;
+                  let page = Option.get (ent_by_block_uuid (Conn.db conn) page) in
+                  Alcotest.(check (list string)) "the moved blocks stay between the surviving neighbors"
+                    [ left; first; second; right ] (Ldb.get_children page |> List.map ent_block_uuid)))))
+
+let test_template_after_concurrent_delete ~delete_template () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      ignore (Datascript.transact_conn source
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db source) ~config_content:Templates.config_edn ()));
+      let page = fresh_uuid () and parent = fresh_uuid () and target = fresh_uuid () in
+      let template = fresh_uuid () and child = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "page" :block/title "Page"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent"
+             :block/page "page" :block/parent "page" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Target"
+             :block/page "page" :block/parent "parent" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:db/id "template" :block/uuid #uuid "%s" :block/title "Template"
+             :block/page "page" :block/parent "page" :block/order "a1" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Copied text"
+             :block/page "page" :block/parent "template" :block/order "a0" :block/created-at 1 :block/updated-at 1}]|}
+        page parent target template child));
+      mark_graph_remote source;
+      let copied_uuid = ref "" in
+      let prepare () =
+        let display = Option.get (Worker_state.datascript_conn test_repo) in
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+            (Sync_apply.pending_tx_rows test_repo ()) in
+        check "the applied template remains uploadable" (List.length entries = 1 && dropped = []);
+        let confirmed = Option.get (Sync_state.server_conn test_repo) in
+        List.iter (server_apply_entry confirmed) entries;
+        let block = Option.get (ent_by_block_uuid (Conn.db confirmed) !copied_uuid) in
+        check "the copy retains its UUID, text, and destination page"
+          (Ldb.string_value block "block/title" = Some "Copied text"
+           && Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page);
+        if delete_template then
+          check "the copied block does not reference the deleted template"
+            (Ldb.value block "logseq.property/used-template" = None)
+      in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  ignore (apply_template_simple display template target);
+                  check "the offline apply-template operation is queued"
+                    (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+                  let copied = Option.get (select_offline_inserted display template "Copied text") in
+                  check "the operation creates a distinct block" (ent_block_uuid copied <> child);
+                  copied_uuid := ent_block_uuid copied;
+                  let removed = [ target; parent ] @ if delete_template then [ child; template ] else [] in
+                  pull_journal (mk_client ()) 1 [ wire_map
+                    [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                        (List.map (fun u -> tx_retract_entity (block_uuid_lookup (Wire.Uuid u))) removed))) ] ];
+                  check "journal removes the deleted anchors"
+                    (List.for_all (fun u -> ent_by_block_uuid (Conn.db conn) u = None) removed)));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) prepare)))
+
+let test_cut_asset_paste_after_remote_delete () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      ignore (Datascript.transact_conn source
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db source) ~config_content:Templates.config_edn ()));
+      let page = fresh_uuid () and parent = fresh_uuid () and target = fresh_uuid () in
+      let asset = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "page" :block/title "Page"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent" :block/page "page"
+             :block/parent "page" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "" :block/page "page" :block/parent "parent"
+             :block/order "a0" :block/created-at 1 :block/updated-at 1}]|} page parent target));
+      (* The clipboard retains the asset after the source cut has synced. *)
+      let clipboard = wire_map
+          [ "block/uuid", Wire.Uuid asset; "block/title", Wire.String "Image"
+          ; "block/tags", Wire.Array [ kw "logseq.class/Asset" ]
+          ; "logseq.property.asset/type", Wire.String "png"
+          ; "logseq.property.asset/checksum", Wire.String "asset-checksum"
+          ; "logseq.property.asset/size", Wire.Int 202 ] in
+      mark_graph_remote source;
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  ignore (apply_ops display
+                    [ Outliner_op_construct.op_entry "insert-blocks"
+                        [ Wire.Array [ clipboard ]; Wire.Uuid target
+                        ; wire_map [ "outliner-op", kw "paste"; "keep-uuid?", Wire.Bool true
+                                   ; "sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true ] ] ]
+                    local_tx_meta);
+                  check "local paste restores the asset UUID and removes the placeholder"
+                    (Option.exists Ldb.asset (ent_by_block_uuid (Conn.db display) asset)
+                     && ent_by_block_uuid (Conn.db display) target = None);
+                  check "the paste is queued" (List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+                  let deletes = List.map (fun uuid -> tx_retract_entity (block_uuid_lookup (Wire.Uuid uuid)))
+                      [target; parent] in
+                  pull_journal (mk_client ()) 1 [ wire_map
+                    [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array deletes)) ] ]));
+          with_dbs (fun sql ops ->
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                      (Worker_state.datascript_conn test_repo) (Sync_apply.pending_tx_rows test_repo ()) in
+                  check "the asset paste can upload after reopening" (List.length entries = 1 && dropped = []);
+                  List.iter (server_apply_entry conn) entries;
+                  let db = Conn.db conn in
+                  check "the deleted placeholder stays absent" (ent_by_block_uuid db target = None);
+                  let restored = Option.get (ent_by_block_uuid db asset) in
+                  check "the asset keeps its file metadata and lands on the surviving page"
+                    (Ldb.asset restored
+                     && Ldb.string_value restored "logseq.property.asset/type" = Some "png"
+                     && Ldb.string_value restored "logseq.property.asset/checksum" = Some "asset-checksum"
+                     && Ldb.value restored "logseq.property.asset/size" = Some (Int64 202L)
+                     && Option.map ent_block_uuid (Ldb.ref_ent restored "block/parent") = Some page)))))
+
+let test_replacement_after_remote_delete ?(delete_template = false) ?(paste = false)
+    ?(editor_save = false) ?edit_copy ~restart () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let template, first, child, sibling, target, _, source, _ =
+        setup_rebase_apply_template_repro_state ()
+      in
+      let original_target = Option.get (ent_by_block_uuid (Conn.db source) target) in
+      let original_page = Option.get (Ldb.ref_ent original_target "block/page") in
+      let page = ent_block_uuid original_page in
+      let page_title = Ldb.string_value original_page "block/title" in
+      mark_graph_remote source;
+      let copies = ref [] in
+      let deleted_ref = block_uuid_lookup (Wire.Uuid target) in
+      let edited_title = function
+        | `Plain -> "Edited copy"
+        | `Reference -> "Edited copy " ^ Db_content.page_ref target
+      in
+      let prepare () =
+        let display = Option.get (Worker_state.datascript_conn test_repo) in
+        let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+            (Sync_apply.pending_tx_rows test_repo ()) in
+        let confirmed = Option.get (Sync_state.server_conn test_repo) in
+        (match edit_copy with
+          | Some `Reference ->
+              check "the unresolved edit waits for the create receipt"
+                (List.length entries = 1 && dropped = []);
+              let server = Datascript.conn_from_db (Conn.db confirmed) in
+              let client = mk_client () in
+              let apply_receipt t entry =
+                let uploaded = wire_map
+                    [ "tx-id", Option.get (Wire.get "tx-id" entry)
+                    ; "tx", Wire.String (Transit_codec.to_string (Option.get (Wire.get "tx-data" entry))) ]
+                in
+                pull_journal client t [journal_uploaded_entry server t uploaded]
+              in
+              apply_receipt 2 (List.hd entries);
+              check "the create receipt leaves the dependent edit pending"
+                (Sync_client_op.get_local_tx test_repo = Some 2
+                 && List.length (Sync_apply.pending_tx_rows test_repo ()) = 1);
+              let rebased, dropped, _ =
+                Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+                  (Worker_state.datascript_conn test_repo) (Sync_apply.pending_tx_rows test_repo ())
+              in
+              check "the dependent edit rebases on the confirmed copy"
+                (List.length rebased = 1 && dropped = []);
+              apply_receipt 3 (List.hd rebased);
+              check "both edits have durable receipts"
+                (Sync_client_op.get_local_tx test_repo = Some 3 && Sync_apply.pending_tx_rows test_repo () = []);
+              check "the confirmed copy agrees with the server at the same cursor"
+                (Db_sync_checksum.recompute_checksum (Conn.db confirmed)
+                 = Db_sync_checksum.recompute_checksum (Conn.db server))
+          | _ ->
+              check "the independent copies and any plain edit can upload together"
+                (List.length entries = (if edit_copy = None then 1 else 2) && dropped = []);
+              List.iter (server_apply_entry confirmed) entries);
+        check "the remote deletion of the replaced empty block wins"
+          (ent_by_block_uuid (Conn.db confirmed) target = None);
+        let confirmed_page = Option.get (ent_by_block_uuid (Conn.db confirmed) page) in
+        check "fallback placement preserves the destination page title"
+          (Ldb.string_value confirmed_page "block/title" = page_title);
+        check "only a surviving original source has the replacement text"
+          (count_blocks_by_title confirmed "1" = if delete_template then 0 else 1);
+        List.iter
+          (fun (uuid, title) ->
+             let block = Option.get (ent_by_block_uuid (Conn.db confirmed) uuid) in
+             let expected_title =
+               match title, edit_copy with
+               | "2", Some `Reference -> "Edited copy 1"
+               | "2", Some `Plain -> edited_title `Plain
+               | _ -> title
+             in
+             Alcotest.(check (option string)) "each copy retains its title"
+               (Some expected_title) (Ldb.string_value block "block/title");
+             check "each copy keeps its fallback placement"
+               (Option.map ent_block_uuid (Ldb.ref_ent block "block/parent") = Some page);
+             check "no copy still refers to the deleted block"
+               (not (List.exists (fun ref_ -> ent_block_uuid ref_ = target)
+                       (Ldb.ref_ents block "block/refs"))))
+          !copies
+      in
+      with_journal_files (fun with_dbs ->
+          with_dbs (fun sql ops ->
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  if paste then begin
+                    let copied = Outliner_op.template_children_blocks (Conn.db display) (Wire.Uuid template)
+                      |> List.map Block_map.to_transit in
+                    ignore (apply_ops display
+                      [ Wire.Array [ kw "insert-blocks"; Wire.Array
+                          [ Wire.Array copied; Wire.Uuid target
+                          ; wire_map ["sibling?", Wire.Bool true; "replace-empty-target?", Wire.Bool true] ] ] ]
+                      local_tx_meta)
+                  end else if editor_save then
+                    ignore (apply_ops display
+                      [ Outliner_op_construct.op_entry "save-block"
+                          [ wire_map ["block/uuid", Wire.Uuid target; "block/title", Wire.String ""]
+                          ; wire_map [] ]
+                      ; Outliner_op_construct.op_entry "apply-template"
+                          [ Wire.Uuid template; Wire.Uuid target
+                          ; wire_map ["replace-empty-target?", Wire.Bool true] ] ]
+                      local_tx_meta)
+                  else ignore (apply_template_to_empty_target display template target);
+                  let filled = Option.get (ent_by_block_uuid (Conn.db display) target) in
+                  check "the first copied block fills the existing empty block"
+                    (Ldb.string_value filled "block/title" = Some "1");
+                  let pending = Sync_apply.pending_tx_rows test_repo () in
+                  check "only the replacement is pending" (List.length pending = 1);
+                  let pending = List.hd pending in
+                  if editor_save then
+                    check "the outbox captures the editor save before applying the template"
+                      (List.filter_map (fun op -> Option.map fst (Outliner_op.op_of_entry op))
+                         (Lazy.force pending.forward_outliner_ops) = ["save-block"; "apply-template"]);
+                  let datoms = Sync_apply.tx_items_of pending.tx in
+                  copies :=
+                    Sync_apply.pending_tx_created_uuids datoms
+                    |> Sync_state.SSet.elements
+                    |> List.filter_map (fun uuid ->
+                        Option.bind (ent_by_block_uuid (Conn.db display) uuid) (fun block ->
+                            match Ldb.string_value block "block/title" with
+                            | Some ("2" | "3" as title) -> Some (uuid, title)
+                            | _ -> None));
+                  check "the other two blocks receive new identities" (List.length !copies = 2);
+                  Option.iter (fun edit ->
+                      let uuid, _ = List.find (fun (_, title) -> title = "2") !copies in
+                      let fields = [ "block/uuid", Wire.Uuid uuid; "block/title", Wire.String (edited_title edit) ] in
+                      let fields =
+                        if edit = `Reference then
+                          (* The editor sends the reference's summary with the parsed title. *)
+                          let ref_ = wire_map
+                              [ "db/id", Wire.Int filled.id; "block/uuid", Wire.Uuid target
+                              ; "block/title", Wire.String (Ldb.string_value filled "block/title" |> Option.get) ]
+                          in
+                          ("block/refs", Wire.List [ ref_ ]) :: fields
+                        else fields
+                      in
+                      ignore (apply_ops display
+                        [ Wire.Array [ kw "save-block"; Wire.Array
+                            [ wire_map fields; wire_map [] ] ] ] local_tx_meta);
+                      let rows = Sync_apply.pending_tx_rows test_repo () in
+                      check "the edit is queued after the operation that created its target" (List.length rows = 2);
+                      if edit = `Reference then
+                        check "the edit carries a reference to the original empty block"
+                          (List.exists (fun item ->
+                               Sync_apply.item_nth item 2 = kw "block/refs"
+                               && Sync_apply.item_nth item 3 = deleted_ref)
+                             (Sync_apply.tx_items_of (List.nth rows 1).tx))) edit_copy;
+                  let deletes =
+                    (if delete_template then [ child; first; sibling; template; target ] else [ target ])
+                    |> List.map (fun uuid -> tx_retract_entity (block_uuid_lookup (Wire.Uuid uuid)))
+                  in
+                  pull_journal (mk_client ()) 1 [ wire_map
+                    [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array deletes)) ] ];
+                  check "the confirmed graph applied the remote deletion"
+                    (ent_by_block_uuid (Conn.db conn) target = None);
+                  if not restart then prepare ()));
+          if restart then
+            with_dbs (fun sql ops ->
+                let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+                with_datascript_conns conn (Some ops) prepare)))
+
+let test_logical_outdent_after_remote_parent_move () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source = Db_test_util.create_conn_bare () in
+      ignore (Datascript.transact_conn source
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db source) ~config_content:Templates.config_edn ()));
+      let page = fresh_uuid () and old_parent = fresh_uuid () and new_parent = fresh_uuid () in
+      let parent = fresh_uuid () and item = fresh_uuid () and right = fresh_uuid () in
+      ignore (Datascript.transact_conn_string source (Printf.sprintf
+        {|[{:db/id "page" :block/uuid #uuid "%s" :block/name "page" :block/title "Page"
+             :block/created-at 1 :block/updated-at 1}
+            {:db/id "old" :block/uuid #uuid "%s" :block/title "Old"
+             :block/page "page" :block/parent "page" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "New"
+             :block/page "page" :block/parent "page" :block/order "a1" :block/created-at 1 :block/updated-at 1}
+            {:db/id "parent" :block/uuid #uuid "%s" :block/title "Parent"
+             :block/page "page" :block/parent "old" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Outdent"
+             :block/page "page" :block/parent "parent" :block/order "a0" :block/created-at 1 :block/updated-at 1}
+            {:block/uuid #uuid "%s" :block/title "Right"
+             :block/page "page" :block/parent "parent" :block/order "a1" :block/created-at 1 :block/updated-at 1}]|}
+        page old_parent new_parent parent item right));
+      mark_graph_remote source;
+      let lookup u = block_uuid_lookup (Wire.Uuid u) in
+      let parent_of conn u =
+        let block = Option.get (ent_by_block_uuid (Conn.db conn) u) in
+        Option.map ent_block_uuid (Ldb.ref_ent block "block/parent")
+      in
+      with_datascript_conns source (Some (new_client_ops_db ())) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          ignore (apply_ops display
+            [ Wire.Array [ kw "indent-outdent-blocks"
+                ; Wire.Array [ Wire.Array [ Wire.Uuid item ]; Wire.Bool false
+                             ; wire_map [ "logical-outdenting?", Wire.Bool true ] ] ] ] local_tx_meta);
+          check "logical outdent moves only the selected block"
+            (parent_of display item = Some old_parent && parent_of display right = Some parent);
+          pull_journal (mk_client ()) 1 [ wire_map
+            [ "t", Wire.Int 1; "tx", Wire.String (Transit_codec.to_string (Wire.Array
+                [ db_add (lookup parent) "block/parent" (lookup new_parent)
+                ; tx_retract_entity (lookup old_parent) ])) ] ];
+          check "the confirmed parent moved before its old parent was deleted"
+            (parent_of source parent = Some new_parent && ent_by_block_uuid (Conn.db source) old_parent = None);
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let entries, dropped, _ = Sync_apply.prepare_upload_tx_entries ~repo:test_repo (Some display)
+              (Sync_apply.pending_tx_rows test_repo ()) in
+          check "the outdent can be rebased" (List.length entries = 1 && dropped = []);
+          List.iter (server_apply_entry source) entries;
+          check "rebased logical outdent leaves the unselected sibling in place"
+            (parent_of source item = Some new_parent && parent_of source right = Some parent)))
+
+let test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix ~legacy_checkpoint () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, _, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      let e = block_uuid_lookup (Wire.Uuid uuid) in
+      let row t items =
+        wire_map [ "t", Wire.Int t
+                 ; "tx", Wire.String (Transit_codec.to_string (Wire.Array items)) ]
+      in
+      let before_delete = row 1 [ db_add e "block/title" (Wire.String "Before delete") ] in
+      let delete = row 2 [ tx_retract_entity e ] in
+      let connect_without_transport () =
+        let original_connect = !Sync_client.websocket_connect_fn in
+        let opened = ref false in
+        Fun.protect (fun () ->
+            Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:_ ->
+                opened := true;
+                fst (Db_worker_effect.wait ()));
+            let client = mk_client () in
+            ignore (Sync_client.connect test_repo client "wss://sync.test/graph" (Some "test-token"));
+            check "recovery completed before opening the transport" !opened)
+          ~finally:(fun () -> Sync_client.websocket_connect_fn := original_connect)
+      in
+      let deliver t rows =
+        let client = mk_client () in
+        pull_journal client t rows;
+        await_task !(client.send_queue)
+      in
+      let exec sql code = Sqlite.exec sql ~sql:code ~bind:[||] in
+      let confirmed_checksum = ref None in
+      with_journal_files (fun reopen ->
+          reopen (fun sql ops ->
+              exec sql "pragma journal_mode=WAL";
+              exec sql "pragma main.synchronous=NORMAL";
+              let conn = persist_journal_test_graph sql source in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  connect_without_transport ();
+                  if durable_prefix = 1 then deliver 1 [ before_delete ];
+                  check "the graph checkpoint includes the established prefix"
+                    (Sync_journal_store.checkpoint sql ~graph_id:"graph-1" ~generation:""
+                     = Some durable_prefix);
+                  check "anchoring restores the regular WAL setting"
+                    (Sqlite.query sql ~sql:"pragma main.synchronous" ~bind:[||]
+                     = [ [| Sqlite.Integer 1L |] ]);
+                  exec sql "create table saved_kvs as select * from kvs";
+                  exec sql "create table saved_journal as select * from sync_journal_checkpoint";
+                  deliver 2 (if durable_prefix = 0 then [ before_delete; delete ] else [ delete ]);
+                  confirmed_checksum := Some (Db_sync_checksum.recompute_checksum (Conn.db conn));
+                  check "the later delete and processed cursor committed"
+                    (Sync_client_op.get_local_tx test_repo = Some 2
+                     && ent_by_block_uuid (Conn.db conn) uuid = None)));
+          reopen (fun sql ops ->
+              (* Emulate retaining different committed WAL prefixes for the two files. *)
+              Sqlite.transaction sql (fun () ->
+                  exec sql "delete from kvs";
+                  exec sql "insert into kvs select * from saved_kvs";
+                  exec sql "delete from sync_journal_checkpoint";
+                  exec sql "insert into sync_journal_checkpoint select * from saved_journal";
+                  if legacy_checkpoint then
+                    exec sql "update sync_journal_checkpoint set generation = ''");
+              exec sql "pragma main.synchronous=NORMAL";
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  check "the graph lost its latest commit and the outbox retained it"
+                    (Sync_client_op.get_local_tx test_repo = Some 2
+                     && ent_by_block_uuid (Conn.db conn) uuid <> None);
+                  connect_without_transport ();
+                  check "the processed cursor rewinds to the retained graph"
+                    (Sync_client_op.get_local_tx test_repo = Some durable_prefix);
+                  let client, sent = sent_client () in
+                  await_unit (Sync_handle_message.handle_message_effect test_repo client
+                        (msg_json [ "type", Wire.String "hello"; "t", Wire.Int 2 ]));
+                  await_task !(client.send_queue);
+                  check "reconnect pulls from the retained graph prefix"
+                    (List.exists (fun message ->
+                         Wire.get "type" message = Some (Wire.String "pull")
+                         && Wire.get "since" message = Some (Wire.Int durable_prefix))
+                       !sent);
+                  pull_journal client 2
+                    (if durable_prefix = 0 then [ before_delete; delete ] else [ delete ]);
+                  await_task !(client.send_queue);
+                  check "recovery restores the missing deletion"
+                    (ent_by_block_uuid (Conn.db conn) uuid = None
+                     && Sync_client_op.get_local_tx test_repo = Some 2);
+                  Alcotest.(check (option string)) "recovered checksum matches the full journal"
+                    !confirmed_checksum (Some (Db_sync_checksum.recompute_checksum (Conn.db conn)))))))
 
 let test_failed_pull_does_not_confirm_journal_echo () =
   preserve_state (fun () ->
@@ -15952,22 +19514,236 @@ let test_desktop_snapshot_assets_do_not_block () =
 
 let () =
   Alcotest.run "db-sync-native"
-    [ ( "snapshot-assets"
+    [ ( "checksum-invariants"
+      , [ Alcotest.test_case "normalized-local-tx-preserves-schema-references" `Quick
+            test_normalized_local_tx_preserves_schema_references
+        ; Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
+            test_unicode_checksum_matches_cljs_replay
+        ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick
+            test_checksum_counts_entity_with_two_uuid_datoms
+        ; Alcotest.test_case "checksum-keeps-its-remote-watermark" `Quick
+            test_changed_discards_previous_revision_checksum
+        ; Alcotest.test_case "reopen-recomputes-legacy-checksum" `Quick
+            test_reopen_recomputes_legacy_checksum_at_current_commit
+        ; Alcotest.test_case "checksum-checkpoint-write-is-atomic" `Quick
+            test_checksum_and_covered_commit_write_atomically
+        ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
+            test_checksum_follows_tag_eligibility_after_ident_change ] )
+    ; ( "large-title-invariants"
+      , [ Alcotest.test_case "late-download-keeps-newer-inline-title" `Quick
+            test_large_title_download_keeps_newer_inline_edit
+        ; Alcotest.test_case "offloaded-title-checksum-survives-hydration" `Quick
+            test_offloaded_title_checksum_survives_hydration
+        ; Alcotest.test_case "snapshot-checksum-matches-offloaded-title" `Quick
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~title:(String.make 4101 'a'))
+        ; Alcotest.test_case "rehydrate-encrypted-title-with-graph-key" `Quick
+            (test_rehydrate_large_title_with_graph_key ~encrypted:true)
+        ; Alcotest.test_case "rehydrate-plaintext-title-without-key" `Quick
+            (test_rehydrate_large_title_with_graph_key ~encrypted:false) ] )
+    ; ( "snapshot-outbox"
+      , [ Alcotest.test_case "edits-after-snapshot-stay-pending" `Quick
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~edit_during_upload:true ~title:"Original snapshot title")
+        ; Alcotest.test_case "reopen-keeps-the-published-snapshot-base" `Quick
+            (test_reopen_after_snapshot_receipt_was_lost ~final_reaches_server:true)
+        ; Alcotest.test_case "reopen retries a lost snapshot publication request" `Quick
+            (test_reopen_after_snapshot_receipt_was_lost ~final_reaches_server:false)
+        ; Alcotest.test_case "reopen retries the upload of a staged snapshot" `Quick
+            (test_reopen_during_snapshot_staging ~via_reconnect:false)
+        ; Alcotest.test_case "reconnect finishes a staged snapshot before opening the journal" `Quick
+            (test_reopen_during_snapshot_staging ~via_reconnect:true)
+        ; Alcotest.test_case "reopen retries graph creation after losing its response" `Quick
+            (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:false)
+        ; Alcotest.test_case "reopen finishes attaching a reserved graph after a local write failure" `Quick
+            (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:true)
+        ; Alcotest.test_case "RTC start does not identify a graph by name" `Quick
+            test_sync_start_ignores_a_remote_graph_with_the_same_name
+        ; Alcotest.test_case "reopen resumes an empty cloud graph after losing its creation response" `Quick
+            (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:false)
+        ; Alcotest.test_case "RTC retries lost empty graph creation before connecting" `Quick
+            (test_reopen_after_empty_graph_creation_response_was_lost ~via_reconnect:true)
+        ; Alcotest.test_case "reopen a new cloud graph with its bootstrap still queued" `Quick
+            test_reopen_a_new_cloud_graph_with_a_pending_bootstrap
+        ; Alcotest.test_case "reopen keeps a plaintext migration out of the confirmed graph" `Quick
+            (test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee:false)
+        ; Alcotest.test_case "reopen keeps an encrypted migration out of the confirmed graph" `Quick
+            (test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee:true)
+        ; Alcotest.test_case "reopen recovers the complete migration after an outbox write fails" `Quick
+            test_reopen_after_migration_outbox_write_fails
+        ; Alcotest.test_case "three clients catch up to a split plaintext migration" `Quick
+            (test_three_clients_catch_up_to_split_migration ~e2ee:false)
+        ; Alcotest.test_case "three clients catch up to a split encrypted migration" `Quick
+            (test_three_clients_catch_up_to_split_migration ~e2ee:true)
+        ; Alcotest.test_case "reopen restores a bootstrap after the outbox write failed" `Quick
+            test_reopen_after_bootstrap_enqueue_fails
+        ; Alcotest.test_case "reopen deduplicates bootstrap when clearing its intent failed" `Quick
+            test_reopen_after_bootstrap_intent_clear_fails
+        ; Alcotest.test_case "a failed graph seed rolls back its bootstrap intent" `Quick
+            test_bootstrap_seed_and_intent_commit_together ] )
+    ; ( "snapshot-assets"
       , [ Alcotest.test_case "desktop-starts-background-download" `Quick
             test_desktop_snapshot_assets_do_not_block ] )
     ; ( "sync-failure-recovery"
       , [ Alcotest.test_case "retryable-reject-keeps-dependent-edits" `Quick
-            test_retryable_reject_preserves_dependent_edits
+            (test_retryable_reject_preserves_dependent_edits
+               ~reason:"db transact failed" ~include_failed_id:true)
+        ; Alcotest.test_case "snapshot-reject-keeps-pending-edits" `Quick
+            (test_retryable_reject_preserves_dependent_edits
+               ~reason:"snapshot upload in progress" ~include_failed_id:false)
+        ; Alcotest.test_case "remote-hard-delete-wins-over-offline-status" `Quick
+            test_remote_hard_delete_wins_over_offline_status_update
+        ; Alcotest.test_case "pull-requires-complete-journal-prefix" `Quick
+            test_pull_requires_complete_journal_prefix
+        ; Alcotest.test_case "pull-rejects-narrowed-journal-position" `Quick
+            test_pull_rejects_narrowed_journal_position
+        ; Alcotest.test_case "paged-pull-preserves-upload-receipt" `Quick
+            test_paged_pull_preserves_upload_receipt
         ; Alcotest.test_case "same-watermark-reject-resumes-tail" `Quick
             test_reject_at_same_watermark_uploads_tail
         ; Alcotest.test_case "cleanup-retains-failed-user-content" `Quick
             test_cleanup_keeps_unsynced_failed_edits
         ; Alcotest.test_case "persistent-rejection-backs-off" `Quick
             test_repeated_rejections_preserve_reconnect_backoff
+        ; Alcotest.test_case "hello-keeps-edit-on-divergent-plaintext-base" `Quick
+            (test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted:false)
+        ; Alcotest.test_case "hello-keeps-edit-on-divergent-encrypted-base" `Quick
+            (test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted:true)
         ; Alcotest.test_case "lost-ack-keeps-later-remote-edit" `Quick
             test_lost_ack_journal_confirms_before_pending_overlay
+        ; Alcotest.test_case "restart-before-graph-checkpoint" `Quick
+            (test_reopen_journal_at_commit_boundary Graph_checkpoint)
+        ; Alcotest.test_case "restart-before-outbox-retirement" `Quick
+            (test_reopen_journal_at_commit_boundary Outbox)
+        ; Alcotest.test_case "restart-before-processed-cursor" `Quick
+            (test_reopen_journal_at_commit_boundary Processed_cursor)
+        ; Alcotest.test_case "restart-keeps-insert-ancestor" `Quick
+            (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:false)
+        ; Alcotest.test_case "move-deleted-sibling-with-memory" `Quick
+            (test_move_to_deleted_sibling_across_restart ~restart:false)
+        ; Alcotest.test_case "move-deleted-sibling-after-restart" `Quick
+            (test_move_to_deleted_sibling_across_restart ~restart:true)
+        ; Alcotest.test_case "move-relocated-deleted-sibling-with-memory" `Quick
+            (test_move_to_deleted_sibling_across_restart ~relocate:true ~restart:false)
+        ; Alcotest.test_case "move-relocated-deleted-sibling-after-restart" `Quick
+            (test_move_to_deleted_sibling_across_restart ~relocate:true ~restart:true)
+        ; Alcotest.test_case "move-deleted-sibling-keeps-recorded-order" `Quick
+            test_deleted_sibling_keeps_its_recorded_order
+        ; Alcotest.test_case "template-deleted-destination-after-restart" `Quick
+            (test_template_after_concurrent_delete ~delete_template:false)
+        ; Alcotest.test_case "template-deleted-source-with-captured-copy" `Quick
+            (test_template_after_concurrent_delete ~delete_template:true)
+        ; Alcotest.test_case "template-replacement-after-remote-delete" `Quick
+            (test_replacement_after_remote_delete ~restart:false)
+        ; Alcotest.test_case "template-replacement-after-remote-delete-and-restart" `Quick
+            (test_replacement_after_remote_delete ~restart:true)
+        ; Alcotest.test_case "template-replacement-after-both-source-and-target-deleted" `Quick
+            (test_replacement_after_remote_delete ~delete_template:true ~restart:true)
+        ; Alcotest.test_case "ordinary-paste-after-replaced-target-deleted" `Quick
+            (test_replacement_after_remote_delete ~paste:true ~restart:true)
+        ; Alcotest.test_case "plain-edit-of-template-copy-after-remote-delete" `Quick
+            (test_replacement_after_remote_delete ~edit_copy:`Plain ~restart:true)
+        ; Alcotest.test_case "reference-edit-of-pasted-copy-after-remote-delete" `Quick
+            (test_replacement_after_remote_delete ~paste:true ~edit_copy:`Reference ~restart:true)
+        ; Alcotest.test_case "editor-template-after-replacement-target-deleted" `Quick
+            (test_replacement_after_remote_delete ~editor_save:true ~restart:true)
+        ; Alcotest.test_case "cut-asset-paste-after-replacement-target-deleted" `Quick
+            test_cut_asset_paste_after_remote_delete
+        ; Alcotest.test_case "logical-outdent-keeps-unselected-sibling-after-rebase" `Quick
+            test_logical_outdent_after_remote_parent_move
+        ; Alcotest.test_case "restart-keeps-legacy-insert-page" `Quick
+            (test_restart_keeps_insert_ancestor_after_remote_delete ~legacy:true)
+        ; Alcotest.test_case "restart-with-independent-wal-prefixes" `Quick
+            (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:1 ~legacy_checkpoint:false)
+        ; Alcotest.test_case "remote-retention-preserves-journal-restore" `Quick
+            test_recycle_expiration_keeps_remote_restore_replayable
+        ; Alcotest.test_case "expired-recycled-page-stays-recycled-on-create" `Quick
+            test_expired_recycled_page_is_not_reopened_by_name
+        ; Alcotest.test_case "reopen-reanchors-legacy-recycle-checksum" `Quick
+            (test_reopen_reanchors_legacy_recycle_checksum ~lost_write:false)
+        ; Alcotest.test_case "reopen-reanchors-legacy-recycle-checksum-after-lost-write" `Quick
+            (test_reopen_reanchors_legacy_recycle_checksum ~lost_write:true)
+        ; Alcotest.test_case "restart-after-losing-first-journal-commit" `Quick
+            (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox ~durable_prefix:0 ~legacy_checkpoint:false)
+        ; Alcotest.test_case "restart-upgrades-legacy-journal-checkpoint" `Quick
+            (test_reopen_after_graph_wal_rolls_back_ahead_of_outbox
+               ~durable_prefix:1 ~legacy_checkpoint:true)
+        ; Alcotest.test_case "large-title-edit-after-author-ack" `Quick
+            test_large_grouped_title_edit_keeps_rows_after_author_ack
+        ; Alcotest.test_case "permanently-rejected-fragment-preserves-prefix" `Quick
+            (test_fragment_reject_preserves_committed_prefix ~retryable:false)
+        ; Alcotest.test_case "temporarily-rejected-fragment-keeps-pending-edit" `Quick
+            (test_fragment_reject_preserves_committed_prefix ~retryable:true)
+        ; Alcotest.test_case "lost-large-chunk-ack-keeps-later-edit" `Quick
+            (test_reopen_after_lost_fragment_ack Committed_then_edited)
+        ; Alcotest.test_case "uncommitted-fragment-is-retried-after-reopen" `Quick
+            (test_reopen_after_lost_fragment_ack Not_committed)
+        ; Alcotest.test_case "deleted-confirmed-fragment-keeps-unsent-tail" `Quick
+            (test_reopen_after_lost_fragment_ack Committed_then_deleted)
+        ; Alcotest.test_case "paged-receipt-keeps-conflicts-for-unsent-titles" `Quick
+            (test_reopen_after_lost_fragment_ack ~paged:true Committed_then_edited)
+        ; Alcotest.test_case "own-fragment-does-not-conflict-with-newer-edit" `Quick
+            test_own_fragment_does_not_conflict_with_newer_edit
+        ; Alcotest.test_case "stale-upload-retries-after-pull" `Quick
+            test_stale_upload_retries_after_pull
+        ; Alcotest.test_case "pull-does-not-forget-active-upload" `Quick
+            test_pull_does_not_forget_the_active_upload
+        ; Alcotest.test_case "latest-title-clears-transient-conflict" `Quick
+            (test_title_conflicts_follow_the_latest_foreign_value ~paged:false)
+        ; Alcotest.test_case "later-page-clears-title-conflict" `Quick
+            (test_title_conflicts_follow_the_latest_foreign_value ~paged:true)
+        ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit Committed_then_edited)
+        ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit Not_committed)
+        ; Alcotest.test_case "fragment-rebase-survives-deletion-of-saved-block" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit Committed_then_deleted)
+        ; Alcotest.test_case "fragment-rebase-allows-an-unsent-timestamp-on-deleted-block" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit ~first_save_attr:"block/title"
+               Committed_then_deleted)
+        ; Alcotest.test_case "fragment-rebase-retains-an-unsent-title-on-deleted-block" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit ~first_save_attr:"block/updated-at"
+               Committed_then_deleted)
+        ; Alcotest.test_case "offline-rebase-retains-an-unsent-title-without-a-receipt" `Quick
+            (test_fragment_rebase_preserves_later_remote_edit ~send_first:false Committed_then_deleted)
+        ; Alcotest.test_case "offline-rebase-keeps-save-after-local-creation" `Quick
+            test_offline_rebase_keeps_save_after_its_local_creation
+        ; Alcotest.test_case "paste-rebases-twice-before-send" `Quick
+            (test_paste_rebases_twice_before_send ~committed_title:false)
+        ; Alcotest.test_case "repeated-paste-rebase-keeps-covered-title" `Quick
+            (test_paste_rebases_twice_before_send ~committed_title:true)
+        ; Alcotest.test_case "client-ops-upgrade-preserves-legacy-pending-intent" `Quick
+            test_client_ops_schema_preserves_legacy_pending_intent
+        ; Alcotest.test_case "failed-save-split-rolls-back-with-pending-rewrite" `Quick
+            test_failed_save_split_rolls_back_with_pending_rewrite
+        ; Alcotest.test_case "fragment-rebase-keeps-committed-creation-deleted" `Quick
+            test_fragment_rebase_keeps_committed_creation_deleted
         ; Alcotest.test_case "failed-pull-preserves-unconfirmed-intent" `Quick
-            test_failed_pull_does_not_confirm_journal_echo ] )
+            test_failed_pull_does_not_confirm_journal_echo
+        ; Alcotest.test_case "journal-catchup-does-not-wait-for-title-download" `Quick
+            test_journal_catchup_does_not_wait_for_title_download
+        ; Alcotest.test_case "reconnect-recovers-unresolved-journal-title" `Quick
+            test_reconnect_recovers_unresolved_journal_title
+        ; Alcotest.test_case "reconnect-fences-a-decrypting-journal" `Quick
+            test_reconnect_fences_a_decrypting_journal
+        ; Alcotest.test_case "reconnect-fences-a-preparing-encrypted-upload" `Quick
+            (test_reconnect_fences_a_preparing_upload ~encrypted:true)
+        ; Alcotest.test_case "reconnect-fences-a-preparing-plaintext-upload" `Quick
+            (test_reconnect_fences_a_preparing_upload ~encrypted:false)
+        ; Alcotest.test_case "hello-watchdog-and-journal-admission" `Quick
+            test_hello_watchdog_and_journal_admission
+        ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick
+            test_pull_watchdog_ignores_unrelated_traffic
+        ; Alcotest.test_case "received-pull-keeps-its-deadline-until-applied" `Quick
+            test_received_pull_keeps_its_deadline_until_applied
+        ; Alcotest.test_case "inline-upload-echo-keeps-deadline-until-applied" `Quick
+            test_inline_upload_echo_keeps_deadline_until_applied
+        ; Alcotest.test_case "pending-upload-keeps-other-graphs-keys-isolated" `Quick
+            test_pending_upload_keeps_other_graphs_keys_isolated
+        ; Alcotest.test_case "transient-key-failure-reconnects-pull" `Quick
+            (test_pull_reconnects_after_transient_key_failure ~replace_socket:false)
+        ; Alcotest.test_case "old-pull-failure-keeps-replacement-socket" `Quick
+            (test_pull_reconnects_after_transient_key_failure ~replace_socket:true) ] )
     ; ( "journal-truth-regressions"
       , [ Alcotest.test_case "encrypted-identical-text-add-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:true ~add_first:true)
@@ -15978,7 +19754,9 @@ let () =
         ; Alcotest.test_case "encrypted-identical-name-add-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/name" ~same_text:true ~add_first:true)
         ; Alcotest.test_case "partial-reject-pulls-accepted-prefix" `Quick
-            test_partial_reject_pulls_accepted_prefix
+            (test_partial_reject_pulls_accepted_prefix ~missing_block:false)
+        ; Alcotest.test_case "partial-missing-block-reject-keeps-recoverable-edit" `Quick
+            (test_partial_reject_pulls_accepted_prefix ~missing_block:true)
         ; Alcotest.test_case "uuid-text-title-uploads" `Quick test_uuid_text_title_uploads
         ; Alcotest.test_case "upload-rebase-after-one-window" `Quick
             (test_upload_rebase_after_remote_windows 1)
@@ -16097,6 +19875,8 @@ let () =
         ; Alcotest.test_case
             "tx-reject-missing-blocks-marks-failed-tx-failed"
             `Quick test_tx_reject_missing_blocks_marks_failed_tx_failed
+        ; Alcotest.test_case "missing-block-rejection-keeps-edit-on-divergent-base" `Quick
+            test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges
         ; Alcotest.test_case
             "tx-reject-stale-keeps-inflight-op-pending"
             `Quick test_tx_reject_stale_keeps_inflight_op_pending
@@ -16179,7 +19959,13 @@ let () =
         ; Alcotest.test_case
             "upload-after-local-edits-stores-and-sends-full-checksum"
             `Quick
-            test_upload_after_local_edits_stores_and_sends_full_checksum
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~title:"local edit before upload")
+        ; Alcotest.test_case
+            "snapshot-upload-recovers-a-lost-final-response"
+            `Quick
+            (test_upload_after_local_edits_stores_and_sends_full_checksum
+               ~edit_during_upload:true ~lost_response:true ~title:"edit before capture")
         ; Alcotest.test_case
             "local-checksum-ignores-aborted-batch-transact"
             `Quick test_local_checksum_ignores_aborted_batch_transact
@@ -16260,6 +20046,10 @@ let () =
             "process-asset-ops-retries-missing-file-without-blocking-later-ops"
             `Quick
             test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+        ; Alcotest.test_case "asset-upload-keeps-newer-operation" `Quick
+            (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:false)
+        ; Alcotest.test_case "asset-upload-keeps-replacement-graph-operation" `Quick
+            (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:true)
         ; Alcotest.test_case
             "apply-history-action-does-not-reuse-original-tx-id" `Quick
             test_apply_history_action_does_not_reuse_original_tx_id
@@ -16467,6 +20257,8 @@ let () =
         ; Alcotest.test_case "batch-ack-skips-overlapping-pull-rows" `Quick test_batch_ack_skips_overlapping_pull_rows
         ; Alcotest.test_case "batch-ack-duplicate-keeps-display" `Quick test_batch_ack_duplicate_keeps_display
         ; Alcotest.test_case "batch-ack-missing-prefix-pulls-without-applying" `Quick test_batch_ack_missing_prefix_pulls_without_applying
+        ; Alcotest.test_case "batch-ack-without-inline-journal-requests-pull" `Quick
+            test_batch_ack_without_inline_journal_requests_pull
         ; Alcotest.test_case "batch-ack-failed-apply-keeps-cursor-and-pulls" `Quick test_batch_ack_failed_apply_keeps_cursor_and_pulls
         ; Alcotest.test_case "batch-ack-awaits-decryption-and-preserves-later-edit" `Quick test_batch_ack_awaits_decryption_and_preserves_later_edit
         ; Alcotest.test_case "batch-ack-confirms-chunk-without-pull" `Quick test_batch_ack_confirms_chunk_without_pull
@@ -16660,6 +20452,12 @@ let () =
             "upload-preparation-processes-datoms-in-batches" `Quick
             test_upload_preparation_processes_datoms_in_batches
         ; Alcotest.test_case
+            "upload-preparation-encrypts-snapshot-titles-and-names" `Quick
+            test_upload_preparation_encrypts_snapshot_titles_and_names
+        ; Alcotest.test_case
+            "legacy-e2ee-snapshot-preserves-transit-shaped-plaintext" `Quick
+            test_legacy_e2ee_snapshot_preserves_transit_shaped_plaintext
+        ; Alcotest.test_case
             "upload-large-title-encrypts-transit-payload" `Quick
             test_upload_large_title_encrypts_transit_payload
         ; Alcotest.test_case "rehydrate-large-title" `Quick
@@ -16741,9 +20539,6 @@ let () =
             "unapply-forward-retract-restores-test" `Quick
             test_unapply_forward_retract_restores
         ; Alcotest.test_case
-            "checksum-exempted-flag-lifecycle-test" `Quick
-            test_checksum_exempted_flag_lifecycle
-        ; Alcotest.test_case
             "unapply-failed-row-keeps-entity-test" `Quick
             test_unapply_failed_row_keeps_entity
         ; Alcotest.test_case
@@ -16768,12 +20563,6 @@ let () =
             "prepare-upload-parent-fallback-sends-uuid-ref-test" `Quick
             test_prepare_upload_parent_fallback_sends_uuid_ref
         ; Alcotest.test_case
-            "exempt-no-anchor-recomputes-before-image-test" `Quick
-            test_exempt_no_anchor_recomputes_before_image
-        ; Alcotest.test_case
-            "reconcile-exempted-skips-heal-test" `Quick
-            test_reconcile_exempted_skips_heal
-        ; Alcotest.test_case
             "bookkeeping-timestamps-do-not-revalidate-entities-test"
             `Quick test_bookkeeping_timestamps_do_not_revalidate_entities
         ; Alcotest.test_case
@@ -16783,6 +20572,8 @@ let () =
             test_hello_clears_pending_pull_marker
         ; Alcotest.test_case "tx-item-ref-block-uuids-short-ops-test"
             `Quick test_tx_item_ref_block_uuids_short_ops
+        ; Alcotest.test_case "upload-keeps-insert-with-deleted-ref-target" `Quick
+            test_upload_keeps_insert_with_deleted_ref_target
         ; Alcotest.test_case "upload-rebase-missing-property-ref-keeps-content-and-tail" `Quick
             test_upload_rebase_missing_property_ref_keeps_content_and_tail
         ; Alcotest.test_case "prepare-upload-drops-deep-missing-refs-test"

@@ -1,7 +1,6 @@
 (ns logseq.db-sync.tx-sanitize
   (:require [clojure.set :as set]
             [datascript.core :as d]
-            [logseq.db :as ldb]
             [logseq.db.common.delete-blocks :as delete-blocks]
             [logseq.db.frontend.entity-util :as entity-util]
             [logseq.db.frontend.kv-entity :as kv-entity]))
@@ -208,11 +207,11 @@
     :else
     nil))
 
-(defn- hierarchy-op?
+(defn hierarchy-attr-op?
+  "Whether an item changes a block's parent or page."
   [item]
-  (or (retract-entity-op? item)
-      (and (map? item)
-           (some #(contains? item %) [:block/parent :block/page]))
+  (or (and (map? item)
+           (or (contains? item :block/parent) (contains? item :block/page)))
       (and (entity-op? item)
            (contains? #{:block/parent :block/page} (nth item 2)))))
 
@@ -258,6 +257,40 @@
                             [:db/add (entity-ref eid) :block/page (entity-ref page)]))))
                 (sort affected)))))))
 
+(def ^:private large-title-object-attr :logseq.property.sync/large-title-object)
+
+(defn- remove-replaced-title-objects [db tx-data]
+  (let [asserts-attr? (fn [attr item]
+                        (if (map? item)
+                          (contains? item attr)
+                          (and (vector? item) (= :db/add (first item))
+                               (= attr (nth item 2 nil)))))
+        title-updates (filter (partial asserts-attr? :block/title) tx-data)]
+    (if (seq title-updates)
+      (let [offloaded (into #{} (comp (filter (partial asserts-attr? large-title-object-attr))
+                                      (keep (partial touched-entity-eid db))) tx-data)]
+        (into tx-data
+              (comp (keep (partial touched-entity-eid db))
+                    (remove offloaded)
+                    (distinct)
+                    (keep (fn [eid]
+                            (when-let [old (:v (first (d/datoms db :eavt eid large-title-object-attr)))]
+                              [:db/retract eid large-title-object-attr old]))))
+              title-updates))
+      tx-data)))
+
+(defn- block-subtree-ids
+  [db roots]
+  (loop [pending (into [] (filter #(:block/uuid (d/entity db %))) roots)
+         seen #{}]
+    (if-let [id (peek pending)]
+      (let [remaining (pop pending)]
+        (if (contains? seen id)
+          (recur remaining seen)
+          (recur (into remaining (map :e) (d/datoms db :avet :block/parent id))
+                 (conj seen id))))
+      seen)))
+
 (defn sanitize-tx
   ([db tx-data]
    (sanitize-tx db tx-data nil))
@@ -279,18 +312,13 @@
                     drop-ops-targeting-retracted-entities?
                     (drop-ops-targeting-retracted-entities db))
          tx-data* (drop-conflicted-encrypted-retracts tx-data*)
-         tx-data* (vec tx-data*)
+         tx-data* (remove-replaced-title-objects db (vec tx-data*))
          retract-eids (->> tx-data*
                            (keep (fn [item]
                                    (when (retract-entity-op? item)
                                      (entity-ref->eid db (second item)))))
                            set)
-         descendant-retract-eids (->> retract-eids
-                                      (mapcat (fn [eid]
-                                                (let [entity (d/entity db eid)]
-                                                  (when (:block/uuid entity)
-                                                    (ldb/get-block-full-children-ids db eid)))))
-                                      set)
+         descendant-retract-eids (block-subtree-ids db retract-eids)
          preserved-eids (cond-> retract-eids
                           (not retract-touched-descendants?)
                           (into (keep (partial touched-entity-eid db)) tx-data*))
@@ -298,7 +326,7 @@
                                    (delete-blocks/detached-ids db tx-data*)
                                    sort)
          tx-data* (into tx-data* (map (fn [eid] [:db/retractEntity eid]) missing-retract-eids))]
-     (if (some hierarchy-op? tx-data*)
+     (if (some #(or (retract-entity-op? %) (hierarchy-attr-op? %)) tx-data*)
        (let [{:keys [db-after tx-data]} (d/with db tx-data*)]
          (into tx-data* (derive-block-page-fixups db-after tx-data)))
        tx-data*))))

@@ -27,6 +27,33 @@ external browser_location : 'a Js.Undefined.t = "location" [@@mel.scope "globalT
 external set_browser_location : 'a -> 'b Js.Undefined.t -> unit = "location" [@@mel.set]
 
 let () =
+  Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
+    let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1366 {js|界|js})) true Fest.expect;
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1024 {js|🙂|js})) false Fest.expect;
+    Fest.equal (Db_sync_checksum.oversized_title (repeat 1025 {js|🙂|js})) true Fest.expect);
+  Fest.test "Unicode snapshot and journal checksums match the CLJS server" (fun () ->
+    let open Datascript in
+    let schema = schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
+    let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
+    let e = Entity_id 83 in
+    let db =
+      empty_db ~schema ()
+      |> db_with
+           [ Add (e, "block/uuid", uuid)
+           ; Add (e, "block/name", String {js|𐐷-café|js})
+           ; Add (e, "block/title", String {js|中文🙂 café é|js}) ]
+    in
+    let before = Db_sync_checksum.recompute_checksum db in
+    Fest.equal before "33be0e894dfdda13" Fest.expect;
+    let tx = with_tx db [ Add (e, "block/title", String {js|漢字🚀 hélène|js}) ] in
+    let after = Db_sync_checksum.recompute_checksum tx.db_after in
+    Fest.equal after "f6316f9583773d55" Fest.expect;
+    Fest.equal
+      (Db_sync_checksum.update_checksum before ~db_before:db
+         ~db_after:tx.db_after ~tx_data:tx.tx_data)
+      after Fest.expect);
   Fest.test "browser runtime reads worker URL flags" (fun () ->
     let previous_process = browser_process in
     let previous_location = browser_location in
@@ -114,6 +141,48 @@ let () =
                  Db_worker_effect.map
                    (fun decoded -> Fest.equal decoded payload Fest.expect)
                    (Sync_crypt.decrypt_uint8array_impl (Wire.Binary key) encrypted))))))
+
+let () =
+  Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
+    let repo = "logseq_db_asset-handoff" in
+    let before = "0180a55d-0000-7000-0000-000000000010" in
+    let after = "0180a55d-0000-7000-0000-000000000011" in
+    let graph id =
+      let conn = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+      Sync_download.set_graph_sync_metadata conn id false;
+      conn in
+    let source = graph before and replacement = graph after in
+    let snapshot = Transit_codec.to_string
+        (Ds_wire.transit_of_serializable_db (Datascript.serializable (Datascript.Conn.db replacement))) in
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let previous_self = browser_self in
+    let restore () =
+      set_browser_process browser_global previous_process;
+      set_browser_pfs browser_global previous_pfs;
+      set_browser_self browser_global previous_self;
+      Worker_state.drop_datascript_conn repo
+    in
+    let started, signal_started = Db_worker_effect.wait () in
+    let completion, finish = Db_worker_effect.wait () in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_self browser_global (Js.Undefined.return
+      [%mel.obj { postMessage = (fun _payload -> ()) }]);
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun _path -> Js.Promise.resolve [%mel.obj { size = 0.; type_ = "dir" }]);
+        writeFile = (fun _path _payload -> Db_worker_effect.wakeup signal_started ();
+                     promise_of_task completion) }]);
+    Worker_state.set_datascript_conn repo source;
+    let write = Sync_assets.write_asset_bytes repo "image" "png" "pending bytes" in
+    let run = Db_worker_effect.bind started (fun () ->
+        let reset = Dispatcher.invoke "thread-api/reset-db" [ Wire.String repo; Wire.String snapshot ] in
+        let waited = Db_worker_effect.is_pending reset in
+        let original_was_open = Sync_util.get_graph_id repo = Some before in
+        Db_worker_effect.wakeup finish ();
+        Db_worker_effect.bind write (fun () -> Db_worker_effect.map (fun _ ->
+            Fest.equal waited true Fest.expect;
+            Fest.equal original_was_open true Fest.expect;
+            Fest.equal (Sync_util.get_graph_id repo = Some after) true Fest.expect) reset)) in
+    promise_finally (promise_of_task run) (fun [@u] () -> restore ()))
 
 let contains haystack needle =
   match Js.String.indexOf ~search:needle haystack with

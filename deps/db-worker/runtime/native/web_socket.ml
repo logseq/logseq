@@ -58,7 +58,7 @@ let send_cmd wsd = function
   | `Binary s ->
       Httpun_ws.Wsd.send_bytes wsd ~kind:`Binary ~off:0 ~len:(String.length s)
         (Bytes.of_string s)
-  | `Close -> Httpun_ws.Wsd.close wsd
+  | `Close -> Httpun_ws.Wsd.close ~code:`Normal_closure wsd
 
 (* Runs inside the eio domain: waits for a poke on the pipe, then applies
    queued commands on the eio-owned [Wsd.t]. Exits on pipe EOF (writer
@@ -85,6 +85,7 @@ let rec command_loop t (src : _ Eio.Flow.source) =
    otherwise leave [connect] pending forever — bound the whole setup
    (DNS/TCP/TLS/handshake) so sync can schedule a reconnect. *)
 let connect_timeout_s = 30.
+let close_timeout_s = 1.
 
 let connect ~url ~on_event =
   let task, resolver = Db_worker_effect.wait () in
@@ -216,8 +217,17 @@ let connect ~url ~on_event =
             (Eio_unix.Net.import_socket_stream ~sw ~close_unix:false pipe_r
              :> _ Eio.Flow.source)
           in
-          Eio.Fiber.fork ~sw (fun () -> command_loop ws cmd_src);
-          (try Net_eio.pump (module Httpun_ws.Client_connection) conn flow
+          let commands_done, notify_commands_done = Eio.Promise.create () in
+          Eio.Fiber.fork ~sw (fun () ->
+              command_loop ws cmd_src;
+              Eio.Promise.resolve notify_commands_done ());
+          (* Finish teardown even when a peer never answers the close frame. *)
+          (try
+             Eio.Fiber.first
+               (fun () -> Net_eio.pump (module Httpun_ws.Client_connection) conn flow)
+               (fun () ->
+                  Eio.Promise.await commands_done;
+                  Eio.Time.sleep clock close_timeout_s)
            with _ -> ());
           (* conn ended: unblock the command fiber and release fds *)
           finish ws;

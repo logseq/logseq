@@ -5,13 +5,15 @@ let real_set_timeout (ms : int) (f : unit -> unit) : timer =
   ignore
     (Thread.create
        (fun () ->
-          let deadline = Unix.gettimeofday () +. (float_of_int ms /. 1000.0) in
+          let started = Time.monotonic_now () in
+          let duration_ms = float_of_int ms in
           let rec loop () =
             if t.cancelled then ()
             else
-              let remaining = deadline -. Unix.gettimeofday () in
-              if remaining <= 0.0 then f ()
-              else (Thread.delay (min remaining 0.05); loop ())
+              let elapsed_ms = Time.diff_monotonic_ms started (Time.monotonic_now ()) in
+              let remaining_ms = duration_ms -. elapsed_ms in
+              if remaining_ms <= 0.0 then f ()
+              else (Thread.delay (min (remaining_ms /. 1000.) 0.05); loop ())
           in
           loop ())
        ());

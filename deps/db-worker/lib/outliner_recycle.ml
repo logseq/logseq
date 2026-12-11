@@ -2,7 +2,6 @@
 open Datascript
 
 let recycle_page_title = "Recycle"
-let retention_ms = 30. *. 24. *. 3600. *. 1000.
 let gc_interval_ms = 24. *. 3600. *. 1000.
 
 let recycled (e : entity) : bool =
@@ -474,10 +473,7 @@ let gc_tx_data db ?(now_ms : Time.epoch_ms option) () : tx_op list =
   let now_ms = Option.value now_ms ~default:(Time.now ()) in
   (* deleted-at is epoch-ms — keep the cutoff numeric at full precision
      (cljs passes a plain number into the query) *)
-  let cutoff =
-    Common_util.value_of_ms_float
-      (Time.epoch_ms_to_float now_ms -. retention_ms)
-  in
+  let cutoff = Int64 (Ldb.recycle_retention_cutoff now_ms) in
   let ids =
     Datascript.q_string
       ~inputs:[ Arg_scalar (Result_value cutoff) ]
@@ -516,7 +512,6 @@ let gc (conn : conn) ?(now_ms : Time.epoch_ms option) () : bool =
   | tx_data ->
     ignore
       (Db_tx.transact
-         ~tx_meta:[ "outliner-op", Keyword "recycle-gc"
-                  ; "persist-op?", Bool false; "checksum-exempt?", Bool true ]
+         ~tx_meta:[ "outliner-op", Keyword "recycle-gc"; "persist-op?", Bool false ]
          conn tx_data);
     true

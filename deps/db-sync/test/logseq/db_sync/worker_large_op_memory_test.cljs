@@ -2,6 +2,7 @@
   (:require ["better-sqlite3" :as sqlite3]
             [clojure.string :as string]
             [datascript.core :as d]
+            [logseq.db-sync.checksum :as sync-checksum]
             [logseq.db-sync.protocol :as protocol]
             [logseq.db-sync.storage :as storage]
             [logseq.db-sync.worker.handler.sync :as sync-handler]
@@ -43,7 +44,8 @@
 
 (defn- large-block-insert-tx
   [page-uuid block-count]
-  (let [block-uuids (mapv (fn [_idx] (random-uuid)) (range block-count))]
+  (let [block-uuids (mapv (fn [_idx] (random-uuid)) (range block-count))
+        title-prefix (apply str (repeat 600 "x"))]
     {:block-uuids block-uuids
      :tx-data
      (vec
@@ -51,7 +53,7 @@
                 (let [block-uuid (nth block-uuids idx)
                       eid (str block-uuid)]
                   [[:db/add eid :block/uuid block-uuid idx]
-                   [:db/add eid :block/title (str "large-memory-block-" idx) idx]
+                   [:db/add eid :block/title (str title-prefix idx) idx]
                    [:db/add eid :block/page [:block/uuid page-uuid] idx]
                    [:db/add eid :block/parent [:block/uuid page-uuid] idx]
                    [:db/add eid :block/order "a0" idx]
@@ -69,6 +71,29 @@
   [condition message]
   (when-not condition
     (throw (js/Error. message))))
+
+(defn- assert-large-subtree-deletion!
+  [^js self page-uuid block-uuids]
+  (let [conn (.-conn self)
+        sql (.-sql self)
+        page-ref [:block/uuid page-uuid]
+        child-ref [:block/uuid (first block-uuids)]
+        parent-ref [:block/uuid (peek block-uuids)]]
+    (d/transact! conn [{:db/ident :logseq.kv/db-type :kv/value "db"}
+                       [:db/add child-ref :block/parent parent-ref]])
+    (let [before (storage/get-t sql)
+          entry {:tx (protocol/tx->transit [[:db/retractEntity page-ref]])
+                 :tx-id (random-uuid)
+                 :outliner-op :delete-page}
+          result (with-redefs [ws/broadcast! (fn [& _] nil)]
+                   (sync-handler/handle-tx-batch! self nil [entry] before))]
+      (assert! (= "tx/batch/ok" (:type result))
+               (str "expected stale page deletion to succeed, got " (:reason result)))
+      (assert! (= (+ before 5) (:t result)) "expected the expanded deletion to use five chunks")
+      (assert! (not-any? #(d/entity @conn [:block/uuid %]) (conj block-uuids page-uuid))
+               "expected the page and every descendant to be deleted")
+      (assert! (= (:checksum result) (sync-checksum/recompute-checksum @conn))
+               "expanded deletion checksum differs from a full graph recompute"))))
 
 (defn- run-large-op-memory-test!
   [{:keys [skip-final-store? skip-validation?]}]
@@ -89,9 +114,13 @@
                       :conn conn
                       :schema-ready true}
             tx-report-count (atom 0)
+            max-report-items (volatile! 0)
+            max-checksum-items (volatile! 0)
+            update-checksum sync-checksum/update-checksum
             response (try
                        (d/listen! conn ::large-op-memory-chunks
-                                  (fn [_tx-report]
+                                  (fn [{:keys [tx-data]}]
+                                    (vswap! max-report-items max (count tx-data))
                                     (swap! tx-report-count inc)))
                        (with-redefs [d/store (if skip-final-store?
                                                (fn [_db] nil)
@@ -100,6 +129,10 @@
                                      (if skip-validation?
                                        (fn [_tx-report _options] [true nil])
                                        db-validate/validate-tx-report)
+                                     sync-checksum/update-checksum
+                                     (fn [checksum report]
+                                       (vswap! max-checksum-items max (count (:tx-data report)))
+                                       (update-checksum checksum report))
                                      ws/broadcast! (fn [& _] nil)]
                          (sync-handler/handle-tx-batch! self nil [tx-entry] t-before))
                        (finally
@@ -108,12 +141,21 @@
                  (str "expected tx/batch/ok, got " (pr-str response)))
         (assert! (> @tx-report-count 1)
                  (str "expected more than one chunk, got " @tx-report-count))
+        (assert! (<= 1 @max-checksum-items @max-report-items)
+                 (str "checksum input exceeded a single journal chunk: " @max-checksum-items))
+        (assert! (= (sync-checksum/recompute-checksum @conn) (storage/get-checksum sql))
+                 "stored checksum differs from a full graph recompute")
         (assert! (= (+ t-before @tx-report-count) (:t response))
                  (str "expected response t to advance by visible chunks, got " (:t response)))
+        (let [page (sync-handler/pull-response self t-before)]
+          (assert! (= (:head-t page) (:t response)) "expected the upload to span multiple journal pages")
+          (assert! (empty? (:txs response)) "upload acknowledgement buffered a multi-page journal")
+          (js/console.log (str "upload ack bytes=" (count (protocol/encode-message response)))))
         (assert! (= @tx-report-count (count (storage/fetch-tx-since sql t-before)))
                  "expected large tx chunks to be persisted as visible tx log entries")
         (assert! (sample-blocks-present? @conn block-uuids)
-                 "expected sampled large tx blocks to be persisted")))))
+                 "expected sampled large tx blocks to be persisted")
+        (assert-large-subtree-deletion! self page-uuid block-uuids)))))
 
 (defn- run-client-split-large-op-memory-test!
   [{:keys [serial?]}]
@@ -191,12 +233,45 @@
     (assert! (string? (:tx tx-entry))
              "expected transit tx payload")))
 
+(defn- run-pull-backlog-memory-test! []
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            subjects (repeatedly 8 random-uuid)
+            body (apply str (repeat 2800 "x"))
+            count* 3600]
+        (storage/with-sql-transaction!
+         sql (fn []
+               (doseq [t (range 1 (inc count*))]
+                 (let [title (str body t)
+                       items (mapv (fn [id] [:db/add [:block/uuid id] :block/title title]) subjects)]
+                   (storage/append-tx! sql t (protocol/tx->transit items) t :save-block nil)))
+               (storage/set-t! sql count*)))
+        (loop [since 0 pages 0 largest 0]
+          (let [{:keys [t head-t txs] :as response} (sync-handler/pull-response self since)
+                encoded-size (count (protocol/encode-message response))
+                largest (max largest encoded-size)]
+            (assert! (<= encoded-size (* 2 1024 1024))
+                     (str "oversized journal response: " encoded-size " bytes"))
+            (assert! (and (< since t) (= (range (inc since) (inc t)) (map :t txs)))
+                     "expected the next contiguous suffix")
+            (if (< t count*)
+              (do
+                (assert! (= head-t count*) "expected the server head on partial pages")
+                (recur t (inc pages) largest))
+              (do
+                (assert! (= t count*) "expected to reach the server head")
+                (js/console.log (str "pull rows=" t ", pages=" (inc pages)
+                                     ", max encoded page=" largest))))))))))
+
 (defn- run-mode!
   [mode]
   (case mode
     "baseline" nil
     "open-sql" (run-open-sql-memory-test!)
     "prepare" (run-prepare-memory-test!)
+    "pull-backlog" (run-pull-backlog-memory-test!)
     "apply" (run-large-op-memory-test! nil)
     "apply-client-split" (run-client-split-large-op-memory-test! nil)
     "apply-client-split-serial" (run-client-split-large-op-memory-test! {:serial? true})

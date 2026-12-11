@@ -18,16 +18,21 @@ let tail_max_tx (tail : datom list list) : int =
       List.fold_left (fun max_tx (d : datom) -> max max_tx d.tx) max_tx datoms)
     0 tail
 
-(* get-storage-conn — (or (d/restore-conn storage)
-   (d/create-conn schema {:storage storage})) *)
-let get_storage_conn (storage : storage) (schema : (attr * schema_attr) list)
-    : conn =
+let restore_storage_conn (storage : storage) : conn option =
   match Datascript.restore_conn storage with
   | Some conn ->
       let max_tx = tail_max_tx (Datascript.Conn.storage_tail conn) in
       (if max_tx > (Datascript.db conn).max_tx then
          Datascript.Conn.update_db conn (fun db -> { db with max_tx }));
-      conn
+      Some conn
+  | None -> None
+
+(* get-storage-conn — (or (d/restore-conn storage)
+   (d/create-conn schema {:storage storage})) *)
+let get_storage_conn (storage : storage) (schema : (attr * schema_attr) list)
+    : conn =
+  match restore_storage_conn storage with
+  | Some conn -> conn
   | None -> Datascript.create_conn ~schema ~storage ()
 
 (* sanitize-db-name *)

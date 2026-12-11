@@ -432,42 +432,46 @@
        :created-at (aget row "created_at")
        :expires-at (aget row "expires_at")})))
 
-(defn <index-upsert!
-  ([db graph-id graph-name user-id schema-version graph-e2ee?]
-   (<index-upsert! db graph-id graph-name user-id schema-version graph-e2ee? true))
-  ([db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?]
-   (p/let [now (common/now-ms)
-           graph-e2ee? (graph-e2ee-bool->sql graph-e2ee?)
-           graph-ready-for-use? (graph-ready-for-use-bool->sql graph-ready-for-use?)
-           result (common/<d1-run db
-                                  (str "insert into graphs (graph_id, graph_name, user_id, schema_version, graph_e2ee, graph_ready_for_use, created_at, updated_at) "
-                                       "values (?, ?, ?, ?, ?, ?, ?, ?) "
-                                       "on conflict(graph_id) do update set "
-                                       "graph_name = excluded.graph_name, "
-                                       "user_id = excluded.user_id, "
-                                       "schema_version = excluded.schema_version, "
-                                       "graph_e2ee = excluded.graph_e2ee, "
-                                       "graph_ready_for_use = excluded.graph_ready_for_use, "
-                                       "updated_at = excluded.updated_at")
-                                  graph-id
-                                  graph-name
-                                  user-id
-                                  schema-version
-                                  graph-e2ee?
-                                  graph-ready-for-use?
-                                  now
-                                  now)]
-     result)))
+(defn <create-graph!
+  [^js db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?]
+  (let [now (common/now-ms)
+        e2ee (graph-e2ee-bool->sql graph-e2ee?)
+        ready (graph-ready-for-use-bool->sql graph-ready-for-use?)
+        match-graph "where graph_id = ? and graph_name = ? and user_id = ? and graph_e2ee = ? and graph_ready_for_use = ?"
+        insert (.bind (.prepare db
+                                (str "insert into graphs (graph_id, graph_name, user_id, schema_version, graph_e2ee, graph_ready_for_use, created_at, updated_at) "
+                                     "select ?, ?, ?, ?, ?, ?, ?, ? "
+                                     "where not exists (select 1 from graphs where graph_name = ? and user_id = ?) "
+                                     "on conflict(graph_id) do nothing"))
+                      graph-id graph-name user-id schema-version e2ee ready now now graph-name user-id)
+        membership (.bind (.prepare db
+                                    (str "insert into graph_members (user_id, graph_id, role, invited_by, created_at) "
+                                         "select user_id, graph_id, 'manager', user_id, ? from graphs "
+                                         match-graph " on conflict(user_id, graph_id) do nothing"))
+                          now graph-id graph-name user-id e2ee ready)
+        lookup (.bind (.prepare db (str "select graph_id from graphs " match-graph))
+                      graph-id graph-name user-id e2ee ready)]
+    ;; Create the graph and its owner membership in one database transaction.
+    ;; A retry only acknowledges a matching ID and never overwrites a row.
+    (if (fn? (.-transaction db))
+      (p/resolved
+       (.transaction db
+                     (fn []
+                       (.run insert)
+                       (.run membership)
+                       (boolean (seq (.all lookup))))))
+      (p/let [results (.batch db #js [insert membership lookup])]
+        (boolean (seq (common/get-sql-rows (aget results 2))))))))
 
-(defn <graph-ready-for-use?
+(defn <graph-sync-settings
   [db graph-id]
   (when (string? graph-id)
     (p/let [result (common/<d1-all db
-                                   "select graph_ready_for_use from graphs where graph_id = ?"
-                                   graph-id)
-            rows (common/get-sql-rows result)
-            row (first rows)]
-      (graph-ready-for-use-sql->bool (some-> row (aget "graph_ready_for_use"))))))
+                                   "select graph_ready_for_use, graph_e2ee from graphs where graph_id = ?"
+                                   graph-id)]
+      (when-let [row (first (common/get-sql-rows result))]
+        {:graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))
+         :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))}))))
 
 (defn <graph-e2ee?
   [db graph-id]
@@ -495,16 +499,6 @@
 
 (defn <graph-delete-index-entry! [db graph-id]
   (common/<d1-run db "delete from graphs where graph_id = ?" graph-id))
-
-(defn <graph-name-exists?
-  [db graph-name user-id]
-  (when (and (string? graph-name) (string? user-id))
-    (p/let [result (common/<d1-all db
-                                   "select graph_id from graphs where graph_name = ? and user_id = ?"
-                                   graph-name
-                                   user-id)
-            rows (common/get-sql-rows result)]
-      (boolean (seq rows)))))
 
 (defn <user-upsert! [db claims]
   (let [user-id (aget claims "sub")]

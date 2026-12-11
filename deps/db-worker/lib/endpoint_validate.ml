@@ -72,11 +72,7 @@ let recompute_checksum_diagnostics args =
         | _ -> None
       in
       (match recomputed with
-       | Some (Wire.String checksum)
-         when not (Sync_client_op.checksum_exempted repo) ->
-           (* skip the write-back once exempt writes exist: the stored
-              checksum is a server image (gc'd ghosts stay counted) that
-              a local recompute cannot reproduce *)
+       | Some (Wire.String checksum) ->
            (match Sync_state.client_ops_conn_opt repo with
             | Some _client_ops_conn ->
                 Sync_client_op.update_local_checksum repo checksum

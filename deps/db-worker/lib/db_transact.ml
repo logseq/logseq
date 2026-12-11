@@ -575,9 +575,13 @@ let normalize_tx_data (tx_data : Wire.t list) : Wire.t list =
    The EDN reader only accepts plain entity ids there, so ref-shaped e/v
    are deferred into a Call that resolves them at apply time. A string e
    is a tempid: upstream drops the explicit tx in that branch. *)
+exception Missing_block_ref of string
+
 let unresolved_entity_ref (w : Wire.t) : 'a =
-  invalid_arg
-    ("unresolvable entity reference in tx-data: " ^ Ds_wire.edn_of_transit w)
+  match entity_ref_of_wire w with
+  | Some (Lookup_ref ("block/uuid", Uuid uuid)) -> raise (Missing_block_ref uuid)
+  | _ -> invalid_arg
+      ("unresolvable entity reference in tx-data: " ^ Ds_wire.edn_of_transit w)
 
 let entid_strict (db : db) (w : Wire.t) : entity_id =
   match entity_ref_of_wire w with

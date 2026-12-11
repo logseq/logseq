@@ -6,19 +6,13 @@ open Db_worker_effect.Infix
 
 module Int_set = Set.Make (Int)
 
-let large_title_byte_limit = 4096
 let large_title_asset_type = "txt"
-let large_title_object_attr = "logseq.property.sync/large-title-object"
-
-let utf8_byte_length (v : value) : int option =
-  match v with
-  | String s -> Some (String.length s)
-  | _ -> None
+let large_title_object_attr = Db_sync_checksum.large_title_object_attr
 
 let large_title (v : value) : bool =
-  match utf8_byte_length v with
-  | Some n -> n > large_title_byte_limit
-  | None -> false
+  match v with
+  | String title -> Db_sync_checksum.oversized_title title
+  | _ -> false
 
 let large_title_datom (d : datom) : bool =
   d.a = "block/title" && large_title d.v
@@ -67,17 +61,13 @@ let value_attr (v : value) (a : string) : value option =
   | Map kvs -> List.assoc_opt (Keyword a) kvs
   | _ -> None
 
-let schema_indexed (db : db) (a : attr) : bool =
-  match Schema.schema_attr_by_name (Datascript.schema db) a with
-  | Some s -> s.indexed
-  | None -> false
-
 let large_title_object_datoms (db : db) : datom Seq.t =
-  if schema_indexed db large_title_object_attr then
-    datoms db Avet ~a:large_title_object_attr ()
-  else
-    datoms db Eavt ()
-    |> Seq.filter (fun (d : datom) -> d.a = large_title_object_attr)
+  datoms db Aevt ~a:large_title_object_attr ()
+
+let has_title_placeholder db eid =
+  match Db_sync_checksum.first_datom_v db eid "block/title" with
+  | None | Some (String "") -> true
+  | _ -> false
 
 let find_large_title_object_eid (db : db) (obj : value) : entity_id option =
   (* cljs (= obj (:v datom)) — map equality is entry-order-insensitive,
@@ -140,8 +130,15 @@ let upload_large_title ~repo ~graph_id ~title ~(aes_key : Wire.t)
     ; body = Some payload }
   >>= fun (resp : Http.response) ->
   if resp.status >= 200 && resp.status < 300 then
-    Db_worker_effect.pure
-      (large_title_object_wire asset_uuid large_title_asset_type)
+    let object_ref = large_title_object_wire asset_uuid large_title_asset_type in
+    let object_ref =
+      if aes_key = Wire.Nil then
+        Wire.Map
+          ((Wire.Keyword "title-checksum", Wire.String (Db_sync_checksum.title_checksum title))
+           :: Wire.as_map object_ref)
+      else object_ref
+    in
+    Db_worker_effect.pure object_ref
   else
     Sync_util.fail_fast "db-sync/large-title-upload-failed"
       (Wire.Map
@@ -219,7 +216,7 @@ let offload_large_titles (tx_data : Wire.t list)
             | op :: e :: a :: (Wire.String title as v) :: _
               when op = Wire.Keyword "db/add"
                    && a = Wire.Keyword "block/title"
-                   && String.length title > large_title_byte_limit ->
+                   && Db_sync_checksum.oversized_title title ->
                 ignore v;
                 upload_fn title >>= fun obj ->
                 let placeholder = assoc_datom_value item (Wire.String "") in
@@ -235,17 +232,17 @@ let offload_large_titles (tx_data : Wire.t list)
   loop [] tx_data
 
 (* rehydrate-large-titles! *)
-let rehydrate_large_titles repo ~(graph_id : string option)
+let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : string option)
     ~(tx_data : Wire.t list option)
     ~(download_fn : repo:string -> graph_id:string -> obj:Wire.t ->
        aes_key:Wire.t -> string Db_worker_effect.t)
-    ~(graph_e2ee : unit -> bool) ~(ensure_graph_aes_key : string -> Wire.t Db_worker_effect.t)
+    ~(graph_e2ee : unit -> bool)
+    ~(ensure_graph_aes_key : graph_id:string -> Wire.t Db_worker_effect.t)
     ~(conn : conn option)
     : unit Db_worker_effect.t =
   match conn with
   | None -> Db_worker_effect.pure ()
   | Some conn -> (
-      let db = Conn.db conn in
       let graph_id =
         match graph_id with
         | Some g -> g
@@ -269,7 +266,10 @@ let rehydrate_large_titles repo ~(graph_id : string option)
             (* cljs distinct — first-occurrence order *)
             |> Sync_state.distinct_by Fun.id
         | None ->
-            large_title_object_datoms db
+            let confirmed = Option.value (Sync_state.confirmed_conn repo) ~default:conn in
+            let confirmed_db = Conn.db confirmed in
+            large_title_object_datoms confirmed_db
+            |> Seq.filter (fun (d : datom) -> has_title_placeholder confirmed_db d.e)
             |> Seq.filter_map (fun (d : datom) ->
                    let obj_wire = Ds_wire.transit_of_value d.v in
                    match large_title_object_wire_of obj_wire with
@@ -281,7 +281,7 @@ let rehydrate_large_titles repo ~(graph_id : string option)
       | [] -> Db_worker_effect.pure ()
       | _ ->
           (if graph_e2ee () then
-             ensure_graph_aes_key graph_id >>= fun k ->
+             ensure_graph_aes_key ~graph_id >>= fun k ->
              (match k with
               | Wire.Nil ->
                   Sync_util.fail_fast "db-sync/missing-field"
@@ -291,10 +291,11 @@ let rehydrate_large_titles repo ~(graph_id : string option)
               | _ -> Db_worker_effect.pure k)
            else Db_worker_effect.pure Wire.Nil)
           >>= fun aes_key ->
-          Db_worker_effect.all
+          if not (Sync_state.with_graph_access is_current) then Db_worker_effect.pure ()
+          else Db_worker_effect.all
             (List.map
                (fun (e, obj_wire) ->
-                  let obj_value = Ds_wire.value_of_transit obj_wire in
+                  let obj_value = Util.normalize_value (Ds_wire.value_of_transit obj_wire) in
                   (* eids must resolve on the conn the title lands on: a
                      pending-created entity's display eid is unallocated
                      on the server conn — writing there would
@@ -329,37 +330,46 @@ let rehydrate_large_titles repo ~(graph_id : string option)
                            [ Wire.Keyword "repo", Wire.String repo
                            ; Wire.Keyword "e", e
                            ; Wire.Keyword "obj", obj_wire ])
-                  | Some eid ->
-                      download_fn ~repo ~graph_id ~obj:obj_wire ~aes_key
-                      >>= fun title -> (
-                      let tx_data =
-                        [ Wire.Array
-                            [ Wire.Keyword "db/add"; Wire.Int eid
-                            ; Wire.Keyword "block/title"
-                            ; Wire.String title ] ]
-                      and tx_meta =
-                        [ "rtc-tx?", Bool true
-                        ; "persist-op?", Bool false
-                        ; "op", Keyword "large-title-rehydrate" ]
+                  | Some _ ->
+                      let targets =
+                        match server_writes, Sync_state.server_conn repo with
+                        | true, Some confirmed -> [ confirmed; conn ]
+                        | _ -> [ conn ]
                       in
-                      if server_writes then
-                        ignore
-                          (Db_transact.transact
-                             (Option.value (Sync_state.confirmed_conn repo)
-                                ~default:conn)
-                             tx_data tx_meta);
-                      (* confirmed data must also land on the display
-                         conn — the server conn's only listener is
-                         checksum, so without this the UI keeps showing
-                         the offloaded placeholder until the next remote
-                         tx rebuilds the projection *)
-                      (match Sync_state.server_conn repo with
-                       | Some _ ->
-                           ignore (Db_transact.transact conn tx_data tx_meta)
-                       | None when not server_writes ->
-                           ignore (Db_transact.transact conn tx_data tx_meta)
-                       | None -> ());
-                      Db_worker_effect.pure ()))
+                      let placeholder target =
+                        let db = Conn.db target in
+                        Option.bind (resolve_on db) (fun eid ->
+                            if Option.exists
+                                 (fun current -> Util.value_equal (Util.normalize_value current) obj_value)
+                                 (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
+                               && has_title_placeholder db eid
+                            then Some eid
+                            else None)
+                      in
+                      if not (List.exists (fun target -> Option.is_some (placeholder target)) targets)
+                      then Db_worker_effect.pure ()
+                      else
+                        download_fn ~repo ~graph_id ~obj:obj_wire ~aes_key
+                        >>= fun title ->
+                        Sync_state.with_graph_access (fun () ->
+                            if is_current () then begin
+                              (match value_attr obj_value "title-checksum" with
+                               | Some (String expected) when Db_sync_checksum.title_checksum title <> expected ->
+                                   Sync_util.fail_fast "db-sync/large-title-checksum-mismatch"
+                                     (Wire.kw_map [ "repo", Wire.String repo; "obj", obj_wire ])
+                               | _ -> ());
+                              (* Recheck the placeholder after the network request. *)
+                              List.iter (fun target ->
+                                  Option.iter (fun eid ->
+                                      ignore (Db_transact.transact target
+                                        [ Wire.Array [ Wire.Keyword "db/add"; Wire.Int eid
+                                                     ; Wire.Keyword "block/title"; Wire.String title ] ]
+                                        [ "rtc-tx?", Bool true; "persist-op?", Bool false
+                                        ; "op", Keyword "large-title-rehydrate" ]))
+                                    (placeholder target))
+                                targets
+                            end);
+                        Db_worker_effect.pure ())
                items)
           >>= fun _ -> Db_worker_effect.pure ())
 

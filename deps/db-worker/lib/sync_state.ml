@@ -17,16 +17,17 @@ type reconnect_state =
 
 module SSet = Set.Make (String)
 
-(* in-flight upload batch tracked for response timeout reporting *)
+type upload_response =
+  | Awaiting_response of Timers.timer option
+  | Closing_socket
+
+(* The response names fragments by wire ID while the outbox uses parent IDs. *)
 type upload_request =
-  { tx_ids : string list
+  { entries : (string * string) list
   ; outliner_ops : string list
-  ; large_upload_progress : Wire.t list
   ; t_before : int option
-  ; tx_datas : (string * Wire.t) list
-  ; mutable sent_at : Time.monotonic_ms
-  ; mutable timer : Timers.timer option
-  }
+  ; sent_at : Time.monotonic_ms
+  ; mutable response : upload_response }
 
 (* ws endpoint — a real ws or a fake driver installed by tests (the cljs
    fake-websocket driver equivalent). *)
@@ -75,16 +76,21 @@ let same_ws_endpoint (a : ws_endpoint) (b : ws_endpoint) : bool =
   | Fake_ws x, Fake_ws y -> x == y
   | _ -> false
 
+type journal_request_kind = Hello | Pull of int
+
+type journal_request =
+  { kind : journal_request_kind
+  ; sent_at : Time.monotonic_ms
+  }
+
 type client =
   { repo : string
   ; mutable ws : ws_endpoint option
   ; mutable graph_id : string option
-  ; send_queue : unit Db_worker_effect.t ref
-  ; receive_queue : unit Db_worker_effect.t ref
+  ; mutable send_queue : unit Db_worker_effect.t ref
+  ; mutable receive_queue : unit Db_worker_effect.t ref
   ; asset_queue : unit Db_worker_effect.t ref
-  ; pending_pull_since : int option ref
-  ; inflight : string list ref
-  ; discarded_overlay_tx_ids : string list ref (* partial rejects awaiting projection rebuild *)
+  ; pending_journal_request : journal_request option ref
   ; upload_request : upload_request option ref
   ; last_sync_error : Wire.t option ref
   ; reconnect : reconnect_state ref
@@ -104,9 +110,7 @@ let new_client repo : client =
   ; send_queue = ref (Db_worker_effect.pure ())
   ; receive_queue = ref (Db_worker_effect.pure ())
   ; asset_queue = ref (Db_worker_effect.pure ())
-  ; pending_pull_since = ref None
-  ; inflight = ref []
-  ; discarded_overlay_tx_ids = ref []
+  ; pending_journal_request = ref None
   ; upload_request = ref None
   ; last_sync_error = ref None
   ; reconnect = ref { attempt = 0; timer = None }
@@ -116,6 +120,26 @@ let new_client repo : client =
   ; ws_state = ref "closed"
   ; conn_gen = ref 0
   }
+
+let awaiting_hello (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Hello; _ } -> true
+  | _ -> false
+
+let pending_pull_since (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Pull since; _ } -> Some since
+  | _ -> None
+
+let note_journal_request (client : client) kind =
+  client.pending_journal_request := Some { kind; sent_at = Time.monotonic_now () }
+
+let clear_journal_request (client : client) = client.pending_journal_request := None
+
+let clear_pending_pull (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Pull _; _ } -> clear_journal_request client
+  | _ -> ()
 
 (* worker-state/*db-sync-client — a single active client *)
 let db_sync_client : client option ref = ref None

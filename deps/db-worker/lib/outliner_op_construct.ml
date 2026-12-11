@@ -513,8 +513,8 @@ let rewrite_block_title_with_retracted_refs (db : db) (block : Wire.t)
   List.iter (fun r -> Hashtbl.replace explicit_refs r ()) block_refs;
   let created_refs = Hashtbl.create (List.length created_ref_uuids) in
   List.iter (fun uuid -> Hashtbl.replace created_refs uuid ()) created_ref_uuids;
-  let retracted_refs =
-    List.filter
+  let retracted_refs, recoverable_refs =
+    List.partition
       (fun block ->
          match mget "block/uuid" block with
          | Some u ->
@@ -533,17 +533,23 @@ let rewrite_block_title_with_retracted_refs (db : db) (block : Wire.t)
        | Some w -> Wire.as_seq w
        | None -> [])
   in
-  let missing_ref_by_lookup =
-    get_missing_ref_by_lookup missing_refs tag_lookups |> List.to_seq |> Hashtbl.of_seq
-  in
+  let missing_ref_by_lookup = Hashtbl.create (List.length missing_refs) in
+  List.iter (fun (lookup, entity_map) ->
+      Hashtbl.replace missing_ref_by_lookup lookup (Some entity_map))
+    (get_missing_ref_by_lookup recoverable_refs tag_lookups);
+  (* Keep the label of an unlinked reference without recreating its UUID. *)
+  List.iter (fun ref_ ->
+      Option.iter (fun uuid -> Hashtbl.replace missing_ref_by_lookup (uuid_lookup uuid) None)
+        (mget "block/uuid" ref_))
+    retracted_refs;
   let rewrite_retracted_refs (v : Wire.t) : Wire.t =
     let items = Wire.as_seq v in
     Wire.Array
-      (List.map
+      (List.filter_map
          (fun block_ref ->
             match Hashtbl.find_opt missing_ref_by_lookup block_ref with
-            | Some entity_map -> entity_map
-            | None -> block_ref)
+            | Some replacement -> replacement
+            | None -> Some block_ref)
          items)
   in
   let block' =
@@ -1030,7 +1036,13 @@ let canonicalize_insert_blocks_op db tx_data (args : Wire.t list)
       source_blocks
   in
   let target_ref = stable_entity_ref db target_id in
-  let target = entity_of_ref_wire db target_ref in
+  let target_uuid =
+    match target_ref with
+    | Wire.Array [ Wire.Keyword "block/uuid"; (Wire.Uuid _ as uuid) ]
+    | Wire.List [ Wire.Keyword "block/uuid"; (Wire.Uuid _ as uuid) ] -> uuid
+    | _ -> Option.value (Option.bind (entity_of_ref_wire db target_ref) uuid_wire_of_entity)
+             ~default:Wire.Nil
+  in
   (* cljs available-set = (set available-uuids) — hash membership, O(n) *)
   let available_set = Hashtbl.create 101 in
   List.iter (fun u -> Hashtbl.replace available_set u ()) available_uuids;
@@ -1082,22 +1094,12 @@ let canonicalize_insert_blocks_op db tx_data (args : Wire.t list)
     then
       match source_blocks with
       | fst_block :: rst_blocks ->
-          let target_uuid =
-            match target with
-            | Some t -> Option.value (uuid_wire_of_entity t) ~default:Wire.Nil
-            | None -> Wire.Nil
-          in
           Cljs_map.assoc fst_block "block/uuid" target_uuid
           :: (if created_uuids = [] then rst_blocks
               else map2_trunc block_with_new_id rst_blocks created_uuids)
       | [] ->
           (* cljs [fst-block & rst-blocks] on [] binds nils; (assoc nil ...) =
              {:block/uuid _} *)
-          let target_uuid =
-            match target with
-            | Some t -> Option.value (uuid_wire_of_entity t) ~default:Wire.Nil
-            | None -> Wire.Nil
-          in
           [ Cljs_map.assoc (Wire.Map []) "block/uuid" target_uuid ]
     else map2_trunc block_with_new_id source_blocks created_uuids
   in
