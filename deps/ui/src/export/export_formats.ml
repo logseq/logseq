@@ -1625,6 +1625,10 @@ let rtrim line =
 type html_line_segment =
   | Html_text_segment of string list
   | Html_fence_segment of string option * string list
+  | Html_quote_segment of string list
+  | Html_table_segment of string list
+  | Html_hr_segment
+  | Html_latex_segment of string list
 
 let fence_open line =
   let line = Str_util.trim line in
@@ -1649,6 +1653,67 @@ let fence_close marker line =
   let rec scan i = i = len || (line.[i] = marker && scan (i + 1)) in
   scan 0
 
+let lowercase_trim line = String.lowercase_ascii (Str_util.trim line)
+
+let quote_begin line = lowercase_trim line = "#+begin_quote"
+let quote_end line = lowercase_trim line = "#+end_quote"
+
+let latex_begin line =
+  let line = Str_util.trim line in
+  String.length line >= 6 && String.sub line 0 6 = "\\begin"
+
+let latex_end line =
+  let line = Str_util.trim line in
+  String.length line >= 4 && String.sub line 0 4 = "\\end"
+
+let single_line_latex line =
+  let line = Str_util.trim line in
+  if latex_begin line then begin
+    let open_brace = String.index_opt line '{' in
+    match open_brace with
+    | Some open_brace -> (
+        let close_brace = String.index_from_opt line open_brace '}' in
+        match close_brace with
+        | Some close_brace when close_brace > open_brace ->
+            let name =
+              String.sub line (open_brace + 1) (close_brace - open_brace - 1)
+            in
+            let end_marker = "\\end{" ^ name ^ "}" in
+            let body_start = close_brace + 1 in
+            let end_len = String.length end_marker in
+            let matches_end pos =
+              let rec scan k =
+                k = end_len
+                || (line.[pos + k] = end_marker.[k] && scan (k + 1))
+              in
+              scan 0
+            in
+            let rec find_end pos =
+              if pos + end_len > String.length line then -1
+              else if matches_end pos then pos
+              else find_end (pos + 1)
+            in
+            let end_pos = find_end body_start in
+            if end_pos > body_start then begin
+              let opening = String.sub line 0 body_start in
+              let body = String.sub line body_start (end_pos - body_start) in
+              Some [ opening; body; end_marker ]
+            end
+            else None
+        | _ -> None)
+    | None -> None
+  end
+  else None
+
+let table_row line =
+  let line = Str_util.trim line in
+  String.length line >= 2 && line.[0] = '|'
+
+let horizontal_rule line =
+  match Str_util.trim line with
+  | "---" | "***" | "___" -> true
+  | _ -> false
+
 let split_html_line_segments lines =
   let rec collect_content marker acc lines =
     match lines with
@@ -1656,6 +1721,13 @@ let split_html_line_segments lines =
     | line :: rest ->
         if fence_close marker line then Some (List.rev acc, rest)
         else collect_content marker (line :: acc) rest
+  in
+  let rec collect_until stop acc lines =
+    match lines with
+    | [] -> None
+    | line :: rest ->
+        if stop line then Some (List.rev acc, rest)
+        else collect_until stop (line :: acc) rest
   in
   let flush_text text segments =
     match text with
@@ -1675,12 +1747,50 @@ let split_html_line_segments lines =
                   (Html_fence_segment (language, content) :: segments)
                   after_close
             | None -> scan (line :: text) segments rest)
-        | None -> scan (line :: text) segments rest)
+        | None ->
+            if quote_begin line then
+              match collect_until quote_end [] rest with
+              | Some (content, after_close) ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_quote_segment content :: segments) after_close
+              | None -> scan (line :: text) segments rest
+            else if latex_begin line then begin
+              match single_line_latex line with
+              | Some latex_lines ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_latex_segment latex_lines :: segments) rest
+              | None ->
+              let rec collect_latex acc lines =
+                match lines with
+                | [] -> None
+                | latex_line :: latex_rest ->
+                    if latex_end latex_line then
+                      Some (List.rev (latex_line :: acc), latex_rest)
+                    else collect_latex (latex_line :: acc) latex_rest
+              in
+              match collect_latex [ line ] rest with
+              | Some (latex_lines, after_close) ->
+                  let segments = flush_text text segments in
+                  scan [] (Html_latex_segment latex_lines :: segments) after_close
+              | None -> scan (line :: text) segments rest
+            end
+            else if table_row line then begin
+              let rec take_rows acc lines =
+                match lines with
+                | row :: rows when table_row row -> take_rows (row :: acc) rows
+                | _ -> (List.rev acc, lines)
+              in
+              let rows, after_rows = take_rows [] lines in
+              let segments = flush_text text segments in
+              scan [] (Html_table_segment rows :: segments) after_rows
+            end
+            else if horizontal_rule line then begin
+              let segments = flush_text text segments in
+              scan [] (Html_hr_segment :: segments) rest
+            end
+            else scan (line :: text) segments rest)
   in
   scan [] [] lines
-
-let has_fence_segment segments =
-  List.exists (function Html_fence_segment _ -> true | _ -> false) segments
 
 let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let roots =
@@ -1731,6 +1841,79 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
       lines;
     Buffer.add_string b "</pre>"
   in
+  let strip_outline_prefix line =
+    if String.length line >= 2 && String.sub line 0 2 = "  " then
+      String.sub line 2 (String.length line - 2)
+    else line
+  in
+  let add_quote lines =
+    Buffer.add_string b "<blockquote><p>";
+    List.iter
+      (fun line ->
+        if Str_util.trim line <> "" then
+          Buffer.add_string b (inline_html (rtrim (strip_outline_prefix line)));
+        Buffer.add_string b "<br/>")
+      lines;
+    Buffer.add_string b "</p></blockquote>"
+  in
+  let add_latex lines =
+    Buffer.add_string b "<pre>";
+    List.iteri
+      (fun index line ->
+        if index > 0 then Buffer.add_string b "<br/>";
+        html_text b (rtrim (strip_outline_prefix line)))
+      lines;
+    Buffer.add_string b "</pre>"
+  in
+  let table_cells line =
+    let line = Str_util.trim (strip_outline_prefix line) in
+    let len = String.length line in
+    let line =
+      if len > 0 && line.[0] = '|' then String.sub line 1 (len - 1) else line
+    in
+    let len = String.length line in
+    let line =
+      if len > 0 && line.[len - 1] = '|' then String.sub line 0 (len - 1)
+      else line
+    in
+    String.split_on_char '|' line |> List.map Str_util.trim
+  in
+  let separator_cells cells =
+    cells <> []
+    && List.for_all
+         (fun cell ->
+           cell <> ""
+           && String.for_all
+                (fun c -> c = '-' || c = ':' || c = ' ')
+                cell
+           && String.contains cell '-')
+         cells
+  in
+  let add_table rows =
+    Buffer.add_string b "<table style=\"width:100%\">";
+    let header_done = ref false in
+    List.iter
+      (fun row ->
+        let cells = table_cells row in
+        if not (separator_cells cells) then begin
+          let cell_tag = if !header_done then "td" else "th" in
+          Buffer.add_string b "<tr>";
+          List.iter
+            (fun cell ->
+              Buffer.add_char b '<';
+              Buffer.add_string b cell_tag;
+              Buffer.add_char b '>';
+              Buffer.add_string b (inline_html cell);
+              Buffer.add_string b "</";
+              Buffer.add_string b cell_tag;
+              Buffer.add_char b '>')
+            cells;
+          Buffer.add_string b "</tr>";
+          header_done := true
+        end)
+      rows;
+    Buffer.add_string b "</table>"
+  in
   let add_html_segments segments trailing_boundary =
     let segment_count = List.length segments in
     List.iteri
@@ -1740,15 +1923,19 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
             add_text_paragraph
               ~boundary:(segment_index + 1 < segment_count || trailing_boundary)
               lines
-        | Html_fence_segment (language, lines) -> add_fence language lines)
+        | Html_fence_segment (language, lines) -> add_fence language lines
+        | Html_quote_segment lines -> add_quote lines
+        | Html_table_segment rows -> add_table rows
+        | Html_hr_segment -> Buffer.add_string b "<hr/>"
+        | Html_latex_segment lines -> add_latex lines)
       segments
   in
-  let head_fence_segments text parts =
-    match fence_open text, parts with
-    | Some _, [ Paragraph_part lines ] -> (
+  let head_structured_segments text parts =
+    match parts with
+    | [ Paragraph_part lines ] -> (
         match split_html_line_segments (text :: lines) with
-        | Html_fence_segment _ :: _ as segments -> Some segments
-        | _ -> None)
+        | Html_text_segment _ :: _ | [] -> None
+        | segments -> Some segments)
     | _ -> None
   in
   let rec node depth (n : node) =
@@ -1762,7 +1949,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
          pad b depth;
          Buffer.add_string b "</li>\n"
      | _ -> (
-         match head_fence_segments n.text n.parts with
+         match head_structured_segments n.text n.parts with
          | Some segments ->
              Buffer.add_string b "<li>\n";
              let segment_count = List.length segments in
@@ -1775,7 +1962,11 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                         ~boundary:(segment_index + 1 < segment_count)
                         lines
                   | Html_fence_segment (language, lines) ->
-                      add_fence language lines);
+                      add_fence language lines
+                  | Html_quote_segment lines -> add_quote lines
+                  | Html_table_segment rows -> add_table rows
+                  | Html_hr_segment -> Buffer.add_string b "<hr/>"
+                  | Html_latex_segment lines -> add_latex lines);
                  Buffer.add_string b "\n")
                segments;
              pad b depth;
