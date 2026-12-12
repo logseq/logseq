@@ -396,78 +396,8 @@ let sniff_svg encoded =
   then Some index
   else None
 
-let percent_root_dimension encoded index name =
-  let length = Bytes.length encoded in
-  let rec tag_end position =
-    if position >= length then None
-    else if Bytes.unsafe_get encoded position = '>' then Some position
-    else tag_end (position + 1)
-  in
-  let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
-  let attribute_value tag =
-    let length = String.length tag in
-    let rec skip_blank index =
-      if index < length && whitespace tag.[index] then skip_blank (index + 1) else index
-    in
-    let rec scan index =
-      let index = skip_blank index in
-      if index >= length || tag.[index] = '>' || tag.[index] = '/' then None
-      else
-        let start = index in
-        let rec name_end position =
-          if position < length
-             && not (whitespace tag.[position])
-             && tag.[position] <> '=' && tag.[position] <> '>'
-             && tag.[position] <> '/'
-          then name_end (position + 1)
-          else position
-        in
-        let end_ = name_end index in
-        let attr = String.sub tag start (end_ - start) in
-        let index = skip_blank end_ in
-        let value, next =
-          if index < length && tag.[index] = '=' then
-            let index = skip_blank (index + 1) in
-            if index < length && (tag.[index] = '"' || tag.[index] = '\'') then
-              let quote = tag.[index] in
-              let start = index + 1 in
-              let rec value_end position =
-                if position < length && tag.[position] <> quote then value_end (position + 1)
-                else position
-              in
-              let end_ = value_end start in
-              Some (String.sub tag start (end_ - start)), end_ + 1
-            else
-              let rec value_end position =
-                if position < length
-                   && not (whitespace tag.[position])
-                   && tag.[position] <> '>' && tag.[position] <> '/'
-                then value_end (position + 1)
-                else position
-              in
-              let end_ = value_end index in
-              Some (String.sub tag index (end_ - index)), end_
-          else None, index
-        in
-        if attr = name then value else scan next
-    in
-    scan 0
-  in
-  match tag_end index with
-  | None -> false
-  | Some end_ ->
-      let tag = Bytes.sub_string encoded index (end_ - index + 1) in
-      (match attribute_value tag with
-       | Some value -> String.ends_with ~suffix:"%" (String.trim value)
-       | None -> false)
-
-let svg_dimensions encoded index doc =
-  let intrinsic =
-    if percent_root_dimension encoded index "width"
-       || percent_root_dimension encoded index "height"
-    then None
-    else Lui_svg.intrinsic_size doc
-  in
+let svg_dimensions doc =
+  let intrinsic = Lui_svg.intrinsic_size doc in
   let positive_finite value = Float.is_finite value && value > 0. in
   let width, height =
     match intrinsic with
@@ -500,11 +430,11 @@ let svg_dimensions encoded index doc =
 let decode_svg encoded =
   match sniff_svg encoded with
   | None -> None
-  | Some index -> (
+  | Some _index -> (
     match Lui_svg.parse (Bytes.to_string encoded) with
     | Error message -> Some (Error message)
     | Ok doc ->
-        let width, height = svg_dimensions encoded index doc in
+        let width, height = svg_dimensions doc in
         Some (Ok (Lui_svg.to_scene_image ~w:width ~h:height
           (Lui_svg.rasterize doc ~w:width ~h:height))))
 
