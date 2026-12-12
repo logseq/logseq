@@ -2020,7 +2020,7 @@ and run_command st repo (cid : string) =
   | "editor/add-comment" -> run_add_comment st repo
   | "go/flashcards" ->
       close st;
-      st.svs.Svs.sidebar_open_cards ()
+      st.svs.Svs.sidebar_toggle_cards ()
   | "editor/toggle-number-list" ->
       close st;
       st.svs.Svs.toggle_own_list (st.svs.Svs.selected_uuids ())

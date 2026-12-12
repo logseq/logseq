@@ -391,7 +391,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
             | None ->
                 Sidebar_state.ensure_right_open ();
                 Sidebar_state.open_sticky_item sst "contents"))
-  ; sidebar_open_cards = Sidebar_state.open_cards
+  ; sidebar_toggle_cards = Sidebar_state.toggle_cards
   ; sidebar_toggle_favorite =
       (fun () -> with_sidebar Sidebar_state.toggle_favorite)
   ; sidebar_recent_ids = Sidebar_state.recent_ids_of_storage

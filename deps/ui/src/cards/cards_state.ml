@@ -498,6 +498,10 @@ let update_due_count () = !refresh_due_count ()
 let open_modal st eid_opt =
   if Model.flashcards_enabled (Runtime.model ()) then open_enabled_modal st eid_opt
 
+let toggle_modal st eid_opt =
+  if Runtime.signal_get st.open_ then close st
+  else open_modal st eid_opt
+
 let open_cards eid_opt =
   match !st_ref with
   | Some st -> open_modal st eid_opt
@@ -600,6 +604,13 @@ let init (ms : Model.t Signal.signal) : t =
             | None -> None
           in
           open_modal st eid_opt);
+      Ui_services.dom_on_document_event "ls:toggle-cards" (fun ev ->
+          let eid_opt =
+            match ev.Ui_services.detail "eid" with
+            | Some s -> int_of_string_opt s
+            | None -> None
+          in
+          toggle_modal st eid_opt);
       Ui_services.dom_on_document_event ~capture:true "keydown" (fun ev ->
           on_keydown ev st);
       st
