@@ -435,10 +435,12 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; rtc_stop = Rtc_ops.stop
   ; export_graph_html = (fun () -> ignore (Exporter.export_html ()))
   ; publish_page = (fun () ->
-        Option.iter (fun (page : Model.page) ->
+        let model = Runtime.model () in
+        match model.Model.route, model.Model.route_page with
+        | Model.Page _, Some page ->
             Option.iter (fun uuid ->
-                Publish_view.open_dialog uuid page.page_db_id) page.page_uuid)
-          !Runtime.current_page)
+                Publish_view.open_dialog uuid page.Model.page_db_id) page.Model.page_uuid
+        | _ -> ())
   ; clear_notifications = (fun () -> Runtime.send Action.Toasts_clear)
   ; export_data = Exporter.export_command
   ; import_data = Importer.import_data
