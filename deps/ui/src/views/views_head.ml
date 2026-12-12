@@ -51,10 +51,7 @@ let count_of (s : V.vstate) =
     | _ -> Wr.row_count s.V.data in
   max s.V.items_count decoded
 
-let set_filters inst fs or_ =
-  V.update inst (fun s -> { s with V.filters = fs; filters_or = or_ });
-  V.persist_filters inst;
-  refresh inst
+let set_filters = V.set_filters
 
 (* view-type ident -> tabler icon (cljs get-icon-by-view-type via
    built-in-property :logseq.property/icon) *)

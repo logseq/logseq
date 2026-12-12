@@ -198,12 +198,6 @@ type phase =
   | Ready
   | Failed of string
 
-(* modal confirm intent — carried as data so it survives the reducer *)
-type confirm =
-  | Confirm_delete_page of string * string * bool (* uuid, title, permanent? *)
-  | Confirm_convert_tag_to_page of int (* class db/id *)
-  | Confirm_delete_asset of string (* asset block uuid *)
-
 (* rtc-sync-state broadcast projection — the fields the header indicator
    and e2e rtc-tx element need (components/rtc/indicator.cljs) *)
 type rtc_user =
@@ -296,7 +290,6 @@ type t =
        route like cljs right-sidebar/get-current-page *)
   ; appearance : bool
     (* cljs :ui/toggle-appearance popup anchored to .toolbar-dots-btn *)
-  ; confirm : confirm option
   ; toasts : toast list
   ; toast_next : int
   ; unlinked_open : bool
@@ -343,7 +336,6 @@ let initial =
   ; title_edit_click = None
   ; page_menu = None
   ; appearance = false
-  ; confirm = None
   ; toasts = []
   ; toast_next = 0
   ; unlinked_open = true

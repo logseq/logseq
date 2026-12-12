@@ -52,7 +52,7 @@ let virtual_anchor_for_id identifier =
    "ui__popover-content", "ls-property-dropdown"). Returns the
    view-overlay key. *)
 let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_source
-    ?anchor_owner ?(modal = false)
+    ?(modal = false)
     ?(anchor_alignment = `start) ?(fill_available = false)
     ?anchor_offset:anchor_offset_override
     ?anchor_alignment_offset:anchor_alignment_offset_override
@@ -90,11 +90,6 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
       ~transition:Ui_components.popover_transition
       ~on_dismiss:(fun _ -> S.remove_view_overlay key)
       [ content ])
-  in
-  let view =
-    match anchor_owner with
-    | Some owner -> Ui_parts.string_prop Lui_protocol.AnchorTarget ~value:owner view
-    | None -> view
   in
   if not (S.push_view_overlay_ctxfree ~transient:true ~key ~view ~on_escape:(fun () -> ()))
   then
@@ -137,7 +132,7 @@ let toggle_value anchor_id open_value =
     open_value ~key ~generation
   end
 
-let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?width ?padding ?(freeze_anchor = false) ?anchor_offset
+let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?width ?padding ?anchor_offset
     ?anchor_alignment_offset ?(anchor_alignment = `start) ?fill_available ?modal ~right
     (anchor : Ui_services.el) content =
   let key = match key with Some key -> key | None -> next_key () in
@@ -160,20 +155,24 @@ let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?
   (* Closing or superseding a pending popup must also retire its measurement. *)
   measure_anchor ~is_current:(fun () -> !S.overlay_generation = generation)
     anchor (fun x y w h ->
-      let x, y, w, h =
-        if right || anchor_alignment = `center then x, y, w, h
-        else virtual_anchor_rect (x, y, w, h)
-      in
-      let anchor_source, anchor_owner =
-        if freeze_anchor || not right then
-          (* Keep snapshot placement while including portaled controls in
-             the modal scope of the element that opened them. *)
-          let owner =
-            if keep_anchor || Option.is_some (anchor.Ui_services.closest "[data-dismiss-on-backdrop]")
-            then anchor_target else None
-          in
-          Some (Rect {x; y; width = w; height = h}), owner
-        else Option.map (fun identifier -> Target identifier) anchor_target, None
+      let use_target = right || keep_anchor ||
+        Option.is_some (anchor.Ui_services.closest "[data-dismiss-on-backdrop]") in
+      let anchor_source, (x, y, w, h), anchor_alignment_offset =
+        match use_target, anchor_target with
+        | true, Some identifier ->
+            (* A target supplies placement and popup ownership. LUI admits
+               only one anchor source on a popover. *)
+            let offset =
+              if right || anchor_alignment = `center then anchor_alignment_offset
+              else
+                let aligned_x, _, _, _ = virtual_anchor_rect (x, y, w, h) in
+                anchor_alignment_offset +. aligned_x -. x in
+            Target identifier, (x, y, w, h), offset
+        | _ ->
+            let x, y, w, h =
+              if right || anchor_alignment = `center then x, y, w, h
+              else virtual_anchor_rect (x, y, w, h) in
+            Rect {x; y; width = w; height = h}, (x, y, w, h), anchor_alignment_offset
       in
       let x, y =
         if right then
@@ -182,13 +181,13 @@ let open_from_anchor ?key ?generation ?(keep_anchor = false) ?role ?(cls = "") ?
           x +. anchor_alignment_offset, y +. h +. anchor_offset
       in
       open_at_key ~key ?role ~cls ?width ?padding ~anchor_alignment ?fill_available
-        ?anchor_source ?anchor_owner ?modal ~anchor_offset
+        ~anchor_source ?modal ~anchor_offset
         ~anchor_alignment_offset ~right ~x ~y content);
   key
 
-let open_anchored ?key ?generation ?keep_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
+let open_anchored ?key ?generation ?keep_anchor ?role ?cls ?width ?padding ?anchor_offset ?anchor_alignment_offset
     ?anchor_alignment ?fill_available ?modal anchor content =
-  open_from_anchor ?key ?generation ?keep_anchor ?role ?cls ?width ?padding ?freeze_anchor ?anchor_offset ?anchor_alignment_offset
+  open_from_anchor ?key ?generation ?keep_anchor ?role ?cls ?width ?padding ?anchor_offset ?anchor_alignment_offset
     ?anchor_alignment ?fill_available ?modal
     ~right:false anchor content
 

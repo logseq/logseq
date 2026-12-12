@@ -3866,11 +3866,12 @@ let run_views ~registry ~profile ~finish =
             if ident="block/alias" then begin
               let input=List.find (fun n -> n.M.kind="text-field") (nodes picker) in
               S.text_changed picker input.M.id "New Alias";
-              check "Alias search exposes a new option for a missing page"
-                (List.exists (fun n -> M.string_prop n "accessibility-label"=
-                  Some (I18n.t1 "select/new-option" "New Alias")) (nodes picker));
-              S.submit picker input.M.id;
               ignore (Js.Global.setTimeout ~f:(fun () ->
+                check "Alias search exposes a new option for a missing page"
+                  (List.exists (fun n -> M.string_prop n "accessibility-label"=
+                    Some (I18n.t1 "select/new-option" "New Alias")) (nodes picker));
+                S.submit picker input.M.id;
+                ignore (Js.Global.setTimeout ~f:(fun () ->
                 check "Choosing a new alias creates its page and stores its entity reference"
                   (!created=["New Alias"] && !chosen=[82]);
                 Properties_state.close_all_view_overlays ();
@@ -3892,7 +3893,7 @@ let run_views ~registry ~profile ~finish =
                       (!created=["Dialog Alias"] && !chosen=[82]);
                     ignore (Lui_app.dispose dialog.S.app);
                     Properties_dialog.current:=previous_dialog;
-                    next rest) 0)) 0)) 0)
+                    next rest) 0)) 0)) 0)) 0)
             end else begin
             check "Reopening a table node picker preserves and checks its existing values"
               (!chosen=initial && List.for_all (fun (title,id) ->
@@ -5095,7 +5096,7 @@ let run_views ~registry ~profile ~finish =
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
       S.press property_menu position_row.M.id;
-      check "Pressing an open UI-position row keeps both menus open" (popover_count () = 2);
+      check "Pressing an open UI-position row closes only its submenu" (popover_count () = 1);
       S.dispatch property_menu (P.PointerEnter name_row.M.id);
       check "Hovering another trigger closes its sibling submenu during the dwell"
         (popover_count () = 1);
@@ -5104,6 +5105,9 @@ let run_views ~registry ~profile ~finish =
         (popover_count () = 2
          && List.exists (fun node -> node.M.kind = "text-field"
            && M.string_prop node "text" = Some "T98MenuNumber") (nodes property_menu)));
+  S.press property_menu name_row.M.id;
+  check "Pressing an open property-name row closes only the rename form"
+    (popover_count () = 1);
   S.press property_menu name_row.M.id;
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"

@@ -1,7 +1,7 @@
 (* Popup surfaces shared by web and native hosts.
 
    The public API stays imperative — show_menu / show_select /
-   show_dialog / show_custom push entries onto the open stack — but
+   show_custom push entries onto the open stack — but
    every entry renders as a LUI popover/dialog through [layer], a view
    the chrome mounts inside .cp__overlays. Retained anchor targets leave
    geometry, collision and scroll tracking to the host. Outside-press
@@ -665,70 +665,6 @@ let show_code_language_picker_with ~prefer_exact_match ~anchor ~languages ~on_ch
 
 let show_code_language_picker = show_code_language_picker_with ~prefer_exact_match:false
 let show_native_code_language_picker = show_code_language_picker_with ~prefer_exact_match:true
-
-(* ---------- confirm dialog ---------- *)
-
-let show_dialog ~headline ~(body : t list) ~on_confirm ?(confirm_label = (I.t "ui/yes"))
-    ?(wide = false)
-    () =
-  let id = !next_id + 1 in
-  let view = Lui_elements.scoped (fun _ ->
-    let compact =
-      Ui_components.with_props
-        [
-          Ui_components.Prop.height 28;
-          Ui_components.Prop.padding_vertical 4;
-          Ui_components.Prop.padding_horizontal 12;
-        ]
-    in
-    (dialog ?width:(if wide then Some 768 else None)
-      ~key:(Printf.sprintf "vp-dlg-%d" id)
-      ~accessibility_identifier:(Printf.sprintf "vp-dlg-%d" id)
-      ~style_class:"ls-dialog-generic" ~max_width:768 ~padding:24
-      ~data_attrs:[ ("role", "dialog"); ("aria-modal", "true") ]
-      ~on_dismiss:(fun _ -> close_entry id)
-      [
-        column ~gap:0
-          ([
-             row ~key:"head" ~style_class:"ls-dialog-head" ~cross:`center
-               ~gap:16
-               [
-                 row ~style_class:"ls-dialog-head-icon" ~cross:`center
-                   ~main:`center ~width:40 ~height:40 ~corner_radius:9999
-                   ~background:"var(--lx-red-03, rgb(220 60 70 / 0.15))"
-                   [
-                     icon ~key:"ic" ~name:(`app "alert-triangle") ~point_size:18
-                       ~foreground:"var(--lx-red-10, hsl(var(--destructive)))"
-                       [];
-                   ];
-                 heading ~level:`h3 ~accessibility_identifier:"modal-headline"
-                   ~style_class:"ls-dialog-headline" ~grow:1. ~min_width:0
-                   ~font_size:"18px" ~font_weight:500 ~line_height:"24px"
-                   ~white_space:`normal ~value:headline [];
-               ];
-           ]
-          @ body
-          @ [
-              row ~key:"footer" ~style_class:"ls-dialog-footer" ~main:`end_
-                ~gap:16 ~margin_top:24
-                [
-                  compact
-                    (Ui_components.button ~key:"cancel" ~size:`sm
-                       ~variant:`outline ~text:(I.t "ui/cancel") ~on_press:(fun _ ->
-                         close_entry id) []);
-                  compact
-                    (Ui_components.button ~key:"confirm" ~size:`sm
-                       ~variant:`primary ~text:confirm_label
-                       ~on_press:(fun _ ->
-                         close_entry id;
-                         on_confirm ()) []);
-                ];
-            ]);
-        Ui_components.dialog_close ~key:"close" ~label:(I.t "ui/close")
-          ~on_press:(fun _ -> close_entry id);
-      ]))
-  in
-  push view
 
 (* ---------- custom caller-supplied content ---------- *)
 

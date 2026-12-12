@@ -1,7 +1,6 @@
-(* Page dropdown/context menu and the alertdialog confirm — hand-rolled
-   Logseq_el markup because e2e requires div[role='menuitem'] >
-   div.text and div[role='alertdialog'], which LUI menu/dialog nodes do
-   not emit. *)
+(* Page dropdown/context menu — hand-rolled Logseq_el markup because e2e
+   requires div[role='menuitem'] > div.text, which LUI menu nodes do
+   not emit. Confirms ride the shared Dialogs_state stack. *)
 
 open Lui_elements
 open Promise_ext
@@ -57,12 +56,18 @@ let page_items (p : Model.page) =
                       | Some d -> d = Dates.today_journal_day ()
                       | None -> false)
                 in
-                Runtime.send
-                  (Action.Confirm_set
-                     (Some
-                        (Model.Confirm_delete_page
-                           (u, p.page_title, permanent))));
-                Runtime.flush ()
+                Runtime.send (Action.Page_menu_set None);
+                Runtime.flush ();
+                let repo = Runtime.repo () in
+                Dialogs_state.ask
+                  ~title:
+                    (if permanent then (I18n.t "page.delete/permanent-confirm-title")
+                     else (I18n.t "page.delete/confirm-title"))
+                  ~desc:("- " ^ p.page_title)
+                  ~destructive:true
+                  ~on_confirm:(fun () ->
+                    if Runtime.repo () = repo then
+                      ignore (Page_ops.delete u)) ()
             | None -> ()) ]
   in
   let fav =
@@ -108,10 +113,15 @@ let page_items (p : Model.page) =
         match p.page_db_id with
         | Some id ->
             [ item "cvt2p" (I18n.t "page.convert/tag-to-page-action") (fun () ->
-                  Runtime.send
-                    (Action.Confirm_set
-                       (Some (Model.Confirm_convert_tag_to_page id)));
-                  Runtime.flush ()) ]
+                  Runtime.send (Action.Page_menu_set None);
+                  Runtime.flush ();
+                  let repo = Runtime.repo () in
+                  Dialogs_state.ask
+                    ~title:(I18n.t "page.convert/tag-to-page-action")
+                    ~desc:(I18n.t "page.convert/tag-to-page-confirm-desc")
+                    ~on_confirm:(fun () ->
+                      if Runtime.repo () = repo then
+                        ignore (Page_ops.convert_tag_to_page id)) ()) ]
         | None -> [])
     | false, true, _ -> (
         match p.page_db_id with
@@ -364,88 +374,6 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
      | Some p, false -> page_items p
      | None, _ -> global_items ()))
 
-(* div[role='alertdialog'] — Confirm / Cancel *)
-let confirm_view (c : Model.confirm) =
-  let icon_opt, title, desc, desc_cls, act =
-    match c with
-    | Model.Confirm_delete_page (u, page_title, permanent) ->
-        ( Some (Icons.icon ~size:18. "alert-triangle")
-        , (if permanent then (I18n.t "page.delete/permanent-confirm-title")
-           else (I18n.t "page.delete/confirm-title"))
-        , "- " ^ page_title
-        , "ls-confirm-desc"
-        , fun () -> ignore (Page_ops.delete u) )
-    | Model.Confirm_convert_tag_to_page id ->
-        ( None
-        , (I18n.t "page.convert/tag-to-page-action")
-        , (I18n.t "page.convert/tag-to-page-confirm-desc")
-        , "ls-confirm-desc"
-        , fun () -> ignore (Page_ops.convert_tag_to_page id) )
-    | Model.Confirm_delete_asset u ->
-        ( None
-        , (I18n.t "asset/confirm-delete-image")
-        , ""
-        , "ls-confirm-desc"
-        , fun () -> Asset_dom.delete_asset u )
-  in
-  let close () =
-    Runtime.send (Action.Confirm_set None);
-    Runtime.flush ()
-  in
-  (* cljs dialog-confirm! mounts a Radix AlertDialog — outside presses
-     do NOT dismiss; only Escape and the footer buttons close it.
-     ~grow/~main/~cross fill + center inside the native cover layer
-     (web places the same scrim with position:fixed) *)
-  Ui_components.alert_dialog_overlay ~key:"alertdlg-overlay"
-    [ (* e2e requires div[role='alertdialog'] *)
-      Ui_components.alert_dialog_content ~key:"alertdlg"
-        ~data_attrs:[ ("role", "alertdialog") ]
-        [ (* cljs dialog-confirm title: flex gap-2 items-center > icon +
-             text; the heading kind is a leaf, so the row carries the
-             pair and ~as_ keeps the h2 tag *)
-          (match icon_opt with
-           | Some i ->
-               row ~key:"adlg-tw" ~gap:8 ~cross:`center
-                 ~style_class:"ls-alert-title"
-                 [ i
-                 ; (* grow + min_width:0 so a long title shrinks inside
-                      the row and wraps instead of overflowing the
-                      dialog's overflow:hidden edge (taffy does not
-                      model text min-content shrink) *)
-                   heading ~key:"adlg-t" ~level:`h2 ~as_:`H2 ~grow:1.
-                     ~min_width:0 ~font_size:"1.125rem" ~font_weight:600
-                     ~line_height:"1.75rem"
-                     ~style_class:"ui__alert-dialog-title" ~value:title []
-                 ]
-           | None ->
-               heading ~key:"adlg-t" ~level:`h2 ~as_:`H2
-                 ~font_size:"1.125rem" ~font_weight:600 ~line_height:"1.75rem"
-                 ~style_class:"ui__alert-dialog-title" ~value:title [])
-        ; (* cljs dialog-confirm! sends the description as :content —
-             it lands in div.ui__alert-dialog-main-content (a grid sibling
-             of the header), not as ui__alert-dialog-description *)
-          (if desc = "" then Logseq_el.nothing
-           else
-             Ui_components.alert_dialog_main_content ~key:"adlg-dw"
-               [ text ~key:"adlg-d" ~style_class:desc_cls ~value:desc
-                   ~font_size:"0.875rem"
-                   ~foreground:"var(--ls-secondary-text-color, \
-                      hsl(var(--muted-foreground)))" [] ])
-        ; Ui_components.alert_dialog_footer ~key:"adlg-f"
-            [ (* cljs dialog-confirm footer buttons are :size :sm *)
-              Ui_components.button ~key:"adlg-cancel" ~variant:`outline ~size:`sm
-                ~text:(I18n.t "ui/cancel") ~style_class:"ui__button"
-                ~on_press:(fun _ -> close ()) []
-            ; Ui_components.button ~key:"adlg-confirm" ~variant:`primary ~size:`sm
-                ~text:(I18n.t "ui/confirm") ~style_class:"ui__button"
-                ~on_press:(fun _ ->
-                  close ();
-                  act ())
-                []
-            ]
-        ]
-    ]
-
 (* cljs right-sidebar/get-current-page falls back to today's journal on
    every route that isn't :page/:file — the toolbar dots menu always
    offers the page section *)
@@ -466,12 +394,4 @@ let dialog_view (m : Model.t) =
   match m.page_menu with
   | Some (ax, atop, abot, with_app, uuid) ->
       view (ax, atop, abot, with_app) (resolve_menu_page m uuid)
-  | None -> (
-      match m.confirm with
-      | Some c ->
-          Ui_parts.viewport_cover
-            (popover ~key:"page-confirm-layer" ~style_class:"ls-dialog-layer"
-               ~transition:Ui_components.popover_transition
-               ~on_dismiss:(fun _ -> Runtime.send (Action.Confirm_set None); Runtime.flush ())
-               [ confirm_view c ])
-      | None -> Logseq_el.nothing)
+  | None -> Logseq_el.nothing

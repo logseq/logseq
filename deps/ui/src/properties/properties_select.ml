@@ -80,27 +80,77 @@ let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [
 let visible_items ~items ~filter ~searched ~new_option ~new_case_sensitive =
   visible_items_with_selection ~items ~filter ~searched ~new_option ~new_case_sensitive ()
 
-(* Selection changes retain rows; queries replace their contents. *)
+(* Selection changes retain rows; queries replace their contents.
+   [searching]/[search_failed] describe the in-flight remote query so the
+   list can show pending and retry states instead of a premature
+   no-result. *)
 type sel_state =
   { q : string
   ; searched : item list option
   ; active : int
   ; scroll_token : int
+  ; searching : bool
+  ; search_failed : bool
   }
 
 (* Builds the select as a [t]: text_field over a scrollable list of
    menu_items. Mounted inside the property dialog card or an anchored
-   dropdown_menu. *)
+   dropdown_menu.
+
+   [items] is the static choice list; [~items_st] supplies a live one
+   for fetch-backed pickers (the positional list is ignored then).
+   [~extra_items] appends caller-owned rows — e.g. entities created
+   while the picker is open — without remounting it. [~loading]/[~failed]
+   report the items fetch itself; [~on_retry] re-runs it. [~mixed_keys]
+   marks keys selected on only some batch targets so their checkbox
+   renders indeterminate. [~search_delay_ms] debounces [on_search]
+   dispatches (master library uses 200ms); every input retires the
+   previous ticket so stale replies never commit. *)
 let view ~placeholder ?(compact = false) ?(presentation = Standard)
     ?(clear_input_on_choice = false) ?(multiple_choices = false)
-    ?(show_empty_result = true) ?(new_case_sensitive = false) ?new_option ?selected_keys ?(on_enter_text = None)
+    ?(show_empty_result = true) ?(new_case_sensitive = false)
+    ?(search_delay_ms = 0) ?new_option ?selected_keys ?mixed_keys
+    ?extra_items ?items_st ?loading ?failed ?on_retry ?(on_enter_text = None)
     ?(on_search = None) items : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let node_picker = presentation = Node_picker in
   let property_name = presentation = Property_name in
-  let st = Signal.state sched { q = ""; searched = None; active = 0; scroll_token = 0 } in
+  let st = Signal.state sched
+      { q = ""; searched = None; active = 0; scroll_token = 0;
+        searching = false; search_failed = false } in
   let request = Ui_effect.request () in
+  let pending_submit = ref None in
+  let items_sig =
+    match items_st with Some s -> s | None -> Signal.constant sched items
+  in
+  let extra_sig =
+    match extra_items with Some s -> s | None -> Signal.constant sched []
+  in
+  let loading_sig =
+    match loading with Some s -> s | None -> Signal.constant sched false
+  in
+  let failed_sig =
+    match failed with Some s -> s | None -> Signal.constant sched false
+  in
+  let mixed_sig =
+    match mixed_keys with Some s -> s | None -> Signal.constant sched []
+  in
+  let base_items () =
+    let items = Signal.get items_sig in
+    (* caller-owned rows (freshly created entities) yield to a base row
+       carrying the same key so a re-created existing entity cannot
+       render twice *)
+    items
+    @ List.filter
+        (fun extra ->
+          match extra.it_key with
+          | None -> true
+          | Some key ->
+              not (List.exists
+                     (fun item -> item.it_key = Some key) items))
+        (Signal.get extra_sig)
+  in
   let node_results_max_height () =
     (* cljs .property-select .item-results-wrap: calc(75vh - 64px - 150px)
        inside a py-1 wrapper; the list carries that 8px padding itself *)
@@ -117,29 +167,40 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
   let current_selected_keys () =
     if multiple_choices then Signal.get selected_keys_signal else []
   in
+  let usable state =
+    not (state.searching || state.search_failed
+         || Signal.get loading_sig || Signal.get failed_sig)
+  in
   let visible () =
     let s = Runtime.signal_get st in
     visible_items_with_selection ~multiple_choices ~selected_keys:(current_selected_keys ())
-      ~items ~filter:s.q ~searched:s.searched ~new_option ~new_case_sensitive ()
+      ~items:(base_items ()) ~filter:s.q ~searched:s.searched
+      ~new_option:(if usable s then new_option else None) ~new_case_sensitive ()
   in
   let choose on_choose =
-    if clear_input_on_choice then (
-      ignore (Ui_effect.issue request);
-      let state = Runtime.signal_get st in
-      Runtime.signal_set st
-        { q = ""; searched = None;
-          active = (if node_picker && multiple_choices then state.active else 0);
-          scroll_token = state.scroll_token + 1 });
-    on_choose ()
+    let state = Runtime.signal_get st in
+    if usable state then begin
+      if clear_input_on_choice then (
+        ignore (Ui_effect.issue request);
+        Runtime.signal_set st
+          { q = ""; searched = None;
+            active = (if node_picker && multiple_choices then state.active else 0);
+            scroll_token = state.scroll_token + 1;
+            searching = false; search_failed = false });
+      on_choose ()
+    end
   in
   let pick () =
-    let vis = visible () in
-    if vis = [] then (
-      match on_enter_text, String.trim (Runtime.signal_get st).q with
-      | Some f, t when t <> "" -> choose (fun () -> f t)
-      | _ -> ())
-    else
-      choose (List.nth vis (Runtime.signal_get st).active).on_choose
+    let state = Runtime.signal_get st in
+    if state.searching then pending_submit := Some state.q
+    else match visible () with
+    | [] ->
+        (match on_enter_text, String.trim state.q with
+         | Some submit, query when query <> "" -> choose (fun () -> submit query)
+         | _ -> ())
+    | first :: _ as items ->
+        let item = Option.value (List.nth_opt items state.active) ~default:first in
+        choose item.on_choose
   in
   let select index =
     let s = Runtime.signal_get st in
@@ -154,10 +215,62 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
           scroll_token = s.scroll_token + 1 }
     end
   in
-  let render_list s selected_key_values =
+  (* Latest-wins query dispatch: the input issues a ticket up front so a
+     pending debounce and any in-flight reply are both retired by the next
+     keystroke; only the current ticket may mark results or clear the
+     pending flag. *)
+  let run_search q ticket =
+    match on_search with
+    | None -> ()
+    | Some search ->
+        let scope = context.Lui_ui.ui_scope in
+        ignore
+          ((let* found = search q in
+            (if Ui_effect.alive scope && Ui_effect.is_current request ticket then begin
+               Runtime.signal_set st
+                 { (Runtime.signal_get st) with
+                   (* an empty query keeps the live item list — committing
+                      searched results here would hide ~extra_items *)
+                   searched = (if String.trim q = "" then None else Some found);
+                   active = 0; searching = false; search_failed = false };
+               (* Enter pressed while the query was in flight picks the
+                  top result once it lands *)
+               (match !pending_submit with
+                | Some submitted when submitted = q ->
+                    (pending_submit := None; pick ())
+                | _ -> ())
+             end;
+             Js.Promise.resolve ())
+           |> Js.Promise.catch (fun _ ->
+                (if Ui_effect.alive scope && Ui_effect.is_current request ticket then
+                   Runtime.signal_set st
+                     { (Runtime.signal_get st) with searching = false;
+                       search_failed = true });
+                Js.Promise.resolve ())))
+  in
+  let schedule_search q =
+    match on_search with
+    | None -> ()
+    | Some _ ->
+        let ticket = Ui_effect.issue request in
+        let scope = context.Lui_ui.ui_scope in
+        Runtime.signal_set st
+          { (Runtime.signal_get st) with searching = true; search_failed = false };
+        let dispatch () =
+          if Ui_effect.alive scope && Ui_effect.is_current request ticket then
+            run_search q ticket
+        in
+        if search_delay_ms > 0 then
+          ignore (Ui_effect.timeout ~scope search_delay_ms dispatch)
+        else dispatch ()
+  in
+  let retry_search () = schedule_search (Runtime.signal_get st).q in
+  let render_list s selected_key_values items_now extras_now loading_now failed_now =
+         let actionable = usable s in
          let vis =
            visible_items_with_selection ~multiple_choices ~selected_keys:selected_key_values
-             ~items ~filter:s.q ~searched:s.searched ~new_option ~new_case_sensitive ()
+             ~items:(items_now @ extras_now) ~filter:s.q ~searched:s.searched
+             ~new_option:(if actionable then new_option else None) ~new_case_sensitive ()
          in
          let titles = Array.of_list (List.map (fun it -> Option.value it.it_key ~default:it.it_title) vis) in
          let counts = Hashtbl.create (Array.length titles) in
@@ -176,12 +289,38 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                result_list
            else result_list
          in
+         let pending = s.searching || loading_now in
+         let failed_now = s.search_failed || failed_now in
+         let status_row =
+           if failed_now then
+             let retry = if s.search_failed then Some retry_search else on_retry in
+             Some
+               (row ~key:"select-error" ~gap:8 ~cross:`center
+                  ~padding_horizontal:8 ~padding_vertical:4
+                  ([ text ~grow:1. ~min_width:0
+                      ~value:(I18n.t "search/select-error")
+                      ~foreground:"hsl(var(--destructive, #b91c1c))" [] ]
+                  @ (match retry with
+                     | Some retry ->
+                         [ Ui_components.button ~size:`sm ~variant:`ghost
+                             ~text:(I18n.t "ui/retry")
+                             ~on_press:(fun _ -> retry ()) [] ]
+                     | None -> [])))
+           else if pending then
+             Some
+               (text ~key:"select-loading" ~value:(I18n.t "ui/loading")
+                  ~foreground:"var(--ls-secondary-text-color, hsl(var(--foreground) / 0.6))"
+                  ~padding_horizontal:8 ~padding_vertical:4 [])
+           else None
+         in
          (* Bound the results viewport while retaining every option in
             its scrollable content. Empty results collapse the list;
             unmatched nonempty queries display the shared no-result message. *)
          column ~gap:0
            ((if compact && vis <> [] then [box ~height:4 []] else [])
-            @ (if show_empty_result && vis = [] && String.trim s.q <> "" then
+            @ (match status_row with Some row -> [row] | None -> [])
+            @ (if show_empty_result && vis = [] && String.trim s.q <> ""
+                   && not pending && not failed_now then
                [ text ~key:"select-empty"
                    ~value:(I18n.t "search/no-result")
                    [] ]
@@ -239,7 +378,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                            Ui_components.with_props
                              [Ui_components.Prop.hover_background highlight_background;
                               Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
-                             (list_item ~key:(item_key index)
+                             (list_item ~key:(item_key index) ~disabled:(not actionable)
                                ~height:row_height ~min_height:row_height ~corner_radius:4
                                ~padding_horizontal:8 ~padding_vertical:4
                                ~background:(reactive (fun state ->
@@ -252,20 +391,28 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                ~on_pointer_enter:(fun _ -> select index)
                                ~on_press:(fun _ -> choose_item ())
                                [ row ~gap:4 ~cross:`center ~grow:1. ~min_width:0
-                                   [ Ui_components.checkbox ~key:"checked" ~width:16 ~height:16
-                                       ~label:title
-                                       ~checked:(reactive (fun selected ->
-                                         match it.it_key with
-                                         | Some key -> List.mem key selected
-                                         | None -> false) selected_keys_signal)
-                                       ~on_toggle:(fun _ -> choose_item ()) []
+                                   [ Ui_components.with_props
+                                       [Ui_components.Prop.indicator_border_color "var(--lx-checkbox-border)";
+                                        Ui_components.Prop.checked_indicator_border_color "hsl(var(--border))"]
+                                       (Lui_elements.checkbox ~key:"checked"
+                                         ~width:16 ~height:16
+                                         ~label:title ~disabled:(not actionable)
+                                         ~checked:(reactive (fun selected ->
+                                           match it.it_key with
+                                           | Some key -> List.mem key selected
+                                           | None -> false) selected_keys_signal)
+                                         ~indeterminate:(reactive (fun mixed ->
+                                           match it.it_key with
+                                           | Some key -> List.mem key mixed
+                                           | None -> false) mixed_sig)
+                                         ~on_toggle:(fun _ -> choose_item ()) [])
                                    ; text ~key:"label" ~value:title ~grow:1. ~min_width:0
                                        ~white_space:`nowrap ~text_overflow:`ellipsis [] ] ])
                          else
                            Ui_components.with_props
                              [Ui_components.Prop.hover_background highlight_background;
                               Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
-                             (list_item ~key:(item_key index)
+                             (list_item ~key:(item_key index) ~disabled:(not actionable)
                            ?height:(if node_picker then Some 36 else if compact then Some 32 else None)
                            ?min_height:(if node_picker then Some 36 else if compact then Some 32 else None)
                            ?padding_horizontal:(if node_picker then Some 8 else if compact then Some 8 else None)
@@ -291,14 +438,24 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
   let list_view =
     if multiple_choices then
       reactive
-        ~equal:(fun (a, ka) (b, kb) ->
+        ~equal:(fun (a, ka, ia, ea, la, fa) (b, kb, ib, eb, lb, fb) ->
           a.q = b.q && a.searched == b.searched
-          && (String.trim a.q = "" || ka = kb))
-        (fun s keys -> render_list s keys)
-        (Signal.value st) selected_keys_signal
+          && a.searching = b.searching && a.search_failed = b.search_failed
+          && (String.trim a.q = "" || ka = kb)
+          && ia == ib && ea == eb && la = lb && fa = fb)
+        (fun s keys items_now extras_now loading_now failed_now ->
+          render_list s keys items_now extras_now loading_now failed_now)
+        (Signal.value st) selected_keys_signal items_sig extra_sig
+        loading_sig failed_sig
     else
-      reactive ~equal:(fun a b -> a.q = b.q && a.searched == b.searched)
-        (fun s -> render_list s []) (Signal.value st)
+      reactive
+        ~equal:(fun (a, ia, ea, la, fa) (b, ib, eb, lb, fb) ->
+          a.q = b.q && a.searched == b.searched
+          && a.searching = b.searching && a.search_failed = b.search_failed
+          && ia == ib && ea == eb && la = lb && fa = fb)
+        (fun s items_now extras_now loading_now failed_now ->
+          render_list s [] items_now extras_now loading_now failed_now)
+        (Signal.value st) items_sig extra_sig loading_sig failed_sig
   in
   (Ui_components.with_props
      (if compact || node_picker then
@@ -319,19 +476,15 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
          ~on_input:(fun ev ->
            match ev with
            | q ->
-               let ticket = Ui_effect.issue request in
+               pending_submit := None;
                let state = Runtime.signal_get st in
-               Runtime.signal_set st { state with q; searched = None; active = 0 };
-               (match on_search with
-                | Some search ->
-                    ignore
-                      (let* found = search q in
-                       if Ui_effect.alive context.Lui_ui.ui_scope
-                          && Ui_effect.is_current request ticket then
-                         Runtime.signal_set st
-                           { (Runtime.signal_get st) with searched = Some found; active = 0 };
-                       Js.Promise.resolve ())
-                | None -> ()))
+               (* Keep the previous remote results on screen while the new
+                  query is pending; an empty query falls back to the local
+                  item list immediately. *)
+               Runtime.signal_set st
+                 { state with q; active = 0; search_failed = false;
+                   searched = (if String.trim q = "" then None else state.searched) };
+               schedule_search q)
          ~on_navigate:(function
            | Previous -> navigate (-1)
            | Next -> navigate 1

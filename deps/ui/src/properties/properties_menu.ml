@@ -287,7 +287,10 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
      ~on_press:(fun _ ->
        cancel_timers ();
        keyboard_open := false;
-       if submenu_row_enter coordinator (Some id) then set_open true)
+       (* one trigger toggle like the value pickers' anchored popups:
+          pressing an open submenu's trigger closes it *)
+       if Runtime.signal_get open_ then dismiss ()
+       else if submenu_row_enter coordinator (Some id) then set_open true)
      ~on_pointer_enter:(fun _ ->
        if submenu_row_enter coordinator (Some id) then (
          cancel_close ();
@@ -297,8 +300,9 @@ let config_sub ?(padding = 4) ?width ?min_height ?(native_menu = false) ~coordin
        schedule_close ())
      [ config_content ~icon_name ?desc ?subtitle ~chevron:true title
      ; if_ ~test:(Signal.value open_)
-         (popover ~target:(Anchor { side = `right; source = Target trigger_id;
-                    align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ?width ~padding
+         (popover ~key:("property-submenu-" ^ string_of_int key_id)
+            ~target:(Anchor { side = `right; source = Target trigger_id;
+                       align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128 ?width ~padding
             ~data_attrs:(if native_menu then ["data-app-menu", "true"] else [])
             ~accessibility_identifier:panel_id
             ~on_appear:(fun _ ->
@@ -425,8 +429,8 @@ let supports_position m =
   && not (prop_type m = "default" && closed_values m = []
     && D.row_position m.row = "properties")
 
-(* delete confirmation as a semantic dialog on the view-overlay stack *)
-let delete_confirm_dialog context m ~close =
+(* delete confirmation rides the shared dialog stack *)
+let delete_confirm_dialog m ~close =
   let title = I18n.t "property/delete-from-node" in
   let desc =
     I18n.t1
@@ -434,46 +438,21 @@ let delete_confirm_dialog context m ~close =
        else "property/delete-from-node-confirm")
       (prop_title m)
   in
-  let dismiss _ =
-    S.pop_view_overlay context
-  in
-  let confirm () =
-    S.pop_view_overlay context;
-    if D.row_is_class_schema m.row || m.owner_is_tag then
-      ignore
-        (D.class_remove_property ~class_uuid:m.owner_uuid
-           ~ident:(prop_ident m))
-    else
-      ignore
-        (D.remove_block_property ~block_uuid:m.owner_uuid
-           ~ident:(prop_ident m));
-    S.refresh_all ();
-    close ()
-  in
-  let title_id = "property-delete-dialog-title" in
-  let description_id = "property-delete-dialog-description" in
-  (* Native AX takes the name and help from the dialog's text and description.
-     The dialog background covers SDL's fixed-height chrome, so the visible
-     heading and wrapping prompt live in the dialog body. *)
-  let native_text, native_description =
-    if Platform.desktop then Some title, Some desc else None, None
-  in
-  Ui_components.dialog ~on_dismiss:dismiss ?text:native_text ?description:native_description
-    ~data_attrs:[ ("aria-labelledby", title_id); ("aria-describedby", description_id) ]
-    [ column ~gap:16 ~cross:`stretch
-        [ column ~gap:4
-            [ heading ~level:`h2 ~font_size:"1.125rem" ~font_weight:600
-                ~line_height:"1.5rem" ~margin:0 ~value:title
-                ~accessibility_identifier:title_id []
-            ; paragraph ~font_size:"0.875rem" ~line_height:"1.25rem" ~margin:0
-                ~foreground:"hsl(var(--muted-foreground))" ~value:desc
-                ~accessibility_identifier:description_id [] ]
-        ; row ~gap:8 ~main:`end_
-            [ Ui_components.button ~text:(I18n.t "ui/cancel") ~variant:`outline
-                ~on_press:dismiss []
-            ; Ui_components.button ~text:(I18n.t "ui/confirm") ~variant:`destructive
-                ~on_press:(fun _ -> confirm ()) [] ] ]
-    ]
+  let repo = Runtime.repo () in
+  Dialogs_state.ask ~title ~desc ~destructive:true
+    ~on_confirm:(fun () ->
+      if Runtime.repo () = repo then begin
+        if D.row_is_class_schema m.row || m.owner_is_tag then
+          ignore
+            (D.class_remove_property ~class_uuid:m.owner_uuid
+               ~ident:(prop_ident m))
+        else
+          ignore
+            (D.remove_block_property ~block_uuid:m.owner_uuid
+               ~ident:(prop_ident m));
+        S.refresh_all ();
+        close ()
+      end) ()
 
 let nested_popup hover ?(align = `start) ?(padding = 4) ~role ~width trigger content =
   Lui_elements.scoped (fun context ->
@@ -499,8 +478,9 @@ let nested_popup hover ?(align = `start) ?(padding = 4) ~role ~width trigger con
     box ~accessibility_identifier:anchor_id
       [ trigger toggle
       ; if_ ~test:(Signal.value open_)
-          (popover ~target:(Anchor {side=`below; source=Parent; align;
-              offset=4.; align_offset=0.})
+          (popover ~key:anchor_id
+             ~target:(Anchor {side=`below; source=Parent; align;
+                 offset=4.; align_offset=0.})
              ~role ~width ~padding ~background:"hsl(var(--popover))"
              ~data_attrs:(if role = `menu then ["data-app-menu", "true"] else [])
              ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
@@ -541,6 +521,7 @@ let text_form_view ?(disabled = false) ?icon_field ~title_v ~desc_v
     let title = Signal.state sched title_v in
     let desc = Signal.state sched desc_v in
     let saving = Signal.state sched false in
+    let save_error = Signal.state sched None in
     let initial_icon, icon_view = match icon_field with
       | Some (hover, label, icon) -> icon, Some (hover, label)
       | None -> None, None
@@ -557,14 +538,18 @@ let text_form_view ?(disabled = false) ?icon_field ~title_v ~desc_v
       let image = Runtime.signal_get icon in
       if can_save name description image (Runtime.signal_get saving) then (
         Runtime.signal_set saving true;
+        Runtime.signal_set save_error None;
         let done_ () =
           if Ui_effect.alive context.ui_scope then Runtime.signal_set saving false;
           Js.Promise.resolve ()
         in
         ignore
           ((let* () = on_save name description image in done_ ())
-           |> Js.Promise.catch (fun _ ->
-             Ui_services.log_error_message "[properties] save failed";
+           |> Js.Promise.catch (fun e ->
+             (if Ui_effect.alive context.ui_scope then
+                Runtime.signal_set save_error
+                  (Some (I18n.t "ui/save-changes-error")));
+             Ui_services.log_error ("Property configuration save failed", e);
              done_ ())))
     in
     column ~gap:8 ~padding:8
@@ -576,6 +561,18 @@ let text_form_view ?(disabled = false) ?icon_field ~title_v ~desc_v
                  ~on_input:(Signal.set title) ~on_submit:(fun _ -> save ()) [] ])
       ; Ui_components.textarea ~disabled ~placeholder:desc_placeholder
           ~text:(reactive Fun.id (Signal.value desc)) ~on_input:(Signal.set desc) []
+      ; reactive
+          (fun error ->
+            match error with
+            | Some message ->
+                Ui_components.with_props
+                  [ Ui_components.Prop.font_size "0.75rem"
+                  ; Ui_components.Prop.line_height "1rem" ]
+                  (text ~key:"save-error"
+                     ~foreground:"hsl(var(--destructive, #b91c1c))"
+                     ~value:message [])
+            | None -> box ~key:"save-error" ~display:`none [])
+          (Signal.value save_error)
       ; row ~main:`end_
           [ Ui_components.button ~variant:`primary ~text:(I18n.t "ui/save")
               ~disabled:(reactive (fun name description image busy ->
@@ -603,25 +600,35 @@ let name_pane_view m hover ~update : t =
     ~desc_placeholder:(I18n.t "property/description-placeholder")
     (fun name desc image ->
       let uuid = Option.get (prop_uuid m) in
-      let writes =
-        (if name <> prop_title m then
-           [D.upsert_property ~ident:(prop_ident m) ~schema:(W.Map [])
-              ~property_name:name ()] else [])
-        @ (if desc <> old_desc then
-             let ident = "logseq.property/description" in
-             [ if desc = "" then D.remove_block_property ~block_uuid:uuid ~ident
-               else D.set_block_property ~block_uuid:uuid ~ident ~value:(W.String desc) ]
-           else [])
-        @ (if image <> old_icon then [save_icon uuid image] else [])
-      in
-      let* results = Js.Promise.all (Array.of_list writes) in
-      Array.iter Outliner_ops.check_loader_result results;
-      hover.dismiss ();
-      update
-        [ "block/title", W.String name
-        ; "logseq.property/description", W.String desc
-        ; "logseq.property/icon", Option.fold ~none:W.Nil ~some:icon_wire image ];
-      S.refresh_all ();
+      let icon_changed = image <> old_icon in
+      let desc_changed = desc <> old_desc in
+      let icon_ident = "logseq.property/icon"
+      and desc_ident = "logseq.property/description" in
+      let properties =
+        (if desc_changed && desc <> "" then [W.kw desc_ident, W.String desc] else [])
+        @ (if icon_changed then Option.to_list (Option.map (fun v -> W.kw icon_ident, icon_wire v) image)
+           else []) in
+      let removals =
+        (if desc_changed && desc = "" then [desc_ident] else [])
+        @ (if icon_changed && image = None then [icon_ident] else [])
+        |> List.map (fun ident ->
+             Outliner_ops.op "remove-block-property" [W.Uuid uuid; W.kw ident]) in
+      let edits =
+        if name = prop_title m && properties = [] then removals
+        else Outliner_ops.op "upsert-property"
+          [W.kw (prop_ident m); W.Map [];
+           W.Map [W.kw "property-name", W.String name; W.kw "properties", W.Map properties]]
+          :: removals in
+      (* Apply the name, description, and icon as one worker transaction. *)
+      let* result = Outliner_ops.apply_result edits in
+      if Option.is_some result then begin
+        hover.dismiss ();
+        update
+          [ "block/title", W.String name
+          ; desc_ident, (if desc = "" then W.Nil else W.String desc)
+          ; icon_ident, Option.fold ~none:W.Nil ~some:icon_wire image ];
+        S.refresh_all ()
+      end;
       Js.Promise.resolve ())
 
 let edit_choice_view m choice ~close ~refresh =
@@ -1092,11 +1099,16 @@ let node_tags_view m hover : t =
                 ; reactive (fun tags values ->
                 let titles = List.filter_map (fun value ->
                   match D.entity_uuid_of value with
-                  | Some uuid when List.mem uuid tags -> Some (D.ref_title value)
+                  | Some uuid when List.mem uuid tags ->
+                      Some ("#" ^ D.ref_title value)
                   | _ -> None) values in
-                    text ~min_width:0 ~white_space:`nowrap ~overflow:`hidden
-                      ~text_overflow:`ellipsis ~value:(if titles = [] then I18n.t "property/choose-tags"
-                        else String.concat ", " titles) [])
+                  if titles = [] then
+                    text ~min_width:0 ~value:(I18n.t "property/choose-tags") []
+                  else
+                    (* master class-select: the chosen tags wrap as
+                       "#title" runs instead of truncating to one line *)
+                    row ~gap:4 ~flex_wrap:`wrap ~cross:`center ~min_width:0
+                      (List.map (fun title -> text ~value:title []) titles))
                     (Signal.value selected) (Signal.value classes) ] ])
         (fun _ ->
           reactive (fun values ->
@@ -1105,7 +1117,8 @@ let node_tags_view m hover : t =
                 Properties_select.item ~key:uuid (D.ref_title c) (fun () ->
                   save (fun () -> Js.Promise.resolve c))) (D.entity_uuid_of c)) values in
             Properties_select.view ~placeholder:(I18n.t "property/choose-tags")
-              ~compact:true ~selected_keys:(Signal.value selected)
+              ~compact:true ~multiple_choices:true
+              ~selected_keys:(Signal.value selected)
               ~new_option:new_tag items) (Signal.value classes)) ])
 
 let supports_default_value m =
@@ -1395,10 +1408,7 @@ let main_items coordinator context m ~update ~close =
             (I18n.t
                (if m.owner_is_tag then "property/delete-from-tag"
                 else "property/delete-from-node"))
-          ~on_press:(fun _ ->
-            S.push_view_overlay context ~key:"property-delete"
-              ~view:(delete_confirm_dialog context m ~close)
-              ~on_escape:(fun () -> ()))
+          ~on_press:(fun _ -> delete_confirm_dialog m ~close)
           [])
       ])
 
@@ -1442,8 +1452,9 @@ let menu_view ~owner_uuid ~owner_id ~owner_is_tag ~owner_title ~refresh
   let m =
     { owner_uuid; owner_id; owner_is_tag; owner_title; has_owner; refresh; row }
   in
-  (popover ~target:(Anchor { side = `below; source = Parent;
-             align = `start; offset = 4.0; align_offset = 0. }) ~role:`menu
+  (popover ~key:"property-menu"
+     ~target:(Anchor { side = `below; source = Parent;
+            align = `start; offset = 4.0; align_offset = 0. }) ~role:`menu
      ~style_class:menu_root_class ~width:Ui_components.property_menu_width
      ~padding:Ui_components.property_menu_padding ~foreground:"inherit"
      ~transition:Ui_components.popover_transition
@@ -1461,14 +1472,18 @@ let open_menu ~(anchor : Ui_services.el) ~owner_uuid ~owner_id
   let m =
     { owner_uuid; owner_id; owner_is_tag; owner_title; has_owner; refresh; row }
   in
-  let close = ref (fun () -> ()) in
-  let content =
-    menu_body_view ~more_options ~with_title m
-      ~close:(fun () -> !close ())
+  let show ?key ?generation ?keep_anchor () =
+    let close = ref (fun () -> ()) in
+    let content = menu_body_view ~more_options ~with_title m ~close:(fun () -> !close ()) in
+    let key =
+      Properties_popup.open_anchored ?key ?generation ?keep_anchor
+        ~role:`menu ~cls:menu_root_class
+        ~width:Ui_components.property_menu_width ~padding:Ui_components.property_menu_padding
+        ~fill_available:true ?anchor_alignment anchor content in
+    close := (fun () -> S.remove_view_overlay key)
   in
-  let key =
-    Properties_popup.open_anchored ~role:`menu ~cls:menu_root_class
-      ~width:Ui_components.property_menu_width ~padding:Ui_components.property_menu_padding
-      ~fill_available:true ?anchor_alignment anchor content
-  in
-  close := (fun () -> S.remove_view_overlay key)
+  match anchor.Ui_services.attr "id" with
+  | Some id when id <> "" ->
+      Properties_popup.toggle_value id (fun ~key ~generation ->
+        show ~key ~generation ~keep_anchor:true ())
+  | _ -> show ()

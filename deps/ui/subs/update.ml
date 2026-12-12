@@ -194,7 +194,6 @@ let update (model : t) (action : Action.t) : t =
       ; editing_title = false
       ; page_menu = None
       ; appearance = false
-      ; confirm = None
       ; unlinked_open = false
       ; unlinked_blocks = []
       ; data_gen = model.data_gen + 1
@@ -208,10 +207,8 @@ let update (model : t) (action : Action.t) : t =
   | Appearance_set open_ ->
       { model with appearance = open_;
         page_menu = if open_ then None else model.page_menu }
-  | Confirm_set c ->
-      { model with confirm = c; page_menu = None; appearance = false }
   | Dismiss_all ->
-      { model with page_menu = None; confirm = None; appearance = false }
+      { model with page_menu = None; appearance = false }
   | Toggle_left_sidebar ->
       (* cljs set-left-sidebar-open! persists to storage *)
       let open_ = not model.left_sidebar_open in

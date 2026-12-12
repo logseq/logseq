@@ -1121,6 +1121,7 @@
 
  :library/add-existing-pages "Add existing pages to Library"
  :library/add-pages "Add pages"
+ :library/add-pages-move "Selected pages will move under Library."
  :library/title "Library"
 
  :mobile/camera-access-denied "Camera access is denied. Enable it in Settings > Logseq."
@@ -1791,6 +1792,7 @@
  :search/indices-rebuilt-success "Search indices rebuilt successfully!"
  :search/no-result "No matched result"
  :search/result-count (fn [n] (str n (if (> n 1) " results" " result")))
+ :search/select-error "Could not load choices"
 
  :search.find-in-page/input-placeholder "Find in page"
  :search.find-in-page/match-case "Match case"
@@ -2115,6 +2117,7 @@
  :view/add-new-view "Add new view"
  :view/all "All"
  :view/error "View error:"
+ :view/no-matching-rows "No rows match these filters"
  :view/export-edn "Export EDN"
  :view/linked-references "Linked references"
  :view/new "New"
@@ -2124,6 +2127,7 @@
  :view/results "Results:"
  :view/unlinked-references "Unlinked references"
 
+ :view.filter/clear "Clear filters"
  :view.filter/custom-date "Custom date"
  :view.filter/empty "Empty"
  :view.filter/filter "Filter"

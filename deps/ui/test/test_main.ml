@@ -317,7 +317,7 @@ let test_update () =
     (List.length m4.toasts = 1
     && (List.hd m4.toasts).Model.toast_id = 1);
   let m5 = Update.update m4 Action.Dismiss_all in
-  check "dismiss clears menus" (m5.page_menu = None && m5.confirm = None);
+  check "dismiss clears menus" (m5.page_menu = None);
   (* sidebar toggles *)
   let m6 = Update.update m5 Action.Toggle_left_sidebar in
   check "left toggle" (m6.left_sidebar_open = not m5.left_sidebar_open);
@@ -534,7 +534,7 @@ let test_update_popups () =
   check "title edit start" m1.Model.editing_title;
   let m2 = Update.update m1 Action.Title_edit_done in
   check "title edit done" (not m2.editing_title);
-  (* page_menu / appearance / confirm are mutually exclusive *)
+  (* page_menu / appearance are mutually exclusive *)
   let m3 =
     Update.update m2 (Action.Page_menu_set (Some (10., 15., 20., true, None)))
   in
@@ -547,16 +547,8 @@ let test_update_popups () =
   in
   check "page_menu clears appearance"
     (m5.page_menu = Some (3., 3., 4., false, None) && not m5.appearance);
-  let m6 =
-    Update.update m5
-      (Action.Confirm_set
-         (Some (Model.Confirm_delete_page ("u", "T", false))))
-  in
-  check "confirm clears both popups"
-    (m6.confirm = Some (Model.Confirm_delete_page ("u", "T", false))
-    && m6.page_menu = None && not m6.appearance);
-  let m7 = Update.update m6 Action.Dismiss_all in
-  check "dismiss_all clears confirm too" (m7.confirm = None)
+  let m6 = Update.update m5 Action.Dismiss_all in
+  check "dismiss_all clears page_menu" (m6.page_menu = None)
 
 let test_update_popups2 () =
   let m7 = Update.update Model.initial Action.Dismiss_all in
@@ -4398,14 +4390,14 @@ let test_update3 () =
   let m2 = Update.update m (Action.Toast_dismiss_key "absent") in
   check "dismiss_key unknown keeps all"
     (List.length m2.Model.toasts = 3);
-  (* Navigate_to resets confirm alongside other page-local state *)
+  (* Navigate_to resets page-local UI state *)
   let dirty =
     { Model.initial with
-      Model.confirm = Some (Model.Confirm_delete_page ("u", "T", false)) }
+      Model.page_menu = Some (1., 2., 3., false, None) }
   in
-  check "navigate clears confirm"
+  check "navigate clears page_menu"
     ((Update.update dirty (Action.Navigate_to Model.All_pages))
-       .Model.confirm
+       .Model.page_menu
      = None)
 
 (* ---- runtime: nav_hash / nav mark / after_page_load ---- *)

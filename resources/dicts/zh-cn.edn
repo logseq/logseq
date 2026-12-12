@@ -1116,6 +1116,7 @@
 
  :library/add-existing-pages "将现有页面添加到页面库"
  :library/add-pages "添加页面"
+ :library/add-pages-move "选中的页面会移到页面库下。"
  :library/title "页面库"
 
  :mobile/camera-access-denied "相机访问被拒绝。请在“设置 > Logseq”中启用。"
@@ -1784,6 +1785,7 @@
  :search/indices-rebuilt-success "搜索索引已成功重建！"
  :search/no-result "未找到匹配项"
  :search/result-count "{1} 个结果"
+ :search/select-error "无法加载选项"
 
  :search.find-in-page/input-placeholder "在页面中查找"
  :search.find-in-page/match-case "区分大小写"
@@ -2107,6 +2109,7 @@
  :view/add-new-view "添加新视图"
  :view/all "全部"
  :view/error "视图错误："
+ :view/no-matching-rows "没有符合这些筛选条件的行"
  :view/export-edn "导出 EDN"
  :view/linked-references "已链接的引用"
  :view/new "新建"
@@ -2116,6 +2119,7 @@
  :view/results "结果："
  :view/unlinked-references "未链接的引用"
 
+ :view.filter/clear "清除筛选条件"
  :view.filter/custom-date "自定义日期"
  :view.filter/empty "空"
  :view.filter/filter "筛选"
