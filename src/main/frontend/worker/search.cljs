@@ -1025,6 +1025,15 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
              (sort-by :keyword-score >)
              (take limit))))))
 
+(defn- sort-by-keyword-score
+  "Orders results of different keyword searches by score, with the page boost of
+  `combine-results`. Hybrid ranking only looks at list positions, so loose fuzzy
+  matches must not precede literal ones."
+  [results]
+  (sort-by (fn [{:keys [id page keyword-score]}]
+             (- (+ (or keyword-score 0) (if (= id page) 2 0))))
+           results))
+
 (defn search-blocks
   "Options:
    * :page - the page to specifically search on
@@ -1087,8 +1096,9 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
              ;;  _ (doseq [item (concat fuzzy-result matched-result)]
              ;;      (prn :debug :keyword-search-result item))
              combined-result (combine-results db
-                                              (concat page-prefix-result exact-title-result fuzzy-result
-                                                      matched-result non-match-result)
+                                              (concat page-prefix-result exact-title-result
+                                                      (sort-by-keyword-score
+                                                       (concat fuzzy-result matched-result non-match-result)))
                                               vector-result
                                               q)
              code-class (when code-only?
