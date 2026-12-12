@@ -1784,7 +1784,7 @@ let () =
       unavailable_renderer ("CPU presenter creation failed: " ^ m)
     | None -> (cpu_renderer window_id, false, Some ())
   in
-  let renderer, gl_live, blit =
+  let renderer, gl_live, cpu_presenter =
     match metal with
     | Some m ->
       log "renderer: lui_metal";
@@ -1845,7 +1845,7 @@ let () =
   Daemon_client.boot_mark "renderer ready";
   let paint_metrics = ref (fun (_ : Lui_scene.t) -> []) in
   let renderer_cell = ref renderer and gl_live_cell = ref gl_live in
-  let blit_cell = ref blit and gctx_cell = ref gctx in
+  let cpu_presenter_cell = ref cpu_presenter and gctx_cell = ref gctx in
   let cached_overlay = ref None in
   let cached_theme_below = ref None in
   (* Caret blink — the idle loop toggles [caret_blink_on] at the shared
@@ -3828,7 +3828,7 @@ let () =
       let dw, dh = drawable () in
       window_pixels := (dw, dh);
       window_size := Sdl.get_window_size !win;
-      (match !blit_cell with
+      (match !cpu_presenter_cell with
        | Some () ->
          (match Native_window.cpu_presenter_resize (Sdl.get_window_id !win) dw dh with
           | None -> ()

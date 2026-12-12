@@ -6250,8 +6250,6 @@ CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
 #endif
 }
 
-#if defined(__linux__) || defined(_WIN32)
-
 typedef struct LogseqCpuPresenter {
   int window_id;
   SDL_Renderer *renderer;
@@ -6394,31 +6392,6 @@ CAMLprim value logseq_native_cpu_presenter_present(value window_id_v) {
   if (!SDL_RenderPresent(presenter->renderer)) caml_failwith(SDL_GetError());
   CAMLreturn(Val_unit);
 }
-
-#else
-
-CAMLprim value logseq_native_cpu_presenter_create(value window_id_v, value w_v, value h_v) {
-  (void)window_id_v; (void)w_v; (void)h_v;
-  caml_failwith("CPU presentation requires Linux or Windows");
-}
-
-CAMLprim value logseq_native_cpu_presenter_resize(value window_id_v, value w_v, value h_v) {
-  (void)window_id_v; (void)w_v; (void)h_v;
-  caml_failwith("CPU presentation requires Linux or Windows");
-}
-
-CAMLprim value logseq_native_cpu_presenter_update(value window_id_v, value rect_v,
-                                                  value pixels_v, value stride_v) {
-  (void)window_id_v; (void)rect_v; (void)pixels_v; (void)stride_v;
-  caml_failwith("CPU presentation requires Linux or Windows");
-}
-
-CAMLprim value logseq_native_cpu_presenter_present(value window_id_v) {
-  (void)window_id_v;
-  caml_failwith("CPU presentation requires Linux or Windows");
-}
-
-#endif
 
 #if defined(__APPLE__)
 
