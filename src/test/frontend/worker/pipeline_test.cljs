@@ -976,6 +976,17 @@
             (is (not (ldb/recycled? (d/entity @conn (:db/id journal)))))
             (is (= (:block/uuid journal)
                    (:block/uuid (first (:block/refs (d/entity @conn (:db/id target)))))))
+            (testing "editing text beside an existing link keeps the journal recycled"
+              (outliner-page/delete! conn (:block/uuid journal))
+              (outliner-op/apply-ops!
+               conn
+               [[:save-block [{:block/uuid (:block/uuid target)
+                               :block/title (str "Notes [[" parsed-uuid "]]")
+                               :block/refs [reference]} nil]]]
+               {})
+              (is (ldb/recycled? (d/entity @conn (:db/id journal))))
+              (is (= (str "Notes [[" (:block/uuid journal) "]]")
+                     (raw-block-title @conn (d/entity @conn (:db/id target))))))
             (finally
               (ldb/register-transact-pipeline-fn! identity))))))))
 

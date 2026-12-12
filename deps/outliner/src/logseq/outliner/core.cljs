@@ -277,25 +277,20 @@
   (merge (select-keys page [:db/id :block/uuid :db/ident])
          (select-keys ref [:block.temp/original-page-name])))
 
-(defn- live-journal?
-  [e]
-  (and (ldb/journal? e)
-       ;; Recycled journals still carry :block/journal-day and their tags;
-       ;; refs to them go through outliner-page/create so they get restored.
-       (not (ldb/recycled? e))))
-
 (defn- existing-journal-page
-  [db ref existing-page]
+  [db ref existing-page source-id]
   (when (map? ref)
-    (if existing-page
-      ;; A resolved non-journal identity must not fall back to a same-name journal.
-      (when (live-journal? existing-page) existing-page)
-      (or (when-let [day (:block/journal-day ref)]
-            (when-let [page (ldb/get-journal-page-by-day db day)]
-              (when (live-journal? page) page)))
-          (when-let [page-name (:block/name ref)]
-            (when-let [page (ldb/get-page db page-name)]
-              (when (live-journal? page) page)))))))
+    (let [page (or existing-page
+                   (when-let [day (:block/journal-day ref)]
+                     (ldb/get-journal-page-by-day db day))
+                   (when-let [page-name (:block/name ref)]
+                     (ldb/get-page db page-name)))]
+      ;; Saving an existing edge must not restore its target. A new journal
+      ;; reference still goes through page creation to restore a recycled day.
+      (when (and (ldb/journal? page)
+                 (or (not (ldb/recycled? page))
+                     (and source-id (seq (d/datoms db :eavt source-id :block/refs (:db/id page))))))
+        page))))
 
 (defn- journal-page-tx?
   [page-uuid tx]
@@ -317,7 +312,7 @@
        tx-data])))
 
 (defn- resolve-page-ref
-  [db ref tag-names]
+  [db ref tag-names source-id]
   (let [existing-page (when (map? ref)
                         (or (some->> (:db/id ref) (d/entity db))
                             (when-let [id (:block/uuid ref)]
@@ -326,13 +321,11 @@
         class? (and (not (ldb/journal? existing-page))
                     (or (ldb/class? existing-page)
                         (contains? tag-names (:block/name ref))))]
-    (if-let [journal (when-not class? (existing-journal-page db ref existing-page))]
+    (if-let [journal (when-not class? (existing-journal-page db ref existing-page source-id))]
       [(journal-identity-ref journal ref) nil]
       (if (new-page-ref? ref)
         (if-let [page (and (not class?)
                            (when-let [e (ldb/get-page db (:block/name ref))]
-                             ;; Live journals already matched via existing-journal-page;
-                             ;; one found here is recycled, so create must restore it.
                              (when-not (ldb/journal? e) e)))]
           [(merge (select-keys page [:db/id :block/uuid :block/title :block/name :db/ident])
                   (select-keys ref [:block.temp/original-page-name]))
@@ -351,7 +344,7 @@
   see them yet, so a repeated [[same name]] ref would otherwise create a
   duplicate page. Class titles are case-sensitive (#Movie and #movie are
   distinct classes), so class refs dedupe by :block/title instead."
-  [db refs tag-names]
+  [db refs tag-names source-id]
   (first
    (reduce
     (fn [[resolved seen] ref]
@@ -364,7 +357,7 @@
                                   (select-keys ref [:block.temp/original-page-name]))
                             nil])
            seen]
-          (let [[ref' tx-data :as resolved-ref] (resolve-page-ref db ref tag-names)]
+          (let [[ref' tx-data :as resolved-ref] (resolve-page-ref db ref tag-names source-id)]
             [(conj resolved resolved-ref)
              (if (and new-page? (seq tx-data))
                (assoc seen dedup-key ref')
@@ -392,13 +385,27 @@
        (not (d/entity db [:block/uuid (second ref')]))
        (not (contains? created-uuids (second ref')))))
 
+(defn- resolve-block-tags
+  [tags refs]
+  (let [refs-by-name (group-by :block/name (filter :db/ident refs))]
+    (mapv (fn [tag]
+            (if-let [ref (matching-ref-for-tag tag (get refs-by-name (:block/name tag)))]
+              (merge (dissoc tag :block/type)
+                     (select-keys ref [:block/uuid :db/ident]))
+              tag))
+          tags)))
+
 (defn- resolve-page-refs
   ([db block]
    (resolve-page-refs db block nil))
   ([db block {:keys [batch-uuids] :or {batch-uuids #{}}}]
    (if-let [refs (seq (:block/refs block))]
      (let [tag-names (into #{} (keep :block/name) (:block/tags block))
-           resolved-refs (resolve-refs-dedup db refs tag-names)
+           source-id (if (pos-int? (:db/id block))
+                       (:db/id block)
+                       (when-let [id (:block/uuid block)]
+                         (:db/id (d/entity db [:block/uuid id]))))
+           resolved-refs (resolve-refs-dedup db refs tag-names source-id)
            pairs (mapv (fn [ref [ref' tx-data]] [ref ref' tx-data]) refs resolved-refs)
            created-uuids (into batch-uuids
                                (keep (fn [[_ref ref' _tx-data]] (:block/uuid ref')))
@@ -410,18 +417,6 @@
            broken-pairs (filterv (comp broken-page-map? second) pairs)
            refs' (mapv second resolved-pairs)
            page-txs (mapcat #(nth % 2) resolved-pairs)
-           tag-refs (reduce (fn [m ref]
-                              (if (:db/ident ref)
-                                (update m (:block/name ref) (fnil conj []) ref)
-                                m))
-                            {}
-                            refs')
-           tags' (mapv (fn [tag]
-                         (if-let [ref (matching-ref-for-tag tag (get tag-refs (:block/name tag)))]
-                           (merge (dissoc tag :block/type)
-                                  (select-keys ref [:block/uuid :db/ident]))
-                           tag))
-                       (:block/tags block))
            replacements (into (keep (fn [[ref ref' _tx-data]]
                                       (when (not= (:block/uuid ref) (:block/uuid ref'))
                                         [(:block/uuid ref) (:block/uuid ref')]))
@@ -438,7 +433,7 @@
                                   title
                                   replacements))]
        {:block (cond-> (assoc block :block/refs refs'
-                                    :block/tags tags')
+                                    :block/tags (resolve-block-tags (:block/tags block) refs'))
                  (and (seq replacements) (string? (:block/title block)))
                  (update :block/title replace-refs)
 
@@ -1504,7 +1499,8 @@
   |--------|-------------|
   | `:cut?` | Recycle selections containing assets so existing references survive the move. |"
   [db blocks {:keys [cut? skip-ref-title-rewrite?] :as opts}]
-  (let [top-level-blocks (filter-top-level-blocks db blocks delete-covers-selected-ancestor?)
+  (let [blocks (if cut? (remove outliner-recycle/deletion-stamp blocks) blocks)
+        top-level-blocks (filter-top-level-blocks db blocks delete-covers-selected-ancestor?)
         non-consecutive? (and (> (count top-level-blocks) 1) (seq (ldb/get-non-consecutive-blocks db top-level-blocks)))
         top-level-blocks* (get-top-level-blocks top-level-blocks non-consecutive?)
         top-level-blocks (remove outliner-validate/built-in-entity? top-level-blocks*)
@@ -1873,7 +1869,9 @@
           (delete-blocks @conn blocks opts))]
   (defn delete-blocks!
     [conn blocks opts]
-    (op-transact! :delete-blocks f conn blocks opts)))
+    (op-transact! :delete-blocks f conn blocks
+                  (cond-> opts
+                    (:cut? opts) outliner-recycle/deletion-options))))
 
 (defn move-blocks!
   [conn blocks target-block opts]

@@ -878,15 +878,16 @@
                         (if migrate-result
                           (<handle-migrate-result-local-txs! repo migrate-result)
                           (maybe-enqueue-built-in-sync-repair! repo conn migrate-result initial-data-exists?))))]
-            (when-not sync-download-graph?
-              (transaction-handler/maybe-run-recycle-gc! conn))
-
             (when initial-tx-report
               (db-sync/handle-local-tx! repo initial-tx-report))
 
             (db-sync/reconcile-local-checksum! repo conn)
 
             (db-listener/listen-db-changes! repo conn)
+
+            ;; Startup expiry must enter the same sync queue as later cleanup.
+            (when-not sync-download-graph?
+              (transaction-handler/maybe-run-recycle-gc! conn))
 
             (boolean initial-tx-report)))))))
 
