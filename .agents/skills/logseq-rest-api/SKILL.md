@@ -37,8 +37,9 @@ properties, assets, search, and 3 E2EE helpers. Non-`/api/v1` endpoint:
 `GET /e2ee/graphs/{graph-id}/aes-key` (PAT allowed).
 
 Request-shape gotchas (verified locally):
-- `insertBlockChildren`: body `{"position":"append|prepend","blocks":[{title,children?}]}`, block-id in path.
+- `insertBlockChildren`: body `{"position":"append|prepend","blocks":[{title,refs?,children?}]}`, block-id in path.
 - `insertBlockTree`: body `{"target-id":uuid,"position":"append","blocks":[...]}`.
+- **E2EE refs**: ciphertext titles cannot be scanned for `[[uuid]]`. On E2EE writes that set a title (`updateBlock`, `createTask`, and each `BlockTree` node on insert-children/tree/capture), pass `refs` as an array of existing page or block UUIDs that the plaintext title references. The server stores them as `:block/refs` after validating they exist. Omit `refs` on insert to store none; omit it on update to leave existing refs unchanged; send `[]` on update to clear them. Ignored on unencrypted graphs, which still extract refs from the plaintext title.
 - `moveBlocks`: `{"block-ids":[uuid],"target-id":uuid,"position":"before|after|first-child|last-child"}`.
 - `batchSetBlockProperty`/`batchDeleteBlockProperty`: `{"entries":[{"block-id","property-id","value"?}]}`.
 - `createAsset`: query `file-name` (needs a known extension), `size`, `checksum`
@@ -92,7 +93,7 @@ plaintext. `GET .../e2ee/public-keys` lists member RSA keys.
 | Op | Behavior on e2ee |
 |---|---|
 | `searchGraph` | Runs, but only matches **ciphertext** substrings — plaintext keyword search is impossible (server can't read titles) |
-| `listPageReferences` | Only returns client-authored refs — ref extraction is skipped for API writes on e2ee (`[[name]]` can't exist in ciphertext titles), and the API has no way to supply ref UUIDs, so agents cannot create references on e2ee |
+| `listPageReferences` | Returns blocks whose stored `:block/refs` include the page. On E2EE writes, pass those UUIDs in `refs` when creating or updating the referencing title; the server cannot extract `[[uuid]]` from ciphertext |
 | Property values on `:db.type/ref` props | Plaintext titles can't resolve (`:block/title` holds ciphertext) → 400. Pass the entity **UUID** or the **ciphertext title** instead — both resolve |
 | `decryptE2eeText` | Requires the graph AES key and canonical `[iv ct]` packages |
 | Plaintext titles on any gated write | 400 by design |

@@ -265,6 +265,152 @@
         (p/catch #(is false (str %)))
         (p/finally done))))
 
+(defn- ref-uuids [conn id]
+  (set (map :block/uuid (:block/refs (d/entity @conn [:block/uuid id])))))
+
+(defn- json-error [response]
+  (p/let [body (.json response)]
+    (aget body "error")))
+
+(deftest encrypted-api-stores-explicit-title-refs-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Page")
+                page-name (<encrypt key "page")
+                ctx (self conn)
+                page-response (sync/handle-http ctx (request "/semantic/pages" "POST"
+                                                             {:title page-title :name page-name}))
+                page-body (.json page-response)
+                page (uuid (aget page-body "uuid"))
+                target-title (<encrypt key "target block A")
+                target-response (sync/handle-http ctx (request (str "/semantic/blocks/" page "/children") "POST"
+                                                               {:position "append"
+                                                                :blocks [{:title target-title}]}))
+                target-body (.json target-response)
+                target (uuid (aget target-body "blocks" 0 "uuid"))
+                other-page-title (<encrypt key "Other")
+                other-page-name (<encrypt key "other")
+                other-page-response (sync/handle-http ctx (request "/semantic/pages" "POST"
+                                                                  {:title other-page-title :name other-page-name}))
+                other-page-body (.json other-page-response)
+                other-page (uuid (aget other-page-body "uuid"))
+                missing (random-uuid)
+                _ (do (is (= 201 (.-status page-response)))
+                      (is (= 201 (.-status target-response)))
+                      (is (empty? (ref-uuids conn target))))
+                plain-ref (str "api ref to [[" target "]]")
+                ref-title (<encrypt key plain-ref)
+                no-refs (sync/handle-http ctx (request "/semantic/block-trees" "POST"
+                                                       {:target-id (str page)
+                                                        :position "append"
+                                                        :blocks [{:title ref-title}]}))
+                no-refs-body (.json no-refs)
+                without-refs (uuid (aget no-refs-body "blocks" 0 "uuid"))
+                with-refs (sync/handle-http ctx (request "/semantic/block-trees" "POST"
+                                                         {:target-id (str page)
+                                                          :position "append"
+                                                          :blocks [{:title ref-title
+                                                                    :refs [(str target)]
+                                                                    :children [{:title ref-title
+                                                                                :refs [(str other-page)]}]}]}))
+                with-refs-body (.json with-refs)
+                parent (uuid (aget with-refs-body "blocks" 0 "uuid"))
+                child (uuid (aget with-refs-body "blocks" 0 "children" 0 "uuid"))
+                page-ref-title (<encrypt key (str "page ref [[" other-page "]]"))
+                page-ref-response (sync/handle-http ctx (request (str "/semantic/blocks/" page "/children") "POST"
+                                                                 {:position "append"
+                                                                  :blocks [{:title page-ref-title
+                                                                            :refs [(str other-page)]}]}))
+                page-ref-body (.json page-ref-response)
+                page-ref-block (uuid (aget page-ref-body "blocks" 0 "uuid"))
+                decrypted (<decrypt key (:block/title (d/entity @conn [:block/uuid parent])))
+                _ (do (is (= 201 (.-status no-refs)))
+                      (is (empty? (ref-uuids conn without-refs)))
+                      (is (= 201 (.-status with-refs)))
+                      (is (= #{target} (ref-uuids conn parent)))
+                      (is (= #{other-page} (ref-uuids conn child)))
+                      (is (= 201 (.-status page-ref-response)))
+                      (is (= #{other-page} (ref-uuids conn page-ref-block)))
+                      (is (= plain-ref decrypted)))
+                patched-title (<encrypt key (str "now [[" other-page "]]"))
+                kept-title (<encrypt key "same refs omitted")
+                cleared-title (<encrypt key "cleared")
+                patched (sync/handle-http ctx (request (str "/semantic/blocks/" parent) "PATCH"
+                                                       {:title patched-title
+                                                        :refs [(str other-page)]}))
+                _ (do (is (= 200 (.-status patched)))
+                      (is (= #{other-page} (ref-uuids conn parent))))
+                kept (sync/handle-http ctx (request (str "/semantic/blocks/" parent) "PATCH"
+                                                    {:title kept-title}))
+                _ (do (is (= 200 (.-status kept)))
+                      (is (= #{other-page} (ref-uuids conn parent))))
+                cleared (sync/handle-http ctx (request (str "/semantic/blocks/" parent) "PATCH"
+                                                       {:title cleared-title
+                                                        :refs []}))
+                _ (do (is (= 200 (.-status cleared)))
+                      (is (empty? (ref-uuids conn parent))))
+                snapshot @conn
+                invalid (sync/handle-http ctx (request "/semantic/block-trees" "POST"
+                                                      {:target-id (str page)
+                                                       :blocks [{:title ref-title :refs [(str missing)]}]}))
+                malformed (sync/handle-http ctx (request "/semantic/block-trees" "POST"
+                                                        {:target-id (str page)
+                                                         :blocks [{:title ref-title :refs "not-an-array"}]}))
+                nested-invalid (sync/handle-http ctx (request (str "/semantic/blocks/" page "/children") "POST"
+                                                              {:position "append"
+                                                               :blocks [{:title ref-title
+                                                                         :children [{:title ref-title
+                                                                                     :refs ["bad"]}]}]}))
+                invalid-error (json-error invalid)
+                malformed-error (json-error malformed)
+                nested-error (json-error nested-invalid)]
+          (is (= 400 (.-status invalid)))
+          (is (= "invalid refs" invalid-error))
+          (is (= 400 (.-status malformed)))
+          (is (= "invalid refs" malformed-error))
+          (is (= 400 (.-status nested-invalid)))
+          (is (= "invalid refs" nested-error))
+          (is (identical? snapshot @conn) "rejected writes leave the graph unchanged")
+          (is (nil? (d/entity @conn [:block/uuid missing]))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
+(deftest encrypted-capture-and-task-store-explicit-title-refs-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Page")
+                page-name (<encrypt key "page")
+                ctx (self conn)
+                page-response (sync/handle-http ctx (request "/semantic/pages" "POST"
+                                                             {:title page-title :name page-name}))
+                page-body (.json page-response)
+                page (uuid (aget page-body "uuid"))
+                target-title (<encrypt key "A")
+                target-response (sync/handle-http ctx (request (str "/semantic/blocks/" page "/children") "POST"
+                                                               {:position "append"
+                                                                :blocks [{:title target-title}]}))
+                target-body (.json target-response)
+                target (uuid (aget target-body "blocks" 0 "uuid"))
+                ref-title (<encrypt key (str "ref [[" target "]]"))]
+          (p/let [captured (sync/handle-http ctx (request "/semantic/capture" "POST"
+                                                          {:blocks [{:title ref-title :refs [(str target)]}]}))
+                  captured-body (.json captured)
+                  captured-id (uuid (aget captured-body "blocks" 0 "uuid"))
+                  task (sync/handle-http ctx (request "/semantic/tasks" "POST"
+                                                      {:title ref-title
+                                                       :page-id (str page)
+                                                       :refs [(str target)]}))
+                  task-body (.json task)
+                  task-id (uuid (aget task-body "uuid"))]
+            (is (= 201 (.-status captured)))
+            (is (= #{target} (ref-uuids conn captured-id)))
+            (is (= 201 (.-status task)))
+            (is (contains? (ref-uuids conn task-id) target))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
 (deftest encrypted-block-route-can-rename-page-test
   (async done
          (-> (p/let [key (<key)
