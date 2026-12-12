@@ -898,12 +898,13 @@ let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
   | [] -> Js.Promise.resolve ()
   | _ when not (current ()) -> Js.Promise.resolve ()
   | _ ->
+      let generation = !Render_inline.name_generation in
       (let* w =
          Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
            (Wire.Array reqs)
        in
        check_loader_result w;
-       if current () then Render_inline.prime_pull_caches repo w;
+       if current () then Render_inline.prime_pull_caches ~generation repo w;
        Js.Promise.resolve ())
 
 let prefetch_anchor_refs repo blocks =
@@ -914,7 +915,7 @@ let prefetch_anchor_refs repo blocks =
    fill → collapse application → library view filter → tag-title resolution.
    ~plain skips the collapse/embed/view shaping — sidebar items only need
    decoded + tag-resolved blocks and must not touch editor collapse state. *)
-let blocks_of_tree_wire_for ~current ?(plain = false)
+let blocks_of_tree_wire_for ~current ?(plain = false) ?(prefetch_refs = true)
     ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
     repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
@@ -924,7 +925,8 @@ let blocks_of_tree_wire_for ~current ?(plain = false)
     let collapsed = ref S.String_set.empty in
     collapsed := collect_collapsed !collapsed blocks_w;
     let decoded = Decode.blocks_of_wire blocks_w in
-    let refs = prefetch_anchor_refs_for ~current repo decoded in
+    let refs = if prefetch_refs then prefetch_anchor_refs_for ~current repo decoded
+      else Js.Promise.resolve () in
     let* blocks = fill_embed_children ~current repo (ancestors_of p) collapsed decoded in
     let* () = refs in
     if not (current ()) then Js.Promise.resolve blocks else begin
@@ -943,8 +945,7 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
 let prime_queries_hook : (string list -> unit Js.Promise.t) ref =
   ref (fun _ -> Js.Promise.resolve ())
 
-let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
-    ?publish_collapsed repo (p : Model.page) =
+let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
@@ -952,75 +953,44 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
       Wire.Nil
   in
   if not (current ()) then Js.Promise.resolve [] else
-  let* blocks = blocks_of_tree_wire_for ~current ~plain ?publish_collapsed repo p v in
+  let* blocks = blocks_of_tree_wire_for ~current ~plain ~prefetch_refs ?publish_collapsed repo p v in
   if not (current ()) then Js.Promise.resolve [] else
-  let blocks = Model.page_outliner_blocks p blocks in
-  (* prime positioned-property data (task status/priority chips) before
-     the caller publishes — first paint carries the icons instead of
-     popping them in a roundtrip later *)
-  let rec collect acc (bs : Model.block list) =
-    List.fold_left
-      (fun acc (b : Model.block) ->
-        let acc =
-          match b.Model.block_uuid with
-          | Some u ->
-              ( u
-              , Properties_state.block_needs_area b )
-              :: acc
-          | None -> acc
-        in
-        collect acc b.Model.block_children)
-      acc bs
-  in
-  let render_data_blocks = collect [] blocks in
-  let plain_uuids, render_data_uuids =
-    List.fold_left
-      (fun (plain, render_data) (uuid, needs_render_data) ->
-        if needs_render_data then (plain, uuid :: render_data)
-        else (uuid :: plain, render_data))
-      ([], []) render_data_blocks
-  in
-  (* Plain untagged blocks cannot have own or class-inherited property
-     rows. Prime them locally and reserve worker round-trips for blocks
-     that can actually carry property chips. *)
-  if current () then Properties_state.prime_empty_block_areas plain_uuids;
-  let render_data_uuids =
-    if not initial_viewport then render_data_uuids
-    else
-      let visible, _ = Outliner_projection.initial_page_window
-          ~height:(Ui_services.dom_viewport_height ()) {p with Model.page_blocks = blocks} in
-      List.filter_map (fun block ->
-        if Properties_state.block_needs_area block then block.Model.block_uuid else None) visible
-  in
-  let render_data_uuids =
-    match p.Model.page_uuid with
-    | Some uuid when not plain && List.mem "logseq.class/Task" p.page_tag_idents ->
-        uuid :: render_data_uuids
-    | _ -> render_data_uuids in
-  (* Await the batch for both the task title and its initially visible blocks. *)
-  let* () = Properties_state.prime_block_areas ~current render_data_uuids in
-  (* query blocks: warm the shared query instances in the same pipeline
-     so first paint carries results. Collapsed query blocks are skipped —
-     a folded query must not execute at all. *)
-  let rec collect_queries acc (bs : Model.block list) =
-    List.fold_left
-      (fun acc (b : Model.block) ->
-        let acc =
-          match b.Model.block_uuid with
-          | Some u
-            when List.mem "logseq.class/Query" b.Model.block_tag_idents
-                 && not (Editor_state.effective_collapsed ~scope:"main" b) ->
-              u :: acc
-          | _ -> acc
-        in
-        collect_queries acc b.Model.block_children)
-      acc bs
-  in
-  let* () =
-    if current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1" then
-      !prime_queries_hook (collect_queries [] blocks)
-    else Js.Promise.resolve ()
-  in
+  Js.Promise.resolve (Model.page_outliner_blocks p blocks)
+
+(* The input is flat. Following children here would cross the viewport boundary. *)
+let prime_rows ~current ?task rows =
+  let rich, queries = List.fold_left (fun (rich, queries) (block : Model.block) ->
+    match block.block_uuid with
+    | None -> rich, queries
+    | Some uuid ->
+        let rich = if Properties_state.block_needs_area block then uuid :: rich else rich in
+        let queries =
+          if List.mem "logseq.class/Query" block.block_tag_idents
+             && not (Editor_state.effective_collapsed ~scope:"main" block)
+          then uuid :: queries else queries in
+        rich, queries) ([], []) rows in
+  let rich = match task with None -> rich | Some uuid -> uuid :: rich in
+  let* () = Properties_state.prime_block_areas ~current rich in
+  if queries <> [] && current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1"
+  then !prime_queries_hook queries
+  else Js.Promise.resolve ()
+
+let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
+    ?publish_collapsed repo (p : Model.page) =
+  let* blocks = fetch_page_tree_for ~current ~plain ~prefetch_refs:true ?publish_collapsed repo p in
+  if not (current ()) then Js.Promise.resolve [] else
+  let rec collect acc (block : Model.block) =
+    List.fold_left collect (block :: acc) block.block_children in
+  let all = List.fold_left collect [] blocks in
+  Properties_state.prime_empty_block_areas (List.filter_map (fun block ->
+    if Properties_state.block_needs_area block then None else block.Model.block_uuid) all);
+  let rows = if initial_viewport then
+      fst (Outliner_projection.initial_page_window
+        ~height:(Ui_services.dom_viewport_height ()) {p with Model.page_blocks = blocks})
+    else List.rev all in
+  let task = if not plain && List.mem "logseq.class/Task" p.page_tag_idents
+    then p.page_uuid else None in
+  let* () = prime_rows ~current ?task rows in
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =

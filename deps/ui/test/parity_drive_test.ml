@@ -2185,10 +2185,13 @@ let test_preview_lifetime st ~finish =
     Ui_dom_web.el_of wrap in
   let open_preview ?uuid name =
     Popups_view.close_pv st;
-    Popups_view.pv_open st (trigger ?uuid name);
-    for _ = 0 to Ui_dom_web.token_ring_size do
+    let handle = trigger ?uuid name in
+    Popups_view.pv_open st handle;
+    for _ = 1 to 2048 do
       ignore (Ui_dom_web.el_of (Stub_dom.make_element "span"))
-    done in
+    done;
+    check "A live preview handle still refers to its original node after many lookups"
+      (handle.contains handle) in
   let rec run = function
     | [] ->
         Popups_view.close_pv st;

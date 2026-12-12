@@ -5,6 +5,33 @@ module W = Wire
 
 let repo = Runtime.repo
 
+(* Reuse confirmed results across virtual row remounts in the same feed.
+   Capture the table before issuing a request. Once the graph changes,
+   a late response can only update the retired table. *)
+module Journal_refs = struct
+  type entry = Block_count of int | Empty_catalog_and_no_refs
+  let current : (string * int * (string, entry) Hashtbl.t) option ref = ref None
+  let () = ignore (Runtime.on_sync (fun _ -> current := None))
+
+  let table repo =
+    match Runtime.route () with
+    | Model.Home | Model.Journals ->
+        let generation = !Runtime.load_gen in
+        (match !current with
+         | Some (r, g, entries) when r = repo && g = generation -> Some entries
+         | _ ->
+             let entries = Hashtbl.create 128 in
+             current := Some (repo, generation, entries);
+             Some entries)
+    | _ -> None
+
+  let find table uuid = Option.bind table (fun entries -> Hashtbl.find_opt entries uuid)
+  let remember table uuid (entry : entry) =
+    Option.iter (fun entries ->
+      if Hashtbl.length entries >= 4096 then Hashtbl.clear entries;
+      Hashtbl.replace entries uuid entry) table
+end
+
 let catch_quiet ?(on_error = fun () -> ()) (p : unit Js.Promise.t) =
   Js.Promise.catch
     (fun e ->

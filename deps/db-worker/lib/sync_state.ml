@@ -196,9 +196,7 @@ let client_ops_conn repo : Sqlite.db =
          synchronous=NORMAL skips per-commit fsyncs — WAL checkpoints
          still fsync, matching cljs sql.js's in-memory durability. *)
       (try
-         Sqlite.exec db ~sql:"pragma locking_mode=exclusive" ~bind:[||];
-         Sqlite.exec db ~sql:"pragma journal_mode=WAL" ~bind:[||];
-         Sqlite.exec db ~sql:"pragma synchronous=NORMAL" ~bind:[||];
+         Common_sqlite.enable_wal ~manual_checkpoint:false db;
          db
        with exn ->
          (* drop before close: a close failure must not leave the

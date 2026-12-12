@@ -275,7 +275,7 @@ type el = {
   token : int;
   (* Host-assigned element handle — lets an impl relate two els it built
      (contains, scroll_row_into_view) without exposing host payloads.
-     Values are unique within the impl's bounded handle table. *)
+     The host keeps the mapping alive while the handle is reachable. *)
   closest : string -> el option;
   attr : string -> string option;
   rect : unit -> float * float * float * float; (* x, y, width, height *)

@@ -1193,25 +1193,9 @@ a.page-title {
 }
 
 /* ==================== Page properties panel ============================= */
-/* cljs components/property.css — two-column grid rows under the page
-   title: .ls-properties-area > .properties-panel > .property-pair
-   (name column fit-content(260px), value column minmax(0,1fr)). */
-
-/* cljs property.css: block-level property areas indent +7px and sit
-   2px below the block's own content row */
-
+/* Panel rows use LUI's flex layout. Both columns start at zero width
+   and share the available space through their grow weights. */
 .ls-properties-area {
-
-  .property-pair.property-panel-row {
-    display: grid;
-    grid-template-columns: fit-content(260px) minmax(0, 1fr);
-    align-items: start;
-    gap: 0.75rem;
-    width: 100%;
-    padding-right: 0.75rem;
-    margin-left: 0;
-  }
-
   .property-key-panel {
     display: flex;
     align-items: center;
@@ -2425,5 +2409,20 @@ a.tag {
     user-select: none;
     cursor: pointer;
     background-color: var(--lx-gray-02, var(--ls-secondary-background-color));
+  }
+}
+
+.ls-virt-list [data-outline-preview] {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ls-virt-list [data-outline-preview] {
+    animation: journal-preview 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes journal-preview {
+    from { opacity: .75; }
+    to { opacity: 1; }
   }
 }

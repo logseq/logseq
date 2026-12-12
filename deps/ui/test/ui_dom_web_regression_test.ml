@@ -131,6 +131,38 @@ let rename_nav_fixture : unit -> (unit -> unit) = [%mel.raw {|
   }
 |}]
 
+let worker_call_lifetime ~finish =
+  let open Promise_ext in
+  let module Calls = Worker_client.Pending_calls in
+  let calls = Calls.create () in
+  let rejected request =
+    Js.Promise.then_ (fun _ -> Js.Promise.resolve false) request
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+  let task =
+    let* result = Calls.invoke calls (fun () -> Js.Promise.resolve "ok") in
+    check "Successful worker calls release their crash listeners"
+      (result = "ok" && Hashtbl.length calls.pending = 0);
+    let* failed = rejected (Calls.invoke calls (fun () -> Js.Promise.reject (Failure "call"))) in
+    check "Rejected worker calls release their crash listeners"
+      (failed && Hashtbl.length calls.pending = 0);
+    let pending () = rejected (Calls.invoke calls (fun () ->
+      Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()))) in
+    let first = pending () and second = pending () in
+    check "Only in-flight requests subscribe to worker failure" (Hashtbl.length calls.pending = 2);
+    Calls.fail calls (Failure "crash");
+    let* a = first in
+    let* b = second in
+    check "A worker crash rejects all outstanding requests"
+      (a && b && Hashtbl.length calls.pending = 0);
+    let sent = ref false in
+    let* failed = rejected (Calls.invoke calls (fun () -> sent := true; Js.Promise.resolve "")) in
+    check "Requests after a crash fail without sending" (failed && not !sent);
+    Js.Promise.resolve () in
+  ignore (task |> Js.Promise.catch (fun error ->
+    check "Worker request lifetime test completes" false;
+    Ui_services.log_error ("Worker lifetime test failed", error);
+    Js.Promise.resolve ()) |> Js.Promise.then_ (fun () -> finish (); Js.Promise.resolve ()))
+
 let page_rename_route ~finish =
   let open Promise_ext in
   let old_editor = !Editor_state.st in
@@ -158,6 +190,8 @@ let page_rename_route ~finish =
     if name = "thread-api/apply-outliner-ops" then (
       incr writes;
       if !reject_write then Js.Promise.reject (Failure "Rename rejected") else Js.Promise.resolve W.Nil)
+    else if name = "thread-api/get-block-property-areas" then
+      Js.Promise.resolve Fake_worker.empty_property_areas
     else (
       if name = "thread-api/get-page-route-info" then requests := args :: !requests;
       Js.Promise.resolve W.Nil));

@@ -1128,6 +1128,29 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
     (column ~key:"journal-section" ~padding_horizontal:0 ~min_width:0
       ~data_attrs:(reactive page_wrap_attrs ps) [chrome])))
 
+(* Only interactive rows mount this branch. A fling crossing a date
+   renders its preview directly, without starting any body requests. *)
+let journal_row ?spacing ?body_spacing ms ~footer ~source =
+  let same_content a b =
+    let a = a.Outliner_projection.page and b = b.Outliner_projection.page in
+    a == b || (not a.page_outline_pending && not b.page_outline_pending && a.page_uuid = b.page_uuid)
+  in
+  reactive ~equal:same_content
+    (fun (section : Outliner_projection.section) ->
+      if not section.page.page_outline_pending then
+        journal_section ?spacing ?body_spacing ms ~footer ~source
+      else if not footer then
+        Outline_motion.journal_preview (Outliner_projection.Header section)
+          Outliner_projection.estimated_heading_height
+      else Lui_elements.scoped (fun ctx ->
+        Outline_viewport_state.after_attachment ctx (fun () ->
+          ignore (Router.load_journal_outline section.page
+            |> Js.Promise.catch (fun e ->
+              Ui_services.log_error ("Journal outline load failed", e);
+              Js.Promise.resolve ())));
+        Outline_motion.journal_preview (Outliner_projection.Footer section)
+          (Outline_motion.journal_footer_height section))) source
+
 let journals_view_ms (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let outline = Outline_viewport_state.ensure ctx ms in
@@ -1147,12 +1170,12 @@ let journals_view_ms (ms : Model.t Signal.signal) : t =
                   ~background:"hsl(var(--secondary))" []
               ; box ~width:0 ~grow:1. [] ] ])
     ; Flat_outliner.view ~state:outline ~library:false ~padding_horizontal:8
-        ~section_minimum_height:500.
+        ~section_minimum_height:Outliner_projection.journal_min_height
         ~section_body_minimum_height:(60. -. 28.)
         ~header:(fun ~source ->
-          journal_section ms ~footer:false ?spacing:None ?body_spacing:None ~source)
+          journal_row ms ~footer:false ?spacing:None ?body_spacing:None ~source)
         ~footer:(fun ~source ~body_spacing ~spacing ->
-          journal_section ms ~footer:true ?spacing ?body_spacing ~source)
+          journal_row ms ~footer:true ?spacing ?body_spacing ~source)
         ~on_end:(fun () -> ignore (!Runtime.journals_load_more ())) () ]))
 
 let not_found_view name : t =

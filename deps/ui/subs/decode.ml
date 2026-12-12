@@ -538,7 +538,7 @@ let view_blocks ~(library : bool) (bs : Model.block list) :
     Model.block list =
   if library then pages_only bs else List.map mark_default_collapsed bs
 
-(* Route summaries carry compact tags; navigation reads expanded entities. *)
+(* Route summaries and entity maps use different tag field names. *)
 let page_tag_entries = Node_icon.tags
 let page_tag_ident = Node_icon.tag_ident
 
@@ -562,14 +562,14 @@ let is_property_page w =
 
 let page_tag_titles w = List.filter_map page_tag_title (page_tag_entries w)
 
-let page_tag_idents w =
-  page_tag_entries w
+let tag_idents tags =
+  tags
   |> List.filter (fun tag -> Option.is_some (page_tag_title tag))
   |> List.map (fun tag -> Option.value (page_tag_ident tag) ~default:"")
 
 (* accepts entity maps (block/title) and get-page-route-info maps
    (page-title/page-uuid/page-id) *)
-let page_of_summary (w : Wire.t) : Model.page option =
+let decode_page ~route (w : Wire.t) : Model.page option =
   let str ks =
     List.fold_left
       (fun acc k -> match acc with Some _ -> acc | None ->
@@ -602,6 +602,12 @@ let page_of_summary (w : Wire.t) : Model.page option =
          the malformed entry *)
       if title = "" && page_uuid = None && page_db_id = None then None
       else
+        (* The implicit Page tag contributes an inherited icon, but has no chip. *)
+        let all_tags = page_tag_entries w in
+        let tags = if route then List.filter (fun tag ->
+            page_tag_ident tag <> Some "logseq.class/Page" &&
+            Option.is_some (page_tag_title tag)) all_tags
+          else all_tags in
         Some
           { Model.page_title = title
         ; page_uuid
@@ -641,14 +647,15 @@ let page_of_summary (w : Wire.t) : Model.page option =
             (match Wire.get w "add-object?" with
              | Some (Wire.Bool b) -> b
              | _ -> false)
-        ; page_tags = page_tag_titles w
-        ; page_tag_idents = page_tag_idents w
+        ; page_tags = List.filter_map page_tag_title tags
+        ; page_tag_idents = tag_idents tags
         ; page_tag_uuids = List.filter_map
-            (fun tag -> Wire.map_get_uuid tag "block/uuid") (page_tag_entries w)
+            (fun tag -> Wire.map_get_uuid tag "block/uuid") tags
         ; page_tag_db_ids = List.filter_map
-            (fun tag -> Wire.map_get_int tag "db/id") (page_tag_entries w)
-        ; page_tag_icons = Node_icon.inherited (Node_icon.tags w)
+            (fun tag -> Wire.map_get_int tag "db/id") tags
+        ; page_tag_icons = Node_icon.inherited all_tags
         ; page_blocks = []
+        ; page_outline_pending = false
         ; page_linked_refs = []
         ; page_parents = []
         ; page_db_collapsable = db_collapsable_of_wire w
@@ -659,6 +666,9 @@ let page_of_summary (w : Wire.t) : Model.page option =
                  Option.is_some (Wire.get w "logseq.property/deleted-at"))
         }
   | _ -> None
+
+let page_of_summary = decode_page ~route:false
+let page_of_route_info = decode_page ~route:true
 
 let repos_of_list_db (w : Wire.t) : string list =
   match w with

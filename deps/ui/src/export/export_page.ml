@@ -19,12 +19,20 @@ external canvas_to_blob :
   canvas -> (Webapi.Blob.t Js.Nullable.t -> unit) -> string -> unit =
   "toBlob" [@@mel.send]
 
+let html2canvas_load = ref None
 
-
-
-
-
-
+let load_html2canvas () =
+  if [%mel.raw "typeof window.html2canvas === 'function'"] then Js.Promise.resolve ()
+  else
+    match !html2canvas_load with
+    | Some p -> p
+    | None ->
+        let p = Render_libs.inject_script "./js/html2canvas.min.js" in
+        html2canvas_load := Some p;
+        ignore (p |> Js.Promise.catch (fun _ ->
+          html2canvas_load := None;
+          Js.Promise.resolve ()));
+        p
 
 let repo () =
   match (Runtime.model ()).Model.repo with
@@ -209,7 +217,8 @@ let export_png (st : S.t Signal.state) =
                        (Web_dom.el_scroll_height container) ) ]
              | _ -> []))
       in
-      (let* cv = html2canvas_ container options in
+      (let* () = load_html2canvas () in
+       let* cv = html2canvas_ container options in
        canvas_to_blob cv
          (fun blob ->
            match Js.Nullable.toOption blob with

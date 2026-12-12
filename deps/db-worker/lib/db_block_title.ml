@@ -17,7 +17,7 @@ let private_tags =
    {:db/id} maps is false — only raw ids count). *)
 let needs_resolved_block (block : Ev.node) : bool =
   match block with
-  | E _ -> false (* entities are already resolved *)
+  | E _ | Batch _ -> false (* entities are already resolved *)
   | P p ->
       Ev.title block = None
       || Ev.is_class block
@@ -34,7 +34,7 @@ let needs_resolved_block (block : Ev.node) : bool =
 
 let resolve_block (db : db option) (block : Ev.node) : Ev.node =
   match block with
-  | E _ -> block
+  | E _ | Batch _ -> block
   | P _ ->
       if needs_resolved_block block then
         match db, Ev.db_id block, Ev.uuid block with

@@ -5,6 +5,9 @@
 
 type handler = string -> Wire.t list -> Wire.t
 
+let empty_property_areas =
+  Wire.Map [ Wire.kw "areas", Wire.Map []; Wire.kw "properties", Wire.Map [] ]
+
 let install (handler : handler) : Worker_client.t =
   let invoke_fn name args =
     Js.Promise.resolve (handler name args)

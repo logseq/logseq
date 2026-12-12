@@ -4974,6 +4974,7 @@ let () = with_test_entry (fun () ->
       let registry = Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry; Logseq_codemirror.register registry;
       Logseq_editor.register registry;
+      Properties_state.prime_empty_block_areas ["guide-parent"; "guide-child"; "guide-second"];
       let child = Model.empty_block ~uuid:"guide-child" ~title:"Child" ~is_page:false in
       let block = {(Model.empty_block ~uuid:"guide-parent" ~title:"Parent" ~is_page:false)
         with Model.block_children=[child;{child with block_uuid=Some "guide-second"}];
@@ -5039,6 +5040,8 @@ let () = with_test_entry (fun () ->
     let registry = Lui_extension.registry () in
     Logseq_el.register_all registry;Logseq_katex.register registry; Logseq_codemirror.register registry;
     Logseq_editor.register registry;
+    Properties_state.prime_empty_block_areas
+      (List.init 54 (fun index -> "nested-" ^ string_of_int index));
     let children = List.init 53 (fun index -> Model.empty_block
       ~uuid:("nested-" ^ string_of_int index) ~title:"nested row" ~is_page:false) in
     let parent_block = {(Model.empty_block ~uuid:"nested-parent" ~title:"parent" ~is_page:false)
@@ -14577,6 +14580,7 @@ let () = with_test_entry (fun () ->
   Runtime.worker:=Some {Worker_client.invoke_fn=(fun name _ ->
     Js.Promise.resolve (match name with
       | "thread-api/get-page-blocks-tree" -> raw
+      | "thread-api/get-block-property-areas" -> map ["areas", Wire.Map []; "properties", Wire.Map []]
       | "thread-api/get-blocks" -> Wire.Array (List.map (fun entity -> map ["block",entity])
           [class_wire;map ["db/id",Wire.Int 8;"block/title",Wire.String "Other tag"]])
       | "thread-api/get-case-page" -> class_wire
@@ -16976,7 +16980,9 @@ let () = with_test_entry (fun () ->
       (fun context _ _ ->
          Editor_state.ensure context;
          Render.code_block ~self:uuid "calc" "1+1") in
-  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+  Fun.protect ~finally:(fun () ->
+    Outliner_ops.cancel_pending_save ();
+    ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
     let has text =

@@ -386,6 +386,29 @@ let test_decode2 () =
    | None -> check "page_of_summary" false);
   check "non-map -> None"
     (Decode.page_of_summary (Wire.String "x") = None);
+  let icon id = Wire.Map [Wire.kw "type", Wire.String "emoji"; Wire.kw "id", Wire.String id] in
+  let tag id title ident = Wire.Map [
+    Wire.kw "db/id", Wire.Int id; Wire.kw "block/uuid", Wire.Uuid ("uuid-" ^ title);
+    Wire.kw "title", Wire.String title; Wire.kw "ident", Wire.String ident;
+    Wire.kw "icon", icon title] in
+  let journal = Wire.Map [
+    Wire.kw "block/title", Wire.String "Stored";
+    Wire.kw "block/raw-title", Wire.String "Formatted";
+    Wire.kw "block/journal-day", Wire.Int 20260927;
+    Wire.kw "icon", icon "calendar";
+    Wire.kw "tags", Wire.List [tag 9 "Journal" "logseq.class/Journal"; tag 1 "Page" "logseq.class/Page"]] in
+  (match Router.journal_summaries (Wire.Array [journal]) with
+   | [page] ->
+       check "Journal summaries preserve the formatted title and current day"
+         (page.page_title = "Formatted" && page.page_journal_day = Some 20260927);
+       check "Journal chips retain their menu identities and exclude the implicit Page class"
+         (page.page_tags = ["Journal"] && page.page_tag_idents = ["logseq.class/Journal"]
+          && page.page_tag_db_ids = [9] && page.page_tag_uuids = ["uuid-Journal"]
+          && page.page_internal && not page.page_recycled);
+       check "Journal summaries carry both the explicit and ordered inherited icons"
+         (page.page_icon = Some (Node_icon.emoji "calendar") &&
+          page.page_tag_icons = List.map Node_icon.emoji ["Page"; "Journal"])
+   | _ -> check "Journal summary decoded" false);
   (* repos: upload-temp filtered, non-Array -> [] *)
   let repos =
     Wire.Array
@@ -1109,6 +1132,18 @@ let test_decode5 () =
                 ; wmap [ ("ident", Wire.String "x") ]
                 ; wmap [ ("title", Wire.String "T2") ] ]) ]))
     (String.concat ",");
+  let route = Option.get (Decode.page_of_route_info (wmap [
+    "page-title", Wire.String "Route";
+    "tags", Wire.Array [
+      wmap ["ident", Wire.String "logseq.class/Page"; "title", Wire.String "Page";
+            "db/id", Wire.Int 1; "block/uuid", Wire.Uuid "page-class";
+            "icon", wmap ["type", Wire.kw "emoji"; "id", Wire.String "e1"]];
+      wmap ["ident", Wire.String "user.class/Team"; "title", Wire.String "Team";
+            "db/id", Wire.Int 2; "block/uuid", Wire.Uuid "team-class"]]])) in
+  check "Route tags keep visible chip identities and implicit inherited icons"
+    (route.page_tags = ["Team"] && route.page_tag_idents = ["user.class/Team"]
+     && route.page_tag_db_ids = [2] && route.page_tag_uuids = ["team-class"]
+     && route.page_tag_icons = [Node_icon.emoji "e1"]);
   check "icon"
     (Node_icon.decode
        (wmap [ ("type", Wire.kw "emoji"); ("id", Wire.String "e1") ])
@@ -3602,6 +3637,11 @@ let test_popups_state () =
   check "contains_ci" (I18n.contains_ci "Hello World" "world");
   check "contains_ci miss" (not (I18n.contains_ci "abc" "z"));
   check "contains_ci empty" (I18n.contains_ci "abc" "");
+  check "substring lookup keeps empty search semantics"
+    (I18n.contains "" "" && I18n.contains_ci "Text" "" && I18n.index_ci "Text" "" = None);
+  check "substring lookup preserves case and mixed-language suffixes"
+    (I18n.contains "a中B" "中B" && not (I18n.contains "a中B" "中b")
+     && I18n.index_ci "a中B" "中b" = Some 1 && I18n.index_ci "a中B" "中bb" = None);
   (* with_headers: banner only on group transitions, only when shown *)
   let items =
     [ ac_it ~group:"g1" "Alpha"; ac_it ~group:"g1" "Beta"
@@ -5735,10 +5775,17 @@ let test_pure_helpers () =
 
   (* Icon_picker_names: the compiled-in table is populated *)
   check "icon names populated"
-    (Array.length Icon_picker_names.items > 1000);
+    (Array.length (Icon_picker_names.items ()) > 1000);
   check "icon names are (display, kebab) pairs"
-    (let d, k = Icon_picker_names.items.(0) in
+    (let d, k = (Icon_picker_names.items ()).(0) in
      String.length d > 0 && String.length k > 0);
+  check "stored picker ids resolve to the original registry names"
+    (Array.for_all
+       (fun (display, name) ->
+         Icons.app_ref_of_id (Icon_picker.icon_id display) = `app name)
+       (Icon_picker_names.items ()));
+  check "unlisted icon ids still use kebab case"
+    (Icons.app_ref_of_id "customExtensionIcon" = `app "custom-extension-icon");
 
   (* Version: generated once, populated *)
   check "version app set" (String.length Version.app > 0);
@@ -5994,6 +6041,7 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
+  Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -6011,4 +6059,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))
+          test_editor_cmds ()))))))))))))))

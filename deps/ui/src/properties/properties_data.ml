@@ -464,89 +464,6 @@ let entity ref_wire = invoke "entity" [ repo (); ref_wire ]
 
 let entity_by_uuid uuid = entity (uuid_ref uuid)
 
-(* get-blocks {:render-data? true} -> block wire carrying
-   block.temp/positioned-properties. Every mounted .ls-block properties
-   area calls this — batching callers in the same task into ONE request
-   turns a page load's N+1 roundtrip storm into a single call. *)
-let rd_pending : (string * bool * (W.t -> unit)) list ref = ref []
-let rd_scheduled = ref false
-
-let rd_result_of_pair pair =
-  match getf pair "block" with
-  | Some res -> res
-  | None -> ( match W.elems pair with [ _; res ] -> res | _ -> W.Nil)
-
-let rd_pair_uuid pair =
-  match W.get pair "id" with
-  | Some w -> (
-      match W.as_uuid w with
-      | Some u -> Some u
-      | None -> W.as_string w)
-  | None -> entity_uuid_of (rd_result_of_pair pair)
-
-let rd_flush () =
-  rd_scheduled := false;
-  let pending = List.rev !rd_pending in
-  rd_pending := [];
-  match pending with
-  | [] -> ()
-  | _ -> (
-      try
-        (let* w =
-         invoke "get-blocks"
-           [ repo ()
-           ; W.Array
-               (List.map
-                  (fun (u, show_hidden) ->
-                    W.Map
-                      [ (W.String "id", W.Uuid u)
-                      ; ( W.String "opts"
-                        , W.Map
-                            [ (W.Keyword "render-data?", W.Bool true)
-                            ; (W.Keyword "render-data-only?", W.Bool true)
-                            ; ( W.Keyword "show-empty-and-hidden-properties?"
-                              , W.Bool show_hidden ) ]
-                        ) ])
-                  (let seen = Hashtbl.create (List.length pending) in
-                   List.filter_map
-                     (fun (u, show_hidden, _) ->
-                       if Hashtbl.mem seen u then None
-                       else (
-                         Hashtbl.add seen u ();
-                         Some (u, show_hidden)))
-                     pending))
-           ]
-       in
-       let results =
-         List.filter_map
-           (fun pair ->
-             Option.map
-               (fun u -> (u, rd_result_of_pair pair))
-               (rd_pair_uuid pair))
-           (W.elems w)
-       in
-       List.iter
-         (fun (uuid, _, resolve) ->
-           resolve
-             (Option.value (List.assoc_opt uuid results) ~default:W.Nil))
-         pending;
-       Js.Promise.resolve ())
-       |> Js.Promise.catch (fun _ ->
-              Ui_services.log_error_message "[properties] render-data batch failed";
-              List.iter (fun (_, _, resolve) -> resolve W.Nil) pending;
-              Js.Promise.resolve ())
-       |> ignore
-      with _ ->
-        Ui_services.log_error_message "[properties] render-data batch failed";
-        List.iter (fun (_, _, resolve) -> resolve W.Nil) pending)
-
-let block_render_data ~show_hidden uuid =
-  Js.Promise.make (fun ~resolve ~reject:_ ->
-      rd_pending := (uuid, show_hidden, (fun w -> resolve w [@u])) :: !rd_pending;
-      if not !rd_scheduled then (
-        rd_scheduled := true;
-        ignore (Ui_services.timers_timeout rd_flush 0)))
-
 (* Journal pages arrive in separate batches. Share identical definitions
    across them, but always use the incoming data when a definition changes. *)
 let shared_definition =
@@ -604,17 +521,12 @@ let unpack_property_areas wire =
       | _ -> invalid_arg "Invalid block property area")
     (fields "areas" wire)
 
-(* This batch is awaited before route publication. Definitions shared by
-   many rows travel once, then each local row uses the same definition. *)
+(* Both route priming and mounted rows use the same compact reply. Each
+   distinct property definition travels only once per batch. *)
 let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
-      (* the batch is an optimization layered on the fetch-on-mount
-         path: a worker that cannot answer (crashed, mocked, mid-boot)
-         must degrade to the per-row fetch instead of breaking the
-         page load — including a synchronous throw from the invoke
-         itself, which a promise catch cannot see *)
       (try
          (let* w =
             invoke "get-block-property-areas"
@@ -634,18 +546,42 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
           in
           Js.Promise.resolve (unpack_property_areas w))
          |> Js.Promise.catch (fun e ->
-                Ui_services.log_error ("render-data batch prime failed", e);
+                Ui_services.log_error ("render-data batch failed", e);
                 Js.Promise.resolve [])
        with exn ->
          Ui_services.log_error_message "[properties] render-data batch failed";
          ignore exn;
          Js.Promise.resolve [])
 
-(* exported flush for hosts that drive scheduling deterministically
-   (production callers reach it through the deferred schedule above) *)
+(* Each reply is keyed by UUID. Keep requests with different visibility
+   settings separate, even when a toggle occurs within the same task. *)
+let rd_pending : (string * bool * (W.t -> unit)) list ref = ref []
+
 let flush_render_data () =
-  rd_scheduled := false;
-  rd_flush ()
+  let pending = !rd_pending in
+  rd_pending := [];
+  let fetch show_hidden requests =
+    match requests with
+    | [] -> ()
+    | _ ->
+        let uuids = List.map (fun (uuid, _, _) -> uuid) requests in
+        ignore (
+          let* rows = render_data_batch ~show_hidden_for:(fun _ -> show_hidden) uuids in
+          let results = Hashtbl.of_seq (List.to_seq rows) in
+          List.iter (fun (uuid, _, resolve) ->
+            resolve (Option.value (Hashtbl.find_opt results uuid) ~default:W.Nil))
+            requests;
+          Js.Promise.resolve ())
+  in
+  let expanded, normal = List.partition (fun (_, hidden, _) -> hidden) (List.rev pending) in
+  fetch false normal;
+  fetch true expanded
+
+let block_render_data ~show_hidden uuid =
+  Js.Promise.make (fun ~resolve ~reject:_ ->
+      let schedule = !rd_pending = [] in
+      rd_pending := (uuid, show_hidden, (fun w -> resolve w [@u])) :: !rd_pending;
+      if schedule then ignore (Ui_services.timers_timeout flush_render_data 0))
 
 (* ---------- ops ---------- *)
 

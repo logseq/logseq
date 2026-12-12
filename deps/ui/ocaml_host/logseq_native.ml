@@ -7454,7 +7454,7 @@ let () =
               (* A wheel step clipped by the end of a journal batch can
                  be very short even when the gesture is still fast. *)
               let clipped = snd current >= Ui.scroll_cap ui id in
-              fast_journals := distance > height *. 0.08 || (!fast_journals && clipped)
+              fast_journals := Outline_motion.fast_step ~distance ~height ~clipped ~previous:!fast_journals
             end;
             Lui_host.note_paint host id;
             Lui_store.iter_preorder ~root:id store (fun child ->

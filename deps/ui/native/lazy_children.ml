@@ -195,30 +195,7 @@ type 'a window_entry =
   | Window_preview of 'a * float
   | Window_gap of int * float
 
-(* Use the exact gap height, including fractional measurements. Plain titles
-   are cheap to display. Rich content waits for the interactive row. *)
-let journal_preview item height =
-  let contents = match item with
-    | Outliner_projection.Header section ->
-        [text ~font_size:"2.25rem" ~font_weight:700 ~margin_top:20
-           ~value:section.page.page_title []]
-    | Block row ->
-        let margin_left = 20 + 30 * row.depth in
-        let title = row.block.block_title in
-        let plain = if String.length title <= 160 then Render_inline.plain_text title else None in
-        (match plain with
-         | Some value ->
-             [text ~margin_left ~font_size:"1rem" ~line_height:"24px"
-                ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden ~value []]
-         | None ->
-             [box ~margin_top:8 ~margin_left ~width:(min 420 (String.length title * 7))
-                ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" []])
-    | Footer _ -> [] in
-  let attrs = ["aria-hidden", "true"] in
-  if Float.is_integer height then box ~height:(int_of_float height) ~data_attrs:attrs contents
-  else D.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
-
-type motion = Steady | Fling | Settling
+open Outline_motion
 
 type window_bounds =
   { start : float
@@ -297,7 +274,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
   let own signal = Signal.own_signal ctx.ui_scope signal in
   let layout ((projection : Outliner_projection.t), bounds) (active, target) =
     mount_budget :=
-      (if !exporting then max_int else if bounds.motion = Settling then 2 else 32);
+      (if !exporting then max_int else mount_limit bounds.motion);
     mount_debt := false;
     (* A deletion can pull a fresh block into the trailing preload band.
        Let the next viewport update fill that gap. Keep one estimated row
@@ -344,11 +321,8 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
            | Outliner_projection.Block _ -> not (Hashtbl.mem mounted id)
            | _ -> false in
       let fresh = in_window && not defer && not pinned && not (Hashtbl.mem mounted id) in
-      let preview =
-        if not fresh then false
-        else if bounds.motion = Fling then true
-        else if !mount_budget > 0 then begin decr mount_budget; false end
-        else begin mount_debt := true; true end in
+      let preview = defer_row bounds.motion mount_budget ~fresh in
+      if preview && bounds.motion <> Fling then mount_debt := true;
       let show = not preview || bounds.motion <> Steady in
       if pinned || (in_window && not defer && show) then begin
         flush_gap ();
@@ -539,10 +513,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
             || viewport_visible_start < previous.start
             || visible_stop > previous.stop in
           let motion =
-            if fast then Fling
-            else if previous.motion = Fling
-                    || (previous.motion = Settling && (!mount_debt || band_consumed))
-            then Settling else Steady in
+            advance previous.motion ~fast ~pending:(!mount_debt || band_consumed) in
           let bounds_changed =
             motion <> previous.motion || !changed || pinned <> previous.pinned || band_consumed || !mount_debt in
           (* Heights can change between window updates when content finishes

@@ -126,7 +126,8 @@ export default defineConfig(() => {
           chunkFileNames: "chunks/[name]-[hash].js",
           // These are application bundles. Vite's ES library default
           // preserves whitespace for downstream library consumers.
-          ...(production ? { minify: true } : {}),
+          // A single wide glyph otherwise widens the entire script source in V8.
+          ...(production ? { minify: { codegen: { asciiOnly: true, removeWhitespace: true } } } : {}),
         },
       },
     },

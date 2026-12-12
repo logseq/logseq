@@ -167,6 +167,7 @@ type page =
   ; page_tag_db_ids : int list (* aligned with page_tags *)
   ; page_tag_icons : icon list (* ordered by tag entity ID *)
   ; page_blocks : block list
+  ; page_outline_pending : bool (* A journal summary has no editable rows yet. *)
   ; page_linked_refs : block list (* linked references, for journal items *)
   ; page_parents : block list (* block-zoom breadcrumb chain, root first *)
   ; page_db_collapsable : bool

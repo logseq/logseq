@@ -256,5 +256,5 @@
 (test
  (name host_webviews_test)
  (modules host_webviews_test)
- (enabled_if (= %{system} macosx))
+ (build_if (= %{system} macosx))
  (libraries logseq_native_host_services logseq_native_entry lui.sdl3))

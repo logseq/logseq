@@ -105,6 +105,7 @@ let ref_count_pending : (string, ref_count_request_group) Hashtbl.t = Hashtbl.cr
 let ref_count_flush_scheduled = ref false
 
 let flush_ref_count_group repo requests =
+  let cache = Views_db.Journal_refs.table repo in
   let seen = Hashtbl.create (List.length requests) in
   let unique_requests =
     List.filter
@@ -128,7 +129,9 @@ let flush_ref_count_group repo requests =
              List.iter
                (fun (key, value) ->
                  match key, value with
-                 | Wire.Uuid uuid, Wire.Int count -> Hashtbl.replace counts uuid count
+                 | Wire.Uuid uuid, Wire.Int count ->
+                     Views_db.Journal_refs.remember cache uuid (Block_count count);
+                     Hashtbl.replace counts uuid count
                  | _ -> ())
                pairs
          | _ -> ());
@@ -158,6 +161,47 @@ let queue_ref_count_request request =
   if not !ref_count_flush_scheduled then (
     ref_count_flush_scheduled := true;
     ignore (Ui_services.timers_timeout flush_ref_count_requests 0))
+
+(* Only the child on the active path joins the parent guide. Siblings
+   keep their vertical guides and need no elbow or clipped ring. *)
+let threading_elbow ~library ~threading ~active_chain ~source =
+  let active (config : Plugin_protocol.bullet_threading_config) chain row =
+    let row = block_of_row row in
+    config.threading_enabled && row.ancestors <> []
+    && Option.fold ~none:false ~some:(fun uuid -> List.mem uuid chain) row.block.Model.block_uuid in
+  if_ ~test:(reactive active threading active_chain source)
+    (Lui_elements.scoped (fun ctx ->
+      let derive f signal = Signal.own_signal ctx.Lui_ui.ui_scope (Signal.map f signal) in
+      let inset = derive (fun row ->
+        match List.rev (guides ~library (block_of_row row)) with
+        | guide :: _ -> float_of_int guide.inset
+        | [] -> 0.) source in
+      let width = derive (fun config ->
+        Option.value config.Plugin_protocol.threading_width ~default:1.) threading in
+      let stroke w = max 1 (int_of_float (Float.round w)) in
+      let color = derive (fun config ->
+        Option.value config.Plugin_protocol.threading_color
+          ~default:"var(--ls-link-text-color, var(--rx-blue-09))") threading in
+      let positioned child =
+        Ui_components.with_props [Ui_components.Prop.position `absolute]
+          (Ui_parts.float_prop Lui_protocol.InsetLeft ~value:(reactive Fun.id inset) child) in
+      let line = positioned (Ui_components.with_props [Ui_components.Prop.inset_top 13.]
+        (Ui_parts.int_prop Lui_protocol.HeightValue ~value:(reactive stroke width)
+          (Ui_parts.string_prop Lui_protocol.BackgroundValue ~value:(reactive Fun.id color)
+            (box ~key:"threading-elbow" ~width:(Tree.children_indent - 2) [])))) in
+      (* Clip a full ring at its center to draw the lower left quarter. *)
+      let radius = 10 in
+      let ring = Ui_components.with_props [Ui_components.Prop.position `absolute;
+          Ui_components.Prop.inset_top (-. float_of_int radius)]
+        (Ui_parts.int_prop Lui_protocol.BorderWidth ~value:(reactive stroke width)
+          (Ui_parts.string_prop Lui_protocol.BorderColorValue ~value:(reactive Fun.id color)
+            (box ~key:"threading-elbow-ring" ~width:(2 * radius)
+              ~height:(2 * radius) ~corner_radius:radius []))) in
+      let corner = positioned (Ui_parts.float_prop Lui_protocol.InsetTop
+        ~value:(reactive (fun w -> 13. -. float_of_int radius +. w /. 2.) width)
+        (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+          (box ~key:"threading-elbow-corner" ~width:radius ~height:radius [ring]))) in
+      Logseq_el.fragment [line; corner]))
 
 let block_row ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->
@@ -205,7 +249,12 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
       if Runtime.signal_get count <> refs then Runtime.signal_set count refs;
       if refs = 0 then load ())));
   Signal.on_dispose ctx.ui_scope (fun () -> alive := false; Runtime.off_sync subscription);
-  if initial.block.block_ref_count = 0 then load ();
+  if initial.block.block_ref_count = 0 then begin
+    match Option.bind initial.block.block_uuid
+            (Views_db.Journal_refs.find (Views_db.Journal_refs.table repo)) with
+    | Some (Block_count n) -> Signal.set count n
+    | _ -> load ()
+  end;
   let extras : Tree.row_extras =
     { right_of_block = (fun block ->
         if block.Model.block_ref_count <= 0 then None else
@@ -349,132 +398,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                            | Some uuid -> ["data-blockid", uuid]
                            | None -> [])) guide)
                         []) ]))))
-      ; (* threading elbow: the horizontal connector from the parent guide
-           line into this row's bullet — the vertical half of the original
-           plugin's rounded elbow coincides with the guide line itself in
-           the flat projection. Row-local like the guides, reactive to the
-           same threading inputs. *)
-        (let depth = List.length initial.ancestors in
-         if depth = 0 then spacer ~key:"elbow-none" []
-         else
-           Ui_components.with_props
-             [ Ui_components.Prop.position `absolute
-             ; Ui_components.Prop.inset_top 13. ]
-             (Ui_parts.float_prop Lui_protocol.InsetLeft
-               ~value:(reactive (fun row ->
-                 let guides = guides ~library (block_of_row row) in
-                 match List.rev guides with
-                 | innermost :: _ -> float_of_int innermost.inset
-                 | [] -> 0.) source)
-               (Ui_parts.int_prop Lui_protocol.WidthValue
-                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
-                   if config.threading_enabled && List.length (block_of_row row).ancestors > 0
-                   then Tree.children_indent - 2
-                   else 0) threading source)
-                 (Ui_parts.int_prop Lui_protocol.HeightValue
-                   ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                     if config.threading_enabled then
-                       max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                     else 1) threading)
-                   (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                     ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain row ->
-                       (* the original lights a child's elbow when the child
-                          itself is focus-within — the row's own membership in
-                          the active chain, not its parent's: siblings of the
-                          focused block share the parent but keep gray elbows *)
-                       let own_uuid = (block_of_row row).block.Model.block_uuid in
-                       let active = config.threading_enabled
-                         && (match own_uuid with Some u -> List.mem u chain | None -> false) in
-                       (* the original only DRAWS the elbow on the active path —
-                          inactive rows show the bare vertical guide and no
-                          horizontal connector at all *)
-                       if active then
-                         Option.value config.threading_color
-                           ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                       else "transparent")
-                       threading active_chain source)
-                     (box ~key:"threading-elbow" ~width:0 ~height:1
-                       ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
-      ; (* rounded corner joint: the original draws the elbow as one element
-           with border-bottom-left-radius. LUI borders are uniform, so the
-           quarter arc is a full ring clipped by an overflow-hidden container:
-           the ring's center sits at the container's top-right corner, leaving
-           exactly the lower-left quarter — vertical in, horizontal out *)
-        (let depth = List.length initial.ancestors in
-         if depth = 0 then spacer ~key:"elbow-corner-none" []
-         else
-           let radius = 10. in
-           let ring =
-             box ~key:"threading-elbow-ring"
-               ~width:(int_of_float (2. *. radius)) ~height:(int_of_float (2. *. radius))
-               ~corner_radius:(int_of_float radius)
-               ~border_width:1
-               ~border_color:"var(--lx-gray-04-alpha, var(--ls-guideline-color))"
-               []
-           in
-           let positioned_ring =
-             Ui_components.with_props
-               [ Ui_components.Prop.position `absolute
-               ; Ui_components.Prop.inset_top (-. radius) ]
-               ring
-           in
-           let width_ring =
-             Ui_parts.int_prop Lui_protocol.BorderWidth
-               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                 if config.threading_enabled then
-                   max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
-                 else 0) threading)
-               positioned_ring
-           in
-           let colored_ring =
-             Ui_parts.string_prop Lui_protocol.BorderColorValue
-               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) chain row ->
-                 let own_uuid = (block_of_row row).block.Model.block_uuid in
-                 let active = config.threading_enabled
-                   && (match own_uuid with Some u -> List.mem u chain | None -> false) in
-                 if active then
-                   Option.value config.threading_color
-                     ~default:"var(--ls-link-text-color, var(--rx-blue-09))"
-                 else "transparent")
-                 threading active_chain source)
-               width_ring
-           in
-           let clip =
-             Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
-               (box ~key:"threading-elbow-corner"
-                 ~width:(int_of_float radius) ~height:(int_of_float radius)
-                 [ colored_ring ])
-           in
-           let sized =
-             Ui_parts.int_prop Lui_protocol.HeightValue
-               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                 if config.threading_enabled then int_of_float radius else 0) threading)
-               (Ui_parts.int_prop Lui_protocol.WidthValue
-                 ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
-                   if config.threading_enabled && List.length (block_of_row row).ancestors > 0
-                   then int_of_float radius else 0) threading source)
-                 clip)
-           in
-           let placed =
-             Ui_parts.float_prop Lui_protocol.InsetLeft
-               ~value:(reactive (fun row ->
-                 let guides = guides ~library (block_of_row row) in
-                 match List.rev guides with
-                 | innermost :: _ -> float_of_int innermost.inset
-                 | [] -> 0.) source)
-               sized
-           in
-           let topped =
-             Ui_parts.float_prop Lui_protocol.InsetTop
-               ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
-                 if config.threading_enabled then
-                   13. -. radius +. (Option.value config.threading_width ~default:1.) /. 2.
-                 else 0.) threading)
-               placed
-           in
-           Ui_components.with_props
-             [ Ui_components.Prop.position `absolute ]
-             topped)
+      ; threading_elbow ~library ~threading ~active_chain ~source
       ; (* parent-child connector: child rows paint their ancestor guides only
            within their own row height — without this segment the line breaks
            between the parent bullet bottom and the first child row top *)
@@ -581,6 +505,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | [P.Header _; P.Block _; P.Footer _] -> height
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
+  let journals = Option.is_some section_minimum_height in
   let mount source =
     let initial = Signal.get source in
     let content = match initial with
@@ -590,7 +515,11 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | Some minimum -> Ui_parts.int_prop Lui_protocol.MinHeight ~value_signal:minimum block
           | None -> block in
         (match row.block.Model.block_uuid with
-         | Some uuid when state.native_windowed && Properties_state.block_needs_area row.block
+         | Some uuid when journals && not (Properties_state.block_needs_area row.block) ->
+             if not (Properties_state.block_area_primed uuid) then
+               Properties_state.prime_empty_block_areas [uuid];
+             block
+         | Some uuid when (journals || state.native_windowed) && Properties_state.block_needs_area row.block
                           && not (Properties_state.block_area_primed uuid) ->
              Lui_elements.scoped (fun ctx ->
                let ready = Signal.state ctx.Lui_ui.ui_scheduler false in
@@ -622,6 +551,16 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         ~data_attrs:[ "data-projection-key", P.key initial
                     ; "data-projection-section", P.key (P.Header section) ]
         [Outline_viewport_state.row_occurrence state ~key:(P.key initial) content] in
+  (* Unmeasured rows price the window arithmetic: multi-line block
+     content (quotes, code fences, tables) renders several times
+     taller than a text row, so a flat estimate places the preload
+     window far above where the visible rows actually are — the
+     rows on screen stay inside gaps and the page shows blank
+     sections. Pricing each row by its source line count keeps the
+     gap geometry close to the measured truth. *)
+  let estimate_height = function
+    | P.Footer section when journals -> Outline_motion.journal_footer_height section
+    | row -> P.estimated_row_height row in
   let list = match state.Outline_viewport_state.native with
   | Some native ->
       (Lui_elements.custom (fun context parent ->
@@ -648,22 +587,16 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
       let estimate_block_height = P.estimated_block_height in
-      (* Unmeasured rows price the window arithmetic: multi-line block
-         content (quotes, code fences, tables) renders several times
-         taller than a text row, so a flat estimate places the preload
-         window far above where the visible rows actually are — the
-         rows on screen stay inside gaps and the page shows blank
-         sections. Pricing each row by its source line count keeps the
-         gap geometry close to the measured truth. *)
-      let estimate_height = function
-        | P.Footer _ when Option.is_some section_minimum_height -> 200.
-        | row -> P.estimated_row_height row in
       Lazy_children.main_rows ~mount ~active_key:active ~estimate_height ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
         ~on_window_target:(Outline_viewport_state.register_window_target state)
         ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.projection
   | None ->
-      let windowed count = Virt_list.enabled ~virtualize:true count in
+      (* Journals append sections indefinitely. Start with the windowed
+         renderer so crossing the page threshold never remounts the feed. *)
+      let windowed count =
+        if journals then Virt_list.enabled_min ~virtualize:true ~min:1 count
+        else Virt_list.enabled ~virtualize:true count in
       let eager_rows : t = Lui_elements.scoped (fun rows_ctx ->
         Option.iter
           (fun (root_id, section_measurements) ->
@@ -677,6 +610,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (fun count ->
           if windowed count then
             Virt_list.rows_sig ~key:P.key ~cmp:String.compare ~mount
+              ?preview:(if journals then Some (Outline_motion.journal_preview, state.editing_target) else None)
+              ?overscan:(if journals then Some 2 else None)
               ?on_projection_measure:
                 (Option.map (fun (_, section_measurements) ->
                    fun key section kind height ->
@@ -690,7 +625,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
                      section_measurements.Virt_list.on_width_change width;
                      Option.iter (fun measured -> measured.Virt_list.on_width_change width) body_measurements)
                    measurements)
-              ~estimate_size:(fun _ -> 32.) ~on_end (Lazy.force state.rows)
+              ~estimate_size:estimate_height ~on_end (Lazy.force state.rows)
           else eager_rows)
         state.row_count
   in

@@ -44,7 +44,37 @@ let t name body =
           let* _ = E2e_assert.graph_loaded env in
           body env))
 
+type pdf_bytes
+external print_pdf : Playwright.page -> pdf_bytes Js.Promise.t = "pdf" [@@mel.send]
+external encode : pdf_bytes -> string -> string = "toString" [@@mel.send]
+
 let () =
+  t "pdf-library-loads-on-first-document" (fun env ->
+      let page = Env.page env in
+      let* unloaded = Playwright.evaluate page
+          "!window.pdfjsLib && !window.pdfjsViewer" in
+      Fest.equal unloaded true Fest.expect;
+      let* fixture = Playwright.browser_new_page (Playwright.context_browser (Playwright.page_context page)) in
+      let* () = Playwright.evaluate fixture
+          "document.body.textContent = 'Journals example page';" in
+      let* bytes = print_pdf fixture in
+      let* () = Playwright.page_close fixture in
+      let* url = Pw.eval_js_arg env
+          {|encoded => {
+            const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+            const url = URL.createObjectURL(new Blob([bytes], {type: 'application/pdf'}));
+            logseq.sdk.assets.built_in_open(url);
+            return url;
+          }|} (encode bytes "base64") in
+      let* _ = Pw.wait_for env ".extensions__pdf-container .textLayer :text('Journals example page')" in
+      let* _ = E2e_assert.is_visible env ".extensions__pdf-container canvas" in
+      let* () = Playwright.evaluate page
+          {|window.lsActivePdfViewer.eventBus.dispatch('find', {
+              source: window, type: '', query: 'example', highlightAll: true, phraseSearch: true
+            });|} in
+      let* _ = E2e_assert.is_visible env ".textLayer .highlight" in
+      Pw.eval_js_arg env "url => URL.revokeObjectURL(url)" url);
+
   t "typed-block-command-preserves-source-test" (fun env ->
       let rec commands = function
         | [] -> Js.Promise.resolve ()
@@ -85,7 +115,10 @@ let () =
       let* () = Pw.press env "Escape" in
       let chord = (if Config.mac then "Meta" else "Alt") ^ "+Shift+ArrowDown" in
       let* () = Pw.press_all env [ chord; chord; chord ] in
-      let* _ = Pw.wait_for env (Printf.sprintf "#ls-block-%s #ls-block-%s" (uuid parent) (uuid item)) in
+      (* Projected rows are siblings. Verify the new parent on the rendered occurrence. *)
+      let* _ = Pw.wait_for env (Printf.sprintf
+          ".page-blocks-inner[data-projection-parent='%s'] #ls-block-%s"
+          (uuid parent) (uuid item)) in
       let* () = Pw.press env "Shift+ArrowDown" in
       let* () = wait env
           "async () => (await logseq.api.get_selected_blocks()).map(b => b.content).join('|') === 'item|tail'" in
@@ -113,6 +146,28 @@ let () =
       let* () = E2e_assert.is_visible_l (Ls_locator.filter env ".unlinked-references" ~has_text:"other-unlinked-mention-block") in
       let* () = E2e_assert.is_visible_l (Ls_locator.filter env ".unlinked-references" ~has_text:(Option.get (Api.get_string other "title"))) in
       E2e_assert.have_count_l (Ls_locator.filter env ".unlinked-references" ~has_text:"self-unlinked-mention-block") 0);
+
+  t "property-panel-shares-width-with-long-values" (fun env ->
+      let* page = create_page env "property-panel-width" in
+      let* block = append env page "Panel owner" in
+      let name = "steps-" ^ Util.random_uuid () in
+      let* _ = Api.ls_api_call env "editor.upsertProperty"
+          [| Api.str name; Api.obj [ "type", Api.str "default" ] |] in
+      let value = String.concat " " (List.init 24 (fun _ -> "Follow the steps.")) in
+      let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid block); Api.str name; Api.str value |] in
+      let* _ = create_page env "other" in
+      let* () = visit env page in
+      let row = Ls_locator.filter env ("#ls-block-" ^ uuid block ^ " .property-panel-row") ~has_text:name in
+      let* () = E2e_assert.is_visible_l row in
+      let width locator =
+        let* bounds = Playwright.bounding_box locator in
+        Js.Promise.resolve (Playwright.box_width (Option.get (Js.Nullable.toOption bounds))) in
+      let* total = width row in
+      let* key = width (Pw.sub row ".property-key-panel") in
+      let* value = width (Pw.sub row ".property-value-panel") in
+      Fest.ok (key > 0. && value >= total *. 0.45 && total -. key -. value <= 26.) Fest.expect;
+      Js.Promise.resolve ());
 
   t "tagged-page-show-hidden-when-all-tag-props-hide-empty-test" (fun env ->
       let* page = create_page env "hidden-tag-properties" in

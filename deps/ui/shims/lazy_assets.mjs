@@ -32,6 +32,16 @@ export function loadEmojiMart() {
   return import("emoji-mart");
 }
 
+// The vendored PDF.js files sit beside the entry bundle, including in
+// published graphs. The viewer reads globalThis.pdfjsLib at evaluation.
+export async function loadPdfJs() {
+  const dir = new URL(/* @vite-ignore */ "./pdfjs/", import.meta.url);
+  const lib = await import(/* @vite-ignore */ new URL("pdf.mjs", dir).href);
+  await import(/* @vite-ignore */ new URL("pdf_viewer.mjs", dir).href);
+  lib.GlobalWorkerOptions.workerSrc = new URL("pdf.worker.mjs", dir).href;
+  return new URL("cmaps/", dir).href;
+}
+
 // Core codemirror + the addons cljs extensions/code.cljs requires +
 // mode/meta, as one lazy chunk fetched before the first editor mounts.
 export function loadCmCore() {

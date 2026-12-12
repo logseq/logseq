@@ -387,6 +387,15 @@ let get_journal_page_by_day db (journal_day : int) : entity option =
    between the owner's replayed display conn and remote clients' server
    conns and silently diverges the rendered order until the duplicate
    fix lands. *)
+let compare_block_order ~order_of ~uuid_of a b =
+  match order_of a, order_of b with
+  | None, None -> String.compare (uuid_of a) (uuid_of b)
+  | None, Some _ -> -1
+  | Some _, None -> 1
+  | Some x, Some y ->
+      let c = String.compare x y in
+      if c <> 0 then c else String.compare (uuid_of a) (uuid_of b)
+
 let sort_by_order (ents : entity list) : entity list =
   let order_of (e : entity) =
     match value e "block/order" with Some (String s) -> Some s | _ -> None
@@ -396,16 +405,7 @@ let sort_by_order (ents : entity list) : entity list =
     | Some (Uuid u) | Some (String u) -> u
     | _ -> ""
   in
-  List.stable_sort
-    (fun a b ->
-       match (order_of a, order_of b) with
-       | None, None -> String.compare (uuid_of a) (uuid_of b)
-       | None, Some _ -> -1
-       | Some _, None -> 1
-       | Some x, Some y ->
-           let c = String.compare x y in
-           if c <> 0 then c else String.compare (uuid_of a) (uuid_of b))
-    ents
+  List.stable_sort (compare_block_order ~order_of ~uuid_of) ents
 
 
 (* entity-plus/lookup-kv-then-entity :block/_parent — raw children minus

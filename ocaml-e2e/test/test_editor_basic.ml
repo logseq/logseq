@@ -564,13 +564,15 @@ let worker_op_logs logs op_names =
 
 let editor_input_state env =
   js_json env
-    "(() => { \
-     const editor = document.querySelector('.editor-wrapper textarea'); \
+    "(async () => { \
+     const uuid = await logseq.api.check_editing(); \
+     const editor = uuid && document.getElementById('edit-block-' + uuid); \
+     const cursor = editor && await logseq.api.get_editing_cursor_position(); \
      return JSON.stringify({ \
-     value: editor?.value ?? null, \
+     value: editor && await logseq.api.get_editing_block_content(), \
      focused: editor === document.activeElement, \
-     selectionStart: editor?.selectionStart ?? null, \
-     selectionEnd: editor?.selectionEnd ?? null, \
+     caret: cursor?.pos, \
+     collapsed: window.getSelection().isCollapsed, \
      blockTitles: Array.from(document.querySelectorAll('.page-blocks-inner .block-title-wrap')) \
      .map((node) => node.textContent.trim()) \
      }); \
@@ -1570,9 +1572,9 @@ let () =
       (fun env ->
         let* () = B.new_block env "rapid enter start" in
         let* () = Keyboard.enter_in_editor env in
-        let* () = Util.type_in_editor env "rapid enter alpha" in
+        let* () = Keyboard.type_in_editor env "rapid enter alpha" in
         let* () = Keyboard.enter_in_editor env in
-        let* () = Util.type_in_editor env "rapid enter beta" in
+        let* () = Keyboard.type_in_editor env "rapid enter beta" in
         let* () = Util.wait_timeout env 800. in
         let* st = editor_input_state env in
         let value =
@@ -1581,11 +1583,8 @@ let () =
         Fest.deep_equal value "rapid enter beta" Fest.expect;
         Fest.deep_equal (Api.get_bool st "focused") (Some true)
           Fest.expect;
-        let ss = Option.value ~default:(-1) (Api.get_int st "selectionStart") in
-        let se = Option.value ~default:(-2) (Api.get_int st "selectionEnd") in
-        Fest.deep_equal (String.length value, ss, se)
-          (String.length value, String.length value, String.length value)
-          Fest.expect;
+        Fest.deep_equal (Api.get_int st "caret") (Some (String.length value)) Fest.expect;
+        Fest.deep_equal (Api.get_bool st "collapsed") (Some true) Fest.expect;
         let* () = Util.exit_edit env in
         let* st' = editor_input_state env in
         let block_titles =

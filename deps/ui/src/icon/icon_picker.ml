@@ -52,7 +52,7 @@ let btn_outline_sm = btn_base ^ " as-outline"
 (* cljs get-tabler-icons enumerates @tabler/icons-react exports in order
    and csk-prettifies them into display names ("Abacus Off"); the table
    is generated once into the shared library. *)
-let icon_items () = Array.to_list Icon_picker_names.items
+let icon_items () = Array.to_list (Icon_picker_names.items ())
 
 (* cljs icon-cp strips spaces from the display name to form the id/title:
    "A B 2" -> "AB2" *)
@@ -67,7 +67,7 @@ let rec take n xs =
 let prepared_icon_items = lazy (
   Array.map
     (fun ((display, _name) as item) -> (item, Fuzzy.prepare display))
-    Icon_picker_names.items)
+    (Icon_picker_names.items ()))
 
 (* cljs search-tabler-icons: fuzzy-search over the display names. The
    normalized haystacks are stable picker inventory data; computing them
@@ -166,7 +166,7 @@ let emoji_items entries = List.map (fun (id, name) -> Emoji_item (id, name)) ent
 let tabler_items entries = List.map (fun (display, name) -> Tabler_item (display, name)) entries
 
 let emoji_inventory_rows = lazy (chunks 9 (emoji_items (Emoji_mart.all_emojis ())))
-let tabler_inventory_rows = lazy (chunks 9 (tabler_items (Array.to_list Icon_picker_names.items)))
+let tabler_inventory_rows = lazy (chunks 9 (tabler_items (Array.to_list (Icon_picker_names.items ()))))
 
 let tab_name = function
   | Tab_all -> "all"

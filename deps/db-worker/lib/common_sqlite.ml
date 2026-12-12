@@ -2,6 +2,19 @@
    browser and node. *)
 open Datascript
 
+let enable_wal ~manual_checkpoint db =
+  let exec sql = Sqlite.exec db ~sql ~bind:[||] in
+  (* OPFS SAH pools lack shared memory. Lock before the first access
+     to an existing WAL database. Only the graph schedules its own checkpoints. *)
+  exec "pragma locking_mode=exclusive";
+  exec "pragma journal_mode=WAL";
+  if manual_checkpoint then exec "pragma wal_autocheckpoint=0";
+  exec "pragma synchronous=NORMAL";
+  (* Each connection owns a page cache. Limit each to a target of 2 MiB
+     on OPFS because a scan can otherwise grow the shared WASM heap
+     permanently, even after SQLite releases the pages. *)
+  if Sqlite.pooled_runtime () then exec "pragma cache_size=-2048"
+
 (* create-kvs-table! — same SQL lives in Graph_store (byte-compatible
    on-disk format); kept here for API parity with the cljs ns. *)
 let create_kvs_table (db : Sqlite.db) : unit = Graph_store.create_kvs_table db

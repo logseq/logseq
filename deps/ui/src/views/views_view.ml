@@ -1090,7 +1090,7 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
               match W.as_uuid uuid with
               | Some uuid -> uuid
               | None -> invalid_arg "Invalid view catalog UUID") uuids in
-          Db.get_blocks us ~metadata:true ~on_error:fail (fun ents ->
+          let accept ents =
             if V.fetch_fresh inst gen then begin
               (* get_blocks order is storage order — tabs follow the
                  resource's uuid order (cljs view-uuids), which also picks
@@ -1108,7 +1108,10 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
                   { s with
                     V.views = List.filter_map (Hashtbl.find_opt by_uuid) us
                   });
-              if V.fetch_fresh inst gen then on_done () end))
+              if V.fetch_fresh inst gen then on_done () end
+          in
+          if us = [] then accept []
+          else Db.get_blocks us ~metadata:true ~on_error:fail accept)
       | _ -> fail ())
     [ Db.resource_views inst.V.owner inst.V.feature ]
 
@@ -1162,6 +1165,9 @@ let create_view ~title ~uuid inst ~after =
 (* auto-create the default "All" view (cljs create-view! auto-triggered?);
    when the owner or $$$views page cannot be resolved the view settles
    into its empty state instead of staying on Loading *)
+let empty_linked_refs s =
+  {s with V.loading=false; items_count=0; data=Wr.VGroupedList []; view_error=None}
+
 let ensure_default_view ?on_ready inst =
   let gen = !(inst.V.data_gen) in
   let current () = V.fetch_fresh inst gen in
@@ -1214,13 +1220,14 @@ let ensure_default_view ?on_ready inst =
             in
             if inst.V.kind = V.KLinkedRefs then
               let key = Db.key_ref_count ouuid in
+              let cache = Db.Journal_refs.table (Runtime.repo ()) in
               Db.snapshots ~on_error [Db.res key] ~f:(fun snap ->
                 if current () then
                   match Db.snapshot_value snap key with
                   | Some (W.Int count) when count > 0 -> create ()
                   | Some (W.Int 0) ->
-                      settle (fun s -> {s with V.loading=false; items_count=0;
-                        data=Wr.VGroupedList []; view_error=None})
+                      Db.Journal_refs.remember cache ouuid Empty_catalog_and_no_refs;
+                      settle empty_linked_refs
                   | _ -> invalid_arg "Missing linked-reference count before default view creation")
             else create ()
         | None -> settle (fun s -> { s with V.loading = false }))
@@ -1685,7 +1692,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
           if Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo then
           (match kind, initial with
            | V.KQuery _, _ -> refresh inst
-           | V.KLinkedRefs, Some _ ->
+           | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
            | _, Some _ -> ()
@@ -1758,7 +1765,13 @@ let route_view ~virtualize ~kind ~owner : t =
  Lui_elements.custom (fun ctx parent ->
   let initial = match take_prepared ~kind ~owner with
     | None when kind = V.KLinkedRefs && on_journals (Runtime.route ()) ->
-        Hashtbl.find_opt journal_refs (Runtime.repo (), owner)
+        let repo = Runtime.repo () in
+        (match owner with
+         | W.Uuid u when Db.Journal_refs.find (Db.Journal_refs.table repo) u
+                         = Some Empty_catalog_and_no_refs ->
+             Some {kind; owner; state=empty_linked_refs (V.empty_vstate ());
+                   collapse=(fun ~current:_ -> ())}
+         | _ -> Hashtbl.find_opt journal_refs (repo, owner))
     | initial -> initial in
   match initial with
   | None -> Lui_elements.mount ctx ?parent (view ~kind ~owner)

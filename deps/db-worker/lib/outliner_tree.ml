@@ -11,10 +11,18 @@ let pulled_parent_id (p : pulled_entity) : entity_id option =
   | Some (Pulled_scalar (Int64 id)) -> Some (Datascript.Util.int64_to_int_exn "entity id" id)
   | _ -> None
 
-let pulled_order (p : pulled_entity) : string =
+let pulled_order (p : pulled_entity) : string option =
   match List.assoc_opt (Keyword "block/order") p.pulled_attrs with
-  | Some (Pulled_scalar (String s)) -> s
+  | Some (Pulled_scalar (String s)) -> Some s
+  | _ -> None
+
+let pulled_uuid (p : pulled_entity) : string =
+  match List.assoc_opt (Keyword "block/uuid") p.pulled_attrs with
+  | Some (Pulled_scalar (Uuid u)) | Some (Pulled_scalar (String u)) -> u
   | _ -> ""
+
+let compare_pulled_order =
+  Ldb.compare_block_order ~order_of:pulled_order ~uuid_of:pulled_uuid
 
 let drop_key (k : string) (pairs : (Wire.t * Wire.t) list) =
   List.filter (fun (key, _) -> key <> Wire.keyword k) pairs
@@ -133,7 +141,7 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     blocks;
   let sorted_children parent =
     match Hashtbl.find_opt parent_children parent with
-    | Some cs -> List.sort (fun a b -> compare (pulled_order a) (pulled_order b)) cs
+    | Some cs -> List.stable_sort compare_pulled_order cs
     | None -> []
   in
   let rec block_wire (m : pulled_entity) (parent : entity_id) (level : int)
@@ -184,33 +192,12 @@ let is_property_key (k : Wire.t) : bool =
       starts_with "logseq.property/" s || starts_with "user.property/" s
   | _ -> false
 
-let db_id_stub (v : Wire.t) : entity_id option =
-  match v with
-  | Wire.Map [ (Wire.Keyword "db/id", Wire.Int id) ] -> Some id
-  | _ -> None
-
-let rec expand_property_refs summarize (w : Wire.t) : Wire.t =
-  match w with
-  | Wire.Map pairs ->
-      Wire.Map
-        (List.map
-           (fun (k, v) ->
-             match db_id_stub v with
-             | Some id when is_property_key k ->
-                 (k, summarize id)
-             | _ -> (k, expand_property_refs summarize v))
-           pairs)
-  | Wire.Array xs -> Wire.Array (List.map (expand_property_refs summarize) xs)
-  | Wire.List xs -> Wire.List (List.map (expand_property_refs summarize) xs)
-  | Wire.Set xs -> Wire.Set (List.map (expand_property_refs summarize) xs)
-  | _ -> w
-
 (* cljs update-block-content: stored titles keep [[uuid]] id-refs and
    the UI resolves them through :block/refs when rendering — converted
    here so the wire carries the title the UI displays. Keep tags
    with bracket characters in ID form so the editor can resolve them
    without confusing the label with reference delimiters. *)
-let wire_display_titles (db : db) (ws : Wire.t list) : Wire.t list =
+let expand_page_refs ~summarize (db : db) (ws : Wire.t list) : Wire.t list =
   let convert (id : entity_id) (title : string) =
     if not (Regexp.test Db_content.id_ref_re title) then title
     else
@@ -234,6 +221,8 @@ let wire_display_titles (db : db) (ws : Wire.t list) : Wire.t list =
                match k, v, id with
                | Wire.Keyword "block/title", Wire.String t, Some id ->
                    (k, Wire.String (convert id t))
+               | _, Wire.Map [Wire.Keyword "db/id", Wire.Int ref_id], _ when is_property_key k ->
+                   (k, summarize ref_id)
                | _ -> (k, go v))
              pairs)
     | Wire.List xs -> Wire.List (List.map go xs)
@@ -269,23 +258,57 @@ let page_blocks_vec_tree (db : db) (blocks : pulled_entity list)
         summary
   in
   vec_tree_data ~include_root ~ref_summary ~db ~root ~root_id:page.id blocks
-  |> wire_display_titles db
-  |> List.map (expand_property_refs ref_summary)
+  |> expand_page_refs ~summarize:ref_summary db
 
 (* A recent route can reuse its tree for the exact same database snapshot.
    Reference titles and reaction maps are part of the tree, so any graph
    transaction invalidates these entries, even if it touched another page. *)
-let page_tree_cache : (db * (entity_id * Wire.t) list) option ref = ref None
+type page_window =
+  { snapshot : db
+  ; mutable trees : (entity_id * Wire.t) list
+  ; mutable properties : Render_snapshot.batch_cache option }
+
+let page_tree_cache : page_window option ref = ref None
 
 let clear_page_tree_cache () = page_tree_cache := None
 
 let cached_page_tree (db : db) page_id build =
-  let entries = match !page_tree_cache with
-    | Some (previous, entries) when previous == db -> entries
-    | _ -> [] in
-  match List.assoc_opt page_id entries with
+  let window = match !page_tree_cache with
+    | Some window when window.snapshot == db -> window
+    | _ -> { snapshot = db; trees = []; properties = None } in
+  match List.assoc_opt page_id window.trees with
   | Some tree -> tree
   | None ->
       let tree = build () in
-      page_tree_cache := Some (db, (page_id, tree) :: List.take 7 entries);
+      window.trees <- (page_id, tree) :: List.take 7 window.trees;
+      page_tree_cache := Some window;
       tree
+
+(* Adjacent rows often arrive in separate batches with identical class
+   definitions. Only reuse metadata within the existing page snapshot.
+   Drop row values between requests and discard oversized schema batches. *)
+let with_property_cache db render =
+  match !page_tree_cache with
+  | Some window when window.snapshot == db ->
+      let cache = match window.properties with
+        | Some cache -> cache
+        | None -> Render_snapshot.new_batch_cache () in
+      window.properties <- None;
+      let result = render cache in
+      Hashtbl.reset cache.plain_property_refs;
+      let entries = Hashtbl.length cache.ident_entity
+        + Hashtbl.length cache.classes_props
+        + Hashtbl.length cache.tag_ident_value
+        + Hashtbl.length cache.positioned_meta
+        + Hashtbl.length cache.display_property_maps
+        + Hashtbl.length cache.display_property_policies
+        + Hashtbl.length cache.entity_ident
+        + Hashtbl.length cache.sort_keys
+        + Hashtbl.length cache.tag_class_page
+        + Hashtbl.length cache.attr_schema in
+      if entries <= 512 then
+        window.properties <- Some cache;
+      result
+  | _ ->
+      clear_page_tree_cache ();
+      render (Render_snapshot.new_batch_cache ())
