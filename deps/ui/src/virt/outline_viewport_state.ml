@@ -105,6 +105,26 @@ let key_for_editor projection mounted ~scope ~uuid =
           Some editor.key
       | _ -> None
 
+(* Appending older days can add collapsed IDs without changing the
+   expansion of any projected row. Include embedded occurrences and
+   conservatively rebuild on removals or changes to local overrides. *)
+let can_reuse_expansion (projection : Outliner_projection.t) (before : S.collapse_view)
+    (after : S.collapse_view) =
+  let module Set = S.String_set in
+  before == after || S.equal_collapse_view before after ||
+  (before.cv_expanded == after.cv_expanded
+   && before.cv_expanded_ui == after.cv_expanded_ui
+   && before.cv_collapsed_ui == after.cv_collapsed_ui
+   && Set.subset before.cv_collapsed after.cv_collapsed
+   && let added = Set.diff after.cv_collapsed before.cv_collapsed in
+      let unchanged = function
+        | Outliner_projection.Block {block={block_uuid=Some id; _}; _} -> not (Set.mem id added)
+        | _ -> true in
+      let unchanged_chunk (chunk : Outliner_projection.body_chunk) =
+        Array.for_all unchanged chunk.entries in
+      List.for_all (fun (section : Outliner_projection.projected_section) ->
+        List.for_all unchanged_chunk section.body) projection.sections)
+
 let create ctx (model : Model.t Signal.signal) =
   S.ensure ctx;
   let alive = ref true and cancel_navigation = ref None in
@@ -121,9 +141,9 @@ let create ctx (model : Model.t Signal.signal) =
   let native_windowed = Lui_ui.host ctx = Lui_protocol.GenericHost in
   let previous = ref None and previous_collapse = ref None in
   let projection = own (Signal.map2 (fun sections collapse ->
-    let reuse_roots = native_windowed && match !previous_collapse with
-      | Some previous -> previous == collapse || S.equal_collapse_view previous collapse
-      | None -> false in
+    let reuse_roots = native_windowed && match !previous, !previous_collapse with
+      | Some projection, Some before -> can_reuse_expansion projection before collapse
+      | _ -> false in
     let refreshed = Outliner_projection.create ?previous:!previous ~reuse_roots ~children_of:S.children_of
       ~expanded:(fun ~scope (block : Model.block) ->
         not (Comments_ops.is_comments_area block)

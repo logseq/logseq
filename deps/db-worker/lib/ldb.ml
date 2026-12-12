@@ -748,9 +748,13 @@ let page_exists db (page_name : string) (tag_idents : string list) : bool =
 (* ldb/get-latest-journals — journal entities ordered by journal-day
    descending, LAZILY like cljs: callers `Seq.take n` to bound the work
    to the requested page size. *)
-let get_latest_journals db : entity Seq.t =
-  let today =
-    Int64.of_int (Date_time_util.date_to_int (Date_time_util.time_ms ()))
+let journal_today () =
+  Int64.of_int (Date_time_util.date_to_int (Date_time_util.time_ms ()))
+
+let get_latest_journals ?(today = journal_today ()) ?after db : entity Seq.t =
+  let day, eid = match after with
+    | None -> today, None
+    | Some (day, id) -> day, Some id
   in
   let seen = Hashtbl.create 31 in
   (* cljs take-while over the rseek seq, counting each pulled datom *)
@@ -761,8 +765,9 @@ let get_latest_journals db : entity Seq.t =
         Seq.Cons (d, take_while_journals rest)
     | _ -> Seq.Nil
   in
-  rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 today) ()
+  rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 day) ?e:eid ()
   |> take_while_journals
+  |> Seq.drop_while (fun (d : datom) -> Some d.e = eid)
   |> Seq.filter_map (fun (d : datom) ->
          match d.v with
          | Int64 day when day <= today -> (

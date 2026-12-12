@@ -10,6 +10,17 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let fields = List.init 90 (fun i ->
+    Wire.Keyword ("entry-" ^ string_of_int i), Wire.Int i) in
+  let payload = Wire.Array [Wire.Map fields; Wire.Map (List.rev fields)] in
+  check "Transit preserves field order and one- and two-digit cache references"
+    (Transit.of_string (Transit.to_string payload) = payload);
+  check "Transit rejects cache digits beyond the alphabet"
+    (try ignore (Transit.of_string {|["^]"]|}); false with Transit.Decode_error _ -> true);
+  check "Transit rejects flat maps with a missing value"
+    (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true)
+
+let () =
   let initial = Views_state.empty_vstate () in
   let no_matches = { initial with loading=false; data=Views_wire.VGrouped [] } in
   let matches = { no_matches with items_count=2 } in
@@ -5268,6 +5279,18 @@ let () = with_test_entry (fun () ->
   let extended = P.create ~previous:projection ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
     ~children_of:(fun block -> incr visits; Editor_state.children_of block)
     [{section with is_last=false}; {section with section_key="older"; page=older_page}] in
+  let module S = Editor_state in
+  let empty = S.String_set.empty in
+  let before = {S.cv_collapsed=empty; cv_expanded=empty; cv_collapsed_ui=empty; cv_expanded_ui=empty} in
+  let after = {before with S.cv_collapsed=S.String_set.singleton "older-block"} in
+  let reuse = Outline_viewport_state.can_reuse_expansion in
+  check "New journal collapse flags leave earlier days reusable"
+    (reuse projection before after && not (reuse extended before after));
+  check "Expanding an existing row must invalidate the previous projection"
+    (not (reuse extended after before));
+  check "Stored boundary keys match the rows after appending an older journal"
+    (List.for_all (fun (s:P.projected_section) ->
+      s.heading_key = P.key s.heading && s.footer_key = P.key s.footer) extended.sections);
   check "Journal pagination must only visit new blocks"
     (!visits = 1 && extended.P.row_count = projection.P.row_count + 3
      && (List.hd extended.P.sections).body == (List.hd projection.P.sections).body

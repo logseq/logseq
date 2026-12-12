@@ -214,8 +214,9 @@ let journal_preview item height =
              [box ~margin_top:8 ~margin_left ~width:(min 420 (String.length title * 7))
                 ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" []])
     | Footer _ -> [] in
-  D.el ~attrs:["aria-hidden", "true"]
-    ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
+  let attrs = ["aria-hidden", "true"] in
+  if Float.is_integer height then box ~height:(int_of_float height) ~data_attrs:attrs contents
+  else D.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
 
 type motion = Steady | Fling | Settling
 
@@ -382,9 +383,9 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
       end else
         Array.iter (fun row -> visit_boundary row (key row)) chunk.entries in
     List.iter (fun (section : Outliner_projection.projected_section) ->
-      visit_boundary section.heading (key section.heading);
+      visit_boundary section.heading section.heading_key;
       List.iter visit_chunk section.body;
-      visit_boundary section.footer (key section.footer)) projection.sections;
+      visit_boundary section.footer section.footer_key) projection.sections;
     flush_gap ();
     List.rev !reversed in
   let rows = own (Signal.map2 (fun rows bounds -> rows, bounds) source (Signal.value bounds)) in

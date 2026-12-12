@@ -206,11 +206,18 @@ let hydrate_journal ~source_repo ~current ?publish_collapsed p =
   (* title-tag chips need tag uuids/id for their context menu *)
   Outliner_ops.resolve_page_tags source_repo p'
 
-let collect_journal request p =
-  check_journal request;
-  journal_await request
-    (hydrate_journal ~source_repo:request.origin.Runtime.reload_repo
-       ~current:(fun () -> journal_current request) p)
+(* Individual requests complete out of order. Keep their collapsed IDs
+   private until the entire batch is ready and still owns the route. *)
+let collect_journals request pages =
+  let collapsed = ref Editor_state.String_set.empty in
+  let publish_collapsed ~current:_ flags =
+    collapsed := Editor_state.String_set.union !collapsed flags in
+  let collect page =
+    check_journal request;
+    hydrate_journal ~source_repo:request.origin.Runtime.reload_repo
+      ~current:(fun () -> journal_current request) ~publish_collapsed page in
+  let* arr = journal_await request (Js.Promise.all (Array.of_list (List.map collect pages))) in
+  Js.Promise.resolve (Array.to_list arr, !collapsed)
 
 let journal_summaries w =
   match w with
@@ -286,10 +293,11 @@ let load_journals_owned origin =
         (Wire.String origin.Runtime.reload_repo) (Wire.Int journals_initial))
   in
   let pages = journal_summaries w in
-  let* arr = journal_await request
-    (Js.Promise.all (Array.of_list (List.map (collect_journal request) pages))) in
+  let* loaded, collapsed = collect_journals request pages in
   journals_has_more := List.length pages >= journals_initial;
-  let result = publish_journals request (Array.to_list arr) in
+  let result = Runtime.publish_together (fun () ->
+    Outliner_ops.set_collapsed ~current:(fun () -> journal_current request) collapsed;
+    publish_journals request loaded) in
   let current () = Runtime.reload_result_current result in
   if current () then begin
     scroll_main_top ~current ();
@@ -385,15 +393,17 @@ let load_more_journals () : unit Js.Promise.t =
      in
      let views = !prepare_views ~current:(fun () -> journal_current request)
          origin.Runtime.reload_route fresh in
-     let* arr = journal_await request
-       (Js.Promise.all (Array.of_list (List.map (collect_journal request) fresh))) in
+     let* loaded, collapsed = collect_journals request fresh in
      let* publish_views = journal_await request views in
      journals_has_more := List.length pages >= journals_chunk;
      journals_loading_more := false;
      journals_loading_origin := None;
      if fresh <> [] then begin
-       publish_views ();
-       let result = publish_journals request (!Runtime.current_journals @ Array.to_list arr) in
+       let result = Runtime.publish_together (fun () ->
+         publish_views ();
+         Outliner_ops.merge_collapsed ~current:(fun () -> journal_current request)
+           collapsed Editor_state.String_set.empty;
+         publish_journals request (!Runtime.current_journals @ loaded)) in
        if Runtime.reload_result_current result then
          maybe_fill_journals ~current:(fun () -> Runtime.reload_result_current result) ()
      end;

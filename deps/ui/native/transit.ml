@@ -1,5 +1,5 @@
-(* Native Transit codec for deps/ui — transit_json.ml copied verbatim
-   from deps/db-worker/runtime/native (cache-corrected fork of
+(* Native Transit codec for deps/ui — adapted from transit_json.ml
+   in deps/db-worker/runtime/native (cache-corrected fork of
    melange-transit-native so frames round-trip identically to the
    daemon), plus the Wire.t adapter from core/transit.ml. *)
 
@@ -65,20 +65,15 @@ let rec base44_encode index =
   let rest = index / 44 in
   if rest = 0 then String.make 1 digit else base44_encode rest ^ String.make 1 digit
 
-let base44_decode text =
-  let value_of_char char =
-    let rec loop index =
-      if index = String.length base44_digits then
-        decode_error ("invalid Transit cache code: " ^ text)
-      else if Char.equal base44_digits.[index] char then index
-      else loop (index + 1)
-    in
-    loop 0
-  in
+(* The cache alphabet is the contiguous ASCII range '0' through '['.
+   Decode directly after the caret, without copying every cache token. *)
+let cache_index text =
   let value = ref 0 in
-  String.iter
-    (fun char -> value := (!value * 44) + value_of_char char)
-    text;
+  for i = 1 to String.length text - 1 do
+    let digit = Char.code text.[i] - Char.code '0' in
+    if digit < 0 || digit >= 44 then decode_error ("invalid Transit cache code: " ^ text);
+    value := (!value * 44) + digit
+  done;
   !value
 
 let cacheable_token text =
@@ -346,16 +341,14 @@ let yojson_root ?(mode = Normal) value =
 let string_of_value ?mode value = value |> yojson_root ?mode |> Yojson.Safe.to_string
 
 let decode_cache_ref context text =
-  let index_text = String.sub text 1 (String.length text - 1) in
-  let index = base44_decode index_text in
+  let index = cache_index text in
   match Hashtbl.find_opt context.cache index with
   | Some (Cached_value value) -> value
   | Some (Cached_tag tag) -> String tag
   | None -> decode_error ("unknown Transit cache code: " ^ text)
 
 let decode_cache_tag_ref context text =
-  let index_text = String.sub text 1 (String.length text - 1) in
-  let index = base44_decode index_text in
+  let index = cache_index text in
   match Hashtbl.find_opt context.cache index with
   | Some (Cached_tag tag) -> Some tag
   | Some (Cached_value _) -> None
@@ -450,30 +443,24 @@ and tagged_array_value context tag value =
       Tagged (String.sub tag 2 (String.length tag - 2), value_of_yojson context value)
 
 and map_of_flat_array context values =
-  let rec loop acc = function
-    | [] -> Map (List.rev acc)
-    | key :: value :: rest ->
-        let key = value_of_yojson context key in
-        let value = value_of_yojson context value in
-        loop ((key, value) :: acc) rest
-    | [ _ ] -> decode_error "Transit map expects an even number of entries"
-  in
-  loop [] values
+  map_entries context (value_of_yojson context) values
 
 and map_of_string_key_flat_array context values =
-  let rec loop acc = function
-    | [] -> Map (List.rev acc)
-    | `String key :: value :: rest ->
-        let key = decode_map_key context key in
-        let value = value_of_yojson context value in
-        loop ((key, value) :: acc) rest
+  map_entries context (function
+    | `String key -> decode_map_key context key
+    | key -> value_of_yojson context key) values
+
+and map_entries context decode_key values =
+  (* Cache writes must follow wire order, including keys preceding values. *)
+  let[@tail_mod_cons] rec loop = function
+    | [] -> []
     | key :: value :: rest ->
-        let key = value_of_yojson context key in
+        let key = decode_key key in
         let value = value_of_yojson context value in
-        loop ((key, value) :: acc) rest
+        (key, value) :: loop rest
     | [ _ ] -> decode_error "Transit map expects an even number of entries"
   in
-  loop [] values
+  Map (loop values)
 
 and array_tag context tag =
   if String.length tag > 1 && Char.equal tag.[0] '^' then

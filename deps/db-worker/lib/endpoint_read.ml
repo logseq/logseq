@@ -73,6 +73,10 @@ let get_journal_page_by_day args =
 
 let () = Dispatcher.register "thread-api/get-journal-page-by-day" get_journal_page_by_day
 
+(* A sequential request can seek directly to the previous page boundary.
+   Keep only scalar keys so an old database or lazy scan cannot stay alive. *)
+let journal_cursor = ref None
+
 (* :thread-api/get-latest-journals [repo n ?offset] *)
 let get_latest_journals args =
   with_conn args (fun db ->
@@ -80,10 +84,21 @@ let get_latest_journals args =
       let offset =
         Option.value (Option.bind (arg args 2) Wire.as_int) ~default:0
       in
-      let js =
-        Ldb.get_latest_journals db |> Seq.drop offset |> Seq.take n
-        |> List.of_seq
+      let today = Ldb.journal_today () in
+      let pages =
+        match !journal_cursor with
+        | Some (uid, date, next, after)
+          when uid = db.db_uid && date = today && next = offset ->
+            Ldb.get_latest_journals ~today ~after db
+        | _ -> Ldb.get_latest_journals ~today db |> Seq.drop offset
       in
+      let js = pages |> Seq.take n |> List.of_seq in
+      journal_cursor :=
+        (match List.rev js with
+         | last :: _ ->
+             Option.map (fun day -> db.db_uid, today, offset + List.length js, (day, last.id))
+               (Ldb.int64_value last "block/journal-day")
+         | [] -> None);
       Db_worker_effect.pure
         (Wire.Array (List.map (page_summary db) js)))
 

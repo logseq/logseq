@@ -56,6 +56,8 @@ type indexed_row = { row : row; chunk : int option }
 type projected_section =
   { section : section
   ; heading : row
+  ; heading_key : string
+  ; footer_key : string
   ; body : body_chunk list
   ; footer : row
   }
@@ -276,7 +278,7 @@ let create_full ?previous ~expanded ~children_of (sections : section list) =
     let body = chunk_body register (blocks ~prefix ~scope:section.scope
       ~depth:0 ~ancestors:[] [] section.page.Model.page_blocks) in
     let footer = project_boundary (Footer section) in
-    {section; heading; body; footer}
+    {section; heading; heading_key=header_key; body; footer; footer_key=key footer}
   in
   let sections = List.map project_section sections in
   make sections (Hashtbl.length rows_by_key) rows_by_key Key_map.empty (List.rev !embedded_sources)
@@ -334,7 +336,7 @@ let splice_root previous ~children_of old_section section =
         | _, block :: rest, _ when old_roots == rest && leaf block ->
             let row_key = "block:" ^ repository_key section (scoped_key section.scope (block_identity block)) in
             if contains previous row_key then invalid_arg ("Duplicate projected occurrence: " ^ row_key);
-            let row = Block {block; scope=section.scope; row_key; header_key=key old_section.heading;
+            let row = Block {block; scope=section.scope; row_key; header_key=old_section.heading_key;
               page_uuid=section.page.Model.page_uuid; depth=0; ancestors=[]} in
             let body, slots = insert kept cursor chunks row in
             Some (body, None, slots, 1)
@@ -408,7 +410,7 @@ let reuse_sections previous ~expanded ~children_of sections =
           let index_changes = List.fold_left update index_changes slots
             |> fun index -> update (update index {row=heading; chunk=None}) {row=footer; chunk=None} in
           let base_index, index_changes = compact_index previous.base_index index_changes in
-          make (List.rev_append kept ({section; heading; body; footer} :: rest))
+          make (List.rev_append kept ({prior with section; heading; body; footer} :: rest))
             (previous.row_count + count_change) base_index index_changes
             previous.embedded_sources)
           (splice_root previous ~children_of prior section)
@@ -459,6 +461,6 @@ let key_for_uuid projection ~scope ~uuid =
   List.find_map (fun section ->
     let row_key = "block:" ^ repository_key section.section identity in
     match row_for_key projection row_key with
-    | Some (Block row) when row.header_key = key section.heading
+    | Some (Block row) when row.header_key = section.heading_key
         && Model.block_has_uuid uuid row.block -> Some row.row_key
     | _ -> None) projection.sections
