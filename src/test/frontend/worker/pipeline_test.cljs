@@ -2049,3 +2049,28 @@
               "The user page is created in the same tx as its first reference.")))
       (finally
         (reset! worker-state/*state state-prev)))))
+
+
+(deftest convert-page-to-block-keeps-nested-page-blocks-on-their-page-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Parent"}}
+               {:page {:block/title "Outer"}
+                :blocks [{:block/title "outer note"}]}
+               {:page {:block/title "Inner"}
+                :blocks [{:block/title "Inner note"}]}])]
+    (with-transact-pipeline
+      (fn []
+        (let [parent (db-test/find-page-by-title @conn "Parent")
+              outer (db-test/find-page-by-title @conn "Outer")
+              inner (db-test/find-page-by-title @conn "Inner")]
+          (outliner-core/move-blocks! conn [outer] parent {:sibling? false})
+          (outliner-core/move-blocks! conn [inner] outer {:sibling? false})
+          (assert (ldb/internal-page? (d/entity @conn (:db/id inner))))
+          (ldb/transact! conn [[:db/retract (:db/id outer) :block/tags :logseq.class/Page]])
+          (is (not (ldb/page? (d/entity @conn (:db/id outer)))))
+          (is (= (:db/id parent)
+                 (:db/id (:block/page (db-test/find-block-by-content @conn "outer note"))))
+              "A block of the demoted page moves to the parent page")
+          (is (= (:db/id inner)
+                 (:db/id (:block/page (db-test/find-block-by-content @conn "Inner note"))))
+              "A block of a nested page stays on its own page"))))))
