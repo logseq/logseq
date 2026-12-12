@@ -388,36 +388,118 @@ let sniff_svg encoded =
     then 3 else 0
   in
   let index = prolog index in
-  starts index "<svg"
-  && (index + 4 = length
-      || (match Bytes.unsafe_get encoded (index + 4) with
-          | ' ' | '\t' | '\r' | '\n' | '>' | '/' -> true
-          | _ -> false))
+  if starts index "<svg"
+     && (index + 4 = length
+         || (match Bytes.unsafe_get encoded (index + 4) with
+             | ' ' | '\t' | '\r' | '\n' | '>' | '/' -> true
+             | _ -> false))
+  then Some index
+  else None
 
-let svg_dimensions doc =
+let percent_root_dimension encoded index name =
+  let length = Bytes.length encoded in
+  let rec tag_end position =
+    if position >= length then None
+    else if Bytes.unsafe_get encoded position = '>' then Some position
+    else tag_end (position + 1)
+  in
+  let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
+  let attribute_value tag =
+    let length = String.length tag in
+    let rec skip_blank index =
+      if index < length && whitespace tag.[index] then skip_blank (index + 1) else index
+    in
+    let rec scan index =
+      let index = skip_blank index in
+      if index >= length || tag.[index] = '>' || tag.[index] = '/' then None
+      else
+        let start = index in
+        let rec name_end position =
+          if position < length
+             && not (whitespace tag.[position])
+             && tag.[position] <> '=' && tag.[position] <> '>'
+             && tag.[position] <> '/'
+          then name_end (position + 1)
+          else position
+        in
+        let end_ = name_end index in
+        let attr = String.sub tag start (end_ - start) in
+        let index = skip_blank end_ in
+        let value, next =
+          if index < length && tag.[index] = '=' then
+            let index = skip_blank (index + 1) in
+            if index < length && (tag.[index] = '"' || tag.[index] = '\'') then
+              let quote = tag.[index] in
+              let start = index + 1 in
+              let rec value_end position =
+                if position < length && tag.[position] <> quote then value_end (position + 1)
+                else position
+              in
+              let end_ = value_end start in
+              Some (String.sub tag start (end_ - start)), end_ + 1
+            else
+              let rec value_end position =
+                if position < length
+                   && not (whitespace tag.[position])
+                   && tag.[position] <> '>' && tag.[position] <> '/'
+                then value_end (position + 1)
+                else position
+              in
+              let end_ = value_end index in
+              Some (String.sub tag index (end_ - index)), end_
+          else None, index
+        in
+        if attr = name then value else scan next
+    in
+    scan 0
+  in
+  match tag_end index with
+  | None -> false
+  | Some end_ ->
+      let tag = Bytes.sub_string encoded index (end_ - index + 1) in
+      (match attribute_value tag with
+       | Some value -> String.ends_with ~suffix:"%" (String.trim value)
+       | None -> false)
+
+let svg_dimensions encoded index doc =
+  let intrinsic =
+    if percent_root_dimension encoded index "width"
+       || percent_root_dimension encoded index "height"
+    then None
+    else Lui_svg.intrinsic_size doc
+  in
   let width, height =
-    match Lui_svg.intrinsic_size doc with
+    match intrinsic with
     | Some (width, height) when width > 0. && height > 0. -> width, height
     | _ -> (
       match Lui_svg.view_box doc with
       | Some (_, _, width, height) when width > 0. && height > 0. -> width, height
       | _ -> 300., 150.)
   in
+  let max_pixels = max_canvas_bytes / 4 in
   let pixels = width *. height in
-  let max_pixels = float_of_int (max_canvas_bytes / 4) in
-  let scale = if pixels > max_pixels then Float.sqrt (max_pixels /. pixels) else 1. in
+  let scale =
+    if pixels > float_of_int max_pixels
+    then Float.sqrt (float_of_int max_pixels /. pixels)
+    else 1.
+  in
   let dimension value = max 1 (int_of_float (Float.round (value *. scale))) in
-  dimension width, dimension height
+  let width = min (dimension width) max_pixels
+  and height = min (dimension height) max_pixels in
+  if width * height <= max_pixels then width, height
+  else if width >= height then max 1 (max_pixels / height), height
+  else width, max 1 (max_pixels / width)
 
 let decode_svg encoded =
-  if not (sniff_svg encoded) then None
-  else
+  match sniff_svg encoded with
+  | None -> None
+  | Some index -> (
     match Lui_svg.parse (Bytes.to_string encoded) with
     | Error message -> Some (Error message)
     | Ok doc ->
-        let width, height = svg_dimensions doc in
+        let width, height = svg_dimensions encoded index doc in
         Some (Ok (Lui_svg.to_scene_image ~w:width ~h:height
-          (Lui_svg.rasterize doc ~w:width ~h:height)))
+          (Lui_svg.rasterize doc ~w:width ~h:height))))
 
 let decode encoded =
   match decode_svg encoded with
