@@ -163,6 +163,9 @@ static WCHAR *logseq_wide_from_utf8(value text_v) {
     (int)caml_string_length(text_v) + 1);
 }
 
+static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
+                                 UINT *width, UINT *height, UINT *size);
+
 static char *logseq_utf8_from_wide(const WCHAR *wide) {
   int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
   if (size <= 0) return NULL;
@@ -6198,7 +6201,7 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
 #endif
 
 CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   CAMLparam2(window_id_v, png_v);
   CAMLlocal1(message_v);
   SDL_Window *window = SDL_GetWindowFromID(Int_val(window_id_v));
@@ -6207,6 +6210,16 @@ CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
     CAMLreturn(caml_alloc_some(message_v));
   }
 
+#if defined(_WIN32)
+  UINT width = 0, height = 0, decoded_size = 0;
+  uint8_t *pixels = NULL;
+  HRESULT decoded = logseq_decode_wic((BYTE *)String_val(png_v),
+    (DWORD)caml_string_length(png_v), &pixels, &width, &height, &decoded_size);
+  if (FAILED(decoded)) {
+    message_v = caml_copy_string("could not decode the PNG");
+    CAMLreturn(caml_alloc_some(message_v));
+  }
+#else
   /* The Linux package also runs with SDL 3.2, which has no SDL_LoadPNG. */
   size_t width = 0, height = 0;
   uint8_t *pixels = logseq_publish_read_png((const uint8_t *)String_val(png_v),
@@ -6215,6 +6228,7 @@ CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
     message_v = caml_copy_string("could not decode the PNG");
     CAMLreturn(caml_alloc_some(message_v));
   }
+#endif
 
   SDL_Surface *surface = SDL_CreateSurfaceFrom((int)width, (int)height,
     SDL_PIXELFORMAT_RGBA32, pixels, (int)(width * 4));
@@ -6226,9 +6240,179 @@ CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
 #else
   (void)window_id_v;
   (void)png_v;
-  caml_failwith("setting a PNG window icon is only supported on Linux");
+  caml_failwith("setting a PNG window icon is only supported on Linux and Windows");
 #endif
 }
+
+#if defined(__linux__) || defined(_WIN32)
+
+typedef struct LogseqCpuPresenter {
+  int window_id;
+  SDL_Renderer *renderer;
+  SDL_Texture *texture;
+  int width;
+  int height;
+  struct LogseqCpuPresenter *next;
+} LogseqCpuPresenter;
+
+static LogseqCpuPresenter *logseq_cpu_presenters;
+
+static LogseqCpuPresenter *logseq_cpu_presenter_find(int window_id) {
+  for (LogseqCpuPresenter *presenter = logseq_cpu_presenters; presenter;
+       presenter = presenter->next) {
+    if (presenter->window_id == window_id) return presenter;
+  }
+  return NULL;
+}
+
+static value logseq_cpu_sdl_error(const char *operation) {
+  CAMLparam0();
+  CAMLlocal1(message_v);
+  char message[1024];
+  snprintf(message, sizeof(message), "%s: %s", operation, SDL_GetError());
+  message_v = caml_copy_string(message);
+  CAMLreturn(caml_alloc_some(message_v));
+}
+
+static void logseq_cpu_presenter_remove(LogseqCpuPresenter *target) {
+  LogseqCpuPresenter **link = &logseq_cpu_presenters;
+  while (*link) {
+    if (*link == target) {
+      *link = target->next;
+      break;
+    }
+    link = &(*link)->next;
+  }
+  if (target->texture) SDL_DestroyTexture(target->texture);
+  if (target->renderer) SDL_DestroyRenderer(target->renderer);
+  free(target);
+}
+
+CAMLprim value logseq_native_cpu_presenter_create(value window_id_v, value w_v, value h_v) {
+  CAMLparam3(window_id_v, w_v, h_v);
+  int window_id = Int_val(window_id_v);
+  int width = Int_val(w_v);
+  int height = Int_val(h_v);
+  if (width <= 0 || height <= 0) caml_invalid_argument("CPU presenter dimensions must be positive");
+  SDL_Window *window = SDL_GetWindowFromID(window_id);
+  if (!window) CAMLreturn(logseq_cpu_sdl_error("find window"));
+
+  LogseqCpuPresenter *old = logseq_cpu_presenter_find(window_id);
+  if (old) logseq_cpu_presenter_remove(old);
+
+  SDL_Renderer *renderer = SDL_CreateRenderer(window, "software");
+  if (!renderer) CAMLreturn(logseq_cpu_sdl_error("create renderer"));
+  SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+    SDL_TEXTUREACCESS_STREAMING, width, height);
+  if (!texture) {
+    SDL_DestroyRenderer(renderer);
+    CAMLreturn(logseq_cpu_sdl_error("create texture"));
+  }
+
+  LogseqCpuPresenter *presenter = calloc(1, sizeof(LogseqCpuPresenter));
+  if (!presenter) {
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(renderer);
+    caml_raise_out_of_memory();
+  }
+  presenter->window_id = window_id;
+  presenter->renderer = renderer;
+  presenter->texture = texture;
+  presenter->width = width;
+  presenter->height = height;
+  presenter->next = logseq_cpu_presenters;
+  logseq_cpu_presenters = presenter;
+  CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_cpu_presenter_resize(value window_id_v, value w_v, value h_v) {
+  CAMLparam3(window_id_v, w_v, h_v);
+  int width = Int_val(w_v);
+  int height = Int_val(h_v);
+  if (width <= 0 || height <= 0) caml_invalid_argument("CPU presenter dimensions must be positive");
+  LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
+  if (!presenter) caml_invalid_argument("CPU presenter resize requires a live presenter");
+  if (presenter->width == width && presenter->height == height) CAMLreturn(Val_none);
+
+  SDL_Texture *texture = SDL_CreateTexture(presenter->renderer, SDL_PIXELFORMAT_ARGB8888,
+    SDL_TEXTUREACCESS_STREAMING, width, height);
+  if (!texture) CAMLreturn(logseq_cpu_sdl_error("resize texture"));
+  SDL_DestroyTexture(presenter->texture);
+  presenter->texture = texture;
+  presenter->width = width;
+  presenter->height = height;
+  CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_cpu_presenter_update(value window_id_v, value rect_v,
+                                                  value pixels_v, value stride_v) {
+  CAMLparam4(window_id_v, rect_v, pixels_v, stride_v);
+  CAMLlocal1(message_v);
+  LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
+  if (!presenter) caml_invalid_argument("CPU presenter update requires a live presenter");
+
+  int x0 = Int_val(Field(rect_v, 0));
+  int y0 = Int_val(Field(rect_v, 1));
+  int x1 = Int_val(Field(rect_v, 2));
+  int y1 = Int_val(Field(rect_v, 3));
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > presenter->width) x1 = presenter->width;
+  if (y1 > presenter->height) y1 = presenter->height;
+  if (x1 <= x0 || y1 <= y0) CAMLreturn(Val_none);
+
+  int width = x1 - x0;
+  int height = y1 - y0;
+  int stride = Int_val(stride_v);
+  int pitch = stride * 4;
+  int64_t offset = ((int64_t)y0 * stride + x0) * 4;
+  int64_t needed = offset + (int64_t)(height - 1) * pitch + (int64_t)width * 4;
+  if (stride < presenter->width || needed > (int64_t)caml_string_length(pixels_v)) {
+    message_v = caml_copy_string("pixel buffer is smaller than the texture update");
+    CAMLreturn(caml_alloc_some(message_v));
+  }
+
+  SDL_Rect rect = {x0, y0, width, height};
+  const uint8_t *pixels = (const uint8_t *)Bytes_val(pixels_v) + offset;
+  if (!SDL_UpdateTexture(presenter->texture, &rect, pixels, pitch))
+    CAMLreturn(logseq_cpu_sdl_error("update texture"));
+  CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_cpu_presenter_present(value window_id_v) {
+  CAMLparam1(window_id_v);
+  LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
+  if (!presenter) caml_invalid_argument("CPU presenter present requires a live presenter");
+  if (!SDL_RenderTexture(presenter->renderer, presenter->texture, NULL, NULL))
+    caml_failwith(SDL_GetError());
+  if (!SDL_RenderPresent(presenter->renderer)) caml_failwith(SDL_GetError());
+  CAMLreturn(Val_unit);
+}
+
+#else
+
+CAMLprim value logseq_native_cpu_presenter_create(value window_id_v, value w_v, value h_v) {
+  (void)window_id_v; (void)w_v; (void)h_v;
+  caml_failwith("CPU presentation requires Linux or Windows");
+}
+
+CAMLprim value logseq_native_cpu_presenter_resize(value window_id_v, value w_v, value h_v) {
+  (void)window_id_v; (void)w_v; (void)h_v;
+  caml_failwith("CPU presentation requires Linux or Windows");
+}
+
+CAMLprim value logseq_native_cpu_presenter_update(value window_id_v, value rect_v,
+                                                  value pixels_v, value stride_v) {
+  (void)window_id_v; (void)rect_v; (void)pixels_v; (void)stride_v;
+  caml_failwith("CPU presentation requires Linux or Windows");
+}
+
+CAMLprim value logseq_native_cpu_presenter_present(value window_id_v) {
+  (void)window_id_v;
+  caml_failwith("CPU presentation requires Linux or Windows");
+}
+
+#endif
 
 #if defined(__APPLE__)
 
