@@ -515,16 +515,6 @@
   opacity: 0.6;
 }
 
-/* the fade-in is a keyframe animation — animations have no prop */
-.ui__tooltip-content {
-  animation: lui-fade-zoom-in 120ms ease-out;
-}
-
-/* the diamond arrow needs a 45deg transform — transforms have no prop */
-.ui__tooltip-arrow {
-  transform: rotate(45deg);
-}
-
 /* child-brightens-on-parent-hover — a descendant relationship props
    can't express (no group-hover channel) */
 
