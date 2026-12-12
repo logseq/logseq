@@ -53,7 +53,7 @@ pin_git() {
 # would leak into CI builds untested, and Melange can only run datascript
 # code free of native-only externals such as Marshal.*. Bump deliberately
 # when upstream lands wanted changes.
-DATASCRIPT_SHA=9b423d0a0c3eaf7df737c3c9e9d2438936ad4b7f
+DATASCRIPT_SHA=c790abc2f4c7bc9c049064cc6c9bd489b300c15b
 pin_datascript() {
   # The explicit pins below cover DataScript's pin-depends. With a lock,
   # let those pins select the revisions without fetching a floating
