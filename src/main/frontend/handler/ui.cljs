@@ -83,15 +83,23 @@
   ([_opts]
    nil))
 
+(defn- main-pane-element?
+  [^js el]
+  (some? (or (.closest el "#main-content-container")
+             (.closest el "#app-main-home"))))
+
 (defn highlight-element!
   [fragment]
   (let [id (and
             (> (count fragment) 36)
             (subs fragment (- (count fragment) 36)))]
     (if (and id (util/uuid-string? id))
-      (let [elements (util/get-blocks-by-id id)]
-        (when (first elements)
-          (util/scroll-to-element (gobj/get (first elements) "id")))
+      (let [elements (util/get-blocks-by-id id)
+            ;; Scroll to the copy in the main pane, not one in the sidebar.
+            target (or (first (filter main-pane-element? elements))
+                       (first elements))]
+        (when target
+          (util/scroll-to-element (gobj/get target "id")))
         (state/exit-editing-and-set-selected-blocks! elements))
       (when-let [element (gdom/getElement fragment)]
         (util/scroll-to-element fragment)
@@ -130,11 +138,69 @@
    asynchronously), then scrolls to it and highlights it."
   [anchor attempt]
   (let [id (subs anchor 9)]
-    (if (or (not (exists? js/document))
-            (seq (util/get-blocks-by-id id)))
-      (highlight-element! anchor)
-      (when (< attempt 120)
-        (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50)))))
+    (cond
+      (or (not (exists? js/document))
+          ;; A copy in the right sidebar doesn't count: wait for the main pane.
+          (some main-pane-element? (util/get-blocks-by-id id)))
+      (do (highlight-element! anchor)
+          (state/set-state! :ui/anchor-target nil))
+
+      ;; Up to 10 s: long pages opened from elsewhere take a while to mount.
+      (< attempt 200)
+      (js/setTimeout #(wait-for-anchor-element! anchor (inc attempt)) 50)
+
+      :else
+      (state/set-state! :ui/anchor-target nil))))
+
+(defn block-anchor-uuid
+  "Returns the block uuid of an `ls-block-<uuid>` anchor, else nil."
+  [anchor]
+  (when (and (string? anchor) (string/starts-with? anchor "ls-block-"))
+    (let [id (subs anchor 9)]
+      (when (util/uuid-string? id)
+        (uuid id)))))
+
+(defn mount-and-highlight-anchor!
+  "Jumps to a block anchor on a page whose block list is not virtualized.
+   Offscreen subtrees mount lazily, so a deep target row may not exist yet:
+   force-mount its ancestor chain (expanding collapsed ancestors), then wait
+   for the row to render before scrolling to and highlighting it."
+  [anchor]
+  (when-let [anchor-id (block-anchor-uuid anchor)]
+    (when-let [repo (state/get-current-repo)]
+      (p/let [block (<pull-anchor-block repo anchor-id)
+              parents (when-let [db-id (:db/id block)]
+                        (<get-block-parents repo db-id))]
+        ;; Lets long (virtualized) child lists on the path scroll to the
+        ;; ancestor they contain; cleared once the anchor is highlighted.
+        (state/set-state! :ui/anchor-target
+                          {:anchor-id anchor-id
+                           :uuids (into #{anchor-id} (keep :block/uuid) parents)})
+        (doseq [parent parents]
+          (when (:block/uuid parent)
+            (state/set-state! [:ui/anchor-mount (:block/uuid parent)] true)
+            (expand-collapsed-ancestor! parent)))
+        (wait-for-anchor-element! anchor 0)))))
+
+(defn scroll-list-to-anchor-target!
+  "Scrolls a virtualized block list to the row that is, or contains, the
+   block being jumped to, so that row mounts."
+  [^js ref block-uuids anchor-target]
+  (when-let [uuids (and ref (:uuids anchor-target))]
+    (when-let [idx (first (keep-indexed (fn [i id] (when (contains? uuids id) i))
+                                        block-uuids))]
+      (when (pos? idx)
+        ;; A freshly mounted list may ignore scrollToIndex until it has
+        ;; measured itself, and rows above it are still mounting, so retry
+        ;; until the row is in the main pane or the jump is over.
+        (let [row-id (nth block-uuids idx)
+              step (fn step [attempt]
+                     (when (and (= anchor-target (:ui/anchor-target (state/get-state)))
+                                (< attempt 60))
+                       (when-not (some main-pane-element? (util/get-blocks-by-id row-id))
+                         (.scrollToIndex ref #js {:index idx})
+                         (js/setTimeout #(step (inc attempt)) 100))))]
+          (js/setTimeout #(step 0) 0))))))
 
 (defn add-style-if-exists!
   []
