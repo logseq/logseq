@@ -4299,6 +4299,37 @@ let test_cards_state () =
        check "disabled flashcards block the modal entry point"
          (not (Runtime.signal_get cards.Cards_state.open_)))
 
+let test_cards_retry ~finish =
+  let saved = !model_stub and previous_cards = !Cards_state.st_ref
+  and previous_worker = !Runtime.worker in
+  Cards_state.st_ref := None;
+  model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
+  let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
+  let fail_decks = ref true in
+  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
+  Runtime.worker := Some {worker with invoke_fn=(fun name args ->
+      if name = "thread-api/q" && !fail_decks then
+        Js.Promise.reject (Failure "deck fixture unavailable")
+      else worker.invoke_fn name args)};
+  Cards_state.open_cards None;
+  ignore (Js.Global.setTimeout ~f:(fun () ->
+    check "A rejected deck load leaves Flashcards open with a retry state"
+      (Runtime.signal_get cards.Cards_state.open_
+       && Runtime.signal_get cards.Cards_state.failed
+       && not (Runtime.signal_get cards.Cards_state.loading));
+    fail_decks := false;
+    Cards_state.reload cards;
+    ignore (Js.Global.setTimeout ~f:(fun () ->
+      check "Retry distinguishes an empty deck from a failed load"
+        (not (Runtime.signal_get cards.Cards_state.failed)
+         && not (Runtime.signal_get cards.Cards_state.loading)
+         && Runtime.signal_get cards.Cards_state.all_cards = []);
+      Cards_state.close cards;
+      Cards_state.st_ref := previous_cards;
+      Runtime.worker := previous_worker;
+      model_stub := saved;
+      finish ()) 0)) 0)
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
@@ -5973,6 +6004,7 @@ let () =
      stage, so it does not depend on the shared drive mount. *)
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
+  test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
   test_cmdk_empty_page_url ~finish:(fun () ->
@@ -5987,4 +6019,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))
+          test_editor_cmds ())))))))))))))

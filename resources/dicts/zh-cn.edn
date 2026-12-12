@@ -750,6 +750,7 @@
  :flashcard/add-cards-query-tooltip "使用查询添加闪卡。"
  :flashcard/add-query "添加新查询"
  :flashcard/all-cards "全部卡片"
+ :flashcard/load-error "无法加载闪卡"
  :flashcard/select-cards "选择卡片"
  :flashcard/shortcut-tooltip "快捷键：{1}"
 
@@ -832,6 +833,7 @@
  :graph/preparing "加载中"
  :graph/refresh-remote-graphs "刷新远程知识库"
  :graph/remote-graphs "远程图谱"
+ :graph/remote-graphs-load-error "无法加载云端页面库"
  :graph/removed "已移除图谱“{1}”"
  :graph/removed-and-redirecting "已移除图谱“{1}”。正在跳转到图谱“{2}”"
  :graph/removed-from-sync "此图谱已从 Logseq Sync 中移除。"
@@ -2073,6 +2075,7 @@
  :ui/relaunch-confirm "此更改需重启应用，是否立即重启？"
  :ui/remove-background "移除背景"
  :ui/reset "重置"
+ :ui/retry "重试"
  :ui/run "运行"
  :ui/save "保存"
  :ui/save-changes-error "保存更改失败。"

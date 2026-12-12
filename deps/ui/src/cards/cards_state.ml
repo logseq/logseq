@@ -20,6 +20,7 @@ type t =
   { open_ : bool Signal.state
   ; decks : deck list Signal.state
   ; sel : int Signal.state (* -1 = All cards *)
+  ; selected_deck_eid : int option ref
   ; opts_open : bool Signal.state
   ; cards : int list Signal.state (* due block eids *)
   ; all_cards : int list Signal.state (* every card eid in scope —
@@ -35,6 +36,9 @@ type t =
   ; grading : bool Signal.state
   ; loading : bool Signal.state
       (* cljs *loading? — empty/no-due/finished paint only when false *)
+  ; failed : bool Signal.state
+      (* a deck/card fetch rejected — the body shows a retry state
+         instead of staying blank *)
   ; session : int ref
   }
 
@@ -193,8 +197,10 @@ let load_current st repo =
   let session = !(st.session) in
   let current () = active st repo session && Runtime.signal_get st.pos = pos in
   match List.nth_opt (Runtime.signal_get st.cards) pos with
-  | None -> ()
+  | None -> Runtime.signal_set st.loading false
   | Some eid ->
+      Runtime.signal_set st.loading true;
+      Runtime.signal_set st.failed false;
       (let blocks =
          Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
            (Wire.Array
@@ -231,9 +237,13 @@ let load_current st repo =
                Option.map (fun title -> uuid, title) title))
            (Wire.elems parents)
        in
+       let blk = match blk with
+         | Some block -> block
+         | None -> failwith "Flashcard could not be loaded" in
        if current () then Runtime.publish_together (fun () ->
          Signal.set st.crumbs crumbs;
-         Signal.set st.cur blk);
+         Signal.set st.cur (Some blk);
+         Signal.set st.loading false);
        (* due hints on the rating buttons — cljs btn-with-shortcut shows
           util/human-time of each rating's next :due *)
        let* w =
@@ -262,12 +272,19 @@ let load_current st repo =
               (Fsrs_sched.due_labels ~now c)
         | _ -> ());
        Js.Promise.resolve ())
+      |> Js.Promise.catch (fun error ->
+           Ui_services.log_error ("flashcard card load failed", error);
+           if current () then Runtime.publish_together (fun () ->
+             Signal.set st.loading false;
+             Signal.set st.failed true);
+           Js.Promise.resolve ())
       |> ignore
 
 let load_cards st repo =
   restart st;
   let session = !(st.session) in
   Runtime.signal_set st.loading true;
+  Runtime.signal_set st.failed false;
   Runtime.signal_set st.cur None;
   (* Clear both lists up front so a mid-fetch paint cannot show the
      no-due empty state from a stale all_cards while cards is already [].
@@ -285,12 +302,55 @@ let load_cards st repo =
      Runtime.signal_set st.cards due;
      Runtime.signal_set st.pos 0;
      set_phase st "init";
-     Runtime.signal_set st.loading false;
      load_current st repo)
    else if !(st.session) = session then
      Runtime.signal_set st.loading false;
    Js.Promise.resolve ())
+  |> Js.Promise.catch (fun error ->
+       Ui_services.log_error ("flashcard session load failed", error);
+       if active st repo session then begin
+         Runtime.signal_set st.loading false;
+         Runtime.signal_set st.failed true
+       end;
+       Js.Promise.resolve ())
   |> ignore
+
+(* Reload the deck list and the selected scope after a failed fetch.
+   The deck selection survives — only the data is refetched. *)
+let reload st =
+  restart st;
+  Runtime.publish_together (fun () ->
+    Signal.set st.failed false;
+    Signal.set st.decks [];
+    Signal.set st.sel (-1);
+    Signal.set st.opts_open false);
+  let r = repo () in
+  if r = "" then Runtime.signal_set st.loading false
+  else begin
+    Runtime.signal_set st.loading true;
+    let session = !(st.session) in
+    ignore
+      ((let* () = load_decks st r in
+        if active st r session then begin
+          let index =
+            match !(st.selected_deck_eid) with
+            | None -> -1
+            | Some eid -> List.find_index (fun d -> d.deck_eid = eid)
+                (Runtime.signal_get st.decks) |> Option.value ~default:(-1) in
+          Runtime.signal_set st.sel index;
+          load_cards st r
+        end
+        else if !(st.session) = session then
+          Runtime.signal_set st.loading false;
+        Js.Promise.resolve ())
+       |> Js.Promise.catch (fun error ->
+            Ui_services.log_error ("flashcard deck load failed", error);
+            if active st r session then begin
+              Runtime.signal_set st.loading false;
+              Runtime.signal_set st.failed true
+            end;
+            Js.Promise.resolve ()))
+  end
 
 let refresh_due_count = ref (fun () -> ())
 
@@ -376,6 +436,10 @@ let toggle_info st =
 let close_info st = Runtime.signal_set st.info_open false
 
 let select_deck st i =
+  st.selected_deck_eid :=
+    (if i < 0 then None
+     else Option.map (fun d -> d.deck_eid)
+            (List.nth_opt (Runtime.signal_get st.decks) i));
   Runtime.signal_set st.sel i;
   Runtime.signal_set st.opts_open false;
   let r = repo () in
@@ -442,6 +506,7 @@ let open_enabled_modal st eid_opt =
   (* Clear due/all before opening so stale all_cards cannot paint
      flashcard.empty/no-due-title on a first open (cljs *loading?). *)
   Runtime.signal_set st.loading true;
+  Runtime.signal_set st.failed false;
   Runtime.signal_set st.opts_open false;
   Runtime.signal_set st.info_open false;
   Runtime.signal_set st.cards [];
@@ -452,30 +517,8 @@ let open_enabled_modal st eid_opt =
   set_phase st "init";
   Runtime.signal_set st.open_ true;
   !refresh_due_count ();
-  let r = repo () in
-  if r = "" then Runtime.signal_set st.loading false
-  else (
-    let session = !(st.session) in
-    (let* () = load_decks st r in
-    if active st r session then (
-    match eid_opt with
-    | None ->
-        Runtime.signal_set st.sel (-1);
-        load_cards st r
-    | Some e ->
-          let decks = Runtime.signal_get st.decks in
-            let idx =
-              match
-                List.find_index (fun d -> d.deck_eid = e) decks
-              with
-              | Some i -> i
-              | None -> -1
-            in
-            Runtime.signal_set st.sel idx;
-            load_cards st r)
-    else if !(st.session) = session then
-      Runtime.signal_set st.loading false;
-    Js.Promise.resolve ()) |> ignore)
+  st.selected_deck_eid := eid_opt;
+  reload st
 
 (* due-count badge for the sidebar nav — cljs :srs/cards-due-count *)
 module Due_count = State_cell.Make (struct
@@ -582,6 +625,7 @@ let init (ms : Model.t Signal.signal) : t =
         { open_ = Signal.state owner false
         ; decks = Signal.state owner []
         ; sel = Signal.state owner (-1)
+        ; selected_deck_eid = ref None
         ; opts_open = Signal.state owner false
         ; cards = Signal.state owner []
         ; all_cards = Signal.state owner []
@@ -593,6 +637,7 @@ let init (ms : Model.t Signal.signal) : t =
         ; info_open = Signal.state owner false
         ; grading = Signal.state owner false
         ; loading = Signal.state owner false
+        ; failed = Signal.state owner false
         ; session = ref 0
         }
       in

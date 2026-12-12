@@ -752,6 +752,7 @@
  :flashcard/add-cards-query-tooltip "Add flashcards using a query."
  :flashcard/add-query "Add new query"
  :flashcard/all-cards "All cards"
+ :flashcard/load-error "Could not load flashcards"
  :flashcard/select-cards "Select cards"
  :flashcard/shortcut-tooltip "Shortcut: {1}"
 
@@ -834,6 +835,7 @@
  :graph/preparing "Preparing"
  :graph/refresh-remote-graphs "Refresh remote graphs"
  :graph/remote-graphs "Remote graphs:"
+ :graph/remote-graphs-load-error "Could not load cloud graphs"
  :graph/removed "Removed graph \"{1}\""
  :graph/removed-and-redirecting "Removed graph \"{1}\". Redirecting to graph \"{2}\""
  :graph/removed-from-sync "This graph has been removed from Logseq Sync."
@@ -2081,6 +2083,7 @@
  :ui/relaunch-confirm "Restart the app to apply this change. Restart now?"
  :ui/remove-background "Remove background"
  :ui/reset "Reset"
+ :ui/retry "Retry"
  :ui/run "Run"
  :ui/save "Save"
  :ui/save-changes-error "Failed to save changes."

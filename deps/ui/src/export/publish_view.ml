@@ -10,6 +10,9 @@ type pst = {
   password : string;
   visible : bool;
   publishing : bool;
+  committed : bool;
+      (* the page POST is on the wire — the publish can no longer be
+         cancelled, only observed through its reported outcome *)
   password_error : bool;
   instance : unit ref;
 }
@@ -26,6 +29,7 @@ let st ctx =
     ; password = ""
     ; visible = false
     ; publishing = false
+    ; committed = false
     ; password_error = false
     ; instance = ref () }
 
@@ -157,15 +161,17 @@ let upload_asset ~base ~token ~content_type ~meta body =
   if not ok then Ui_services.log_error_message "Publish asset upload failed";
   Js.Promise.resolve ok
 
-let upload_page_assets ~repo ~base ~token ~graph_uuid payload =
+let upload_page_assets ~repo ~base ~token ~graph_uuid ?(is_cancelled = fun () -> false) payload =
   let upload (uuid, ext, asset) =
     let field attr = Option.value ~default:W.Nil (W.get asset attr) in
     let content_type = asset_content_type ext in
     let send id meta data =
-      upload_asset ~base ~token ~content_type
-        ~meta:([ "graph", W.String graph_uuid; "asset_uuid", W.String id
-               ; "asset_type", W.String ext; "title", field "block/title" ] @ meta)
-        (Asset_store.upload_body data)
+      if is_cancelled () then Js.Promise.resolve false
+      else
+        upload_asset ~base ~token ~content_type
+          ~meta:([ "graph", W.String graph_uuid; "asset_uuid", W.String id
+                 ; "asset_type", W.String ext; "title", field "block/title" ] @ meta)
+          (Asset_store.upload_body data)
     in
     (let* data = Asset_store.read_asset ~repo ~name:(uuid ^ "." ^ ext) in
      let* variants =
@@ -212,14 +218,16 @@ let upload_page_assets ~repo ~base ~token ~graph_uuid payload =
   (* Read and upload one original at a time to bound memory use. *)
   let* images = Seq.fold_left (fun ready ((uuid, _, _) as asset) ->
       let* images = ready in
-      let* variants = upload asset in
-      Js.Promise.resolve (match variants with
-        | [] -> images
-        | _ -> (W.String uuid, W.Map variants) :: images))
+      if is_cancelled () then Js.Promise.resolve images
+      else
+        let* variants = upload asset in
+        Js.Promise.resolve (match variants with
+          | [] -> images
+          | _ -> (W.String uuid, W.Map variants) :: images))
     (Js.Promise.resolve []) (asset_fields payload) in
   Js.Promise.resolve (W.Map images)
 
-let upload_custom_assets ~repo ~base ~token ~graph_uuid =
+let upload_custom_assets ~repo ~base ~token ~graph_uuid ~is_cancelled =
   let upload (ext, content_type, key) =
     let name = "publish." ^ ext in
     let* result = Runtime.invoke2 "thread-api/get-file-content"
@@ -230,8 +238,10 @@ let upload_custom_assets ~repo ~base ~token ~graph_uuid =
         let meta = [ "graph", W.String graph_uuid; "asset_uuid", W.String "publish"
                    ; "asset_type", W.String ext; "content_type", W.String content_type
                    ; "checksum", W.String checksum; "title", W.String name ] in
-        let* _ = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
-        Js.Promise.resolve (Some (key, W.String checksum))
+        if is_cancelled () then Js.Promise.resolve None
+        else
+          let* _ = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
+          Js.Promise.resolve (Some (key, W.String checksum))
     | _ -> Js.Promise.resolve None
   in
   let* results = Js.Promise.all (Array.map upload
@@ -373,7 +383,8 @@ let unpublish ~page_uuid url =
     | _, None -> Toast.error (I18n.t "publish/server-url-invalid-error")
     | None, Some _ -> show_error ()
 
-let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
+let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password
+    ~is_cancelled ~on_commit =
   let token = session_token () in
   let owner_sub = Rtc_flows.user_uuid () in
   let owner_username = Rtc_flows.username () in
@@ -391,26 +402,43 @@ let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password =
         | Some id -> Js.Promise.resolve id
         | None -> graph_uuid_for_repo repo
       in
-      let* image_variants = upload_page_assets ~repo ~base ~token ~graph_uuid payload in
-      let* custom_assets = upload_custom_assets ~repo ~base ~token ~graph_uuid in
-      let page_fields = (W.kw "image-variants", image_variants) :: fields in
-      let* result = post_payload ~base ~token ~owner_sub ~owner_username ~password
-          ~graph_uuid ~page_uuid ~custom_assets page_fields in
-      (match result with
-       | Error _ as error -> Js.Promise.resolve error
-       | Ok url ->
-           let* _ = Sdk_util.apply_op_for_repo repo "set-block-property"
-               [W.Uuid page_uuid; W.kw published_url_ident; W.String url] in
-           Toast.link ~label:(I18n.t1 "publish/published-to" url) url;
-           Js.Promise.resolve (Ok ()))
+      if is_cancelled () then Js.Promise.resolve (Error `Cancelled)
+      else begin
+        let* image_variants = upload_page_assets ~repo ~base ~token ~graph_uuid
+            ~is_cancelled payload in
+        let* custom_assets =
+          if is_cancelled () then Js.Promise.resolve []
+          else upload_custom_assets ~repo ~base ~token ~graph_uuid ~is_cancelled in
+        if is_cancelled () then Js.Promise.resolve (Error `Cancelled)
+        else begin
+          (* From here the publish is committed: the footer switches to
+             Close and the outcome is reported by toast. *)
+          on_commit ();
+          let page_fields = (W.kw "image-variants", image_variants) :: fields in
+          let* result = post_payload ~base ~token ~owner_sub ~owner_username ~password
+              ~graph_uuid ~page_uuid ~custom_assets page_fields in
+          (match result with
+           | Error _ as error -> Js.Promise.resolve error
+           | Ok url ->
+               let* _ = Sdk_util.apply_op_for_repo repo "set-block-property"
+                   [W.Uuid page_uuid; W.kw published_url_ident; W.String url] in
+               Toast.link ~label:(I18n.t1 "publish/published-to" url) url;
+               Js.Promise.resolve (Ok ()))
+        end
+      end
   | _ -> Js.Promise.reject (Failure "Missing publish payload")
 
 let submit ctx =
   let state = st ctx in
   let cur = Runtime.signal_get state in
   if not cur.publishing then begin
-    Signal.update state (fun s -> { s with publishing = true });
+    Signal.update state (fun s ->
+        { s with publishing = true; committed = false });
     Runtime.flush ();
+    let same_dialog () =
+      Dialogs_state.is_open "publish-page"
+      && (Runtime.signal_get state).instance == cur.instance in
+    let submitted = ref false in
     let finish ~password_error =
       if (Runtime.signal_get state).instance == cur.instance then begin
         Signal.update state (fun s ->
@@ -424,6 +452,11 @@ let submit ctx =
       match (Runtime.model ()).Model.repo, cur.page_db_id, cur.page_uuid, api_base () with
       | Some repo, Some page_db_id, Some page_uuid, Some base ->
           publish ~base ~repo ~page_db_id ~page_uuid ~password:cur.password
+            ~is_cancelled:(fun () -> not (same_dialog ()))
+            ~on_commit:(fun () ->
+              submitted := true;
+              Signal.update state (fun s -> { s with committed = true });
+              Runtime.flush ())
       | _, _, _, None ->
           Toast.error (I18n.t "publish/server-url-invalid-error");
           Js.Promise.resolve (Ok ())
@@ -431,20 +464,47 @@ let submit ctx =
           Toast.error (I18n.t "publish/invalid-page-error");
           Js.Promise.resolve (Ok ())
     in
-    ignore ((let* result = request in finish ~password_error:(Result.is_error result))
+    ignore ((let* result = request in
+        (match result with
+         | Error `Cancelled -> finish ~password_error:false
+         | Error `Password_too_long
+           when not (same_dialog ()) ->
+             (* The dialog is gone — the inline error has nowhere to
+                render, so report the outcome instead. *)
+             Toast.error (I18n.t "publish/password-too-long-error");
+             finish ~password_error:false
+         | result -> finish ~password_error:(Result.is_error result)))
       |> Js.Promise.catch (fun _ ->
-          Toast.error (I18n.t "publish/publish-error");
+          (if !submitted || same_dialog () then Toast.error (I18n.t "publish/publish-error"));
           finish ~password_error:false))
   end
 
-let ghost_btn ctx =
-  Ui_components.button ~key:"pub-cancel" ~variant:`ghost
-    ~style_class:"ui__button as-ghost"
-    ~text:(I18n.t "ui/cancel")
-    ~on_press:(fun _ ->
-      Signal.update (st ctx) (fun s -> { s with password = "" });
-      Dialogs_state.close_named "publish-page")
-    []
+(* Cancel before the commit request aborts the in-flight publish; after
+   the commit the same press would be a lie, so the footer swaps to
+   Close and the outcome arrives by toast. *)
+let footer_button ctx =
+  let state = st ctx in
+  let st_sig = Signal.value state in
+  box ~key:"pub-cancel-slot"
+    [ if_
+        ~test:(reactive (fun (s : pst) -> s.publishing && s.committed) st_sig)
+        (Ui_components.button ~key:"pub-close" ~variant:`ghost
+           ~style_class:"ui__button as-ghost"
+           ~text:(I18n.t "ui/close")
+           ~on_press:(fun _ -> Dialogs_state.close_named "publish-page")
+           [])
+    ; if_
+        ~test:(reactive
+                 (fun (s : pst) -> not (s.publishing && s.committed))
+                 st_sig)
+        (Ui_components.button ~key:"pub-cancel" ~variant:`ghost
+           ~style_class:"ui__button as-ghost"
+           ~text:(I18n.t "ui/cancel")
+           ~on_press:(fun _ ->
+             Signal.update state (fun s ->
+                 { s with password = "" });
+             Dialogs_state.close_named "publish-page")
+           []) ]
 
 let password_error_id = "publish-password-error"
 
@@ -516,6 +576,7 @@ let body (_ms : Model.t Signal.signal) : t =
         ; password = ""
         ; visible = false
         ; publishing = false
+        ; committed = false
         ; password_error = false
         ; instance = ref () });
     (* cljs <form onsubmit> -> column; Enter submits through the
@@ -530,7 +591,7 @@ let body (_ms : Model.t Signal.signal) : t =
                   (text ~key:"pub-pw-error" ~font_size:"0.875rem" ~margin_top:8
                      ~value:(I18n.t "publish/password-too-long-error") []) ] ]
       ; row ~key:"pub-btns" ~main:`end_ ~gap:8
-          [ ghost_btn ctx
+          [ footer_button ctx
           ; Ui_components.button ~key:"pub-submit" ~variant:`primary
               ~style_class:"ui__button as-solid" ~autofocus:true
               ~disabled:(reactive

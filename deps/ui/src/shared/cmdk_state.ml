@@ -158,6 +158,9 @@ let strip_pfts text =
 type view =
   { open_ : bool
   ; input : string
+  ; results_query : string (* query that produced the current result groups —
+                    prior results stay visible while a new search runs,
+                    but only items associated with [input] may activate *)
   ; move_mode : bool
   ; groups : group list
   ; expanded : group_id list (* groups showing their full result set *)
@@ -195,7 +198,7 @@ type t =
   }
 
 let initial_view =
-  { open_ = false; input = ""; move_mode = false; groups = []
+  { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; filter_results = None
   ; expanded = []; hl = -1; mouse = false; filter = None
   ; recents = []; files = []; edited = false; tip = 0; sidebar = false
@@ -318,11 +321,25 @@ let item_at v i =
   if i >= 0 && i < Array.length xs then Some xs.(i) else None
 
 (* Master keeps the first cached action when explicit highlight is clear.
-   Mouse mode affects its paint, not the default Enter action. *)
+   Mouse mode affects its paint, not the default Enter action. Results
+   retained from an older query stay visible while the new search runs,
+   but Enter must never activate a result produced for a different query:
+   query-bound items (page/block/file/theme) require [results_query = input], while
+   create rows are rebuilt per keystroke and commands/filters act on the
+   current input rather than on query payloads. *)
+let current_item v (it : item) =
+  it.gid = G_create || v.results_query = v.input
+  || match it.act with Set_filter _ | Run _ -> true | _ -> false
+
 let highlighted_item v =
   match item_at v v.hl with
   | Some _ as item -> item
   | None -> item_at v 0
+
+let actionable_highlight v =
+  match highlighted_item v with
+  | Some it when current_item v it -> Some it
+  | _ -> None
 
 (* -- commands -------------------------------------------------------- *)
 
@@ -993,7 +1010,7 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
           | None, { gitems = it :: _; _ } :: _ -> it.idx
           | _ -> -1
         in
-        { v with groups; hl; filter_results })
+        { v with groups; hl; filter_results; results_query = q })
 
 (* cljs load-results :initial — recently-updated pages from storage ids *)
 
@@ -1745,9 +1762,10 @@ let shortcut_action cid : (unit -> unit) option =
   )
 
 let rec run_item st it =
+  let v = get st in
+  if current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
-  let v = get st in
   (match v.move_mode, it.act with
    | true, (Open_page target | Open_block target) -> run_move st target
    | _ -> (
@@ -1804,6 +1822,7 @@ let rec run_item st it =
        st.svs.Svs.exit_edit ();
        Ui_services.nav_set_hash
          (st.svs.Svs.nav_hash ("#/file/" ^ Ui_services.uri_encode_component path))))
+  end
 
 (* cljs invoke-command: record the invoke in "commands-history" then
    dispatch the shortcut's :f. Many cljs handlers need an editing
@@ -2048,7 +2067,7 @@ let run_highlighted st =
 
 let copy_highlighted_ref st =
   let v = get st in
-  match highlighted_item v with
+  match actionable_highlight v with
   | Some { act = Open_page uuid | Open_block uuid; _ } ->
       Ui_services.clipboard_copy ("[[" ^ uuid ^ "]]");
       close st;
@@ -2062,7 +2081,7 @@ let open_current_item_link st =
     | Some link -> Ui_services.env_open_url link
     | None -> warn key in
   let v = get st in
-  match st.svs.Svs.repo (), highlighted_item v with
+  match st.svs.Svs.repo (), actionable_highlight v with
   | Some repo, Some { act = Open_page uuid; _ } ->
       ignore (let* result = st.svs.Svs.invoke "thread-api/get-first-url-property-value"
         [Wire.String repo; Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]] in
@@ -2104,7 +2123,7 @@ let dispatch_id (cid : string) =
    Move destinations still run the move action. *)
 let run_highlighted_sidebar st =
   let v = get st in
-  match highlighted_item v with
+  match actionable_highlight v with
   | Some it -> (
       match it.act with
       | (Open_page uuid | Open_block uuid) when not v.move_mode ->

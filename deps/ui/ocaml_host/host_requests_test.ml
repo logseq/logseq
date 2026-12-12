@@ -12428,13 +12428,14 @@ let () = with_test_entry (fun () ->
       ~on_error:raise (fun () -> snapshot));
     press "Local";
     press "Downloaded";
-    check "All Graphs leaves local copies unopened while a cloud graph downloads" (!opened = []);
+    check "All Graphs opens local copies while a different cloud graph downloads"
+      (List.rev !opened = [local; downloaded]);
     finish_snapshot ();
     Host.drain ();
     press "Local";
     press "Downloaded";
-    check "All Graphs can open both local copies once the download finishes"
-      (List.rev !opened = [local; downloaded])))
+    check "All Graphs can still open local copies once the download finishes"
+      (List.rev !opened = [local; downloaded; local; downloaded])))
 
 
 let () = with_test_entry (fun () ->
