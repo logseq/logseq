@@ -1821,18 +1821,19 @@
 
 (defn <get-matched-blocks
   "Return matched blocks, optionally including public built-ins"
-  [q & [{:keys [nlp-pages? page-only? built-in?]}]]
+  [q & [{:keys [page-ref? page-only? built-in?]}]]
   (p/let [block (state/get-edit-block)
           result (search/block-search (state/get-current-repo) q {:built-in? (boolean built-in?)
                                                                   :limit 20
                                                                   :search-limit 100
                                                                   :enable-snippet? false
                                                                   :include-breadcrumb? true
+                                                                  :page-ref? page-ref?
                                                                   :page-only? page-only?})
           matched (remove (fn [b] (= (:block/uuid b) (:block/uuid block))) result)
           extract-fn #(str (:block/title %) " " (:nlp-original-title %))
           result' (-> (concat matched
-                              (when nlp-pages?
+                              (when page-ref?
                                 (date/nlp-pages-i18n :nlp-date? true :page? true)))
                       (search/fuzzy-search q {:extract-fn extract-fn :limit 50}))
           result'' (let [ids (set (map :block/uuid result'))]

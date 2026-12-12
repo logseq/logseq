@@ -1,6 +1,7 @@
 (ns frontend.handler.page-test
   (:require [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
+            [frontend.commands :as commands]
             [frontend.config :as config]
             [frontend.context.i18n :refer [t]]
             [frontend.date :as date]
@@ -56,14 +57,16 @@
             (p/finally done))))))
 
 (defn- install-page-on-chosen-stubs!
-  [loaded-page calls]
-  (let [original-clear-editor-action! state/clear-editor-action!
+  [input loaded-page calls]
+  (let [original-get-input state/get-input
+        original-clear-editor-action! state/clear-editor-action!
         original-stop util/stop
         original-<get-block db-async/<get-block
-        original-insert-command! editor-handler/insert-command!
+        original-insert! commands/insert!
         original-get-selected-text editor-handler/get-selected-text
         original-conj-block-ref! state/conj-block-ref!
         original-create! page-handler/<create!]
+    (set! state/get-input (constantly input))
     (set! state/clear-editor-action!
           (fn []
             (swap! calls conj [:clear-editor-action])))
@@ -74,10 +77,11 @@
           (fn [repo id opts]
             (swap! calls conj [:get-block repo id opts])
             (p/resolved loaded-page)))
-    (set! editor-handler/insert-command!
-          (fn [& args]
-            (swap! calls conj (into [:insert-command] args))
-            (p/resolved nil)))
+    (set! commands/insert!
+          (fn [id value options]
+            (set! (.-value input) value)
+            (set! (.-selectionStart input) (count value))
+            (swap! calls conj [:insert-command id value options])))
     (set! editor-handler/get-selected-text (constantly nil))
     (set! state/conj-block-ref!
           (fn [& args]
@@ -86,10 +90,11 @@
           (fn [& _]
             (throw (js/Error. "existing worker-loaded page should not be recreated"))))
     (fn restore-page-on-chosen-stubs! []
+      (set! state/get-input original-get-input)
       (set! state/clear-editor-action! original-clear-editor-action!)
       (set! util/stop original-stop)
       (set! db-async/<get-block original-<get-block)
-      (set! editor-handler/insert-command! original-insert-command!)
+      (set! commands/insert! original-insert!)
       (set! editor-handler/get-selected-text original-get-selected-text)
       (set! state/conj-block-ref! original-conj-block-ref!)
       (set! page-handler/<create! original-create!))))
@@ -108,36 +113,36 @@
           calls (atom [])
           previous-state (state/get-state)
           previous-worker @state/*db-worker
-          restore! (install-page-on-chosen-stubs! loaded-page calls)]
+          input #js {:value "[[Pa]]" :selectionStart 4}
+          restore! (install-page-on-chosen-stubs! input loaded-page calls)]
       (state/swap-state! assoc :git/current-repo "test")
       (reset! state/*db-worker
               (fn [& args]
                 (swap! calls conj (vec args))
                 (p/resolved [])))
-      (let [handler (#'page-handler/page-on-chosen-handler "edit-input" :markdown "Pa")]
+      (let [handler (page-handler/on-chosen-handler input "edit-input" 2 :markdown)]
         (-> (try
-              (handler {:block/uuid page-id
-                        :block/title "Page"}
-                       event)
+              (let [pending (handler {:db/id 10 :block/uuid page-id :block/title "Page" :page-ref "Page"} event)]
+                (is (= "[[Page]]" (.-value input)))
+                pending)
               (catch :default error
                 (p/rejected error)))
             (p/then
              (fn []
                (let [calls' (vec (remove #(= :thread-api/update-thread-atom (first %)) @calls))
                      insert-call (some #(when (= :insert-command (first %)) %) calls')
-                     insert-opts (nth insert-call 4 nil)]
+                     insert-opts (nth insert-call 3 nil)]
                  (is (= [[:stop event]
-                         [:clear-editor-action]
-                         [:get-block "test" page-id {:children? false}]
-                         [:thread-api/datoms "test" :avet :block/name "page"]
-                         [:insert-command "edit-input" "[[Page]]" :markdown
+                         [:insert-command "edit-input" "[[Page]]"
                           {:last-pattern "[[Pa"
                            :end-pattern "]]"
                            :command :page-ref}]
+                         [:clear-editor-action]
+                         [:get-block "test" page-id {:children? false}]
                          [:conj-block-ref loaded-page]]
                         (mapv (fn [call]
                                 (if (= :insert-command (first call))
-                                  (update call 4 dissoc :postfix-fn)
+                                  (update call 3 dissoc :postfix-fn)
                                   call))
                               calls'))
                       (pr-str calls'))

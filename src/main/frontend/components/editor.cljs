@@ -225,7 +225,7 @@
                                 :convert-page-to-tag? true
                                 :friendly-title (t :page.convert/page-to-tag-action q)} classes)
                          classes))
-                             (editor-handler/<get-matched-blocks q {:nlp-pages? true
+                             (editor-handler/<get-matched-blocks q {:page-ref? true
                                                                     :built-in? true
                                                                     :page-only? false}))]
       (set-exact-page! block)
