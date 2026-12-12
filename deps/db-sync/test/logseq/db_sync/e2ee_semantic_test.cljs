@@ -333,6 +333,14 @@
                       (is (= 201 (.-status page-ref-response)))
                       (is (= #{other-page} (ref-uuids conn page-ref-block)))
                       (is (= plain-ref decrypted)))
+                before-null @conn
+                null-refs (sync/handle-http ctx (request (str "/semantic/blocks/" parent) "PATCH"
+                                                         {:title ref-title :refs nil}))
+                null-error (json-error null-refs)
+                _ (do (is (= 400 (.-status null-refs)))
+                      (is (= "invalid refs" null-error))
+                      (is (identical? before-null @conn))
+                      (is (= #{target} (ref-uuids conn parent))))
                 patched-title (<encrypt key (str "now [[" other-page "]]"))
                 kept-title (<encrypt key "same refs omitted")
                 cleared-title (<encrypt key "cleared")
@@ -373,6 +381,53 @@
           (is (= "invalid refs" nested-error))
           (is (identical? snapshot @conn) "rejected writes leave the graph unchanged")
           (is (nil? (d/entity @conn [:block/uuid missing]))))
+        (p/catch #(is false (str %)))
+        (p/finally done))))
+
+(deftest encrypted-update-keeps-structured-refs-test
+  (async done
+    (-> (p/let [key (<key)
+                conn (sqlite-export/create-conn)
+                page-title (<encrypt key "Page")
+                page-name (<encrypt key "page")
+                ctx (self conn)
+                page-response (sync/handle-http ctx (request "/semantic/pages" "POST"
+                                                             {:title page-title :name page-name}))
+                page-body (.json page-response)
+                page (uuid (aget page-body "uuid"))
+                project-title (<encrypt key "Project")
+                project-name (<encrypt key "project")
+                project-response (sync/handle-http ctx (request "/semantic/pages" "POST"
+                                                               {:title project-title :name project-name}))
+                project-body (.json project-response)
+                project (uuid (aget project-body "uuid"))
+                target-title (<encrypt key "A")
+                target-response (sync/handle-http ctx (request (str "/semantic/blocks/" page "/children") "POST"
+                                                               {:position "append"
+                                                                :blocks [{:title target-title}]}))
+                target-body (.json target-response)
+                target (uuid (aget target-body "blocks" 0 "uuid"))
+                ref-title (<encrypt key (str "api ref to [[" target "]]"))
+                created (sync/handle-http ctx (request (str "/semantic/blocks/" page "/children") "POST"
+                                                       {:position "append"
+                                                        :blocks [{:title ref-title :refs [(str target)]}]}))
+                created-body (.json created)
+                block (uuid (aget created-body "blocks" 0 "uuid"))
+                _ (d/transact! conn [[:db/add [:block/uuid block] :block/link [:block/uuid project]]
+                                     [:db/add [:block/uuid block] :block/refs [:block/uuid project]]])
+                replaced-title (<encrypt key (str "now [[" target "]]"))
+                replaced (sync/handle-http ctx (request (str "/semantic/blocks/" block) "PATCH"
+                                                        {:title replaced-title :refs [(str target)]}))
+                _ (do (is (= 201 (.-status created)))
+                      (is (= 200 (.-status replaced)))
+                      (is (= #{target project} (ref-uuids conn block)))
+                      (is (= project (:block/uuid (:block/link (d/entity @conn [:block/uuid block]))))))
+                cleared-title (<encrypt key "cleared title")
+                cleared (sync/handle-http ctx (request (str "/semantic/blocks/" block) "PATCH"
+                                                       {:title cleared-title :refs []}))]
+          (is (= 200 (.-status cleared)))
+          (is (= #{project} (ref-uuids conn block)))
+          (is (= project (:block/uuid (:block/link (d/entity @conn [:block/uuid block]))))))
         (p/catch #(is false (str %)))
         (p/finally done))))
 
