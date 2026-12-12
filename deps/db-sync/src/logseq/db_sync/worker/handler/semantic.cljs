@@ -738,15 +738,13 @@
               (some #(= (:db/id target) (:db/id %)) blocks)
               (not (contains? #{"before" "after" "first-child" "last-child"} (:position body))))
         (http/bad-request "invalid blocks, target, or position")
-        (let [position (:position body)
-              opts (case position
-                     "before" {:sibling? true :top? true}
-                     "after" {:sibling? true :bottom? true}
-                     "first-child" {:sibling? false :top? true}
-                     "last-child" {:sibling? false :bottom? true})]
-          (outliner-core/move-blocks! conn blocks target opts)
-          (broadcast-change! self)
-          (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))))
+        (if-let [[target' opts] (outliner-core/resolve-position db target (:position body)
+                                                                (set (map :db/id blocks)))]
+          (do
+            (outliner-core/move-blocks! conn blocks target' opts)
+            (broadcast-change! self)
+            (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))
+          (http/bad-request "invalid blocks, target, or position"))))
 
     :semantic/blocks-insert-children
     (p/let [body (body-clj request)

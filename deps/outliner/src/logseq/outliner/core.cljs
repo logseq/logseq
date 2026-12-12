@@ -1563,13 +1563,20 @@
       skip-ref-title-rewrite? (assoc :tx-meta {:skip-ref-title-rewrite? true}))))
 
 (defn- move-to-original-position?
+  "True when `blocks` already sit, in order, right after `target-block` (or at
+  its top when not `sibling?`). Each block must follow the one before it as a
+  sibling: blocks that are consecutive in document order but under different
+  parents still need moving."
   [blocks target-block sibling? non-consecutive-blocks?]
   (let [block (first blocks)
         db (.-db target-block)]
     (and (not non-consecutive-blocks?)
          (if sibling?
            (= (:db/id (ldb/get-left-sibling block)) (:db/id target-block))
-           (= (:db/id (ldb/get-first-child db (:db/id target-block))) (:db/id block))))))
+           (= (:db/id (ldb/get-first-child db (:db/id target-block))) (:db/id block)))
+         (every? (fn [[prev block]]
+                   (= (:db/id (ldb/get-left-sibling block)) (:db/id prev)))
+                 (partition 2 1 blocks)))))
 
 (defn- move-block-property-tx
   [block target-block sibling? block-from-property restore-from-property]
@@ -1881,6 +1888,45 @@
                 (if (:outliner-op opts)
                   opts
                   (assoc opts :outliner-op :move-blocks))))
+
+(defn resolve-position
+  "Resolves `position` relative to `target-block` into the `[target-block opts]`
+  that `move-blocks!` and `insert-blocks!` take. `position` is one of
+  \"before\", \"after\", \"first-child\" or \"last-child\". Returns nil when it
+  doesn't apply: \"before\" or \"after\" a page or a property value. A block
+  placed next to a property value would become a value of that property.
+
+  `moving-ids` are the :db/ids of blocks being moved. \"before\" and
+  \"last-child\" skip them when looking for the block to place the moved blocks
+  next to, since they leave their place."
+  ([db target-block position]
+   (resolve-position db target-block position #{}))
+  ([db target-block position moving-ids]
+   (let [target (d/entity db (:db/id target-block))
+         no-siblings? (or (ldb/page? target)
+                          (:logseq.property/created-from-property target)
+                          (:block/closed-value-property target))]
+     (case position
+       "before" (when-not no-siblings?
+                  (if-let [left (->> (iterate ldb/get-left-sibling (ldb/get-left-sibling target))
+                                     (take-while some?)
+                                     (remove #(contains? moving-ids (:db/id %)))
+                                     first)]
+                    [left {:sibling? true}]
+                    [(:block/parent target) {:sibling? false :top? true}]))
+       "after" (when-not no-siblings?
+                 [target {:sibling? true}])
+       "first-child" [target {:sibling? false :top? true}]
+       "last-child" (let [children (ldb/sort-by-order (:block/_parent target))]
+                      (if (contains? moving-ids (:db/id (last children)))
+                        ;; The current last child is moved too: place the
+                        ;; blocks after the last child that stays.
+                        (if-let [anchor (->> (reverse children)
+                                             (remove #(contains? moving-ids (:db/id %)))
+                                             first)]
+                          [anchor {:sibling? true}]
+                          [target {:sibling? false :top? true}])
+                        [target {:sibling? false :bottom? true}]))))))
 
 (defn move-blocks-up-down!
   [conn blocks up?]
