@@ -64,6 +64,23 @@
 #include <Security/Security.h>
 #endif
 
+CAMLprim value logseq_native_pool_push(value unit) {
+#ifdef __APPLE__
+  extern void *objc_autoreleasePoolPush(void);
+  return caml_copy_nativeint((intnat)objc_autoreleasePoolPush());
+#else
+  return caml_copy_nativeint(0);
+#endif
+}
+
+CAMLprim value logseq_native_pool_pop(value pool) {
+#ifdef __APPLE__
+  extern void objc_autoreleasePoolPop(void *);
+  objc_autoreleasePoolPop((void *)Nativeint_val(pool));
+#endif
+  return Val_unit;
+}
+
 #if defined(__APPLE__)
 static pthread_mutex_t credential_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -8384,10 +8401,12 @@ CAMLprim value logseq_native_gif_close(value animation_v) {
 
 /* Still image I/O owns its input and decoding objects entirely within the
    worker call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
-CAMLprim value logseq_native_decode_platform(value encoded_v) {
-  CAMLparam1(encoded_v);
+CAMLprim value logseq_native_decode_platform(value encoded_v, value limit_v) {
+  CAMLparam2(encoded_v, limit_v);
   CAMLlocal2(pixels_v, result_v);
 #if defined(__APPLE__)
+  intnat limit = Long_val(limit_v);
+  int64_t natural_width = 0, natural_height = 0;
   CFDataRef data = CFDataCreate(kCFAllocatorDefault,
       (const UInt8 *)Bytes_val(encoded_v), caml_string_length(encoded_v));
   if (!data) caml_raise_out_of_memory();
@@ -8421,6 +8440,14 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
       error = "Invalid image dimensions"; break;
     }
     int64_t maximum_dimension = original_width > original_height ? original_width : original_height;
+    int orientation = 1;
+    CFNumberRef exif = CFDictionaryGetValue(properties, kCGImagePropertyOrientation);
+    if (exif && CFGetTypeID(exif) == CFNumberGetTypeID())
+      CFNumberGetValue(exif, kCFNumberIntType, &orientation);
+    int swap = orientation >= 5 && orientation <= 8;
+    natural_width = swap ? original_height : original_width;
+    natural_height = swap ? original_width : original_height;
+    if (limit > 0 && maximum_dimension > limit) maximum_dimension = limit;
     if (maximum_dimension > 16384) maximum_dimension = 16384;
     image = logseq_imageio_thumbnail(source, image_index, maximum_dimension);
     if (!image) { error = "Cannot decode image"; break; }
@@ -8455,10 +8482,12 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   }
   pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
   free(pixels);
-  result_v = caml_alloc_tuple(3);
+  result_v = caml_alloc_tuple(5);
   Store_field(result_v, 0, Val_long(width));
   Store_field(result_v, 1, Val_long(height));
   Store_field(result_v, 2, pixels_v);
+  Store_field(result_v, 3, Val_long(natural_width));
+  Store_field(result_v, 4, Val_long(natural_height));
   CAMLreturn(result_v);
 #elif defined(__linux__)
   unsigned char *pixels = NULL;
@@ -8478,10 +8507,12 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   if (status != 0) caml_failwith(error[0] ? error : "Cannot decode image");
   pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
   free(pixels);
-  result_v = caml_alloc_tuple(3);
+  result_v = caml_alloc_tuple(5);
   Store_field(result_v, 0, Val_long(width));
   Store_field(result_v, 1, Val_long(height));
   Store_field(result_v, 2, pixels_v);
+  Store_field(result_v, 3, Val_long(width));
+  Store_field(result_v, 4, Val_long(height));
   CAMLreturn(result_v);
 #elif defined(_WIN32)
   size_t encoded_length = caml_string_length(encoded_v);
@@ -8506,10 +8537,12 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   }
   pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
   free(pixels);
-  result_v = caml_alloc_tuple(3);
+  result_v = caml_alloc_tuple(5);
   Store_field(result_v, 0, Val_long(width));
   Store_field(result_v, 1, Val_long(height));
   Store_field(result_v, 2, pixels_v);
+  Store_field(result_v, 3, Val_long(width));
+  Store_field(result_v, 4, Val_long(height));
   CAMLreturn(result_v);
 #else
   caml_failwith("Platform image decoding is unsupported on this platform");

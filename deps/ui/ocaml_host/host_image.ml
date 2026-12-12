@@ -1,4 +1,4 @@
-external decode_platform : bytes -> int * int * bytes = "logseq_native_decode_platform"
+external decode_platform : bytes -> int -> int * int * bytes * int * int = "logseq_native_decode_platform"
 external publish_variant : mime:string -> size:int -> bytes -> bytes option
   = "logseq_native_publish_image_variant"
 
@@ -7,10 +7,10 @@ external windows_webp_width : bytes -> int = "logseq_native_windows_webp_width"
 let supports_publish_variants =
   Sys.win32 || Host_platform.is_macos || Host_platform.platform_code = 4
 
-let platform_decode encoded =
+let platform_bitmap ~max_edge encoded =
   try
-    let width,height,pixels=decode_platform encoded in
-    Ok (Lui_scene.new_image ~w:width ~h:height pixels)
+    let width,height,pixels,natural_w,natural_h = decode_platform encoded max_edge in
+    Ok (Lui_scene.new_image ~w:width ~h:height pixels, (natural_w, natural_h))
   with Failure message -> Error message
 
 let sniff_webp encoded =
@@ -438,15 +438,19 @@ let decode_svg encoded =
         Some (Ok (Lui_svg.to_scene_image ~w:width ~h:height
           (Lui_svg.rasterize doc ~w:width ~h:height))))
 
-let decode encoded =
+let decode_sized ~max_edge encoded =
+  let full = Result.map (fun (image : Lui_scene.image) -> image, (image.iw, image.ih)) in
   match decode_svg encoded with
-  | Some result -> result
-  | None -> (
-    match Lui_image.sniff encoded with
-    | Some Lui_image.Jpeg -> platform_decode encoded
-    | Some _ -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
-    | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded -> platform_decode encoded
-    | None -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded))
+  | Some result -> full result
+  | None ->
+      match Lui_image.sniff encoded with
+      | Some Lui_image.Jpeg -> platform_bitmap ~max_edge encoded
+      | Some Lui_image.Png when Host_platform.is_macos -> platform_bitmap ~max_edge encoded
+      | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded ->
+          platform_bitmap ~max_edge:0 encoded
+      | _ -> full (Result.map Lui_image.to_scene_image (Lui_image.decode encoded))
+
+let decode encoded = Result.map fst (decode_sized ~max_edge:0 encoded)
 
 let publish_variant_with_width ~mime ~size source =
   Option.bind (publish_variant ~mime ~size source) (fun encoded ->

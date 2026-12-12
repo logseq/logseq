@@ -840,10 +840,13 @@ let test_reference_preview (h : host) =
         let keys = Option.value (Option.map W.elems (W.get request "resources")) ~default:[] in
         requested_counts := keys :: !requested_counts;
         if !failed_counts then h.reject_promise "preview count transport"
-        else Js.Promise.resolve (W.Map [W.kw "slots",W.Map
-          (List.map (fun key -> W.Array [W.kw "resource";key],
-            W.Map [W.kw "value",W.Int
-              (if key=W.Array [W.kw "block-ref-count";W.Uuid child] then 3 else 0)]) keys)])
+        else (match keys with
+          | [W.Array [W.Keyword "block-ref-counts"; W.Array uuids] as key]
+            when List.length uuids <= 100 ->
+              let counts = List.map (fun u -> u, W.Int (if u=W.Uuid child then 3 else 0)) uuids in
+              Js.Promise.resolve (W.Map [W.kw "slots",W.Map
+                [W.Array [W.kw "resource";key], W.Map [W.kw "value",W.Map counts]]])
+          | _ -> failwith "Invalid tree reference count batch")
     | _ -> Js.Promise.resolve (h.base_handler name args));
     on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   let* preview = Popups_state.fetch_preview h.repo target in
@@ -858,11 +861,24 @@ let test_reference_preview (h : host) =
         | _ -> false);
   check "Preview reference counts include nested blocks and omit zero badges"
     (preview.pc_ref_counts=Some [child,3]
-     && match !requested_counts with
-        | [keys] -> List.length keys=2
-            && List.mem (W.Array [W.kw "block-ref-count";W.Uuid target]) keys
-            && List.mem (W.Array [W.kw "block-ref-count";W.Uuid child]) keys
-        | _ -> false);
+     && !requested_counts = [[Views_wire.key_ref_counts [target;child]]]);
+  let check_embed size =
+    requested_counts := [];
+    let nested = List.init (size - 2) (fun index ->
+      Test_check.block (Printf.sprintf "00000000-0000-0000-0001-%012d" index) "") in
+    let children = Test_check.block child "Nested" :: nested in
+    let* roots = Ops.resolve_embed_ref_counts h.repo [Test_check.block ~children target "Root"] in
+    check (Printf.sprintf "An embedded tree with %d blocks respects both snapshot limits" size)
+      (List.length !requested_counts = (size + 99) / 100 &&
+       match roots with
+       | [root] -> root.Model.block_ref_count = 0 &&
+           List.length root.block_children = size - 1 &&
+           (List.hd root.block_children).block_ref_count = 3
+       | _ -> false);
+    Js.Promise.resolve ()
+  in
+  let* () = check_embed 49 in
+  let* () = check_embed 201 in
   let lookups = !parent_lookups in
   let* page = Popups_state.fetch_preview h.repo "Containing Page" in
   check "Named page previews retain their own root without looking up a block parent"

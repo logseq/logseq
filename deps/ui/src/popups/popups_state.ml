@@ -415,32 +415,10 @@ let () = Editor_state.on_edit_exit (fun _uuid ->
    uuid/name ref as sidebar_state.fetch_blocks *)
 
 let preview_ref_counts repo blocks =
-  let rec collect acc blocks =
-    List.fold_left (fun acc (block : Model.block) ->
-      let acc = match block.block_uuid with Some uuid -> uuid :: acc | None -> acc in
-      collect acc block.block_children) acc blocks
-  in
-  let uuids = List.sort_uniq String.compare (collect [] blocks) in
-  if uuids = [] then Js.Promise.resolve (Some [])
-  else
-    (let keys = List.map (fun uuid ->
-       Wire.Array [Wire.kw "block-ref-count";Wire.Uuid uuid]) uuids in
-     let* snapshot = Runtime.invoke2 "thread-api/get-render-snapshots"
-       (Wire.String repo)
-       (Wire.Map [Wire.kw "blocks",Wire.Array [];Wire.kw "children",Wire.Array [];
-                  Wire.kw "resources",Wire.Array keys]) in
-     Outliner_ops.check_loader_result snapshot;
-     let slots = match Wire.get snapshot "slots" with
-       | Some (Wire.Map slots) -> slots
-       | _ -> failwith "Invalid preview reference-count snapshot" in
-     Js.Promise.resolve (Some (List.filter_map (fun (key,slot) ->
-       let value = Wire.get slot "value" in
-       Option.iter Outliner_ops.check_loader_result value;
-       match key, value with
-       | Wire.Array [Wire.Keyword "resource";
-           Wire.Array [Wire.Keyword "block-ref-count";Wire.Uuid uuid]],
-         Some (Wire.Int n) when n > 0 -> Some (uuid,n)
-       | _ -> None) slots)))
+  (let* counts = Outliner_ops.tree_ref_counts repo blocks in
+   let positive = Hashtbl.fold (fun uuid n acc ->
+     if n > 0 then (uuid, n) :: acc else acc) counts [] in
+   Js.Promise.resolve (Some positive))
     |> Js.Promise.catch (fun error ->
       Ui_services.log_error ("preview reference counts failed",error);
       Js.Promise.resolve None)

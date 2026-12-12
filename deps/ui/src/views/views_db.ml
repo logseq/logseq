@@ -63,10 +63,6 @@ let key_page_identity name = W.Array [ W.kw "page-identity"; W.String name ]
 
 let key_ref_count uuid = W.Array [ W.kw "block-ref-count"; W.Uuid uuid ]
 
-let key_ref_counts uuids =
-  W.Array
-    [ W.kw "block-ref-counts"; W.Array (List.map (fun uuid -> W.Uuid uuid) uuids) ]
-
 let key_ref_pages_count uuid =
   W.Array [ W.kw "linked-ref-pages-count"; W.Uuid uuid ]
 

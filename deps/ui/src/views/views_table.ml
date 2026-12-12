@@ -2619,7 +2619,8 @@ let result_body ?list_row_prefix inst (s : V.vstate) : t =
       (text ~value:(I.t label) ~foreground:"hsl(var(--muted-foreground))" [] :: extra) in
   match s.V.view_error with
   | Some error -> error_el ~title:(I.t "view/error") ~content:error
-  | None when empty && s.V.loading -> status "ui/loading" []
+  | None when empty && s.V.loading ->
+      if ref_view inst then Logseq_el.nothing else status "ui/loading" []
   | None when empty && s.V.filters <> [] ->
       status "view/no-matching-rows"
         [Ui_components.button ~variant:`outline ~size:`sm

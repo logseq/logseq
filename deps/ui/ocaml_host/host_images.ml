@@ -16,11 +16,11 @@ type playback =
   }
 
 type decoded =
-  | Still of Lui_scene.image
+  | Still of Lui_scene.image * (int * int)
   | Animated of playback
   | Deferred_preview of Lui_scene.image * string
-type owner={url:string;scope:Signal.scope;entry:decoded Resource.entry}
-type t={cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
+type owner={url:string;max_edge:int;scope:Signal.scope;entry:decoded Resource.entry}
+type t={pixel_scale:(unit -> float) option;cache:decoded Resource.t;owners:(int,owner) Hashtbl.t;
   pending:(int,string) Hashtbl.t;visible:int -> bool;
   playing:(int,playback) Hashtbl.t;executor:Resource.executor;
   defer_webp:bool;previews:(int,string) Hashtbl.t;
@@ -60,6 +60,7 @@ let animation_executor = lazy (
     Condition.signal ready))
 
 let animation_slots = Semaphore.Counting.make 4
+let still_image_slots = Semaphore.Counting.make 2
 
 let decode_animation f =
   Semaphore.Counting.acquire animation_slots;
@@ -70,7 +71,7 @@ let stop playback =
   playback.deadline <- None;
   Host_image.finish_animation playback.decoder
 
-let create ?executor ?(source=fun _store _id url -> source_of_url url) ?(visible=fun _ -> true)
+let create ?pixel_scale ?executor ?(source=fun _store _id url -> source_of_url url) ?(visible=fun _ -> true)
     ?(defer_webp=false) ~on_change () =
   let publish=ref (fun () -> invalid_arg "Image cache is not initialized") in
   let load_executor = Option.value executor ~default:Resource.executor_domain in
@@ -92,7 +93,7 @@ let create ?executor ?(source=fun _store _id url -> source_of_url url) ?(visible
   in
   let cache=Resource.create ~executor:load ~retire () in
   publish:=(fun () -> ignore (Resource.drain cache));
-  {cache;owners=Hashtbl.create 16;pending=Hashtbl.create 8;visible;playing;executor;
+  {pixel_scale;cache;owners=Hashtbl.create 16;pending=Hashtbl.create 8;visible;playing;executor;
    defer_webp;previews;source;on_change;disposed=false}
 
 let detach retired id owner =
@@ -133,7 +134,7 @@ let decode_first_frame task (decoder, (info : Host_image.animation_info)) =
       let image = Lui_scene.new_image ~w:info.width ~h:info.height frame.pixels in
       if info.frames = 1 then begin
         Host_image.close_animation decoder;
-        Ok (Still image)
+        Ok (Still (image, (info.width, info.height)))
       end else
         Ok (Animated
           { decoder; image; frames = info.frames; plays = info.plays; index = 0
@@ -142,8 +143,16 @@ let decode_first_frame task (decoder, (info : Host_image.animation_info)) =
       Host_image.close_animation decoder;
       match cancelled_or_failed with Ok _ -> Error "cancelled" | Error message -> Error message
 
-let decode ~defer_webp task encoded =
-  let still () = Result.map (fun image -> Still image) (Host_image.decode encoded) in
+let decode ~max_edge ~defer_webp task encoded =
+  let still () =
+    (* A scroll can reveal several full-resolution images in one frame.
+       Limit in-flight pixel buffers and skip queued images once their
+       last owner has scrolled away. *)
+    Semaphore.Counting.acquire still_image_slots;
+    Fun.protect ~finally:(fun () -> Semaphore.Counting.release still_image_slots) (fun () ->
+      if Resource.task_cancelled task then Error "cancelled"
+      else Result.map (fun (image, size) -> Still (image, size))
+        (Host_image.decode_sized ~max_edge encoded)) in
   if Resource.task_cancelled task then Error "cancelled"
   else if Host_image.animated_webp encoded then
     decode_animation (fun () ->
@@ -173,14 +182,24 @@ let sync_node t retired store id =
     then Lui_store.string_prop store id "url"
     else None
   in
+  (* Only resize fixed-size lazy thumbnails. The lightbox and export
+     resolve independent full-resolution resources for the same URL. *)
+  let lazy_image = url <> None && Lui_store.string_prop store id "loading" = Some "lazy" in
+  let max_edge =
+    match t.pixel_scale with
+    | Some scale when lazy_image && Host_platform.is_macos ->
+        (match Lui_store.int_prop store id "width", Lui_store.int_prop store id "height" with
+         | Some w, Some h when w > 0 && h > 0 && Lui_store.prop store id "source-width" = None ->
+             int_of_float (ceil (float (max w h) *. scale ()))
+         | _ -> 0)
+    | _ -> 0 in
   match url, Hashtbl.find_opt t.owners id with
-  | Some url, Some owner when owner.url = url -> ()
+  | Some url, Some owner when owner.url = url && owner.max_edge = max_edge -> ()
   | url, _ ->
       release t retired id;
       Option.iter
         (fun url ->
-          if Lui_store.string_prop store id "loading" = Some "lazy"
-             && not (t.visible id)
+          if lazy_image && not (t.visible id)
           then Hashtbl.replace t.pending id url
           else begin
             Hashtbl.remove t.pending id;
@@ -189,13 +208,13 @@ let sync_node t retired store id =
             let load task =
               match Loaders.bytes_of_source task source with
               | Error _ as error -> error
-              | Ok encoded -> decode ~defer_webp:t.defer_webp task encoded
+              | Ok encoded -> decode ~max_edge ~defer_webp:t.defer_webp task encoded
             in
             let entry =
               Resource.request t.cache ~scope ~load
-                (Loaders.key_of_source ~kind:"img" source)
+                (Loaders.key_of_source ~kind:("img:" ^ string_of_int max_edge) source)
             in
-            Hashtbl.add t.owners id { url; scope; entry };
+            Hashtbl.add t.owners id { url; max_edge; scope; entry };
             Resource.watch ~scope entry (fun entry ->
               match Resource.state entry with
               | Loading -> ()
@@ -228,8 +247,8 @@ let sync_batch t store batch =
       | CreateExtension (id, _, _) ->
           dropped := true;
           release t retired id
-      | SetProp (id, (UrlValue | ImageIdValue | LoadingValue), _)
-      | RemoveProp (id, (UrlValue | ImageIdValue | LoadingValue)) ->
+      | SetProp (id, (UrlValue | ImageIdValue | LoadingValue | WidthValue | HeightValue | SourceWidth), _)
+      | RemoveProp (id, (UrlValue | ImageIdValue | LoadingValue | WidthValue | HeightValue | SourceWidth)) ->
           Hashtbl.replace dirty id ()
       | _ -> ())
     batch.Lui_protocol.ops;
@@ -272,9 +291,17 @@ let refresh_math t store =
 
 let image_of t id = match Hashtbl.find_opt t.owners id with
   | Some owner -> (match Resource.state owner.entry with
-      | Ready (Still image | Deferred_preview (image, _)) -> Some image
+      | Ready (Still (image, _) | Deferred_preview (image, _)) -> Some image
       | Ready (Animated p) -> Some p.image
       | _ -> None)
+  | None -> None
+
+let natural_size t id =
+  match Hashtbl.find_opt t.owners id with
+  | Some owner ->
+      (match Resource.state owner.entry with
+       | Ready (Still (_, size)) -> Some size
+       | _ -> Option.map (fun image -> image.Lui_scene.iw, image.ih) (image_of t id))
   | None -> None
 
 let resolve_export_image t image =

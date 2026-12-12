@@ -1179,7 +1179,10 @@ let pv_track st (el : Ui_services.el) =
     pv_cancel_hide ())
   else
     match el.Ui_services.closest ".preview-ref-link" with
-    | Some wrap -> (
+    | Some wrap when
+        not (List.exists (fun selector -> Option.is_some (wrap.Ui_services.closest selector))
+          [ ".property-value-container"; ".property-value-inner"; ".property-value-title"
+          ; ".property-value" ]) -> (
         pv_cancel_hide ();
         match !pv_pending with
         | Some p when Properties_state.same_el p wrap -> ()
@@ -1190,7 +1193,7 @@ let pv_track st (el : Ui_services.el) =
               Some
                 (Ui_services.timers_timeout
                    (fun () -> pv_open st wrap) 1000))
-    | None -> (
+    | Some _ | None -> (
         pv_cancel_show ();
         match (S.get st).S.pv, !pv_hide_id with
         | Some _, None ->

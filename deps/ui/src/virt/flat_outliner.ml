@@ -115,22 +115,10 @@ let flush_ref_count_group repo requests =
           true))
       requests
   in
-  let rec chunks acc xs =
-    match xs with
-    | [] -> List.rev acc
-    | _ ->
-        let rec take n taken rest =
-          match n, rest with
-          | 0, _ | _, [] -> (List.rev taken, rest)
-          | _, x :: rest' -> take (n - 1) (x :: taken) rest'
-        in
-        let chunk, rest = take 100 [] xs in
-        chunks (chunk :: acc) rest
-  in
   List.iter
     (fun chunk ->
       let uuids = List.map (fun request -> request.request_uuid) chunk in
-      let batch_key = Views_db.key_ref_counts uuids in
+      let batch_key = Views_wire.key_ref_counts uuids in
       let in_chunk = Hashtbl.create (List.length chunk) in
       List.iter (fun request -> Hashtbl.add in_chunk request.request_uuid ()) chunk;
       Views_db.snapshots ~repo [ batch_key ] ~f:(fun snapshot ->
@@ -149,7 +137,7 @@ let flush_ref_count_group repo requests =
             if Hashtbl.mem in_chunk request.request_uuid then
               request.request_callback (Hashtbl.find_opt counts request.request_uuid))
           requests))
-    (chunks [] unique_requests)
+    (Views_wire.ref_count_batches unique_requests)
 
 let flush_ref_count_requests () =
   ref_count_flush_scheduled := false;

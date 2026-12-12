@@ -26,6 +26,18 @@ let ref_id v =
   | W.Map _ -> W.map_get_int v "db/id"
   | _ -> None
 
+(* Each block-ref-counts resource accepts at most 100 UUIDs. A tree can
+   exceed both that limit and the 25-resource limit of a snapshot. *)
+let ref_count_batches items =
+  let rec loop acc = function
+    | [] -> List.rev acc
+    | rest -> loop (List.take 100 rest :: acc) (List.drop 100 rest)
+  in
+  loop [] items
+
+let key_ref_counts uuids =
+  W.Array [ W.kw "block-ref-counts"; W.Array (List.map (fun uuid -> W.Uuid uuid) uuids) ]
+
 (* snapshot: {basis-rev, slots:{key->val}, groups} where slots key is
    [:resource <rk>] and val is {watch, value} *)
 let snapshot_slot_value snap rk =

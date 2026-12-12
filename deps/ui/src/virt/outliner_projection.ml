@@ -360,8 +360,8 @@ let splice_root previous ~children_of old_section section =
 
 (* Fold the bounded overlay into a new index without regenerating the
    projected rows or mutating an earlier snapshot. *)
-let compact_index base_index index_changes =
-  if Key_map.cardinal index_changes < 64 then base_index, index_changes
+let compact_index ?(threshold = 64) base_index index_changes =
+  if Key_map.cardinal index_changes < threshold then base_index, index_changes
   else
     let index = Hashtbl.copy base_index in
     Key_map.iter (fun key -> function
@@ -369,8 +369,9 @@ let compact_index base_index index_changes =
       | None -> Hashtbl.remove index key) index_changes;
     index, Key_map.empty
 
-let reuse_root_splice previous ~children_of sections =
+let reuse_sections previous ~expanded ~children_of sections =
   let same_unchanged old fresh = same_section old.section fresh && old.section.page == fresh.page in
+  let update index entry = Key_map.add (key entry.row) (Some entry) index in
   let rec unchanged old fresh = match old, fresh with
     | [], [] -> true
     | prior :: rest, section :: next -> same_unchanged prior section && unchanged rest next
@@ -378,6 +379,24 @@ let reuse_root_splice previous ~children_of sections =
   let rec find kept old fresh = match old, fresh with
     | prior :: rest, section :: next when same_unchanged prior section ->
         find (prior :: kept) rest next
+    | [prior], section :: (_ :: _ as appended)
+      when prior.section.is_last && not section.is_last
+           && prior.section.page == section.page
+           && same_section {prior.section with is_last=false} section ->
+        (* Pagination changes the old footer and adds new sections. Keep
+           the measured body chunks for every journal already loaded. *)
+        let added = create_full ~expanded ~children_of appended in
+        let heading = Header section and footer = Footer section in
+        let index = update (update previous.index_changes {row=heading; chunk=None})
+          {row=footer; chunk=None} in
+        let index = Hashtbl.fold (fun id entry index ->
+          if contains previous id then invalid_arg ("Duplicate projected occurrence: " ^ id);
+          Key_map.add id (Some entry) index) added.base_index index in
+        let threshold = max 64 (Hashtbl.length previous.base_index / 4) in
+        let base_index, index_changes = compact_index ~threshold previous.base_index index in
+        Some (make (List.rev_append kept ({prior with section; heading; footer} :: added.sections))
+          (previous.row_count + added.row_count) base_index index_changes
+          (previous.embedded_sources @ added.embedded_sources))
     | prior :: rest, section :: next when same_section prior.section section && unchanged rest next ->
         Option.map (fun (body, removed, slots, count_change) ->
           let heading = Header section and footer = Footer section in
@@ -386,7 +405,6 @@ let reuse_root_splice previous ~children_of sections =
                 Key_map.add id None previous.index_changes
             | Some id -> Key_map.remove id previous.index_changes
             | None -> previous.index_changes in
-          let update index entry = Key_map.add (key entry.row) (Some entry) index in
           let index_changes = List.fold_left update index_changes slots
             |> fun index -> update (update index {row=heading; chunk=None}) {row=footer; chunk=None} in
           let base_index, index_changes = compact_index previous.base_index index_changes in
@@ -402,7 +420,7 @@ let reuse_root_splice previous ~children_of sections =
    previous projection. The viewport checks its collapse signal. *)
 let create ?previous ?(reuse_roots = false) ~expanded ~children_of sections =
   let reused = if reuse_roots then
-      Option.bind previous (fun previous -> reuse_root_splice previous ~children_of sections)
+      Option.bind previous (fun previous -> reuse_sections previous ~expanded ~children_of sections)
     else None in
   match reused with
   | Some projection -> projection

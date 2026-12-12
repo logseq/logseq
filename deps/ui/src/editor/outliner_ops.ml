@@ -475,33 +475,46 @@ exception Worker_load_error of Wire.t
 let check_loader_result value =
   if Rtc_error.is_error value then raise (Worker_load_error value)
 
-(* Fetch the linked entity's blocks for every :block/link (embed) block in
-   a decoded tree and attach them as block_embed_children. Recurses into
-   fetched trees; [ancestors] is the chain of linked db ids guarding
-   self-embed loops, [collapsed] accumulates :block/collapsed? flags from
-   the embed wires (Decode drops the flag). *)
-let resolve_embed_ref_counts repo blocks =
+let tree_ref_counts repo blocks =
   let rec collect acc blocks = List.fold_left (fun acc (b : Model.block) ->
     collect (match b.block_uuid with Some uuid -> uuid :: acc | None -> acc)
       b.block_children) acc blocks in
   let uuids = List.sort_uniq String.compare (collect [] blocks) in
-  let keys = List.map (fun uuid -> Wire.Array [Wire.kw "block-ref-count"; Wire.Uuid uuid]) uuids in
-  let* snapshot = Runtime.invoke2 "thread-api/get-render-snapshots" (Wire.String repo)
-      (Wire.Map [Wire.kw "blocks", Wire.Array []; Wire.kw "children", Wire.Array [];
-        Wire.kw "resources", Wire.Array keys]) in
-  check_loader_result snapshot;
   let counts = Hashtbl.create (List.length uuids) in
-  List.iter2 (fun uuid key ->
-    match Views_wire.snapshot_slot_value snapshot key with
-    | Some (Wire.Int count) when count >= 0 -> Hashtbl.add counts uuid count
-    | Some value -> check_loader_result value; failwith "Invalid block reference count"
-    | None -> failwith "Missing block reference count") uuids keys;
+  let rec fetch = function
+    | [] -> Js.Promise.resolve counts
+    | batch :: rest ->
+        let key = Views_wire.key_ref_counts batch in
+        let* snapshot = Runtime.invoke2 "thread-api/get-render-snapshots" (Wire.String repo)
+            (Wire.Map [Wire.kw "blocks", Wire.Array []; Wire.kw "children", Wire.Array [];
+              Wire.kw "resources", Wire.Array [key]]) in
+        check_loader_result snapshot;
+        (match Views_wire.snapshot_slot_value snapshot key with
+         | Some (Wire.Map pairs) ->
+             List.iter (function
+               | Wire.Uuid uuid, Wire.Int n when n >= 0 -> Hashtbl.replace counts uuid n
+               | _ -> failwith "Invalid block reference count") pairs;
+             if not (List.for_all (Hashtbl.mem counts) batch) then
+               failwith "Missing block reference count"
+         | Some value -> check_loader_result value; failwith "Invalid block reference counts"
+         | None -> failwith "Missing block reference counts");
+        fetch rest
+  in
+  fetch (Views_wire.ref_count_batches uuids)
+
+let resolve_embed_ref_counts repo blocks =
+  let* counts = tree_ref_counts repo blocks in
   let rec apply blocks = List.map (fun (b : Model.block) ->
     {b with Model.block_ref_count = (match b.block_uuid with
        | Some uuid -> Hashtbl.find counts uuid | None -> b.block_ref_count);
       block_children = apply b.block_children}) blocks in
   Js.Promise.resolve (apply blocks)
 
+(* Fetch the linked entity's blocks for every :block/link (embed) block in
+   a decoded tree and attach them as block_embed_children. Recurses into
+   fetched trees; [ancestors] is the chain of linked db ids guarding
+   self-embed loops, [collapsed] accumulates :block/collapsed? flags from
+   the embed wires (Decode drops the flag). *)
 let rec fill_embed_children ?(current = fun () -> true) repo ancestors collapsed
     (blocks : Model.block list) : Model.block list Js.Promise.t =
   (* siblings fetch their children/embed trees in parallel —

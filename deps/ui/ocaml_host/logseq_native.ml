@@ -219,7 +219,8 @@ module Host_media = struct
     in
     state.audio_output_check <- Some (Scheduled (Host.set_timeout check 1000))
 
-  let close_state state =
+  let close_state id state =
+    if state.is_video then Host_video.release id;
     cancel_audio_output_check state;
     close_handle state.handle;
     Option.iter (fun player -> try Lui_media.unload player with _ -> ()) state.audio_player;
@@ -421,7 +422,7 @@ module Host_media = struct
       state.last_seen <- now;
       state
     | previous ->
-      Option.iter close_state previous;
+      Option.iter (close_state id) previous;
       let state = {
         source; is_video; http_video; handle = -3; audio_player = None; video_player = None;
         image = None; generation = 0;
@@ -436,15 +437,18 @@ module Host_media = struct
         open_state id state;
       state
 
-  let sweep store =
+  let sweep store ~visible ~fullscreen =
     Hashtbl.filter_map_inplace
       (fun id state ->
       if not (Lui_store.mem store id) || media_src store id <> state.source
          || (state.is_video && local_video_active store id)
+         || (Host_platform.is_macos && state.is_video && not state.playing
+             && not fullscreen && not (visible id)
+             && not (Option.exists (fun drag -> drag.state == state) !scrubbing))
          || (state.http_video && (not (http_video_active store id)
                                   || not (Lui_focus.chain_visible store id))) then begin
           media_log "media close detached id=%d src=%s" id state.source;
-          close_state state;
+          close_state id state;
           None
         end else Some state)
       states
@@ -481,13 +485,13 @@ module Host_media = struct
       states false
 
   let close_http_videos () =
-    Hashtbl.iter (fun _ state -> if state.http_video then close_state state) states
+    Hashtbl.iter (fun id state -> if state.http_video then close_state id state) states
 
   let active_ids ~visible =
     let now = Unix.gettimeofday () in
     Hashtbl.fold
       (fun id state acc ->
-        if state_active now state && (not state.http_video || visible id) then id :: acc
+        if state_active now state && (state.playing || not state.http_video || visible id) then id :: acc
         else acc)
       states []
 
@@ -642,7 +646,7 @@ module Host_media = struct
       else fit_rect image.iw image.ih frame
     | None -> fit_rect image.iw image.ih frame
 
-  let refresh_state id state =
+  let refresh_player id state =
     match state.audio_player, state.video_player with
     | Some player, None ->
       (try
@@ -732,6 +736,10 @@ module Host_media = struct
             end
           with _ -> ()
       end
+
+  let refresh_state id state =
+    refresh_player id state;
+    if state.is_video && not state.playing then Host_video.release id
 
   let show_media_error state =
     (state.handle = -1 && (Sys.win32 || local_macos_source state.source || local_linux_video state))
@@ -847,6 +855,9 @@ module Host_media = struct
       | None -> []
     else if video_uses_webview store id source then
       Host_webviews.paint_video webviews source ctx store node frame
+    else if Host_platform.is_macos && not (Host_webviews.passive_painting webviews)
+            && rect_empty (rect_intersect (webviews.env.clip_of id frame) ctx.viewport)
+    then []
     else paint ~measure true ctx store node frame
 
   let paint_audio ~measure webviews ctx store node frame =
@@ -890,7 +901,7 @@ module Host_media = struct
        if state.handle >= 0 then media_seek_ratio state.handle ratio);
     state.refresh_until <- Unix.gettimeofday () +. 3.
 
-  let set_playing state playing =
+  let set_backend_playing state playing =
     match state.audio_player, state.video_player with
      | Some player, None ->
        if playing then Lui_media.play player else Lui_media.pause player;
@@ -903,6 +914,18 @@ module Host_media = struct
          media_set_playing state.handle playing;
          state.playing <- media_playing state.handle
        end
+
+  let sync_video id state =
+    if state.is_video then
+      if state.playing then
+        Host_video.claim id (fun () ->
+          set_backend_playing state false;
+          state.refresh_until <- Unix.gettimeofday () +. 2.)
+      else Host_video.release id
+
+  let set_playing id state playing =
+    set_backend_playing state playing;
+    sync_video id state
 
   let check_audio_output state =
     let position, duration = media_position state.handle in
@@ -927,8 +950,46 @@ module Host_media = struct
            || cleartext_macos_audio ~is_video:state.is_video state.source)
        && missing_audio_output ()
     then check_audio_output state;
-    set_playing state playing;
+    set_playing id state playing;
     state.refresh_until <- Unix.gettimeofday () +. 2.
+
+  (* Reuse the existing decoder. The retained row is pinned while its
+     picture is drawn above the scrolled body. *)
+  let floating = ref None
+  let corner_ops ~visible ~occluded ~fullscreen frame =
+    let previous = !floating in
+    floating := None;
+    match Host_video.owner () with
+    | Some id when not fullscreen && not (visible id) ->
+      (match Hashtbl.find_opt states id with
+       | Some state when state.playing ->
+         refresh_state id state;
+         (match state.image with
+          | Some image when state.playing && not (occluded id frame) ->
+            if previous = None then
+              media_log "video floating id=%d pos=%d frame=%.0f,%.0f %.0fx%.0f"
+                id state.position_ms frame.x frame.y frame.w frame.h;
+            floating := Some (id, state, frame);
+            [ solid_fill (color 0 0 0 255) frame 1.
+            ; image_op image (picture_rect state frame image) ]
+          | _ -> [])
+       | _ -> [])
+    | _ -> []
+
+  let corner_pressed = ref false
+  let corner_input ~scale input =
+    let open Lui_window.Input in
+    match input, !floating with
+    | Button_down (x, y, Left, _, _), Some (id, state, frame)
+      when Host_video.owns id && inside frame (x *. scale) (y *. scale) ->
+        corner_pressed := true;
+        set_playing id state false;
+        floating := None;
+        true
+    | Button_up (_, _, Left, _), _ when !corner_pressed ->
+        corner_pressed := false;
+        true
+    | _ -> false
 
   let keyboard_control id action =
     match Hashtbl.find_opt states id with
@@ -1023,8 +1084,9 @@ module Host_media = struct
       if remote_macos_media state && state.handle >= 0 then begin
         (* The release seek may still be pending at the previous end position. *)
         http_media_resume state.handle;
-        state.playing <- media_playing state.handle
-      end else set_playing state true
+        state.playing <- media_playing state.handle;
+        sync_video drag.id state
+      end else set_playing drag.id state true
 
   let take_picture_click () =
     let click = !pending_picture_click in
@@ -1211,7 +1273,7 @@ module Host_media = struct
               if Host_platform.is_macos then begin
                 refresh_state id state;
                 let resume = state.playing in
-                if resume then set_playing state false;
+                if resume then set_playing id state false;
                 scrubbing := Some { id; surface; state; resume; ratio }
               end;
               seek state ratio;
@@ -1843,6 +1905,7 @@ let () =
   in
   let frame_vsync = vsync && not use_software_gl_fallback in
   Daemon_client.boot_mark "renderer ready";
+  let paint_video_corner = ref (fun () -> []) in
   let paint_metrics = ref (fun (_ : Lui_scene.t) -> []) in
   let renderer_cell = ref renderer and gl_live_cell = ref gl_live in
   let cpu_presenter_cell = ref cpu_presenter and gctx_cell = ref gctx in
@@ -1886,14 +1949,15 @@ let () =
                         Host_requests.editor_caret_ops ~color
                       else []
                     in
+                    let video = !paint_video_corner () in
                     let key =
-                      (s.Lui_scene.width, s.Lui_scene.height, !overlay_viewport (),
+                      (video <> [], s.Lui_scene.width, s.Lui_scene.height, !overlay_viewport (),
                        metrics.panel_open, overlay_generation (),
                        !Theme_vars.generation, caret)
                     in
                     (match !cached_overlay with
                      | Some (body_ops, body_glyphs, previous, ops, glyphs, width)
-                       when body_ops == retained_ops && body_glyphs == retained_glyphs
+                       when video = [] && body_ops == retained_ops && body_glyphs == retained_glyphs
                             && previous = key ->
                          s.Lui_scene.ops <- ops;
                          s.Lui_scene.glyphs <- glyphs;
@@ -1928,7 +1992,7 @@ let () =
                                cached_theme_below := Some (theme_key, ops);
                                ops
                          in
-                         s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ !paint_metrics s;
+                         s.Lui_scene.ops <- below @ s.Lui_scene.ops @ caret @ video @ !paint_metrics s;
                          if overlay_has_glyphs then Host_interaction.seal_overlay s;
                          Lui_scene.touch s;
                          cached_overlay := Some
@@ -1939,6 +2003,8 @@ let () =
   let host_cell = ref None in
   let host_req_repaint = ref false in
   let image_visible = ref (fun _ -> false) in
+  let resume_media = ref None in
+  let resume_embeds = ref None in
   let images_cell = ref None in
   let plugin_image_source store id url =
     let plugin_private =
@@ -1959,15 +2025,16 @@ let () =
           }
     | None -> Host_images.source_of_url url
   in
-  let images=Host_images.create ~source:plugin_image_source ~visible:(fun id -> !image_visible id) ~on_change:(fun id ->
+  let images = Host_images.create ~source:plugin_image_source ~pixel_scale:(fun () -> !scale_cell)
+    ~visible:(fun id -> !resume_media = None && !image_visible id) ~on_change:(fun id ->
     (match !images_cell with
      | Some images -> (
-       match Host_images.image_of images id with
-       | Some image ->
+       match Host_images.natural_size images id with
+       | Some (width, height) ->
          let url = Option.value (Host_images.owner_url images id) ~default:"" in
          Native_embed.platform_event
            (Printf.sprintf "node-natural-size\n{\"nodeId\":%d,\"width\":%d,\"height\":%d,\"url\":%s}"
-              id image.Lui_scene.iw image.Lui_scene.ih (Yojson.Safe.to_string (`String url)))
+              id width height (Yojson.Safe.to_string (`String url)))
        | None -> ())
      | None -> ());
     let host=Option.get !host_cell in
@@ -2122,12 +2189,17 @@ let () =
     lazy (Lui_webview.host_of_sdl_window (Sdl.unsafe_ptr_of_window !win))
   in
   let webview_zoom_shortcut = ref ignore in
+  let video_corner () =
+    Host_video.corner ~width:(float !win_w *. !scale_cell)
+      ~height:(float !win_h *. !scale_cell) ~scale:!scale_cell in
   let webviews =
     Host_webviews.create
       { Host_webviews.host_window = (fun () -> Lazy.force webview_host_window)
       ; on_zoom_shortcut = (fun shortcut -> !webview_zoom_shortcut shortcut)
       ; backing_scale = (fun () -> !backing_scale)
       ; clip_of = clip_scroll_frame
+      ; defer_embed = (fun () -> Option.is_some !resume_embeds)
+      ; corner = video_corner
       ; occluded = webview_occluded }
   in
   Render_libs.youtube_seek_hook := Host_webviews.seek_youtube webviews;
@@ -2826,6 +2898,10 @@ let () =
     | _ -> None
   in
   let visible_in_viewport id = Option.is_some (visible_rect_in_viewport id) in
+  paint_video_corner := (fun () ->
+    if Host_video.owner () = None && !Host_media.floating = None then []
+    else Host_media.corner_ops ~visible:visible_in_viewport ~occluded:webview_occluded
+      ~fullscreen:(Option.is_some (Host_media.presentation_surface store)) (video_corner ()));
   overlay_viewport := (fun () -> (!win_w, !win_h, !scale_cell));
   (* Content-space visible range for virtual-list nodes. Rects are
      published after this callback on the sync that creates the list,
@@ -3503,7 +3579,10 @@ let () =
       | _ -> Ui.handle ~on_component_input ui store rects input
   in
   let handle_input input =
-    match handle_scrollbar_input input with
+    if Host_media.corner_input ~scale:!scale_cell input then begin
+      host_req_repaint := true;
+      []
+    end else match handle_scrollbar_input input with
     | Some actions -> actions
     | None -> handle_input_without_scrollbar input
   in
@@ -3528,6 +3607,7 @@ let () =
       Option.iter pin (Lui_store.parent store id)
     end in
     pin (Ui.focused ui); pin (Ui.pressed ui); pin (Ui.open_menu ui);
+    Option.iter pin (Host_video.owner ());
     pinned
   in
   let fire_viewport_events ~pinned =
@@ -7146,8 +7226,8 @@ let () =
       scale = (fun () -> !scale_cell);
       measure = (fun id s -> Text_engine.measure_text text_engine id s);
       image_size_of = (fun id ->
-        match Host_images.image_of images id, Host_images.owner_url images id with
-        | Some image, Some url -> Some (image.Lui_scene.iw, image.Lui_scene.ih, url)
+        match Host_images.natural_size images id, Host_images.owner_url images id with
+        | Some (w, h), Some url -> Some (w, h, url)
         | _ -> None);
       text_layout = (fun id s -> Text_engine.text_layout text_engine id (shifted_rect id) s);
       text_flow = (fun id -> Text_engine.flow_surface text_engine id (shifted_rect id));
@@ -7359,6 +7439,7 @@ let () =
   let idle_paint_trimmed = ref false in
   let last_idle_heap_check = ref (Float.neg_infinity, false) in
   let heap_growth_limit = 8 * 1024 * 1024 / (Sys.word_size / 8) in
+  let idle_heap_pressure = 64 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
   let last_metrics_export = ref (perf_s ()) in
   let previous_loop = ref None in
@@ -7383,6 +7464,13 @@ let () =
               (Hashtbl.find_opt painted_scroll_offsets id)
           in
           if previous <> current then begin
+            (* A large jump can cross an entire image between paints. Keep
+               its measured slot, but only start new lazy loads once the
+               viewport settles. Already decoded images remain visible. *)
+            if snd current <> snd previous then
+              resume_embeds := Some (perf_s () +. 0.080);
+            if abs_float (snd current -. snd previous) > (engine_rect id).h *. 0.25 then
+              resume_media := Some (perf_s () +. 0.080);
             Lui_host.note_paint host id;
             Lui_store.iter_preorder ~root:id store (fun child ->
               if child <> id then Lui_host.note_moved host child)
@@ -7439,7 +7527,7 @@ let () =
      | Some nodes -> emit_window_request nodes None
      | None -> window_geometry := None);
     Host_requests.flush_pending_scroll_tops ();
-    Host_images.sync_visible images store;
+    if !resume_media = None then Host_images.sync_visible images store;
     let pinned = Hashtbl.mem (viewport_pins ()) in
     fire_viewport_events ~pinned;
     let reveal_actions = ref [] in
@@ -7663,7 +7751,7 @@ let () =
       Native_window.remove_accessibility (Lui_ax.view bridge)) ax_bridge;
     Option.iter Lui_ax_windows.detach ax_window;
     finish_diagnostics ()) (fun () ->
-  while not !quit do
+  let run_frame () =
     (match !live_resize_error with
      | Some exn -> raise exn
      | None -> ());
@@ -7972,9 +8060,9 @@ let () =
       host_req_repaint := true
     end;
     Host_media.activate_local_video_fallbacks store;
-    Host_media.sweep store;
-    let media_ids = Host_media.active_ids ~visible:visible_in_viewport in
     let video_surface = Host_media.presentation_surface store in
+    Host_media.sweep store ~visible:visible_in_viewport ~fullscreen:(Option.is_some video_surface);
+    let media_ids = Host_media.active_ids ~visible:visible_in_viewport in
     let target = Option.bind video_surface (Host_media.presentation_target store) in
     (match video_surface, target with
      | Some _, Some _ when not (window_is_fullscreen () || !video_owns_window_fullscreen) ->
@@ -8021,9 +8109,25 @@ let () =
       end else false in
     let can_present = Native_window.presentable (Sdl.get_window_id !win) in
     let image_dirty = ref false in
-    let image_deadline = Host_images.tick images ~now:(perf_s ())
+    let image_now = perf_s () in
+    let lazy_deadline = match !resume_media with
+      | None -> infinity
+      | Some deadline when image_now < deadline -> deadline
+      | Some _ ->
+          resume_media := None;
+          Host_images.sync_visible images store;
+          infinity in
+    let lazy_deadline = match !resume_embeds with
+      | None -> lazy_deadline
+      | Some deadline when image_now < deadline -> Float.min deadline lazy_deadline
+      | Some _ ->
+          resume_embeds := None;
+          if Host_webviews.count webviews > 0 then host_req_repaint := true;
+          lazy_deadline in
+    let image_deadline = Host_images.tick images ~now:image_now
       ~visible:(fun id -> can_present && visible_in_viewport id)
       ~on_frame:(fun id -> Lui_host.note_paint host id; image_dirty := true) in
+    let image_deadline = Float.min image_deadline lazy_deadline in
     (* Exercise the real embedded app, its layout, and every viewport pixel
        while occluded. Visibility exports remain truthful; this diagnostic
        does not establish visible presentation FPS or input acceptance. *)
@@ -8176,18 +8280,20 @@ let () =
            visible so an idle accessibility action can present its update. *)
         if not can_present then Option.iter Lui_metal.trim metal;
         let idle_for = now -. !last_busy in
-        if idle_for >= 10. then begin
+        if idle_for >= 5. then begin
           let editing = Option.is_some !caret_last_key in
-          if not editing then Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
+          if not editing && idle_for >= 10. then Option.iter Lui_raster.Tile_renderer.trim cocoa_tiles;
           (* Reclaim the heap between blinks. Keep the editor's paint caches
              warm until the first idle period without an active caret. *)
           let idle_state = !last_busy, editing in
           let first_compaction = !last_compacted_heap_words = 0
             || (not editing && not !idle_paint_trimmed) in
-          if use_cocoa && !last_idle_heap_check <> idle_state
-             && idle_for >= (if first_compaction then 15. else 20.) then begin
+          let heap_words = (Gc.quick_stat ()).heap_words in
+          let idle_delay =
+            if not editing && heap_words >= idle_heap_pressure then 5.
+            else if first_compaction then 15. else 20. in
+          if use_cocoa && !last_idle_heap_check <> idle_state && idle_for >= idle_delay then begin
             last_idle_heap_check := idle_state;
-            let heap_words = (Gc.quick_stat ()).heap_words in
             if (first_compaction || heap_words - !last_compacted_heap_words >= heap_growth_limit)
                && Native_embed.with_entry_lock (fun () ->
                   let ready = Option.exists (fun app ->
@@ -8263,7 +8369,10 @@ let () =
         end
     | None when not dirty -> Sdl.delay 1
     | None -> ()
-
+  in
+  while not !quit do
+    if Host_platform.is_macos then Native_window.with_autorelease_pool run_frame
+    else run_frame ()
   done);
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;

@@ -173,6 +173,12 @@ let body_el ?(equal=body_eq) inst : t =
     ; reactive ~equal (Views_table.result_el inst) (sig_of inst)
     ]
 
+let reference_section_visible (s : V.vstate) =
+  Wr.row_count s.V.data > 0 || s.V.items_count > 0
+  || (s.V.data <> Wr.VEmpty && s.V.view_error = None
+      && (s.V.filters <> [] || s.V.input <> ""
+          || s.V.ref_includes <> [] || s.V.ref_excludes <> []))
+
 (* cljs views.cljs view: view container > div > .flex.flex-col.gap-2 >
    .flex.flex-col.gap-2.grid > foldable(key="view") with the whole body
    inside ls-foldable-content *)
@@ -198,30 +204,9 @@ let view_el inst : t =
           ~title:(Views_head.render_head inst)
           ~body:(body_el ~equal inst) ]
   in
-  (* An empty linked-refs result (page with no mentions) unmounts the
-     section once the snapshot has settled. While it is loading, or
-     the wire count is still unknown (VEmpty), the head stays so the
-     first rows are not gated on block-ref-count. *)
-  Lui_elements.custom (fun ctx parent ->
-    if inst.V.kind <> V.KLinkedRefs then Lui_elements.mount ctx ?parent inner
-    else
-      let show =
-        D.own ctx
-          (Signal.map
-             (fun (s : V.vstate) ->
-               let settled_empty =
-                 (not s.V.loading)
-                 && s.V.data <> Wr.VEmpty
-                 && s.V.items_count = 0
-                 && Wr.row_count s.V.data = 0
-                 && s.V.view_error = None
-                 && s.V.filters = [] && s.V.input = ""
-                 && s.V.ref_includes = [] && s.V.ref_excludes = []
-               in
-               not settled_empty)
-             (Signal.value inst.V.st))
-      in
-      Lui_elements.mount ctx ?parent (if_ ~test:show inner))
+  if not (Views_table.ref_view inst) then inner
+  else
+    if_ ~test:(reactive reference_section_visible (Signal.value inst.V.st)) inner
 
 (* cljs custom-query: .views-query-inner holds [builder?; results] —
    the :view hiccup / scalar list / query-result table / loading /

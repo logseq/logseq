@@ -1,3 +1,12 @@
+(* SDL drives the main thread outside NSApplication.run. Drain Cocoa's
+   temporary references, including detached WebKit views, after every turn. *)
+external pool_push : unit -> nativeint = "logseq_native_pool_push"
+external pool_pop : nativeint -> unit = "logseq_native_pool_pop"
+
+let with_autorelease_pool f =
+  let pool = pool_push () in
+  Fun.protect ~finally:(fun () -> pool_pop pool) f
+
 external set_drag_regions : int -> float array -> unit = "logseq_native_drag_regions"
 external watch_expose : int -> bool -> unit = "logseq_native_watch_expose"
 external performance_time : unit -> float = "logseq_native_performance_time"

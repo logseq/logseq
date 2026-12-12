@@ -393,6 +393,43 @@ let oriented_jpeg encoded orientation =
 let oriented_webp () =
   bytes_of_hex "524946465200000057454250565038580a000000080000000100000000005650384c110000002f010000000fb0fff31ff31f1532a2ff0100455849461a00000049492a0008000000010012010300010000000600000000000000"
 
+let () =
+  if Host_platform.is_macos then begin
+    let executor, pump = Lui_resource.executor_queued () in
+    let visible = ref false in
+    let encoded = oriented_jpeg (jpeg_baseline ()) 6 in
+    let images = Host_images.create ~executor ~pixel_scale:(fun () -> 2.)
+      ~visible:(fun _ -> !visible)
+      ~source:(fun _ _ _ -> Lui_resource_loaders.Bytes encoded) ~on_change:ignore () in
+    let store = Lui_store.create () in
+    let apply ops =
+      let patch = batch ops in
+      Lui_store.apply_batch store patch;
+      Host_images.sync_batch images store patch in
+    let thumbnail id =
+      add id "photo" @ [SetProp (id, LoadingValue, StringValue "lazy");
+        SetProp (id, WidthValue, IntValue 2); SetProp (id, HeightValue, IntValue 4)] in
+    Fun.protect ~finally:(fun () -> Host_images.dispose images) (fun () ->
+      apply (thumbnail 1 @ thumbnail 2);
+      apply [DropNode 1];
+      check "Passing a thumbnail during a fling skips its decode" (pump () = 0);
+      visible := true;
+      Host_images.sync_visible images store;
+      apply (add 3 "photo");
+      check "A thumbnail and lightbox load separate bitmaps" (pump () = 2);
+      Host.drain ();
+      let preview = Option.get (Host_images.image_of images 2) in
+      let full = Option.get (Host_images.image_of images 3) in
+      check "Thumbnail uses device pixels and keeps the oriented natural size"
+        (preview.iw = 4 && preview.ih = 8 && Host_images.natural_size images 2 = Some (8,16));
+      check "A lightbox keeps all source pixels" (full.iw = 8 && full.ih = 16);
+      apply [SetProp (2, WidthValue, IntValue 4); SetProp (2, HeightValue, IntValue 8)];
+      check "Resize requests the new resolution" (pump () = 1);
+      Host.drain ();
+      check "A resized asset is not stuck on the old thumbnail"
+        ((Option.get (Host_images.image_of images 2)).ih = 16))
+  end
+
 let test_publish_image_variants () =
   let w, h = 1001, 2001 in
   let pixels = Bytes.make (w * h * 4) '\128' in

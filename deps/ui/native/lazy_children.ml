@@ -467,7 +467,10 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
           let viewport_visible_start = max 0. (-. y) in
           let movement = viewport_visible_start -. !previous_viewport_start in
           previous_viewport_start := viewport_visible_start;
-          let leading = min height (max 0. (Float.abs movement -. margin *. 0.5)) in
+          (* A fling may travel several screens per frame. Beyond the
+             ordinary preload band, mounting another screen in anticipation
+             only builds rows that will immediately be discarded. *)
+          let leading = min margin (max 0. (Float.abs movement -. margin *. 0.5)) in
           let before = margin +. (if movement < 0. then leading else 0.) in
           let after = margin +. (if movement > 0. then leading else 0.) in
           let start = max 0. (-. y -. before) and stop = max 0. (height -. y +. after) in

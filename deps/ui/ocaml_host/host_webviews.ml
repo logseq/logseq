@@ -12,15 +12,28 @@ type env = {
   backing_scale : unit -> float;
   clip_of : int -> rect -> rect;
   occluded : int -> rect -> bool;
+  defer_embed : unit -> bool;
+  corner : unit -> rect;
 }
 
 type content = Embed of string option | Audio | Video
+
+type playback_check
+
+external track_playback : Lui_webview.host_window -> playback_check = "logseq_webview_track"
+external video_event : playback_check -> int = "logseq_webview_video_event"
+external pause_video : playback_check -> unit = "logseq_webview_pause"
+external playback_idle : playback_check -> bool = "logseq_webview_idle"
+external cancel_check : playback_check -> unit = "logseq_webview_cancel"
+external untrack_playback : playback_check -> unit = "logseq_webview_untrack"
 
 type state = {
   id : int;
   mutable source : string;
   mutable content : content;
   mutable view : Lui_webview.t option;
+  mutable playback_check : playback_check option;
+  mutable offscreen : bool;
   mutable composited : bool;
   mutable input_frame : (Lui_webview.rect * int) option;
   mutable image : image option;
@@ -469,8 +482,14 @@ let close_view state =
   state.cache_bypass_requested <- false;
   match state.view with
   | Some view ->
+    Host_video.release state.id;
+    Option.iter untrack_playback state.playback_check;
+    state.playback_check <- None;
+    state.offscreen <- false;
     state.view <- None;
-    (try Lui_webview.destroy view with _ -> ())
+    state.image <- None;
+    reset_player state;
+    Lui_webview.destroy view
   | None -> ()
 
 let webview_source ~local_path ~pin_host source content =
@@ -567,11 +586,18 @@ let mute_media_control t id source action on_muted =
           | _ -> ())
   | _ -> ()
 
+let load view = function
+  | Lui_webview.Url url -> Lui_webview.load_url view url
+  | Lui_webview.Html (html, base_url) -> Lui_webview.load_html view ~base_url html
+  | Lui_webview.File path -> Lui_webview.load_file view path
+  | Lui_webview.Empty -> assert false
+
 let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
   let element_fullscreen content = Platform.is_mac () && content = Video in
   (* Fullscreen permission is set when the WKWebView is created. *)
-  if element_fullscreen state.content <> element_fullscreen content then
+  if element_fullscreen state.content <> element_fullscreen content
+     || (source_changed && state.playback_check <> None) then
     close_view state;
   let file_error =
     if source_changed then Option.bind local_path local_media_file_error
@@ -589,11 +615,8 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
     Asset_dom.notify_local_media_failure state.id source
   | None, Some view ->
     if source_changed then begin
-      (match webview_source ~local_path ~pin_host source content with
-       | Lui_webview.Url url -> Lui_webview.load_url view url
-       | Lui_webview.Html (html, base_url) -> Lui_webview.load_html view ~base_url html
-       | Lui_webview.File path -> Lui_webview.load_file view path
-       | Lui_webview.Empty -> assert false);
+      Host_video.release state.id;
+      load view (webview_source ~local_path ~pin_host source content);
       state.source <- source;
       state.content <- content;
       state.error <- "";
@@ -616,11 +639,22 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
     else if state.error = "" || state.source <> source then
       (try
          let host = t.env.host_window () in
+         let document = webview_source ~local_path ~pin_host source content in
          let view =
            Lui_webview.create ~composited:true ~element_fullscreen:(element_fullscreen content)
              host clipped
-             (Lui_webview.opts (webview_source ~local_path ~pin_host source content))
+             (Lui_webview.opts (if Host_platform.is_macos then Lui_webview.Empty else document))
          in
+         if Host_platform.is_macos then begin
+           try
+             state.playback_check <- Some (track_playback host);
+             load view document
+           with exn ->
+             Option.iter untrack_playback state.playback_check;
+             state.playback_check <- None;
+             Lui_webview.destroy view;
+             raise exn
+         end;
          state.view <- Some view;
          if Sys.win32
             && not (Lui_webview.set_on_zoom_shortcut view (Some t.env.on_zoom_shortcut))
@@ -665,6 +699,31 @@ let hide t state =
   match state.view with
   | Some view -> Lui_webview.set_visible view false
   | None -> ()
+
+(* Clipping and retained-paint culling are two ways to leave the viewport.
+   A dialog or a resize drag only obscures the view temporarily. *)
+let leave_viewport t state =
+  let first = not state.offscreen in
+  state.offscreen <- true;
+  match state.view with
+  | Some view when Host_video.owns state.id ->
+    let corner = t.env.corner () in
+    if t.input_capture || t.env.occluded state.id corner then hide t state
+    else begin
+      let frame = window_rect (t.env.backing_scale ()) corner in
+      Lui_webview.layout_webview_clipped view ~frame ~clip:frame;
+      Lui_webview.set_visible view true
+    end
+  | _ when first ->
+    hide t state;
+    Option.iter (fun check -> ignore (playback_idle check)) state.playback_check
+  | _ -> ()
+
+let enter_viewport state =
+  if state.offscreen then begin
+    state.offscreen <- false;
+    Option.iter cancel_check state.playback_check
+  end
 
 let discard t id =
   match Hashtbl.find_opt t.states id with
@@ -759,26 +818,28 @@ let solid_export_placeholder r =
     ~c2:(color 243 244 246 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
     ~bcolor:(color 0 0 0 0) ~dashed:false ~alpha:1.
 
+let state_for t id content =
+  match Hashtbl.find_opt t.states id with
+  | Some state -> state
+  | None ->
+    let state =
+      { id; source = ""; content; view = None; playback_check = None; offscreen = false
+      ; composited = false; input_frame = None; image = None; error = ""; painted_frame = 0
+      ; player_ready = false; playback_seconds = 0.; playback_state = -1
+      ; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
+      ; http_video_fallback = false; local_media = false
+      ; local_media_committed = false; source_rejected = false
+      ; cache_bypass_requested = false; load_generation = 0 }
+    in
+    Hashtbl.add t.states id state;
+    state
+
 let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
   let id = Lui_store.node_id node in
   let local_path = local_path_for content store id source in
   if not (http_source source || Option.is_some local_path) then []
   else begin
-    let state =
-      match Hashtbl.find_opt t.states id with
-      | Some state -> state
-      | None ->
-        let state =
-          { id; source = ""; content; view = None; composited = false
-        ; input_frame = None; image = None; error = ""; painted_frame = 0
-        ; player_ready = false; playback_seconds = 0.; playback_state = -1; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
-        ; http_video_fallback = false; local_media = false
-        ; local_media_committed = false; source_rejected = false
-        ; cache_bypass_requested = false; load_generation = 0 }
-        in
-        Hashtbl.replace t.states id state;
-        state
-    in
+    let state = state_for t id content in
     let passive = t.passive_paints > 0 in
     if not passive then state.painted_frame <- t.frame_index;
     (* Provider iframes are CSS-sized to fill their `.video-embed-frame`
@@ -806,31 +867,37 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
     let clipped = rect_intersect (t.env.clip_of id frame) ctx.viewport in
     let scale = t.env.backing_scale () in
     let visible = window_rect scale clipped in
-    let occluded = t.input_capture || t.env.occluded id clipped in
+    let outside = rect_empty clipped || visible.w < 1. || visible.h < 1. in
+    let occluded = t.input_capture || (not outside && t.env.occluded id clipped) in
     if passive then ()
-    else if rect_empty clipped || visible.w < 1. || visible.h < 1. || occluded then hide t state
+    else if outside then leave_viewport t state
     else begin
-      (* WebView2 keeps the cache setting until the controller is destroyed. *)
-      if state.cache_bypass_requested
-         && (state.source <> source || state.content <> content) then begin
-        hide t state;
-        close_view state;
-        state.image <- None
-      end;
-      state.http_video_fallback <-
-        content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
-      let pin_host =
-        match content with
-        | Audio | Video when Lui_store.bool_prop store id "plugin-media" ->
-            media_url_authority source
-        | Audio | Video | Embed _ -> None
-      in
-      ensure t state source content ~local_path ~pin_host
-        ~frame:(window_rect scale frame) ~clipped:visible;
-      if Option.is_none state.view then hide t state
-      else if state.composited then begin
-        state.input_frame <- Some (visible, hit_id);
-        t.painted <- state :: t.painted
+      enter_viewport state;
+      if occluded then hide t state
+      else if state.view = None && t.env.defer_embed () then ()
+      else begin
+        (* WebView2 keeps the cache setting until the controller is destroyed. *)
+        if state.cache_bypass_requested
+           && (state.source <> source || state.content <> content) then begin
+          hide t state;
+          close_view state;
+          state.image <- None
+        end;
+        state.http_video_fallback <-
+          content = Video && Lui_store.string_prop store id "http-video-fallback" = Some "available";
+        let pin_host =
+          match content with
+          | Audio | Video when Lui_store.bool_prop store id "plugin-media" ->
+              media_url_authority source
+          | Audio | Video | Embed _ -> None
+        in
+        ensure t state source content ~local_path ~pin_host
+          ~frame:(window_rect scale frame) ~clipped:visible;
+        if Option.is_none state.view then hide t state
+        else if state.composited then begin
+          state.input_frame <- Some (visible, hit_id);
+          t.painted <- state :: t.painted
+        end
       end
     end;
     (* The black backing exists only behind a live overlay; when occlusion
@@ -1081,15 +1148,37 @@ let drain_state state =
       (Lui_webview.drain view)
   | None -> ()
 
+(* Multiple frames may start playback before SDL polls again. Process
+   their notifications in playback order, independent of hash table order. *)
+let video_changes t =
+  Hashtbl.fold (fun id state events ->
+    match state.playback_check with
+    | Some check when state.content <> Audio ->
+      let event = video_event check in
+      if event = 0 then events else (event, id, check) :: events
+    | _ -> events) t.states []
+  |> List.sort (fun (a, _, _) (b, _, _) -> Int.compare a b)
+  |> List.map (fun (event, id, check) ->
+    if event < 0 then Host_video.release id
+    else Host_video.claim id (fun () -> pause_video check);
+    id)
+
 let pump t store =
   if Hashtbl.length t.states = 0 then []
   else begin
-    Lui_webview.pump ();
+    (* SDL already runs the Cocoa event loop. The additional WK pump waits
+       up to four times for 5 ms before we can drain the next wheel event. *)
+    if not Host_platform.is_macos then Lui_webview.pump ();
     let fallback = ref [] in
+    let videos = video_changes t in
     let changed =
       Hashtbl.fold
         (fun id state changed ->
           drain_state state;
+          if state.offscreen && Option.fold ~none:false ~some:playback_idle state.playback_check then begin
+            log "webview release idle id=%d" id;
+            close_view state
+          end;
           let changed =
             if state.source_rejected
                && Lui_store.mem store id && source_of store id = state.source then
@@ -1121,7 +1210,7 @@ let pump t store =
                  image_changed image
                | _ -> state.image <- Some (new_image ~w ~h pixels));
               id :: changed)
-        t.states []
+        t.states videos
     in
     List.fold_left (fun changed (id, source) ->
       if Asset_dom.activate_video_fallback id source then begin
@@ -1153,9 +1242,10 @@ let end_frame t store =
       end else begin
         if state.painted_frame <> t.frame_index then begin
           log "webview frame mismatch id=%d painted=%d frame=%d" id state.painted_frame t.frame_index;
-          hide t state
+          leave_viewport t state
         end;
-        Some state
+        if state.offscreen && Option.is_none state.view && state.error = "" then None
+        else Some state
       end)
     t.states
 

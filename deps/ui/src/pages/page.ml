@@ -876,7 +876,7 @@ let foldable_content key inner : t =
    renders the grouped-by-page list *)
 
 let references_view ~page_uuid ~has_refs () : t =
-  (* Views owns loading, settled-empty and live worker refreshes. *)
+  (* Views owns visibility and live worker refreshes. *)
   if not has_refs then Logseq_el.nothing
   else
     column ~key:"refs" ~style_class:"references"
@@ -884,8 +884,7 @@ let references_view ~page_uuid ~has_refs () : t =
           [ Views_view.route_view ~virtualize:false ~kind:Views_state.KLinkedRefs
               ~owner:(Wire.Uuid page_uuid) ] ]
 
-(* Journals share the page reference view, including filters, grouping,
-   loading and worker-driven refreshes, rather than a captured row list. *)
+(* Journals share the page reference view's filters, grouping and refreshes. *)
 let journal_references_view (p : Model.page) : t =
   match p.Model.page_uuid with
   | None -> Logseq_el.nothing
@@ -1385,7 +1384,7 @@ let unlinked_refs_el (m : Model.t) : t =
   | Some page ->
       (* cljs when-not class-page?/property-page? — the unlinked
          section is omitted entirely on node pages *)
-      if page.page_is_tag || page.page_is_property then Logseq_el.nothing
+      if not m.unlinked_exists || page.page_is_tag || page.page_is_property then Logseq_el.nothing
       else box ~key:"urefs" ~margin_left:4 ~margin_top:30 [ unlinked_references_view m ]
 
 (* Class and property objects share the same panel spacing in every container. *)

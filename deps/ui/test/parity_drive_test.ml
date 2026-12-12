@@ -2173,8 +2173,8 @@ let test_preview_lifetime st ~finish =
                             W.kw "block/title", W.String "Preview content"]]
          | "thread-api/get-render-snapshots" ->
              W.Map [W.kw "slots", W.Map
-               [W.Array [W.kw "resource"; W.Array [W.kw "block-ref-count"; W.Uuid child]],
-                W.Map [W.kw "value", W.Int 2]]]
+               [W.Array [W.kw "resource"; Views_wire.key_ref_counts [child]],
+                W.Map [W.kw "value", W.Map [W.Uuid child, W.Int 2]]]]
          | _ -> W.Nil)) };
   let trigger ?uuid name =
     let wrap = Stub_dom.make_element "span" and link = Stub_dom.make_element "a" in

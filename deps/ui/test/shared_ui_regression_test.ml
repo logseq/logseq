@@ -3359,7 +3359,11 @@ let run_views ~registry ~profile ~finish =
           Wire.List (List.map wire blocks)
       | "thread-api/get-render-snapshots", [_;request] ->
           Wire.Map [Wire.kw "slots", Wire.Map (List.map (fun key ->
-            Wire.Array [Wire.kw "resource";key], Wire.Map [Wire.kw "value",Wire.Int 2])
+            let value = match key with
+              | Wire.Array [Wire.Keyword "block-ref-counts"; Wire.Array uuids] ->
+                  Wire.Map (List.map (fun uuid -> uuid, Wire.Int 2) uuids)
+              | _ -> Wire.Int 2 in
+            Wire.Array [Wire.kw "resource";key], Wire.Map [Wire.kw "value",value])
             (Wire.elems (Option.value (Wire.get request "resources") ~default:Wire.Nil)))]
       | "thread-api/get-file-content", _ -> Wire.String "{}"
       | _ -> Wire.Nil));

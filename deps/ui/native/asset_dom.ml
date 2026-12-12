@@ -1119,7 +1119,7 @@ let file_cell_el (w : Wire.t) : Lui_elements.t =
   let file = uuid ^ "." ^ ext in
   Lui_elements.box ~style_class:"block-content" ~max_height:30
     [ if image_extension ext then
-        Lui_elements.image ~url:(asset_source file) ~alt:file ~max_height:30 []
+        Lui_elements.image ~url:(asset_source file) ~alt:file ~max_height:30 ~loading:`lazy_ []
       else Lui_elements.text ~value:file [] ]
 
 let open_pdf_asset ~uuid ~ext ~b mod_click =
@@ -1153,7 +1153,7 @@ let gallery_cover ~width ~height (value : W.t) : Lui_elements.t =
         | _ -> asset_source file in
       let content =
         if image_extension ext then
-          Lui_elements.image ~url:source ~alt:block.Model.block_title ~width ~height []
+          Lui_elements.image ~url:source ~alt:block.Model.block_title ~width ~height ~loading:`lazy_ []
         else if audio_extension ext || video_extension ext then
           let source = media_playback_source source in
           let audio_webm =
@@ -1585,7 +1585,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                       Lui_elements.mount context ?parent
                         (Lui_elements.image ~url:source
                            ~accessibility_identifier:("asset-img-" ^ uuid)
-                           ~alt:file ~width ~height [])
+                           ~alt:file ~width ~height ~loading:`lazy_ [])
                     in
                     (match b.Model.block_asset_width, b.Model.block_asset_height with
                      | None, _ | _, None ->

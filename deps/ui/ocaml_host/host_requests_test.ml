@@ -10,6 +10,19 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let initial = Views_state.empty_vstate () in
+  let no_matches = { initial with loading=false; data=Views_wire.VGrouped [] } in
+  let matches = { no_matches with items_count=2 } in
+  check "Reference sections are hidden until a nonempty result arrives"
+    (not (Views_view.reference_section_visible initial)
+     && not (Views_view.reference_section_visible no_matches));
+  check "An existing reference section survives a background refresh"
+    (Views_view.reference_section_visible matches
+     && Views_view.reference_section_visible { matches with loading=true });
+  check "A reference filter can be cleared after filtering out all rows"
+    (Views_view.reference_section_visible { no_matches with input="filter" })
+
+let () =
   let store = Lui_store.create () in
   List.iter (Lui_store.apply_op store)
     [ CreateNode (1, Root)
@@ -82,6 +95,38 @@ let () =
   let selected = Edit_model.move model Next_word_start ~extend:true in
   check "Next word start includes the spaces following a collapsed block reference"
     (moved.caret = target && Edit_model.selection_range selected = Some (0, target))
+
+let () =
+  let store = Lui_store.create () in
+  let prefix = "Source: " in
+  let url = "https://example.com/one-two-three-four-five-six-seven-eight" in
+  List.iter (Lui_store.apply_op store)
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "block-title-wrap")
+    ; SetExtensionProp (1, "line-height", FloatValue 24.)
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue prefix)
+    ; CreateNode (3, Link); SetProp (3, UrlValue, StringValue url)
+    ; SetProp (3, StyleClass, StringValue "external-link")
+    ; SetProp (3, TextDecoration, StringValue "underline")
+    ; CreateNode (4, Text); SetProp (4, TextValue, StringValue url)
+    ; InsertChild (1, 2, 0); InsertChild (1, 3, 1); InsertChild (3, 4, 0) ];
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let _, layout = Option.get (Text_engine.shaped_flow engine 1 205.) in
+  check "Reusing a title layout avoids rebuilding line geometry during paint"
+    (snd (Option.get (Text_engine.shaped_flow engine 1 205.)) == layout);
+  check "Changing the available width recomputes wrapped title geometry"
+    ((snd (Option.get (Text_engine.shaped_flow engine 1 500.))).lay_width <> layout.lay_width);
+  let rects = Lui_text.selection_rects layout (String.length prefix, String.length (prefix ^ url)) in
+  check "A wrapped link has a span on each of its lines"
+    (match rects with
+     | first :: second :: _ -> first.rx > second.rx && first.ry < second.ry
+     | _ -> false);
+  let flow = Option.get (Text_engine.text_flow engine 1 205.) in
+  let label = List.assoc 2 flow.Lui_paint.flow_rects in
+  let link = List.assoc 3 flow.flow_rects in
+  check "A prefix shares the first baseline of a wrapped link"
+    (abs_float (label.y -. link.y) < 0.01 && label.h < link.h)
 
 let () =
   let store = Lui_store.create () in
@@ -2096,6 +2141,19 @@ let () =
     ; InsertChild (2, 1, 0) ];
   let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
     ~scene:(fun () -> failwith "Text measurement must not require a scene") in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (4, Textarea)
+    ; SetProp (4, DataAttrs, StringValue (data_attrs_encode ["data-native-code-editor","true"])) ];
+  let source = String.make 3000 'x' ^ "\nemoji 🙂" in
+  let region = Lui_scene.rect 0. 0. 500. 100. in
+  let paint = Text_engine.input_layout ~display_only:true engine 4 region source in
+  let edit = Text_engine.input_layout engine 4 region source in
+  check "Inactive code keeps editing geometry without computing every caret"
+    (Array.length paint.shaped.lay_lines = 2 &&
+     Array.length paint.shaped.lay_breaks = 0 &&
+     Array.length edit.shaped.lay_breaks > 3000 &&
+     paint.origin_x = edit.origin_x && paint.origin_y = edit.origin_y &&
+     Text_engine.measure_text engine 4 source = (edit.shaped.lay_width, edit.shaped.lay_height));
   let height () = snd (Text_engine.measure_text engine 1 "Text") in
   let initial_height = height () in
   Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc
@@ -5184,6 +5242,19 @@ let () = with_test_entry (fun () ->
       ~children_of:Editor_state.children_of
       [{P.section_key="outline"; repository=Some "test"; scope="main"; page; is_last=true}] in
   let projection = project page in
+  let section = (List.hd projection.P.sections).section in
+  let older = Model.empty_block ~uuid:"older-block" ~title:"Older journal" ~is_page:false in
+  let older_page = {summary with Model.page_uuid=Some "older-journal"; page_blocks=[older]} in
+  let visits = ref 0 in
+  let extended = P.create ~previous:projection ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
+    ~children_of:(fun block -> incr visits; Editor_state.children_of block)
+    [{section with is_last=false}; {section with section_key="older"; page=older_page}] in
+  check "Journal pagination must only visit new blocks"
+    (!visits = 1 && extended.P.row_count = projection.P.row_count + 3
+     && (List.hd extended.P.sections).body == (List.hd projection.P.sections).body
+     && Option.is_some (P.key_for_uuid extended ~scope:"main" ~uuid:"older-block")
+     && match (List.hd extended.P.sections).footer with
+        | P.Footer section -> not section.is_last | _ -> false);
   let key id = Option.value (P.key_for_uuid projection ~scope:"main" ~uuid:(uuid id))
     ~default:(uuid id) in
   let source = ref None and request = ref None and page_requests = ref 0 in
@@ -8027,6 +8098,16 @@ let () =
       in
       write_image 256 256 pressure;
       write_image 513 512 [ oversized ];
+      if Host_platform.is_macos then begin
+        let encoded = In_channel.with_open_bin oversized In_channel.input_all |> Bytes.of_string in
+        let before = Gc.allocated_bytes () in
+        let decoded = Host_image.decode encoded in
+        let allocated = Gc.allocated_bytes () -. before in
+        check "macOS PNG decoding allocates a buffer per pixel"
+          (allocated < 2. *. 513. *. 512. *. 4.);
+        check "macOS PNG decoding changed the bitmap dimensions"
+          (match decoded with Ok image -> image.iw = 513 && image.ih = 512 | Error _ -> false)
+      end;
       let store = Lui_store.create () in
       List.iter (Lui_store.apply_op store)
         [
