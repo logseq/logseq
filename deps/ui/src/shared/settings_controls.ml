@@ -101,24 +101,26 @@ let switch_controls ~key ~on ~on_checked ?(extra = []) () =
 (* ---- rows ---- *)
 
 (* cljs `toggle` row: label | switch (+detail); info icons are extra
-   label children in cljs. ~binding adds the show-brackets/wide-mode
-   shortcut column (narrow switch wrap + right-aligned kbd cell). *)
+   label children in cljs. ~binding_hint adds the show-brackets/wide-mode
+   shortcut column (narrow switch wrap + right-aligned hint cell); the
+   caller renders the hint so it can resolve the effective keymap
+   binding reactively. *)
 let toggle_row ~key ~label ?(label_extra = []) ?(detail = [])
-    ?(density = `regular) ?binding ~on ~on_checked () =
+    ?(density = `regular) ?binding_hint ~on ~on_checked () =
+  let has_hint = Option.is_some binding_hint in
   let control =
     row ~key:(key ^ "-i") ~gap:16 ~cross:`center ~min_height:24
       ~min_width:0
-      ?max_width:(match binding with Some _ -> Some 320 | None -> None)
+      ?max_width:(if has_hint then Some 320 else None)
       (switch_controls ~key ~on ~on_checked
-         ~extra:(match binding with Some _ -> [] | None -> detail)
+         ~extra:(if has_hint then [] else detail)
          ())
   in
   let side =
-    match binding with
-    | Some b ->
+    match binding_hint with
+    | Some hint ->
         [ row ~key:(key ^ "-k") ~grow:1. ~min_width:0 ~main:`end_ ~cross:`center
-            [ kbd_seq ~key:(key ^ "-ks") ~binding:b
-                (String.split_on_char ' ' b) ]
+            [ hint ]
         ]
     | None -> []
   in

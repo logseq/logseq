@@ -265,26 +265,47 @@ let members_view ms ~in_settings ~repo ~session : t =
       let latest () = Ui_effect.is_current refresh_request ticket in
       Runtime.signal_set status_st
         (if Runtime.signal_get members_st = None then `Loading else `Idle);
+      (* A local-only graph has no remote id: that is a setup state, not
+         a fetch failure, so it resolves instead of rejecting. *)
       let request =
         let* result = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
         if not (current () && latest ()) then Js.Promise.reject Ui_task.Cancelled
         else match Wire.as_uuid result with
-        | None -> Js.Promise.reject (Failure "Missing remote graph ID")
+        | None -> Js.Promise.resolve `Local_graph
         | Some uuid ->
             let* members = fetch_members uuid in
-            Js.Promise.resolve (uuid, members)
+            Js.Promise.resolve (`Members (uuid, members))
       in
       run request
         ~ok:(fun result ->
           if latest () then begin
-            Runtime.signal_set members_st (Some result);
-            Runtime.signal_set status_st `Idle
+            match result with
+            | `Members (uuid, members) ->
+                Runtime.signal_set members_st (Some (uuid, members));
+                Runtime.signal_set status_st `Idle
+            | `Local_graph ->
+                Runtime.signal_set members_st None;
+                Runtime.signal_set status_st `Local_graph
           end)
         ~error:(fun error ->
           if latest () then begin
             Ui_services.log_error ("Could not load collaborators", error);
             Runtime.signal_set status_st `Failed
           end)
+    in
+    let start_sync () =
+      (* Same confirm-then-upload flow as the header cloud button, with
+         a members refresh once the upload lands the remote id. *)
+      Dialogs_state.ask
+        ~title:""
+        ~desc:(I18n.t1 "graph/upload-local-confirm-desc" (Graphs_ops.short_name repo))
+        ~on_confirm:(fun () ->
+          ignore
+            ((let* () = Graphs_ops.upload repo in
+              if current () then refresh ();
+              Js.Promise.resolve ())
+             |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())))
+        ()
     in
     let submit uuid =
       let email = String.trim (Runtime.signal_get email_st) in
@@ -336,6 +357,12 @@ let members_view ms ~in_settings ~repo ~session : t =
     let status_section = function
       | `Idle -> fragment []
       | `Loading -> text ~value:(T.t "ui/loading") []
+      | `Local_graph ->
+          column ~gap:8
+            [ text ~value:(T.t "collaboration/graph-not-synced") []
+            ; Ui_components.button ~variant:`primary ~text:(T.t "sync/start-sync")
+                ~on_press:(fun _ -> if current () then start_sync ()) []
+            ]
       | `Failed ->
           column ~gap:8
             [ text ~value:(T.t "sync/something-wrong") []

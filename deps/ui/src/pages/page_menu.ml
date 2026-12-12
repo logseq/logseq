@@ -135,17 +135,20 @@ let page_items (p : Model.page) =
   in
   let plugin_items =
     (* cljs page-menu-item simple commands append after the builtin
-       entries; ctx carries the clicked page name *)
-    List.map
-      (fun (pid, key, label) ->
-        item ("plugin-" ^ pid ^ "-" ^ key) label (fun () ->
-            Runtime.send (Action.Page_menu_set None);
-            Plugin_host.exec_simple_command
-              ~ctx:
-                (Js.Dict.fromList
-                   [ ("page", Js.Json.string p.Model.page_title) ])
-              pid key))
-      (Plugin_host.simple_commands_of_type "page-menu-item")
+       entries; ctx carries the clicked page name. The global Plugins
+       preference hides them while a restart is pending. *)
+    if Settings_state.plugin_system () then
+      List.map
+        (fun (pid, key, label) ->
+          item ("plugin-" ^ pid ^ "-" ^ key) label (fun () ->
+              Runtime.send (Action.Page_menu_set None);
+              Plugin_host.exec_simple_command
+                ~ctx:
+                  (Js.Dict.fromList
+                     [ ("page", Js.Json.string p.Model.page_title) ])
+                pid key))
+        (Plugin_host.simple_commands_of_type "page-menu-item")
+    else []
   in
   let rename =
     match p.page_uuid, p.page_built_in, p.page_journal_day with
@@ -274,10 +277,13 @@ let global_items () =
   [ icon_item "settings" (I18n.t "nav/settings") "settings" (fun () ->
         close ();
         Sidebar_state.open_dialog "settings")
-  ; icon_item "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
-        close ();
-        Sidebar_state.open_dialog "plugins")
-  ; icon_item "appearance" (I18n.t "nav/appearance") "color-swatch" (fun () ->
+  ]
+  @ (if Settings_state.plugin_system () then
+       [ icon_item "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
+             close ();
+             Sidebar_state.open_dialog "plugins") ]
+     else [])
+  @ [ icon_item "appearance" (I18n.t "nav/appearance") "color-swatch" (fun () ->
         Runtime.send (Action.Appearance_set true))
   ; icon_item "recycle" (I18n.t "storage.recycle/title") "trash" (fun () ->
         close ();

@@ -1037,7 +1037,7 @@ let keymap_recording_workflow ~registry ~profile ~finish =
   let view ctx _ _ =
     let st = Signal.state ctx.Lui_ui.ui_scheduler (Settings_page.initial_keymap ()) in
     let editing = Signal.state ctx.ui_scheduler (Some id) in
-    Settings_page.keymap_row st editing ~key:"recorder-fixture" row in
+    Settings_page.keymap_row st editing ~key:"recorder-fixture" ~anchor:"recorder-fixture" row in
   let session = S.mount ~registry ~profile ~initial:Model.initial
     ~reducer:(fun m () -> m) ~view () in
   Runtime.app_flush := (fun () -> S.flush session);
@@ -2112,7 +2112,8 @@ let run_views ~registry ~profile ~finish =
     let sched = context.Lui_ui.ui_scheduler in
     let keymap = Signal.state sched
       {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
-       km_keys=[];km_recording=false;km_committed=false;km_revision=0} in
+       km_keys=[];km_recording=false;km_committed=false;km_revision=0;
+       km_list_rev=0} in
     let created = Views_state.make ~sched ~kind:Views_state.KAllPages
       ~feature:"neutral-button-parity" ~owner:Wire.Nil in
     let selected = { (Views_state.empty_vstate ()) with
@@ -2122,7 +2123,8 @@ let run_views ~registry ~profile ~finish =
     let table = {created with Views_state.st=Signal.state sched selected} in
     (Lui_elements.column
       [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") (fun () -> ());
-       Settings_page.keymap_controls keymap;Views_table.action_bar table]))) in
+       Settings_page.keymap_controls ~identifier:"test-keymap-controls" keymap;
+       Views_table.action_bar table]))) in
   let neutral_buttons = List.filter (fun n -> n.M.kind="button") (nodes neutral_controls) in
   check "neutral control fixture renders sidebar, keymap and selection actions"
     (List.length neutral_buttons>=9);

@@ -228,7 +228,7 @@ let logs_body (_ms : Model.t Signal.signal) : t =
           (jstr entry "level") (jstr entry "tag") (jstr entry "message") in
       Lui_elements.mount ctx ?parent (column ~gap:12
         [ heading ~level:`h1 ~font_size:"1.125rem" ~font_weight:600
-            ~value:(t "plugin/logs-title" ^ " · " ^ name) []
+            ~value:(t "plugin/logs-title" ^ {js| · |js} ^ name) []
         ; row ~gap:8 ~cross:`center
             [ box ~grow:1. [Ui_components.search_row ~key:"filter" ~height:32
                 ~placeholder:(t "plugin/logs-filter-placeholder")

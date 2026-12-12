@@ -4039,7 +4039,8 @@ let () = with_test_entry (fun () ->
       let sched=context.Lui_ui.ui_scheduler in
       let keymap=Signal.state sched
         {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
-         km_keys=[];km_recording=false;km_committed=false;km_revision=0} in
+         km_keys=[];km_recording=false;km_committed=false;km_revision=0;
+         km_list_rev=0} in
       let created=Views_state.make ~sched ~kind:Views_state.KAllPages ~feature:"neutral-theme" ~owner:Wire.Nil in
       let state={ (Views_state.empty_vstate ()) with
         Views_state.selected=Views_state.Sset.singleton "neutral-row";
@@ -4047,7 +4048,8 @@ let () = with_test_entry (fun () ->
       let table={created with Views_state.st=Signal.state sched state} in
       Lui_elements.column ~foreground:"foreground"
         [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") ignore;
-         Settings_page.keymap_controls keymap;Views_table.action_bar table]) in
+         Settings_page.keymap_controls ~identifier:"test-keymap-controls" keymap;
+         Views_table.action_bar table]) in
   ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
   let store=Lui_host.store host in
   let buttons=List.filter (fun id -> Lui_store.kind store id="button") (Lui_store.preorder store) in
