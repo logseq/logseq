@@ -585,23 +585,29 @@
    (let [lang        (or (some-> (:preferred-language (state/get-state)) keyword) :en)
          en?         (= lang :en)
          zh-cn?      (= lang :zh-CN)
-         extract-fns (cond
-                       en?    [first
-                               command-group-name]
-                       zh-cn? [first
-                               #(-> % meta :en-text)
-                               #(-> % meta :pinyin-text)
-                               command-group-name
-                               #(-> % meta :en-group-name)
-                               #(-> % meta :pinyin-group-name)]
-                       :else  [first
-                               #(-> % meta :en-text)
-                               command-group-name
-                               #(-> % meta :en-group-name)])]
+         ;; Title matches outrank group-name matches so a query like "time"
+         ;; selects "Current time" instead of the whole TIME & DATE group
+         ;; (whose label starts with "time"). Group search stays as a weaker
+         ;; signal so /date and /day still surface that group.
+         title-fns (cond
+                     en?    [first]
+                     zh-cn? [first
+                             #(-> % meta :en-text)
+                             #(-> % meta :pinyin-text)]
+                     :else  [first
+                             #(-> % meta :en-text)])
+         group-fns (cond
+                     en?    [command-group-name]
+                     zh-cn? [command-group-name
+                             #(-> % meta :en-group-name)
+                             #(-> % meta :pinyin-group-name)]
+                     :else  [command-group-name
+                             #(-> % meta :en-group-name)])]
      (search/fuzzy-search-multi
       commands
       text
-      {:extract-fns extract-fns
+      {:extract-fns title-fns
+       :secondary-extract-fns group-fns
        :limit 50}))))
 
 (defmulti handle-step first)

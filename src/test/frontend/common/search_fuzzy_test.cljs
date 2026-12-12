@@ -60,6 +60,36 @@
                                        {:extract-fns [:locale :en]
                                         :limit 5}))))))
 
+(deftest fuzzy-search-multi-secondary-ranks-below-primary
+  (testing "a primary-field match ranks above a stronger secondary-only starts-with"
+    (let [data [{:title "Tomorrow" :group "TIME & DATE"}
+                {:title "Current time" :group "TIME & DATE"}
+                {:title "Date picker" :group "TIME & DATE"}]
+          results (fuzzy/fuzzy-search-multi data "time"
+                                            {:extract-fns [:title]
+                                             :secondary-extract-fns [:group]
+                                             :limit 10})]
+      (is (= "Current time" (:title (first results))))
+      (is (= ["Current time" "Tomorrow" "Date picker"]
+             (map :title results))))))
+
+(deftest fuzzy-search-multi-secondary-still-discovers-group-matches
+  (testing "items that only match the secondary field are still returned"
+    (let [data [{:title "Todo" :group "Task status"}
+                {:title "Query" :group "Advanced"}]
+          results (fuzzy/fuzzy-search-multi data "status"
+                                            {:extract-fns [:title]
+                                             :secondary-extract-fns [:group]
+                                             :limit 10})]
+      (is (= [{:title "Todo" :group "Task status"}] results)))))
+
+(deftest score-prefers-whole-word-over-substring
+  (testing "a standalone title word outranks the same letters inside a longer word"
+    (is (> (fuzzy/score "time" "Current time")
+           (fuzzy/score "time" "Incorpora timestamp YouTube")))
+    (is (> (fuzzy/score "time" "Current time")
+           (fuzzy/score "time" "Incorporar timestamp do YouTube")))))
+
 (deftest hanzi->initials-all-chinese
   (testing "pure Chinese command names produce correct pinyin initials"
     (is (= "sck"  (fuzzy/hanzi->initials "删除块")))
