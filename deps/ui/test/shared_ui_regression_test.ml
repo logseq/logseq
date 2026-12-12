@@ -916,6 +916,8 @@ let reference_disclosure ~registry ~profile =
         (editable "reference-root" && editable child_id);
       let content_columns = List.filter (fun node ->
         class_has node "block-content-or-editor-inner") (nodes session) in
+      check "A single reference tag mounts one interactive chip"
+        (List.length (List.filter (fun node -> class_has node "block-tag") (nodes session)) = 1);
       check "Reference content fills its row so Tags align at the right edge"
         (List.exists (fun node -> class_has node "block-tags") (nodes session)
          && content_columns <> [] && List.for_all (fun node ->
@@ -2526,6 +2528,7 @@ let run_views ~registry ~profile ~finish =
             | "thread-api/get-all-properties" -> Wire.Array [prop]
             | "thread-api/get-property-closed-values" -> Wire.Array closed
             | "thread-api/get-property-values" -> Wire.Array (Option.value used ~default:[])
+            | "thread-api/get-block-property-areas" -> Fake_worker.empty_property_areas
             | _ -> Wire.Nil) in
           Runtime.worker := Some {worker with invoke_fn=(fun name args ->
             if name="thread-api/get-property-values" && used=None then
@@ -3490,7 +3493,40 @@ let run_views ~registry ~profile ~finish =
           Settings_state.st := previous_settings;
           done_ ()) 20)) 20)) 20)) 20)
   in
+  let threading_elbow_check () =
+    let module Projection = Outliner_projection in
+    let child = Test_check.block "thread-child" "Child" in
+    let parent = {(Test_check.block "thread-parent" "Parent") with Model.block_children = [child]} in
+    let page = Test_check.page [parent] in
+    let projection = Projection.create ~expanded:(fun ~scope:_ _ -> true)
+      ~children_of:(fun b -> b.Model.block_children)
+      [{Projection.section_key="thread";repository=None;scope="main";page;is_last=true}] in
+    let nested = List.find (function Projection.Block row -> row.ancestors <> [] | _ -> false)
+      (Projection.rows projection) in
+    let previous_flush = !Runtime.app_flush and chain = ref None in
+    let mounted = mount (fun _ -> Lui_elements.scoped (fun context ->
+      let scheduler = context.Lui_ui.ui_scheduler in
+      let active = Signal.state scheduler ["thread-parent"] in
+      chain := Some active;
+      let threading = Signal.constant scheduler {Plugin_protocol.threading_enabled=true;
+        threading_width=Some 2.; threading_color=Some "red"} in
+      Lui_elements.column [Flat_outliner.threading_elbow ~library:false ~threading
+        ~active_chain:(Signal.value active) ~source:(Signal.constant scheduler nested)])) in
+    let elbows () =
+      S.flush mounted;
+      List.filter (fun node -> M.string_prop node "background" = Some "red") (nodes mounted) in
+    check "A sibling on the thread does not light this child's connector" (elbows () = []);
+    Signal.set (Option.get !chain) ["thread-parent"; "thread-child"];
+    check "The focused child mounts a connector with the configured width"
+      (List.exists (fun node -> Hashtbl.find_opt node.M.props "height" = Some (P.IntValue 2))
+         (elbows ()));
+    Signal.set (Option.get !chain) [];
+    check "Leaving the thread removes the connector" (elbows () = []);
+    ignore (Lui_app.dispose mounted.S.app);
+    Runtime.app_flush := previous_flush
+  in
   let ordinary_reference_count_check done_ =
+    threading_elbow_check ();
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
     and previous_flush = !Runtime.app_flush
     and previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
@@ -3505,6 +3541,7 @@ let run_views ~registry ~profile ~finish =
       if name="thread-api/get-render-snapshots" && !failed then
         Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "reference count rejected") [@u])
       else Js.Promise.resolve (match name,args with
+        | "thread-api/get-block-property-areas", _ -> Fake_worker.empty_property_areas
         | "thread-api/get-render-snapshots",[_;request] ->
             let resources=Option.value (Wire.get request "resources") ~default:Wire.Nil in
             Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
@@ -3585,6 +3622,7 @@ let run_views ~registry ~profile ~finish =
     let persisted = ref false and premature = ref false and source = ref None in
     Runtime.worker := Some {
       Worker_client.invoke_fn = (fun name args -> Js.Promise.resolve (match name,args with
+        | "thread-api/get-block-property-areas", _ -> Fake_worker.empty_property_areas
         | "thread-api/get-render-snapshots", [_;request] ->
             let resources = Option.value (Wire.get request "resources") ~default:Wire.Nil in
             Wire.Map [Wire.kw "slots", Wire.Map (List.filter_map (fun key ->
@@ -4471,6 +4509,22 @@ let run_views ~registry ~profile ~finish =
       {owner_key="property-date-fixture";block_uuid="date-owner";block_id=Some 79;
        jump_owner=Jump_state.owner ~scope:"main" ~container:"date-owner";
        refresh=(fun () -> ());is_page=false;class_schema=false} in
+    let reads = ref 0 in
+    ignore (Fake_worker.install (fun name _ ->
+      if name = "thread-api/entity" then incr reads;
+      Wire.Nil));
+    let area = Properties_state.area_data_of_block_wire (Wire.Map [
+      Wire.kw "block.temp/owner-repeated?", Wire.Bool true;
+      Wire.kw "block.temp/positioned-properties", Wire.Map [
+        Wire.kw "block-below", Wire.Array [Wire.Map [
+          Wire.kw "db/ident", Wire.kw "fixture/date";
+          Wire.kw "logseq.property/type", Wire.kw "datetime"]]];
+      Wire.kw "fixture/date", Wire.Float (Dates.make ~year:2000 ~month:1 ~day:1 ())]) in
+    let date = mount (fun _ -> Properties_value.view ~hover:None ctx (List.hd area.below)) in
+    check "Packed date rows render repeat styling without another owner read"
+      (!reads = 0 && List.exists (fun n -> n.M.kind = "link" &&
+        M.string_prop n "foreground" = Some "var(--lx-property-overdue-fg)") (nodes date));
+    ignore (Lui_app.dispose date.S.app);
     ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]

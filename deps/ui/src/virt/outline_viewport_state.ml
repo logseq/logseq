@@ -141,7 +141,7 @@ let create ctx (model : Model.t Signal.signal) =
   let native_windowed = Lui_ui.host ctx = Lui_protocol.GenericHost in
   let previous = ref None and previous_collapse = ref None in
   let projection = own (Signal.map2 (fun sections collapse ->
-    let reuse_roots = native_windowed && match !previous, !previous_collapse with
+    let reuse_roots = match !previous, !previous_collapse with
       | Some projection, Some before -> can_reuse_expansion projection before collapse
       | _ -> false in
     let refreshed = Outliner_projection.create ?previous:!previous ~reuse_roots ~children_of:S.children_of

@@ -167,6 +167,7 @@ let apply_ops (h : host) (os : W.t list) =
 let worker_handler (h : host) name args : W.t =
   calls := !calls @ [ name ];
   match name with
+  | "thread-api/get-block-property-areas" -> Fake_worker.empty_property_areas
   | "thread-api/apply-outliner-ops" -> (
       (match args with
        | [ W.String _repo; W.Array os; _ ] -> ops := !ops @ os

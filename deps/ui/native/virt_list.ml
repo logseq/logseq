@@ -299,7 +299,7 @@ let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
   Signal.on_dispose ctx.ui_scope (fun () -> Platform.unregister_dom_handlers node);
   node)
 
-let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
+let rows_sig ~key ~cmp ~mount ?preview:_ ?(on_end = fun () -> ())
     ?(initial_rows = -1) ?overscan
     ?(on_projection_measure = fun (_ : string) (_ : string) (_ : string) (_ : float) -> ())
     ?(on_projection_width = fun (_ : float) -> ()) ~estimate_size
@@ -348,7 +348,7 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
     else
       let near = near_of k in
       let ns = (Signal.value (near)) in
-      lazy_row ~key:k ~estimate_size near ns (fun () -> mount item_sig)
+      lazy_row ~key:k ~estimate_size:(fun _ -> estimate_size (Signal.get item_sig)) near ns (fun () -> mount item_sig)
   in
   (* TODO(component): same data-virt-count + virt-end dom-event Swift spine
      contract as [list] — stays a logseq-div *)

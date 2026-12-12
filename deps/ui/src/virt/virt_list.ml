@@ -96,51 +96,48 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
     | P.Block row ->
         row.row_key, row.header_key, "block"
   in
+  (* Appending a journal changes the previous day's is_last flag, but
+     leaves its row identities and measured heights intact. *)
+  let rec appended before after =
+    match before, after with
+    | [], (P.Header _ :: _ as added) -> Some added
+    | old :: prev, row :: rest when old == row -> appended prev rest
+    | (P.Header a :: prev, P.Header b :: rest)
+    | (P.Footer a :: prev, P.Footer b :: rest)
+      when a.page == b.page && a.is_last && not b.is_last
+           && P.same_section {a with is_last=false} b -> appended prev rest
+    | _ -> None
+  in
+  let add row =
+    let key, section, kind = identity row in
+    Hashtbl.replace row_info key (section, kind);
+    Hashtbl.replace sections section ();
+    if not blocks_only || kind = "block" then begin
+      if Hashtbl.mem measured_rows key then Hashtbl.replace measured_sections section ();
+      let extent = Option.value (Hashtbl.find_opt extents key) ~default:32. in
+      Hashtbl.replace totals section
+        (Option.value (Hashtbl.find_opt totals section) ~default:0. +. extent)
+    end
+  in
   let rebuild current =
     rows_now := current;
-    let next_info : (string, string * string) Hashtbl.t = Hashtbl.create 256 in
-    let next_totals : (string, float) Hashtbl.t = Hashtbl.create 32 in
-    let next_sections : (string, unit) Hashtbl.t = Hashtbl.create 32 in
-    let next_measured_sections : (string, unit) Hashtbl.t =
-      Hashtbl.create 32
-    in
-    let present : (string, unit) Hashtbl.t = Hashtbl.create 256 in
-    List.iter
-      (fun row ->
-        let key, section, kind = identity row in
-        Hashtbl.replace next_info key (section, kind);
-        Hashtbl.replace present key ();
-        Hashtbl.replace next_sections section ();
-        let included = not blocks_only || kind = "block" in
-        if included && Hashtbl.mem measured_rows key then
-          Hashtbl.replace next_measured_sections section ();
-        let extent = Option.value (Hashtbl.find_opt extents key) ~default:32. in
-        if included then Hashtbl.replace next_totals section
-          (Option.value (Hashtbl.find_opt next_totals section) ~default:0. +. extent))
-      current;
-    let removed =
-      Hashtbl.fold
-        (fun key _ removed -> if Hashtbl.mem present key then removed else key :: removed)
-        extents []
-    in
-    List.iter (Hashtbl.remove extents) removed;
-    List.iter (Hashtbl.remove measured_rows) removed;
-    Hashtbl.reset row_info;
-    Hashtbl.iter (Hashtbl.replace row_info) next_info;
-    Hashtbl.reset totals;
-    Hashtbl.iter (Hashtbl.replace totals) next_totals;
-    Hashtbl.reset sections;
-    Hashtbl.iter (Hashtbl.replace sections) next_sections;
-    Hashtbl.reset measured_sections;
-    Hashtbl.iter (Hashtbl.replace measured_sections) next_measured_sections;
-    let removed_sections =
-      Hashtbl.fold
-        (fun key _ removed ->
-          if Hashtbl.mem sections key then removed else key :: removed)
-        spacing_states []
-    in
-    List.iter (Hashtbl.remove spacing_states) removed_sections;
+    Hashtbl.clear row_info;
+    Hashtbl.clear totals;
+    Hashtbl.clear sections;
+    Hashtbl.clear measured_sections;
+    List.iter add current;
+    let prune present table =
+      Hashtbl.filter_map_inplace (fun key value ->
+        if Hashtbl.mem present key then Some value else None) table in
+    prune row_info extents;
+    prune row_info measured_rows;
+    prune sections spacing_states;
     flush_spacings (Hashtbl.fold (fun section () acc -> section :: acc) sections [])
+  in
+  let update current =
+    match appended !rows_now current with
+    | Some added -> rows_now := current; List.iter add added
+    | None -> rebuild current
   in
   let on_row_measure key section kind extent =
     match Hashtbl.find_opt row_info key with
@@ -177,7 +174,7 @@ let section_spacings ?(blocks_only = false) ctx ~minimum ~rows =
     | Some _ -> ()
   in
   let row_subscription =
-    Signal.subscribe ~emit_initial:true rows rebuild
+    Signal.subscribe ~emit_initial:true rows update
   in
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     if !timer >= 0 then Logseq_virt.clear_timeout !timer;
@@ -222,7 +219,7 @@ let row_version_key versions (r : Logseq_virt.vrow) =
   Printf.sprintf "%s|%d" r.v_key
     (Option.value (Hashtbl.find_opt versions r.v_key) ~default:0)
 
-let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
+let list_with_row ?preview ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ?(estimate_size = fun _ -> 32.) ?(initial_rows = -1)
     ?(list_attrs = []) ?(list_class = "ls-virt-list")
     ?(pin_key = fun () -> None) ?(pin_sig = fun () -> None)
@@ -259,6 +256,12 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     (* the row's data-index attr + absolute translateY style are read by
        the MutationObserver/Virtualizer measure path — both are props on
        the logseq-virt row node *)
+    match row.v_preview, preview with
+    | Some height, Some paint ->
+        Logseq_virt.emit ~role:"row" ~props:[] ~signal_props:[
+          "offset", Signal.map (fun r -> FloatValue (r.Logseq_virt.v_start -. !margin)) row_sig ]
+          [paint !data.(row.v_index) height]
+    | _ ->
     Logseq_virt.row ~key:("vr-" ^ row_version_key versions row)
       ~index_s:
         (Signal.map
@@ -270,23 +273,25 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
              FloatValue (r.v_start -. !margin))
            row_sig)
       [ (if row.v_index < Array.length !data then
-           render !data.(row.v_index)
+           render row_sig !data.(row.v_index)
          else box ~key:("vrx-" ^ row.v_key) [])
       ]
   in
   Outline_viewport_state.after_attachment ctx (fun () ->
     Logseq_virt.attach ctx st margin list_id scroll_parent_id data
       versions key_of overscan estimate_size pin_key pin_sig data_sig
-      ~on_projection_measure ~on_projection_width same_item on_end);
+      ~previews:(Option.is_some preview) ~on_projection_measure ~on_projection_width same_item on_end);
   (Logseq_virt.container ~key:("vl-" ^ list_id) ~id:list_id
     ~style_class:list_class ~data_attrs:list_attrs
     [ Logseq_virt.spacer ~key:("vs-" ^ list_id) ~height_s
         [ keyed
             ~source:(Logseq_el.own ctx (Signal.map (fun s -> s.Logseq_virt.v_rows) vstate_sig))
-            ~key:(fun r -> row_version_key versions r)
-            ~cmp:String.compare ~mount:row_mount
+            ~key:(fun r -> row_version_key versions r, r.v_preview)
+            ~cmp:compare ~mount:row_mount
         ]
     ]))
+
+let list ~render = list_with_row ~render:(fun _ item -> render item)
 
 type 'a window = { first : int; count : int; items : 'a array }
 
@@ -318,7 +323,7 @@ let windowed ~label ~entry_href ~row_height ~rows ~count ~offset:_ ~request
    data_sig splice path so a delta republishes only the touched rows
    instead of remounting the whole list — mirrors the native twin's
    keyed rows_sig. *)
-let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
+let rows_sig ~key ~cmp ~mount ?preview ?(on_end = fun () -> ())
     ?(initial_rows = -1) ?overscan
     ?(on_projection_measure = fun _ _ _ _ -> ())
     ?(on_projection_width = fun _ -> ()) ~estimate_size
@@ -328,26 +333,28 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
   if Ui_services.env_rtc_test_mode () && not (Logseq_virt.force_virtualized ()) then
     Lui_elements.mount ctx ?parent (keyed ~source ~key ~cmp ~mount)
   else
-  let module Items = Map.Make (struct
-    type t = string
-    let compare = cmp
-  end) in
-  let items = Logseq_el.own ctx (Signal.map
-      (List.fold_left (fun items item -> Items.add (key item) item items) Items.empty)
-      source) in
-  let render initial : t = Lui_elements.scoped (fun row_ctx ->
+  let arr_sig = Logseq_el.own ctx (Signal.map Array.of_list source) in
+  (* The virtualizer already tracks moves by key. Only mounted rows need
+     to resolve their current value. While a splice is being published the
+     old position can point at another key, or be past the end. *)
+  let render row_sig initial : t = Lui_elements.scoped (fun row_ctx ->
     let item_key = key initial in
     let current = ref initial in
-    let item_sig = Logseq_el.own row_ctx (Signal.map (fun items ->
-        (match Items.find_opt item_key items with
-         | Some item -> current := item
-         | None -> ());
-        (* A removed row keeps its final value until the virtualizer retires it. *)
-        !current) items) in
-    (mount item_sig))
+    let item_sig = Logseq_el.own row_ctx (Signal.map2
+      (fun (row : Logseq_virt.vrow) items ->
+         let i = row.v_index in
+         if i < Array.length items && cmp item_key (key items.(i)) = 0 then
+           current := items.(i);
+         !current)
+      row_sig arr_sig) in
+    mount (Logseq_el.own row_ctx (Signal.cutoff ( == ) item_sig)))
   in
-  let arr_sig = Logseq_el.own ctx (Signal.map Array.of_list source) in
-  Lui_elements.mount ctx ?parent (list ~key_of:key ~estimate_size ~on_end ?overscan
+  let pin_key () = match preview with
+    | None -> None
+    | Some (_, active) -> (match Signal.get active with "" -> None | key -> Some key) in
+  Lui_elements.mount ctx ?parent (list_with_row ?preview:(Option.map fst preview)
+    ~pin_key ~pin_sig:(fun () -> Option.map snd preview)
+    ~key_of:key ~estimate_size:(fun i -> estimate_size (Signal.sample arr_sig).(i)) ~on_end ?overscan
     ~on_projection_measure ~on_projection_width
     ~same_item:(fun a b -> cmp (key a) (key b) = 0)
     ~data_sig:(fun _ -> Some arr_sig)

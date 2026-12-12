@@ -428,7 +428,7 @@ let create ?previous ?(reuse_roots = false) ~expanded ~children_of sections =
   | Some projection -> projection
   | None -> create_full ?previous ~expanded ~children_of sections
 
-let initial_page_window ~height (page : Model.page) =
+let page_prefix ~height (page : Model.page) =
   let rec prefix remaining visible = function
     | [] -> remaining, visible
     | _ when remaining <= 0. -> remaining, visible
@@ -441,9 +441,27 @@ let initial_page_window ~height (page : Model.page) =
           else prefix remaining visible (Editor_state.children_of block) in
         prefix remaining visible siblings
   in
-  let available = initial_viewport_stop height -. estimated_heading_height in
+  let available = height -. estimated_heading_height in
   let remaining, visible = prefix available [] page.page_blocks in
-  List.rev visible, remaining > 0.
+  List.rev visible, remaining
+
+let initial_page_window ~height page =
+  let visible, remaining = page_prefix ~height:(initial_viewport_stop height) page in
+  visible, remaining > 0.
+
+let journal_min_height = 500.
+
+(* Spend one viewport across the feed, including short days and their footers. *)
+let initial_journal_window ~height pages =
+  let rec take remaining rows footers = function
+    | page :: rest when remaining > 0. ->
+        let visible, left = page_prefix ~height:remaining page in
+        let footers = if left > 0. then page :: footers else footers in
+        take (min left (remaining -. journal_min_height))
+          (List.rev_append visible rows) footers rest
+    | _ -> List.rev rows, List.rev footers
+  in
+  take (initial_viewport_stop height) [] [] pages
 
 (* Lookup runs for an explicit navigation intent, before DOM polling. Its
    index counts all logical rows, including section boundaries. *)

@@ -154,9 +154,8 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
 (* ---- pull memoization ----
    Every [[name]]/uuid anchor used to fire its own thread-api/pull per
    mount. Memoize name->uuid and uuid->(title, is-page) per repo; the
-   worker's sync-db-changes broadcast drops the caches
-   (worker_events.invalidate_pull_caches). Misses are not cached — a
-   just-created entity resolves on the next broadcast+remount. *)
+   worker's sync-db-changes broadcast invalidates changed UUIDs and all
+   missing names. A missing name has no UUID to match against a delta. *)
 
 type ref_meta =
   { title : string
@@ -224,6 +223,16 @@ type pull_cache =
 
 let pull_caches : (string, pull_cache) Hashtbl.t = Hashtbl.create 4
 
+let name_generation = ref 0
+
+(* A name can be arbitrary inline text. Limit negative entries without
+   evicting resolved anchors or overwriting a locally minted UUID. *)
+let remember_missing cache generation key =
+  if generation = !name_generation && String.length key <= 256
+     && Hashtbl.length cache.c_name_uuid < 4096
+     && not (Hashtbl.mem cache.c_name_uuid key)
+  then Hashtbl.add cache.c_name_uuid key ""
+
 let repo_cache repo =
   match Hashtbl.find_opt pull_caches repo with
   | Some c -> c
@@ -253,6 +262,7 @@ let invalidated_gens = ref Uuid_gens.empty
 let invalidation () = (!reset_gen, !invalidated_gens)
 
 let invalidate_pull_caches () =
+  incr name_generation;
   Hashtbl.reset pull_caches;
   incr reset_gen;
   invalidated_gens := Uuid_gens.empty
@@ -261,28 +271,20 @@ let invalidate_pull_caches () =
    repo cache, so each op re-pulled every [[ref]]/anchor title on the
    page (the N+1 pull storm in the profile) *)
 let invalidate_pull_uuids (uuids : string list) =
-  match uuids with
-  | [] -> ()
-  | _ ->
-      invalidated_gens :=
-        List.fold_left
-          (fun m u ->
-            incr invalidation_gen;
-            Uuid_gens.add u !invalidation_gen m)
-          !invalidated_gens uuids;
-      Hashtbl.iter
-        (fun _repo (c : pull_cache) ->
-          List.iter (Hashtbl.remove c.c_uuid_meta) uuids;
-          (* name entries store the resolved uuid — remove ones whose
-             target entity changed *)
-          let names =
-            Hashtbl.fold
-              (fun name u acc ->
-                if List.mem u uuids then name :: acc else acc)
-              c.c_name_uuid []
-          in
-          List.iter (Hashtbl.remove c.c_name_uuid) names)
-        pull_caches
+  incr name_generation;
+  invalidated_gens :=
+    List.fold_left
+      (fun m u ->
+        incr invalidation_gen;
+        Uuid_gens.add u !invalidation_gen m)
+      !invalidated_gens uuids;
+  Hashtbl.iter
+    (fun _repo c ->
+      List.iter (Hashtbl.remove c.c_uuid_meta) uuids;
+      Hashtbl.filter_map_inplace
+        (fun _ u -> if u = "" || List.mem u uuids then None else Some u)
+        c.c_name_uuid)
+    pull_caches
 
 (* uuids minted by a local title save (the [[name]] -> [[uuid]] rewrite):
    the save's own broadcast invalidates c_uuid_meta before the anchor's
@@ -319,7 +321,7 @@ let prime_pull_meta ~name ~uuid ~entity =
 
 (* batch-fill both caches from a get-blocks response — a page's [[ref]]
    anchors then mount on hits instead of paying a thread-api/pull each *)
-let prime_pull_caches repo (w : Wire.t) =
+let prime_pull_caches ~generation repo (w : Wire.t) =
   let cache = repo_cache repo in
   List.iter
     (fun pair ->
@@ -339,9 +341,10 @@ let prime_pull_caches repo (w : Wire.t) =
          on every mount *)
       (match Wire.get pair "id" with
        | Some (Wire.String s) when not (Wire.is_uuid_string s) ->
-           Hashtbl.replace cache.c_name_uuid
-             (String.lowercase_ascii s)
-             (Option.value uuid ~default:"")
+           let key = String.lowercase_ascii s in
+           (match uuid with
+            | Some u -> Hashtbl.replace cache.c_name_uuid key u
+            | None -> remember_missing cache generation key)
        | _ -> ()))
     (Wire.elems w)
 
@@ -435,6 +438,7 @@ let name_uuid_state context name =
                | None -> ())
            | _ -> ());
           if not !seeded then
+            let generation = !name_generation in
             ignore
               ((let* w =
                   Runtime.invoke3 "thread-api/pull" (Wire.String repo)
@@ -446,7 +450,7 @@ let name_uuid_state context name =
                  | Some u ->
                      Hashtbl.replace cache.c_name_uuid key u;
                      Runtime.signal_set st u
-                 | None -> ());
+                 | None -> if w = Wire.Nil then remember_missing cache generation key);
                 Js.Promise.resolve ())));
   sync := false;
   st

@@ -183,7 +183,7 @@ let reaction_summary_of_block (block : Model.block) =
 
 let reaction_badges uuid reactions =
   match reactions with
-  | [] -> Logseq_el.nothing
+  | [] -> Logseq_el.fragment []
   | _ ->
       row ~key:("rx-" ^ uuid) ~style_class:"ls-block-reactions"
         ~cross:`center ~flex_wrap:`wrap ~gap:2 ~margin_top:4

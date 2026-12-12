@@ -509,36 +509,34 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
      --ls-block-icon-size lives in the lui-core.css [data-heading]
      rules *)
 
-  let arrow =
-    Ui_parts.class_signal cs
-      (fun c ->
-        "rotating-arrow"
-        ^ if c then " collapsed" else " not-collapsed")
-      (box ~key:("ra-" ^ uuid) ~foreground:"var(--ls-primary-text-color)"
-         [ (* the web rotates .not-collapsed 90° — style-less
-              backends have no element transform, so they swap
-              in the pre-rotated svg *)
-           reactive
-             (fun c ->
-               if c || not (Ui_services.env_native_block_controls ())
-               then Ui_parts.rotating_arrow ("arw-" ^ uuid)
-               else
-                 icon ~key:("arw-" ^ uuid)
-                   ~name:(`app "rotating-arrow-down")
+  let control_shell native =
+    let glyph =
+      if native then
+        reactive
+          (fun c ->
+            if c then Ui_parts.rotating_arrow ("arw-" ^ uuid)
+            else icon ~key:("arw-" ^ uuid) ~name:(`app "rotating-arrow-down")
                    ~point_size:16 ~margin_left:2 [])
-             cs ])
-  in
-  let control_shell =
-    if not (Ui_services.env_native_block_controls ()) then
-      box ~key:("ctrlspan-" ^ uuid) ~opacity:1. [ arrow ]
+          cs
+      else
+        (* Web rotates the icon with the collapse class. *)
+        Ui_parts.rotating_arrow ("arw-" ^ uuid)
+    in
+    let arrow =
+      Ui_parts.class_signal cs
+        (fun c ->
+          "rotating-arrow"
+          ^ if c then " collapsed" else " not-collapsed")
+        (box ~key:("ra-" ^ uuid) ~foreground:"var(--ls-primary-text-color)" [glyph])
+    in
+    if not native then
+      box ~key:("ctrlspan-" ^ uuid) ~opacity:1. [arrow]
     else
       box ~key:("ctrlspan-" ^ uuid)
-        (* Mirror the visibility of control-hide on style-less backends.
-           The outer control owns the visible and pressed opacity. *)
         ~opacity:(reactive (fun c hovered ->
           if c || caret_shown c hovered then 1.0 else 0.0)
           cs (Signal.value (Lazy.force hover)))
-        [ arrow ]
+        [arrow]
   in
   let wide_order_gutter = flat || wide_order_gutter || uses_wide_order_gutter ~library b in
   let marker_width = if wide_order_gutter then max 36 (number_width b) else number_width b in
@@ -596,9 +594,13 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
       let key = "ctrl-" ^ uuid in
       let accessibility_identifier = "control-" ^ uuid in
       let children =
-        [ Ui_parts.class_signal cs
-            (fun c -> if caret_shown c true then "" else "control-hide")
-            control_shell ]
+        (* Keep the web link and its hit area. Ordinary leaves have no
+           hover or collapsed state that can reveal a caret. *)
+        if not can_fold && not order_list && not (Ui_services.env_publishing ()) then []
+        else
+          [ Ui_parts.class_signal cs
+              (fun c -> if caret_shown c true then "" else "control-hide")
+              (control_shell native) ]
       in
       let control =
         if native && (Option.is_some on_toggle || not (Ui_services.env_publishing ())) then
@@ -775,7 +777,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
       when (not flat) && depth > 0 && not b.Model.block_is_page ->
         reactive
           (fun (config : Plugin_protocol.bullet_threading_config) ->
-            if not config.Plugin_protocol.threading_enabled then Logseq_el.nothing
+            if not config.Plugin_protocol.threading_enabled then Logseq_el.fragment []
             else
               reactive
                 (fun chain ->
@@ -800,7 +802,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                        []))
                 active_chain)
           threading
-    | _ -> Logseq_el.nothing
+    | _ -> Logseq_el.fragment []
   in
   Ui_components.with_props [ Ui_components.Prop.position `relative ]
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
@@ -817,11 +819,11 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
             | _ -> "" )
         ])
     [ threading_elbow
-    ; (if b.Model.block_is_page then Logseq_el.nothing
+    ; (if b.Model.block_is_page then Logseq_el.fragment []
        else
          reactive
            (function
-             | None -> Logseq_el.nothing
+             | None -> Logseq_el.fragment []
              | Some (user : Model.rtc_user) ->
                  avatar ~key:("editing-" ^ user.ru_uuid) ~width:16 ~height:16
                    ~background:(Collaborators.uuid_color user.ru_uuid)
@@ -888,75 +890,41 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
          [ Asset_dom.content_view uuid b ]
      | _ ->
      let resolved_title = S.title_for uuid b.block_title in
-     let native_plain_title =
-       if Ui_services.env_paints_caret ()
-          && not b.Model.block_is_query
-          && not (Render.is_cards_block b)
-          && Render.title_outer_kind b = Some `inline
-          && b.Model.block_ls_type <> Some "annotation"
-          && Option.is_none highlight
-       then
-         match Render_inline.plain_text ~allow_newlines:true resolved_title with
-         | Some _ ->
-             Some
-               (Render.title_block ~self:uuid ~annot:true ?query_function ~editable
-                  ~resolved:resolved_title b)
-         | None -> None
-       else None
+     let title () =
+       Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
+         ~editable ~resolved:resolved_title b
      in
-     match native_plain_title with
-     | Some title -> title
-     | None ->
-         [ row ~key:("bci-" ^ uuid)
-             ~main:`space_between
-             [ Ui_components.with_props
-                 [ Ui_components.Prop.flex_wrap `wrap ]
-                 (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
-                    ~main:`space_between ~cross:`center ~grow:1.
-                    ~data_attrs:[ ("style", "width:100%") ]
-                    (if b.Model.block_is_query && not (Ui_services.env_publishing ()) then
-                       Query_builder.block_el uuid b
-                       :: (if Render.is_cards_block b then [ Render.practice_el ~eid:b.Model.block_db_id ] else [])
-                     else
-                       match Render.title_outer_kind b with
-                       | Some `block ->
-                           [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch
-                               (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
-                                  ~editable
-                                  ~resolved:resolved_title b) ]
-                       | Some `flex ->
-                           [ row ~key:("bt-" ^ uuid) ~grow:1.
-                               (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
-                                  ~editable
-                                  ~resolved:resolved_title
-                                  b)
-                           ]
-                       | Some `inline_flex ->
-                           [ Views_view.query_title_on_page ~page_title ~block_uuid:uuid
-                               ~title:
-                                 (if String.trim b.Model.block_title = "" then None
-                                  else
-                                    Some
-                                      (row ~key:("bt-" ^ uuid)
-                                         (Render.title_block ~self:uuid ~annot:true ?query_function
-                                            ?highlight ~editable
-                                            ~resolved:resolved_title
-                                            b)))
-                           ]
-                       | Some `inline ->
-                           [ row ~key:("bt-" ^ uuid)
-                               ?cross:(if Render.is_cards_block b then Some `center else None)
-                               ~grow:(if block_heading_lvl b <> None then 1. else 0.)
-                               (Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
-                                  ~editable
-                                  ~resolved:resolved_title
-                                  b)
-                           ]
-                       | None ->
-                           Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
-                             ~editable ~resolved:resolved_title
-                             b))       ]
-         ]))
+     let head content =
+       [ row ~key:("bci-" ^ uuid) ~main:`space_between
+           [ Ui_components.with_props [ Ui_components.Prop.flex_wrap `wrap ]
+               (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
+                  ~main:`space_between ~cross:`center ~grow:1.
+                  ~data_attrs:[ ("style", "width:100%") ] content) ] ]
+     in
+     if b.Model.block_is_query && not (Ui_services.env_publishing ()) then
+       head (Query_builder.block_el uuid b
+             :: (if Render.is_cards_block b then
+                   [ Render.practice_el ~eid:b.Model.block_db_id ] else []))
+     else
+       match Render.title_outer_kind b with
+       | Some `inline when not b.Model.block_is_query && not (Render.is_cards_block b)
+                           && b.Model.block_ls_type <> Some "annotation"
+                           && Option.is_none highlight
+                           && Option.is_some (Render_inline.plain_text ~allow_newlines:true resolved_title) ->
+           title ()
+       | Some `inline ->
+           head [ row ~key:("bt-" ^ uuid)
+                    ?cross:(if Render.is_cards_block b then Some `center else None)
+                    ~grow:(if block_heading_lvl b <> None then 1. else 0.) (title ()) ]
+       | Some `block ->
+           head [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch (title ()) ]
+       | Some `flex ->
+           head [ row ~key:("bt-" ^ uuid) ~grow:1. (title ()) ]
+       | Some `inline_flex ->
+           head [ Views_view.query_title_on_page ~page_title ~block_uuid:uuid
+                    ~title:(if String.trim b.Model.block_title = "" then None
+                            else Some (row ~key:("bt-" ^ uuid) (title ()))) ]
+       | None -> head (title ())))
 
 let editor_el ?(cls = "") ?typography uuid scope : t =
   Editor_surface.mount ~cls ?typography uuid scope
@@ -1192,16 +1160,12 @@ let tags_el uuid (b : Model.block) : t =
   match visible with
   | [] -> Logseq_el.nothing
   | tags ->
-      let chips variant =
-        List.mapi (fun i (tag, tuuid, ident, dbid) ->
-          tag_chip ~key:(uuid ^ "-" ^ variant ^ "-" ^ string_of_int i)
-            ~owner_uuid:uuid ~tag ~tuuid ~ident ~dbid) tags in
-      view_that_fits ~key:("tags-" ^ uuid) ~orientation:`horizontal
+      (* A wrapping row also fits one line. Mount each interactive chip once. *)
+      row ~key:("tags-" ^ uuid) ~gap:4 ~cross:`center ~flex_wrap:`wrap
         ~min_height:24 ~max_width:256 ~style_class:"block-tags"
-        [ row ~key:"tags-inline" ~gap:4 ~cross:`center ~shrink:0. (chips "inline")
-        ; row ~key:"tags-wrapped" ~gap:4 ~cross:`center ~flex_wrap:`wrap (chips "wrapped") ]
-
-
+        (List.mapi (fun i (tag, tuuid, ident, dbid) ->
+           tag_chip ~key:(uuid ^ "-" ^ string_of_int i)
+             ~owner_uuid:uuid ~tag ~tuuid ~ident ~dbid) tags)
 
 let content_wrap key (b : Model.block) children =
   let quote = b.block_display_type = Some "quote" in
@@ -1335,9 +1299,9 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
       Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
     else None
   in
-  let native_flat_simple =
+  let flat_simple =
     let resolved_title = S.title_for uuid b.Model.block_title in
-    flat && Ui_services.env_paints_caret ()
+    flat
     && b.Model.block_display_type = None
     && b.Model.block_asset_type = None
     && b.Model.block_heading = None
@@ -1363,7 +1327,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
         ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
           (a.right = []) = (b.right = []))
         (fun (d : Properties_state.area_data) ->
-          if d.right = [] && right_items = [] then Logseq_el.nothing
+          if d.right = [] && right_items = [] then Logseq_el.fragment []
           else
             row ~key:("br-" ^ key)
               ~style_class:"ls-block-right"
@@ -1401,7 +1365,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
   let content_cell =
     Ui_components.with_props
       [ Ui_components.Prop.padding_right 4 ]
-      (if native_flat_simple then block_line
+      (if flat_simple then block_line
        else
          column ~key:("cei-" ^ key)
            ~style_class:"block-content-or-editor-inner"
@@ -1409,7 +1373,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
            [ block_line ])
   in
   let content =
-    (if native_flat_simple then [ content_cell ]
+    (if flat_simple then [ content_cell ]
      else [ content_wrap key b [ content_cell ] ])
     @
     (* cljs .flex.flex-col.w-full inner column:
@@ -1419,12 +1383,6 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
        properties area *)
     [ Properties_area.block_below_pills ~scope ~uuid ]
   in
-  let content =
-    (* The flat native outliner lays these siblings out in its content column. *)
-    if flat && Ui_services.env_paints_caret () then content
-    else [column ~key:("col2-" ^ key) ~min_width:0
-      [row ~key:("bmc-" ^ key) ~gap:8
-        [column ~key:("col3-" ^ key) ~grow:1. ~min_width:0 content]]] in
   let reactions = match b.Model.block_db_id with
     | None ->
         if uuid <> "" then Hashtbl.replace optimistic_reaction_rows uuid ();
@@ -1504,9 +1462,6 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
  Lui_elements.scoped (fun ctx ->
   let b0 = Signal.get bs in
   let key = block_key b0 in
-  let wide_order_gutter = match wide_order_gutter with
-    | Some signal -> signal
-    | None -> Signal.constant ctx.Lui_ui.ui_scheduler false in
   let depth_signal = match depth_signal with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
@@ -1561,7 +1516,13 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
          (b, g, i))
          bs (S.invalidation_sig ())) in
     let route_inputs = Logseq_el.own ctx
-      (Signal.map2 (fun (b, g, i) query -> b, g, i, query) render_inputs inherited_query) in
+      (Signal.map2 (fun (b, g, i) query -> b, g, i, query, false) render_inputs inherited_query) in
+    let row_inputs = match wide_order_gutter with
+      | None -> route_inputs
+      | Some wide -> Logseq_el.own ctx
+          (Signal.map2 (fun (b, g, i, inherited_query, _) wide ->
+             b, g, i, inherited_query, (b.Model.block_order_list = Some "number" && wide))
+             route_inputs wide) in
     [ reactive
         ~equal:
           (fun ((a : Model.block), ga, ia, qa, wa) ((b : Model.block), gb, ib, qb, wb) ->
@@ -1569,10 +1530,7 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
         (fun ((b : Model.block), _g, _i, inherited_query, wide_order_gutter) ->
           row_main ?page_title ?extras ?inherited_query ~wide_order_gutter
             ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
-        (Logseq_el.own ctx
-           (Signal.map2 (fun (b, g, i, inherited_query) wide ->
-              b, g, i, inherited_query, (b.Model.block_order_list = Some "number" && wide))
-              route_inputs wide_order_gutter))
+        row_inputs
     ; Properties_area.block_area ~scope
         ~uuid:(Option.value b0.Model.block_uuid ~default:"")
     ; (* the query/cards shell keys off the live block record — a block

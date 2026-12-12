@@ -1282,7 +1282,8 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
   let is_datetime = D.row_type row = "datetime" in
   let ident = D.row_ident row |> Option.value ~default:"" in
   let anchor_id = "property-date-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
-  let repeated = Signal.state sched false in
+  let owner_repeated = Option.bind (W.get row "block.temp/owner-repeated?") W.as_bool in
+  let repeated = Signal.state sched (owner_repeated = Some true) in
   let now = Signal.state sched (Dates.date_now ()) in
   let alive = ref true in
   let compare_date =
@@ -1328,13 +1329,14 @@ let date_view ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = f
     Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
       alive := false;
       Ui_services.timers_clear_interval timer);
-    ignore (Js.Promise.catch (fun error ->
-      if !alive then Ui_services.log_error ("property date owner failed", error);
-      Js.Promise.resolve ())
-      (let* block = D.entity_by_uuid ctx.block_uuid in
-       if !alive then Runtime.signal_set repeated
-         (D.getb (D.untag block) "logseq.property.repeat/repeated?");
-       Js.Promise.resolve ())))
+    if Option.is_none owner_repeated then
+      ignore (Js.Promise.catch (fun error ->
+        if !alive then Ui_services.log_error ("property date owner failed", error);
+        Js.Promise.resolve ())
+        (let* block = D.entity_by_uuid ctx.block_uuid in
+         if !alive then Runtime.signal_set repeated
+           (D.getb (D.untag block) "logseq.property.repeat/repeated?");
+         Js.Promise.resolve ())))
   else Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive := false);
   let open_picker () =
     Properties_popup.toggle_value anchor_id (fun ~key ~generation:_ ->

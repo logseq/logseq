@@ -201,7 +201,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
                     ~on_chosen:choose_icon
               | None -> ())
             [ property_icon row ]
-        else Logseq_el.nothing)
+        else Logseq_el.fragment [])
      ; Jump_state.target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_key
        (Ui_components.with_props
        [Ui_components.Prop.font_size "inherit"; Ui_components.Prop.font_weight 400;
@@ -257,7 +257,7 @@ let value_cell ~(hover : bool Signal.state option) ~shared_columns ctx row : t =
         | _ -> false)
   in
   Lui_elements.row ~gap:4 ~cross:(if centered then `center else `start)
-    ~grow:(if shared_columns then 0.55 else 1.)
+    ~grow:(if shared_columns then 55. else 1.)
     ?width:(if shared_columns then Some 0 else None)
     ~main:`start ~min_width:0 ~min_height:28
     ~style_class:"ls-block property-value-container property-value-panel"
@@ -323,9 +323,10 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
         Signal.set hover false;
         Runtime.flush ()))
     ([ (* Share available space 45/55 and give the value column any space
-         left once the key reaches its measured width. *)
+         left once the key reaches its measured width. Use whole weights so
+         the browser distributes all free space after capping the key. *)
       column ~shrink:0. ~cross:`stretch ~gap:0 ~min_width:0
-        ?grow:(if shared_columns then Some 0.45 else None)
+        ?grow:(if shared_columns then Some 45. else None)
         ?width:(if shared_columns then Some 0 else None)
         ?max_width:(if shared_columns then None else Some 360)
         ?max_width_signal:key_width
@@ -607,6 +608,12 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
   let collapsed () =
     let slot value = Ui_components.with_props [Ui_components.Prop.overflow `hidden]
       (Lui_elements.row ~width:0 ~grow:1. ~min_width:0 [value]) in
+    let truncate index prow =
+      let truncated = pill ~variant:("truncate-" ^ string_of_int index)
+        ~expanded:false ~truncated:true prow in
+      Lui_elements.row ~min_width:0
+        [slot (Ui_parts.float_prop Lui_protocol.ShrinkValue ~value:1.
+           (Ui_components.with_props [Ui_components.Prop.grow 1.] truncated))] in
     let rec fitting index = function
       | [] -> Logseq_el.nothing
       | prow :: rest ->
@@ -616,17 +623,17 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
             | _ -> Lui_elements.row ~cross:`center ~min_width:0
                 [natural; slot (column ~grow:1. ~min_width:0 ~margin_left:8
                   [fitting (index + 1) rest])] in
-          let truncated = pill ~variant:("truncate-" ^ string_of_int index)
-            ~expanded:false ~truncated:true prow in
           view_that_fits ~min_width:0 ~orientation:`horizontal
-            [preferred; Lui_elements.row ~min_width:0
-              [slot (Ui_parts.float_prop Lui_protocol.ShrinkValue ~value:1.
-                 (Ui_components.with_props [Ui_components.Prop.grow 1.] truncated))]] in
+            [preferred; truncate index prow] in
+    (* The outer fit already tried the only pill at its natural width. *)
+    let overflow = match below_rows with
+      | [prow] -> truncate 0 prow
+      | rows -> fitting 0 rows in
     view_that_fits ~min_width:0 ~orientation:`horizontal
       [ strip ~variant:"natural" ~expanded:false below_rows
       ; Lui_elements.row ~gap:6 ~cross:`center ~min_width:0
           [ Ui_components.with_props [Ui_components.Prop.width 0; Ui_components.Prop.grow 1.]
-              (fitting 0 below_rows)
+              overflow
           ; control false ] ] in
   (Ui_components.with_props
     [ Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.overflow `hidden ]
@@ -682,8 +689,7 @@ let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
 
 let block_key uuid = "block:" ^ uuid
 
-(* one get-blocks render-data call supplies the positioned property
-   maps, the display-properties rows, and the block's own attrs.
+(* The property area supplies positioned values and display rows.
    Drop icon/query/class-properties from the panel — master shows the
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
@@ -704,9 +710,8 @@ let block_ctx ~scope ~owner_key uuid key : V.ctx =
   ; class_schema = false
   }
 
-let empty_block_properties () =
-  if Ui_services.env_paints_caret () then Logseq_el.fragment []
-  else Logseq_el.nothing
+(* The reactive child range owns the insertion point even when empty. *)
+let empty_block_properties = Logseq_el.fragment []
 
 (* panel — mounts as the .ls-block-content-indent child of .ls-block;
    empty when there is nothing to show. The block-below pills mount
@@ -723,8 +728,7 @@ let block_area ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.rows = [] && d.hidden = [] then
-            if Ui_services.env_paints_caret () then Logseq_el.fragment []
-            else indent []
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":panel:" ^ key) uuid key in
             indent
@@ -750,7 +754,7 @@ let block_below_pills ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.below = [] then
-            empty_block_properties ()
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":below:" ^ key) uuid key in
             pills_view ctx ~owner_is_tag:false ~owner_title:"" d.below)
@@ -768,7 +772,7 @@ let block_left_chips ~page_title ~first_line ~scope ~uuid : t =
           if d.left = [] then
             (* cljs block-positioned-properties renders nothing when the
                position has no properties *)
-            empty_block_properties ()
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":left:" ^ key) uuid key in
             let min_height, margin_top = match first_line with
@@ -806,7 +810,7 @@ let block_right_chips ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.right = [] then
-            empty_block_properties ()
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":right:" ^ key) uuid key in
             row ~gap:2 ~cross:`center

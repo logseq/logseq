@@ -364,10 +364,10 @@ let primed_area key =
 
 let prime_area key data =
   ensure_primed_repo ();
-  (* The native journal window can reload cold rows before mounting them.
+  (* The journal window can reload cold rows before mounting them.
      Keep recent hits across scroll reversals and avoid a full cache flush. *)
   let capacity = match (Runtime.model ()).Model.route with
-    | Model.Home | Model.Journals when Ui_services.env_paints_caret () -> 1024
+    | Model.Home | Model.Journals -> 1024
     | _ -> 8192 in
   if Hashtbl.length primed >= capacity && not (Hashtbl.mem primed key) then begin
     let cutoff = !access - capacity / 2 in
@@ -449,7 +449,17 @@ let area_data_of_block_wire block_w : area_data =
       let rows, hidden = D.split_display display in
       let rows = List.filter is_panel_row rows in
       let hidden = List.filter is_panel_row hidden in
-      { empty_area_data with left; right; below; rows; hidden }
+      (* The compact batch includes the date owner flag once per block.
+         Keep it on the row so a refresh also updates the mounted date. *)
+      let dates = match W.get block_w "block.temp/owner-repeated?" with
+        | Some (W.Bool _ as repeated) ->
+            List.map (fun row -> match row, D.row_type row with
+              | W.Map fields, ("date" | "datetime") ->
+                  W.Map ((W.Keyword "block.temp/owner-repeated?", repeated) :: fields)
+              | _ -> row)
+        | _ -> Fun.id in
+      { empty_area_data with left = dates left; right = dates right; below = dates below;
+                             rows = dates rows; hidden = dates hidden }
   | _ -> empty_area_data
 
 let prime_empty_block_areas uuids =
@@ -468,8 +478,8 @@ let await_block_area uuid =
     prime_area ("block:" ^ uuid) (area_data_of_block_wire wire);
   Js.Promise.resolve ()
 
-(* pre-mount priming for the load pipeline: one batched get-blocks
-   render-data call for every block about to render, decoded into the
+(* pre-mount priming for the load pipeline: one batched property area
+   request for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)
 let prime_block_areas ~current uuids : unit Js.Promise.t =
   let key uuid = "block:" ^ uuid in

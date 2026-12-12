@@ -235,6 +235,35 @@ let invoke_desktop invoke name args =
     in
     Js.Promise.resolve (Transit.of_string result)
 
+(* A race against a shared worker-lifetime promise would retain one
+   reaction per completed call until the worker crashes. *)
+module Pending_calls = struct
+  type t =
+    { mutable failure : exn option
+    ; mutable next_id : int
+    ; pending : (int, exn -> unit) Hashtbl.t
+    }
+
+  let create () = {failure = None; next_id = 0; pending = Hashtbl.create 16}
+
+  let invoke calls send =
+    match calls.failure with
+    | Some error -> Js.Promise.reject error
+    | None ->
+        let request = send () in
+        let id = calls.next_id in
+        calls.next_id <- id + 1;
+        let failure = Js.Promise.make (fun ~resolve:_ ~reject ->
+          Hashtbl.add calls.pending id (fun error -> reject error [@u])) in
+        finally (Js.Promise.race [|request; failure|])
+          (fun () -> Hashtbl.remove calls.pending id)
+
+  let fail calls error =
+    calls.failure <- Some error;
+    Hashtbl.iter (fun _ reject -> reject error) calls.pending;
+    Hashtbl.clear calls.pending
+end
+
 let create () =
   if Ui_services.env_publishing () then
     { invoke_fn = (fun name args ->
@@ -270,6 +299,7 @@ let create () =
     in
     set_worker_fs worker;
     let proxy = Comlink.wrap worker in
+    let calls = Pending_calls.create () in
     let kill = ref (fun (_ : exn) -> ()) in
     let dead : string Js.Promise.t =
       Js.Promise.make (fun ~resolve:_ ~reject ->
@@ -279,22 +309,23 @@ let create () =
     let invoke_fn name args =
       let transit_args = Transit.to_string (Wire.Array args) in
       let* result =
-        (Js.Promise.race
-           [| Comlink.remote_invoke proxy name transit_args; dead |])
+        Pending_calls.invoke calls (fun () ->
+          Comlink.remote_invoke proxy name transit_args)
       in
       Js.Promise.resolve (Transit.of_string result)
     in
     let t =
       { invoke_fn; on_message = (fun _ _ -> ()); dead }
     in
-    (* the worker never answers after it dies — [dead] rejects every
-       in-flight call instead of hanging callers *)
+    ignore (dead |> Js.Promise.catch (fun _ -> Js.Promise.resolve ""));
     sink.emit <- (fun kind payload -> t.on_message kind payload);
     Comlink.set_onmessage worker (fun event -> onmessage sink worker event);
     Comlink.set_onerror worker (fun err ->
+        let error = Failure "db-worker crashed" in
+        Pending_calls.fail calls error;
+        !kill error;
         Ui_services.log_error ("db-worker error", err);
-        !notify_worker_failure ();
-        !kill (Failure "db-worker crashed"));
+        !notify_worker_failure ());
     Comlink.set_onmessageerror worker (fun err ->
         Ui_services.log_error ("db-worker messageerror", err);
         !notify_worker_failure ());

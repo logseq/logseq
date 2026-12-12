@@ -18,8 +18,6 @@ external pdfjs_viewer_ns : Js.Json.t = "pdfjsViewer"
 external get_document : Js.Json.t -> Js.Json.t -> Js.Json.t
   = "getDocument" [@@mel.send]
 
-external location_host : string = "host" [@@mel.scope "window.location"]
-
 let location_open : string -> unit =
   [%mel.raw "function (u) { window.location.href = u }"]
 
@@ -115,25 +113,17 @@ let set_hls_extra (asset : Model.pdf_asset) (extra : Js.Json.t) =
 
 (* ---------- getDocument ---------- *)
 
-let static_prefix () =
-  if Str_util.ends_with location_host "logseq.com" then "./static/" else "./"
-
-let cmap_url () = static_prefix () ^ "js/pdfjs/cmaps/"
-
-let set_worker_src : Js.Json.t -> string -> unit =
-  [%mel.raw
-    "function (lib, s) { lib.GlobalWorkerOptions.workerSrc = s }"]
+external raw_require : string -> Js.Json.t = "require"
+external load_pdfjs : Js.Json.t -> string Js.Promise.t = "loadPdfJs" [@@mel.send]
 
 let get_doc ~url ~password : Js.Json.t Js.Promise.t =
-  (* pdfjs 6.x requires an explicit workerSrc in the browser; the old
-     pdf_viewer3 bundle used to set it *)
-  set_worker_src pdfjs_lib (static_prefix () ^ "js/pdfjs/pdf.worker.mjs");
+  let* cmap_url = load_pdfjs (raw_require "lui-shims/lazy-assets") in
   let opts =
     jso
       [ "url", Js.Json.string url
       ; "password", Js.Json.string password
       ; "ownerDocument", D.document_el
-      ; "cMapUrl", Js.Json.string (cmap_url ())
+      ; "cMapUrl", Js.Json.string cmap_url
       ; "cMapPacked", Js.Json.boolean true
       ; "supportsMouseWheelZoomCtrlKey", Js.Json.boolean true
       ; "supportsMouseWheelZoomMetaKey", Js.Json.boolean true ]
