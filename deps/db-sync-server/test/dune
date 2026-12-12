@@ -1,0 +1,4 @@
+(test
+ (name test_sync_order_machine)
+ (modules test_sync_order_machine sync_order_contract order_key_contract)
+ (libraries logseq_db_sync_server stm_spec qcheck-core))

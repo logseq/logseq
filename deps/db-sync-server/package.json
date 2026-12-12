@@ -1,0 +1,18 @@
+{
+  "name": "logseq-db-sync-server",
+  "private": true,
+  "scripts": {
+    "build": "opam exec -- dune build @all",
+    "test": "opam exec -- dune build @all @runtest"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.8.0",
+    "transit-js": "0.8.874",
+    "ws": "^8.19.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3"
+    ]
+  }
+}
