@@ -47,8 +47,8 @@ let seed_journals env =
 let journal_title j = Option.value ~default:"" (Api.get_string j "title")
 
 let select_view env view =
-  let* () = Pw.click env ".custom-query-results .view-action-type" in
-  Pw.click_l (Util.get_by_text env view true)
+  let* () = Pw.click env ".custom-query-results button[aria-label='View Type']" in
+  Pw.click_l (Pw.get_by_role env ~name:view "button")
 
 let assert_query_count env n =
   (* live queries recompute on the worker; give the count a window *)
@@ -77,9 +77,9 @@ let header_with env text =
   Ls_locator.filter env ~has_text:text
     ".custom-query-results .ls-table-header-cell"
 
-let li_with env text =
+let scalar_with env text =
   Ls_locator.filter env ~has_text:text
-    ".custom-query-results li"
+    ".custom-query-results"
 
 let () =
   Fest.Promise.test "partial-journal-query-table-list-and-reload-test"
@@ -101,7 +101,7 @@ let () =
     let* () = select_view env "List View" in
     let* _ =
       E2e_assert.is_visible env
-        ".custom-query-results .view-action-type .ls-icon-list"
+        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
     in
     let* () =
       List.fold_left
@@ -116,7 +116,7 @@ let () =
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ =
       E2e_assert.is_visible ~timeout:30000. env
-        ".custom-query-results .view-action-type .ls-icon-list"
+        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
     in
     let* () =
       List.fold_left
@@ -190,9 +190,9 @@ let () =
         "{:query [:find ?day :where [?p :block/journal-day ?day] [(= ?day \
          20200101)]]}"
     in
-    let* _ = E2e_assert.is_visible_l (li_with env "20200101") in
+    let* _ = E2e_assert.is_visible_l (scalar_with env "20200101") in
     let* () =
-      E2e_assert.have_count env ".custom-query-results .view-action-type" 0
+      E2e_assert.have_count env ".custom-query-results button[aria-label='View Type']" 0
     in
     let* () =
       edit_query env
@@ -200,10 +200,10 @@ let () =
          :block/journal-day ?day] [(= ?day 20200101)]]}"
     in
     let* _ =
-      E2e_assert.is_visible_l (li_with env ":block/journal-day")
+      E2e_assert.is_visible_l (scalar_with env ":block/journal-day")
     in
     let* () =
-      E2e_assert.have_count env ".custom-query-results .view-action-type" 0
+      E2e_assert.have_count env ".custom-query-results button[aria-label='View Type']" 0
     in
     Fixtures.validate_graph env)
 
@@ -308,9 +308,14 @@ let () =
   Fest.Promise.test "simple-query-builder-views-and-live-results-test"
     (fun () ->
     let* env = env in
-    let* () = Fixtures.new_logseq_page env in
     let reference = "simple-query-ux-reference" in
     let empty_reference = "simple-query-ux-empty-reference" in
+    let* _ =
+      Api.ls_api_call env "editor.createPage"
+        [| Api.str empty_reference |]
+    in
+    let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:empty_reference "[data-testid='page title']") in
+    let* () = Fixtures.new_logseq_page env in
     let seed_title = "[[" ^ reference ^ "]] query seed" in
     let candidate_title = "Simple query candidate" in
     let* () =
@@ -320,22 +325,16 @@ let () =
       Playwright.get_attribute
         (Pw.q env
            (Printf.sprintf ".ls-block[data-block-title='%s']" candidate_title))
-        "blockid"
+        "data-blockid"
     in
     let candidate_uuid = Option.value ~default:"" candidate_uuid in
     let* () = Util.input_command env "query" in
-    let* () =
-      Pw.click_l (Util.query_last env "button:text('filter')")
+    let add_reference name =
+      let* () = Pw.click env ".cp__query-builder .jtrigger" in
+      let* () = Pw.click env ".query-builder-picker .ls-view-select-option[aria-label='Page reference']" in
+      Pw.click_l (Ls_locator.filter env ~has_text:name ".query-builder-picker .ls-view-select-option")
     in
-    let* () = Util.input env "page reference" in
-    let* () =
-      Pw.click env "a.menu-link:has-text('page reference')"
-    in
-    let* () =
-      Pw.click_l
-        (Ls_locator.filter env ~has_text:reference
-           ".cp__select-results a.menu-link")
-    in
+    let* () = add_reference reference in
     let* _ = assert_query_count env 1 in
     let* () = select_view env "Table View" in
     let* _ =
@@ -357,7 +356,7 @@ let () =
     let* _ = Util.refresh_until_graph_loaded env in
     let* _ =
       E2e_assert.is_visible ~timeout:30000. env
-        ".custom-query-results .view-action-type .ls-icon-list"
+        ".custom-query-results button[aria-label='View Type'] [data-name='app:list']"
     in
     let* _ =
       E2e_assert.is_visible_l (block_with env candidate_title)
@@ -372,60 +371,13 @@ let () =
     let* () = select_view env "Table View" in
     let* _ = assert_query_count env 1 in
     (* editing a simple query can produce an empty result and recover live *)
-    let* _ =
-      Api.ls_api_call env "editor.createPage"
-        [| Api.str empty_reference;
-           Api.obj [];
-           Api.obj [ ("redirect", Api.bool false) ] |]
-    in
     let* () =
       Pw.click_l
         (Ls_locator.filter env ~has_text:reference
            ".cp__query-builder .query-clause")
     in
     let* () = Pw.click_l (Util.get_by_text env "Delete" true) in
-    (* the add-clause flow clicks through dropdowns that re-render under
-       load — a stale menu-link click silently commits nothing, so retry
-       the whole add until a clause actually mounts *)
-    let rec add_clause tries =
-      (* a half-open dropdown or re-rendered menu makes any step throw —
-         treat the whole attempt as failed and retry from the top *)
-      let* () = Keyboard.esc env in
-      let* () = Util.wait_timeout env 150. in
-      let* () =
-        Js.Promise.catch
-          (fun _ -> Js.Promise.resolve ())
-          (let* () =
-             Pw.click_l (Util.query_last env "button:text('filter')")
-           in
-           let* () = Util.input env "page reference" in
-           let* () =
-             Pw.click env "a.menu-link:has-text('page reference')"
-           in
-           Pw.click_l
-             (Ls_locator.filter env ~has_text:empty_reference
-                ".cp__select-results a.menu-link"))
-      in
-      let* added =
-        Pw.catch_timeout
-          (Js.Promise.then_ (fun () -> Js.Promise.resolve true)
-             (Pw.wait_for env ~timeout:10000.
-                ".cp__query-builder .query-clause"))
-          (fun () -> Js.Promise.resolve false)
-      in
-      if added then Js.Promise.resolve ()
-      else if tries <= 1 then begin
-        let* dump =
-          Pw.eval_js env
-            "(() => JSON.stringify({selectResults: document.querySelector('.cp__select-results')?.textContent.replace(/\\s+/g,' ').slice(0,200) || 'none', menuLinks: [...document.querySelectorAll('a.menu-link')].map(a => a.textContent.slice(0,40)).slice(0,10), popovers: document.querySelectorAll('.ui__popover-content, .ui__dropdown-menu-content').length}))()"
-        in
-        let* () = Js.Promise.resolve (Js.log2 "clause-add-miss" dump) in
-        let* _ = E2e_assert.is_visible env ".cp__query-builder .query-clause" in
-        Js.Promise.resolve ()
-      end
-      else add_clause (tries - 1)
-    in
-    let* () = add_clause 3 in
+    let* () = add_reference empty_reference in
     let* _ = assert_query_count env 0 in
     let* () =
       E2e_assert.have_count env ".custom-query-results .ls-table-row" 0
@@ -480,3 +432,55 @@ let () =
         (Js.Promise.resolve ()) journals
     in
     Fixtures.validate_graph env)
+
+(* Reject an intermediate empty table or a second displacement of the
+   references below the query, even when the final geometry is correct. *)
+let check_query_fold env ~expand =
+  let* _ = Pw.eval_js env {|
+    (() => {
+      const samples = window.queryFoldSamples = [];
+      const sample = () => {
+        const query = document.querySelector('.custom-query-results');
+        const refs = document.querySelector('.references');
+        samples.push([query?.getBoundingClientRect().height ?? null,
+                      query?.querySelectorAll('.ls-table-row').length ?? 0,
+                      refs?.getBoundingClientRect().top ?? null]);
+        if (window.queryFoldSamples === samples) requestAnimationFrame(sample);
+      };
+      sample();
+    })()
+  |} in
+  let* () = Pw.click env ".ls-block:has(.ls-query-setting) .block-control-wrap .block-control" in
+  let* () = E2e_assert.have_count env ".custom-query-results .ls-table-row" (if expand then 28 else 0) in
+  let* _ = Pw.eval_js env {|
+    (async () => {
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+      const samples = window.queryFoldSamples;
+      delete window.queryFoldSamples;
+      const positions = new Set(samples.map(([, , y]) => y));
+      if (positions.size !== 2 || positions.has(null) ||
+          samples.some(([height, rows]) => height !== null && (!height || rows !== 28)))
+        throw new Error('Unstable query layout ' + JSON.stringify(samples));
+    })()
+  |} in
+  Js.Promise.resolve ()
+
+let () =
+  Fest.Promise.test "query-fold-expand-keeps-cached-layout-stable-test" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* journal = Api.ls_api_call env "editor.getTodayPage" [||] in
+      let uuid = Option.get (Api.get_string journal "uuid") in
+      let title = Option.get (Api.get_string journal "title") in
+      let* source = Api.ls_api_call env "editor.createPage" [| Api.str "Query tasks" |] in
+      let task i = Api.obj ["content", Api.str (Printf.sprintf "Example %d #Task [[%s]]" i title)] in
+      let* _ = Api.ls_api_call env "editor.insertBatchBlock"
+          [| Api.str (Option.get (Api.get_string source "uuid")); Api.arr (Array.init 28 task) |] in
+      let* () = Pw.eval_js_arg env "uuid => { location.hash = '#/page/' + uuid; }" uuid in
+      let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:title "[data-testid='page title']") in
+      let* () = Block.new_block env "(tags [[Task]])" in
+      let* () = Util.input_command env "query" in
+      let* _ = assert_query_count env 28 in
+      let* _ = E2e_assert.is_visible env ".references" in
+      let* () = check_query_fold env ~expand:false in
+      let* () = check_query_fold env ~expand:true in
+      Fixtures.validate_graph env))

@@ -1435,7 +1435,7 @@ let page_view_live (ms : Model.t Signal.signal) : t =
             key a = key b)
           page_tabs_el ms ])
   in
-  let footer ~source ~body_spacing:_ ~spacing : t =
+  let footer ~source ~body_spacing:_ ~spacing:_ : t =
    Lui_elements.scoped (fun context ->
     let section = Signal.get source in
     let footer_blocks (page : Model.page) =
@@ -1460,13 +1460,7 @@ let page_view_live (ms : Model.t Signal.signal) : t =
               ~previous_blank:(reactive (fun section collapse ->
                 Add_button.previous_blank ~scope (footer_blocks section.Outliner_projection.page) collapse)
                 source (S.collapse_sig ()))
-              ~flags:(fun _ -> flags) () ])
-          ; (match spacing with
-             | None -> Logseq_el.nothing
-             | Some spacing ->
-                 Ui_parts.int_prop Lui_protocol.HeightValue
-                   ~value:(reactive (fun value -> int_of_float (Float.ceil value)) spacing)
-                   (box ~key:"page-blocks-minimum-spacer" ~min_height:0 [])) ])
+              ~flags:(fun _ -> flags) () ]) ])
       ; reactive ~equal:linked_refs_eq linked_refs_el ms
       ; reactive ~equal:unlinked_refs_eq unlinked_refs_el ms ]))
   in
@@ -1474,7 +1468,7 @@ let page_view_live (ms : Model.t Signal.signal) : t =
     (column ~key:"page" ~min_width:0 ~padding_horizontal:8
       ~data_attrs:(reactive wrap_attrs_of ms)
       [ Flat_outliner.view ~state:outline ~library ~header
-          ~section_minimum_height:(60. -. 28.) ~section_blocks_only:true ~footer ()
+          ~single_block_min_height:(60 - 28) ~footer ()
       ; Selection_bar.view ~model:ms () ])))
 
 let page_view_ms (ms : Model.t Signal.signal) : t =

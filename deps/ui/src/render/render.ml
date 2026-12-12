@@ -485,8 +485,7 @@ let is_cards_block (b : Model.block) =
 
 (* cljs custom-query*: class-Query blocks render their live query inside
    .custom-query > .bd > .custom-query-results BELOW .block-main-container
-   (a sibling inside .ls-block) — mounted declaratively as a KQuery view
-   (.views-query-inner + raw-source .CodeMirror when the editor is open) *)
+   (a sibling inside .ls-block). Settings mount separately above the results. *)
 let query_below_el ?page_title uuid =
   Ui_components.with_props [ Ui_components.Prop.padding_left 42 ] @@
   box ~key:("cq-" ^ uuid)

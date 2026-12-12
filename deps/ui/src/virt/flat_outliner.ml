@@ -523,7 +523,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                      ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
       ; content ]))))
 
-let view ~state ~library ~header ~footer ?section_minimum_height ?(section_blocks_only = false)
+let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_min_height
     ?section_body_minimum_height
     ?(padding_horizontal = 0)
     ?(on_end = fun () -> ()) () : t =
@@ -540,7 +540,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
           "main-outline-journal-measure-"
           ^ string_of_int (Outline_viewport_state.fresh_presentation_id ())
         in
-        Some (root_id, Virt_list.section_spacings ~blocks_only:section_blocks_only ctx ~minimum ~rows:state.rows)
+        Some (root_id, Virt_list.section_spacings ctx ~minimum ~rows:state.rows)
     | _ -> None in
   let root = Lui_elements.mount ctx ?parent (column ~key:"main-outline"
       ?accessibility_identifier:(Option.map fst measurements)
@@ -572,11 +572,23 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?(section_block
       (own (Signal.map2 (fun (config : Plugin_protocol.bullet_threading_config) chain ->
         if config.threading_enabled then chain else [])
         threading raw_active_chain))) in
+  (* A page with just one block can enforce the minimum in layout.
+     Measuring its expanded query and adjusting the footer on a later
+     frame makes linked references jump twice. *)
+  let block_minimum = match single_block_min_height, state.native with
+    | Some height, None ->
+        Some (own (Signal.cutoff Int.equal (own (Signal.map (function
+          | [P.Header _; P.Block _; P.Footer _] -> height
+          | _ -> 0) (Lazy.force state.rows)))))
+    | _ -> None in
   let mount source =
     let initial = Signal.get source in
     let content = match initial with
     | P.Block row ->
         let block = block_row ~state ~library ~threading ~active_chain ~source in
+        let block = match block_minimum with
+          | Some minimum -> Ui_parts.int_prop Lui_protocol.MinHeight ~value_signal:minimum block
+          | None -> block in
         (match row.block.Model.block_uuid with
          | Some uuid when state.native_windowed && Properties_state.block_needs_area row.block
                           && not (Properties_state.block_area_primed uuid) ->

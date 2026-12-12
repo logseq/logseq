@@ -102,6 +102,21 @@ let row_class_str ~scope (b : Model.block) uuid selection
 let effective_collapsed_cv ~scope uuid default (v : S.collapse_view) =
   S.effective_collapsed_in_view ~scope uuid default v
 
+(* The gear edits the query even when its results are folded. Only
+   expanded blocks own a live result view. *)
+let query_body ?page_title ~scope (b : Model.block) =
+  if not (S.has_query_body b) then Logseq_el.nothing
+  else
+    let uuid = Option.get b.block_uuid in
+    Logseq_el.fragment
+      [ (if Render.is_query_block b then
+           Views_view.query_settings_on_page ~page_title ~block_uuid:uuid
+         else Logseq_el.nothing)
+      ; if_ ~test:(reactive (fun v ->
+            not (effective_collapsed_cv ~scope uuid b.block_default_collapsed v))
+            (S.collapse_sig ()))
+          (Render.query_below_el ?page_title uuid) ]
+
 let row_attrs_of ~scope ~depth ~editable uuid (b : Model.block)
     (v : S.collapse_view) =
   let can_fold = S.can_fold_block b in
@@ -1473,21 +1488,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
     ; (* .ls-block-content-indent: block properties area + block-below
          pills, sibling of .block-main-container *)
       Properties_area.block_area ~scope ~uuid
-    ; (* cljs custom-query* — the live query shell sits below
-         .block-main-container, not inside the title row. A collapsed
-         block never mounts it: folding a query stops it executing. *)
-      (if S.has_query_body b then
-         Lui_elements.scoped (fun ctx ->
-           if_
-             ~test:(Logseq_el.own ctx
-                      (Signal.map
-                         (fun v ->
-                           not
-                             (effective_collapsed_cv ~scope uuid
-                                b.block_default_collapsed v))
-                         (S.collapse_sig ())))
-             (Render.query_below_el uuid))
-       else Logseq_el.nothing)
+    ; query_body ~scope b
     ] @ (match extras with None -> [] | Some extras -> Option.to_list (extras.below_block b))
       @ [ (if has_children && not (Comments.is_comments_area b) then
          children_el ?extras ~depth ~editable ~library ~virtualize uuid scope b
@@ -1590,13 +1591,7 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
                 bs))
         (reactive (fun (b : Model.block) ->
            column
-             ((if S.has_query_body b then
-                 let uuid = Option.get b.block_uuid in
-                 [ if_ ~test:(reactive (fun v ->
-                       not (effective_collapsed_cv ~scope uuid b.block_default_collapsed v))
-                       (S.collapse_sig ()))
-                     (Render.query_below_el ?page_title uuid) ]
-               else [])
+             ([ query_body ?page_title ~scope b ]
               @ (match extras with None -> []
                  | Some extras -> Option.to_list (extras.below_block b)))) bs)
     ]

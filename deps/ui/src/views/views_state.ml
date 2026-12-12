@@ -95,7 +95,7 @@ type vstate =
         (* logseq.property/query value block uuid — query writes target it *)
   ; query_page_title : string option (* page containing the query block *)
   ; query_has_settings : bool (* owner Model has the built-in Query tag *)
-  ; query_editor_open : bool (* raw-source CodeMirror visible *)
+  ; query_editor_open : bool (* query settings visible *)
   ; props_loaded : bool
   ; all_props : (string, W.t) Hashtbl.t (* ident -> property entity *)
   ; ref_titles : (string, string) Hashtbl.t (* referenced uuid -> title *)

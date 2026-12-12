@@ -849,7 +849,7 @@ let editor_of_inst inst ~active =
         V.update inst (fun s ->
             { s with V.qsrc; query_builder_revision = s.V.query_builder_revision + 1 });
         if qsrc <> state.V.qsrc then
-          Views_query.save_src ~after:(fun () -> refresh inst) inst qsrc)
+          Views_query.save_src ~after:(fun () -> if Views_query.has_results_owner inst then refresh inst) inst qsrc)
     }
 
 let builder_el inst ~tree ~active : t =

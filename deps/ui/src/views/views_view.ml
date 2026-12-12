@@ -208,10 +208,7 @@ let view_el inst : t =
   else
     if_ ~test:(reactive reference_section_visible (Signal.value inst.V.st)) inner
 
-(* cljs custom-query: .views-query-inner holds [builder?; results] —
-   the :view hiccup / scalar list / query-result table / loading /
-   empty states — and the raw-source .CodeMirror editor is a sibling of
-   the inner inside .custom-query-results *)
+(* The result subtree is independent of the settings panel. *)
 let query_content_key (s : V.vstate) =
   match Views_query.parse_src_result s.V.qsrc with
   | Error message -> `Error message
@@ -265,15 +262,47 @@ let query_content inst (s : V.vstate) : t =
       (text ~font_size:"0.875rem" ~margin_top:8 ~value:(I.t "search/no-result") [])
   | `Loading -> spacer ~key:"query-loading" []
 
-let query_setting_el inst : t =
-  let label = I.t "block/set-query" in
+let fetch_props (state : V.vstate) ~reload ~fresh ~on_error f =
+  if state.V.props_loaded && not reload then f state.V.all_props
+  else
+    Db.get_all_properties ~on_error (fun props ->
+      if fresh () then begin
+        let all_props = Hashtbl.create 17 in
+        List.iter
+          (fun p ->
+            match
+              Wr.ident_of_value
+                (Option.value (W.get p "db/ident") ~default:W.Nil)
+            with
+            | Some id -> Hashtbl.replace all_props id p
+            | None -> ())
+          props;
+        f all_props
+      end)
+
+let toggle_query_settings inst =
+  let opening = not (V.get inst).V.query_editor_open in
+  V.update inst (fun s -> { s with V.query_editor_open = opening });
+  if opening then begin
+    (* A folded query has no result view to load its value block. *)
+    if not (V.get inst).V.query_has_settings && not (Views_query.has_results_owner inst) then
+      Views_query.refresh_block inst (fun () -> ());
+    let state = V.get inst in
+    if not state.V.props_loaded && not state.V.is_advanced then
+      fetch_props state ~reload:false ~fresh:(V.current_context ())
+        ~on_error:(fun () -> Toast.error (I.t "query/error"))
+        (fun all_props -> V.update inst (fun s -> { s with V.all_props; props_loaded = true }))
+  end
+
+let query_setting_el inst (s : V.vstate) : t =
+  let label = if s.V.query_editor_open then I.t "block/hide-query" else I.t "block/set-query" in
   Ui_components.icon_button ~key:"qs" ~variant:`ghost ~size:`icon
     ~width:24 ~height:24 ~style_class:"ls-query-setting"
     ~transition:"opacity .3s ease-in"
     ~foreground:"var(--ls-secondary-text-color, var(--lx-gray-11))"
     ~label ~tooltip:label ~data_attrs:[ "data-tooltip", "" ]
     ~icon:(`app "settings")
-    ~on_press:(fun _ -> Views_query.toggle_source_editor inst)
+    ~on_press:(fun _ -> toggle_query_settings inst)
     []
 
 let query_builder_el inst ~active (s : V.vstate) : t =
@@ -290,29 +319,22 @@ let query_builder_el inst ~active (s : V.vstate) : t =
       | Some title -> text ~font_weight:500 ~value:title []
       | None -> untitled)
   | _ when s.V.is_advanced -> untitled
+  | Ok _ when s.V.query_editor_open -> untitled
   | Error _ -> D.nothing
   | Ok _ ->
       row ~key:"query-builder-header" ~style_class:"block-head-wrap"
         ~cross:`center ~gap:4 ~min_width:0 ~flex_wrap:`wrap
         [ Views_builder.builder_el inst ~tree ~active:current ]
 
-let query_settings_el inst (s : V.vstate) : t =
-  if s.V.query_has_settings && not (Ui_services.env_publishing ()) then
-    query_setting_el inst
-  else D.nothing
-
 let query_view_el inst : t =
-  Logseq_el.fragment
+  column ~gap:0 ~min_width:0 ~min_height:0 ~grow:1.
     [ column ~gap:0 ~min_width:0 ~min_height:0 ~grow:1.
-        [ column ~gap:0 ~min_width:0 ~min_height:0 ~grow:1.
-            [ reactive ~equal:(fun a b -> query_content_key a=query_content_key b
-                && (match a.V.query_view with
-                    | None | Some (Ok W.Nil | Error _) -> true
-                    | Some (Ok _) -> a.V.blocks == b.V.blocks))
-                (query_content inst) (sig_of inst)
-            ]
+        [ reactive ~equal:(fun a b -> query_content_key a=query_content_key b
+            && (match a.V.query_view with
+                | None | Some (Ok W.Nil | Error _) -> true
+                | Some (Ok _) -> a.V.blocks == b.V.blocks))
+            (query_content inst) (sig_of inst)
         ]
-    ; Views_query.cm_host inst
     ]
 
 (* ---------- data load ---------- *)
@@ -484,24 +506,6 @@ let load_blocks ?(merge = false) ?(fresh = fun () -> true)
       V.update inst (fun s ->
         { s with V.blocks; fetch_limit = Option.value fetch_limit ~default:s.V.fetch_limit });
       f ())
-
-let fetch_props (state : V.vstate) ~reload ~fresh ~on_error f =
-  if state.V.props_loaded && not reload then f state.V.all_props
-  else
-    Db.get_all_properties ~on_error (fun props ->
-      if fresh () then begin
-        let all_props = Hashtbl.create 17 in
-        List.iter
-          (fun p ->
-            match
-              Wr.ident_of_value
-                (Option.value (W.get p "db/ident") ~default:W.Nil)
-            with
-            | Some id -> Hashtbl.replace all_props id p
-            | None -> ())
-          props;
-        f all_props
-      end)
 
 let fetch_column_properties inst ~fresh ~on_error all_props f =
   let apply asset_class props = if fresh () then f ~asset_class props in
@@ -1522,6 +1526,45 @@ let watch_function ?page_title context ~owner expression =
 
 let query_title_owners : (int, int) Hashtbl.t = Hashtbl.create 8
 
+(* Settings stay above the independently foldable results. Mount the
+   source editor once per editing session so live results never steal focus. *)
+let query_settings_on_page ~page_title ~block_uuid : t =
+  scoped (fun ctx ->
+    let inst, _ = query_inst ?page_title ~sched:ctx.Lui_ui.ui_scheduler
+        ~kind:(V.KQuery { block_uuid }) ~owner:(W.Uuid block_uuid) block_uuid in
+    let settings editor_ctx =
+      let state = V.get inst in
+      let advanced = state.V.is_advanced || match Views_query.parse_src_result state.V.qsrc with
+        | Ok (Views_query.QDatalog _) -> true
+        | _ -> false in
+      if advanced then Views_query.cm_host inst
+      else
+        let source = Signal.state editor_ctx.Lui_ui.ui_scheduler false in
+        let builder _ =
+          let tree = Views_builder.tree_for inst in
+          let active () = Ui_effect.alive editor_ctx.Lui_ui.ui_scope
+            && Views_builder.tree_for inst == tree in
+          Views_builder.builder_el inst ~tree ~active in
+        let same_builder a b =
+          a.V.query_builder_revision = b.V.query_builder_revision
+          && a.V.qsrc = b.V.qsrc && a.V.props_loaded = b.V.props_loaded
+          && a.V.ref_titles = b.V.ref_titles in
+        reactive (fun editing ->
+          let label = if editing then I.t "query.builder/show-builder" else I.t "query.builder/edit-source" in
+          column ~gap:4 ~min_width:0
+            [ row ~cross:`center ~gap:4
+                [ text ~foreground:"var(--ls-secondary-text-color)" ~font_size:"0.875rem" ~value:(I.t "block/set-query-label") []
+                ; Ui_components.icon_button ~variant:`ghost ~size:`icon ~width:20 ~height:20
+                    ~icon:(if editing then `app "filter" else `app "code")
+                    ~label ~tooltip:label ~on_press:(fun _ -> Signal.set source (not editing)) [] ]
+            ; (if editing then Views_query.cm_host inst
+               else reactive ~equal:same_builder builder (sig_of inst)) ])
+          (Signal.value source)
+    in
+    if_ ~test:(reactive (fun s -> s.V.query_editor_open && s.V.query_has_settings) (sig_of inst))
+      (column ~key:"query-settings" ~margin_left:44 ~margin_vertical:4 ~min_width:0
+         [ scoped settings ]))
+
 (* cljs block-title-aux: a class-Query block's title row carries the
    query builder (or "Untitled query" for advanced queries) when the
    title is blank, followed by the query-setting button *)
@@ -1545,10 +1588,14 @@ let query_title_on_page ~page_title ~block_uuid ~(title : t option) : t =
     [ (match title with
        | Some t -> t
        | None -> reactive ~equal:(fun a b ->
-           a.V.query_builder_revision = b.V.query_builder_revision && body_eq a b)
+           a.V.query_builder_revision = b.V.query_builder_revision
+           && a.V.query_editor_open = b.V.query_editor_open
+           && body_eq a b)
            (query_builder_el inst ~active)
            (sig_of inst))
-    ; reactive ~equal:body_eq (query_settings_el inst) (sig_of inst)
+    ; (if Ui_services.env_publishing () then D.nothing
+       else reactive ~equal:(fun a b -> a.V.query_editor_open = b.V.query_editor_open)
+         (query_setting_el inst) (sig_of inst))
     ]))
 
 let query_title_el ~block_uuid ~title =
@@ -1665,16 +1712,17 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
    | V.KQuery _ -> query_view_el inst
    | _ -> view_el inst))
 
-(* Admit result windows only after retained ownership is known. Constructors
-   may be detached even inside an already mounted projected row. No result
-   subtree is built before this decision, including cached query results. *)
+(* Inside a retained row the owner is already known. Mount cached results
+   in the same frame. Detached parents need an attached anchor first. *)
 let attached_view ~page_title ~kind ~owner : t =
  Lui_elements.custom (fun ctx parent ->
   let anchor = Lui_elements.mount ctx ?parent (box ~display:`contents []) in
-  Outline_viewport_state.after_attachment ctx (fun () ->
-    let virtualize = not (Outline_viewport_state.inside_rows ctx (Some anchor)) in
+  let mount ~virtualize =
     ignore (Lui_elements.mount ctx ~parent:anchor
-      (view_with_virtualization ~page_title ~initial:None ~virtualize ~kind ~owner)));
+      (view_with_virtualization ~page_title ~initial:None ~virtualize ~kind ~owner)) in
+  if Outline_viewport_state.inside_rows ctx parent then mount ~virtualize:false
+  else Outline_viewport_state.after_attachment ctx (fun () ->
+    mount ~virtualize:(not (Outline_viewport_state.inside_rows ctx (Some anchor))));
   anchor)
 
 let view ~kind ~owner = attached_view ~page_title:None ~kind ~owner
@@ -1720,10 +1768,10 @@ let route_view ~virtualize ~kind ~owner : t =
         (view_with_virtualization ~page_title:None ~initial ~virtualize ~kind ~owner));
       anchor)
 
-(* Toggle the raw-source editor of the cached query instance. *)
+(* Toggle settings on the cached query instance. *)
 let toggle_query_editor ~block_uuid =
   match Hashtbl.find_opt query_insts (Runtime.repo (), block_uuid, None) with
-  | Some inst -> Views_query.toggle_source_editor inst
+  | Some inst -> toggle_query_settings inst
   | None -> ()
 
 (* re-run every mounted view — subscribed to the worker's
