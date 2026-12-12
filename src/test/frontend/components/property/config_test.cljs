@@ -151,6 +151,48 @@
              :block/title "status"}
             {})))))
 
+(deftest checkbox-state-mapping-locked-for-built-in-properties-test
+  (testing "Status Todo/Done mappings stay locked"
+    (let [opts (property-config/checkbox-state-mapping-menuitem-props
+                {:db/ident :logseq.property/status
+                 :logseq.property/built-in? true}
+                [{:db/id 1
+                  :db/ident :logseq.property/status.todo
+                  :block/title "Todo"
+                  :logseq.property/choice-checkbox-state false}
+                 {:db/id 2
+                  :db/ident :logseq.property/status.done
+                  :block/title "Done"
+                  :logseq.property/choice-checkbox-state true}])]
+      (is (true? (:disabled? opts)))
+      (is (= "ls-checkbox-state-mapping" (get-in opts [:item-props :class])))))
+
+  (testing "User closed-value properties keep mapping editable"
+    (let [opts (property-config/checkbox-state-mapping-menuitem-props
+                {:db/ident :user.property/priority}
+                [{:db/id 1 :block/title "Todo"}
+                 {:db/id 2 :block/title "Done"}])]
+      (is (false? (:disabled? opts)))
+      (is (fn? (:submenu-content opts)))))
+
+  (testing "Built-in Priority with only shipped choices stays locked"
+    (is (true? (:disabled?
+                (property-config/checkbox-state-mapping-menuitem-props
+                 {:db/ident :logseq.property/priority
+                  :logseq.property/built-in? true}
+                 [{:db/id 1 :db/ident :logseq.property/priority.low :block/title "Low"}
+                  {:db/id 2 :db/ident :logseq.property/priority.high :block/title "High"}])))))
+
+  (testing "User-added Priority choices can still be mapped"
+    (let [opts (property-config/checkbox-state-mapping-menuitem-props
+                {:db/ident :logseq.property/priority
+                 :logseq.property/built-in? true}
+                [{:db/id 1 :db/ident :logseq.property/priority.low :block/title "Low"}
+                 {:db/id 2 :block/title "Needs attention"}
+                 {:db/id 3 :block/title "Handled"}])]
+      (is (false? (:disabled? opts)))
+      (is (fn? (:submenu-content opts))))))
+
 (deftest property-dropdown-renders-sort-actions-for-built-in-table-columns-test
   (testing "Name/Created/Updated table columns are stubs without :block/uuid"
     (doseq [column-id [:block/title :block/created-at :block/updated-at]]
