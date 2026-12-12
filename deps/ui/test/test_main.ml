@@ -5735,10 +5735,17 @@ let test_pure_helpers () =
 
   (* Icon_picker_names: the compiled-in table is populated *)
   check "icon names populated"
-    (Array.length Icon_picker_names.items > 1000);
+    (Array.length (Icon_picker_names.items ()) > 1000);
   check "icon names are (display, kebab) pairs"
-    (let d, k = Icon_picker_names.items.(0) in
+    (let d, k = (Icon_picker_names.items ()).(0) in
      String.length d > 0 && String.length k > 0);
+  check "stored picker ids resolve to the original registry names"
+    (Array.for_all
+       (fun (display, name) ->
+         Icons.app_ref_of_id (Icon_picker.icon_id display) = `app name)
+       (Icon_picker_names.items ()));
+  check "unlisted icon ids still use kebab case"
+    (Icons.app_ref_of_id "customExtensionIcon" = `app "custom-extension-icon");
 
   (* Version: generated once, populated *)
   check "version app set" (String.length Version.app > 0);

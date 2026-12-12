@@ -68,6 +68,7 @@ let emoji_adapter : web_extension_adapter =
   in
   { web_extension_create =
       (fun _node document emit ->
+        Emoji_mart.install ();
         let el = W.Document.createElement "em-emoji" document in
         emit_set el emit;
         el)

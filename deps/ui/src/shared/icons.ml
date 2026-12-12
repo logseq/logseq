@@ -29,24 +29,23 @@ let name_ref name : Lui_elements.icon = `app (kebab name)
 let name_ref_flip_h name : Lui_elements.icon =
   `app (kebab name ^ Icon_tabler_data.flip_h_suffix)
 
-(* stored icon ids are the display name with spaces stripped (cljs
-   icon-cp), and display order does not always kebab back to the
-   registry name ("24 Hours" -> "hours-24"), so map the id back through
-   the compiled (display, kebab) pair table *)
+(* Only retain ids whose display spelling does not round-trip through
+   kebab, such as "24Hours" -> "hours-24". The last entry wins even
+   when a later spelling no longer needs an alias. *)
 let app_ref_of_id =
-  let table =
+  let aliases =
     lazy
-      (let t = Hashtbl.create (Array.length Icon_picker_names.items) in
+      (let t = Hashtbl.create 1024 in
        Array.iter
          (fun (display, kebab_name) ->
-           Hashtbl.replace t
-             (String.concat "" (String.split_on_char ' ' display))
-             kebab_name)
-         Icon_picker_names.items;
+           let id = String.concat "" (String.split_on_char ' ' display) in
+           if kebab id <> kebab_name then Hashtbl.replace t id kebab_name
+           else Hashtbl.remove t id)
+         (Icon_picker_names.items ());
        t)
   in
   fun id : Lui_elements.icon ->
-    match Hashtbl.find_opt (Lazy.force table) id with
+    match Hashtbl.find_opt (Lazy.force aliases) id with
     | Some kebab_name -> `app kebab_name
     | None -> name_ref id
 
