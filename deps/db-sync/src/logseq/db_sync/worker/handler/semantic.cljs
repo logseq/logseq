@@ -19,6 +19,7 @@
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.page :as outliner-page]
+            [logseq.outliner.pipeline :as outliner-pipeline]
             [logseq.outliner.property :as outliner-property]
             [logseq.outliner.tree :as otree]
             [promesa.core :as p]))
@@ -338,16 +339,16 @@
     (when-let [entity (d/entity db [:block/uuid (uuid (string/lower-case id))])]
       (:block/uuid entity))))
 
-(defn- refs-error [db e2ee? refs]
-  (when e2ee?
-    (cond
-      (nil? refs) nil
-      (not (sequential? refs)) "invalid refs"
-      (not (every? #(existing-ref-uuid db %) refs)) "invalid refs")))
+(defn- refs-error [db e2ee? owner]
+  (when (and e2ee? (contains? owner :refs))
+    (let [refs (:refs owner)]
+      (cond
+        (not (sequential? refs)) "invalid refs"
+        (not (every? #(existing-ref-uuid db %) refs)) "invalid refs"))))
 
 (defn- nodes-refs-error [db e2ee? nodes]
   (some (fn [node]
-          (or (refs-error db e2ee? (:refs node))
+          (or (refs-error db e2ee? node)
               (nodes-refs-error db e2ee? (:children node))))
         nodes))
 
@@ -358,6 +359,18 @@
                  [:block/uuid (uuid (string/lower-case id))])))
        distinct
        vec))
+
+(defn- replace-title-refs! [conn block-uuid refs]
+  (let [block (d/entity @conn [:block/uuid block-uuid])
+        eid (:db/id block)
+        content (set (outliner-pipeline/block-content-refs @conn block))
+        structured (remove content (outliner-pipeline/db-rebuild-block-refs @conn block))
+        title (keep (fn [lookup] (:db/id (d/entity @conn lookup)))
+                    (explicit-ref-lookups refs))
+        next-refs (distinct (concat structured title))]
+    (ldb/transact! conn
+                   (into [[:db/retract eid :block/refs]]
+                         (map (fn [id] [:db/add eid :block/refs id]) next-refs)))))
 
 (defn- prepare-block-title! [conn e2ee? title refs]
   ;; E2EE titles are opaque ciphertext packages — they contain no resolvable
@@ -743,15 +756,20 @@
       (cond
         (or (nil? block) (not (non-blank-string? (:title body))))
         (http/bad-request "invalid block-id or title")
-        (refs-error db e2ee? (:refs body))
-        (http/bad-request (refs-error db e2ee? (:refs body)))
+        (refs-error db e2ee? body)
+        (http/bad-request (refs-error db e2ee? body))
         :else
         (do
-          (authored-write! conn creator outliner-core/save-block!
-                           (assoc (prepare-block-title! conn e2ee? (:title body) (:refs body))
-                                  :block/uuid (:block/uuid block))
-                           :encrypted-title? e2ee? :encrypted-name (:name body)
-                           :retract-attributes (when (and e2ee? (contains? body :refs)) [:block/refs]))
+          (authored-write! conn creator
+                           (fn [actor-conn]
+                             (outliner-core/save-block!
+                              actor-conn
+                              (assoc (prepare-block-title! actor-conn e2ee? (:title body)
+                                                           (when-not e2ee? (:refs body)))
+                                     :block/uuid (:block/uuid block))
+                              :encrypted-title? e2ee? :encrypted-name (:name body))
+                             (when (and e2ee? (contains? body :refs))
+                               (replace-title-refs! actor-conn (:block/uuid block) (:refs body)))))
           (broadcast-change! self)
           (http/json-response nil {:uuid (str (:block/uuid block)) :kind (block-kind block) :title (:title body)}))))
 
@@ -975,7 +993,7 @@
           (nil? status-choice) (http/bad-request "invalid task status")
           (and priority (nil? priority-choice)) (http/bad-request "invalid task priority")
           (and (:page-id body) (not (page? target))) (http/bad-request "invalid task page-id")
-          (refs-error db e2ee? (:refs body)) (http/bad-request (refs-error db e2ee? (:refs body)))
+          (refs-error db e2ee? body) (http/bad-request (refs-error db e2ee? body))
           :else
           (let [task-id (atom nil)]
             (authored-write! conn creator ldb/batch-transact-with-temp-conn! {:outliner-op :create-task}
