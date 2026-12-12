@@ -468,22 +468,29 @@ let svg_dimensions encoded index doc =
     then None
     else Lui_svg.intrinsic_size doc
   in
+  let positive_finite value = Float.is_finite value && value > 0. in
   let width, height =
     match intrinsic with
-    | Some (width, height) when width > 0. && height > 0. -> width, height
+    | Some (width, height) when positive_finite width && positive_finite height -> width, height
     | _ -> (
       match Lui_svg.view_box doc with
-      | Some (_, _, width, height) when width > 0. && height > 0. -> width, height
+      | Some (_, _, width, height) when positive_finite width && positive_finite height -> width, height
       | _ -> 300., 150.)
   in
   let max_pixels = max_canvas_bytes / 4 in
-  let pixels = width *. height in
+  let max_pixels_float = float_of_int max_pixels in
+  let log_width = Float.log width and log_height = Float.log height in
   let scale =
-    if pixels > float_of_int max_pixels
-    then Float.sqrt (float_of_int max_pixels /. pixels)
+    if log_width +. log_height > Float.log max_pixels_float
+    then Float.exp ((Float.log max_pixels_float -. log_width -. log_height) *. 0.5)
     else 1.
   in
-  let dimension value = max 1 (int_of_float (Float.round (value *. scale))) in
+  let dimension value =
+    let scaled = value *. scale in
+    if not (Float.is_finite scaled) || scaled >= max_pixels_float then max_pixels
+    else if scaled <= 1. then 1
+    else int_of_float (Float.round scaled)
+  in
   let width = min (dimension width) max_pixels
   and height = min (dimension height) max_pixels in
   if width * height <= max_pixels then width, height
