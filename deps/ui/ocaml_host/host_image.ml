@@ -352,12 +352,101 @@ let sniff_heif encoded =
       compatible 16 (heif_brand major)
 
 
+let sniff_svg encoded =
+  let length = min (Bytes.length encoded) 4096 in
+  let starts index prefix =
+    let n = String.length prefix in
+    index + n <= length && Bytes.sub_string encoded index n = prefix
+  in
+  let find index token =
+    let n = String.length token in
+    let rec scan position =
+      if position + n > length then None
+      else if Bytes.sub_string encoded position n = token then Some (position + n)
+      else scan (position + 1)
+    in
+    scan index
+  in
+  let blank = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
+  let rec skip_blank index =
+    if index < length && blank (Bytes.unsafe_get encoded index) then skip_blank (index + 1)
+    else index
+  in
+  let rec prolog index =
+    let index = skip_blank index in
+    if starts index "<?xml" then
+      match find (index + 5) "?>" with Some next -> prolog next | None -> index
+    else if starts index "<!--" then
+      match find (index + 4) "-->" with Some next -> prolog next | None -> index
+    else if starts index "<!DOCTYPE" then
+      match find (index + 9) ">" with Some next -> prolog next | None -> index
+    else index
+  in
+  let index =
+    if length >= 3 && Bytes.get_uint8 encoded 0 = 0xef
+       && Bytes.get_uint8 encoded 1 = 0xbb && Bytes.get_uint8 encoded 2 = 0xbf
+    then 3 else 0
+  in
+  let index = prolog index in
+  if starts index "<svg"
+     && (index + 4 = length
+         || (match Bytes.unsafe_get encoded (index + 4) with
+             | ' ' | '\t' | '\r' | '\n' | '>' | '/' -> true
+             | _ -> false))
+  then Some index
+  else None
+
+let svg_dimensions doc =
+  let intrinsic = Lui_svg.intrinsic_size doc in
+  let positive_finite value = Float.is_finite value && value > 0. in
+  let width, height =
+    match intrinsic with
+    | Some (width, height) when positive_finite width && positive_finite height -> width, height
+    | _ -> (
+      match Lui_svg.view_box doc with
+      | Some (_, _, width, height) when positive_finite width && positive_finite height -> width, height
+      | _ -> 300., 150.)
+  in
+  let max_pixels = max_canvas_bytes / 4 in
+  let max_pixels_float = float_of_int max_pixels in
+  let log_width = Float.log width and log_height = Float.log height in
+  let scale =
+    if log_width +. log_height > Float.log max_pixels_float
+    then Float.exp ((Float.log max_pixels_float -. log_width -. log_height) *. 0.5)
+    else 1.
+  in
+  let dimension value =
+    let scaled = value *. scale in
+    if not (Float.is_finite scaled) || scaled >= max_pixels_float then max_pixels
+    else if scaled <= 1. then 1
+    else int_of_float (Float.round scaled)
+  in
+  let width = min (dimension width) max_pixels
+  and height = min (dimension height) max_pixels in
+  if width * height <= max_pixels then width, height
+  else if width >= height then max 1 (max_pixels / height), height
+  else width, max 1 (max_pixels / width)
+
+let decode_svg encoded =
+  match sniff_svg encoded with
+  | None -> None
+  | Some _index -> (
+    match Lui_svg.parse (Bytes.to_string encoded) with
+    | Error message -> Some (Error message)
+    | Ok doc ->
+        let width, height = svg_dimensions doc in
+        Some (Ok (Lui_svg.to_scene_image ~w:width ~h:height
+          (Lui_svg.rasterize doc ~w:width ~h:height))))
+
 let decode encoded =
-  match Lui_image.sniff encoded with
-  | Some Lui_image.Jpeg -> platform_decode encoded
-  | Some _ -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
-  | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded -> platform_decode encoded
-  | None -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
+  match decode_svg encoded with
+  | Some result -> result
+  | None -> (
+    match Lui_image.sniff encoded with
+    | Some Lui_image.Jpeg -> platform_decode encoded
+    | Some _ -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
+    | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded -> platform_decode encoded
+    | None -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded))
 
 let publish_variant_with_width ~mime ~size source =
   Option.bind (publish_variant ~mime ~size source) (fun encoded ->
