@@ -4498,15 +4498,30 @@ let () =
     && Lui_query.data_attr store (dom_key_target ()) "data-keymap-search"
        = Some "true"
   in
+  let rec in_handbook_popup ?(depth = 0) node =
+    node <> 0 && depth <= 64
+    &&
+    (match Lui_store.string_prop store node "style-class" with
+     | Some "cp__handbooks-popup" -> true
+     | _ ->
+         (match Lui_store.parent store node with
+          | Some parent -> in_handbook_popup ~depth:(depth + 1) parent
+          | None -> false))
+  in
+  let handbook_escape key =
+    key = Input.Escape && in_handbook_popup (dom_key_target ())
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
     then false
     (* Cmd+K handles result navigation, activation and Escape before the
-       native search field and dialog defaults. The keymap search input owns
-       Escape in the shared keymap handler before the native input default. *)
+       native search field and dialog defaults. Keymap search and Handbook
+       panel targets own staged Escape in their shared handlers before the
+       native input or overlay default. *)
     else if cmdk_activation key || sidebar_search_keydown key mods
-            || overlay_editor_escape key mods || keymap_search_escape key then true
+            || overlay_editor_escape key mods || keymap_search_escape key
+            || handbook_escape key then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
