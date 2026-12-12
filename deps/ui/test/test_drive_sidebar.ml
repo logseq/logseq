@@ -193,7 +193,7 @@ let pointer_reorder ~finish () =
   let order () = List.map (fun (item : Sidebar_state.item) -> item.key)
     (Runtime.signal_get state.items) in
   let stored_order () =
-    Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())
+    Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-pointer-test")
     |> List.filter_map (fun wire -> Wire.map_get_string wire "key") in
   Stub_dom.set_field document "getElementById" (fun id ->
     match List.find_index (fun key -> id = "sbi-" ^ key) (order ()) with
