@@ -8,11 +8,52 @@ let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None
 
-let native_menu_spec store menu ~x ~y =
+let native_menu_position store menu ~rect_of ~window_scale =
+  let parent = Lui_store.parent store menu in
+  let has_trigger = Option.fold ~none:false
+    ~some:(fun id -> Lui_store.kind store id = "menu-trigger") parent in
+  let side = Lui_store.string_prop store menu "anchor" in
+  match side, has_trigger with
+  | _ when Lui_store.prop store menu "x" <> None || Lui_store.prop store menu "y" <> None ->
+      `At_point
+  | None, false -> `At_point
+  | _ ->
+      let rect =
+        match Lui_store.string_prop store menu "anchor-rect" with
+        | Some value ->
+            Option.map (fun (x, y, width, height) -> Lui_scene.rect x y width height)
+              (Lui_protocol.anchor_rect_of_string value)
+        | None ->
+            let target = if side <> None && Lui_store.kind store menu = "popover" then
+                Lui_query.popover_anchor store menu
+              else parent in
+            Option.bind target rect_of in
+      match rect with
+      | None -> `Awaiting_anchor
+      | Some rect ->
+          let align = Option.value (Lui_store.string_prop store menu "anchor-alignment")
+            ~default:"start" in
+          let offset = Option.value (Lui_store.float_prop store menu "anchor-offset")
+            ~default:(if side = None then 0. else 4.) in
+          let align_offset =
+            Option.value (Lui_store.float_prop store menu "anchor-alignment-offset") ~default:0. in
+          let points length = `Float (length *. window_scale) in
+          `At_anchor (`Assoc ["x", points rect.x; "y", points rect.y;
+            "width", points rect.w; "height", points rect.h;
+            "side", `String (Option.value side ~default:"below"); "align", `String align;
+            "offset", points offset; "align_offset", points align_offset])
+
+let native_menu_spec ?anchor store menu ~x ~y =
   let kind = Lui_store.kind store menu in
   let ordinary_menu = kind = "context-menu" || kind = "dropdown-menu" in
   let role_menu = kind = "popover" && Lui_query.data_attr store menu "data-app-menu" = Some "true" in
   let unsupported = ref false in
+  (* Layout containers also admit Press events. Only a registered
+     handler makes a node a menu action; otherwise visit its children. *)
+  let handles_press id =
+    Lui_store.bool_prop store id "press-enabled"
+    && Lui_query.event_supported store id (Lui_protocol.Press id)
+  in
   let rec inline_icon id =
     match Lui_store.string_prop store id "icon" with
     | Some _ as icon -> icon
@@ -49,7 +90,7 @@ let native_menu_spec store menu ~x ~y =
       match Lui_store.kind store id with
       | "separator" | "divider" -> [`Assoc ["t", `String "sep"]]
       | "menu-item" -> item ()
-      | "text" when role_menu ->
+      | "text" when role_menu && not (handles_press id) ->
           (match label id with
            | Some text -> [`Assoc ["t", `String "item"; "tag", `Int id;
                                     "label", `String text; "enabled", `Bool false]]
@@ -66,7 +107,7 @@ let native_menu_spec store menu ~x ~y =
       | "checkbox" | "switch-control" | "select" | "slider" ->
           unsupported := true;
           []
-      | _ when Lui_query.event_supported store id (Lui_protocol.Press id) ->
+      | _ when handles_press id ->
           (match label id with
            | Some _ -> item ()
            | None -> unsupported := true; [])
@@ -76,8 +117,11 @@ let native_menu_spec store menu ~x ~y =
   else match List.concat_map entries (Lui_store.child_ids store menu) with
     | [] -> None
     | _ when !unsupported -> None
-    | items -> Some (`Assoc ["standard", `Bool true; "cx", `Float x; "cy", `Float y;
-                             "items", `List items])
+    | items ->
+        Some (`Assoc
+          (["standard", `Bool true; "cx", `Float x; "cy", `Float y;
+            "items", `List items]
+           @ Option.fold ~none:[] ~some:(fun value -> ["anchor", value]) anchor))
 
 type hit_snapshot = {
   hit_store : Lui_store.t;

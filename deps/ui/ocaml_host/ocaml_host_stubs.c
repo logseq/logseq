@@ -3865,16 +3865,26 @@ static id mp_key_win(void) {
   return win;
 }
 
-/* convert an app top-left-origin point into a window point */
+static CGRect mp_view_bounds(id view) {
+  CGRect (*bounds)(id, SEL) =
+#if defined(__x86_64__)
+      (CGRect (*)(id, SEL))objc_msgSend_stret;
+#else
+      (CGRect (*)(id, SEL))objc_msgSend;
+#endif
+  return bounds(view, sel_registerName("bounds"));
+}
+
+static mp_pt mp_view_pt(id view, CGRect bounds, double x, double y) {
+  bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
+      view, sel_registerName("isFlipped"));
+  return (mp_pt){bounds.origin.x + x,
+                 bounds.origin.y + (flipped ? y : bounds.size.height - y)};
+}
+
+/* Convert an app top-left-origin point into a window point. */
 static mp_pt mp_win_pt(id cv, double app_x, double app_top_y) {
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R vb = ((R(*)(id, SEL))objc_msgSend)(cv, sel_registerName("bounds"));
-  int flipped = ((int (*)(id, SEL))objc_msgSend)(
-      cv, sel_registerName("isFlipped"));
-  double vy = flipped ? app_top_y : vb.h - app_top_y;
-  mp_pt pv = {app_x, vy};
+  mp_pt pv = mp_view_pt(cv, mp_view_bounds(cv), app_x, app_top_y);
   return ((mp_pt(*)(id, SEL, mp_pt, id))objc_msgSend)(
       cv, sel_registerName("convertPoint:toView:"), pv, nil);
 }
@@ -3950,7 +3960,45 @@ static id mp_native_items(jsv *items, const char *title, id target) {
   return menu;
 }
 
-static int mp_show_native_items(jsv *items, double x, double y) {
+static void mp_show_anchored(id menu, id view, jsv *anchor) {
+  CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(menu, sel_registerName("size"));
+  CGRect bounds = mp_view_bounds(view);
+  double x = js_num(anchor, "x", 0), y = js_num(anchor, "y", 0);
+  double w = js_num(anchor, "width", 0), h = js_num(anchor, "height", 0);
+  double offset = js_num(anchor, "offset", 0);
+  double align_offset = js_num(anchor, "align_offset", 0);
+  const char *side = js_str(anchor, "side"), *align = js_str(anchor, "align");
+  bool left = side && !strcmp(side, "left");
+  bool horizontal = left || (side && !strcmp(side, "right"));
+  bool place_before = left || (side && !strcmp(side, "above"));
+  double start = horizontal ? x : y;
+  double finish = start + (horizontal ? w : h);
+  double extent = horizontal ? size.width : size.height;
+  double before = start - offset;
+  double after = (horizontal ? bounds.size.width : bounds.size.height) - finish - offset;
+  double preferred = place_before ? before : after;
+  double opposite = place_before ? after : before;
+  if (extent > preferred && opposite > preferred) place_before = !place_before;
+  double main = place_before ? before - extent : finish + offset;
+  double cross_start = horizontal ? y : x;
+  double cross_slack = horizontal ? h - size.height : w - size.width;
+  double cross = cross_start + align_offset;
+  if (align && (!strcmp(align, "center") || !strcmp(align, "middle")))
+    cross += cross_slack / 2.0;
+  else if (align && !strcmp(align, "end"))
+    cross = cross_start + cross_slack - align_offset;
+
+  x = fmax(0, fmin(horizontal ? main : cross, bounds.size.width - size.width));
+  y = fmax(0, fmin(horizontal ? cross : main, bounds.size.height - size.height));
+  /* AppKit places the content frame's top-right corner in RTL views. */
+  if (((long (*)(id, SEL))objc_msgSend)(view, sel_registerName("userInterfaceLayoutDirection")) == 1)
+    x += size.width;
+  mp_pt point = mp_view_pt(view, bounds, x, y);
+  ((bool (*)(id, SEL, id, mp_pt, id))objc_msgSend)(
+      menu, sel_registerName("popUpMenuPositioningItem:atLocation:inView:"), nil, point, view);
+}
+
+static int mp_show_native_items(jsv *items, double x, double y, jsv *anchor) {
   id window = mp_key_win();
   if (window == nil) return -1;
   id view = ((id (*)(id, SEL))objc_msgSend)(window, sel_registerName("contentView"));
@@ -3966,7 +4014,8 @@ static int mp_show_native_items(jsv *items, double x, double y) {
   mp_pin_menu_appearance(menu);
   mp_sel = -1;
   mp_selected_modifiers = 0;
-  mp_show_popup(menu, mp_win_pt(view, x, y), window, view);
+  if (anchor != NULL && anchor->t == 'o') mp_show_anchored(menu, view, anchor);
+  else mp_show_popup(menu, mp_win_pt(view, x, y), window, view);
   ((void (*)(id, SEL))objc_msgSend)(menu, sel_registerName("release"));
   ((void (*)(id, SEL))objc_msgSend)(target, sel_registerName("release"));
   return (int)mp_sel;
@@ -3977,7 +4026,8 @@ static int mp_popup(jsv *root) {
   if (items == NULL || items->t != 'a' || items->nk == 0) return -1;
   double cx = js_num(root, "cx", 0);
   double cy = js_num(root, "cy", 0);
-  if (js_bool(root, "standard", 0)) return mp_show_native_items(items, cx, cy);
+  if (js_bool(root, "standard", 0))
+    return mp_show_native_items(items, cx, cy, js_get(root, "anchor"));
   double atop = js_num(root, "atop", cy);
   int flip = js_bool(root, "flip", 0);
   double maxh = js_num(root, "max_h", 400.0);

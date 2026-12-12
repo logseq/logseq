@@ -5818,23 +5818,26 @@ let () =
     if use_native_popup_menus && !window_has_focus then begin
       let menu = Ui.overlay_top ui in
       if menu <> !native_popup_seen then begin
-        native_popup_seen := menu;
-        let x, y = Ui.pointer ui in
-        let x, y = match Lui_store.parent store menu with
-          | Some parent when Lui_store.kind store parent = "menu-trigger" ->
-              let rect = shifted_rect parent in
-              rect.Lui_scene.x /. !scale_cell, (rect.y +. rect.h) /. !scale_cell
-          | _ ->
-              let x, y = if Lui_store.string_prop store menu "anchor" <> None then
-                  let rect = shifted_rect menu in
-                  rect.Lui_scene.x /. !scale_cell, rect.y /. !scale_cell
-                else x, y in
-              let coordinate name fallback = match Lui_store.prop store menu name with
-                | Some (Lui_protocol.FloatValue value) -> value
-                | Some (Lui_protocol.IntValue value) -> float value
-                | _ -> fallback in
-              coordinate "x" x, coordinate "y" y in
-        Option.iter (fun spec ->
+        let rect_of id =
+          match shifted_layout_rect id with
+          | Some r when r.Lui_scene.w > 0. && r.h > 0. ->
+              let layout_units value = value /. !scale_cell in
+              Some (Lui_scene.rect (layout_units r.x) (layout_units r.y)
+                (layout_units r.w) (layout_units r.h))
+          | _ -> None in
+        let window_scale = !scale_cell /. !backing_scale in
+        match Host_interaction.native_menu_position store menu ~rect_of ~window_scale with
+        | `Awaiting_anchor -> ()
+        | position ->
+          native_popup_seen := menu;
+          let anchor = match position with `At_anchor value -> Some value | _ -> None in
+          let x, y = Ui.pointer ui in
+          let coordinate name fallback = match Lui_store.prop store menu name with
+          | Some (Lui_protocol.FloatValue value) -> value
+          | Some (Lui_protocol.IntValue value) -> float value
+          | _ -> fallback in
+          let x, y = coordinate "x" x, coordinate "y" y in
+          Option.iter (fun spec ->
             let selected = Host_requests.popup_native_menu spec in
             let trigger_owned = Lui_overlay.trigger_owned store menu in
             if trigger_owned then Ui.dismiss_menu_on_outside_press ui store [];
@@ -5854,7 +5857,8 @@ let () =
             if not trigger_owned && Lui_query.event_supported store menu (Lui_protocol.Dismiss menu) then
               apply_action (Dispatch (Lui_protocol.Dismiss menu));
             host_req_repaint := true)
-          (Host_interaction.native_menu_spec store menu ~x ~y)
+          (Host_interaction.native_menu_spec ?anchor store menu
+             ~x:(x *. window_scale) ~y:(y *. window_scale))
       end
     end
   in

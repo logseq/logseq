@@ -3845,6 +3845,21 @@ let () = with_test_entry (fun () ->
     (List.mem "Other" (popup_texts ()) && not (List.mem "Demo" (popup_texts ()))
       && List.mem (I18n.t "graph.switch/prompt") (popup_texts ()));
   let graph_popup_id=find_class "repos-list" in
+  let native_items =
+    match Host_interaction.native_menu_spec store graph_popup_id ~x:12. ~y:80. with
+    | Some (`Assoc spec) ->
+        (match List.assoc_opt "items" spec with Some (`List items) -> items | _ -> [])
+    | _ -> [] in
+  let actions = List.filter_map (function
+    | `Assoc item ->
+        (match List.assoc_opt "label" item, List.assoc_opt "enabled" item,
+               List.assoc_opt "tag" item with
+         | Some (`String name), Some (`Bool true), Some (`Int tag)
+           when Lui_store.bool_prop store tag "press-enabled" -> Some name
+         | _ -> None)
+    | _ -> None) native_items in
+  check "The AppKit graph menu exposes the graph switch and all quick actions"
+    (actions = "Other" :: quick_action_labels);
   ignore (Lui_app.send app {graph_model with repos=graph_model.repos@["logseq_db_Added"]});
   ignore (Lui_app.flush app);
   check "An open native graph switch must follow graph-list updates"
@@ -8384,6 +8399,38 @@ let () = with_test_entry (fun () ->
   List.iter prerr_endline (List.rev !failures);
   check "Native page-menu favorite target and reactive label" (!failures=[]);
   print_endline "native page-menu favorite target and reactive label: OK")
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = { backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true) } in
+  let property = Wire.Map
+    [ Wire.Keyword "property-id", Wire.Keyword "user.property/MenuPosition"
+    ; Wire.Keyword "property", Wire.Map
+        [ Wire.Keyword "block/title", Wire.String "Menu position"
+        ; Wire.Keyword "logseq.property/type", Wire.Keyword "number"
+        ; Wire.Keyword "logseq.property/built-in?", Wire.Bool true ]
+    ; Wire.Keyword "value", Wire.Int 42 ] in
+  let app = Lui_app.create backend () (fun () () -> ()) (fun _ _ _ ->
+    Properties_menu.menu_view ~owner_uuid:"menu-position-owner" ~owner_id:None
+      ~owner_is_tag:false ~owner_title:"Menu fixture" ~refresh:(fun () -> ())
+      ~close:(fun () -> ()) property) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let find f = List.find f (Lui_store.preorder store) in
+    let trigger = find (fun id -> Lui_store.string_prop store id "accessibility-label" =
+      Some (I18n.t "property/ui-position")) in
+    ignore (Lui_app.dispatch_event app (Press trigger)); ignore (Lui_app.flush app);
+    let submenu = find (fun id -> Lui_store.kind store id = "popover" &&
+      Lui_query.popover_anchor store id = Some trigger) in
+    let spec = Option.get (Host_interaction.native_menu_spec store submenu ~x:0. ~y:0.) in
+    let open Yojson.Safe.Util in
+    let labels = spec |> member "items" |> to_list |> List.map (fun item ->
+      check "A property position is selectable through AppKit" (item |> member "enabled" |> to_bool);
+      item |> member "label" |> to_string) in
+    check "The AppKit property submenu exposes all positions"
+      (labels = List.map (fun (_, label) -> I18n.t label) Properties_menu.positions));
+  print_endline "native property position menu: OK")
 
 let () = with_test_entry (fun () ->
   let failures = ref [] in

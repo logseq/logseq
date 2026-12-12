@@ -84,6 +84,56 @@ let () =
   check "A popup editor must keep its editable field"
     (Host_interaction.native_menu_spec store 1 ~x:0. ~y:0. = None)
 
+let () =
+  let store = Lui_store.create () in
+  let apply = Lui_store.apply_op store in
+  List.iter apply
+    [ CreateNode (1, Column);
+      CreateNode (2, Popover); InsertChild (1, 2, 0);
+      SetProp (2, AnchorValue, StringValue "below");
+      SetProp (2, AnchorOffset, FloatValue 0.);
+      SetProp (2, AnchorAlignmentOffset, FloatValue (-4.));
+      CreateNode (3, Button);
+      SetProp (3, AccessibilityIdentifier, StringValue "sidebar-actions");
+      CreateNode (4, Popover); InsertChild (1, 4, 1);
+      SetProp (4, AnchorValue, StringValue "below");
+      SetProp (4, AnchorTarget, StringValue "sidebar-actions");
+      SetProp (4, AnchorAlignmentValue, StringValue "center");
+      SetProp (4, AnchorOffset, FloatValue 0.);
+      SetProp (4, AnchorAlignmentOffset, FloatValue 0.5);
+      CreateNode (5, MenuItem);
+      SetProp (5, AccessibilityIdentifier, StringValue "property-position");
+      CreateNode (6, Popover); InsertChild (5, 6, 0);
+      SetProp (6, AnchorValue, StringValue "right");
+      SetProp (6, AnchorTarget, StringValue "property-position");
+      SetProp (6, AnchorOffset, FloatValue (-4.));
+      CreateNode (7, ContextMenu) ];
+  let rect_of = function
+    | 1 -> Some (Lui_scene.rect 32. 110. 160. 32.)
+    | 3 -> Some (Lui_scene.rect 900. 75. 32. 32.)
+    | 5 -> Some (Lui_scene.rect 275. 515. 240. 32.)
+    | _ -> None in
+  let position = Host_interaction.native_menu_position store ~rect_of ~window_scale:1.25 in
+  let anchor x y w h side align offset align_offset =
+    `At_anchor (`Assoc ["x", `Float x; "y", `Float y;
+      "width", `Float w; "height", `Float h; "side", `String side; "align", `String align;
+      "offset", `Float offset; "align_offset", `Float align_offset]) in
+  check "A graph menu uses its already laid-out parent even before its own layout"
+    (position 2 = anchor 40. 137.5 200. 40. "below" "start" 0. (-5.));
+  check "Sidebar actions center on their named trigger at the current zoom"
+    (position 4 = anchor 1125. 93.75 40. 40. "below" "center" 0. 0.625);
+  check "A property submenu opens beside its row"
+    (position 6 = anchor 343.75 643.75 300. 40. "right" "start" (-5.) 0.);
+  let no_layout = Host_interaction.native_menu_position store
+    ~rect_of:(fun _ -> None) ~window_scale:1.25 in
+  check "A missing trigger is never sent to AppKit at the origin"
+    (no_layout 4 = `Awaiting_anchor);
+  apply (RemoveProp (4, AnchorTarget));
+  apply (SetProp (4, AnchorRect, StringValue "900 75 32 32"));
+  check "A sidebar menu with a frozen trigger needs no live layout"
+    (no_layout 4 = position 4);
+  check "Context menus still follow the pointer" (position 7 = `At_point)
+
 let visible_caret () =
   let color = Lui_scene.color 20 30 40 255 in
   let rect = Lui_scene.rect 120. 80. 0. 24. in
