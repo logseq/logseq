@@ -1320,7 +1320,7 @@ let () =
   if Host_platform.platform_code = 4 then
     Asset_dom.install_upload_file_opener Host_requests.open_linux_picked_file;
   (* Keep desktop heap slack small while collecting incrementally. *)
-  Gc.set { (Gc.get ()) with space_overhead = 30 };
+  Gc.set { (Gc.get ()) with space_overhead = 20 };
   let allocation_profile = ref None in
   let allocation_done = ref false in
   let allocation_census = ref None in
@@ -4645,22 +4645,20 @@ let () =
         block_context_menu_key_target ()
       | _ -> false
   in
+  let vertically_scrollable id = Ui.scrollable store id && Ui.scroll_cap ui id > 0. in
   let rec vertical_scroll_ancestor id =
     match Lui_store.parent store id with
-    | Some parent when Ui.scrollable store parent && Ui.scroll_cap ui parent > 0. -> parent
+    | Some parent when vertically_scrollable parent -> parent
     | Some parent -> vertical_scroll_ancestor parent
     | None -> 0
   in
-  let scroll_page scroll ~fraction direction =
+  let scroll_by_key scroll step =
     if scroll <> 0 then begin
-      let height = (Rects.get rects scroll).Lui_scene.h in
-      if height > 1. then
-        apply_actions (Ui.scroll_by ui store scroll (direction *. fraction *. height))
+      let target = Host_interaction.navigation_offset step
+        ~offset:(Ui.scroll_offset ui scroll) ~cap:(Ui.scroll_cap ui scroll)
+        ~height:(Rects.get rects scroll).Lui_scene.h ~scale:!scale_cell in
+      apply_actions (Ui.scroll_to ui store scroll target)
     end
-  in
-  let scroll_lines scroll direction =
-    if scroll <> 0 then
-      apply_actions (Ui.scroll_by ui store scroll (direction *. 40. *. !scale_cell))
   in
   let on_dom_key ?(before_default = false) ?(keycode = 0) ?(modified_keycode = 0) ~down ~scancode ~keymod ~repeat () =
     let key = Input.key_of_sdl_scancode scancode in
@@ -4800,16 +4798,13 @@ let () =
         let prevented, patches =
           Native_embed.keyboard_event target (dom_payload target fields) values in
         apply_patches patches;
-        (* In a Windows block editor, plain paging scrolls the containing
-           pane by Chromium's page step while the caret stays in place. *)
-        (match key with
-         | Input.Page_up | Input.Page_down
-           when Sys.win32 && not prevented
-                && not (mods.Input.ctrl || mods.shift || mods.alt || mods.meta)
-                && target = Ui.focused ui && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
+        (* Page the editor's own pane without moving its caret. *)
+        (match Host_interaction.navigation_step key mods with
+         | Some (`Page _ as step)
+           when not prevented && target = Ui.focused ui
+                && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
                 && (Ui.ime ui).Lui_ime.marked_text = "" ->
-           let direction = if key = Input.Page_up then -1. else 1. in
-           scroll_page (vertical_scroll_ancestor target) ~fraction:0.875 direction
+           scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
         if before_default then on_component_input ();
         (* A Windows key binding can cancel the default paste on keydown. *)
@@ -5156,11 +5151,7 @@ let () =
          phase scale)
   in
   Callback.register "logseq_host_pinch" emit_pinch;
-  (* PageUp/PageDown with focus off a list used to no-op (control_key
-     ignores them; list_key only pages a pointer-armed list scope) and,
-     with text input armed, the keyup blocked in XIM. When nothing
-     else scrolled, page the main column. Multiline editors keep the
-     key. The id is cached; a remount misses and we scan once. *)
+  (* Cache the document scroller across key repeats until it remounts. *)
   let main_scroller = ref 0 in
   let main_scroller_id () =
     let id = !main_scroller in
@@ -5472,26 +5463,21 @@ let () =
       | Input.Wheel (dx, dy) -> wheel dx dy
       | Input.Wheel_mods (dx, dy, mods) when not (mods.shift || mods.ctrl) -> wheel dx dy
       | Input.Key_down (key, mods, _)
-        when not (mods.ctrl || mods.alt || mods.meta || mods.shift)
-             && not (Keyboard_capture.active ())
+        when not (Keyboard_capture.active ())
              && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0 ->
-          let focused = Ui.focused ui in
-          let focus_on_pages_link =
-            Lui_store.find_identifier store Left_sidebar_view.all_pages_nav_id
-            |> Option.exists (fun id -> focused = id || Lui_query.is_desc store focused id) in
-          let focus_on_table =
-            focused = 0 || ((focused = scroll || Lui_query.is_desc store focused scroll)
-                             && not (text_entry (Lui_store.kind store focused)))
-            || focus_on_pages_link in
-          if not focus_on_table then false
-          else (match key with
-            | Input.Home -> request 0.
-            | Input.End -> request cap
-            | Input.Arrow_down -> request (target +. 40. *. !scale_cell)
-            | Input.Arrow_up -> request (target -. 40. *. !scale_cell)
-            | Input.Page_down -> request (target +. 0.9 *. (engine_rect scroll).Lui_scene.h)
-            | Input.Page_up -> request (target -. 0.9 *. (engine_rect scroll).Lui_scene.h)
-            | _ -> false)
+          Option.exists (fun step ->
+            let focused = Ui.focused ui in
+            let focus_on_pages_link =
+              Lui_store.find_identifier store Left_sidebar_view.all_pages_nav_id
+              |> Option.exists (fun id -> focused = id || Lui_query.is_desc store focused id) in
+            let focus_on_table =
+              focused = 0 || ((focused = scroll || Lui_query.is_desc store focused scroll)
+                               && not (text_entry (Lui_store.kind store focused)))
+              || focus_on_pages_link in
+            focus_on_table &&
+            request (Host_interaction.navigation_offset step ~offset:target ~cap
+              ~height:(engine_rect scroll).Lui_scene.h ~scale:!scale_cell))
+            (Host_interaction.navigation_step key mods)
       | _ -> false in
   (* The fitted image and the scroll view have different geometry.
      Capture the image-space point now and use the next layout to place it. *)
@@ -5523,7 +5509,14 @@ let () =
           | _ -> ())
     | _ -> None
   in
+  let vertical_wheel = ref false in
+  let fast_journals = ref false in
   let handle_input ?key_name input =
+    (match input with
+     | Input.Wheel (_,dy) | Input.Wheel_mods (_,dy,_) when dy <> 0. ->
+         vertical_wheel := true
+     | Input.Key_down _ | Input.Button_down _ -> vertical_wheel := false; fast_journals := false
+     | _ -> ());
     (match input with
      | Input.Button_down (x, y, (Input.Left | Input.Right), _, _) ->
          let dismissed = Host_pdf_viewer.handle_pointer_press ~focused:(Ui.focused ui)
@@ -5548,6 +5541,38 @@ let () =
                 ~handle_key:(handle_pdf_key ?key_name) ~handle_default:handle_windowed_input ->
         on_component_input (); []
     | _ -> handle_input input
+  in
+  (* Both SDL and scripted keys give the focused widget first refusal.
+     Only provide a document default when it did not already scroll. *)
+  let dispatch_input ?key_name input =
+    let apply () = apply_actions (handle_input ?key_name input) in
+    match input with
+    | Input.Key_down (key, mods, _) when not (Keyboard_capture.active ())
+        && Ui.open_menu ui = 0
+        && (Ui.ime ui).Lui_ime.marked_text = "" ->
+        let epoch = Ui.scroll_epoch ui and fid = Ui.focused ui and overlay = Ui.overlay_top ui in
+        apply ();
+        (match Host_interaction.navigation_step key mods with
+         | Some step when epoch = Ui.scroll_epoch ui && fid = Ui.focused ui
+                          && Ui.open_menu ui = 0 && Ui.overlay_top ui = overlay ->
+             let media_page = match step with
+               | `Page _ when fid <> 0 && overlay = 0 -> Host_webviews.is_media_keyboard_transport store fid
+               | _ -> false in
+             let selection_owns = match step with
+               | `Line _ -> Editor_state.selection_active ()
+               | _ -> false in
+             if (not !component_input || media_page) && not selection_owns
+                && (fid = 0 || not (text_entry (Lui_store.kind store fid))) then
+               let focused_pane =
+                 if fid = 0 then 0
+                 else if vertically_scrollable fid then fid
+                 else vertical_scroll_ancestor fid in
+               let modal = if overlay = 0 then None else Ui.modal_scope ui store in
+               let pane = Host_interaction.navigation_pane store ~overlay ~modal
+                 ~focused_pane ~main:main_scroller_id ~scrollable:vertically_scrollable in
+               scroll_by_key pane step
+         | _ -> ())
+    | _ -> apply ()
   in
   let e = Sdl.Event.create () in
   (* Scripted-input channel: LOGSEQ_NATIVE_INPUT_FIFO=<path> reads one
@@ -5592,7 +5617,7 @@ let () =
             drain_keydown_focus ~menu_owned key
           end;
           if down && not !component_input then
-            apply_actions (handle_input ~key_name input);
+            dispatch_input ~key_name input;
           if not pre_dispatched && not !component_input then
             on_dom_key ~down ~scancode:sc ~keymod:km ~repeat:false ()
       | `text s ->
@@ -6180,20 +6205,6 @@ let () =
          | Some _ when !component_input -> ()
          | Some input when consume_backdrop_input input -> on_component_input ()
          | Some input ->
-           let key_scroll =
-             match input with
-             | Input.Key_down (k, mods, _)
-               when not
-                      (mods.Input.ctrl || mods.Input.shift
-                       || mods.Input.alt || mods.Input.meta) ->
-               if k = Input.Page_down then Some (`Page, 1.)
-               else if k = Input.Page_up then Some (`Page, -1.)
-               else if k = Input.Arrow_down then Some (`Line, 1.)
-               else if k = Input.Arrow_up then Some (`Line, -1.)
-               else None
-             | _ -> None
-           in
-           let epoch0 = Ui.scroll_epoch ui in
            let editor_target () =
              let tgt = Ui.focused ui in
              if tgt <> 0 && Lui_store.kind store tgt = "extension:logseq-editor"
@@ -6214,7 +6225,7 @@ let () =
            let marked_before = ime_before.Lui_ime.marked_text in
            let composing_before = marked_before <> "" in
            let target_before = editor_target () in
-           apply_actions (handle_input ?key_name input);
+           dispatch_input ?key_name input;
            observe_edge_scroll input;
            (match input with
             | Input.Key_down _ when composing_before ->
@@ -6256,39 +6267,6 @@ let () =
               (* Focus loss and other non-text transitions cancel host-side
                  composition without producing a text commit. *)
               send_composition tgt "cancel" ""
-            | _ -> ());
-           (match key_scroll with
-            | Some (step, direction)
-              when not (Keyboard_capture.active ())
-                   && Ui.scroll_epoch ui = epoch0 ->
-              let fid = Ui.focused ui in
-              (* The WebKit transport leaves page navigation to its outline. *)
-              let media_page_scroll =
-                step = `Page
-                && !component_input && not composing_before
-                && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
-                && Host_webviews.is_media_keyboard_transport store fid
-              in
-              let editor_owns =
-                fid <> 0
-                &&
-                match Lui_store.kind store fid with
-                | "textarea" | "extension:logseq-editor" -> true
-                | _ -> false
-              in
-              let selection_owns = step = `Line && Editor_state.selection_active () in
-              if (not !component_input || media_page_scroll) && not editor_owns
-                 && not selection_owns then
-                let sc =
-                  if media_page_scroll then vertical_scroll_ancestor fid
-                  else if step = `Line && fid <> 0 then
-                    if Ui.scrollable store fid && Ui.scroll_cap ui fid > 0. then fid
-                    else vertical_scroll_ancestor fid
-                  else main_scroller_id ()
-                in
-                (match step with
-                 | `Page -> scroll_page sc ~fraction:0.9 direction
-                 | `Line -> scroll_lines sc direction)
             | _ -> ());
            (match input, editor_target () with
             | Input.Text_input s, Some tgt when not !component_input ->
@@ -7439,7 +7417,7 @@ let () =
   let idle_paint_trimmed = ref false in
   let last_idle_heap_check = ref (Float.neg_infinity, false) in
   let heap_growth_limit = 8 * 1024 * 1024 / (Sys.word_size / 8) in
-  let idle_heap_pressure = 64 * 1024 * 1024 / (Sys.word_size / 8) in
+  let idle_heap_pressure = 48 * 1024 * 1024 / (Sys.word_size / 8) in
   let metrics_log = Option.map open_out (Sys.getenv_opt "LOGSEQ_NATIVE_METRICS") in
   let last_metrics_export = ref (perf_s ()) in
   let previous_loop = ref None in
@@ -7469,8 +7447,15 @@ let () =
                viewport settles. Already decoded images remain visible. *)
             if snd current <> snd previous then
               resume_embeds := Some (perf_s () +. 0.080);
-            if abs_float (snd current -. snd previous) > (engine_rect id).h *. 0.25 then
-              resume_media := Some (perf_s () +. 0.080);
+            let distance = abs_float (snd current -. snd previous) in
+            let height = (engine_rect id).h in
+            if distance > height *. 0.25 then resume_media := Some (perf_s () +. 0.080);
+            if !vertical_wheel && id = main_scroller_id () then begin
+              (* A wheel step clipped by the end of a journal batch can
+                 be very short even when the gesture is still fast. *)
+              let clipped = snd current >= Ui.scroll_cap ui id in
+              fast_journals := distance > height *. 0.08 || (!fast_journals && clipped)
+            end;
             Lui_host.note_paint host id;
             Lui_store.iter_preorder ~root:id store (fun child ->
               if child <> id then Lui_host.note_moved host child)
@@ -7488,6 +7473,7 @@ let () =
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
     note_scroll_geometry_moves ();
+    vertical_wheel := false;
     incr webview_overlay_epoch;
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;
@@ -7536,7 +7522,10 @@ let () =
       let top = match scroll with
         | Some id -> (engine_rect id).Lui_scene.y /. !scale_cell
         | None -> 0. in
-      Lazy_children.update_windows ~height:(float !win_h) ~top ~pinned
+      let fast = !fast_journals && (match Runtime.route () with
+        | Model.Home | Model.Journals -> true
+        | _ -> false) in
+      Lazy_children.update_windows ~fast ~height:(float !win_h) ~top ~pinned
         ~anchor:(fun row -> Option.iter (fun id ->
           outline_scroll_anchor := Some (id, row, (engine_rect row).Lui_scene.y, !scale_cell)) scroll)
         ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
@@ -7687,6 +7676,7 @@ let () =
     let base_roots = roots in
     let roots = roots @
       [ "property_areas", Obj.repr Properties_state.areas
+      ; "primed_properties", Obj.repr Properties_state.primed
       ; "editor_state", Obj.repr
           (Editor_state.st, Editor_state.field_sigs_opt,
            Editor_state.active_frame, Editor_state.pending_focus_actions,
@@ -7731,6 +7721,7 @@ let () =
           ; "page_signals",`Int (Hashtbl.length Subs_state.page_items)
           ; "journal_signals",`Int (Hashtbl.length Subs_state.journal_items)
           ; "property_areas",`Int (Hashtbl.length Properties_state.areas)
+          ; "primed_properties",`Int (Hashtbl.length Properties_state.primed)
           ; "pending_split_actions",`Int
               (match !(Editor_actions.active_split_batch) with
                | None -> 0
@@ -8122,6 +8113,10 @@ let () =
       | Some deadline when image_now < deadline -> Float.min deadline lazy_deadline
       | Some _ ->
           resume_embeds := None;
+          if !fast_journals then begin
+            fast_journals := false;
+            host_req_repaint := true
+          end;
           if Host_webviews.count webviews > 0 then host_req_repaint := true;
           lazy_deadline in
     let image_deadline = Host_images.tick images ~now:image_now

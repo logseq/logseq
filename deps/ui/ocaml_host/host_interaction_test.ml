@@ -1098,3 +1098,33 @@ let () =
     check "Direct dependent resize leaves an animation fighting the pointer"
       (not (Lui_host.wants_repaint host))) [0.55;0.8;0.65];
   print_endline "native independent sidebar resize: OK"
+
+let () =
+  let open Lui_window.Input in
+  let target ?(mods = mods_none) key =
+    Option.map (Host_interaction.navigation_offset ~offset:800. ~cap:2000.
+      ~height:800. ~scale:2.) (Host_interaction.navigation_step key mods) in
+  List.iter (fun (key, expected) ->
+    check "Navigation uses the focused pane's bounds and scale" (target key = Some expected);
+    check "Modified navigation stays with shortcuts" (target ~mods:{mods_none with meta=true} key = None))
+    [Home, 0.; End, 2000.; Page_up, 100.; Page_down, 1500.; Arrow_up, 720.; Arrow_down, 880.];
+  check "Clamp the final page" (Host_interaction.navigation_offset ~offset:1900. ~cap:2000.
+    ~height:800. ~scale:2. (`Page 1.) = 2000.);
+  check "Horizontal navigation stays with the widget" (target Arrow_left = None);
+  print_endline "native keyboard navigation: OK"
+
+let () =
+  let store = Lui_store.create () in
+  Lui_store.apply_batch store {generation=1;ops=[
+    CreateNode (1,Scroll); CreateNode (2,Column); CreateNode (3,Scroll);
+    CreateNode (4,Scroll); InsertChild (2,3,0); InsertChild (2,4,1)]};
+  let pane ?(overlay=0) ?modal ?(scrollable=fun id -> id=3 || id=4) focused_pane =
+    Host_interaction.navigation_pane store ~overlay ~modal ~focused_pane ~main:(fun () -> 1) ~scrollable in
+  check "Document navigation falls back to main only without a focused pane"
+    (pane 0 = 1 && pane 4 = 4);
+  check "A focused dialog pane wins over the first scroller"
+    (pane ~overlay:2 ~modal:2 4 = 4);
+  check "A modal never pages the background"
+    (pane ~overlay:2 ~modal:2 1 = 3 && pane ~overlay:2 ~modal:2 ~scrollable:(fun _ -> false) 1 = 0);
+  check "Nonmodal popups keep ownership" (pane ~overlay:2 1 = 0);
+  print_endline "native navigation scope: OK"

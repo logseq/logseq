@@ -336,7 +336,10 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
 
 (* Keep the fetched snapshot independent of the mounted row. Virtualized
    rows can leave the viewport and remount without losing their properties. *)
-let primed : (string, bool * area_data) Hashtbl.t = Hashtbl.create 16
+type snapshot = { hidden : bool; data : area_data; mutable last_used : int }
+let primed : (string, snapshot) Hashtbl.t = Hashtbl.create 16
+let access = ref 0
+let touch () = incr access; !access
 let primed_repo = ref None
 
 let ensure_primed_repo () =
@@ -354,15 +357,25 @@ let primed_key_uuid key =
 let primed_area key =
   ensure_primed_repo ();
   match Hashtbl.find_opt primed key with
-  | Some (hidden, data) when hidden = show_empty_enabled (primed_key_uuid key) ->
-      Some data
+  | Some snapshot when snapshot.hidden = show_empty_enabled (primed_key_uuid key) ->
+      snapshot.last_used <- touch ();
+      Some snapshot.data
   | _ -> None
 
 let prime_area key data =
   ensure_primed_repo ();
-  if Hashtbl.length primed >= 8192 && not (Hashtbl.mem primed key) then
-    Hashtbl.clear primed;
-  Hashtbl.replace primed key (show_empty_enabled (primed_key_uuid key), data)
+  (* The native journal window can reload cold rows before mounting them.
+     Keep recent hits across scroll reversals and avoid a full cache flush. *)
+  let capacity = match (Runtime.model ()).Model.route with
+    | Model.Home | Model.Journals when Ui_services.env_paints_caret () -> 1024
+    | _ -> 8192 in
+  if Hashtbl.length primed >= capacity && not (Hashtbl.mem primed key) then begin
+    let cutoff = !access - capacity / 2 in
+    Hashtbl.filter_map_inplace (fun _ snapshot ->
+      if snapshot.last_used > cutoff then Some snapshot else None) primed
+  end;
+  let hidden = show_empty_enabled (primed_key_uuid key) in
+  Hashtbl.replace primed key { hidden; data; last_used = touch () }
 
 (* cljs properties' drops icon/query/class-properties from the visible
    panel rows *)
@@ -579,8 +592,8 @@ let drop_row ~owner_uuid ~title =
   let suffix = ":" ^ owner_uuid in
   let owned key = String.ends_with ~suffix key in
   Hashtbl.filter_map_inplace
-    (fun key ((hidden, data) as snapshot) ->
-      Some (if owned key then (hidden, drop_title_of data title) else snapshot))
+    (fun key snapshot ->
+      Some (if owned key then {snapshot with data=drop_title_of snapshot.data title} else snapshot))
     primed;
   Hashtbl.iter
     (fun key a ->
@@ -637,8 +650,8 @@ let pending_affected = ref None
 
 let refresh_affected affected =
   ensure_primed_repo ();
-  Hashtbl.filter_map_inplace (fun key ((_, data) as snapshot) ->
-      if affected = [] || area_hit affected key data then None else Some snapshot)
+  Hashtbl.filter_map_inplace (fun key snapshot ->
+      if affected = [] || area_hit affected key snapshot.data then None else Some snapshot)
     primed;
   match !pending_affected with
   | Some pending ->

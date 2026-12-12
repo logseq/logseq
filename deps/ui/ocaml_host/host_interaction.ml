@@ -4,6 +4,38 @@ let handle_key_or_default input ~handle_key ~handle_default =
   | Lui_window.Input.Key_down _ when handle_key input -> true
   | _ -> handle_default input
 
+let navigation_step key mods =
+  let open Lui_window.Input in
+  if mods <> mods_none then None
+  else match key with
+  | Home -> Some `Start
+  | End -> Some `End
+  | Page_up -> Some (`Page (-1.))
+  | Page_down -> Some (`Page 1.)
+  | Arrow_up -> Some (`Line (-1.))
+  | Arrow_down -> Some (`Line 1.)
+  | _ -> None
+
+let navigation_offset ~offset ~cap ~height ~scale step =
+  let target = match step with
+    | `Start -> 0.
+    | `End -> cap
+    | `Page direction -> offset +. direction *. 0.875 *. height
+    | `Line direction -> offset +. direction *. 40. *. scale in
+  Float.max 0. (Float.min cap target)
+
+(* A popup owns its own keys. A modal may page its contents, but
+   must never fall through to the document behind it. *)
+let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
+  if overlay = 0 then
+    if focused_pane = 0 then main () else focused_pane
+  else if modal <> Some overlay then 0
+  else if focused_pane <> 0 && Lui_query.in_scope store ~scope:overlay focused_pane then
+    focused_pane
+  else
+    List.find_opt scrollable (Lui_store.preorder ~root:overlay store)
+    |> Option.value ~default:0
+
 let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None

@@ -5224,6 +5224,25 @@ let () = with_test_entry (fun () ->
   print_endline "native viewport mount batching: OK")
 
 let () = with_test_entry (fun () ->
+  let previous = !Runtime.read_model in
+  let module P = Properties_state in
+  Fun.protect ~finally:(fun () ->
+    Runtime.read_model := previous;
+    P.ensure_primed_repo ()) (fun () ->
+      Runtime.read_model := (fun () ->
+        {Model.initial with repo=Some "journal-cache-fixture"; route=Model.Journals});
+      let prime i = P.prime_area ("block:" ^ string_of_int i) P.empty_area_data in
+      for i = 1 to 1024 do prime i done;
+      check "A revisited property snapshot is warm" (P.block_area_primed "1");
+      prime 1025;
+      check "A long scroll releases cold snapshots and preserves recently visited ones"
+        (P.block_area_primed "1" && not (P.block_area_primed "2") && P.block_area_primed "1025");
+      for i = 1026 to 10000 do prime i done;
+      check "The native journal property cache stays bounded"
+        (Hashtbl.length P.primed <= 1024 && P.block_area_primed "10000"));
+  print_endline "native journal property cache: OK")
+
+let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
@@ -5235,7 +5254,7 @@ let () = with_test_entry (fun () ->
   let summary = Option.get (Decode.page_of_summary
     (Wire.Map [Wire.Keyword "block/uuid", Wire.Uuid "outline";
                Wire.Keyword "block/title", Wire.String "outline"])) in
-  let page = {summary with Model.page_blocks = List.init 560 (fun id ->
+  let page = {summary with Model.page_blocks = List.init 4200 (fun id ->
     Model.empty_block ~uuid:(uuid id) ~title:"" ~is_page:false)} in
   let project ?previous page =
     P.create ?previous ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
@@ -5257,13 +5276,17 @@ let () = with_test_entry (fun () ->
         | P.Footer section -> not section.is_last | _ -> false);
   let key id = Option.value (P.key_for_uuid projection ~scope:"main" ~uuid:(uuid id))
     ~default:(uuid id) in
+  let estimates = ref 0 and first_row_estimates = ref 0 in
   let source = ref None and request = ref None and page_requests = ref 0 in
   let registrations = List.length !Lazy_children.windows in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
       let items = Signal.state ctx.Lui_ui.ui_scheduler projection in
       source := Some items;
-      Lazy_children.window_rows ~estimate_height:(fun _ -> 32.) ~estimate_block_height:32.
+      Lazy_children.window_rows ~estimate_height:(fun item ->
+        incr estimates;
+        if P.key item = key 2 then incr first_row_estimates;
+        32.) ~estimate_block_height:32.
         ~active_key:(Signal.constant ctx.ui_scheduler None)
         ~on_window_target:(fun _ reveal -> request := Some reveal)
         ~on_end:(fun () -> incr page_requests)
@@ -5289,27 +5312,33 @@ let () = with_test_entry (fun () ->
       let layout = Lui_layout.create () in
       let offset = ref 0. and reveals = ref 0 and keep = ref None in
       let width = ref 600. in
-      let update () =
+      let update ?(fast=false) () =
         Lui_layout.sync ~width:!width ~height:420. layout store;
-        Lazy_children.update_windows ~height:420. ~pinned:(fun id -> !keep = Some id)
+        Lazy_children.update_windows ~fast ~height:420. ~pinned:(fun id -> !keep = Some id)
           ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
             r.y -. !offset, r.w, r.h) (Lui_layout.rect layout id))
           ~reveal:(fun id ->
             incr reveals;
             offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) () in
       update (); update ();
+      estimates := 0;
       keep := row 2;
       let pinned = Option.get !keep in
       let reveal = Option.get !request in
-      check "The outline must reject a reveal for a missing key" (not (reveal (key 600)));
+      check "The outline must reject a reveal for a missing key" (not (reveal (key 6000)));
       check "A cold row must accept a reveal before it has a native node" (reveal (key 500));
       check "A pending reveal must materialize its row without scrolling before layout"
         (row 500 <> None && !reveals = 0);
       update (); update ();
       check "A cold reveal must complete once and retain any physically pinned row"
         (!reveals = 1 && !offset > 10000. && row 500 <> None && row 2 = Some pinned);
+      check "A cold jump in an outline with over 64 chunks must reuse distant estimates"
+        (!estimates < 1000);
+      first_row_estimates := 0;
       keep := None;
       update ();
+      check "Scrolling without a splice must reuse measured corrections for distant rows"
+        (!first_row_estimates = 0);
       check "The previous viewport should retire after scrolling away"
         (row 2 = None && row 500 <> None && Lui_store.node_count store < 105);
       let survivor = row 500 in
@@ -5324,10 +5353,27 @@ let () = with_test_entry (fun () ->
         Lui_layout.sync ~width:!width ~height:420. layout store;
         (Option.get (Lui_layout.rect layout root)).Lui_scene.h in
       let old_height = outline_height () in
+      keep := survivor;
       width := 500.;
-      update ();
+      update (); update ();
       check "Resizing drops measurements of offscreen rows at the old width"
         (outline_height () <> old_height);
+      let extent = outline_height () in
+      offset := 0.;
+      update ~fast:true (); update ~fast:true ();
+      check "A fling preserves the extent and pinned row without mounting crossed editors"
+        (outline_height () = extent && row 2 = None && row 500 = survivor);
+      keep := None;
+      update ();
+      check "The first settling pass restores the leading rows in a bounded batch"
+        (row 0 <> None && row 2 = None);
+      for _ = 1 to 12 do update () done;
+      let restored = row 9 in
+      check "Settling without further input restores the viewport and retires distant rows"
+        (restored <> None && row 500 = None);
+      update ~fast:true ();
+      check "A second fling retains already rendered visible rows" (row 9 = restored);
+      update ();
       check "A distant outline end does not request a page" (!page_requests = 0);
       let report_extent ~top extent =
         Lazy_children.update_windows ~height:420. ~pinned:(fun _ -> false)

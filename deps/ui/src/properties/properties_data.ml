@@ -547,6 +547,24 @@ let block_render_data ~show_hidden uuid =
         rd_scheduled := true;
         ignore (Ui_services.timers_timeout rd_flush 0)))
 
+(* Journal pages arrive in separate batches. Share identical definitions
+   across them, but always use the incoming data when a definition changes. *)
+let shared_definition =
+  let definitions = Hashtbl.create 32 in
+  let owner = ref None in
+  fun ident property ->
+    let repo = (Runtime.model ()).Model.repo in
+    if repo <> !owner then begin
+      Hashtbl.clear definitions;
+      owner := repo
+    end;
+    match Hashtbl.find_opt definitions ident with
+    | Some previous when previous = property -> previous
+    | _ ->
+        if Hashtbl.length definitions >= 256 then Hashtbl.clear definitions;
+        Hashtbl.replace definitions ident property;
+        property
+
 let unpack_property_areas wire =
   let fields key value =
     match W.get value key with
@@ -554,7 +572,7 @@ let unpack_property_areas wire =
     | _ -> invalid_arg ("Missing property area " ^ key)
   in
   let props = Hashtbl.create 32 in
-  List.iter (fun (ident, property) -> Hashtbl.replace props ident property)
+  List.iter (fun (ident, property) -> Hashtbl.replace props ident (shared_definition ident property))
     (fields "properties" wire);
   let property ident =
     match Hashtbl.find_opt props ident with

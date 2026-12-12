@@ -1351,6 +1351,53 @@ let zoom_breadcrumb_links ~registry ~profile =
         && not (Hashtbl.mem n.M.props "white-space")) all);
     check "Empty breadcrumbs do not mount an ellipsis row" (Page.breadcrumb_row []=[]))
 
+let property_area_wire_sharing () =
+  let ident = "fixture/property-area-shared-definition" in
+  let definition title ty =
+    Wire.Map
+      [ Wire.kw "db/ident", Wire.kw ident
+      ; Wire.kw "block/title", Wire.String title
+      ; Wire.kw "block/uuid", Wire.Uuid "00000000-0000-4000-8000-000000000040"
+      ; Wire.kw "logseq.property/type", Wire.kw ty ]
+  in
+  let batch uuid definition value =
+    Wire.Map
+      [ Wire.kw "properties", Wire.Map [ Wire.kw ident, definition ]
+      ; Wire.kw "areas", Wire.Map
+          [ Wire.Uuid uuid, Wire.Map
+              [ Wire.kw "block.temp/positioned-properties", Wire.Map
+                  [ Wire.kw "block-left", Wire.Array [ Wire.kw ident ] ]
+              ; Wire.kw "block.temp/display-properties", Wire.Map
+                  [ Wire.kw "full-properties", Wire.Array
+                      [ Wire.Map
+                          [ Wire.kw "property-id", Wire.kw ident
+                          ; Wire.kw "property", Wire.kw ident
+                          ; Wire.kw "value", value ] ] ] ] ] ]
+  in
+  let unpack uuid property value =
+    let wire = batch uuid property (Wire.String value) in
+    match Properties_data.unpack_property_areas wire with
+    | [ _, area ] ->
+        let data = Properties_state.area_data_of_block_wire area in
+        let row = List.hd data.rows in
+        check "Sharing definitions preserves each block's value"
+          (Properties_data.row_value row = Wire.String value);
+        check "Positioned and display rows share their property"
+          (Properties_data.row_prop (List.hd data.left) == Properties_data.row_prop row);
+        Properties_data.row_prop row
+    | _ -> invalid_arg "Expected one unpacked property area"
+  in
+  let first = definition "Original" "default" and second = definition "Original" "default" in
+  let a = unpack "00000000-0000-4000-8000-000000000041" first "first" in
+  let b = unpack "00000000-0000-4000-8000-000000000042" second "second" in
+  check "Equal definitions are shared across independent property batches"
+    (first != second && a == b);
+  let changed = definition "Renamed" "number" in
+  let c = unpack "00000000-0000-4000-8000-000000000043" changed "third" in
+  check "Updated property metadata supersedes the old definition" (c = changed && c != a)
+
+let () = property_area_wire_sharing ()
+
 let bottom_pills_rows () =
   let row uuid ident title ty value = Wire.Map [
     Wire.kw "property-id", Wire.kw ident;
