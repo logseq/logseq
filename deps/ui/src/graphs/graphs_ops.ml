@@ -100,6 +100,8 @@ let remote_cache : (unit ref * remote_graph list) option ref = ref None
 let remote_views : remote_graph list option Signal.state list ref = ref []
 let remote_requests : (unit ref * int ref) option ref = ref None
 let remote_loading_views : bool Signal.state list ref = ref []
+let remote_failed_views : bool Signal.state list ref = ref []
+let remote_failed_now = ref false
 
 let same_session session = function
   | Some current -> session == current
@@ -112,6 +114,11 @@ let remote_loading () =
 
 let set_remote_loading loading =
   List.iter (fun state -> Signal.set state loading) !remote_loading_views;
+  Runtime.flush ()
+
+let set_remote_failed failed =
+  remote_failed_now := failed;
+  List.iter (fun state -> Signal.set state failed) !remote_failed_views;
   Runtime.flush ()
 
 let cached_remote_graphs () =
@@ -139,12 +146,14 @@ let reconcile_remote_session () =
    | Some (owner, _) when not (same_session owner session) ->
        remote_cache := None;
        publish_remote_graphs ();
+       set_remote_failed false;
        Runtime.flush ()
    | _ -> ());
   (match !remote_requests with
    | Some (owner, _) when not (same_session owner session) ->
        remote_requests := None;
-       set_remote_loading false
+       set_remote_loading false;
+       set_remote_failed false
    | _ -> ());
   session
 
@@ -215,6 +224,13 @@ let remote_loading_signal (ctx : Lui_ui.ui_context) =
     remote_loading_views := List.filter (fun view -> view != state) !remote_loading_views);
   Signal.value state
 
+let remote_failed_signal (ctx : Lui_ui.ui_context) =
+  let state = Signal.state ctx.ui_scheduler !remote_failed_now in
+  remote_failed_views := state :: !remote_failed_views;
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    remote_failed_views := List.filter (fun view -> view != state) !remote_failed_views);
+  Signal.value state
+
 let list_remote_graphs () =
   (* the sync server rejects list-remote-graphs without a token — skip
      the request entirely when logged out and keep the local list *)
@@ -224,6 +240,7 @@ let list_remote_graphs () =
     let session_current () = same_session session (reconcile_remote_session ()) in
     let on_error error =
       Ui_services.log_error ("list-remote-graphs failed", error);
+      if session_current () then set_remote_failed true;
       Js.Promise.resolve (if session_current () then remote_graphs () else [])
     in
     with_remote_loading session ~on_error @@ fun () ->
@@ -257,6 +274,7 @@ let list_remote_graphs () =
              | _ -> None)
            entries in
        set_remote_graphs graphs;
+       set_remote_failed false;
        Js.Promise.resolve graphs
 
 let ensure_remote_graphs () =
@@ -374,6 +392,9 @@ let create_remote name e2ee =
    the same *)
 let download_remote ({name; uuid; e2ee; schema_version; _} : remote_graph) =
   let repo = Graph.full_graph_name name in
+  (* If the user switches graphs while the snapshot downloads, the
+     downloaded graph must not yank navigation back when it lands. *)
+  let nav_at_start = !nav_req in
   with_transfer (Downloading uuid)
     ~on_error:(fun error ->
       Ui_services.log_error ("Graph download failed", error);
@@ -384,10 +405,15 @@ let download_remote ({name; uuid; e2ee; schema_version; _} : remote_graph) =
       if not ok then Js.Promise.resolve ()
       else begin
         add_repo repo;
-        let* _ = list_remote_graphs () in
-        let* () = navigate_journal repo in
-        Rtc_ops.start repo;
-        Js.Promise.resolve ()
+        (* The account-wide list refresh is unrelated to opening this
+           graph — refresh it in the background instead of blocking
+           navigation on it. *)
+        ignore (list_remote_graphs ());
+        if !nav_req = nav_at_start then begin
+          let* () = navigate_journal repo in
+          (if !nav_req = nav_at_start + 1 then Rtc_ops.start repo);
+          Js.Promise.resolve ()
+        end else Js.Promise.resolve ()
       end)
 
 let remember_open repo =

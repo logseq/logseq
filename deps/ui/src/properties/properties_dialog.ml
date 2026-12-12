@@ -241,37 +241,51 @@ and pick_value d prop id =
   let owned () = origin = (Runtime.repo (), Runtime.route ())
     && Option.fold ~none:false ~some:(fun active -> active == d) !current in
   if not (owned ()) then Js.Promise.resolve ()
-  else if is_many prop then
-    (let* ent = D.entity_by_uuid (List.hd uuids) in
-    let cur_ids, cur_idents = value_ids ent ident in
+  else if is_many prop then begin
+    (* deterministic batch semantics: the tag counts as "on" only when
+       every operating block carries it — a mixed selection adds it
+       everywhere (set is idempotent) instead of inverting whichever
+       block happened to sort first *)
     let* picked = D.entity (W.Int id) in
     let picked_ident = D.getk (D.untag picked) "db/ident" in
-    let hit =
+    let has_value ent =
+      let cur_ids, cur_idents = value_ids ent ident in
       List.mem id cur_ids
       || (match picked_ident with
           | Some i -> List.mem i cur_idents
           | None -> false)
     in
+    let* ents =
+      Js.Promise.all
+        (Array.of_list (List.map (fun u -> D.entity_by_uuid u) uuids))
+    in
+    let all_hit =
+      Array.to_list ents |> List.for_all has_value
+    in
     if not (owned ()) then Js.Promise.resolve () else
     let* _ =
-      (match hit, uuids with
-       | true, _ :: _ :: _ ->
-           D.batch_delete_property_value ~block_uuids:uuids
-             ~ident ~value:(W.Int id)
-       | true, _ ->
-           D.delete_property_value ~block_uuid:d.d_target.uuid
-             ~ident ~value:(W.Int id)
-       | false, _ :: _ :: _ ->
-           D.batch_set_property ~block_uuids:uuids ~ident
-             ~value:(W.Int id)
-       | false, _ ->
-           D.set_block_property ~block_uuid:d.d_target.uuid ~ident
-             ~value:(W.Int id))
+      (if all_hit then
+         (match uuids with
+          | _ :: _ :: _ ->
+              D.batch_delete_property_value ~block_uuids:uuids
+                ~ident ~value:(W.Int id)
+          | _ ->
+              D.delete_property_value ~block_uuid:d.d_target.uuid
+                ~ident ~value:(W.Int id))
+       else
+         (match uuids with
+          | _ :: _ :: _ ->
+              D.batch_set_property ~block_uuids:uuids ~ident
+                ~value:(W.Int id)
+          | _ ->
+              D.set_block_property ~block_uuid:d.d_target.uuid ~ident
+                ~value:(W.Int id)))
     in
-    if owned () then S.refresh_all ();
+    (if owned () then S.refresh_all ());
     (* re-render the value list — picked items keep their check
        state from the refreshed entity *)
-    Js.Promise.resolve ())
+    Js.Promise.resolve ()
+  end
   else
     let* _ = D.batch_set_property ~block_uuids:uuids ~ident ~value:(W.Int id) in
     S.refresh_all ();
@@ -325,28 +339,52 @@ and on_type_chosen d name ty =
 
 (* ---------- phase views ---------- *)
 
-(* fetch-backed list: resolves once, then mounts Sel.view. [compact]
+(* fetch-backed list: the select mounts immediately with its input while
+   [fetch] resolves, then swaps in results — loading, failure (with
+   retry), and per-query pending states all live inside Sel.view. [compact]
    switches to the anchored popover spec (32px input + 32px rows) —
    master's mod+p picker is that compact dropdown, not the roomier
    centered-card variant *)
-let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) ?(multiple_choices = false) ?(clear_input_on_choice = false) ?(new_case_sensitive = false) ?new_option ?on_search ?selected_keys
+let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) ?(multiple_choices = false) ?(clear_input_on_choice = false) ?(new_case_sensitive = false) ?new_option ?on_search ?selected_keys ?mixed_keys ?extra_items ?(search_delay_ms = 0)
     fetch : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
-  let items_st : Sel.item list option Signal.state =
-    Signal.state sched None
+  let scope = context.Lui_ui.ui_scope in
+  let load_st =
+    Signal.state sched (Ui_effect.Loading : Sel.item list Ui_effect.load)
   in
-  ignore
-    (let* items = fetch in
-     Runtime.signal_set items_st (Some items);
-     Js.Promise.resolve ());
-  (reactive ~equal:(fun a b -> Option.is_some a = Option.is_some b)
-     (fun m ->
-        match m with
-        | None -> column ~gap:2 []
-        | Some items ->
-            Sel.view ~placeholder ~compact ~presentation ~multiple_choices ~clear_input_on_choice ~new_case_sensitive ?new_option ?on_search ?selected_keys items)
-     (Signal.value items_st)))
+  let run () =
+    if Ui_effect.alive scope then
+      Runtime.signal_set load_st Ui_effect.Loading;
+    ignore
+      ((let* items = fetch () in
+        if Ui_effect.alive scope then
+          Runtime.signal_set load_st (Ui_effect.Ready items);
+        Js.Promise.resolve ())
+       |> Js.Promise.catch (fun _ ->
+            if Ui_effect.alive scope then
+              Runtime.signal_set load_st
+                (Ui_effect.Failed (Failure "property select load"));
+            Js.Promise.resolve ()))
+  in
+  run ();
+  let load_sig = Signal.value load_st in
+  Sel.view ~placeholder ~compact ~presentation ~multiple_choices
+    ~clear_input_on_choice ~new_case_sensitive ?new_option ?on_search
+    ?selected_keys ?mixed_keys ?extra_items ~search_delay_ms
+    ~items_st:
+      (Logseq_el.own context
+         (Signal.map
+            (function Ui_effect.Ready items -> items | _ -> []) load_sig))
+    ~loading:
+      (Logseq_el.own context
+         (Signal.map
+            (function Ui_effect.Loading -> true | _ -> false) load_sig))
+    ~failed:
+      (Logseq_el.own context
+         (Signal.map
+            (function Ui_effect.Failed _ -> true | _ -> false) load_sig))
+    ~on_retry:run [])
 
 (* cljs property-handler/class-property-excludes *)
 let class_property_excludes =
@@ -375,7 +413,8 @@ let prop_select_view d : t =
          type-select and the worker rejects the upsert with a
          notification toast *)
       set_phase d (Type_select name))
-    (let* w =
+    (fun () ->
+     let* w =
        if d.d_target.is_tag then D.all_properties_unscoped ()
        else D.all_properties (D.uuid_ref d.d_target.uuid)
      in
@@ -445,41 +484,76 @@ let type_select_view d name : t =
                    Properties_menu.type_names)) (Signal.value expanded) ]
      ]))
 
+(* master's class-select: checkbox rows over all classes, ":no-tag"
+   skips, free text creates a class through <create-class!>, and picks
+   toggle db/add|db/retract on the property's logseq.property/classes *)
 let node_tags_view d prop : t =
+ Lui_elements.scoped (fun context ->
+  let sched = context.Lui_ui.ui_scheduler in
+  let scope = context.Lui_ui.ui_scope in
+  let alive () = Ui_effect.alive scope in
+  let prop_uuid =
+    match D.entity_uuid_of prop with
+    | Some u -> u
+    | None -> d.d_target.uuid
+  in
+  let selected = Signal.state sched
+    (match D.getf prop "logseq.property/classes" with
+     | Some values -> List.filter_map D.entity_uuid_of (W.elems values)
+     | None -> []) in
+  let created = Signal.state sched [] in
+  let toggle uuid =
+    let chosen = Runtime.signal_get selected in
+    let add = not (List.mem uuid chosen) in
+    ignore
+      ((let* _ = D.transact
+          [W.List [W.Keyword (if add then "db/add" else "db/retract");
+            D.uuid_ref prop_uuid; W.Keyword "logseq.property/classes";
+            D.uuid_ref uuid]] in
+        if alive () then
+          Runtime.signal_set selected
+            (if add then uuid :: chosen
+             else List.filter ((<>) uuid) chosen);
+        S.refresh_all ();
+        Js.Promise.resolve ())
+       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+  in
+  let create title =
+    let title = String.trim title in
+    if title = "" then ()
+    else
+      ignore
+        ((let* res = D.create_class title in
+          match D.create_result_uuid res with
+          | Some uuid -> (
+              toggle uuid;
+              if alive () then
+                Runtime.signal_set created
+                  (Runtime.signal_get created
+                   @ [ Sel.item ~key:uuid title (fun () -> toggle uuid) ]);
+              Js.Promise.resolve ())
+          | None -> Js.Promise.resolve ())
+         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+  in
   async_select ~placeholder:(I18n.t "property/choose-tags")
     ~compact:(d.d_placement <> Centered)
-    (let* w = D.all_classes () in
+    ~multiple_choices:true ~selected_keys:(Signal.value selected)
+    ~extra_items:(Signal.value created)
+    ~new_option:create
+    (fun () ->
+     let* w = D.all_classes () in
      let items =
        Sel.item (I18n.t "property/skip-choosing-tag") (fun () ->
            set_phase d (Value_edit prop))
        :: List.filter_map
             (fun c ->
-              match title_of c with
-              | "" -> None
-              | t -> (
-                  match D.entity_id_of c with
-                  | Some id ->
-                      Some
-                        (Sel.item t (fun () ->
-                             (match ident_of prop with
-                              | "" -> ()
-                              | _ ->
-                                  ignore
-                                    (D.set_block_property
-                                       ~block_uuid:
-                                         (match
-                                            D.entity_uuid_of prop
-                                          with
-                                         | Some u -> u
-                                         | None -> d.d_target.uuid)
-                                       ~ident:
-                                         "logseq.property/classes"
-                                       ~value:(W.Int id)));
-                             set_phase d (Value_edit prop)))
-                  | None -> None))
+              match title_of c, D.entity_uuid_of c with
+              | "", _ | _, None -> None
+              | t, Some uuid ->
+                  Some (Sel.item ~key:uuid t (fun () -> toggle uuid)))
             (W.elems w)
      in
-     Js.Promise.resolve items)
+     Js.Promise.resolve items))
 
 let value_items ?closed_values ~on_pick prop wire_values =
   let ty = type_of prop in
@@ -599,16 +673,52 @@ let value_edit_view d prop : t =
  Lui_elements.custom (fun context parent ->
   let ty = type_of prop in
   let selected = Signal.state context.Lui_ui.ui_scheduler [] in
+  let mixed = Signal.state context.Lui_ui.ui_scheduler [] in
+  let created = Signal.state context.Lui_ui.ui_scheduler [] in
   let origin = Runtime.repo (), Runtime.route () in
   let owned () = Ui_effect.alive context.Lui_ui.ui_scope
     && origin = (Runtime.repo (), Runtime.route ())
     && Option.fold ~none:false ~some:(fun active -> active == d) !current in
+  (* Match the mutation rule: checked when every owner has the value,
+     indeterminate when the owners disagree. *)
   let read_selected () =
     if not (owned ()) then Js.Promise.resolve () else
-    let* block = D.entity_by_uuid (List.hd (owners d)) in
-    let* keys = V.reference_keys (Option.value (D.getf (D.untag block) (ident_of prop)) ~default:W.Nil) in
-    if owned () then Runtime.signal_set selected keys;
-    Js.Promise.resolve () in
+    if is_many prop then begin
+      let* per_owner =
+        Js.Promise.all
+          (Array.of_list
+             (List.map
+                (fun uuid ->
+                  let* block = D.entity_by_uuid uuid in
+                  V.reference_keys
+                    (Option.value (D.getf (D.untag block) (ident_of prop))
+                       ~default:W.Nil))
+                (owners d)))
+      in
+      (if owned () then begin
+         let key_lists = Array.to_list per_owner in
+         let checked, rest =
+           match key_lists with [] -> [], [] | first :: rest -> first, rest
+         in
+         let all = List.filter
+           (fun key -> List.for_all (fun keys -> List.mem key keys) rest) checked
+         in
+         let union = List.sort_uniq compare (List.concat key_lists) in
+         Runtime.signal_set selected all;
+         Runtime.signal_set mixed
+           (List.filter (fun key -> not (List.mem key all)) union)
+       end);
+      Js.Promise.resolve ()
+    end else begin
+      let* block = D.entity_by_uuid (List.hd (owners d)) in
+      let* keys = V.reference_keys (Option.value (D.getf (D.untag block) (ident_of prop)) ~default:W.Nil) in
+      (if owned () then begin
+         Runtime.signal_set selected keys;
+         Runtime.signal_set mixed []
+       end);
+      Js.Promise.resolve ()
+    end
+  in
   let on_pick id = ignore (let* () = pick_value d prop id in read_selected ()) in
   let after_write task =
     ignore (let* _ = task in
@@ -624,7 +734,8 @@ let value_edit_view d prop : t =
   else if ty = "checkbox" then
     Lui_elements.mount context ?parent (async_select ~placeholder:(I18n.t1 "property/set-placeholder" (title_of prop))
       ~compact:(d.d_placement <> Centered)
-      (if d.d_target.uuids <> [] then
+      (fun () ->
+       if d.d_target.uuids <> [] then
          Js.Promise.resolve (List.map (fun (key, value) ->
            Sel.item (I18n.t key) (fun () -> write_prop_value d prop (Some (W.Bool value))))
            ["ui/true", true; "ui/false", false])
@@ -670,6 +781,17 @@ let value_edit_view d prop : t =
                      let* id = D.db_id_of_uuid uuid in
                      match id with
                      | Some id ->
+                         (* keep the fresh entity visible and checked in
+                            the still-open many picker — master swaps the
+                            raw string for the entity id in
+                            *selected-choices without closing *)
+                         if owned () && is_many prop then
+                           Runtime.signal_set created
+                             (Runtime.signal_get created
+                              @ [ Sel.item
+                                    ~key:("entity-" ^ string_of_int id)
+                                    (String.trim text)
+                                    (fun () -> on_pick id) ]);
                          write_new (W.Int id);
                          Js.Promise.resolve ()
                      | None -> Js.Promise.resolve ())
@@ -687,11 +809,13 @@ let value_edit_view d prop : t =
     in
     if closed <> [] then
       Lui_elements.mount context ?parent (async_select ~placeholder ~compact:(d.d_placement <> Centered) ~selected_keys:(Signal.value selected)
-        (let rec eligible_for values = function
-          | [] -> Js.Promise.resolve values
-          | block_uuid :: rest ->
-              let* values = V.closed_values_for_owner ~block_uuid values in
-              eligible_for values rest in
+        ~mixed_keys:(Signal.value mixed)
+        (fun () ->
+         let rec eligible_for values = function
+           | [] -> Js.Promise.resolve values
+           | block_uuid :: rest ->
+               let* values = V.closed_values_for_owner ~block_uuid values in
+               eligible_for values rest in
          let* eligible = eligible_for closed (owners d) in
          Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
     else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
@@ -699,17 +823,34 @@ let value_edit_view d prop : t =
         V.node_items_source ~block_uuid:d.d_target.uuid ~prop
           ~on_pick
       in
+      (* first open reuses the already-started fetch; retries re-source
+         so a failed selector query can actually recover *)
+      let first_fetch = ref true in
+      let fetch () =
+        if !first_fetch then (
+          first_fetch := false;
+          initial)
+        else
+          let _, items, _ =
+            V.node_items_source ~block_uuid:d.d_target.uuid ~prop ~on_pick
+          in
+          items
+      in
       (* cljs select-node: the same node picker as a value cell —
          left checkboxes for many-cardinality, viewport-bound results *)
       Lui_elements.mount context ?parent (async_select ~placeholder ~presentation:Sel.Node_picker
          ~multiple_choices:(is_many prop) ~clear_input_on_choice:true
          ~selected_keys:(Signal.value selected)
+         ~mixed_keys:(Signal.value mixed)
+         ~extra_items:(Signal.value created)
          ?new_option:on_new
-         ~on_search:(Some on_search) initial)
+         ~on_search:(Some on_search) fetch)
     else
       Lui_elements.mount context ?parent (async_select ~placeholder ~compact:(d.d_placement <> Centered) ~selected_keys:(Signal.value selected)
+         ~mixed_keys:(Signal.value mixed)
          ?new_option:on_new
-         (let* w =
+         (fun () ->
+          let* w =
             D.property_values ~property_ident:(ident_of prop)
               ~block:(D.uuid_ref d.d_target.uuid)
           in

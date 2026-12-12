@@ -621,17 +621,6 @@ let load_nav_tag_uuids repo st =
              [ Option.map (fun uuid -> ("assets", uuid)) asset
              ; Option.map (fun uuid -> ("tasks", uuid)) task ]))
 
-(* cljs right-sidebar/get-current-page falls back to today's journal
-   on non-page routes — the same resolution page_menu applies *)
-let menu_page (m : Model.t) =
-  match m.Model.route_page with
-  | Some p -> Some p
-  | None ->
-      List.find_opt
-        (fun (p : Model.page) ->
-          p.page_journal_day = Some (Dates.today_journal_day ()))
-        m.Model.journals
-
 (* ---------- navigation ---------- *)
 
 (* Ref value for get-page-route-info / get-page-blocks-tree: a bare uuid
@@ -734,6 +723,8 @@ let open_dialog name = Ui_services.dom_open_dialog name
 let open_cards () =
   if Model.flashcards_enabled (Runtime.model ()) then
     Ui_services.dom_dispatch "ls:open-cards"
+
+let toggle_cards () = Ui_services.dom_dispatch "ls:toggle-cards"
 
 let ensure_right_open () =
   if not (model ()).Model.right_sidebar_open then
@@ -1277,12 +1268,13 @@ let toggle_favorite_uuid st u =
   | None -> ()
 
 let toggle_favorite st =
-  match menu_page (Runtime.model ()) with
-  | Some p -> (
+  let model = Runtime.model () in
+  match model.Model.route, model.Model.route_page with
+  | Model.Page _, Some p -> (
       match p.Model.page_uuid with
       | Some u -> toggle_favorite_uuid st u
       | None -> ())
-  | None -> ()
+  | _ -> ()
 
 let unfavorite st uuid =
   match (model ()).Model.repo with
@@ -1648,10 +1640,6 @@ let on_doc_keydown st (ev : Ui_services.ev) =
             prevent_default ev;
             if not ev.repeat then activate_page_ref st ev ref_)
             (Option.bind (page_ref_target ev) page_ref_destination)
-      (* mod+shift+f = :page/toggle-favorite (cljs shortcut config) *)
-      | "f" | "F"
-        when jbool "shiftKey" ev && (jbool "metaKey" ev || jbool "ctrlKey" ev) ->
-          toggle_favorite st
       | _ -> ())
   | None -> ()
 

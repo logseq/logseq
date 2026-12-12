@@ -17,15 +17,58 @@ let webview_section_hook : (key:string -> t) option ref = ref None
 
 let t = I18n.t
 
-(* cljs marketplace search: fuzzy title match + description substring;
-   substring on title/name/description covers the e2e queries *)
-let matches search pkg =
-  if String.starts_with ~prefix:"@" search then
-    Plugin_host.jstr pkg "author" = String.sub search 1 (String.length search - 1)
-  else search = ""
-  || I18n.contains_ci (Plugin_host.jstr pkg "title") search
-  || I18n.contains_ci (Plugin_host.jstr pkg "description") search
-  || I18n.contains_ci (Plugin_host.jstr pkg "name") search
+let search_unit_length text =
+  match Sys.backend_type with
+  | Other "Melange" -> String.length text
+  | Native | Bytecode ->
+      let rec count offset units =
+        if offset >= String.length text then units
+        else
+          let decoded = String.get_utf_8_uchar text offset in
+          let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+          count (offset + Uchar.utf_decode_length decoded)
+            (units + if cp > 0xffff then 2 else 1)
+      in
+      count 0 0
+  | Other backend -> invalid_arg ("Unsupported text backend " ^ backend)
+
+let take count items =
+  let rec go n acc = function
+    | x :: rest when n > 0 -> go (n - 1) (x :: acc) rest
+    | _ -> List.rev acc
+  in
+  go count [] items
+
+(* cljs marketplace search: up to 30 fuzzy title matches, then up to 30
+   precise description substring matches for queries of at least three
+   characters, deduplicated in first-match order. *)
+let search_marketplace search pkgs =
+  if String.trim search = "" then pkgs
+  else if String.starts_with ~prefix:"@" search then
+    List.filter (fun pkg ->
+      Plugin_host.jstr pkg "author" = String.sub search 1 (String.length search - 1)) pkgs
+  else
+    let titles =
+      Fuzzy.fuzzy_search ~extract:(fun pkg -> Plugin_host.jstr pkg "title")
+        ~limit:30 pkgs search
+    in
+    let query = Fuzzy.lowercase search in
+    let descriptions =
+      if search_unit_length query < 3 then []
+      else
+        pkgs
+        |> List.filter (fun pkg ->
+             I18n.contains (Fuzzy.lowercase (Plugin_host.jstr pkg "description")) query)
+        |> take 30
+    in
+    let rec dedupe seen acc = function
+      | [] -> List.rev acc
+      | pkg :: rest ->
+          let id = Plugin_host.jstr pkg "id" in
+          if List.mem id seen then dedupe seen acc rest
+          else dedupe (id :: seen) (pkg :: acc) rest
+    in
+    dedupe [] [] (titles @ descriptions)
 
 let category_ok cat pkg =
   match cat with
@@ -185,7 +228,7 @@ let logs_body (_ms : Model.t Signal.signal) : t =
           (jstr entry "level") (jstr entry "tag") (jstr entry "message") in
       Lui_elements.mount ctx ?parent (column ~gap:12
         [ heading ~level:`h1 ~font_size:"1.125rem" ~font_weight:600
-            ~value:(t "plugin/logs-title" ^ " · " ^ name) []
+            ~value:(t "plugin/logs-title" ^ {js| · |js} ^ name) []
         ; row ~gap:8 ~cross:`center
             [ box ~grow:1. [Ui_components.search_row ~key:"filter" ~height:32
                 ~placeholder:(t "plugin/logs-filter-placeholder")
@@ -314,7 +357,7 @@ let market_card ~stats ~search_st pkg =
                   (if repo = "" then []
                    else
                      [ link ~key:"gh-a" ~url:(gh_repo_url repo)
-                         ~target:`blank ~icon:(`app "github-mark")
+                         ~target:`blank ~icon:(`app "github-mark") ~width:16 ~height:16
                          ~foreground:"var(--lx-gray-11)" ~label:"GitHub" [] ])))
          ; Ui_components.with_props
              [ Ui_components.Prop.opacity 0.7 ]
@@ -790,15 +833,16 @@ let market_panel ~key ~search ~cat ~search_st ~pkgs ~stats ~filter ~sort ~loadin
   let filtered =
     List.filter (fun p ->
       let installed = Js.Dict.get Plugin_host.installed (Plugin_host.jstr p "id") <> None in
-      category_ok cat p && matches search p &&
+      category_ok cat p &&
       (match filter with All -> true | Installed -> installed | Not_installed -> not installed)) pkgs
+    |> search_marketplace search
     |> sort_marketplace sort stats
   in
   column ~key  ~gap:8
     (if loading && pkgs = [] then
       [ row ~key:"pl-loading" ~style_class:"ls-pl-loading"
           ~main:`center ~padding_vertical:80
-          [ icon ~name:(`app "loader-2") [] ] ]
+          [ spinner ~width:20 ~height:20 [] ] ]
     else
       [ column ~key:(key ^ "-cnt")
           ~style_class:"cp__plugins-marketplace-cnt" ~gap:8

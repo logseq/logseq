@@ -380,10 +380,11 @@ let menu_items uuid (b : Model.block) : Views_popup.menu_item list =
   ; Views_popup.MItem
       ( (I18n.t "asset/delete")
       , fun () ->
-          Runtime.send
-            (Action.Confirm_set
-               (Some (Model.Confirm_delete_asset uuid)));
-          Runtime.flush () )
+          let repo = Runtime.repo () in
+          Dialogs_state.ask ~title:(I18n.t "asset/confirm-delete-image")
+            ~desc:"" ~destructive:true
+            ~on_confirm:(fun () ->
+              if Runtime.repo () = repo then delete_asset uuid) () )
   ]
 
 (* ---------- render ---------- *)

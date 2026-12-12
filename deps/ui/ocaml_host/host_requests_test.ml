@@ -4039,7 +4039,8 @@ let () = with_test_entry (fun () ->
       let sched=context.Lui_ui.ui_scheduler in
       let keymap=Signal.state sched
         {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
-         km_keys=[];km_recording=false;km_committed=false;km_revision=0} in
+         km_keys=[];km_recording=false;km_committed=false;km_revision=0;
+         km_list_rev=0} in
       let created=Views_state.make ~sched ~kind:Views_state.KAllPages ~feature:"neutral-theme" ~owner:Wire.Nil in
       let state={ (Views_state.empty_vstate ()) with
         Views_state.selected=Views_state.Sset.singleton "neutral-row";
@@ -4047,7 +4048,8 @@ let () = with_test_entry (fun () ->
       let table={created with Views_state.st=Signal.state sched state} in
       Lui_elements.column ~foreground:"foreground"
         [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") ignore;
-         Settings_page.keymap_controls keymap;Views_table.action_bar table]) in
+         Settings_page.keymap_controls ~identifier:"test-keymap-controls" keymap;
+         Views_table.action_bar table]) in
   ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
   let store=Lui_host.store host in
   let buttons=List.filter (fun id -> Lui_store.kind store id="button") (Lui_store.preorder store) in
@@ -9011,8 +9013,10 @@ let () = with_test_entry (fun () ->
   let expect message condition = if not condition then failures:=message::!failures in
   let previous_popups = !Views_popup.open_popups
   and previous_stack = !Views_popup.stack_cells and previous_open = !Views_popup.open_cells in
+  let previous_dialogs = !Dialogs_state.st in
   List.iter (fun scale ->
     Views_popup.open_popups:=[];Views_popup.stack_cells := [];Views_popup.open_cells := [];
+    Dialogs_state.st := None;
     let surface_cell = ref None and painted = ref [] and drawn_text = ref [] and inst_cell = ref None in
     let surface () = Option.get !surface_cell in
     let engine = lazy (Text_engine.create ~scene:(fun () -> Lui_host.scene (A.host (surface ())))
@@ -9053,7 +9057,9 @@ let () = with_test_entry (fun () ->
           data=Views_wire.VFlat {rows=["row-a";"row-b"];count=2;previews=Hashtbl.create 0;qprops=[]}} in
         let inst = {inst with Views_state.st=Signal.state context.Lui_ui.ui_scheduler view} in
         inst_cell:=Some inst;
-        Lui_elements.column ~grow:1. ~min_width:0 [Views_table.table_el inst view;Views_popup.layer]) in
+        let model = Signal.constant context.Lui_ui.ui_scheduler (!(Runtime.read_model) ()) in
+        Lui_elements.column ~grow:1. ~min_width:0
+          [Views_table.table_el inst view;Views_popup.layer;Dialogs_view.render model]) in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (A.store_changed surface);
       ignore (A.repaint surface);
@@ -9121,17 +9127,19 @@ let () = with_test_entry (fun () ->
       in
       Views_table.delete_selected inst snapshot current ();
       drawn_text:=[]; apply [];
-      let confirmation = List.find (fun id -> Lui_store.kind store id="dialog") (Lui_store.preorder store) in
+      let confirmation = List.find (fun id ->
+        Lui_store.string_prop store id "style-class"=Some "ui__alert-dialog-content")
+        (Lui_store.preorder store) in
       let rec in_confirmation id = match Lui_store.parent store id with
         | None -> false | Some parent -> parent=confirmation || in_confirmation parent in
-      let dialog_rect=rect confirmation and headline=find "modal-headline" in
+      let dialog_rect=rect confirmation and headline=find "ls-confirm-title" in
       expect "A page deletion dialog exceeds its narrow viewport"
         (dialog_rect.x>=16.*.scale && dialog_rect.x+.dialog_rect.w<=584.*.scale+.0.1);
       expect "A page deletion headline must wrap within its available width" ((rect headline).h>=48.*.scale);
       List.iter (fun value ->
         expect ("Page deletion confirmation must paint " ^ value)
           (List.exists (fun (id,text) -> in_confirmation id && text=value) !drawn_text))
-        [(I18n.t "page.delete/batch-confirm-title");"row-a";I18n.total 1];
+        [(I18n.t "page.delete/batch-confirm-title");"1. row-a";I18n.total 1];
       let cancel = List.find (fun id -> Lui_store.kind store id="button"
         && Lui_store.string_prop store id "text"=Some (I18n.t "ui/cancel") && in_confirmation id)
         (Lui_store.preorder store) in
@@ -9162,6 +9170,7 @@ let () = with_test_entry (fun () ->
       expect "Selection updates replace checkbox identities" (find "header-checkbox"=header && find "row-a-checkbox"=first))
     ) [1.;2.];
   Views_popup.open_popups:=previous_popups;Views_popup.stack_cells:=previous_stack;Views_popup.open_cells:=previous_open;
+  Dialogs_state.st := previous_dialogs;
   List.iter prerr_endline (List.rev !failures);
   check "Native table selection geometry, visibility and input" (!failures=[]);
   print_endline "native table selection geometry, visibility and input: OK")
@@ -12426,13 +12435,14 @@ let () = with_test_entry (fun () ->
       ~on_error:raise (fun () -> snapshot));
     press "Local";
     press "Downloaded";
-    check "All Graphs leaves local copies unopened while a cloud graph downloads" (!opened = []);
+    check "All Graphs opens local copies while a different cloud graph downloads"
+      (List.rev !opened = [local; downloaded]);
     finish_snapshot ();
     Host.drain ();
     press "Local";
     press "Downloaded";
-    check "All Graphs can open both local copies once the download finishes"
-      (List.rev !opened = [local; downloaded])))
+    check "All Graphs can still open local copies once the download finishes"
+      (List.rev !opened = [local; downloaded; local; downloaded])))
 
 
 let () = with_test_entry (fun () ->

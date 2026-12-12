@@ -1636,6 +1636,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
       V.virtualize
     ; V.collapse_scope =
         (if fresh then shared_inst.V.collapse_scope else V.fresh_collapse_scope ())
+    ; V.gallery_width = (if fresh then shared_inst.V.gallery_width else Signal.state sched 0)
     }
   in
   let remove_live () = Hashtbl.remove live inst.V.id in

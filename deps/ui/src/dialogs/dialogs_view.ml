@@ -155,7 +155,8 @@ let confirm_view (c : Dialogs_state.confirm) =
                   ~on_press:(fun _ -> Dialogs_state.close_confirm ()) []
               ; (* cljs alert dialog focuses the confirm action on open *)
                 Ui_components.button ~key:"cfrm-ok" ~size:`sm
-                  ~variant:`primary ~text:(I18n.t "ui/confirm")
+                  ~variant:(if c.destructive then `destructive else `primary)
+                  ~text:(I18n.t "ui/confirm")
                   ~autofocus:c.autofocus_confirm
                   ~on_press:(fun _ -> Dialogs_state.confirm ()) [] ] ] ) ]
 (* Prompt body — mounted inside a dialog kind in [render]; outside

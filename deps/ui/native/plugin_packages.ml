@@ -264,6 +264,11 @@ let load_package pkg =
   let open Plugin_manifest in
   let manifest = pkg.manifest in
   if pkg.loaded <> None then Ui_task.resolve (Ok ())
+  else if not (Settings_state.plugin_system_boot ()) then
+    (* The global Plugins preference is frozen at boot like cljs
+       lsp-enabled?: enable/install/autoload all defer activation to
+       the restart the features pane offers. *)
+    Ui_task.resolve (Ok ())
   else if not (valid_combination manifest.capabilities) then begin
     pkg.load_error <- Some "manifest:graph-write-requires-editor-command";
     Ui_task.resolve (Error "manifest:graph-write-requires-editor-command")

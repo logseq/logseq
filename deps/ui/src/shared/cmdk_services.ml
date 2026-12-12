@@ -172,7 +172,7 @@ type t =
   ; sidebar_clear : unit -> unit
   ; sidebar_close_top : unit -> unit
   ; sidebar_ensure_contents : unit -> unit
-  ; sidebar_open_cards : unit -> unit
+  ; sidebar_toggle_cards : unit -> unit
   ; sidebar_toggle_favorite : unit -> unit
   ; sidebar_recent_ids : string -> int list (* repo *)
     (* -- editor actions -------------------------------------------------------- *)

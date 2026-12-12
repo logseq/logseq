@@ -317,7 +317,7 @@ let test_update () =
     (List.length m4.toasts = 1
     && (List.hd m4.toasts).Model.toast_id = 1);
   let m5 = Update.update m4 Action.Dismiss_all in
-  check "dismiss clears menus" (m5.page_menu = None && m5.confirm = None);
+  check "dismiss clears menus" (m5.page_menu = None);
   (* sidebar toggles *)
   let m6 = Update.update m5 Action.Toggle_left_sidebar in
   check "left toggle" (m6.left_sidebar_open = not m5.left_sidebar_open);
@@ -534,7 +534,7 @@ let test_update_popups () =
   check "title edit start" m1.Model.editing_title;
   let m2 = Update.update m1 Action.Title_edit_done in
   check "title edit done" (not m2.editing_title);
-  (* page_menu / appearance / confirm are mutually exclusive *)
+  (* page_menu / appearance are mutually exclusive *)
   let m3 =
     Update.update m2 (Action.Page_menu_set (Some (10., 15., 20., true, None)))
   in
@@ -547,16 +547,8 @@ let test_update_popups () =
   in
   check "page_menu clears appearance"
     (m5.page_menu = Some (3., 3., 4., false, None) && not m5.appearance);
-  let m6 =
-    Update.update m5
-      (Action.Confirm_set
-         (Some (Model.Confirm_delete_page ("u", "T", false))))
-  in
-  check "confirm clears both popups"
-    (m6.confirm = Some (Model.Confirm_delete_page ("u", "T", false))
-    && m6.page_menu = None && not m6.appearance);
-  let m7 = Update.update m6 Action.Dismiss_all in
-  check "dismiss_all clears confirm too" (m7.confirm = None)
+  let m6 = Update.update m5 Action.Dismiss_all in
+  check "dismiss_all clears page_menu" (m6.page_menu = None)
 
 let test_update_popups2 () =
   let m7 = Update.update Model.initial Action.Dismiss_all in
@@ -4299,6 +4291,37 @@ let test_cards_state () =
        check "disabled flashcards block the modal entry point"
          (not (Runtime.signal_get cards.Cards_state.open_)))
 
+let test_cards_retry ~finish =
+  let saved = !model_stub and previous_cards = !Cards_state.st_ref
+  and previous_worker = !Runtime.worker in
+  Cards_state.st_ref := None;
+  model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
+  let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
+  let fail_decks = ref true in
+  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
+  Runtime.worker := Some {worker with invoke_fn=(fun name args ->
+      if name = "thread-api/q" && !fail_decks then
+        Js.Promise.reject (Failure "deck fixture unavailable")
+      else worker.invoke_fn name args)};
+  Cards_state.open_cards None;
+  ignore (Js.Global.setTimeout ~f:(fun () ->
+    check "A rejected deck load leaves Flashcards open with a retry state"
+      (Runtime.signal_get cards.Cards_state.open_
+       && Runtime.signal_get cards.Cards_state.failed
+       && not (Runtime.signal_get cards.Cards_state.loading));
+    fail_decks := false;
+    Cards_state.reload cards;
+    ignore (Js.Global.setTimeout ~f:(fun () ->
+      check "Retry distinguishes an empty deck from a failed load"
+        (not (Runtime.signal_get cards.Cards_state.failed)
+         && not (Runtime.signal_get cards.Cards_state.loading)
+         && Runtime.signal_get cards.Cards_state.all_cards = []);
+      Cards_state.close cards;
+      Cards_state.st_ref := previous_cards;
+      Runtime.worker := previous_worker;
+      model_stub := saved;
+      finish ()) 0)) 0)
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
@@ -4367,14 +4390,14 @@ let test_update3 () =
   let m2 = Update.update m (Action.Toast_dismiss_key "absent") in
   check "dismiss_key unknown keeps all"
     (List.length m2.Model.toasts = 3);
-  (* Navigate_to resets confirm alongside other page-local state *)
+  (* Navigate_to resets page-local UI state *)
   let dirty =
     { Model.initial with
-      Model.confirm = Some (Model.Confirm_delete_page ("u", "T", false)) }
+      Model.page_menu = Some (1., 2., 3., false, None) }
   in
-  check "navigate clears confirm"
+  check "navigate clears page_menu"
     ((Update.update dirty (Action.Navigate_to Model.All_pages))
-       .Model.confirm
+       .Model.page_menu
      = None)
 
 (* ---- runtime: nav_hash / nav mark / after_page_load ---- *)
@@ -5973,6 +5996,7 @@ let () =
      stage, so it does not depend on the shared drive mount. *)
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
+  test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
   test_cmdk_empty_page_url ~finish:(fun () ->
@@ -5987,4 +6011,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))
+          test_editor_cmds ())))))))))))))

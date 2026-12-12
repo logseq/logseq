@@ -1,4 +1,4 @@
-(* Base-ui style tooltips for static chrome. Triggers carry
+(* Tooltips for static chrome. Triggers carry
    data-tooltip="Label" (optionally data-tooltip-keys="⌘ K" for the
    keycap row like ui/with-shortcut). Named buttons may use their
    accessible label; names on structural containers are not tooltip text.
@@ -20,15 +20,15 @@ type tip = {
   tip_binding : string option;
   tip_x : float; (* bubble left, viewport coords *)
   tip_y : float; (* bubble top *)
-  tip_arrow_x : float; (* arrow left offset inside the bubble *)
-  tip_side : Lui_elements.anchor;
+  tip_visible : bool;
 }
 
 let state : tip option Signal.state option ref = ref None
 let armed_on : Ui_services.el option ref = ref None
 let timer = ref (-1)
 let generation = ref 0
-let delay_ms = 600
+let delay_ms = 550
+let gap = 6.
 let installed = ref false
 
 (* Inspect retained layer ownership on both hosts; tooltip surfaces and
@@ -115,10 +115,8 @@ let label_for (trig : Ui_services.el) =
           | Some _ as label -> label
         else None
 
-(* two-phase placement: the popover mounts under the trigger first;
-   once its own rect resolves we clamp x to the viewport, flip above
-   when the bubble wouldn't fit below, and re-centre the arrow on the
-   trigger — identical math to the imperative version *)
+(* Measure the tooltip before showing it, then clamp its placement to
+   the viewport and flip it when there is no room on the preferred side. *)
 let show_for (trig : Ui_services.el) =
   (* a present data-tooltip owns the tip decision — an empty value is
      an explicit suppression (its trigger still needs aria-label for
@@ -147,7 +145,7 @@ let show_for (trig : Ui_services.el) =
             let tx, ty, tw, th = trig.Ui_services.rect () in
             let trig_cx = tx +. (tw /. 2.) in
             let trig_bottom = ty +. th in
-            (* provisional mount; arrow starts centred until measured *)
+            (* Render an invisible tooltip to measure its size. *)
             set_tip
               (Some
                  {
@@ -156,8 +154,7 @@ let show_for (trig : Ui_services.el) =
                    tip_binding = binding;
                    tip_x = trig_cx;
                    tip_y = trig_bottom;
-                   tip_arrow_x = 0.;
-                   tip_side = `below;
+                   tip_visible = false;
                  });
             let rec place tries =
               if !layer_blocks_tip () || not (trig.Ui_services.connected ()) || label_for trig <> Some label
@@ -179,28 +176,24 @@ let show_for (trig : Ui_services.el) =
                              (trig_cx -. (w /. 2.))
                              (Ui_services.dom_viewport_width () -. w -. 5.))
                       in
-                      (* base-ui side=bottom, sideOffset 0 — the arrow visually
-                     bridges the gap to the trigger; flip above when there's
-                     no room *)
                       let above =
-                        Ui_services.dom_viewport_height () -. trig_bottom -. h
-                        < 8.
+                        Ui_services.dom_viewport_height () -. trig_bottom -. h < gap +. 5.
                       in
                       let side = match trig.Ui_services.attr "data-tooltip-side" with
                         | Some "right" ->
-                            if tx +. tw +. w <= Ui_services.dom_viewport_width () -. 5.
+                            if tx +. tw +. gap +. w <= Ui_services.dom_viewport_width () -. 5.
                             then `right else `left
-                        | Some "left" -> if tx -. w >= 5. then `left else `right
+                        | Some "left" -> if tx -. w -. gap >= 5. then `left else `right
                         | _ -> if above then `above else `below in
                       let horizontal = side = `left || side = `right in
                       let x = if horizontal then
                           Float.max 5. (Float.min
-                            (if side = `left then tx -. w else tx +. tw)
+                            (if side = `left then tx -. w -. gap else tx +. tw +. gap)
                             (Ui_services.dom_viewport_width () -. w -. 5.))
                         else x in
                       let y = Float.max 5. (Float.min
                         (if horizontal then ty +. ((th -. h) /. 2.)
-                         else if above then ty -. h else trig_bottom)
+                         else if above then ty -. h -. gap else trig_bottom +. gap)
                         (Ui_services.dom_viewport_height () -. h -. 5.)) in
                       set_tip
                         (Some
@@ -210,12 +203,7 @@ let show_for (trig : Ui_services.el) =
                              tip_binding = binding;
                              tip_x = x;
                              tip_y = y;
-                             tip_arrow_x = Float.max 4.
-                               (Float.min
-                                 (if horizontal then ty +. (th /. 2.) -. y -. 4.
-                                  else trig_cx -. x -. 4.)
-                                 ((if horizontal then h else w) -. 12.));
-                             tip_side = side;
+                             tip_visible = true;
                            })
             in
             schedule 16 (fun () -> place 8)
@@ -223,10 +211,6 @@ let show_for (trig : Ui_services.el) =
         end in
       mount 8
 
-(* content: label span + kbd cells mirroring cmdk's shui-shortcut-key.
-   cljs with-shortcut stacks the title above the keycap row in a
-   .flex.flex-col.items-start.gap-1 column; the arrow is a rotated
-   square half-overlapping the bubble edge, centred on the trigger *)
 let tip_view (tip : tip) : t =
   let words value = String.split_on_char ' ' value |> List.filter ((<>) "") in
   let groups = match tip.tip_binding with
@@ -250,18 +234,14 @@ let tip_view (tip : tip) : t =
            |> List.concat)
   in
   let label =
-    Ui_components.with_props
-      (if groups <> [] || tip.tip_binding <> None
-       then [Ui_components.Prop.opacity 0.8] else [])
-      (text ~key:"lbl" ~font_size:"12px" ~line_height:"16px" ~value:tip.tip_label [])
-  in
-  let body =
-    match groups with
+    text ~key:"lbl" ~font_size:"12px" ~line_height:"16px" ~font_weight:500
+      ~min_width:0 ~value:tip.tip_label [] in
+  let body = match groups with
     | [] -> label
-    | _ -> Ui_components.ls_tooltip_col ~key:"col" [label; shortcut]
+    | _ -> row ~key:"tip-row" ~gap:8 ~cross:`center ~flex_wrap:`wrap [label; shortcut]
   in
   Ui_components.tooltip_content ~key:"lui-tip" ~at:(tip.tip_x, tip.tip_y)
-    ~arrow_x:tip.tip_arrow_x ~side:tip.tip_side [ body ]
+    ~visible:tip.tip_visible [body]
 
 (* singleton bubble — one tip at a time, so the reactive can emit the
    popover directly under popups_view's fragment *)

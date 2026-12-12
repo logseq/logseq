@@ -1164,42 +1164,33 @@ let not_found_view name : t =
             ~value:((I18n.page_not_found ()) ^ name) [] ]
     ]
 
-let library_page_picker ~repo ~library_uuid =
+let library_page_picker ~repo ~library_uuid ~close =
   Lui_elements.scoped (fun context ->
     let selected = Signal.state context.Lui_ui.ui_scheduler [] in
-    let pending = Hashtbl.create 7 in
+    let saving = Signal.state context.ui_scheduler false in
     let alive () = Ui_effect.alive context.ui_scope && Runtime.repo () = repo in
-    let toggle uuid id () =
-      if alive () && not (Hashtbl.mem pending uuid) then begin
-        Hashtbl.add pending uuid ();
+    let toggle uuid () =
+      if alive () && not (Runtime.signal_get saving) then
         let keys = Runtime.signal_get selected in
-        let remove = List.mem uuid keys in
-        let write =
-          if remove then
-            let* _ = Runtime.invoke "thread-api/transact"
-              [ Wire.String repo
-              ; Wire.Array [Wire.Array [Wire.kw "db/retract"; Wire.Int id; Wire.kw "block/parent"]]
-              ; Wire.Map [Wire.kw "outliner-op", Wire.kw "save-block"]
-              ; Wire.Nil ] in
-            Js.Promise.resolve true
-          else
-            let* result =
-              Outliner_ops.apply_result [Outliner_ops.move_blocks_bottom [uuid] library_uuid] in
-            Js.Promise.resolve (Option.is_some result)
-        in
-        ignore ((let* changed = write in
-          Hashtbl.remove pending uuid;
-          if changed && alive () then begin
-            let keys = Runtime.signal_get selected in
-            Runtime.signal_set selected
-              (if remove then List.filter ((<>) uuid) keys else uuid :: keys)
-          end;
-          Js.Promise.resolve ())
-        |> Js.Promise.catch (fun error ->
-          Hashtbl.remove pending uuid;
-          Ui_services.log_error ("Could not update Library membership", error);
-          Js.Promise.resolve ()))
-      end in
+        Runtime.signal_set selected
+          (if List.mem uuid keys then List.filter ((<>) uuid) keys else uuid :: keys)
+    in
+    let apply () =
+      match Runtime.signal_get selected with
+      | [] -> ()
+      | pages when alive () && not (Runtime.signal_get saving) ->
+          Runtime.signal_set saving true;
+          let finish () =
+            if alive () then Runtime.signal_set saving false;
+            Js.Promise.resolve () in
+          ignore ((let* result =
+            Outliner_ops.apply_result
+              [Outliner_ops.move_blocks_bottom (List.rev pages) library_uuid] in
+            if alive () && Option.is_some result then close ();
+            finish ())
+            |> Js.Promise.catch (fun _ -> finish ()))
+      | _ -> ()
+    in
     let search query =
       if String.trim query = "" || not (alive ()) then Js.Promise.resolve []
       else
@@ -1209,15 +1200,27 @@ let library_page_picker ~repo ~library_uuid =
                      Wire.kw "page-only?", Wire.Bool true;
                      Wire.kw "library-page-search?", Wire.Bool true]) in
         Js.Promise.resolve (List.filter_map (fun result ->
-          match Wire.map_get_uuid result "block/uuid", Wire.map_get_int result "db/id",
-                Wire.map_get_string result "block/title" with
-          | Some uuid, Some id, Some title ->
-              Some (Properties_select.item ~key:uuid title (toggle uuid id))
+          match Wire.map_get_uuid result "block/uuid", Wire.map_get_string result "block/title" with
+          | Some uuid, Some title ->
+              Some (Properties_select.item ~key:uuid title (toggle uuid))
           | _ -> None) (Wire.elems results)) in
-    column ~min_height:120 ~min_width:224
-      [ Properties_select.view ~compact:true ~multiple_choices:true ~show_empty_result:false
+    column ~min_height:120 ~min_width:224 ~gap:8
+      [ Properties_select.view ~compact:true ~multiple_choices:true ~search_delay_ms:200
           ~placeholder:(I18n.t "library/add-pages") ~selected_keys:(Signal.value selected)
-          ~on_search:(Some search) [] ])
+          ~on_search:(Some search) []
+      ; text ~key:"library-move-summary" ~font_size:"0.75rem" ~padding_horizontal:8
+          ~foreground:"hsl(var(--muted-foreground))"
+          ~value:(I18n.t "library/add-pages-move") []
+      ; row ~cross:`center ~gap:8 ~padding:4
+          [ text ~grow:1. ~font_size:"0.75rem"
+              ~foreground:"hsl(var(--muted-foreground))"
+              ~value:(reactive (function [] -> "" | pages -> I18n.selected_count (List.length pages))
+                 (Signal.value selected)) []
+          ; Ui_components.button ~size:`sm ~variant:`primary
+              ~label:(I18n.t "library/add-pages") ~text:(I18n.t "library/add-pages")
+              ~disabled:(reactive (fun selected saving -> selected = [] || saving)
+                (Signal.value selected) (Signal.value saving))
+              ~on_press:(fun _ -> apply ()) [] ] ])
 
 let library_add_pages_button library_uuid : t =
   let anchor_id = "library-add-pages" in
@@ -1232,7 +1235,8 @@ let library_add_pages_button library_uuid : t =
              Option.iter (fun anchor ->
                Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
                  ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true
-                   ~padding:4 anchor (library_page_picker ~repo:(Runtime.repo ()) ~library_uuid))))
+                   ~padding:4 anchor (library_page_picker ~repo:(Runtime.repo ()) ~library_uuid
+                     ~close:(fun () -> Properties_state.remove_view_overlay key)))))
                (Ui_services.dom_by_id anchor_id))
            []) ]
 

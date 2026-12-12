@@ -299,6 +299,7 @@
  :cmdk.tip/open-sidebar "Press {1} to open search in the sidebar"
 
  :collaboration/email-address "Email address"
+ :collaboration/graph-not-synced "Sync this graph to invite collaborators."
  :collaboration/invite "Invite"
  :collaboration/members "Members:"
  :collaboration/remove-access "Remove access"
@@ -734,8 +735,11 @@
  :file/format-not-supported "Format .{1} is not supported."
  :file/label "File"
  :file/last-modified-at "Last modified at"
+ :file/load-error "Could not open this file"
  :file/name "File name"
  :file/no-data "No data"
+ :file/retry "Retry"
+ :file/saving "Saving…"
  :file/title "File {1}"
 
  :file.config/deprecation-title "The file {1} has the following deprecations:"
@@ -748,6 +752,7 @@
  :flashcard/add-cards-query-tooltip "Add flashcards using a query."
  :flashcard/add-query "Add new query"
  :flashcard/all-cards "All cards"
+ :flashcard/load-error "Could not load flashcards"
  :flashcard/select-cards "Select cards"
  :flashcard/shortcut-tooltip "Shortcut: {1}"
 
@@ -830,6 +835,7 @@
  :graph/preparing "Preparing"
  :graph/refresh-remote-graphs "Refresh remote graphs"
  :graph/remote-graphs "Remote graphs:"
+ :graph/remote-graphs-load-error "Could not load cloud graphs"
  :graph/removed "Removed graph \"{1}\""
  :graph/removed-and-redirecting "Removed graph \"{1}\". Redirecting to graph \"{2}\""
  :graph/removed-from-sync "This graph has been removed from Logseq Sync."
@@ -1083,6 +1089,7 @@
  :keymap/deactivates-chords "Deactivates {1} chord shortcuts"
  :keymap/disabled "Disabled"
  :keymap/esc-is-reserved "Esc is reserved"
+ :keymap/global-shortcut-saved "Shortcut saved. macOS will try to activate it when you close the recorder."
  :keymap/global-shortcut-unavailable "macOS could not activate the global shortcut. Try a different combination in Settings → Keymap."
  :keymap/hint-cancel "Cancel"
  :keymap/hint-close "Close"
@@ -1114,6 +1121,7 @@
 
  :library/add-existing-pages "Add existing pages to Library"
  :library/add-pages "Add pages"
+ :library/add-pages-move "Selected pages will move under Library."
  :library/title "Library"
 
  :mobile/camera-access-denied "Camera access is denied. Enable it in Settings > Logseq."
@@ -1784,6 +1792,7 @@
  :search/indices-rebuilt-success "Search indices rebuilt successfully!"
  :search/no-result "No matched result"
  :search/result-count (fn [n] (str n (if (> n 1) " results" " result")))
+ :search/select-error "Could not load choices"
 
  :search.find-in-page/input-placeholder "Find in page"
  :search.find-in-page/match-case "Match case"
@@ -1875,6 +1884,7 @@
  :settings.features/markdown-mirror-regenerate-success "Markdown Mirror regenerated"
  :settings.features/page-not-found "The page \"{1}\" doesn't exist yet. Please create that page first, and then try again."
  :settings.features/plugin-system "Plugins"
+ :settings.features/plugins-restart-required "Restart the app to apply this change."
  :settings.features/semantic-search "Semantic search"
  :settings.features/semantic-search-desc "Include semantic matches in search results. Available on macOS Apple silicon."
  :settings.features/semantic-search-python3-missing "Install Python 3 to enable semantic search."
@@ -2075,6 +2085,7 @@
  :ui/relaunch-confirm "Restart the app to apply this change. Restart now?"
  :ui/remove-background "Remove background"
  :ui/reset "Reset"
+ :ui/retry "Retry"
  :ui/run "Run"
  :ui/save "Save"
  :ui/save-changes-error "Failed to save changes."
@@ -2106,6 +2117,7 @@
  :view/add-new-view "Add new view"
  :view/all "All"
  :view/error "View error:"
+ :view/no-matching-rows "No rows match these filters"
  :view/export-edn "Export EDN"
  :view/linked-references "Linked references"
  :view/new "New"
@@ -2115,6 +2127,7 @@
  :view/results "Results:"
  :view/unlinked-references "Unlinked references"
 
+ :view.filter/clear "Clear filters"
  :view.filter/custom-date "Custom date"
  :view.filter/empty "Empty"
  :view.filter/filter "Filter"

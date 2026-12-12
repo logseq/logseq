@@ -433,7 +433,10 @@ let plugins_booted = ref false
 let maybe_autoload_plugins () =
   if not !plugins_booted && (Runtime.model ()).Model.repo <> None then begin
     plugins_booted := true;
-    ignore (Plugin_packages.autoload ())
+    (* Same boot-frozen gate as Plugin_host.setup: the preference only
+       takes effect after a restart. *)
+    if Settings_state.plugin_system_boot () then
+      ignore (Plugin_packages.autoload ())
   end
 
 (* Plugin navigation intents resolve to the same routing the app's own

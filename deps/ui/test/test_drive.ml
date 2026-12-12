@@ -760,14 +760,13 @@ let test_page_menu () =
     (find_where page_menu = [])
 
 let test_confirm () =
-  send
-    (Action.Confirm_set
-       (Some (Model.Confirm_delete_page ("puuid", "P Title", false))));
+  Dialogs_state.ask ~title:"Delete page" ~desc:"- P Title"
+    ~on_confirm:(fun () -> ()) ();
   check "alertdialog layer"
     (find_where (fun n -> has_tok n "ui__alert-dialog-content") <> []);
   has "text:\"Confirm\"";
   has "text:\"Cancel\"";
-  send (Action.Confirm_set None);
+  Dialogs_state.close_confirm ();
   check "alertdialog closed"
     (find_where (fun n -> has_tok n "ui__alert-dialog-content") = [])
 

@@ -485,10 +485,16 @@ CAMLprim value logseq_native_register_quick_capture(value modifiers_v, value key
                                        &quick_capture_handler) != noErr)
       return Val_false;
   }
-  EventHotKeyID identifier = {quick_capture_event, ++quick_capture_id};
-  return Val_bool(RegisterEventHotKey((UInt32)keycode, modifiers,
-                    identifier, GetApplicationEventTarget(), kEventHotKeyExclusive,
-                    &quick_capture_key) == noErr);
+  EventHotKeyRef replacement = NULL;
+  EventHotKeyID identifier = {quick_capture_event, quick_capture_id + 1};
+  if (RegisterEventHotKey((UInt32)keycode, modifiers, identifier,
+                          GetApplicationEventTarget(), kEventHotKeyExclusive,
+                          &replacement) != noErr)
+    return Val_false;
+  if (quick_capture_key) UnregisterEventHotKey(quick_capture_key);
+  quick_capture_key = replacement;
+  quick_capture_id = identifier.id;
+  return Val_true;
 #else
   (void)modifiers_v;
   (void)key_v;

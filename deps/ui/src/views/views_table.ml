@@ -754,7 +754,7 @@ let sortable c =
     (List.mem c.V.c_id
        [ "select"; "id"; "block/page" ])
 
-let header_select_cell ?rows inst : t =
+let header_select_cell ?rows ?(id = "header-checkbox") inst : t =
   let row_uuids s = Option.value rows ~default:(all_row_uuids s) in
   let shown (s : V.vstate) =
     let uuids = row_uuids s in
@@ -767,7 +767,7 @@ let header_select_cell ?rows inst : t =
     not (shown s) && List.exists (V.table_row_selected s) (row_uuids s)
   in
   row ~cross:`center ~main:`center ~width:32 ~height:32
-    [ checkbox_el ~mixed inst ~jtrigger:false ~id:"header-checkbox" ~shown
+    [ checkbox_el ~mixed inst ~jtrigger:false ~id ~shown
         ~aria_label:(I.t "view.table/select-all")
         ~on_toggle:(fun on _shift ->
           V.update inst (fun s ->
@@ -1056,7 +1056,7 @@ let with_full_selection inst ~scope action =
       let s = V.get inst in
       if s.V.table_action_pending = Some epoch then
         Signal.set inst.V.st { s with V.table_action_pending = None });
-    (V.ops ()).V.o_full_action_rows inst (function
+    let rows_loaded = function
       | Error _ -> fail ()
       | Ok data when current () ->
           let state = { initial with V.data } in
@@ -1075,7 +1075,9 @@ let with_full_selection inst ~scope action =
                 if current () then action { state with V.blocks } current
               end
             end else finish ())
-      | Ok _ -> finish ())
+      | Ok _ -> finish () in
+    if initial.V.table_select_all then (V.ops ()).V.o_full_action_rows inst rows_loaded
+    else rows_loaded (Ok initial.V.data)
   end
 
 let page_row_uuids (s : V.vstate) =
@@ -1134,22 +1136,12 @@ let delete_selected inst s current () =
             | None -> None)
           pages
       in
-      ignore
-        (P.show_dialog
-           ~wide:true
-           ~headline:(I.t "page.delete/batch-confirm-title")
-           ~body:
-             [ Ui_components.with_props [Ui_components.Prop.padding_top 16]
-                 (scroll ~orientation:`vertical ~max_height:320
-                    [ column ~padding:8 ~gap:4
-                        (List.mapi (fun index name ->
-                          row ~gap:4 [text ~font_size:"14px" ~line_height:"20px"
-                            ~value:(string_of_int (index+1) ^ ".") [];
-                            text ~font_size:"14px" ~line_height:"20px" ~value:name []]) names) ])
-             ; text ~padding_horizontal:8 ~font_size:"12px" ~line_height:"20px"
-                 ~foreground:"hsl(var(--muted-foreground))"
-                 ~value:(I.total (List.length names)) [] ]
-           ~confirm_label:(I.t "ui/yes") ~on_confirm:do_delete ())
+      let details =
+        List.mapi (fun index name -> Printf.sprintf "%d. %s" (index + 1) name) names
+        |> String.concat "\n" in
+      Dialogs_state.ask ~title:(I.t "page.delete/batch-confirm-title")
+        ~desc:(I.total (List.length pages)) ~details ~destructive:true
+        ~on_confirm:do_delete ()
     else do_delete ()
   end in
   match inst.V.kind with
@@ -1208,7 +1200,7 @@ let set_tags_dlg s current =
         Js.Promise.resolve ()) |> Js.Promise.catch (fun _ ->
           if current () then Toast.error (I.t "view/error"); Js.Promise.resolve ()))
 
-let action_bar ?header_inset inst : t =
+let action_bar ?header_inset ?(select_all = false) inst : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let isig = sig_of inst in
@@ -1257,11 +1249,7 @@ let action_bar ?header_inset inst : t =
     | Some left -> [ position `absolute; inset_left left; inset_top 1.; z_index 9 ]
     | None -> [ margin_left 32; margin_top 1 ]
   in
-  (if_
-    ~test:(reactive (fun s -> selected_row_count s > 0) isig)
-    (Ui_components.with_props placement
-     (box ~key:"tac"
-       [
+  let tools =
          toolbar ~style_class:"table-action-bar" ~orientation:`horizontal
            ~label:(I.t "view.table/selection-actions-label")
            ~gap:0 ~height:32 ~padding:0
@@ -1289,8 +1277,14 @@ let action_bar ?header_inset inst : t =
                   ; property_action ~remove:true (Printf.sprintf "table-%d-unset-property" inst.V.id)
                   ; action ~label:(I.t "ui/delete") ~icon:(`app "trash") ~width:29
                       (fun () -> with_full_selection inst ~scope (fun s current -> delete_selected inst s current ())) ];
-           ];
-       ]))))
+           ] in
+  let content =
+    if select_all then
+      row ~cross:`center
+        [header_select_cell ~id:(Printf.sprintf "gallery-%d-select-all" inst.V.id) inst; tools]
+    else tools in
+  if_ ~test:(reactive (fun s -> selected_row_count s > 0) isig)
+    (Ui_components.with_props placement (box ~key:"tac" [content])))
 
 (* ---------- table ---------- *)
 
@@ -2383,6 +2377,11 @@ let gallery_asset_cover inst ~width ~height value : t =
 
 let gallery_card ?rows inst (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
+  let title = Wr.prop_text (cell_value blk (title_column ())) in
+  let open_node () =
+    Runtime.mark_nav ();
+    Platform.set_location_hash ("#/page/" ^ Ui_services.uri_encode_component row_uuid)
+  in
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let set_hover on = Signal.set hovered on; Runtime.flush () in
   let dimensions (s : V.vstate) = Wr.gallery_dimensions s.V.view_ent in
@@ -2425,26 +2424,11 @@ let gallery_card ?rows inst (row_uuid, blk) : t =
                        | None -> W.Nil in
                    [gallery_asset_cover inst ~width ~height:(max 32 (height * 3 / 5)) value])
           | None -> [] in
-        column ~grow:1. ~min_height:0
-          [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
-              (column ~grow:(if media = [] then 0. else 1.) ~min_height:0
-                 (media @ [ Ui_components.with_props
-                     [ Ui_components.Prop.position `absolute
-                     ; Ui_components.Prop.inset_right 8.
-                     ; Ui_components.Prop.inset_top 8. ]
-                     (select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk) ]))
-          ; column ~padding_horizontal:4 ~padding_vertical:6 ~gap:4 ~min_width:0
-            (List.filter_map (fun ident ->
+        let values = List.filter_map (fun ident ->
               if ident = "block/title" then
-                let title = Wr.prop_text (cell_value blk (title_column ())) in
-                Some (Ui_parts.pressable
-                  ~on_press:(fun _ -> Runtime.mark_nav ();
-                    Platform.set_location_hash
-                      ("#/page/" ^ Ui_services.uri_encode_component row_uuid))
-                  (Ui_components.with_props
-                     [ Ui_components.Prop.overflow `hidden
-                     ; Ui_components.Prop.text_overflow `ellipsis ]
-                     (text ~white_space:`nowrap ~style_class:"ls-gallery-card-title" ~value:title [])))
+                Some (Lui_elements.text ~on_press:(fun _ -> open_node ())
+                  ~white_space:`nowrap ~style_class:"ls-gallery-card-title"
+                  ~overflow:`hidden ~text_overflow:`ellipsis ~value:title [])
               else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
                 | Some ({ V.c_prop = Some property; _ } as column) ->
                     let value = cell_value blk column in
@@ -2463,78 +2447,109 @@ let gallery_card ?rows inst (row_uuid, blk) : t =
                         ; class_schema = false } in
                       Some (box ~style_class:"ls-gallery-card-property"
                         [Properties_value.view ~table_view:true ~hover:None pctx row])
-                | _ -> None) display) ]) (sig_of inst) ]))))))
+                | _ -> None) display in
+        column ~grow:1. ~min_height:0
+          (media @
+           [ row ~gap:4 ~padding_horizontal:4 ~padding_vertical:4 ~min_width:0
+               [ column ~grow:1. ~min_width:0 ~gap:4 values
+               ; box ~width:32
+                   [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk] ]
+           ; Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
+               ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~grow:1. ~min_height:24
+               ~style:(Slot_style.make ~hover_background:"transparent" ())
+               ~on_press:(fun _ -> open_node ()) [] ]))
+        (sig_of inst) ]))))))
 
-(* Chunking bounds each virtual item while FlexWrap adapts the cards to
-   the available width. The virtualizer measures each chunk's real height. *)
+(* Virtualize complete rows sized to the pane that owns this view. *)
 let render_gallery inst (s : V.vstate) : t =
- Lui_elements.custom (fun ctx parent ->
-  let rec chunks acc cur k = function
-    | [] ->
-        let acc = if cur = [] then acc else List.rev cur :: acc in
-        List.rev acc
-    | x :: xs when k = 4 -> chunks (List.rev cur :: acc) [ x ] 1 xs
-    | x :: xs -> chunks acc (x :: cur) (k + 1) xs
-  in
-  let ws = windowed inst s in
-  let grid ?rows ~key_prefix items =
-    List.mapi
-      (fun i cards ->
-        row ~key:(key_prefix ^ "-gr" ^ string_of_int i) ~gap:8 ~flex_wrap:`wrap
-          (List.map (gallery_card ?rows inst) cards))
-      (chunks [] [] 0 items)
-  in
-  let paginate = more_view_rows inst s in
-  let load_more_tail =
-    Lui_elements.custom (fun tail_ctx tail_parent ->
-      let key = Lui_ui.owner_name tail_ctx
-        ("gallery-page-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int s.fetch_limit) in
-      Lui_elements.mount tail_ctx ?parent:tail_parent
-        (Lazy_children.lazy_children ~key ~uuid:key ~min_height:1.
-          ~render:(fun () -> Lui_elements.scoped (fun context ->
-            ignore (Lui_ui.after context 0. (fun () -> (V.ops ()).V.o_load_more inst));
-            (spacer ~height:1 [])))))
-  in
-  let gallery_group key gv uuids =
-    column ~key ~gap:0
-      [ box ~margin_top:8 ~margin_bottom:8 [ table_group_heading inst ws gv ]
-      ; column ~gap:8 (grid ~rows:uuids ~key_prefix:(key ^ "-cards") (List.map (row_item_of ws) uuids)) ]
-  in
-  let grouped_groups =
-    match ws.V.data with
-    | Wr.VGrouped gs ->
-        Some (List.mapi (fun i g ->
-          gallery_group ("gg" ^ string_of_int i) g.Wr.gv g.Wr.grows) gs)
-    | Wr.VGroupedList gs ->
-        Some (List.mapi (fun i g ->
-          let uuids = List.concat_map snd g.Wr.glparts in
-          gallery_group ("ggl" ^ string_of_int i) g.Wr.glv uuids) gs)
-    | _ -> None
-  in
-  let body =
+ Lui_elements.scoped (fun ctx ->
+  let card_width, card_height = Wr.gallery_dimensions s.V.view_ent in
+  let gallery_width = inst.V.gallery_width in
+  let columns = Logseq_el.own ctx (Signal.map
+    (fun width -> max 1 ((width + 8) / (card_width + 8))) (Signal.value gallery_width)) in
+  let pending_width = ref None in
+  let measure (frame : Lui_event_payloads.frame) =
+    if frame.width > 0. then begin
+      let width = int_of_float frame.width in
+      match !pending_width with
+      | Some _ -> pending_width := Some width
+      | None when Signal.get_state gallery_width <> width ->
+          (* Updating rows changes the measured element's height. Flush
+             after the resize observer finishes delivering its batch. *)
+          pending_width := Some width;
+          ignore (Ui_effect.timeout ~scope:ctx.ui_scope 0 (fun () ->
+            let latest = !pending_width in
+            pending_width := None;
+            Option.iter (Runtime.signal_set gallery_width) latest))
+      | None -> ()
+    end in
+  let grid_body columns =
+    let rec chunks acc cur k = function
+      | [] ->
+          let acc = if cur = [] then acc else List.rev cur :: acc in
+          List.rev acc
+      | x :: xs when k = columns -> chunks (List.rev cur :: acc) [ x ] 1 xs
+      | x :: xs -> chunks acc (x :: cur) (k + 1) xs
+    in
+    let ws = windowed inst s in
+    let grid ?rows ~key_prefix items =
+      List.mapi
+        (fun i cards ->
+          row ~key:(key_prefix ^ "-gr" ^ string_of_int i) ~gap:8
+            (List.map (gallery_card ?rows inst) cards))
+        (chunks [] [] 0 items)
+    in
+    let paginate = more_view_rows inst s in
+    let load_more_tail =
+      Lui_elements.custom (fun tail_ctx tail_parent ->
+        let key = Lui_ui.owner_name tail_ctx
+          ("gallery-page-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int s.fetch_limit) in
+        Lui_elements.mount tail_ctx ?parent:tail_parent
+          (Lazy_children.lazy_children ~key ~uuid:key ~min_height:1.
+            ~render:(fun () -> Lui_elements.scoped (fun context ->
+              ignore (Lui_ui.after context 0. (fun () -> (V.ops ()).V.o_load_more inst));
+              (spacer ~height:1 [])))))
+    in
+    let gallery_group key gv uuids =
+      column ~key ~gap:0
+        [ box ~margin_top:8 ~margin_bottom:8 [ table_group_heading inst ws gv ]
+        ; column ~gap:8 (grid ~rows:uuids ~key_prefix:(key ^ "-cards") (List.map (row_item_of ws) uuids)) ]
+    in
+    let grouped_groups =
+      match ws.V.data with
+      | Wr.VGrouped gs ->
+          Some (List.mapi (fun i g ->
+            gallery_group ("gg" ^ string_of_int i) g.Wr.gv g.Wr.grows) gs)
+      | Wr.VGroupedList gs ->
+          Some (List.mapi (fun i g ->
+            let uuids = List.concat_map snd g.Wr.glparts in
+            gallery_group ("ggl" ^ string_of_int i) g.Wr.glv uuids) gs)
+      | _ -> None
+    in
     match grouped_groups with
-    | Some groups ->
-        column ~key:"gal-groups" ~grow:1. ~gap:8
-          ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
-          (groups @ if paginate then [ load_more_tail ] else [])
-    | None ->
-        let row_els = grid ~key_prefix:"gal" (flat_items ws) in
-        Lui_elements.custom (fun ctx parent ->
-          let attrs =
-            if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
-          let node =
-            Lui_elements.mount ctx ?parent (if inst.V.virtualize then
-               virtual_list ~key:"gal-window" ~grow:1. ~gap:8
-                 ~item_extent:(float_of_int (snd (Wr.gallery_dimensions s.V.view_ent) + 8))
-                 ~overscan:1 ~data_attrs:attrs row_els
-             else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) in
-          if paginate && inst.V.virtualize then
-            Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
-                (V.ops ()).V.o_load_more inst);
-          node)
+      | Some groups ->
+          column ~key:"gal-groups" ~grow:1. ~gap:8
+            ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
+            (groups @ if paginate then [ load_more_tail ] else [])
+      | None ->
+          let row_els = grid ~key_prefix:"gal" (flat_items ws) in
+          Lui_elements.custom (fun ctx parent ->
+            let attrs =
+              if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
+            let node =
+              Lui_elements.mount ctx ?parent (if inst.V.virtualize then
+                 virtual_list ~key:"gal-window" ~grow:1. ~gap:8
+                   ~item_extent:(float_of_int (card_height + 8))
+                   ~overscan:1 ~data_attrs:attrs row_els
+               else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) in
+            if paginate && inst.V.virtualize then
+              Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
+                  (V.ops ()).V.o_load_more inst);
+            node)
   in
-  Lui_elements.mount ctx ?parent (column ~gap:8 ~min_width:0 ~min_height:0 ~grow:1.
-    [action_bar inst; body]))
+  column ~key:"gallery" ~gap:8 ~min_width:0 ~min_height:0 ~grow:1. ~on_frame:measure
+    [ action_bar ~select_all:true inst
+    ; reactive grid_body columns ])
 
 let render_table inst s : t =
   let more = more_ref_rows inst s in
@@ -2593,18 +2608,24 @@ let error_el ~title ~content : t =
     ; text ~value:content [] ]
 
 let result_body ?list_row_prefix inst (s : V.vstate) : t =
-  (* A refetch keeps existing rows on screen. References never show the
-     placeholder: their head and count already identify the pending section. *)
-  let has_data = s.V.data <> Wr.VEmpty in
-  if s.V.view_error <> None then
-    error_el ~title:(I.t "view/error") ~content:(Option.get s.V.view_error)
-  else if s.V.loading && not has_data then box ~key:"ls-view-pending" []
-  else
-    (* master renders no empty-state copy under an empty table *)
+  let render () =
     match s.V.display_type with
     | "list" -> render_list ?list_row_prefix inst s
     | "gallery" -> render_gallery inst s
-    | _ -> render_table inst s
+    | _ -> render_table inst s in
+  let empty = Wr.row_count s.V.data = 0 in
+  let status label extra =
+    row ~key:"view-result-status" ~gap:8 ~cross:`center ~padding:8
+      (text ~value:(I.t label) ~foreground:"hsl(var(--muted-foreground))" [] :: extra) in
+  match s.V.view_error with
+  | Some error -> error_el ~title:(I.t "view/error") ~content:error
+  | None when empty && s.V.loading -> status "ui/loading" []
+  | None when empty && s.V.filters <> [] ->
+      status "view/no-matching-rows"
+        [Ui_components.button ~variant:`outline ~size:`sm
+          ~text:(I.t "view.filter/clear")
+          ~on_press:(fun _ -> V.set_filters inst [] false) []]
+  | None -> render ()
 
 (* Ordinary content inside a projected row may paginate through the existing
    visibility sensor, but must not create another virtual list or window. *)

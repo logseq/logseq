@@ -221,4 +221,7 @@ let install () =
        ]);
   Js.Dict.set logseq "sdk" (Sdk_json.json_obj sdk);
   Worker_client.set_global "logseq" (Sdk_json.json_obj logseq);
-  if not (Ui_services.env_publishing ()) then Plugin_host.setup ()
+  (* lsp-core-enabled freezes at boot: a mid-session toggle only takes
+     effect after restart, which the features pane offers. *)
+  if not (Ui_services.env_publishing ()) && Settings_state.plugin_system_boot ()
+  then Plugin_host.setup ()

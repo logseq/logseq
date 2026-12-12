@@ -297,6 +297,7 @@
  :cmdk.tip/open-sidebar "按 {1} 以在侧边栏中打开搜索"
 
  :collaboration/email-address "邮箱地址"
+ :collaboration/graph-not-synced "同步此页面库后即可邀请协作者。"
  :collaboration/invite "邀请"
  :collaboration/members "成员："
  :collaboration/remove-access "移除访问权限"
@@ -732,8 +733,11 @@
  :file/format-not-supported "格式 .{1} 目前不支持。"
  :file/label "文件"
  :file/last-modified-at "最后更改于"
+ :file/load-error "无法打开此文件"
  :file/name "文件名"
  :file/no-data "没有数据"
+ :file/retry "重试"
+ :file/saving "正在保存…"
  :file/title "文件 {1}"
 
  :file.config/deprecation-title "文件 {1} 有以下弃用项："
@@ -746,6 +750,7 @@
  :flashcard/add-cards-query-tooltip "使用查询添加闪卡。"
  :flashcard/add-query "添加新查询"
  :flashcard/all-cards "全部卡片"
+ :flashcard/load-error "无法加载闪卡"
  :flashcard/select-cards "选择卡片"
  :flashcard/shortcut-tooltip "快捷键：{1}"
 
@@ -828,6 +833,7 @@
  :graph/preparing "加载中"
  :graph/refresh-remote-graphs "刷新远程知识库"
  :graph/remote-graphs "远程图谱"
+ :graph/remote-graphs-load-error "无法加载云端页面库"
  :graph/removed "已移除图谱“{1}”"
  :graph/removed-and-redirecting "已移除图谱“{1}”。正在跳转到图谱“{2}”"
  :graph/removed-from-sync "此图谱已从 Logseq Sync 中移除。"
@@ -1078,6 +1084,7 @@
  :keymap/deactivates-chords "会停用 {1} 个组合快捷键"
  :keymap/disabled "已禁用"
  :keymap/esc-is-reserved "Esc 为保留键"
+ :keymap/global-shortcut-saved "快捷键已保存。关闭录入窗口后，macOS 将尝试启用它。"
  :keymap/global-shortcut-unavailable "macOS 无法启用这个全局快捷键。请在设置 → 快捷键中试试其他组合。"
  :keymap/hint-cancel "取消"
  :keymap/hint-close "关闭"
@@ -1109,6 +1116,7 @@
 
  :library/add-existing-pages "将现有页面添加到页面库"
  :library/add-pages "添加页面"
+ :library/add-pages-move "选中的页面会移到页面库下。"
  :library/title "页面库"
 
  :mobile/camera-access-denied "相机访问被拒绝。请在“设置 > Logseq”中启用。"
@@ -1777,6 +1785,7 @@
  :search/indices-rebuilt-success "搜索索引已成功重建！"
  :search/no-result "未找到匹配项"
  :search/result-count "{1} 个结果"
+ :search/select-error "无法加载选项"
 
  :search.find-in-page/input-placeholder "在页面中查找"
  :search.find-in-page/match-case "区分大小写"
@@ -1868,6 +1877,7 @@
  :settings.features/markdown-mirror-regenerate-success "Markdown 镜像已重新生成"
  :settings.features/page-not-found "页面“{1}”尚不存在。请先创建该页面，然后再试一次。"
  :settings.features/plugin-system "插件系统"
+ :settings.features/plugins-restart-required "重启应用以应用此更改。"
  :settings.features/semantic-search "语义搜索"
  :settings.features/semantic-search-desc "在搜索结果中包含语义匹配。适用于 macOS Apple 芯片设备。"
  :settings.features/semantic-search-python3-missing "请安装 Python 3 以启用语义搜索。"
@@ -2067,6 +2077,7 @@
  :ui/relaunch-confirm "此更改需重启应用，是否立即重启？"
  :ui/remove-background "移除背景"
  :ui/reset "重置"
+ :ui/retry "重试"
  :ui/run "运行"
  :ui/save "保存"
  :ui/save-changes-error "保存更改失败。"
@@ -2098,6 +2109,7 @@
  :view/add-new-view "添加新视图"
  :view/all "全部"
  :view/error "视图错误："
+ :view/no-matching-rows "没有符合这些筛选条件的行"
  :view/export-edn "导出 EDN"
  :view/linked-references "已链接的引用"
  :view/new "新建"
@@ -2107,6 +2119,7 @@
  :view/results "结果："
  :view/unlinked-references "未链接的引用"
 
+ :view.filter/clear "清除筛选条件"
  :view.filter/custom-date "自定义日期"
  :view.filter/empty "空"
  :view.filter/filter "筛选"

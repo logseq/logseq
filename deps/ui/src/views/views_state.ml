@@ -149,6 +149,7 @@ type inst =
   ; data_context_revision : int ref
   ; gallery_display_request : Ui_effect.request
   ; gallery_asset_request : Ui_effect.request
+  ; gallery_width : int Signal.state
   }
 
 let empty_vstate () : vstate =
@@ -242,6 +243,7 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
+  ; gallery_width = Signal.state sched 0
   }
 
 let make ~sched ~kind ~feature ~owner =
@@ -692,5 +694,10 @@ let ops () =
   match !ops_ref with
   | Some o -> o
   | None -> failwith "views: ops not installed"
+
+let set_filters inst filters filters_or =
+  update inst (fun s -> { s with filters; filters_or });
+  persist_filters inst;
+  (ops ()).o_refresh inst
 
 let install_ops o = ops_ref := Some o

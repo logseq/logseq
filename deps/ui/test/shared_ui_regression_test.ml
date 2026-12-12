@@ -1037,7 +1037,7 @@ let keymap_recording_workflow ~registry ~profile ~finish =
   let view ctx _ _ =
     let st = Signal.state ctx.Lui_ui.ui_scheduler (Settings_page.initial_keymap ()) in
     let editing = Signal.state ctx.ui_scheduler (Some id) in
-    Settings_page.keymap_row st editing ~key:"recorder-fixture" row in
+    Settings_page.keymap_row st editing ~key:"recorder-fixture" ~anchor:"recorder-fixture" row in
   let session = S.mount ~registry ~profile ~initial:Model.initial
     ~reducer:(fun m () -> m) ~view () in
   Runtime.app_flush := (fun () -> S.flush session);
@@ -1102,7 +1102,7 @@ let sidebar_history ~registry ~profile ~finish =
   and previous_restore = !Editor_actions.History_ui.restore_sidebar
   and previous_paused = !Editor_actions.History_ui.paused
   and previous_restoring = !Editor_actions.History_ui.restoring in
-  let previous_storage = Ui_services.storage_get Sidebar_state.right_sidebar_storage_key in
+  let previous_storage = Ui_services.storage_get (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture") in
   let sidebar = ref None in
   let session = S.mount ~registry ~profile
     ~initial:{Model.initial with repo=Some "sidebar-history-fixture";
@@ -1159,8 +1159,8 @@ let sidebar_history ~registry ~profile ~finish =
     Editor_actions.History_ui.paused:=previous_paused;
     Editor_actions.History_ui.restoring:=previous_restoring;
     (match previous_storage with
-     | Some value -> Ui_services.storage_set Sidebar_state.right_sidebar_storage_key value
-     | None -> Ui_services.storage_remove Sidebar_state.right_sidebar_storage_key);
+     | Some value -> Ui_services.storage_set (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture") value
+     | None -> Ui_services.storage_remove (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture"));
     finish () in
   ignore ((let* () = settle 8 in
     Sidebar_state.persist_right_sidebar st;
@@ -1217,7 +1217,7 @@ let sidebar_history ~registry ~profile ~finish =
       (List.exists (fun item ->
         Wire.map_get_string item "key" = Some search_key
         && Wire.map_get_string item "title" = Some "Pinned during refresh")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())));
+        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-history-fixture")));
     Sidebar_state.add_search_item st "Second pinned query";
     Sidebar_state.toggle_collapsed st search_key;
     Runtime.send Action.Toggle_right_sidebar;
@@ -1229,7 +1229,7 @@ let sidebar_history ~registry ~profile ~finish =
        && (List.hd (items ())).Sidebar_state.key = search_key);
     let saved_titles () =
       List.map (fun item -> Wire.map_get_string item "title")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())) in
+        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-history-fixture")) in
     let promoted = [Some "Pinned during refresh"; Some "Second pinned query"] in
     let saved_after_pin = saved_titles () in
     let* () = settle 8 in
@@ -2112,7 +2112,8 @@ let run_views ~registry ~profile ~finish =
     let sched = context.Lui_ui.ui_scheduler in
     let keymap = Signal.state sched
       {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
-       km_keys=[];km_recording=false;km_committed=false;km_revision=0} in
+       km_keys=[];km_recording=false;km_committed=false;km_revision=0;
+       km_list_rev=0} in
     let created = Views_state.make ~sched ~kind:Views_state.KAllPages
       ~feature:"neutral-button-parity" ~owner:Wire.Nil in
     let selected = { (Views_state.empty_vstate ()) with
@@ -2122,7 +2123,8 @@ let run_views ~registry ~profile ~finish =
     let table = {created with Views_state.st=Signal.state sched selected} in
     (Lui_elements.column
       [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") (fun () -> ());
-       Settings_page.keymap_controls keymap;Views_table.action_bar table]))) in
+       Settings_page.keymap_controls ~identifier:"test-keymap-controls" keymap;
+       Views_table.action_bar table]))) in
   let neutral_buttons = List.filter (fun n -> n.M.kind="button") (nodes neutral_controls) in
   check "neutral control fixture renders sidebar, keymap and selection actions"
     (List.length neutral_buttons>=9);
@@ -3864,11 +3866,12 @@ let run_views ~registry ~profile ~finish =
             if ident="block/alias" then begin
               let input=List.find (fun n -> n.M.kind="text-field") (nodes picker) in
               S.text_changed picker input.M.id "New Alias";
-              check "Alias search exposes a new option for a missing page"
-                (List.exists (fun n -> M.string_prop n "accessibility-label"=
-                  Some (I18n.t1 "select/new-option" "New Alias")) (nodes picker));
-              S.submit picker input.M.id;
               ignore (Js.Global.setTimeout ~f:(fun () ->
+                check "Alias search exposes a new option for a missing page"
+                  (List.exists (fun n -> M.string_prop n "accessibility-label"=
+                    Some (I18n.t1 "select/new-option" "New Alias")) (nodes picker));
+                S.submit picker input.M.id;
+                ignore (Js.Global.setTimeout ~f:(fun () ->
                 check "Choosing a new alias creates its page and stores its entity reference"
                   (!created=["New Alias"] && !chosen=[82]);
                 Properties_state.close_all_view_overlays ();
@@ -3890,7 +3893,7 @@ let run_views ~registry ~profile ~finish =
                       (!created=["Dialog Alias"] && !chosen=[82]);
                     ignore (Lui_app.dispose dialog.S.app);
                     Properties_dialog.current:=previous_dialog;
-                    next rest) 0)) 0)) 0)
+                    next rest) 0)) 0)) 0)) 0)
             end else begin
             check "Reopening a table node picker preserves and checks its existing values"
               (!chosen=initial && List.for_all (fun (title,id) ->
@@ -5093,7 +5096,7 @@ let run_views ~registry ~profile ~finish =
       fire_timers ();
       check "Entering the UI-position submenu cancels its close grace" (popover_count () = 2);
       S.press property_menu position_row.M.id;
-      check "Pressing an open UI-position row keeps both menus open" (popover_count () = 2);
+      check "Pressing an open UI-position row closes only its submenu" (popover_count () = 1);
       S.dispatch property_menu (P.PointerEnter name_row.M.id);
       check "Hovering another trigger closes its sibling submenu during the dwell"
         (popover_count () = 1);
@@ -5102,6 +5105,9 @@ let run_views ~registry ~profile ~finish =
         (popover_count () = 2
          && List.exists (fun node -> node.M.kind = "text-field"
            && M.string_prop node "text" = Some "T98MenuNumber") (nodes property_menu)));
+  S.press property_menu name_row.M.id;
+  check "Pressing an open property-name row closes only the rename form"
+    (popover_count () = 1);
   S.press property_menu name_row.M.id;
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"

@@ -84,12 +84,9 @@ let selector ~remove (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun
               repos)) ms (Signal.value query) (Signal.value chosen) ]
     ]))
 
-(* Master keeps All Graphs row activation paused until a download finishes. *)
-let download_in_progress () =
-  match !Graphs_ops.active_transfer with
-  | Some (Graphs_ops.Downloading _) -> true
-  | _ -> false
-
+(* Local graphs stay clickable while a snapshot downloads — switching
+   away must not wait for the transfer, and the download continues in
+   the background. Only starting another download stays gated. *)
 let local_delete_class = "delete-local-graph-menu-item"
 
 let local_delete_item repo =
@@ -128,8 +125,7 @@ let graph_row repo (ms : Model.t Signal.signal) : t =
                   ; ("aria-label", "logseq/graphs/" ^ short_name repo) ]
                 ~value:(short_name repo)
                 ~on_press:(fun _ ->
-                  if not (download_in_progress ()) then
-                    ignore (Graphs_ops.navigate_journal repo))
+                  ignore (Graphs_ops.navigate_journal repo))
                 []
             ; reactive (function
                 | Some (Graphs_ops.Uploading selected) when selected = repo ->
@@ -240,11 +236,10 @@ let remote_row ms (({name; uuid; e2ee; role; ready; _} as graph : Graphs_ops.rem
                 ~on_press:(fun _ ->
                   (* cljs: clicking a merged remote row with a local
                      root switches instead of re-downloading *)
-                  if not (download_in_progress ()) then
-                    if List.mem local_repo (Graphs_ops.repos ()) then
-                      ignore (Graphs_ops.navigate_journal local_repo)
-                    else if ready && Option.is_none !Graphs_ops.active_transfer then
-                      ignore (Graphs_ops.download_remote graph))
+                  if List.mem local_repo (Graphs_ops.repos ()) then
+                    ignore (Graphs_ops.navigate_journal local_repo)
+                  else if ready && Option.is_none !Graphs_ops.active_transfer then
+                    ignore (Graphs_ops.download_remote graph))
                 []
             ; (* cljs repos-cp: strong.px-1 > ui/icon lock (e2ee) |
                  cloud for every remote row *)
@@ -299,10 +294,13 @@ let remote_section ms loading graphs : t =
     ; column (List.map (remote_row ms) graphs)
     ]))
 
-let remote_sections ms loading remote_sig =
-  reactive ~equal:(fun (graphs_a, a) (graphs_b, b) ->
-      graphs_a = graphs_b && a.Model.repos = b.Model.repos && a.Model.repo = b.Model.repo)
-    (fun graphs _ ->
+(* A failed or empty first load still needs a Refresh action. *)
+let remote_sections ms loading remote failed auth =
+  reactive ~equal:(fun (a, graphs_a, failed_a, auth_a)
+                    (b, graphs_b, failed_b, auth_b) ->
+      graphs_a = graphs_b && failed_a = failed_b && auth_a = auth_b
+      && a.Model.repos = b.Model.repos && a.Model.repo = b.Model.repo)
+    (fun _ graphs failed_now _ ->
     let local_dates = Graphs_meta.activity_dates () in
     let duplicate_names = Hashtbl.create (List.length graphs) in
     List.iter (fun (graph : Graphs_ops.remote_graph) ->
@@ -321,19 +319,30 @@ let remote_sections ms loading remote_sig =
     in
     let owned, shared = List.partition (fun ((graph : Graphs_ops.remote_graph), _) ->
         graph.role = "manager") dated in
-    column
-      ((if owned = [] then [] else [remote_section ms loading owned])
-       @ if shared = [] then [] else
-           [ column ~key:"shared-graphs"
-               (divider ~margin_top:32 []
-                :: section_heading ~key:"sh" ~value:(T.t "graph/shared-graphs")
-                :: List.map (remote_row ms) shared) ]))
-    remote_sig ms
+    if graphs = [] && not (Rtc_flows.logged_in ()) then Logseq_el.nothing
+    else
+      let sections =
+        remote_section ms loading owned
+        :: (if shared = [] then [] else
+            [ column ~key:"shared-graphs"
+                (divider ~margin_top:32 []
+                 :: section_heading ~key:"sh" ~value:(T.t "graph/shared-graphs")
+                 :: List.map (remote_row ms) shared) ])
+      in
+      column
+        ((if failed_now then
+            [ text ~key:"remote-err" ~font_size:"0.875rem"
+                ~foreground:"hsl(var(--muted-foreground))"
+                ~value:(T.t "graph/remote-graphs-load-error") [] ]
+          else [])
+         @ sections))
+    ms remote failed auth
 
 let view (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let remote_sig = Graphs_ops.remote_graphs_signal ctx in
   let loading = Graphs_ops.remote_loading_signal ctx in
+  let failed = Graphs_ops.remote_failed_signal ctx in
   (* local repos minus the graphs the sync server also hosts — cljs
      combine-local-&-remote-graphs merges by :url so a downloaded
      remote renders once, under Remote graphs *)
@@ -369,6 +378,7 @@ let view (ms : Model.t Signal.signal) : t =
   let merged_src =
     Logseq_el.own ctx (Signal.map2 local_repos ms remote_sig)
   in
+
   (column ~key:"graphs-root"
     [ Ui_components.page_heading ~key:"title" ~value:(T.t "graph/all-graphs") ()
     ; Ui_components.with_props [Ui_components.Prop.padding_left 4]
@@ -390,6 +400,6 @@ let view (ms : Model.t Signal.signal) : t =
                 ~cmp:String.compare
                 ~mount:(fun rs -> graph_row (Signal.get rs) ms)
             ]
-        ; remote_sections ms loading remote_sig
+        ; remote_sections ms loading remote_sig failed auth
         ])
     ]))

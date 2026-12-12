@@ -554,9 +554,13 @@ let test_publish_password_retry () =
       Ui_services.storage_set "publish-server-url" base;
       Runtime.read_model := (fun () -> model);
       let saved_urls = ref [] in
+      let delay_payload = ref false in
+      let pending_payload = ref None in
       Runtime.worker := Some
           { Worker_client.invoke_fn = (fun name args ->
                 match name, args with
+                | "thread-api/build-publish-page-payload", _ when !delay_payload ->
+                    Js.Promise.make (fun ~resolve ~reject:_ -> pending_payload := Some resolve)
                 | "thread-api/build-publish-page-payload", _ ->
                     Js.Promise.resolve payload
                 | "thread-api/apply-outliner-ops",
@@ -610,6 +614,27 @@ let test_publish_password_retry () =
           done;
           check "Publish request settles" (not (Publish_view.value ()).publishing)
         in
+        let field = open_dialog () in
+        delay_payload := true;
+        send (Submit field);
+        check "Publish is still cancellable before building its payload"
+          ((Publish_view.value ()).publishing && not (Publish_view.value ()).committed);
+        let cancel =
+          List.find (fun id ->
+            Lui_store.kind store id = "button"
+            && Lui_store.string_prop store id "text" = Some (I18n.t "ui/cancel"))
+            (Lui_store.preorder store) in
+        send (Press cancel);
+        check "Cancel closes an uncommitted publish" (not (open_ ()));
+        let deadline = Unix.gettimeofday () +. 2. in
+        while Option.is_none !pending_payload && Unix.gettimeofday () < deadline do
+          Host.drain (); flush (); Thread.delay 0.001
+        done;
+        Option.get !pending_payload payload;
+        delay_payload := false;
+        wait_for_publish ();
+        check "Cancelled publication produced no URL or success message"
+          (!saved_urls = [] && !toasts = []);
         let field = open_dialog () in
         send (TextChanged (field, oversized_password));
         send (Submit field);

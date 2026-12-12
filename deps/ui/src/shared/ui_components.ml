@@ -805,57 +805,34 @@ let cmdk_empty ~key children : t =
 
 (* -- tooltip ---------------------------------------------------------- *)
 
-(* Popover surface — hsl() chains stay web-only (the native host
-   leaves them
-   unresolved: documented leftover). The fade-in animation and the
-   rotated arrow transform remain CSS deco rules; pointer-events stays
-   off so the bubble never steals hover from its own trigger. *)
-let tooltip_content ~key ~at ~arrow_x ~side children : t =
- Lui_elements.scoped (fun ctx ->
-  let viewport = Ui_services.viewport_width_signal
-    ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope in
-  (Ui_parts.int_prop P.MaxWidth
-    ~value:(reactive (fun viewport ->
-      int_of_float (Float.max 0. (Float.min 320. (viewport -. 10.)))) viewport)
-    (with_props
-    [ Prop.z_index 50
-    ; Prop.position `fixed
-    ; Prop.inset_left (fst at)
-    ; Prop.inset_top (snd at)
-    ; Prop.font_size "0.75rem"
-    ; Prop.line_height "16px"
-    ; Prop.pointer_enabled false
-    ; ( Prop.shadow
-          "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / \
-           0.1)" )
-    ]
-    (column ~key ~accessibility_identifier:"lui-tooltip"
-       ~style_class:"ui__tooltip-content" ~gap:6
-       ~data_attrs:[ "role", "tooltip" ]
-       ~padding_horizontal:12 ~padding_vertical:6
-       ~corner_radius:6 ~border_width:1
-       ~border_color:"hsl(var(--border))" ~background:"hsl(var(--popover))"
-       ~foreground:"hsl(var(--popover-foreground))"
-       ([ with_props
-            [ Prop.font_size "0.75rem"; Prop.line_height "16px" ]
-            (column ~key:"tip" ~gap:6 children)
-        ; with_props
-            ([ Prop.position `absolute
-             ; Prop.pointer_enabled false
-             ]
-            @ match side with
-              | `above -> [Prop.inset_left arrow_x; Prop.inset_bottom (-4.)]
-              | `below -> [Prop.inset_left arrow_x; Prop.inset_top (-4.)]
-              | `left -> [Prop.inset_top arrow_x; Prop.inset_right (-4.)]
-              | `right -> [Prop.inset_top arrow_x; Prop.inset_left (-4.)])
-            (box ~key:"arrow" ~style_class:"ui__tooltip-arrow" ~width:8
-               ~height:8 ~border_width:1
-               ~border_color:"hsl(var(--border))"
-               ~background:"hsl(var(--popover))" [])
-        ])))))
-
-let ls_tooltip_col ~key children : t =
-  column ~key ~cross:`start ~gap:4 children
+(* The tooltip is measured before it is made visible. It never takes
+   pointer events from its trigger. *)
+let tooltip_content ~key ~at ~visible children : t =
+  Lui_elements.scoped (fun ctx ->
+    let viewport = Ui_services.viewport_width_signal
+      ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.ui_scope in
+    Ui_parts.int_prop P.MaxWidth
+      ~value:(reactive (fun viewport ->
+        int_of_float (Float.max 0. (Float.min 320. (viewport -. 12.)))) viewport)
+      (with_props
+        [ Prop.z_index 50
+        ; Prop.position `fixed
+        ; Prop.inset_left (fst at)
+        ; Prop.inset_top (snd at)
+        ; Prop.font_size "0.75rem"
+        ; Prop.line_height "16px"
+        ; Prop.pointer_enabled false
+        ; Prop.shadow "0 2px 8px rgb(0 0 0 / 0.18)"
+        ]
+        (column ~key ~accessibility_identifier:"lui-tooltip"
+           ~style_class:"ui__tooltip-content"
+           ~data_attrs:[ "role", "tooltip" ]
+           ~padding_horizontal:8 ~padding_vertical:4
+           ~corner_radius:6 ~border_width:1 ~opacity:(if visible then 1. else 0.)
+           ~border_color:"var(--lx-gray-06, hsl(var(--border)))"
+           ~background:"var(--lx-gray-02, hsl(var(--popover)))"
+           ~foreground:"var(--lx-gray-12, hsl(var(--popover-foreground)))"
+           children)))
 
 (* -- settings & properties recipes (task 5) ----------------------------- *)
 

@@ -646,7 +646,7 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
         ~equal:(fun (a : Model.t) (b : Model.t) ->
           (* the menu reads only page scalars — comparing them skips the
              per-publish deep [=] on the whole route page record *)
-          a.page_menu = b.page_menu && a.confirm = b.confirm
+          a.page_menu = b.page_menu
           && a.data_gen = b.data_gen
           && List.map
                (fun (p : Model.page) -> (p.page_uuid, p.page_journal_day))

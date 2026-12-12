@@ -5711,6 +5711,7 @@ let () =
     end
   in
   let capture_registered = ref None in
+  let capture_last_working = ref None in
   (* A single window per profile owns the system registration. The shared
      preference file lets another window change the binding or take over. *)
   let capture_lock = if global_capture then begin
@@ -5749,25 +5750,50 @@ let () =
       end;
       if !owns_capture_lock then begin
         let desired = Atomic.get capture_hotkey in
-        if !capture_failure <> desired then capture_failure := None;
-        let target = if !window_has_focus && Keyboard_capture.active () then None else desired in
-        if target <> !capture_registered && (poll || !capture_failure = None) then begin
-          unregister_quick_capture ();
-          capture_registered := None;
-          match target with
-          | Some {Keymap_data.modifiers; key} ->
-              if register_quick_capture modifiers key then begin
-                capture_registered := target;
-                capture_failure := None;
-                Daemon_client.boot_mark "Quick capture hotkey registered"
-              end else if !capture_failure <> target then begin
-                capture_failure := target;
+        if !window_has_focus && Keyboard_capture.active () then begin
+          (* Let the recorder receive the existing global chord. Keep its
+             last successful registration for the end of the recording. *)
+          if Option.is_some !capture_registered then begin
+            unregister_quick_capture ();
+            capture_registered := None
+          end
+        end else match desired with
+        | None ->
+            if Option.is_some !capture_registered then unregister_quick_capture ();
+            capture_registered := None;
+            capture_last_working := None;
+            if Option.is_some !capture_failure then
+              Host.enqueue Settings_state.clear_quick_capture_failure;
+            capture_failure := None
+        | Some ({Keymap_data.modifiers; key} as target)
+            when desired <> !capture_registered &&
+                 (poll || !capture_failure <> desired) ->
+            if register_quick_capture modifiers key then begin
+              capture_registered := desired;
+              capture_last_working := desired;
+              capture_failure := None;
+              Host.enqueue Settings_state.clear_quick_capture_failure;
+              Daemon_client.boot_mark "Quick capture hotkey registered"
+            end else begin
+              (* Registration leaves an active binding intact. If the
+                 recorder suspended that binding, restore it now. *)
+              (match !capture_registered, !capture_last_working with
+               | None, (Some {Keymap_data.modifiers; key} as previous) ->
+                   if register_quick_capture modifiers key then capture_registered := previous
+               | _ -> ());
+              if !capture_failure <> desired then begin
+                capture_failure := desired;
                 warn "Unable to register the macOS Quick Capture hotkey";
                 Host.enqueue (fun () ->
-                  Toast.error (I18n.t "keymap/global-shortcut-unavailable"))
+                  Toast.error (I18n.t "keymap/global-shortcut-unavailable");
+                  Settings_state.note_quick_capture_failure target)
               end
-          | _ -> ()
-        end
+            end
+        | Some _ ->
+            if Option.is_some !capture_failure && desired = !capture_registered then begin
+              capture_failure := None;
+              Host.enqueue Settings_state.clear_quick_capture_failure
+            end
       end) capture_lock
   in
   let capture_dialog_seen = ref false in

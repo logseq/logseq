@@ -16,27 +16,115 @@ let version = Version.app
 
 (* config.edn-backed toggle row — folds the (config_bool, config_toggle)
    pair every config toggle repeats *)
-let cfg_row ~key ~label ?label_extra ?detail ?density ?binding ~cfg ~default
-    () =
-  C.toggle_row ~key ~label ?label_extra ?detail ?density ?binding
+let cfg_row ~key ~label ?label_extra ?detail ?density ?binding_hint ~cfg
+    ~default () =
+  C.toggle_row ~key ~label ?label_extra ?detail ?density ?binding_hint
     ~on:(S.config_bool cfg ~default)
     ~on_checked:(fun checked -> S.config_set_bool cfg checked)
     ()
 
 (* localStorage-backed toggle row *)
-let storage_row ~key ~label ?label_extra ?detail ?density ?binding ~key_ ~default
-    ~on_checked () =
-  C.toggle_row ~key ~label ?label_extra ?detail ?density ?binding
+let storage_row ~key ~label ?label_extra ?detail ?density ?binding_hint ~key_
+    ~default ~on_checked () =
+  C.toggle_row ~key ~label ?label_extra ?detail ?density ?binding_hint
     ~on:(S.storage_bool key_ ~default) ~on_checked ()
+
+(* One binding chip. Chords keep a single data-shortcut-binding on the
+   outer shui-shortcut-chord (cljs chord-sequence-keys); stroke groups
+   are visual only so they are not read as alternative bindings. *)
+let keymap_stroke_combo ~key stroke =
+  Ui_components.shortcut_keycaps ~key:(key ^ "sc") ~style:`combo
+    (Keymap_record.keycaps stroke)
+
+let keymap_binding ~key (b : Keymap_data.binding) =
+  let open Keymap_data in
+  if b.kind = "chord" then
+    box ~key ~style_class:"ls-dc" ~display:`contents
+      [
+        box ~key:(key ^ "w") ~style_class:"shui-shortcut-wrap"
+          ~display:`inline_flex
+          [
+            Ui_components.shortcut_chord ~key:(key ^ "chord")
+              ~data_binding:b.data
+              (String.split_on_char ' ' b.data
+              |> List.mapi (fun i stroke ->
+                   (if i = 0 then []
+                    else
+                      [ Ui_components.chord_separator ~value:"->"
+                          ~key:(key ^ "sep" ^ string_of_int i) () ])
+                   @ [ keymap_stroke_combo ~key:(key ^ string_of_int i) stroke ])
+              |> List.concat);
+          ];
+      ]
+  else
+    (* ls-dc is display:contents — the box is transparent on web, so the
+     shortcut cells flow as direct children of the action wrap *)
+    box ~key ~style_class:"ls-dc" ~display:`contents
+      [
+        box ~key:(key ^ "w") ~style_class:"shui-shortcut-wrap"
+          ~display:`inline_flex
+          [
+            row ~key:(key ^ "d") ~cross:`center
+              ~data_attrs:[ ("data-shortcut-binding", b.data) ]
+              [
+                Ui_components.shortcut_keycaps ~key:(key ^ "sc")
+                  ~style:(if b.kind = "combo" then `combo else `separate) b.keys;
+
+              ];
+          ];
+      ]
+
+(* Effective-binding hint for settings rows: resolves the command's
+   current keymap binding (user overrides over defaults) instead of a
+   literal shortcut string, so disabled or reassigned shortcuts stop
+   advertising stale keys. shortcut_rev mirrors Keymap_data.revision;
+   on_shortcuts_changed is the only change signal keymap_data exposes,
+   so the hook is chained onto whatever owner already installed it
+   (the native host uses it for the quick-capture hotkey). *)
+let shortcut_rev_st : int Signal.state option ref = ref None
+let shortcut_rev_hooked = ref false
+
+let shortcut_rev_state () =
+  match !shortcut_rev_st with
+  | Some st -> st
+  | None ->
+      let st = Signal.state (Signal.scheduler ()) (Keymap_data.revision ()) in
+      shortcut_rev_st := Some st;
+      if not !shortcut_rev_hooked then begin
+        shortcut_rev_hooked := true;
+        let previous = !Keymap_data.on_shortcuts_changed in
+        Keymap_data.on_shortcuts_changed := (fun () ->
+            previous ();
+            Runtime.signal_set st (Keymap_data.revision ()))
+      end;
+      st
+
+let shortcut_hint ~key id : t =
+  reactive
+    (fun _ ->
+      let mac = Ui_services.env_is_mac () in
+      match Keymap_data.effective_shortcut id with
+      | Keymap_data.Binds (_ :: _ as bindings) ->
+          row ~key ~cross:`center ~gap:6 ~min_width:0 ~flex_wrap:`wrap
+            (List.mapi
+               (fun i binding ->
+                 keymap_binding ~key:(key ^ "-b" ^ string_of_int i)
+                   (Keymap_data.binding_of_data ~mac binding))
+               bindings)
+      | Keymap_data.Unbound | Keymap_data.Disabled | Keymap_data.Binds [] ->
+          Logseq_el.nothing)
+    (Signal.value (shortcut_rev_state ()))
 
 (* show-brackets and wide-mode appear in both the editor pane and the
    appearance popup — same row spec, different DOM key *)
 let brackets_row ~key ?density () =
   cfg_row ~key ?density ~label:(T.t "settings.editor/show-brackets")
-    ~binding:"t b" ~cfg:"ui/show-brackets?" ~default:true ()
+    ~binding_hint:(shortcut_hint ~key:(key ^ "-ks") "ui/toggle-brackets")
+    ~cfg:"ui/show-brackets?" ~default:true ()
 
 let wide_mode_row ~key ?density () =
-  storage_row ~key ?density ~label:(T.t "settings.editor/wide-mode") ~binding:"t w"
+  storage_row ~key ?density ~label:(T.t "settings.editor/wide-mode")
+    ~binding_hint:(shortcut_hint ~key:(key ^ "-ks") "ui/toggle-wide-mode")
     ~key_:"wide-mode" ~default:false ~on_checked:S.set_wide_mode ()
 
 (* ---- general pane ---- *)
@@ -100,7 +188,7 @@ let theme_row ?(density = `regular) ctx =
       (row ~key:"theme-rc" ~cross:`center ~gap:8 ~min_width:0 ~flex_wrap:`wrap
          [ column ~key:"theme-a" ~min_width:0 [ V.theme_modes_ul ~st:mode ]
          ; row ~key:"theme-desc" ~cross:`center
-             [ C.kbd_seq ~key:"theme-k" ~binding:"t t" [ "t"; "t" ] ]
+             [ shortcut_hint ~key:"theme-k" "ui/toggle-theme" ]
          ])
     ()
 
@@ -228,7 +316,7 @@ let accent_row ~modal =
            else
              [ Ui_components.with_props [Ui_components.Prop.padding_left 24]
                  (row ~key:"acc-sp"
-                    [ C.kbd_seq ~key:"acc-k" ~binding:"c c" [ "c"; "c" ] ])
+                    [ shortcut_hint ~key:"acc-k" "ui/customize-appearance" ])
              ])
         ()
     ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
@@ -415,51 +503,6 @@ let editor_pane ctx =
 
 (* ---- keymap pane (components/shortcut.cljs page) ---- *)
 
-(* One binding chip. Chords keep a single data-shortcut-binding on the
-   outer shui-shortcut-chord (cljs chord-sequence-keys); stroke groups
-   are visual only so they are not read as alternative bindings. *)
-let keymap_stroke_combo ~key stroke =
-  Ui_components.shortcut_keycaps ~key:(key ^ "sc") ~style:`combo
-    (Keymap_record.keycaps stroke)
-
-let keymap_binding ~key (b : Keymap_data.binding) =
-  let open Keymap_data in
-  if b.kind = "chord" then
-    box ~key ~style_class:"ls-dc" ~display:`contents
-      [
-        box ~key:(key ^ "w") ~style_class:"shui-shortcut-wrap"
-          ~display:`inline_flex
-          [
-            Ui_components.shortcut_chord ~key:(key ^ "chord")
-              ~data_binding:b.data
-              (String.split_on_char ' ' b.data
-              |> List.mapi (fun i stroke ->
-                   (if i = 0 then []
-                    else
-                      [ Ui_components.chord_separator ~value:"->"
-                          ~key:(key ^ "sep" ^ string_of_int i) () ])
-                   @ [ keymap_stroke_combo ~key:(key ^ string_of_int i) stroke ])
-              |> List.concat);
-          ];
-      ]
-  else
-    (* ls-dc is display:contents — the box is transparent on web, so the
-     shortcut cells flow as direct children of the action wrap *)
-    box ~key ~style_class:"ls-dc" ~display:`contents
-      [
-        box ~key:(key ^ "w") ~style_class:"shui-shortcut-wrap"
-          ~display:`inline_flex
-          [
-            row ~key:(key ^ "d") ~cross:`center
-              ~data_attrs:[ ("data-shortcut-binding", b.data) ]
-              [
-                Ui_components.shortcut_keycaps ~key:(key ^ "sc")
-                  ~style:(if b.kind = "combo" then `combo else `separate) b.keys;
-
-              ];
-          ];
-      ]
-
 type keymap_model = {
   km_query : string;
   km_filter : Keymap_data.filter;
@@ -468,12 +511,13 @@ type keymap_model = {
   km_recording : bool;
   km_committed : bool;
   km_revision : int;
+  km_list_rev : int;
 }
 
 let initial_keymap () =
   { km_query = ""; km_filter = Keymap_data.All; km_collapsed = [];
     km_keys = []; km_recording = false; km_committed = false;
-    km_revision = Keymap_data.revision () }
+    km_revision = Keymap_data.revision (); km_list_rev = 0 }
 
 (* ":<id>#<handler>" -> the command.<id> dict key *)
 let command_key_of (title : string) : string =
@@ -569,7 +613,19 @@ let keymap_focus_recorder () =
   | Some popup -> popup.Ui_services.focus ()
   | None -> ()
 
-let keymap_recorder st : t =
+(* Keyboard_capture is a singleton released only when the acquiring
+   scope disposes, but LUI mounts a replacement branch before disposing
+   the old one — a recorder/editor remounted by a rows rebuild would
+   throw "already owned". Retry once the swap commits; the scope guard
+   drops the retry if the view closed first. *)
+let acquire_capture ?active_when ~scope record =
+  let acquire () = Keyboard_capture.acquire ?active_when ~scope record in
+  if Keyboard_capture.active () then
+    ignore (Ui_effect.timeout ~scope 0 (fun () ->
+      if not (Keyboard_capture.active ()) then acquire ()))
+  else acquire ()
+
+let keymap_recorder ~anchor st : t =
  Lui_elements.scoped (fun ctx ->
   let timer = ref None in
   let cancel () =
@@ -608,14 +664,14 @@ let keymap_recorder st : t =
                        { (Runtime.signal_get st) with km_committed = true })
                  400)
   in
-  Keyboard_capture.acquire
+  acquire_capture
     ~active_when:(fun ev ->
       match ev.Ui_services.target with
       | Some el -> el.Ui_services.closest ".shortcut-filter-popover" <> None
       | None -> false)
     ~scope:ctx.ui_scope record;
   (popover ~key:"key-recorder" ~style_class:"shortcut-filter-popover"
-    ~target:(Anchor { side = `below; source = Parent;
+    ~target:(Anchor { side = `below; source = Target anchor;
       align = `end_; offset = 4.; align_offset = 0. }) ~width:288
     ~min_width:0 ~padding:0 ~corner_radius:8 ~border_width:1
     ~border_color:"hsl(var(--border))" ~background:"hsl(var(--background))"
@@ -704,7 +760,7 @@ let keymap_recorder st : t =
         ];
     ]))
 
-let keymap_key_control ?editing st =
+let keymap_key_control ?editing ~anchor st =
   let open_ _ =
     let model = Runtime.signal_get st in
     if model.km_recording then keymap_close_recorder st
@@ -721,7 +777,7 @@ let keymap_key_control ?editing st =
   in
   row ~key:"key-search" ~cross:`center ~gap:4
     [
-      row ~key:"key-anchor" ~cross:`center ~gap:4
+      row ~key:"key-anchor" ~accessibility_identifier:anchor ~cross:`center ~gap:4
         [
           reactive
             (fun model ->
@@ -760,7 +816,7 @@ let keymap_key_control ?editing st =
         ];
       if_
         ~test:(reactive (fun model -> model.km_recording) (Signal.value st))
-        (keymap_recorder st);
+        (keymap_recorder ~anchor st);
     ]
 
 let keymap_escape st =
@@ -768,7 +824,7 @@ let keymap_escape st =
   if String.trim current.km_query = "" then Ui_services.dom_focus_body ()
   else Runtime.signal_set st { current with km_query = "" }
 
-let keymap_controls ?editing ?identifier ?on_appear ?search_identifier st =
+let keymap_controls ?editing ~identifier ?on_appear ?search_identifier st =
   let categories =
     List.filter_map
       (function Keymap_data.Category title -> Some title | _ -> None)
@@ -782,7 +838,7 @@ let keymap_controls ?editing ?identifier ?on_appear ?search_identifier st =
     ; Ui_components.Prop.padding_bottom 5
     ]
   (column ~key:"km-ctl" ~style_class:"cp__shortcut-page-x-pane-controls" ~gap:8
-    ?accessibility_identifier:identifier ?on_appear
+    ~accessibility_identifier:identifier ?on_appear
     ~padding_horizontal:16
     ~background:"hsl(var(--background))"
     [
@@ -810,7 +866,7 @@ let keymap_controls ?editing ?identifier ?on_appear ?search_identifier st =
                     })
                 ();
             ];
-          keymap_key_control ?editing st;
+          keymap_key_control ?editing ~anchor:(identifier ^ "-keys") st;
         ];
       row ~key:"km-pills" ~style_class:"shortcut-pills-row" ~cross:`center
         ~main:`space_between ~gap:8 ~flex_wrap:`wrap
@@ -856,8 +912,11 @@ let keymap_controls ?editing ?identifier ?on_appear ?search_identifier st =
                    ~label:(T.t "keymap/refresh-all") ~icon:(`app "refresh")
                    ~on_press:(fun _ ->
                      Keymap_data.reload_shortcuts ();
+                     let model = Runtime.signal_get st in
                      Runtime.signal_set st
-                       { (Runtime.signal_get st) with km_revision = Keymap_data.revision () })
+                       { model with
+                         km_revision = Keymap_data.revision ();
+                         km_list_rev = model.km_list_rev + 1 })
                    [];
                ]);
         ];
@@ -893,7 +952,7 @@ let keymap_th ~key ~collapsed ~on_press label =
       ]
     ])
 
-let keymap_editor st editing (r : Keymap_data.row) : t =
+let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
  Lui_elements.scoped (fun ctx ->
   let id = Keymap_data.command_id r.title in
   let global_capture = id = Keymap_data.quick_capture_id in
@@ -934,7 +993,7 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
     if keys <> [] && valid_shortcut value && not (Keymap_data.already_bound id value) then
       let conflicts = Keymap_data.binding_conflicts id value in
       let message = if conflicts.exact = [] then
-          T.t (if global_capture then "keymap/shortcut-updated" else "keymap/shortcut-added")
+          T.t (if global_capture then "keymap/global-shortcut-saved" else "keymap/shortcut-added")
         else T.t1 "keymap/reassigned-from"
           (String.concat ", " (List.map keymap_label conflicts.exact)) in
       persist ~undo:(global_capture || conflicts.exact <> [] || conflicts.prefix <> [])
@@ -974,8 +1033,8 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
               end) 400)
           end
   in
-  Keyboard_capture.acquire ~scope:ctx.ui_scope record;
-  (popover ~key:"shortcut-customize" ~target:(Anchor { side = `below; source = Parent;
+  acquire_capture ~scope:ctx.ui_scope record;
+  (popover ~key:"shortcut-customize" ~target:(Anchor { side = `below; source = Target anchor;
                                       align = `end_; offset = 0.; align_offset = 0. })
     ~width:288 ~min_width:0 ~padding:12 ~corner_radius:8
     ~background:"hsl(var(--background))" ~border_width:1
@@ -1066,14 +1125,14 @@ let keymap_editor st editing (r : Keymap_data.row) : t =
         ]
     ]))
 
-let keymap_row st editing ~key (r : Keymap_data.row) =
+let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
   let open Keymap_data in
   (* the title tooltip attr was DOM-only — dropped *)
   Ui_components.with_props
     [ Ui_components.Prop.width_auto;
       Ui_components.Prop.font_size "15px";
       Ui_components.Prop.line_height "1.4285714285714286" ]
-    (list_item ~key ~style_class:"shortcut-row"
+    (list_item ~key ~style_class:"shortcut-row" ~accessibility_identifier:anchor
     ~padding_vertical:4 ~padding_horizontal:8
     ~margin_horizontal:(-4) ~margin_bottom:4
     ~on_press:(fun _ -> Runtime.signal_set st
@@ -1121,13 +1180,23 @@ let keymap_row st editing ~key (r : Keymap_data.row) =
                        current.bindings))
             (Signal.value st)
         ]
+    ; (if command_id r.title = Keymap_data.quick_capture_id then
+         reactive (fun _ _ ->
+           let desired = Keymap_data.effective_quick_capture_hotkey () in
+           let failed = S.quick_capture_failed () in
+           if Option.is_some failed && failed = desired then
+             text ~font_size:"0.75rem" ~foreground:"var(--lx-red-11, hsl(var(--destructive)))"
+               ~value:(T.t "keymap/global-shortcut-unavailable") []
+           else Logseq_el.nothing) (S.signal ()) (Signal.value st)
+       else Logseq_el.nothing)
     ; if_ ~test:(reactive (fun selected ->
         selected = Some (command_id r.title)) (Signal.value editing))
-        (keymap_editor st editing r)
+        (keymap_editor ~anchor st editing r)
     ])
 
 let keymap_pane ?state ?(embedded=false) () : t =
  Lui_elements.scoped (fun context ->
+  S.ensure context;
   let viewport = Ui_services.viewport_height_signal
       ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.ui_scope in
   let width = Ui_services.viewport_width_signal
@@ -1193,7 +1262,8 @@ let keymap_pane ?state ?(embedded=false) () : t =
           | Keymap_data.Shortcut row when visible ->
               ( category,
                 visible,
-                keymap_row st editing ~key:("km-command-" ^ category ^ "-" ^ row.title) row
+                keymap_row st editing ~key:("km-command-" ^ category ^ "-" ^ row.title)
+                  ~anchor:(identifier ^ "-" ^ Keymap_data.command_id row.title) row
                 :: elements )
           | _ -> (category, visible, elements))
         ("", true, []) items
@@ -1243,7 +1313,13 @@ let keymap_pane ?state ?(embedded=false) () : t =
                   && previous.km_filter = current.km_filter
                   && previous.km_collapsed = current.km_collapsed
                   && previous.km_keys = current.km_keys
-                  && previous.km_revision = current.km_revision)
+                  (* km_revision only refreshes each row's binding chips
+                     through the per-row reactives; rebuilding the list on
+                     every save would remount the open editor — and its
+                     keyboard capture — mid-edit. km_list_rev bumps only
+                     on explicit reloads so filter membership can still
+                     refresh. *)
+                  && previous.km_list_rev = current.km_list_rev)
                 rows (Signal.value st) (Signal.value editing);
             ];
         ])))
@@ -1374,8 +1450,12 @@ let features_pane ctx =
         ~label:(T.t "settings/plugins")
         ~actions:
           [ row ~key:"plugs-a" ~style_class:"ls-toolbar-gap"
-              (C.switch_controls ~key:"plugs" ~on:(S.plugin_system ())
-                 ~on_checked:S.set_plugin_system ())
+              ((if S.plugin_restart_required () then
+                  [text ~font_size:"0.75rem" ~foreground:"hsl(var(--muted-foreground))"
+                     ~value:(T.t "settings.features/plugins-restart-required") []]
+                else [])
+               @ C.switch_controls ~key:"plugs" ~on:(S.plugin_system ())
+                   ~on_checked:S.set_plugin_system ())
           ]
         ()
     ; switch_action_row ~key:"cards"
@@ -1537,7 +1617,7 @@ module Account_settings = struct
          ~on_press:(fun _ -> Runtime.signal_set opened (not (Signal.get (Signal.value opened)))) [];
        if_ ~test:(Signal.value opened)
           (Ui_components.menu_card ~key:(key ^ "-menu") ~anchor:`below ~anchor_alignment:`start
-             ~on_dismiss:(fun _ -> close ())
+             ~max_height:288 ~on_dismiss:(fun _ -> close ())
              (List.map (fun (id, name) -> Ui_components.dropdown_menu_item ~key:id ~text:name
                 ~selected:(reactive ((=) id) selected)
                 ~on_press:(fun _ -> close (); on_select id) []) options))]))
@@ -1556,6 +1636,9 @@ module Account_settings = struct
       | Some day ->
           let end_ = Dates.shift_day day 1 -. 1. in
           let now = Ui_services.time_now () in
+          (* End-of-day in the picker's timezone may run up to a day past
+             one year; the token API allows that buffer but rejects later
+             expirations. *)
           if end_ > now && day <= latest_pat_expiration now then Some end_ else None
 
   let local_date value =
@@ -1580,8 +1663,10 @@ module Account_settings = struct
              ~month_label:T.calendar_month_label ~day_label:T.calendar_day_label
              ~translate:T.t ~initial_focus_day:true
              ~on_pick:(fun ts ->
-               let date = local_date ts in
-               if Option.is_some (expiry date) then (close (); set value date)) ()])
+               (* Browser date inputs commit the chosen value and let form
+                  validation decide; silently rejecting the pick leaves a
+                  stale valid date and the wrong Create state. *)
+               close (); set value (local_date ts)) ()])
         (Signal.value value)
     in
     (column ~key:"pat-expiration" ~min_width:0 ~gap:4

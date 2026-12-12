@@ -360,6 +360,41 @@ let set_plugin_system on =
 
 let toggle_plugin_system () = set_plugin_system (not (plugin_system ()))
 
+(* Plugin activation is decided once at startup (cljs defonce
+   lsp-enabled?): setup/autoload gates read this snapshot, and the
+   features pane compares the live pref against it to offer a restart.
+   Forced by the boot gates before any UI toggle can run. *)
+let plugin_system_boot = ref None
+
+let plugin_system_boot () =
+  match !plugin_system_boot with
+  | Some value -> value
+  | None ->
+      let value = plugin_system () in
+      plugin_system_boot := Some value;
+      value
+
+let plugin_restart_required () = plugin_system () <> plugin_system_boot ()
+
+(* macOS Quick Capture OS registration failure reported by the native
+   host: RegisterEventHotKey rejected the preferred binding and the
+   previous OS binding was kept. The keymap row surfaces this until a
+   later registration succeeds or the binding is cleared. *)
+let quick_capture_failure : Keymap_data.global_hotkey option ref = ref None
+
+let note_quick_capture_failure target =
+  quick_capture_failure := Some target;
+  poke ()
+
+let clear_quick_capture_failure () =
+  match !quick_capture_failure with
+  | None -> ()
+  | Some _ ->
+      quick_capture_failure := None;
+      poke ()
+
+let quick_capture_failed () = !quick_capture_failure
+
 (* ---- accent color (theme.cljs accent-color effect) ---- *)
 
 let current_accent () =
