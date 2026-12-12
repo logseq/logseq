@@ -1569,10 +1569,10 @@ let () =
        let open Sdl3.Categories.Video in
        sdl_ok (Window.set_position !win x y)
    | None -> ());
-  (* Match Electron's Linux window icon in taskbars and window switchers.
+  (* Match Electron's window icon in taskbars and window switchers.
      Wayland compositors without xdg-toplevel-icon keep their own icon. *)
   let window_icon = Filename.concat exe_dir "../Resources/icons/logseq.png" in
-  if linux && Sys.file_exists window_icon then begin
+  if (linux || Sys.win32) && Sys.file_exists window_icon then begin
     let error =
       match In_channel.with_open_bin window_icon In_channel.input_all with
       | png -> Native_window.set_icon_png (Sdl.get_window_id !win) png
@@ -1690,33 +1690,47 @@ let () =
   let backing_scale = ref backing in
   let display_scale_cell = ref scale in
   let content_zoom = ref 1. in
-  let cpu_renderer b =
+  let metrics = Renderer_metrics.create ~now:(perf_s ()) in
+  (* CPU presentation stays in C so SDL can read the raster rows directly;
+     the portable ctypes texture API requires a byte-wise bigarray copy. *)
+  let cpu_renderer window_id =
     let rr = Lui_raster.Renderer.create () in
-    { Lui_host.name = "lui_raster+blit";
+    { Lui_host.name = "lui_raster+sdl-cpu";
       Lui_host.render =
         (fun s ->
+           let started = perf_s () in
            let dirty = Lui_raster.Renderer.render rr s in
+           let raster_done = perf_s () in
            let img = Lui_raster.Renderer.image rr in
            let stride = img.Lui_raster.Image.stride / 4 in
            if Lui_raster.Renderer.whole rr || dirty = [] then
              ignore
-               (Lui_blit.update b ~pix:img.Lui_raster.Image.pix ~stride)
+               (Native_window.cpu_presenter_update window_id
+                  (0, 0, s.Lui_scene.width, s.height)
+                  img.Lui_raster.Image.pix stride)
            else
              List.iter
                (fun (r : Lui_scene.irect) ->
                   ignore
-                    (Lui_blit.update_region b ~x0:r.x0 ~y0:r.y0
-                       ~x1:r.x1 ~y1:r.y1 ~pix:img.Lui_raster.Image.pix
-                       ~stride))
+                    (Native_window.cpu_presenter_update window_id
+                       (r.x0, r.y0, r.x1, r.y1)
+                       img.Lui_raster.Image.pix stride))
                dirty;
-           Lui_blit.present b;
+           let upload_done = perf_s () in
+           Native_window.cpu_presenter_present window_id;
+           let presented = perf_s () in
+           Renderer_metrics.record_phase metrics Raster
+             ((raster_done -. started) *. 1000.);
+           Renderer_metrics.record_phase metrics Surface_upload
+             ((upload_done -. raster_done) *. 1000.);
+           Renderer_metrics.record_phase metrics Surface_present
+             ((presented -. upload_done) *. 1000.);
            img.Lui_raster.Image.pix) }
   in
   let cocoa_tiles = if use_cocoa then Some (Lui_raster.Tile_renderer.create ()) else None in
   let raster_background_domains () = match cocoa_tiles with
     | Some tiles -> Lui_raster.Tile_renderer.background_domains tiles
     | None -> 0 in
-  let metrics = Renderer_metrics.create ~now:(perf_s ()) in
   let cocoa_renderer tiles =
     let id = Sdl.get_window_id !win in
     { Lui_host.name = "lui_raster+iosurface";
@@ -1764,12 +1778,13 @@ let () =
     Option.is_some gctx && env <> "gl" && env <> "opengl" && software_gl_renderer ()
   in
   let create_cpu_renderer () =
-    match Lui_blit.create !win ~w:dw ~h:dh with
-    | Error m ->
-      unavailable_renderer ("lui_blit.create failed: " ^ m)
-    | Ok b -> (cpu_renderer b, false, Some b)
+    let window_id = Sdl.get_window_id !win in
+    match Native_window.cpu_presenter_create window_id dw dh with
+    | Some m ->
+      unavailable_renderer ("CPU presenter creation failed: " ^ m)
+    | None -> (cpu_renderer window_id, false, Some ())
   in
-  let renderer, gl_live, blit =
+  let renderer, gl_live, cpu_presenter =
     match metal with
     | Some m ->
       log "renderer: lui_metal";
@@ -1811,7 +1826,7 @@ let () =
           | None ->
             unavailable_renderer "No OpenGL context"
           | Some _ when use_software_gl_fallback ->
-            log "renderer: lui_raster+blit (software OpenGL fallback)";
+            log "renderer: lui_raster+sdl-cpu (software OpenGL fallback)";
             create_cpu_renderer ()
           | Some _ -> (
               match Lui_gl.init () with
@@ -1830,7 +1845,7 @@ let () =
   Daemon_client.boot_mark "renderer ready";
   let paint_metrics = ref (fun (_ : Lui_scene.t) -> []) in
   let renderer_cell = ref renderer and gl_live_cell = ref gl_live in
-  let blit_cell = ref blit and gctx_cell = ref gctx in
+  let cpu_presenter_cell = ref cpu_presenter and gctx_cell = ref gctx in
   let cached_overlay = ref None in
   let cached_theme_below = ref None in
   (* Caret blink — the idle loop toggles [caret_blink_on] at the shared
@@ -3813,11 +3828,11 @@ let () =
       let dw, dh = drawable () in
       window_pixels := (dw, dh);
       window_size := Sdl.get_window_size !win;
-      (match !blit_cell with
-       | Some b ->
-         (match Lui_blit.resize b ~w:dw ~h:dh with
-          | Ok () -> ()
-          | Error m -> warn "blit resize: %s" m)
+      (match !cpu_presenter_cell with
+       | Some () ->
+         (match Native_window.cpu_presenter_resize (Sdl.get_window_id !win) dw dh with
+          | None -> ()
+          | Some m -> warn "CPU presenter resize: %s" m)
        | None -> ());
       sync_display_scale ~preserve_scroll:false ();
       resize_scene ();

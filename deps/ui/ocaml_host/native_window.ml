@@ -6,6 +6,13 @@ external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"
 external presentable : int -> bool = "logseq_native_window_presentable"
 external is_wayland : unit -> bool = "logseq_native_wayland_video"
 external set_icon_png : int -> string -> string option = "logseq_native_set_icon_png"
+external cpu_presenter_create : int -> int -> int -> string option
+  = "logseq_native_cpu_presenter_create"
+external cpu_presenter_resize : int -> int -> int -> string option
+  = "logseq_native_cpu_presenter_resize"
+external cpu_presenter_update : int -> int * int * int * int -> bytes -> int -> string option
+  = "logseq_native_cpu_presenter_update"
+external cpu_presenter_present : int -> unit = "logseq_native_cpu_presenter_present"
 external set_metal_layer_style : int -> float -> int * int * int * int -> unit
   = "logseq_native_set_metal_layer_style"
 external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"

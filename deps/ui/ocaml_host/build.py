@@ -54,6 +54,63 @@ def patch_windows_gui_subsystem(path):
         path.write_bytes(data)
 
 
+def embed_windows_icon(executable, icon):
+    import ctypes
+    from ctypes import wintypes
+
+    payload = icon.read_bytes()
+    if len(payload) < 6:
+        raise ValueError(f"Invalid Windows icon: {icon}")
+    reserved, kind, count = struct.unpack_from("<HHH", payload, 0)
+    if reserved != 0 or kind != 1 or count < 1:
+        raise ValueError(f"Invalid Windows icon: {icon}")
+    images = []
+    for index in range(count):
+        offset = 6 + index * 16
+        width, height, colors, reserved, planes, bits, size, image_offset = struct.unpack_from(
+            "<BBBBHHII", payload, offset)
+        image = payload[image_offset:image_offset + size]
+        if len(image) != size:
+            raise ValueError(f"Truncated Windows icon image: {icon}")
+        images.append((width, height, colors, reserved, planes, bits, size, image))
+
+    group = bytearray(struct.pack("<HHH", 0, 1, count))
+    for resource_id, (width, height, colors, reserved, planes, bits, size, _) in enumerate(images, 1):
+        group += struct.pack("<BBBBHHIH", width, height, colors, reserved, planes, bits, size,
+                             resource_id)
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.BeginUpdateResourceW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL]
+    kernel32.BeginUpdateResourceW.restype = wintypes.HANDLE
+    kernel32.UpdateResourceW.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.WORD,
+        ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.UpdateResourceW.restype = wintypes.BOOL
+    kernel32.EndUpdateResourceW.argtypes = [wintypes.HANDLE, wintypes.BOOL]
+    kernel32.EndUpdateResourceW.restype = wintypes.BOOL
+
+    handle = kernel32.BeginUpdateResourceW(str(executable), False)
+    if not handle:
+        raise ctypes.WinError()
+    try:
+        for resource_id, (*_, image) in enumerate(images, 1):
+            buffer = ctypes.create_string_buffer(image, len(image))
+            if not kernel32.UpdateResourceW(handle, ctypes.c_void_p(3), ctypes.c_void_p(resource_id),
+                                            0x409, buffer, len(image)):
+                raise ctypes.WinError()
+        group_payload = bytes(group)
+        buffer = ctypes.create_string_buffer(group_payload, len(group_payload))
+        if not kernel32.UpdateResourceW(handle, ctypes.c_void_p(14), ctypes.c_void_p(1),
+                                        0x409, buffer, len(group_payload)):
+            raise ctypes.WinError()
+    except Exception:
+        kernel32.EndUpdateResourceW(handle, True)
+        raise
+    if not kernel32.EndUpdateResourceW(handle, False):
+        raise ctypes.WinError()
+
+
 def download_archive(url, archive, digest):
     if not archive.is_file():
         archive.parent.mkdir(parents=True, exist_ok=True)
@@ -358,6 +415,9 @@ def build(output, lui_source=None, build_root=None, identity=None):
             libwebp_licenses = resources / "licenses/libwebp"
             libwebp_licenses.mkdir(parents=True)
             shutil.copy2(webp_dir / "share/licenses/libwebp/COPYING", libwebp_licenses)
+            (resources / "icons").mkdir()
+            shutil.copy2(ROOT / "resources/icons/logseq.png", resources / "icons")
+            embed_windows_icon(host, ROOT / "resources/icons/logseq.ico")
             info["webview2_sdk_version"] = WEBVIEW2_SDK
         if sys.platform in {"linux", "win32"}:
             info["pdf_runtime"] = "PDFium"
