@@ -333,19 +333,47 @@
       {:block/uuid (:block/uuid page)
        :block/title (:block/title page)})))
 
-(defn- prepare-block-title! [conn e2ee? title]
+(defn- existing-ref-uuid [db id]
+  (when (and (string? id) (common-util/uuid-string? id))
+    (when-let [entity (d/entity db [:block/uuid (uuid (string/lower-case id))])]
+      (:block/uuid entity))))
+
+(defn- refs-error [db e2ee? refs]
+  (when e2ee?
+    (cond
+      (nil? refs) nil
+      (not (sequential? refs)) "invalid refs"
+      (not (every? #(existing-ref-uuid db %) refs)) "invalid refs")))
+
+(defn- nodes-refs-error [db e2ee? nodes]
+  (some (fn [node]
+          (or (refs-error db e2ee? (:refs node))
+              (nodes-refs-error db e2ee? (:children node))))
+        nodes))
+
+(defn- explicit-ref-lookups [refs]
+  (->> refs
+       (keep (fn [id]
+               (when (and (string? id) (common-util/uuid-string? id))
+                 [:block/uuid (uuid (string/lower-case id))])))
+       distinct
+       vec))
+
+(defn- prepare-block-title! [conn e2ee? title refs]
   ;; E2EE titles are opaque ciphertext packages — they contain no resolvable
-  ;; [[refs]] (and transit punctuation must never be parsed as refs).
+  ;; [[refs]] (and transit punctuation must never be parsed as refs). Clients
+  ;; send the referenced UUIDs in `refs`; the server cannot read ciphertext.
   (if e2ee?
-    {:block/title title}
-    (let [refs (->> (page-ref-values title)
-                  (keep #(resolve-page-ref! conn %))
-                  (reduce (fn [result ref]
-                            (assoc result (:block/uuid ref) ref)) {})
-                  vals
-                  vec)]
-      {:block/title (db-content/title-ref->id-ref title refs :replace-tag? false)
-       :block/refs (mapv #(vector :block/uuid (:block/uuid %)) refs)})))
+    (cond-> {:block/title title}
+      (seq refs) (assoc :block/refs (explicit-ref-lookups refs)))
+    (let [extracted (->> (page-ref-values title)
+                         (keep #(resolve-page-ref! conn %))
+                         (reduce (fn [result ref]
+                                   (assoc result (:block/uuid ref) ref)) {})
+                         vals
+                         vec)]
+      {:block/title (db-content/title-ref->id-ref title extracted :replace-tag? false)
+       :block/refs (mapv #(vector :block/uuid (:block/uuid %)) extracted)})))
 
 (defn- valid-tree-identities? [db target nodes]
   (let [seen (atom #{})
@@ -373,7 +401,7 @@
   (let [id (if-let [value (:uuid node)] (uuid (string/lower-case value)) (random-uuid))]
     (if (d/entity @conn [:block/uuid id])
       {:block/uuid id}
-      (assoc (prepare-block-title! conn e2ee? (:title node)) :block/uuid id))))
+      (assoc (prepare-block-title! conn e2ee? (:title node) (:refs node)) :block/uuid id))))
 
 (defn- insert-tree! [conn target nodes position e2ee?]
   (let [nodes (vec nodes)
@@ -717,13 +745,18 @@
     :semantic/blocks-update
     (p/let [body (body-clj request)
             block (find-entity db (:block-id path-params))]
-      (if (or (nil? block) (not (non-blank-string? (:title body))))
+      (cond
+        (or (nil? block) (not (non-blank-string? (:title body))))
         (http/bad-request "invalid block-id or title")
+        (refs-error db e2ee? (:refs body))
+        (http/bad-request (refs-error db e2ee? (:refs body)))
+        :else
         (do
-          (authored-write! conn creator (fn [actor-conn] (outliner-core/save-block! actor-conn
-                                     (assoc (prepare-block-title! actor-conn e2ee? (:title body))
-                                            :block/uuid (:block/uuid block))
-                                     :encrypted-title? e2ee? :encrypted-name (:name body))))
+          (authored-write! conn creator outliner-core/save-block!
+                           (assoc (prepare-block-title! conn e2ee? (:title body) (:refs body))
+                                  :block/uuid (:block/uuid block))
+                           :encrypted-title? e2ee? :encrypted-name (:name body)
+                           :retract-attributes (when (and e2ee? (contains? body :refs)) [:block/refs]))
           (broadcast-change! self)
           (http/json-response nil {:uuid (str (:block/uuid block)) :kind (block-kind block) :title (:title body)}))))
 
@@ -757,9 +790,13 @@
     :semantic/blocks-insert-children
     (p/let [body (body-clj request)
             target (find-entity db (:block-id path-params))]
-      (if (or (nil? target) (not (contains? #{"append" "prepend"} (:position body)))
-              (not (valid-tree-identities? db target (:blocks body))))
+      (cond
+        (or (nil? target) (not (contains? #{"append" "prepend"} (:position body)))
+            (not (valid-tree-identities? db target (:blocks body))))
         (http/bad-request "invalid target, position, or blocks")
+        (nodes-refs-error db e2ee? (:blocks body))
+        (http/bad-request (nodes-refs-error db e2ee? (:blocks body)))
+        :else
         (let [inserted (authored-write! conn creator insert-tree! target (:blocks body) (:position body) e2ee?)]
           (broadcast-change! self)
           (http/json-response nil {:blocks inserted} 201))))
@@ -767,8 +804,12 @@
     :semantic/blocks-insert-tree
     (p/let [body (body-clj request)
             target (find-entity db (:target-id body))]
-      (if (or (nil? target) (not (valid-tree-identities? db target (:blocks body))))
+      (cond
+        (or (nil? target) (not (valid-tree-identities? db target (:blocks body))))
         (http/bad-request "invalid target or blocks")
+        (nodes-refs-error db e2ee? (:blocks body))
+        (http/bad-request (nodes-refs-error db e2ee? (:blocks body)))
+        :else
         (let [inserted (authored-write! conn creator insert-tree! target (:blocks body) (or (:position body) "append") e2ee?)]
           (broadcast-change! self)
           (http/json-response nil {:blocks inserted} 201))))))
@@ -843,8 +884,12 @@
 
     :semantic/capture
     (p/let [body (body-clj request)]
-      (if (or (not (sequential? (:blocks body))) (empty? (:blocks body)))
+      (cond
+        (or (not (sequential? (:blocks body))) (empty? (:blocks body)))
         (http/bad-request "missing blocks")
+        (nodes-refs-error db e2ee? (:blocks body))
+        (http/bad-request (nodes-refs-error db e2ee? (:blocks body)))
+        :else
         (let [today (authored-write! conn creator ensure-today-page!)]
           (if-not (valid-tree-identities? @conn today (:blocks body))
             (http/bad-request "invalid capture block identities")
@@ -936,6 +981,7 @@
           (nil? status-choice) (http/bad-request "invalid task status")
           (and priority (nil? priority-choice)) (http/bad-request "invalid task priority")
           (and (:page-id body) (not (page? target))) (http/bad-request "invalid task page-id")
+          (refs-error db e2ee? (:refs body)) (http/bad-request (refs-error db e2ee? (:refs body)))
           :else
           (let [task-id (atom nil)]
             (authored-write! conn creator ldb/batch-transact-with-temp-conn! {:outliner-op :create-task}
@@ -943,7 +989,7 @@
                (let [target (if target
                               (d/entity @temp-conn [:block/uuid (:block/uuid target)])
                               (ensure-today-page! temp-conn))
-                     inserted (first (insert-tree! temp-conn target [{:title (:title body)}] "append" e2ee?))
+                     inserted (first (insert-tree! temp-conn target [{:title (:title body) :refs (:refs body)}] "append" e2ee?))
                      task-uuid (uuid (:uuid inserted))
                      task (d/entity @temp-conn [:block/uuid task-uuid])]
                  (reset! task-id task-uuid)
