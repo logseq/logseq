@@ -170,10 +170,6 @@
   (let [current-selected (util/get-selected-text)]
     (cursor/move-cursor-forward input (+ 2 (count current-selected)))))
 
-(defn- existing-chosen-result?
-  [chosen-result]
-  (:db/id chosen-result))
-
 (defn- <chosen-result
   [repo chosen-result]
   (cond
@@ -268,50 +264,44 @@
          (when input (.focus input)))))))
 
 (defn- page-on-chosen-handler
-  [id format q]
+  [input id format q]
   (fn [chosen-result e]
     (util/stop e)
-    (state/clear-editor-action!)
-    (p/let [repo (state/get-current-repo)
-            chosen-result (<chosen-result repo chosen-result)
-            _ (when-not chosen-result
-                (throw (ex-info "No chosen item"
-                                {:chosen chosen-result})))
-            chosen (:block/title chosen-result)
-            chosen' (string/replace-first chosen (str (t :editor/new-page) " ") "")
-            nlp-title (or (:nlp-original-title chosen-result) chosen')
-            [chosen' chosen-result] (or (when (and (:nlp-date? chosen-result) (not (existing-chosen-result? chosen-result)))
-                                          (when-let [result (date/nld-parse nlp-title)]
-                                            (let [d (doto (goog.date.DateTime.) (.setTime (.getTime result)))
-                                                  gd (goog.date.Date. (.getFullYear d) (.getMonth d) (.getDate d))
-                                                  page (date/js-date->journal-title gd)]
-                                              [page (<page-by-title repo page)])))
-                                        [chosen' chosen-result])
-            datoms (state/<invoke-db-worker :thread-api/datoms repo :avet :block/name (util/page-name-sanity-lc chosen'))
-            multiple-pages-same-name? (> (count datoms) 1)
-            ref-text (if (and (existing-chosen-result? chosen-result)
-                              (or multiple-pages-same-name?
-                                  (not (entity/page? chosen-result))))
-                       (ref/->page-ref (:block/uuid chosen-result))
-                       (get-page-ref-text chosen'))
-            result (when-not (existing-chosen-result? chosen-result)
-                     (<create! chosen'
-                               {:redirect? false
-                                :split-namespace? true}))
-            ref-text' (if result
-                        (let [title (:block/title result)]
-                          (ref/->page-ref title))
-                        ref-text)
-            _ (editor-handler/insert-command! id
-                                              ref-text'
-                                              format
-                                              {:last-pattern (str page-ref/left-brackets (if (editor-handler/get-selected-text) "" q))
-                                               :end-pattern page-ref/right-brackets
-                                               :postfix-fn   (fn [s] (util/replace-first page-ref/right-brackets s ""))
-                                               :command :page-ref})
-            chosen-result (or result chosen-result)]
-      (when (:db/id chosen-result)
-        (state/conj-block-ref! chosen-result)))))
+    (when-not chosen-result
+      (throw (ex-info "No chosen item" {:chosen chosen-result})))
+    (let [repo (state/get-current-repo)
+          new-page? (not (or (:db/id chosen-result) (:nlp-date? chosen-result)))
+          chosen (cond-> (:block/title chosen-result)
+                   new-page? (string/replace-first (str (t :editor/new-page) " ") ""))
+          journal (when (:nlp-date? chosen-result)
+                    (some-> (or (:nlp-original-title chosen-result) chosen)
+                            date/nld-parse
+                            date/js-date->goog-date
+                            date/js-date->journal-title))
+          title (or journal chosen)
+          namespace? (and new-page? (text/namespace-page? title)
+                          (not (date/journal-title->int title)))
+          target (cond
+                   (:db/id chosen-result) (:page-ref chosen-result)
+                   namespace? (string/trim (text/get-namespace-last-part title))
+                   :else title)]
+      (editor-handler/insert-command! id (get-page-ref-text target) format
+                                      {:last-pattern (str page-ref/left-brackets (if (editor-handler/get-selected-text) "" q))
+                                       :end-pattern page-ref/right-brackets
+                                       :postfix-fn (fn [s] (util/replace-first page-ref/right-brackets s ""))
+                                       :command :page-ref})
+      (let [completion (p/let [existing (if journal
+                                          (<page-by-title repo title)
+                                          (<chosen-result repo chosen-result))
+                               page (if (:db/id existing)
+                                      existing
+                                      (<create! title {:redirect? false :split-namespace? true}))]
+                         (when (and (:db/id page) (identical? input (state/get-input)))
+                           (state/conj-block-ref! page))
+                         page)]
+        (if namespace?
+          (editor-handler/<track-page-ref! repo (:block/uuid (state/get-edit-block)) completion)
+          completion)))))
 
 (defn on-chosen-handler
   [input id pos format]
@@ -339,7 +329,7 @@
           (util/stop e)
           (state/clear-editor-action!))
         (tag-on-chosen-handler input id pos format current-pos edit-content q))
-      (page-on-chosen-handler id format q))))
+      (page-on-chosen-handler input id format q))))
 
 (defn create-today-journal!
   []

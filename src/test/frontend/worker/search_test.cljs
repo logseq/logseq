@@ -689,6 +689,23 @@
           (is (not (contains? result :logseq.property/icon)))
           (is (not (contains? result :alias))))))))
 
+(deftest page-reference-search-disambiguates-targets-test
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks [{:page {:block/title "Orchid"}
+                                   :blocks [{:block/title "Launch"}]}]})
+        page (ldb/get-page @conn "Orchid")
+        block (db-test/find-block-by-content @conn "Launch")
+        target (fn [entity]
+                 (:page-ref (#'search/search-result->block-result
+                             conn (:block/title entity) nil
+                             {:page-ref? true :enable-snippet? false}
+                             {:id (str (:block/uuid entity)) :title (:block/title entity)})))]
+    (is (= "Orchid" (target page)))
+    (is (= (:block/uuid block) (target block)))
+    (d/transact! conn [{:block/title "Orchid" :block/name "orchid"
+                        :block/uuid (random-uuid) :block/tags [:logseq.class/Page]}])
+    (is (= (:block/uuid page) (target page)))))
+
 (deftest search-result-includes-canonical-breadcrumb-test
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks

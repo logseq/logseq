@@ -1673,6 +1673,25 @@
       (assert/assert-editor-mode)
       (is (= source (util/get-edit-content))))))
 
+(deftest typing-immediately-after-page-creation-test
+  (b/new-block "")
+  (util/press-seq "Planning meeting [[Orchid Launch")
+  (assert/assert-is-visible
+   (loc/filter ".ui__popover-content a.menu-link.chosen" :has-text "New page Orchid Launch"))
+  (w/eval-js
+   "() => document.activeElement.addEventListener('keyup', ({target}) => {
+      const text = ' #Research';
+      target.setRangeText(text, target.selectionStart, target.selectionEnd, 'end');
+      target.dispatchEvent(new InputEvent('input', {
+        data: text, inputType: 'insertText', bubbles: true
+      }));
+    }, {once: true})")
+  (k/enter)
+  (.waitForFunction (w/get-page) "async () => !!(await logseq.api.get_page('Orchid Launch'))")
+  (let [{:keys [value selectionStart selectionEnd]} (editor-input-state)]
+    (is (= "Planning meeting [[Orchid Launch]] #Research" value))
+    (is (= (count value) selectionStart selectionEnd))))
+
 (deftest page-and-tag-autocomplete-test
   (testing "page and tag autocomplete update, insert and open existing/new targets"
     (p/new-page "autocomplete existing page")
