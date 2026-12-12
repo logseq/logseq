@@ -59,6 +59,11 @@
                                                    :outliner-op (:outliner-op row)})))]
                      (js-rows rows))
 
+                   (string/includes? sql "delete from sync_meta")
+                   (do
+                     (swap! state assoc :meta {})
+                     nil)
+
                    (string/includes? sql "insert into sync_meta")
                    (let [[k v] args]
                      (swap! state update :meta assoc k v)

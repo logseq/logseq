@@ -519,7 +519,8 @@
     (ensure-schema! self)
     (when reset?
       (set! (.-conn self) nil)
-      (reset-import! sql))
+      (reset-import! sql)
+      (storage/set-meta! sql snapshot-uploading-meta-key true))
     (import-snapshot-rows! sql "kvs" rows)))
 
 (defn- apply-client-tx-meta
