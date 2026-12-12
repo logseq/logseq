@@ -380,6 +380,12 @@
           "New block has property set")
       (is (= property-value (:user.property/checkbox (db-test/find-block-by-content @conn "b2")))))))
 
+(defn- stored-property-id
+  "Read a property from datoms only. Entity lookup can return a default."
+  [db eid property-id]
+  (when-let [v (get (d/pull db [property-id] eid) property-id)]
+    (if (map? v) (:db/id v) v)))
+
 (deftest remove-block-property!
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "page1"}
@@ -391,6 +397,217 @@
         updated-block (db-test/find-block-by-content @conn "b1")]
     (is (some? updated-block))
     (is (nil? (:user.property/default updated-block)) "Block property is deleted")))
+
+(deftest remove-block-property-with-default-value
+  (testing "Removing a node-owned text property with a default value clears then retracts it"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1"}]}]})
+          property (d/entity @conn :user.property/p1)
+          _ (outliner-property/create-property-text-block!
+             conn (:db/id property) :logseq.property/default-value "hello" {})
+          default-value (:logseq.property/default-value (d/entity @conn :user.property/p1))
+          block (db-test/find-block-by-content @conn "b1")
+          empty-placeholder-id (:db/id (d/entity @conn :logseq.property/empty-placeholder))]
+      (outliner-property/set-block-property!
+       conn (:db/id block) :user.property/p1 (:db/id default-value))
+      (is (= (:db/id default-value)
+             (stored-property-id @conn (:db/id block) :user.property/p1)))
+
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (= empty-placeholder-id
+             (stored-property-id @conn (:db/id block) :user.property/p1))
+          "The first remove clears to empty-placeholder so the default is not re-applied")
+      (is (some? (d/entity @conn (:db/id default-value)))
+          "The default-value entity is not deleted")
+      (is (= (:db/id default-value)
+             (:db/id (:logseq.property/default-value (d/entity @conn :user.property/p1))))
+          "The property still points at its configured default")
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "Delete-from-node after the cleared value retracts the property")))
+
+  (testing "A second remove after empty-placeholder retracts the property"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1"}]}]})
+          property (d/entity @conn :user.property/p1)
+          _ (outliner-property/create-property-text-block!
+             conn (:db/id property) :logseq.property/default-value "hello" {})
+          block (db-test/find-block-by-content @conn "b1")
+          empty-placeholder-id (:db/id (d/entity @conn :logseq.property/empty-placeholder))]
+      (d/transact! conn [{:db/id (:db/id block)
+                          :user.property/p1 :logseq.property/empty-placeholder}])
+      (is (= empty-placeholder-id
+             (stored-property-id @conn (:db/id block) :user.property/p1)))
+
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "Backspace on an empty defaulted property retracts it from the node")
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "A further remove is a no-op once the property is gone")))
+
+  (testing "Clearing a copied default value, then removing, retracts the property"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1"}]}]})
+          property (d/entity @conn :user.property/p1)
+          _ (outliner-property/create-property-text-block!
+             conn (:db/id property) :logseq.property/default-value "hello" {})
+          default-value (:logseq.property/default-value (d/entity @conn :user.property/p1))
+          block (db-test/find-block-by-content @conn "b1")
+          empty-placeholder-id (:db/id (d/entity @conn :logseq.property/empty-placeholder))]
+      (outliner-property/set-block-property! conn (:db/id block) :user.property/p1 "hello")
+      (let [copied-value (:user.property/p1 (d/entity @conn (:db/id block)))]
+        (is (some? copied-value))
+        (is (not= (:db/id default-value) (:db/id copied-value))
+            "Applying the property creates a node-owned copy of the default")
+        (outliner-core/delete-blocks! conn [copied-value] {})
+        (is (= empty-placeholder-id
+               (stored-property-id @conn (:db/id block) :user.property/p1))
+            "Backspace on the copied value clears to empty-placeholder so the default is not re-applied while editing"))
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "Delete-from-node after the cleared value retracts the property")))
+
+  (testing "Class-provided defaults stay cleared as empty-placeholder"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :default}}
+                 :classes {:C1 {:build/class-properties [:p1]}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1" :build/tags [:C1]}]}]})
+          property (d/entity @conn :user.property/p1)
+          _ (outliner-property/create-property-text-block!
+             conn (:db/id property) :logseq.property/default-value "hello" {})
+          default-value (:logseq.property/default-value (d/entity @conn :user.property/p1))
+          block (db-test/find-block-by-content @conn "b1")
+          empty-placeholder-id (:db/id (d/entity @conn :logseq.property/empty-placeholder))]
+      (outliner-property/set-block-property!
+       conn (:db/id block) :user.property/p1 (:db/id default-value))
+      (is (= (:db/id default-value)
+             (stored-property-id @conn (:db/id block) :user.property/p1)))
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (= empty-placeholder-id
+             (stored-property-id @conn (:db/id block) :user.property/p1))
+          "Clearing a class-provided default writes empty-placeholder so the default is not re-applied")
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (= empty-placeholder-id
+             (stored-property-id @conn (:db/id block) :user.property/p1))
+          "A further remove keeps empty-placeholder; retracting would show the class default again")))
+
+  (testing "Class-provided properties without a default are still retracted"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :default}}
+                 :classes {:C1 {:build/class-properties [:p1]}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1"
+                             :build/tags [:C1]
+                             :build/properties {:p1 "foo"}}]}]})
+          block (db-test/find-block-by-content @conn "b1")]
+      (is (some? (stored-property-id @conn (:db/id block) :user.property/p1)))
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "A class-provided property without a default is not converted to empty-placeholder")))
+
+  (testing "Removing an absent node-owned property does not delete the graph default"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1"}]}]})
+          property (d/entity @conn :user.property/p1)
+          _ (outliner-property/create-property-text-block!
+             conn (:db/id property) :logseq.property/default-value "hello" {})
+          default-value (:logseq.property/default-value (d/entity @conn :user.property/p1))
+          block (db-test/find-block-by-content @conn "b1")]
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "The node does not store the property")
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "A remove with no stored value does not add empty-placeholder")
+      (is (some? (d/entity @conn (:db/id default-value)))
+          "The default-value entity is not deleted")
+      (is (= (:db/id default-value)
+             (:db/id (:logseq.property/default-value (d/entity @conn :user.property/p1))))
+          "The property still points at its configured default")))
+
+  (testing "Clearing a non-default number value keeps empty-placeholder, then a second remove retracts"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:p1 {:logseq.property/type :number}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page1"}
+                   :blocks [{:block/title "b1"}]}]})
+          property (d/entity @conn :user.property/p1)
+          _ (outliner-property/create-property-text-block!
+             conn (:db/id property) :logseq.property/default-value "5" {})
+          default-value (:logseq.property/default-value (d/entity @conn :user.property/p1))
+          block (db-test/find-block-by-content @conn "b1")
+          empty-placeholder-id (:db/id (d/entity @conn :logseq.property/empty-placeholder))]
+      (outliner-property/set-block-property! conn (:db/id block) :user.property/p1 8)
+      (is (not= (:db/id default-value)
+                (stored-property-id @conn (:db/id block) :user.property/p1)))
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (= empty-placeholder-id
+             (stored-property-id @conn (:db/id block) :user.property/p1))
+          "The first remove clears to empty-placeholder so the default is not re-applied")
+      (is (some? (d/entity @conn (:db/id default-value)))
+          "The default-value entity is not deleted")
+      (outliner-property/remove-block-property! conn (:db/id block) :user.property/p1)
+      (is (nil? (stored-property-id @conn (:db/id block) :user.property/p1))
+          "Delete-from-node after the cleared value retracts the property"))))
+
+(deftest remove-block-property-status-from-todo-task
+  (testing "Removing Todo from a Task with no other task properties also removes #Task"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "task"
+                            :build/tags [:logseq.class/Task]
+                            :build/properties {:logseq.property/status :logseq.property/status.todo}}]}])
+          block (db-test/find-block-by-content @conn "task")]
+      (outliner-property/remove-block-property! conn (:db/id block) :logseq.property/status)
+      (is (nil? (stored-property-id @conn (:db/id block) :logseq.property/status))
+          "Status is retracted instead of being saved as empty-placeholder")
+      (is (not (contains? (set (map :db/ident (:block/tags (d/entity @conn (:db/id block)))))
+                          :logseq.class/Task))
+          "The Task tag is removed when status is the only task property")))
+
+  (testing "Removing implicit Todo from a Task with no other task properties also removes #Task"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "implicit task"
+                            :build/tags [:logseq.class/Task]}]}])
+          block (db-test/find-block-by-content @conn "implicit task")]
+      (is (nil? (stored-property-id @conn (:db/id block) :logseq.property/status)))
+      (outliner-property/remove-block-property! conn (:db/id block) :logseq.property/status)
+      (is (nil? (stored-property-id @conn (:db/id block) :logseq.property/status)))
+      (is (not (contains? (set (map :db/ident (:block/tags (d/entity @conn (:db/id block)))))
+                          :logseq.class/Task))
+          "The Task tag is removed when the implicit default is cleared"))))
+
+(deftest remove-block-property-datetime
+  (testing "Removing a datetime property does not treat the timestamp as an entity id"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "page1"}
+                  :blocks [{:block/title "task"
+                            :build/tags [:logseq.class/Task]}]}])
+          block (db-test/find-block-by-content @conn "task")
+          deadline-ms 1770710400000]
+      (outliner-property/set-block-property!
+       conn (:db/id block) :logseq.property/deadline deadline-ms)
+      (is (= deadline-ms
+             (stored-property-id @conn (:db/id block) :logseq.property/deadline)))
+      (outliner-property/remove-block-property! conn (:db/id block) :logseq.property/deadline)
+      (is (nil? (stored-property-id @conn (:db/id block) :logseq.property/deadline))
+          "Deadline is retracted without resolving the timestamp as an entity"))))
 
 (deftest batch-set-property!
   (testing "Set built-in property values for multiple blocks"
