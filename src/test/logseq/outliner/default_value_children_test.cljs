@@ -70,3 +70,50 @@
        {:sibling? false
         :keep-uuid? true})
       (is (= ["text child"] (child-titles (d/entity @conn (:db/id text-value))))))))
+
+(defn- invisible-property-orphans
+  [owner property-ident]
+  (let [v (get owner property-ident)
+        current-ids (cond
+                      (nil? v) #{}
+                      (or (sequential? v) (set? v)) (into #{} (map :db/id) v)
+                      :else #{(:db/id v)})]
+    (->> (:block/_raw-parent owner)
+         (filter :logseq.property/created-from-property)
+         (remove #(contains? current-ids (:db/id %)))
+         vec)))
+
+(deftest deleting-node-value-when-default-exists-does-not-leave-invisible-orphan
+  (testing "deleting a node's own text value of a property that has a default"
+    (let [{:keys [conn default-value sibling]} (create-text-property-with-default-value "hello")
+          _ (outliner-property/set-block-property! conn (:db/id sibling) :user.property/p1 "custom")
+          node (d/entity @conn (:db/id sibling))
+          value (get node :user.property/p1)
+          value-id (:db/id value)]
+      (is (some? value-id))
+      (is (not= (:db/id default-value) value-id)
+          "Editing the node creates a copy instead of sharing the default")
+      (outliner-core/delete-blocks! conn [value] {})
+      (let [node' (d/entity @conn (:db/id sibling))
+            value' (d/entity @conn value-id)
+            current (get node' :user.property/p1)]
+        (is (or (nil? value')
+                (not (:logseq.property/created-from-property value')))
+            "The deleted value is gone or converted back into an ordinary block")
+        (is (empty? (invisible-property-orphans node' :user.property/p1))
+            "No invisible property-value orphans remain")
+        (is (or (nil? current)
+                (= :logseq.property/empty-placeholder (:db/ident current)))
+            "The node does not keep the deleted copy as its value")))))
+
+(deftest deleting-configured-default-value-does-not-leave-invisible-orphan
+  (testing "deleting the property's configured default-value block"
+    (let [{:keys [conn property default-value]} (create-text-property-with-default-value "hello")
+          default-id (:db/id default-value)]
+      (outliner-core/delete-blocks! conn [default-value] {})
+      (let [property' (d/entity @conn (:db/id property))
+            default-value' (d/entity @conn default-id)]
+        (is (nil? default-value')
+            "The default-value block is actually deleted")
+        (is (nil? (:logseq.property/default-value property')))
+        (is (empty? (invisible-property-orphans property' :logseq.property/default-value)))))))

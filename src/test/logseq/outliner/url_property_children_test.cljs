@@ -3,13 +3,32 @@
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.test.helper :as db-test]
-            [logseq.outliner.core :as outliner-core]))
+            [logseq.outliner.core :as outliner-core]
+            [logseq.outliner.property :as outliner-property]))
 
 (defn- child-titles
   [block]
   (->> (:block/_parent block)
        ldb/sort-by-order
        (mapv :block/title)))
+
+(defn- current-value-ids
+  [owner property-ident]
+  (let [v (get owner property-ident)]
+    (cond
+      (nil? v) #{}
+      (or (sequential? v) (set? v)) (into #{} (map :db/id) v)
+      :else #{(:db/id v)})))
+
+(defn- invisible-property-orphans
+  "Blocks that still look like property values but are no longer referenced as
+   the owner's value, so they are hidden from the outline."
+  [owner property-ident]
+  (let [current-ids (current-value-ids owner property-ident)]
+    (->> (:block/_raw-parent owner)
+         (filter :logseq.property/created-from-property)
+         (remove #(contains? current-ids (:db/id %)))
+         vec)))
 
 (deftest url-property-value-rejects-children-and-single-value-siblings
   (testing "insert as child of a URL property value is rejected"
@@ -149,6 +168,121 @@
             text-b' (d/entity @conn (:db/id text-b))]
         (is (= [(:block/title text-b)] (child-titles text-a')))
         (is (= (:db/id text-a') (:db/id (:block/parent text-b'))))))))
+
+(deftest moving-block-as-sibling-of-single-value-text-property-does-not-orphan-original
+  (testing "drop a child next to a single-value text property value"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:tpro {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page"}
+                   :blocks [{:block/title "test block"
+                             :build/properties {:tpro "missing block"}}]}]})
+          parent (db-test/find-block-by-content @conn "test block")
+          value (get parent :user.property/tpro)
+          _ (outliner-core/insert-blocks!
+             conn
+             [{:block/uuid (random-uuid)
+               :block/title "new block"}]
+             value
+             {:sibling? false
+              :keep-uuid? true})
+          new-block (db-test/find-block-by-content @conn "new block")]
+      (is (= "missing block" (:block/title value)))
+      (is (= ["new block"] (child-titles (d/entity @conn (:db/id value)))))
+      (outliner-core/move-blocks! conn [new-block] value {:sibling? true})
+      (let [parent' (d/entity @conn (:db/id parent))
+            value' (d/entity @conn (:db/id value))
+            new-block' (d/entity @conn (:db/id new-block))
+            current-value (get parent' :user.property/tpro)]
+        (is (some? (db-test/find-block-by-content @conn "missing block"))
+            "The original value still exists")
+        (is (= (:db/id value') (:db/id current-value))
+            "The original property value is unchanged")
+        (is (= "missing block" (:block/title current-value)))
+        (is (nil? (:logseq.property/created-from-property new-block'))
+            "The dropped block does not become a property value")
+        (is (= ["new block"] (child-titles parent'))
+            "The dropped block is a visible sibling of the property row")
+        (is (= (:db/id parent') (:db/id (:block/parent new-block'))))
+        (is (empty? (invisible-property-orphans parent' :user.property/tpro))
+            "No invisible property-value orphans remain")))))
+
+(deftest moving-block-as-sibling-of-single-value-text-property-goes-before-existing-children
+  (testing "drop below a property row lands before ordinary children, not after them"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:tpro {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page"}
+                   :blocks [{:block/title "test block"
+                             :build/children [{:block/title "Existing"}]}]}]})
+          parent (db-test/find-block-by-content @conn "test block")
+          _ (outliner-property/set-block-property! conn (:db/id parent) :user.property/tpro "value")
+          value (get (d/entity @conn (:db/id parent)) :user.property/tpro)
+          _ (outliner-core/insert-blocks!
+             conn
+             [{:block/uuid (random-uuid)
+               :block/title "New"}]
+             value
+             {:sibling? false
+              :keep-uuid? true})
+          new-block (db-test/find-block-by-content @conn "New")]
+      (is (some? (:logseq.property/created-from-property value)))
+      (is (= ["Existing"] (child-titles (d/entity @conn (:db/id parent)))))
+      (outliner-core/move-blocks! conn [new-block] value {:sibling? true})
+      (let [parent' (d/entity @conn (:db/id parent))
+            new-block' (d/entity @conn (:db/id new-block))]
+        (is (nil? (:logseq.property/created-from-property new-block')))
+        (is (= ["New" "Existing"] (child-titles parent'))
+            "The dropped block is the first ordinary child, above Existing")))))
+
+(deftest repeated-drops-on-single-value-text-property-get-distinct-orders
+  (testing "two sibling drops on the same property row do not share an order key"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:tpro {:logseq.property/type :default}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page"}
+                   :blocks [{:block/title "test block"
+                             :build/properties {:tpro "value"}
+                             :build/children [{:block/title "Existing"}
+                                              {:block/title "First"}
+                                              {:block/title "Second"}]}]}]})
+          parent (db-test/find-block-by-content @conn "test block")
+          value (get parent :user.property/tpro)
+          first-block (db-test/find-block-by-content @conn "First")
+          second-block (db-test/find-block-by-content @conn "Second")]
+      (outliner-core/move-blocks! conn [first-block] value {:sibling? true})
+      (outliner-core/move-blocks! conn [second-block] value {:sibling? true})
+      (let [parent' (d/entity @conn (:db/id parent))
+            first' (d/entity @conn (:db/id first-block))
+            second' (d/entity @conn (:db/id second-block))]
+        (is (not= (:block/order first') (:block/order second'))
+            "Separate drops must not reuse the same order key")
+        (is (= ["Second" "First" "Existing"] (child-titles parent'))
+            "Each drop is inserted at the start of the ordinary children")))))
+
+(deftest moving-block-as-sibling-of-many-text-property-adds-a-value
+  (testing "sibling drop next to a many-cardinality text property still adds a value"
+    (let [conn (db-test/create-conn-with-blocks
+                {:properties {:tpro-many {:logseq.property/type :default
+                                          :db/cardinality :db.cardinality/many}}
+                 :pages-and-blocks
+                 [{:page {:block/title "page"}
+                   :blocks [{:block/title "test block"
+                             :build/properties {:tpro-many #{"alpha"}}
+                             :build/children [{:block/title "new block"}]}]}]})
+          parent (db-test/find-block-by-content @conn "test block")
+          value (some #(when (= "alpha" (:block/title %)) %)
+                      (:user.property/tpro-many parent))
+          new-block (db-test/find-block-by-content @conn "new block")]
+      (outliner-core/move-blocks! conn [new-block] value {:sibling? true})
+      (let [parent' (d/entity @conn (:db/id parent))
+            new-block' (d/entity @conn (:db/id new-block))
+            titles (set (map :block/title (:user.property/tpro-many parent')))]
+        (is (= #{"alpha" "new block"} titles))
+        (is (= :user.property/tpro-many
+               (:db/ident (:logseq.property/created-from-property new-block'))))
+        (is (empty? (child-titles parent')))
+        (is (empty? (invisible-property-orphans parent' :user.property/tpro-many)))))))
 
 (deftest multiple-url-property-values-allow-sibling-insert-and-move
   (doseq [operation [:insert :move]]
