@@ -1102,7 +1102,7 @@ let sidebar_history ~registry ~profile ~finish =
   and previous_restore = !Editor_actions.History_ui.restore_sidebar
   and previous_paused = !Editor_actions.History_ui.paused
   and previous_restoring = !Editor_actions.History_ui.restoring in
-  let previous_storage = Ui_services.storage_get Sidebar_state.right_sidebar_storage_key in
+  let previous_storage = Ui_services.storage_get (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture") in
   let sidebar = ref None in
   let session = S.mount ~registry ~profile
     ~initial:{Model.initial with repo=Some "sidebar-history-fixture";
@@ -1159,8 +1159,8 @@ let sidebar_history ~registry ~profile ~finish =
     Editor_actions.History_ui.paused:=previous_paused;
     Editor_actions.History_ui.restoring:=previous_restoring;
     (match previous_storage with
-     | Some value -> Ui_services.storage_set Sidebar_state.right_sidebar_storage_key value
-     | None -> Ui_services.storage_remove Sidebar_state.right_sidebar_storage_key);
+     | Some value -> Ui_services.storage_set (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture") value
+     | None -> Ui_services.storage_remove (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture"));
     finish () in
   ignore ((let* () = settle 8 in
     Sidebar_state.persist_right_sidebar st;
@@ -1217,7 +1217,7 @@ let sidebar_history ~registry ~profile ~finish =
       (List.exists (fun item ->
         Wire.map_get_string item "key" = Some search_key
         && Wire.map_get_string item "title" = Some "Pinned during refresh")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())));
+        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-history-fixture")));
     Sidebar_state.add_search_item st "Second pinned query";
     Sidebar_state.toggle_collapsed st search_key;
     Runtime.send Action.Toggle_right_sidebar;
@@ -1229,7 +1229,7 @@ let sidebar_history ~registry ~profile ~finish =
        && (List.hd (items ())).Sidebar_state.key = search_key);
     let saved_titles () =
       List.map (fun item -> Wire.map_get_string item "title")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar ())) in
+        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-history-fixture")) in
     let promoted = [Some "Pinned during refresh"; Some "Second pinned query"] in
     let saved_after_pin = saved_titles () in
     let* () = settle 8 in
