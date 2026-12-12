@@ -17,9 +17,20 @@ let webview_section_hook : (key:string -> t) option ref = ref None
 
 let t = I18n.t
 
-let utf8_length text =
-  String.fold_left (fun count c ->
-    if Char.code c land 0xC0 = 0x80 then count else count + 1) 0 text
+let search_unit_length text =
+  match Sys.backend_type with
+  | Other "Melange" -> String.length text
+  | Native | Bytecode ->
+      let rec count offset units =
+        if offset >= String.length text then units
+        else
+          let decoded = String.get_utf_8_uchar text offset in
+          let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+          count (offset + Uchar.utf_decode_length decoded)
+            (units + if cp > 0xffff then 2 else 1)
+      in
+      count 0 0
+  | Other backend -> invalid_arg ("Unsupported text backend " ^ backend)
 
 let take count items =
   let rec go n acc = function
@@ -43,7 +54,7 @@ let search_marketplace search pkgs =
     in
     let query = Fuzzy.lowercase search in
     let descriptions =
-      if utf8_length query < 3 then []
+      if search_unit_length query < 3 then []
       else
         pkgs
         |> List.filter (fun pkg ->
