@@ -1083,6 +1083,67 @@
   (is (false? (#'views/eager-table-cells? true {:id :block/title} false))
       "Grouped tables disable row virtualization and keep per-cell lazy mounts."))
 
+(deftest lazy-table-cells-mount-ahead-of-the-viewport-test
+  (let [root-margin (#'views/table-cell-in-view-root-margin)
+        viewport-width 1440
+        viewport-height 900
+        h-margin (:horizontal (#'views/table-cell-in-view-margins viewport-height))
+        cell {:top 100 :bottom 133 :left 400 :right 580}
+        just-below {:top 910 :bottom 943 :left 400 :right 580}
+        far-below {:top 2500 :bottom 2533 :left 400 :right 580}
+        just-right {:top 100 :bottom 133
+                    :left (+ viewport-width (dec h-margin))
+                    :right (+ viewport-width (dec h-margin) 180)}
+        far-right {:top 100 :bottom 133
+                   :left (+ viewport-width h-margin 180)
+                   :right (+ viewport-width h-margin 360)}]
+    (is (not= "0px" root-margin)
+        "0px rootMargin painted empty property cells for 1–2 frames (db-test#1602).")
+    (is (string/includes? root-margin "100%")
+        "Vertical pre-mount is one viewport so overscan rows fill before they appear.")
+    (is (string/includes? root-margin (str h-margin "px"))
+        "Horizontal pre-mount is a few columns, not a full Movies row.")
+    (is (< h-margin viewport-width)
+        "Wide tables must not mount every off-screen property column of visible rows.")
+    (is (true? (#'views/rect-near-viewport? cell viewport-width viewport-height)))
+    (is (true? (#'views/rect-near-viewport? just-below viewport-width viewport-height))
+        "Cells just below the viewport must mount before they are exposed.")
+    (is (false? (#'views/rect-near-viewport? far-below viewport-width viewport-height))
+        "Far rows stay lazy so grouped/non-virtualized tables do not mount every property cell.")
+    (is (true? (#'views/rect-near-viewport? just-right viewport-width viewport-height))
+        "Cells just to the right of the viewport must mount before horizontal scroll exposes them.")
+    (is (false? (#'views/rect-near-viewport? far-right viewport-width viewport-height))
+        "Far-off Movies columns stay lazy.")))
+
+(deftest lazy-table-cells-stay-mounted-once-seen-test
+  (is (true? (#'views/lazy-table-cell-content? true false))
+      "Once a property cell has been seen it stays mounted (db-test#1602).")
+  (is (true? (#'views/lazy-table-cell-content? true true)))
+  (is (true? (#'views/lazy-table-cell-content? false true)))
+  (is (false? (#'views/lazy-table-cell-content? false false))
+      "Unseen cells that are not intersecting still render the placeholder."))
+
+(deftest lazy-table-cells-fill-on-the-frame-they-appear-test
+  (testing "db-test#1602: observer still pending this frame; layout check fills on-screen cells"
+    (let [viewport-width 1440
+          viewport-height 900
+          observer-pending? false
+          newly-visible {:top 80 :bottom 113 :left 400 :right 580}
+          overscan-below {:top 920 :bottom 953 :left 400 :right 580}
+          jump-row {:top 400 :bottom 433 :left 200 :right 380}
+          far-below {:top 2500 :bottom 2533 :left 400 :right 580}]
+      (doseq [rect [newly-visible overscan-below jump-row]]
+        (is (true? (#'views/lazy-table-cell-content?
+                    observer-pending?
+                    (#'views/rect-near-viewport? rect viewport-width viewport-height)))
+            "A cell in or just outside the viewport paints values on the same frame."))
+      (is (false? (#'views/lazy-table-cell-content?
+                   observer-pending?
+                   (#'views/rect-near-viewport? far-below viewport-width viewport-height)))
+          "Far grouped-table rows stay placeholders until they approach the viewport.")
+      (is (false? (#'views/lazy-table-cell-content? observer-pending? observer-pending?))
+          "Without the layout check, pending observers still paint the empty placeholder."))))
+
 (deftest view-instance-key-survives-pending-entity-hydrate-test
   (let [view-uuid (random-uuid)]
     (is (= (#'views/view-instance-key {:block/uuid view-uuid})

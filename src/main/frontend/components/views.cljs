@@ -1382,13 +1382,82 @@
                            :on-delete-rows (fn [table selected-ids]
                                              (on-delete-rows view-parent view-feature-type table selected-ids))))]))))
 
+(def ^:private table-cell-in-view-horizontal-margin-px 480)
+
+(defn- table-cell-in-view-root-margin
+  "One viewport vertically so overscan rows fill before they are
+  exposed. A few extra columns horizontally so wide tables such as
+  Movies do not mount every property cell (db-test#1602)."
+  []
+  (str "100% " table-cell-in-view-horizontal-margin-px "px"))
+
+(defn- table-cell-in-view-margins
+  [viewport-height]
+  {:vertical viewport-height
+   :horizontal table-cell-in-view-horizontal-margin-px})
+
+(defn- rect-near-viewport?
+  "True when `rect` intersects the viewport expanded by
+  `table-cell-in-view-margins`. Layout uses this so property cells
+  paint on the same frame they appear, before IntersectionObserver."
+  [{:keys [top bottom left right]} viewport-width viewport-height]
+  (let [{:keys [vertical horizontal]} (table-cell-in-view-margins viewport-height)]
+    (boolean
+     (and (number? top) (number? bottom) (number? left) (number? right)
+          (number? viewport-width) (number? viewport-height)
+          (number? vertical) (number? horizontal)
+          (< top (+ viewport-height vertical))
+          (> bottom (- vertical))
+          (< left (+ viewport-width horizontal))
+          (> right (- horizontal))))))
+
+(defn- element-near-viewport?
+  [^js el]
+  (when (and el (exists? js/window))
+    (let [rect (.getBoundingClientRect el)]
+      (rect-near-viewport?
+       {:top (.-top rect)
+        :bottom (.-bottom rect)
+        :left (.-left rect)
+        :right (.-right rect)}
+       (or (.-innerWidth js/window) 0)
+       (or (.-innerHeight js/window) 0)))))
+
+(defn- lazy-table-cell-content?
+  "Keep property cell content mounted once it has been seen so
+  scrolling back does not paint the empty placeholder again."
+  [seen? intersecting?]
+  (or (true? seen?) (true? intersecting?)))
+
 (hsx/defc lazy-table-cell
   [cell-render-f cell-placeholder]
-  (let [^js state (ui/useInView #js {:rootMargin "0px"})
-        in-view? (.-inView state)]
+  (let [*ref (hooks/use-ref nil)
+        [visible? set-visible!] (hooks/use-state false)]
+    (hooks/use-layout-effect!
+     (fn []
+       (when-not visible?
+         (let [el (hooks/deref *ref)]
+           (cond
+             (or (nil? el)
+                 (lazy-table-cell-content? visible? (element-near-viewport? el))
+                 (not (exists? js/IntersectionObserver)))
+             (set-visible! true)
+
+             :else
+             (let [observer (js/IntersectionObserver.
+                             (fn [^js entries]
+                               (when (lazy-table-cell-content?
+                                      visible?
+                                      (boolean (some #(.-isIntersecting %)
+                                                     (array-seq entries))))
+                                 (set-visible! true)))
+                             #js {:rootMargin (table-cell-in-view-root-margin)})]
+               (.observe observer el)
+               #(.disconnect observer))))))
+     [visible?])
     [:div.h-full
-     {:ref (.-ref state)}
-     (if in-view?
+     {:ref *ref}
+     (if visible?
        (cell-render-f)
        cell-placeholder)]))
 
