@@ -630,9 +630,13 @@ let shortcut_help () =
      "^^" ^ t "format/highlight" ^ "^^";
      t "help/inline-math-example-prefix" ^ " $E = mc^2$"] in
   let example_row raw=code raw,text (Render_inline.parse raw) in
+  let link_label=t "ui/link" in
   let syntax=List.map example_row syntax @
     [code "$$E = mc^2$$",text [Render_inline.katex_el ~block:false ~display:false "E = mc^2"]] @
-    List.map example_row ["`" ^ t "format/code" ^ "`";"[Link](https://www.example.com)"] in
+    List.map example_row ["`" ^ t "format/code" ^ "`"] @
+    [code "[Link](https://www.example.com)",
+     text [Render_inline.external_link ~label:link_label "https://www.example.com"
+       [row ~display:`contents [text ~value:link_label []]]]] in
   let example="(println \"Hello world!\")" in
   let mono="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace" in
   let pre ?style_class ?white_space children =
