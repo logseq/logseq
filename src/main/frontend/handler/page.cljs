@@ -279,23 +279,29 @@
                             date/js-date->goog-date
                             date/js-date->journal-title))
           title (or journal chosen)
+          namespace? (and new-page? (text/namespace-page? title)
+                          (not (date/journal-title->int title)))
           target (cond
                    (:db/id chosen-result) (:page-ref chosen-result)
-                   (and new-page? (text/namespace-page? title)) (string/trim (text/get-namespace-last-part title))
+                   namespace? (string/trim (text/get-namespace-last-part title))
                    :else title)]
       (editor-handler/insert-command! id (get-page-ref-text target) format
                                       {:last-pattern (str page-ref/left-brackets (if (editor-handler/get-selected-text) "" q))
                                        :end-pattern page-ref/right-brackets
                                        :postfix-fn (fn [s] (util/replace-first page-ref/right-brackets s ""))
                                        :command :page-ref})
-      (p/let [existing (if journal
-                         (<page-by-title repo title)
-                         (<chosen-result repo chosen-result))
-              page (if (:db/id existing)
-                     existing
-                     (<create! title {:redirect? false :split-namespace? true}))]
-        (when (and (:db/id page) (identical? input (state/get-input)))
-          (state/conj-block-ref! page))))))
+      (let [completion (p/let [existing (if journal
+                                          (<page-by-title repo title)
+                                          (<chosen-result repo chosen-result))
+                               page (if (:db/id existing)
+                                      existing
+                                      (<create! title {:redirect? false :split-namespace? true}))]
+                         (when (and (:db/id page) (identical? input (state/get-input)))
+                           (state/conj-block-ref! page))
+                         page)]
+        (if namespace?
+          (editor-handler/<track-page-ref! repo (:block/uuid (state/get-edit-block)) completion)
+          completion)))))
 
 (defn on-chosen-handler
   [input id pos format]

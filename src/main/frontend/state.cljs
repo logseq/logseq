@@ -2173,7 +2173,7 @@ should be done through this fn in order to get global config and config defaults
 
 (defn conj-block-ref!
   [ref-entity]
-  (update-state! :editor/block-refs conj ref-entity))
+  (update-state! :editor/block-refs #(conj % ref-entity)))
 
 (defn get-highlight-recent-days
   []

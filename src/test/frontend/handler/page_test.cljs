@@ -6,6 +6,7 @@
             [frontend.context.i18n :refer [t]]
             [frontend.date :as date]
             [frontend.db.async :as db-async]
+            [frontend.db.transact :as db-transact]
             [frontend.handler.common.page :as page-common-handler]
             [frontend.handler.db-based.page :as db-page-handler]
             [frontend.handler.editor :as editor-handler]
@@ -338,6 +339,50 @@
     (aset "identifier" "auto-complete/select")
     (aset "preventDefault" (fn []))
     (aset "stopPropagation" (fn []))))
+
+(defn- <save-new-page-reference
+  [title page]
+  (let [block {:db/id 42 :block/uuid (random-uuid) :block/title ""}
+        input (autocomplete-input (str "[[" title "]]") (+ 2 (count title)))
+        creation (p/deferred)
+        saved (atom nil)
+        previous-state (state/get-state)]
+    (state/set-state! :editor/block-refs #{})
+    (p/with-redefs [state/get-input (constantly input)
+                    state/get-edit-block (constantly block)
+                    state/get-date-formatter (constantly "yyyy/MM/dd")
+                    state/get-editor-info (constantly nil)
+                    commands/insert! (fn [_ value _] (set! (.-value input) value))
+                    page-handler/<create! (fn [_ _] creation)
+                    db-transact/apply-outliner-ops
+                    (fn [_ ops _] (reset! saved (get-in ops [0 1 0])))]
+      (let [choose (page-handler/on-chosen-handler input "edit-input" 2 :markdown)
+            completion (choose {:block/title (str (t :editor/new-page) " " title)}
+                               (autocomplete-select-event))
+            value (.-value input)
+            expected-ref (str "[[" (:block/uuid page) "]]")
+            save (editor-handler/save-block-if-changed! block value)]
+        (is (= (str "[[" (:block/title page) "]]") value))
+        (p/resolve! creation page)
+        (-> (p/do!
+             (p/all [completion save])
+             (is (= expected-ref (:block/title @saved)))
+             (is (= [(:block/uuid page)] (mapv :block/uuid (:block/refs @saved))))
+             (editor-handler/save-block-if-changed! block (str value " more"))
+             (is (= (str expected-ref " more") (:block/title @saved))))
+            (p/finally #(state/replace-state! previous-state)))))))
+
+(deftest save-new-page-reference-before-creation-finishes-test
+  (async done
+    (-> (p/do!
+         (<save-new-page-reference "Projects/Launch"
+                                   {:db/id 12 :block/title "Launch" :block/name "launch"
+                                    :block/uuid (random-uuid)})
+         (<save-new-page-reference "2026/05/18"
+                                   {:db/id 13 :block/title "2026/05/18" :block/journal-day 20260518
+                                    :block/uuid #uuid "00000001-2026-0518-0000-000000000000"}))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
 
 (defn- run-hashtag-convert-selection
   [page-id]

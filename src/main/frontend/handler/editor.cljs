@@ -109,10 +109,18 @@
   [block]
   (db-editor-handler/wrap-parse-block block))
 
-(defn- save-block-inner!
-  [block value opts]
-  (let [block (assoc (select-keys block [:block/uuid :logseq.property.node/display-type])
-                     :block/title value)
+(defonce ^:private *pending-page-refs (atom {}))
+
+(defn <track-page-ref!
+  [repo block-uuid creation]
+  (swap! *pending-page-refs assoc creation [repo block-uuid])
+  (p/finally creation #(swap! *pending-page-refs dissoc creation)))
+
+(defn- save-block-with-refs!
+  [block value opts refs]
+  (let [block (cond-> (assoc (select-keys block [:block/uuid :logseq.property.node/display-type])
+                             :block/title value)
+                (seq refs) (assoc :block/refs refs))
         block' (-> (wrap-parse-block block)
                    ;; :block/uuid might be changed when backspace/delete
                    ;; a block that has been refed
@@ -121,6 +129,18 @@
     (ui-outliner-tx/transact!
      opts'
      (outliner-save-block! block'))))
+
+(defn- save-block-inner!
+  [block value opts]
+  (let [repo (state/get-current-repo)
+        owner [repo (:block/uuid block)]
+        pending (keep (fn [[creation source]] (when (= owner source) creation))
+                      @*pending-page-refs)]
+    (if (seq pending)
+      (p/let [refs (p/all pending)]
+        (when (= repo (state/get-current-repo))
+          (save-block-with-refs! block value opts refs)))
+      (save-block-with-refs! block value opts nil))))
 
 (defn- latest-renderer-block
   [block]
