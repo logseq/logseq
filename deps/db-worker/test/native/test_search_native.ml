@@ -1240,6 +1240,41 @@ let test_search_result_keeps_tag_identities () =
                 pairs)
        | _ -> check "block/tags shape" false)
 
+let test_batch_index_matches_entity_index () =
+  let conn =
+    T.create_conn_with_blocks
+      ~pages_and_blocks:
+        [ T.{ page = { default_page with pg_title = Some "Read later" }
+            ; blocks =
+                [ { default_block with b_title = Some "Visible" }
+                ; { default_block with b_title = Some "Private"
+                  ; b_extra = [ ("logseq.property/hide?", Bool true) ]
+                  ; b_children = [ { default_block with b_title = Some "Excluded" } ] }
+                ] } ]
+      ()
+  in
+  let target = test_uuid_string 80001 in
+  ignore (transact_conn_string conn (Printf.sprintf
+    {|[{:db/id "a" :block/uuid #uuid "%s" :block/title "Alias"}
+      {:block/uuid #uuid "%s" :block/title "Tagged" :block/alias ["a"]
+       :block/tags [:logseq.class/Page]}
+      {:block/uuid #uuid "%s" :block/title "See [[%s]]"}]|}
+    target (test_uuid_string 80002) (test_uuid_string 80003) target));
+  let compare_snapshot db =
+    let ids = List.of_seq (Search_index.block_candidates db) in
+    List.iter (fun include_vector_title ->
+      let expected = Search_index.build_blocks_indice ~include_vector_title db in
+      let actual = Search_index.index_batch db ~include_vector_title ids in
+      check "batched search preserves order, visibility, references, aliases and vector titles"
+        (actual = expected)) [false; true]
+  in
+  let before = Datascript.db conn in
+  compare_snapshot before;
+  ignore (transact_conn_string conn (Printf.sprintf
+    {|[[:db/add [:block/uuid #uuid "%s"] :block/title "Changed"]]|} target));
+  compare_snapshot (Datascript.db conn);
+  compare_snapshot before
+
 let test_block_index_includes_page_alias_titles () =
   let page_id = "00000000-0000-0000-0000-000000000234" in
   let page =
@@ -2358,6 +2393,7 @@ let () =
   test_breadcrumb_resolves_page_uuid_and_ident_refs ();
   test_breadcrumb_survives_every_named_page ();
   test_search_result_keeps_tag_identities ();
+  test_batch_index_matches_entity_index ();
   test_block_index_includes_page_alias_titles ();
   test_block_index_sanitizes_page_titles ();
   test_block_index_does_not_generate_embedding ();

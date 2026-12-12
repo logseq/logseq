@@ -90,9 +90,7 @@ let open_search_db_file repo : Sqlite.db =
      support, so a WAL-mode db file raises SQLITE_CANTOPEN on its first
      access unless locking_mode=exclusive is set first. *)
   try
-    Sqlite.exec db ~sql:"pragma locking_mode=exclusive" ~bind:[||];
-    Sqlite.exec db ~sql:"pragma journal_mode=WAL" ~bind:[||];
-    Sqlite.exec db ~sql:"pragma synchronous=NORMAL" ~bind:[||];
+    Common_sqlite.enable_wal ~manual_checkpoint:false db;
     Search_index.create_tables_and_triggers db;
     db
   with exn ->
@@ -497,7 +495,13 @@ let schedule_fts_rowid_migration repo search_db : unit =
 let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
   ensure_active_search_index_build repo build_id;
   let db = Datascript.db conn in
-  let block_ids = Search_index.get_all_block_ids db in
+  (* Visibility walks parent and page indexes. Do that inside each batch
+     so the browser can release weakly cached nodes between tasks. Count
+     candidates for progress, including those we will skip. *)
+  let block_ids = List.of_seq (Search_index.block_candidates db) in
+  (* OPFS shares the renderer's memory budget. Yield between smaller
+     batches so cached entities can be collected during a cold rebuild. *)
+  let batch_size = if Sqlite.pooled_runtime () then 32 else search_index_build_batch_size in
   let total = List.length block_ids in
   let vector_index = Worker_state.vector_index repo in
   let include_vector_title = Option.is_some vector_index in
@@ -527,18 +531,11 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
       end
     | _ ->
         let batch, remaining' =
-          take_search_index_batch remaining search_index_build_batch_size
+          take_search_index_batch remaining batch_size
             search_index_build_time_budget_ms
         in
         let processed' = processed + List.length batch in
-        let indexed =
-          List.filter_map
-            (fun id ->
-               Option.bind (Ldb.ent_of_id db id) (fun block ->
-                   Search_index.block_to_index ~include_vector_title
-                     (Ev.of_entity block)))
-            batch
-        in
+        let indexed = Search_index.index_batch db ~include_vector_title batch in
         let indexed_blocks_rev' =
           if include_vector_title then
             List.rev_append indexed indexed_blocks_rev

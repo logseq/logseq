@@ -1703,6 +1703,7 @@ let test_get_blocks_includes_render_critical_property_data () =
          ; "logseq.property/ui-position", Kw "block-below" ]
        ; [ "block/title", Str "Scheduled task"
          ; "block/uuid", Uuid block_uuid
+         ; "logseq.property.repeat/repeated?", Bool true
          ; "logseq.property/status", Kw "logseq.property/status.backlog"
          ; "logseq.property/scheduled", Inst 1783612800000L ]
        ; [ "block/title", Str "Child"
@@ -1733,6 +1734,11 @@ let test_get_blocks_includes_render_critical_property_data () =
                 [ kw "children?", Wire.Bool false
                 ; kw "render-data?", Wire.Bool true ] ) ] ]
   in
+  let packed = api "get-block-property-areas" [ Wire.String test_repo; requests ] in
+  let areas = Wire.as_map (Option.get (Wire.get "areas" packed)) in
+  let area = List.assoc (Wire.Uuid block_uuid) areas in
+  check "packed area includes owner repeat state"
+    (Wire.get "block.temp/owner-repeated?" area = Some (Wire.Bool true));
   let result = api "get-blocks" [ Wire.String test_repo; requests ] in
   match wire_maps result with
   | [ m ] -> (
@@ -1885,6 +1891,52 @@ let test_get_blocks_includes_render_critical_property_data () =
            | None -> check "get-blocks children present" false)
        | _ -> Alcotest.fail "get-blocks metadata: unexpected result shape"))
   | _ -> Alcotest.fail "get-blocks critical: unexpected shape"
+
+let test_property_areas_follow_snapshot () =
+  let uuid = "00000000-0000-0000-0000-000000000071" in
+  let status = "logseq.property/status" in
+  let definition title position =
+    [ "db/ident", Kw status; "block/title", Str title
+    ; "logseq.property/ui-position", Kw position ] in
+  let open_graph title =
+    let conn = create_conn () in
+    ignore (transact_maps conn
+      [ definition title "block-left"
+      ; [ "db/ident", Kw "logseq.property/status.backlog"; "block/title", Str "Backlog" ]
+      ; [ "block/title", Str "Task"; "block/uuid", Uuid uuid
+        ; "logseq.property/status", Kw "logseq.property/status.backlog" ] ]);
+    register_conn conn;
+    conn
+  in
+  let mount () =
+    ignore (api "get-page-blocks-tree" [Wire.String test_repo; Wire.Uuid uuid; Wire.Nil])
+  in
+  let read () =
+    let requests = Wire.Array [Wire.Map [kw "id", Wire.Uuid uuid; kw "opts", Wire.Map []]] in
+    let packed = api "get-block-property-areas" [Wire.String test_repo; requests] in
+    let props = Option.get (Wire.get "properties" packed) in
+    let prop = List.assoc (kw status) (Wire.as_map props) in
+    let areas = Wire.as_map (Option.get (Wire.get "areas" packed)) in
+    let area = List.assoc (Wire.Uuid uuid) areas in
+    let positions = Option.get (Wire.get "block.temp/positioned-properties" area) in
+    Wire.get "block/title" prop, positions
+  in
+  let expect title position =
+    let actual, positions = read () in
+    check "property title reflects the active snapshot" (actual = Some (Wire.String title));
+    check "position reflects the active snapshot"
+      (List.mem (kw status) (wire_array_items (Option.get (Wire.get position positions))))
+  in
+  let conn = open_graph "First" in
+  mount ();
+  expect "First" "block-left";
+  expect "First" "block-left";
+  ignore (transact_maps conn [definition "Edited" "block-right"]);
+  expect "Edited" "block-right";
+  mount ();
+  expect "Edited" "block-right";
+  ignore (open_graph "Second");
+  expect "Second" "block-left"
 
 (* (deftest get-blocks-default-payload-includes-created-at-and-proper-titles ...) *)
 let test_get_blocks_default_payload () =
@@ -3036,10 +3088,13 @@ let test_reorder_duplicate_favorite_slots () =
 
 (* (deftest get-page-route-info ...) *)
 let test_get_page_route_info () =
+  let uuid = "00000000-0000-4000-8000-000000000011" in
   let conn =
     create_conn_with_blocks
+      ~classes:[ "Person", { default_class with c_uuid = Some uuid;
+        c_extra = ["logseq.property/icon", Map ["type", Kw "emoji"; "id", Str "wave"]] } ]
       ~pages_and_blocks:
-        [ { page = { default_page with pg_title = Some "Route Page" }
+        [ { page = { default_page with pg_title = Some "Route Page"; pg_tags = ["Person"] }
           ; blocks = [] } ]
       ()
   in
@@ -3047,7 +3102,13 @@ let test_get_page_route_info () =
   let result =
     api "get-page-route-info" [ Wire.String test_repo; Wire.String "Route Page" ]
   in
-  check "route-info non-nil" (result <> Wire.Nil)
+  let tags = Wire.as_seq (Wire.get_exn "tags" result) in
+  check "route info includes tag identity and icon for the first frame"
+    (List.exists (fun tag ->
+       Wire.get "block/uuid" tag = Some (Wire.Uuid uuid)
+       && Wire.get "title" tag = Some (Wire.String "Person")
+       && Option.is_some (Option.bind (Wire.get "db/id" tag) Wire.as_int)
+       && Wire.get "id" (Wire.get_exn "icon" tag) = Some (Wire.String "wave")) tags)
 
 (* ---------- reset-db / class-objects / page-titles ---------- *)
 
@@ -3887,6 +3948,65 @@ let test_build_upsert_nodes_edn_resolves_uuid_page_ids () =
   in
   check "rejects block uuid as page-id" (contains_sub msg "is not an existing page")
 
+let test_get_page_blocks_tree_shape_contract () =
+  let page_uuid = "30000000-0000-4000-8000-000000000001" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page =
+              { default_page with
+                pg_title = Some "tree-page"
+              ; pg_uuid = Some page_uuid }
+          ; blocks =
+              [ { default_block with
+                    b_title = Some "tie-high"
+                  ; b_uuid = Some "ffffffff-0000-4000-8000-000000000001"
+                  ; b_order = Some "a1" }
+              ; { default_block with
+                    b_title = Some "tie-low"
+                  ; b_uuid = Some "00000000-0000-4000-8000-000000000002"
+                  ; b_order = Some "a1"
+                  ; b_children =
+                      [ { default_block with
+                            b_title = Some "nested-child"
+                          ; b_order = Some "a1" } ] }
+              ; { default_block with
+                    b_title = Some "ordered-last"
+                  ; b_order = Some "a2" }
+              ; { default_block with
+                    b_title = Some "excluded-created-property"
+                  ; b_order = Some "a0"
+                  ; b_extra =
+                      [ ( "logseq.property/created-from-property"
+                        , Vec [ Kw "block/uuid"; Uuid page_uuid ] ) ] } ] } ]
+      ()
+  in
+  register_conn conn;
+  let result =
+    api "get-page-blocks-tree"
+      [ Wire.String test_repo; Wire.String "tree-page"; Wire.Nil ]
+  in
+  let rec titles w =
+    match w with
+    | Wire.Array xs | Wire.List xs -> List.concat_map titles xs
+    | Wire.Map kvs ->
+        let self =
+          match wire_get "block/title" kvs with
+          | Some (Wire.String title) -> [ title ]
+          | _ -> []
+        in
+        let children =
+          match wire_get "block/children" kvs with
+          | Some children -> titles children
+          | None -> []
+        in
+        self @ children
+    | _ -> []
+  in
+  let titles = titles result in
+  check "page tree keeps sibling order, nesting, and exclusions"
+    (titles = [ "tie-low"; "nested-child"; "tie-high"; "ordered-last" ])
+
 (* ---------- cases ---------- *)
 
 let cases =
@@ -3944,6 +4064,7 @@ let cases =
       `Quick test_display_properties_reads_current_block_properties
   ; Alcotest.test_case "get-blocks-includes-render-critical-property-data" `Quick
       test_get_blocks_includes_render_critical_property_data
+  ; Alcotest.test_case "property-areas-follow-snapshot" `Quick test_property_areas_follow_snapshot
   ; Alcotest.test_case "get-blocks-default-payload-includes-created-at-and-proper-titles" `Quick
       test_get_blocks_default_payload
   ; Alcotest.test_case "get-blocks-includes-projected-class-property" `Quick
@@ -4018,6 +4139,8 @@ let cases =
       test_unfavorite_all_duplicate_links
   ; Alcotest.test_case "reorder-normalizes-duplicate-favorite-slots" `Quick
       test_reorder_duplicate_favorite_slots
+  ; Alcotest.test_case "get-page-blocks-tree-shape-contract" `Quick
+      test_get_page_blocks_tree_shape_contract
   ; Alcotest.test_case "get-page-route-info" `Quick test_get_page_route_info
   ; Alcotest.test_case "reset-db-replaces-conn-db" `Quick test_reset_db
   ; Alcotest.test_case "get-class-objects-returns-entities-for-class-test" `Quick

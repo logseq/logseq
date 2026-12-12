@@ -1119,6 +1119,33 @@ let test_property_value_summaries_keep_scalar_values () =
     ; (Wire.Int 0, ":logseq.property/value 0")
     ; (Wire.Bool false, ":logseq.property/value false") ]
 
+let test_attribute_values_skip_attr_lookups_for_non_ref_values () =
+  let db, _host, target_uuid, _v = property_value_db ":default" "" in
+  let target_id = (Option.get (e_at_uuid db target_uuid)).id in
+  Ldb.attr_lookups := 0;
+  check "non-ref-values: scalars pass through"
+    (List.for_all
+       (fun (a, v) ->
+         Plain_value.attribute_value_to_plain db a v
+         = Ds_wire.transit_of_value v)
+       [ ("block/title", String "Host")
+       ; ("user.property/related", String target_uuid) ]);
+  check "non-ref-values: no attr lookups" (!Ldb.attr_lookups = 0);
+  let summary =
+    Plain_value.attribute_value_to_plain db "user.property/related"
+      (Ref target_id)
+  in
+  check "non-ref-values: ref summarized"
+    (match summary with
+     | Wire.Map kvs -> wire_string_field "block/uuid" kvs = Some target_uuid
+     | _ -> false);
+  check "non-ref-values: numeric refs summarize like ref"
+    (List.for_all
+       (fun v ->
+         Plain_value.attribute_value_to_plain db "user.property/related" v
+         = summary)
+       [ Int64 (Int64.of_int target_id); Float (float_of_int target_id) ])
+
 let test_non_node_property_values_keep_their_value_entity () =
   let db, host, _t, value_uuid = property_value_db ":default" "" in
   let fm = Plain_value.entity_forward_map db host in
@@ -1252,8 +1279,30 @@ let test_get_block_display_properties_use_resolved_node_values () =
   | None ->
       check "display-properties: user.property/related present" false
 
+let test_explicit_ref_fields_once () =
+  let field key v = Wire.keyword key, v in
+  let parent = Wire.Map [field "db/id" (Wire.Int 7)] in
+  let original =
+    Wire.Map [field "block/parent" parent; field "block/page" Wire.Nil;
+              field "block/page-id" (Wire.Int 8)]
+  in
+  let enriched = Plain_value.with_explicit_ref_fields_recursive original in
+  let fields = Wire.as_map enriched in
+  check "each input and derived key appears once" (List.length fields = 7);
+  check "nested fields appear once"
+    (List.assoc (Wire.keyword "block/parent") fields = parent);
+  check "derive parent id"
+    (List.assoc (Wire.keyword "block/parent-id") fields = Wire.Int 7);
+  check "retain explicit page id"
+    (List.assoc (Wire.keyword "block/page-id") fields = Wire.Int 8);
+  check "include missing parent uuid as nil"
+    (List.assoc (Wire.keyword "block/parent-uuid") fields = Wire.Nil);
+  check "repeated expansion is stable"
+    (Plain_value.with_explicit_ref_fields_recursive enriched = enriched)
+
 let plain_value_cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case
+  [ Alcotest.test_case "explicit-ref-fields-once" `Quick test_explicit_ref_fields_once
+  ; Alcotest.test_case
       "node-property-values-resolve-their-target-entity" `Quick
       test_node_property_values_resolve_their_target_entity
   ; Alcotest.test_case
@@ -1263,6 +1312,9 @@ let plain_value_cases : unit Alcotest.test_case list =
       `Quick test_direct_node_references_keep_their_target_entity
   ; Alcotest.test_case "property-value-summaries-keep-scalar-values"
       `Quick test_property_value_summaries_keep_scalar_values
+  ; Alcotest.test_case
+      "attribute-values-skip-attr-lookups-for-non-ref-values" `Quick
+      test_attribute_values_skip_attr_lookups_for_non_ref_values
   ; Alcotest.test_case "non-node-property-values-keep-their-value-entity"
       `Quick test_non_node_property_values_keep_their_value_entity
   ; Alcotest.test_case "asset-property-values-keep-render-fields" `Quick

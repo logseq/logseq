@@ -13,6 +13,26 @@ open Datascript
 type node =
   | E of entity
   | P of pulled_entity
+  | Batch of db * entity_id * datom list * (entity_id -> node option)
+
+(* A search batch reads many fields and revisits the same pages, tags and
+   parents. Fetch one ordered forward slice per id in this snapshot. The
+   caller drops the resolver after the batch, including any missing ids. *)
+let batch_reader db =
+  let cache = Hashtbl.create 256 in
+  let rec read id =
+    match Hashtbl.find_opt cache id with
+    | Some result -> result
+    | None ->
+        let result =
+          match fold_datoms (fun acc d -> d :: acc) [] db Eavt ~e:id () with
+          | [] -> None
+          | rows -> Some (Batch (db, id, List.rev rows, read))
+        in
+        Hashtbl.add cache id result;
+        result
+  in
+  read
 
 let of_entity e = E e
 let of_pulled p = P p
@@ -21,6 +41,7 @@ let of_pulled p = P p
    carry {:db/id} only when pulled (pull_api always includes it). *)
 let db_id = function
   | E e -> Some e.id
+  | Batch (_, id, _, _) -> Some id
   | P p -> Some p.pulled_id
 
 (* Pulled stub for a bare-ref value, matching pull_api/pulled_id_stub
@@ -45,6 +66,9 @@ let pulled_values (p : pulled_entity) (a : attr) : pulled_value option =
 let values (n : node) (a : attr) : value list =
   match n with
   | E e -> Ldb.values e a
+  | Batch (_, _, rows, _) ->
+      List.filter_map (fun (d : datom) ->
+          if String.equal a d.a then Some d.v else None) rows
   | P p ->
       (match pulled_values p a with
        | None -> []
@@ -60,7 +84,11 @@ let values (n : node) (a : attr) : value list =
              vs)
 
 let value (n : node) (a : attr) : value option =
-  match values n a with v :: _ -> Some v | [] -> None
+  match n with
+  | Batch (_, _, rows, _) ->
+      List.find_map (fun (d : datom) ->
+          if String.equal a d.a then Some d.v else None) rows
+  | _ -> (match values n a with v :: _ -> Some v | [] -> None)
 
 (* (:attr node) resolved to child nodes — entities materialize refs
    via the db; pulled entities stay pulled (deeper access sees only
@@ -68,6 +96,13 @@ let value (n : node) (a : attr) : value option =
 let ref_nodes (n : node) (a : attr) : node list =
   match n with
   | E e -> List.map of_entity (Ldb.ref_ents e a)
+  | Batch (_, _, rows, read) ->
+      List.filter_map (fun (d : datom) ->
+        if not (String.equal d.a a) then None
+        else match d.v with
+          | Ref id -> read id
+          | Int64 id -> read (Util.int64_to_int_exn "entity id" id)
+          | _ -> None) rows
   | P p ->
       (match pulled_values p a with
        | None -> []
@@ -113,7 +148,10 @@ let internal_page (n : node) = has_tag n "logseq.class/Page"
 let is_class (n : node) = has_tag n "logseq.class/Tag"
 let is_property (n : node) = has_tag n "logseq.class/Property"
 let is_journal (n : node) = has_tag n "logseq.class/Journal"
-let closed_value (n : node) = Option.is_some (value n "block/closed-value-property")
+let closed_value (n : node) =
+  match n with
+  | Batch _ -> Option.is_some (ref_node n "block/closed-value-property")
+  | _ -> Option.is_some (value n "block/closed-value-property")
 let asset (n : node) = Option.is_some (value n "logseq.property.asset/type")
 
 let is_page (n : node) =

@@ -677,7 +677,7 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
    property definitions across that response instead of sending a copy with
    every block and every row. *)
 let pack_property_areas db requests =
-  let cache = Render_snapshot.new_batch_cache () in
+  Outliner_tree.with_property_cache db @@ fun cache ->
   let properties = Hashtbl.create 32 in
   let pack_property property =
     match Wire.get "db/ident" property with
@@ -730,6 +730,8 @@ let pack_property_areas db requests =
     Wire.Map
       ((Wire.keyword "block.temp/positioned-properties", Wire.Map groups)
        :: (Wire.keyword "block.temp/display-properties", Wire.Map display)
+       :: (Wire.keyword "block.temp/owner-repeated?",
+           Wire.Bool (Ldb.truthy (Ldb.value block "logseq.property.repeat/repeated?")))
        :: values)
   in
   let areas =
