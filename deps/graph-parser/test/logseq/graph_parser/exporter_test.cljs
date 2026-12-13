@@ -1595,7 +1595,12 @@ abc
     ;; 2nd link
     ["[[FIRST UUID]] and ![dino!](assets/subdir/partydino.gif)"
      "![dino!](assets/subdir/partydino.gif)"]
-    "[[FIRST UUID]] and [[UUID]]"))
+    "[[FIRST UUID]] and [[UUID]]"
+
+    ;; Autolinks have no surrounding Markdown in mldoc's full_text.
+    ["<file:///old/linked.pdf> and [Missing](file:///old/linked.pdf-other.pdf)"
+     "file:///old/linked.pdf"]
+    "<file:///old/linked.pdf> and [Missing](file:///old/linked.pdf-other.pdf)"))
 
 (deftest-async import-missing-local-pdf-asset-link-is-ignored-quietly
   (let [missing-link "[Missing](file:///old/assets/missing-paper.pdf)"
