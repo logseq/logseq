@@ -80,7 +80,8 @@
         {:keys [pending-local pending-asset missing-asset-upload-files pending-server
                 local-tx remote-tx local-checksum remote-checksum graph-id]}
         (sync-counts-f repo)]
-    {:rtc-state {:ws-state ws-state}
+    {:repo repo
+     :rtc-state {:ws-state ws-state}
      :rtc-lock (= :open ws-state)
      :online-users (or online-users [])
      :unpushed-block-update-count (or pending-local 0)

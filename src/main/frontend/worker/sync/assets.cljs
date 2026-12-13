@@ -110,11 +110,24 @@
                (dissoc repo->files repo)))))
   nil)
 
+(defn- external-asset?
+  [block]
+  (boolean (seq (:logseq.property.asset/external-url block))))
+
 (defn get-missing-asset-upload-files
   [repo]
-  (->> (vals (get @*repo->missing-asset-upload-files repo))
-       (sort-by :file)
-       vec))
+  (let [files (vals (get @*repo->missing-asset-upload-files repo))
+        db (when (seq files)
+             (some-> (worker-state/get-datascript-conn repo) deref))]
+    (into []
+          (keep (fn [{:keys [asset-id asset-type] :as file}]
+                  (let [block (when db (d/entity db [:block/uuid (uuid asset-id)]))]
+                    (when-not (external-asset? block)
+                      (cond-> file
+                        (= asset-type (:logseq.property.asset/type block))
+                        (assoc :block/uuid (:block/uuid block)
+                               :block/title (:block/title block)))))))
+          (sort-by :file files))))
 
 (defn clear-missing-asset-upload-files!
   [repo]
@@ -224,6 +237,14 @@
                             :base base
                             :graph-id graph-id})))))
 
+(defn- clear-asset-upload-op!
+  [repo asset-uuid current-client-f broadcast-rtc-state!-f]
+  (clear-missing-asset-upload-file! repo (str asset-uuid))
+  (client-op/remove-asset-op repo asset-uuid)
+  (when-let [client (current-client-f repo)]
+    (broadcast-rtc-state!-f client))
+  (p/resolved nil))
+
 (defn- drop-asset-op!
   [repo asset-uuid reason data current-client-f broadcast-rtc-state!-f]
   (log/warn :db-sync/drop-asset-op
@@ -231,11 +252,7 @@
                    {:repo repo
                     :asset-uuid asset-uuid
                     :reason reason}))
-  (clear-missing-asset-upload-file! repo (str asset-uuid))
-  (client-op/remove-asset-op repo asset-uuid)
-  (when-let [client (current-client-f repo)]
-    (broadcast-rtc-state!-f client))
-  (p/resolved nil))
+  (clear-asset-upload-op! repo asset-uuid current-client-f broadcast-rtc-state!-f))
 
 (defn process-asset-op!
   [repo graph-id asset-op {:keys [current-client-f broadcast-rtc-state!-f fail-fast-f]}]
@@ -262,6 +279,9 @@
             (drop-asset-op! repo asset-uuid :missing-asset-type {:op :update-asset}
                             current-client-f broadcast-rtc-state!-f)
 
+            (external-asset? ent)
+            (clear-asset-upload-op! repo asset-uuid current-client-f broadcast-rtc-state!-f)
+
             (not (seq checksum))
             (drop-asset-op! repo asset-uuid :missing-checksum
                             {:op :update-asset
@@ -273,11 +293,7 @@
               (log/info :db-sync/asset-too-large {:repo repo
                                                   :asset-uuid asset-uuid
                                                   :size size})
-              (clear-missing-asset-upload-file! repo (str asset-uuid))
-              (client-op/remove-asset-op repo asset-uuid)
-              (when-let [client (current-client-f repo)]
-                (broadcast-rtc-state!-f client))
-              (p/resolved nil))
+              (clear-asset-upload-op! repo asset-uuid current-client-f broadcast-rtc-state!-f))
 
             :else
             (-> (upload-remote-asset! repo graph-id asset-uuid asset-type checksum)
@@ -477,7 +493,7 @@
             db)
        (keep (fn [[e asset-uuid asset-type]]
                (let [ent (d/entity db e)]
-                 (when-not (seq (some-> (:logseq.property.asset/external-url ent) str))
+                 (when-not (external-asset? ent)
                    {:asset-uuid asset-uuid
                     :asset-type asset-type}))))
        (sort-by (comp str :asset-uuid))))

@@ -3894,6 +3894,34 @@
             (is (= 1 (:broadcast-count result)))
             (is (= 0 (:pending-count result)))))))))
 
+(deftest process-asset-op-settles-external-attachment-without-local-file-test
+  (async done
+         (let [{:keys [conn client-ops-conn]} (setup-parent-child)
+               asset-uuid (random-uuid)]
+           (d/transact! conn [{:block/uuid asset-uuid
+                               :block/title "External attachment"
+                               :logseq.property.asset/type "pdf"
+                               :logseq.property.asset/checksum "external-sha-256"
+                               :logseq.property.asset/external-url "https://example.test/attachment.pdf"}])
+           (-> (with-datascript-conns
+                 conn
+                 client-ops-conn
+                 (fn []
+                   (p/with-redefs [sync-assets/upload-remote-asset!
+                                   (fn [& _]
+                                     (p/rejected (ex-info "read-asset failed"
+                                                          {:type :rtc.exception/read-asset-failed})))]
+                     (client-op/add-asset-ops test-repo [[:update-asset 10 {:block-uuid asset-uuid}]])
+                     (p/let [_ (sync-assets/process-asset-ops!
+                                 test-repo
+                                 {:graph-id "graph-id"}
+                                 {:current-client-f (constantly nil)
+                                  :fail-fast-f (fn [tag data]
+                                                 (throw (ex-info (name tag) data)))})]
+                       (is (zero? (client-op/get-unpushed-asset-ops-count test-repo)))))))
+               (p/catch (fn [error] (is false (str error))))
+               (p/finally done)))))
+
 (deftest process-asset-ops-retries-missing-file-without-blocking-later-ops-test
   (async done
          (let [{:keys [conn client-ops-conn]} (setup-parent-child)
