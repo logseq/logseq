@@ -1368,15 +1368,23 @@
          (string? (path/filename path))
          (= "pdf" (path/file-ext path)))))
 
+(defn- decode-file-url-pathname
+  [pathname]
+  ;; Decode one UTF-8 character at a time to preserve literal percent escapes in legacy paths.
+  (string/replace pathname
+                  #"(?i)%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-4](?:%[89ab][\da-f]){3}"
+                  (fn [encoded]
+                    (try
+                      (js/decodeURIComponent encoded)
+                      (catch :default _ encoded)))))
+
 (defn- file-url->path
   [file-url]
   (try
     (let [url (js/URL. file-url)
           host (.-host url)
-          ;; Decode after parsing so an escaped percent sign stays part of the filename.
           pathname (-> (.-pathname url)
-                       (string/replace #"%(?![0-9a-fA-F]{2})" "%25")
-                       js/decodeURIComponent
+                       decode-file-url-pathname
                        (string/replace-first #"^//(?=/)" ""))]
       (cond
         (seq host) (str "//" host pathname)

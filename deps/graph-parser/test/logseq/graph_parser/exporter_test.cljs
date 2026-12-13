@@ -1926,10 +1926,11 @@ abc
   (let [annotation-id #uuid "dddddddd-dddd-dddd-dddd-dddddddddddd"
         dir (fs/mkdtempSync (node-path/join (os/tmpdir) "logseq-graph-parser-test-"))
         label "Sparse 100% Paper"
-        external-pdf-path (node-path/join dir "external" (str label ".pdf"))
+        external-pdf-path (node-path/join dir "external%ba" (str label ".pdf"))
         graph-dir (node-path/join dir "graph")
         encoded-pdf-uri (str "file://" (-> external-pdf-path
                                          (string/replace "%" "%25")
+                                         (string/replace "external%25ba" "external%ba")
                                          (string/replace " " "%20")))]
     (fs/mkdirSync (node-path/dirname external-pdf-path) #js {:recursive true})
     (fs/writeFileSync external-pdf-path "pdf")
