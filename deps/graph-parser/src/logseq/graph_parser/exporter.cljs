@@ -1371,9 +1371,18 @@
 (defn- file-url->path
   [file-url]
   (try
-    (js/decodeURI (path/url-to-path file-url))
-    (catch :default _
-      (path/url-to-path file-url))))
+    (let [url (js/URL. file-url)
+          host (.-host url)
+          ;; Decode after parsing so an escaped percent sign stays part of the filename.
+          pathname (-> (.-pathname url)
+                       (string/replace #"%(?![0-9a-fA-F]{2})" "%25")
+                       js/decodeURIComponent
+                       (string/replace-first #"^//(?=/)" ""))]
+      (cond
+        (seq host) (str "//" host pathname)
+        (re-find #"^/[a-zA-Z]:" pathname) (subs pathname 1)
+        :else pathname))
+    (catch :default _ nil)))
 
 (defn- walk-ast-blocks
   "Walks each ast block in order to its full depth. Saves multiple ast types for
@@ -1782,8 +1791,7 @@
                                                 :link link-url
                                                 :base (path/filename (pdf-target-path link-url))}
                                    file-url {:path (file-url->path file-url)
-                                             :link file-url
-                                             :base (path/filename file-url)}
+                                             :link file-url}
                                    (windows-drive-path? path*) {:path path*
                                                                 :link (str "file://" path*)
                                                                 :base (path/filename path*)}

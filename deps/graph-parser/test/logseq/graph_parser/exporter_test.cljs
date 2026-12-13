@@ -1920,20 +1920,23 @@ abc
 (deftest-async import-linked-pdf-annotations-with-missing-attributes-without-log-fn
   (let [annotation-id #uuid "dddddddd-dddd-dddd-dddd-dddddddddddd"
         dir (fs/mkdtempSync (node-path/join (os/tmpdir) "logseq-graph-parser-test-"))
-        external-pdf-path (node-path/join dir "external/Sparse Paper.pdf")
+        label "Sparse 100% Paper"
+        external-pdf-path (node-path/join dir "external" (str label ".pdf"))
         graph-dir (node-path/join dir "graph")
-        encoded-pdf-uri (str "file://" (string/replace external-pdf-path " " "%20"))]
+        encoded-pdf-uri (str "file://" (-> external-pdf-path
+                                         (string/replace "%" "%25")
+                                         (string/replace " " "%20")))]
     (fs/mkdirSync (node-path/dirname external-pdf-path) #js {:recursive true})
     (fs/writeFileSync external-pdf-path "pdf")
     (doseq [[relative-path content]
             {"logseq/config.edn" "{}"
-             "pages/source.md" (str "- ![Sparse Paper.pdf](" encoded-pdf-uri ")\n")
-             "pages/hls__Sparse Paper.md" (str "file:: [Sparse Paper.pdf](" encoded-pdf-uri ")\n"
-                                               "file-path:: " encoded-pdf-uri "\n\n"
-                                               "- Sparse highlight\n"
-                                               "  ls-type:: annotation\n"
-                                               "  id:: " annotation-id "\n")
-             "assets/Sparse Paper.edn" (str "{:highlights [{:id #uuid \"" annotation-id "\","
+             "pages/source.md" (str "- ![" label ".pdf](" encoded-pdf-uri ")\n")
+             (str "pages/hls__" label ".md") (str "file:: [" label ".pdf](" encoded-pdf-uri ")\n"
+                                                 "file-path:: " encoded-pdf-uri "\n\n"
+                                                 "- Sparse highlight\n"
+                                                 "  ls-type:: annotation\n"
+                                                 "  id:: " annotation-id "\n")
+             (str "assets/" label ".edn") (str "{:highlights [{:id #uuid \"" annotation-id "\","
                                             " :position {:bounding {:x1 1 :y1 2 :x2 3 :y2 4 :width 10 :height 20},"
                                             "            :rects ()},"
                                             " :content {},"
@@ -1943,7 +1946,7 @@ abc
         (fs/writeFileSync file-path content)))
     (p/let [conn (db-test/create-conn)
             {:keys [import-state]} (import-file-graph-to-db graph-dir conn {})
-            asset (db-test/find-block-by-content @conn "Sparse Paper")
+            asset (db-test/find-block-by-content @conn label)
             annotation (d/entity @conn [:block/uuid annotation-id])]
       (is (some? asset)
           "Linked file PDF imports as an external Asset")
@@ -1952,7 +1955,7 @@ abc
       (is (= "Sparse highlight" (:block/title annotation))
           "Annotation title comes from the markdown highlight when EDN text is missing")
       (is (= {:block/tags [:logseq.class/Pdf-annotation]
-              :logseq.property/asset "Sparse Paper"
+              :logseq.property/asset label
               :logseq.property.pdf/hl-page 1}
              (select-keys (db-test/readable-properties annotation)
                           [:block/tags
