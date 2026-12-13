@@ -1588,21 +1588,11 @@
         (when (pdf-file? path)
           path))))
 
-(defn- update-asset-links-in-block-title [block-title asset-name-to-uuids ignored-assets]
-  (reduce (fn [acc [asset-name asset-uuid]]
-            (let [new-title (string/replace acc
-                                            (re-pattern (str "!?\\[[^\\]]*?\\]\\([^\\)]*?"
-                                                             (common-util/escape-regex-chars asset-name)
-                                                             "\\)(\\{[^}]*\\})?"))
-                                            (page-ref/->page-ref asset-uuid))]
-              (when (string/includes? new-title asset-name)
-                (swap! ignored-assets conj
-                       {:reason "Some asset links were not updated to block references"
-                        :path asset-name
-                        :location {:block new-title}}))
-              new-title))
-          block-title
-          asset-name-to-uuids))
+(defn- update-asset-links-in-block-title [block-title link-text->uuid]
+  (reduce-kv (fn [title link-text uuid]
+               (string/replace title link-text (page-ref/->page-ref uuid)))
+             block-title
+             link-text->uuid))
 
 (defn find-annotation-children-blocks
   "Given a list of blocks and a set of parent uuids, return all blocks that are
@@ -1871,7 +1861,8 @@
     ;; (cljs.pprint/pprint asset-link)
     ;; (prn :debug :asset-tx asset-tx)
     (swap! assets assoc-in [asset-link-or-name :asset-created?] true)
-    {:asset-name-uuid [asset-link-or-name (:block/uuid new-asset)]
+    {:asset-uuid (:block/uuid new-asset)
+     :link-text (:full_text (second asset-link))
      :asset-tx asset-tx}))
 
 (defn- <handle-assets-in-block
@@ -1896,7 +1887,8 @@
 
                                           ;; If asset tx is already built, no need to do it again
                                           (:asset-created? asset-data)
-                                          {:asset-name-uuid [asset-link-or-name (:asset-id asset-data)]}
+                                          {:link-text (:full_text (second asset-link))
+                                           :asset-uuid (:asset-id asset-data)}
 
                                           :else
                                           (build-asset-tx asset-data asset-name asset-link-or-name asset-link pdf-annotation-pages opts assets zotero-asset?))
@@ -1909,10 +1901,11 @@
                                   asset-links))
               asset-maps (remove nil? asset-maps*)
               asset-blocks (mapcat :asset-tx asset-maps)
-              asset-names-to-uuids
-              (into {} (map :asset-name-uuid asset-maps))]
+              link-text->uuid (into {} (keep (fn [{:keys [link-text asset-uuid]}]
+                                               (when-not (string/blank? link-text)
+                                                 [link-text asset-uuid]))) asset-maps)]
         (cond-> {:block
-                 (update block :block/title update-asset-links-in-block-title asset-names-to-uuids ignored-assets)}
+                 (update block :block/title update-asset-links-in-block-title link-text->uuid)}
           (seq asset-blocks)
           (assoc :asset-blocks-tx asset-blocks)))
       (p/resolved {:block block}))))

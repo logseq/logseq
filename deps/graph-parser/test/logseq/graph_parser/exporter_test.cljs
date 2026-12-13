@@ -1581,26 +1581,29 @@ abc
 
 (deftest update-asset-links-in-block-title
   (are [x y]
-       (= y (@#'gp-exporter/update-asset-links-in-block-title (first x) {(second x) "UUID"} (atom {})))
+       (= y (@#'gp-exporter/update-asset-links-in-block-title (first x) {(second x) "UUID"}))
     ;; Standard image link with metadata
     ["![greg-popovich-thumbs-up.png](../assets/greg-popovich-thumbs-up_1704749687791_0.png){:height 288, :width 100} says pop"
-     "assets/greg-popovich-thumbs-up_1704749687791_0.png"]
+     "![greg-popovich-thumbs-up.png](../assets/greg-popovich-thumbs-up_1704749687791_0.png){:height 288, :width 100}"]
     "[[UUID]] says pop"
 
     ;; Image link with no metadata
     ["![some-title](../assets/CleanShot_2022-10-12_at_15.53.20@2x_1665561216083_0.png)"
-     "assets/CleanShot_2022-10-12_at_15.53.20@2x_1665561216083_0.png"]
+     "![some-title](../assets/CleanShot_2022-10-12_at_15.53.20@2x_1665561216083_0.png)"]
     "[[UUID]]"
 
     ;; 2nd link
     ["[[FIRST UUID]] and ![dino!](assets/subdir/partydino.gif)"
-     "assets/subdir/partydino.gif"]
+     "![dino!](assets/subdir/partydino.gif)"]
     "[[FIRST UUID]] and [[UUID]]"))
 
 (deftest-async import-missing-local-pdf-asset-link-is-ignored-quietly
-  (let [graph-dir (write-temp-file-graph
+  (let [missing-link "[Missing](file:///old/assets/missing-paper.pdf)"
+        title (str missing-link " and ![Copied](../assets/missing-paper.pdf)")
+        graph-dir (write-temp-file-graph
                    {"logseq/config.edn" "{}"
-                    "pages/missing-asset.md" "- Missing local PDF [paper](../assets/missing-paper.pdf)\n"})
+                    "pages/missing-asset.md" (str "- " title "\n")
+                    "assets/missing-paper.pdf" "%PDF-1.1\n%%EOF\n"})
         console-errors (atom [])
         original-stderr-write (.-write (.-stderr js/process))]
     (set! (.-write (.-stderr js/process))
@@ -1609,12 +1612,16 @@ abc
             true))
     (-> (p/let [conn (db-test/create-conn)
                 assets (atom [])
-                {:keys [import-state]} (import-file-graph-to-db graph-dir conn {:assets assets})]
+                {:keys [import-state]} (import-file-graph-to-db graph-dir conn {:assets assets})
+                asset (db-test/find-block-by-content @conn "missing-paper")]
           (is (= [{:reason "No asset data found for this asset path"
-                   :path "../assets/missing-paper.pdf"
-                   :location {:block "Missing local PDF [paper](../assets/missing-paper.pdf)"}}]
+                   :path {:protocol "file" :link "/old/assets/missing-paper.pdf"}
+                   :location {:block title}}]
                  @(:ignored-assets import-state))
               "Missing local PDF asset links are reported through ignored assets")
+          (is (some? (db-test/find-block-by-content
+                      @conn (str missing-link " and " (page-ref/->page-ref (:block/uuid asset)))))
+              "Only the copied PDF link becomes an Asset reference")
           (is (empty? @console-errors)
               "Missing local PDF asset links are ignored without noisy console errors")
           (is (empty? (map :entity (:errors (db-validate/validate-local-db! @conn))))
