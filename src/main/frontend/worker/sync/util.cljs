@@ -1,7 +1,6 @@
 (ns frontend.worker.sync.util
   "Helpers for sync"
   (:require [lambdaisland.glogi :as log]
-            [frontend.worker.platform :as platform]
             [frontend.worker.state :as worker-state]
             [logseq.db :as ldb]
             [frontend.worker.sync.client-op :as client-op]
@@ -13,14 +12,6 @@
 (defn fail-fast [tag data]
   (log/error tag data)
   (throw (ex-info (name tag) data)))
-
-(defn cli-node-owner?
-  []
-  (try
-    (let [env (:env (platform/current))]
-      (and (= :node (:runtime env))
-           (= :cli (:owner-source env))))
-    (catch :default _ false)))
 
 (defn auth-token
   []

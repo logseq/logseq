@@ -77,19 +77,23 @@
                            :body data})))))))
 
 (defn <resolve-ws-token
-  []
-  (let [token (sync-util/auth-token)
-        token-expired? (id-token-expired? token)]
-    (if (and (not (sync-util/cli-node-owner?)) token-expired?)
-      (p/let [{:keys [id-token access-token]} (<refresh-id&access-token)]
-        (when-not (seq id-token)
-          (throw (ex-info "worker auth refresh returned empty id-token"
-                          {:code :auth-refresh-empty-id-token})))
-        (worker-state/set-new-state!
-         (cond-> {:auth/id-token id-token}
-           (seq access-token) (assoc :auth/access-token access-token)))
-        id-token)
-      (p/resolved token))))
+  ([] (<resolve-ws-token (constantly true)))
+  ([current?]
+   (let [token (sync-util/auth-token)]
+     (if (id-token-expired? token)
+       (let [credentials (worker-state/auth-credentials)]
+         (p/let [{:keys [id-token access-token]} (<refresh-id&access-token)]
+           (when (current?)
+             (when-not (= credentials (worker-state/auth-credentials))
+               (throw (ex-info "worker auth changed during refresh" {:code :auth-session-changed})))
+             (when-not (seq id-token)
+               (throw (ex-info "worker auth refresh returned empty id-token"
+                               {:code :auth-refresh-empty-id-token})))
+             (worker-state/set-new-state!
+              (cond-> {:auth/id-token id-token}
+                (seq access-token) (assoc :auth/access-token access-token)))
+             id-token)))
+       (p/resolved token)))))
 
 (defn get-user-uuid
   [id-token]
