@@ -1895,7 +1895,7 @@
  :sync/last-synced-time-label "Last synced time: {1}"
  :sync/mark-conflicts-resolved "Mark resolved"
  :sync/missing-asset-delete-action "Delete block"
- :sync/missing-asset-delete-description "This removes the attachment block from this graph. The deletion will sync to your other devices."
+ :sync/missing-asset-delete-description "This deletes the attachment block and any blocks nested under it. The deletion will sync to your other devices."
  :sync/missing-asset-delete-error "Couldn't delete the attachment block. Please try again."
  :sync/missing-asset-delete-title "Delete the attachment block?"
  :sync/missing-asset-files "missing asset files"

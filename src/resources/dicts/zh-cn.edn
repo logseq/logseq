@@ -1895,7 +1895,7 @@
  :sync/last-synced-time-label "上次同步时间：{1}"
  :sync/mark-conflicts-resolved "标记为已解决"
  :sync/missing-asset-delete-action "删除块"
- :sync/missing-asset-delete-description "这会从当前知识库移除附件块，删除操作也会同步到其他设备。"
+ :sync/missing-asset-delete-description "这会删除附件块及其下方的所有子块，删除操作也会同步到其他设备。"
  :sync/missing-asset-delete-error "暂时无法删除附件块，请重试。"
  :sync/missing-asset-delete-title "删除这个附件块？"
  :sync/missing-asset-files "缺失的资源文件"
