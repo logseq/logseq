@@ -112,9 +112,16 @@
 
 (defn get-missing-asset-upload-files
   [repo]
-  (->> (vals (get @*repo->missing-asset-upload-files repo))
-       (sort-by :file)
-       vec))
+  (let [files (vals (get @*repo->missing-asset-upload-files repo))
+        db (when (seq files)
+             (some-> (worker-state/get-datascript-conn repo) deref))]
+    (mapv (fn [{:keys [asset-id asset-type] :as file}]
+            (let [block (when db (d/entity db [:block/uuid (uuid asset-id)]))]
+              (cond-> file
+                (= asset-type (:logseq.property.asset/type block))
+                (assoc :block/uuid (:block/uuid block)
+                       :block/title (:block/title block)))))
+          (sort-by :file files))))
 
 (defn clear-missing-asset-upload-files!
   [repo]
