@@ -138,10 +138,6 @@
   []
   (sync-auth/ws-base-url @worker-state/*db-sync-config))
 
-(def auth-token sync-util/auth-token)
-
-(def id-token-expired? sync-auth/id-token-expired?)
-
 (def <resolve-ws-token sync-auth/<resolve-ws-token)
 
 (defn- ensure-client-graph-uuid!
@@ -242,7 +238,18 @@
    :online-users (atom [])
    :ws-state (atom :closed)})
 
-(declare connect!)
+(declare connect! schedule-reconnect!)
+
+(defn- <reconnect!
+  [repo client url]
+  (-> (p/let [token (<resolve-ws-token)]
+        ;; Sync may have stopped or restarted while OAuth was in flight.
+        (when (identical? client @worker-state/*db-sync-client)
+          (reset! worker-state/*db-sync-client (connect! repo client url token))))
+      (p/catch (fn [error]
+                 (when (identical? client @worker-state/*db-sync-client)
+                   (log/error :db-sync/ws-reconnect-failed {:repo repo :error error})
+                   (schedule-reconnect! repo client url :connect-failed))))))
 
 (defn- schedule-reconnect!
   [repo client url reason]
@@ -255,15 +262,8 @@
                             (log/info :db-sync/ws-reconnect {:repo repo
                                                              :db-sync-client-exists? (some? @worker-state/*db-sync-client)})
                             (swap! reconnect assoc :timer nil)
-                            (when-let [current @worker-state/*db-sync-client]
-                              (when (and (= (:repo current) repo)
-                                         (= (:graph-id current) (:graph-id client)))
-                                (-> (p/let [token (<resolve-ws-token)
-                                            updated (connect! repo current url token)]
-                                      (reset! worker-state/*db-sync-client updated))
-                                    (p/catch (fn [error]
-                                               (log/error :db-sync/ws-reconnect-failed {:repo repo :error error})
-                                               (schedule-reconnect! repo current url :connect-failed)))))))
+                            (when (identical? client @worker-state/*db-sync-client)
+                              (<reconnect! repo client url)))
                           delay)]
           (swap! reconnect assoc :timer timeout-id :attempt (inc attempt))
           (log/info :db-sync/ws-reconnect-scheduled
@@ -358,28 +358,26 @@
   [repo client url token]
   (when (:ws client)
     (stop-client! client))
-  (log/info :db-sync/connect! {:repo repo
-                               :token-exists? (some? (or token (auth-token)))})
-  (when-let [token' (or token (auth-token))]
-    (let [ws (platform/websocket-connect (platform/current) (sync-transport/append-token url token'))
-          updated (assoc client :ws ws)]
-      ;; Start the connect timeout from this attempt, not the previous socket's last message.
-      (touch-last-ws-message! updated)
-      (attach-ws-handlers! repo updated ws url)
-      (set! (.-onopen ws)
-            (fn [_]
-              (reset-reconnect! updated)
-              (touch-last-ws-message! updated)
-              (set-ws-state! updated :open)
-              (sync-util/clear-last-sync-error! updated)
-              (send! ws {:type "hello" :client repo})
-              (sync-assets/enqueue-asset-sync!
-               repo updated
-               {:enqueue-asset-task-f sync-assets/enqueue-asset-task!
-                :current-client-f current-client
-                :broadcast-rtc-state!-f broadcast-rtc-state!
-                :fail-fast-f fail-fast})))
-      (close-stale-ws-loop updated ws url))))
+  (log/info :db-sync/connect! {:repo repo})
+  (let [ws (platform/websocket-connect (platform/current) (sync-transport/append-token url token))
+        updated (assoc client :ws ws)]
+    ;; Start the connect timeout from this attempt, not the previous socket's last message.
+    (touch-last-ws-message! updated)
+    (attach-ws-handlers! repo updated ws url)
+    (set! (.-onopen ws)
+          (fn [_]
+            (reset-reconnect! updated)
+            (touch-last-ws-message! updated)
+            (set-ws-state! updated :open)
+            (sync-util/clear-last-sync-error! updated)
+            (send! ws {:type "hello" :client repo})
+            (sync-assets/enqueue-asset-sync!
+             repo updated
+             {:enqueue-asset-task-f sync-assets/enqueue-asset-task!
+              :current-client-f current-client
+              :broadcast-rtc-state!-f broadcast-rtc-state!
+              :fail-fast-f fail-fast})))
+    (close-stale-ws-loop updated ws url)))
 
 (defn stop!
   []

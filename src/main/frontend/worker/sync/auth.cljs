@@ -78,9 +78,8 @@
 
 (defn <resolve-ws-token
   []
-  (let [token (sync-util/auth-token)
-        token-expired? (id-token-expired? token)]
-    (if (and (not (sync-util/cli-node-owner?)) token-expired?)
+  (let [token (sync-util/auth-token)]
+    (if (id-token-expired? token)
       (p/let [{:keys [id-token access-token]} (<refresh-id&access-token)]
         (when-not (seq id-token)
           (throw (ex-info "worker auth refresh returned empty id-token"

@@ -4059,7 +4059,10 @@ let () =
       with_server server (fun base_url ->
           write_file auth_path
             "{\"provider\":\"cognito\",\"id-token\":\"id-token\",\"access-token\":\"access-token\",\"refresh-token\":\"refresh-token\",\"expires-at\":4102444800000}\n";
-          write_file config_path (Printf.sprintf "{:auth-path %S}\n" auth_path);
+          write_file config_path
+            (Printf.sprintf
+               "{:auth-path %S :oauth-token-endpoint %S :oauth-client-id %S}\n"
+               auth_path "https://auth.example.test/renew" "sync-client");
           let env = [| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
           let* result =
             run_cli_p ~env
@@ -4082,7 +4085,12 @@ let () =
               (fun body ->
                 Js.String.includes ~search:"thread-api/sync-app-state" body
                 && Js.String.includes ~search:"auth/id-token" body
-                && Js.String.includes ~search:"id-token" body)
+                && Js.String.includes ~search:"id-token" body
+                && Js.String.includes ~search:"auth/refresh-token" body
+                && Js.String.includes ~search:"auth/oauth-token-url" body
+                && Js.String.includes ~search:"https://auth.example.test/renew" body
+                && Js.String.includes ~search:"auth/oauth-client-id" body
+                && Js.String.includes ~search:"sync-client" body)
               !invoke_calls
           then Js.Promise.resolve pass
           else fail_promise "missing sync-app-state auth payload"));

@@ -283,20 +283,37 @@ let sync_config_value config =
            | None -> Edn_util.nil );
        |])
 
-let add_runtime_auth key value fields =
-  match value with
-  | Some value when String.trim value <> "" ->
-      Vec.push_back fields (Edn_util.keyword key, Edn_util.string value)
-  | _ -> fields
-
 let runtime_auth_state config =
-  let fields =
-    Vec.empty
-    |> add_runtime_auth "auth/id-token" config.Cli_config.id_token
-    |> add_runtime_auth "auth/access-token" config.Cli_config.access_token
-    |> add_runtime_auth "auth/refresh-token" config.Cli_config.refresh_token
+  let nonblank = function
+    | Some value when String.trim value <> "" -> Some value
+    | _ -> None
   in
-  if Vec.is_empty fields then None else Some (Edn_util.map_t_vec fields)
+  let field key value =
+    ( Edn_util.keyword key,
+      match value with
+      | Some text -> Edn_util.string text
+      | None -> Edn_util.nil )
+  in
+  match
+    ( nonblank config.Cli_config.id_token,
+      nonblank config.access_token,
+      nonblank config.refresh_token )
+  with
+  | None, None, None -> None
+  | id_token, access_token, refresh_token ->
+      (* The worker merges state, so clear credentials absent from this session. *)
+      Some
+        (Edn_util.map_t_vec
+           (Vec.of_array
+              [|
+                field "auth/id-token" id_token;
+                field "auth/access-token" access_token;
+                field "auth/refresh-token" refresh_token;
+                field "auth/oauth-token-url"
+                  (Oauth_config.token_endpoint config);
+                field "auth/oauth-client-id"
+                  (Oauth_config.oauth_client_id config);
+              |]))
 
 let config_with_auth config (auth : Auth_state.auth_data) =
   {
