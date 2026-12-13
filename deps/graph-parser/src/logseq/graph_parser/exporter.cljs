@@ -1378,18 +1378,24 @@
                       (js/decodeURIComponent encoded)
                       (catch :default _ encoded)))))
 
-(defn- file-url->path
+(defn- resolve-file-url
   [file-url]
   (try
     (let [url (js/URL. file-url)
           host (.-host url)
           pathname (-> (.-pathname url)
                        decode-file-url-pathname
-                       (string/replace-first #"^//(?=/)" ""))]
-      (cond
-        (seq host) (str "//" host pathname)
-        (re-find #"^/[a-zA-Z]:" pathname) (subs pathname 1)
-        :else pathname))
+                       (string/replace-first #"^//(?=/)" ""))
+          path (cond
+                 (seq host) (str "//" host pathname)
+                 (re-find #"^/[a-zA-Z]:" pathname) (subs pathname 1)
+                 :else pathname)
+          ;; Use the checked path to generate a URL the desktop file handler can open.
+          encoded-path (-> (js/encodeURI pathname)
+                           (string/replace "?" "%3F")
+                           (string/replace "#" "%23"))]
+      {:path path
+       :link (str "file://" host encoded-path (.-search url) (.-hash url))})
     (catch :default _ nil)))
 
 (defn- walk-ast-blocks
@@ -1802,8 +1808,7 @@
                                    remote-url? {:path link-url
                                                 :link link-url
                                                 :base (path/filename (pdf-target-path link-url))}
-                                   file-url {:path (file-url->path file-url)
-                                             :link file-url}
+                                   file-url (resolve-file-url file-url)
                                    (windows-drive-path? path*) {:path path*
                                                                 :link (str "file://" path*)
                                                                 :base (path/filename path*)}

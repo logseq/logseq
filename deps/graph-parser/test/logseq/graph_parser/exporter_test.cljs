@@ -2,6 +2,7 @@
   (:require ["fs" :as fs]
             ["os" :as os]
             ["path" :as node-path]
+            ["url" :refer [fileURLToPath]]
             [cljs.test :refer [are deftest is testing]]
             [clojure.set :as set]
             [clojure.string :as string]
@@ -1958,6 +1959,8 @@ abc
           "Linked file PDF imports as an external Asset")
       (is (some? annotation)
           "Highlights missing color, page, and text still import")
+      (is (= external-pdf-path (fileURLToPath (:logseq.property.asset/external-url asset)))
+          "The saved URL resolves to the same PDF as the import link")
       (is (= "Sparse highlight" (:block/title annotation))
           "Annotation title comes from the markdown highlight when EDN text is missing")
       (is (= {:block/tags [:logseq.class/Pdf-annotation]
