@@ -1817,12 +1817,6 @@
      :path path
      :zotero-asset? zotero-asset?}))
 
-(defn- external-linked-pdf?
-  [asset-link-or-name path]
-  (or (external-pdf-url? asset-link-or-name)
-      (external-pdf-url? path)
-      (windows-drive-path? path)))
-
 (defn- put-linked-pdf-asset!
   [assets asset-link-or-name path asset-path stat]
   (swap! assets assoc asset-link-or-name
@@ -1836,28 +1830,20 @@
           :external-file-name asset-path}))
 
 (defn- <ensure-asset-data!
-  [assets asset-link-or-name path asset-path <get-file-stat]
+  [assets asset-link-or-name path asset-path <get-linked-file-stat]
   (when (and asset-link-or-name
              (not (get @assets asset-link-or-name))
              (pdf-file? path))
-    (let [external? (external-linked-pdf? asset-link-or-name path)
-          remote? (or (remote-http-url? asset-link-or-name)
-                      (remote-http-url? path))]
-      (cond
-        remote?
-        (do (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)
-            (p/resolved nil))
-
-        (fn? <get-file-stat)
-        (-> (p/let [stat (<get-file-stat path)]
-              (put-linked-pdf-asset! assets asset-link-or-name path asset-path stat))
-            (p/catch (fn [_]
-                       (when external?
-                         (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)))))
-
-        external?
-        (do (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)
-            (p/resolved nil))))))
+    (if (or (remote-http-url? asset-link-or-name) (remote-http-url? path))
+      (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)
+      ;; Relative links must have been found and copied with the source graph's assets.
+      (p/let [stat (when (and (fn? <get-linked-file-stat)
+                             (or (node-path/isAbsolute path) (windows-drive-path? path)))
+                     (-> (p/do! (<get-linked-file-stat path))
+                         (p/catch (constantly nil))))]
+        ;; Zotero links resolve through Zotero's storage settings on each device.
+        (when (or stat asset-path)
+          (put-linked-pdf-asset! assets asset-link-or-name path asset-path stat))))))
 
 (defn- build-asset-tx
   [asset-data asset-name asset-link-or-name asset-link pdf-annotation-pages opts assets zotero-asset?]
@@ -1890,7 +1876,7 @@
 
 (defn- <handle-assets-in-block
   "If a block contains assets, creates them as #Asset nodes in the Asset page and references them in the block."
-  [block {:keys [asset-links zotero-imported-files zotero-linked-files]} {:keys [assets ignored-assets pdf-annotation-pages]} {:keys [notify-user <get-file-stat user-config] :as opts}]
+  [block {:keys [asset-links zotero-imported-files zotero-linked-files]} {:keys [assets ignored-assets pdf-annotation-pages]} {:keys [notify-user <get-file-stat <get-linked-file-stat user-config] :as opts}]
   (let [linked-files (when (seq zotero-linked-files) (atom zotero-linked-files))
         linked-base-dir (when linked-files
                           (get-in user-config [:zotero/settings-v2 "default" :zotero-linked-attachment-base-directory]))]
@@ -1899,7 +1885,8 @@
                                   (fn [asset-link]
                                     (p/let [{:keys [asset-link-or-name asset-name asset-path path zotero-asset?]}
                                             (resolve-asset-data asset-link user-config linked-files linked-base-dir zotero-imported-files)
-                                            _ (<ensure-asset-data! assets asset-link-or-name path asset-path <get-file-stat)
+                                            _ (<ensure-asset-data! assets asset-link-or-name path asset-path
+                                                                   (or <get-linked-file-stat <get-file-stat))
                                             asset-data (when asset-link-or-name (get @assets asset-link-or-name))]
                                       (if asset-data
                                         (cond
@@ -1942,7 +1929,7 @@
 
 (defn- asset-handle-opts
   [options]
-  (-> (select-keys options [:log-fn :notify-user :<get-file-stat])
+  (-> (select-keys options [:log-fn :notify-user :<get-file-stat :<get-linked-file-stat])
       (assoc :user-config (import-user-config options)
              :format (options-file-format options))))
 
@@ -3841,7 +3828,7 @@
        :user-options (merge {:remove-inline-tags? true :convert-all-tags? true} (:user-options options))
        :import-state (new-import-state)
        :macros (or (:macros options) (:macros config))}
-      (merge (select-keys options [:set-ui-state :<export-file :notify-user :<get-file-stat :on-tx-report
+      (merge (select-keys options [:set-ui-state :<export-file :notify-user :<get-file-stat :<get-linked-file-stat :on-tx-report
                                    :import-watchdog :log-fn :import-timeout-ms :import-heartbeat-ms
                                    :fail-fast? :rpath-key]))))
 
@@ -3930,7 +3917,7 @@
 (defn export-file-graph
   "Exports a file graph into a DB graph. Files is a seq of maps with :path.
   Options include :set-ui-state, :notify-user, :log-fn, :rpath-key, :<read-file,
-  :<get-file-stat, :default-config, :user-options, :<save-config-file,
+  :<get-file-stat, :<get-linked-file-stat, :default-config, :user-options, :<save-config-file,
   :<save-logseq-file, :<read-and-copy-asset, :import-timeout-ms,
   :import-heartbeat-ms, and :fail-fast? (default true). See export-doc-files
   for additional options."

@@ -1980,8 +1980,7 @@ abc
 
 (deftest-async import-external-pdf-annotations
   (p/loop [remaining-cases
-            [["file://D:\\assets\\LocalDoc.pdf" true]
-             ["https://example.com/LocalDoc.pdf" true]
+            [["https://example.com/LocalDoc.pdf" true]
              ["https://example.com/LocalDoc.pdf?token=sample#page=2" true]
              ["https://example.com/LocalDoc.pdf?token=sample#page=2" false]]]
     (when-let [[pdf-uri image-link?] (first remaining-cases)]
