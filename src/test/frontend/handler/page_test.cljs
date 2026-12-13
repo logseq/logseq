@@ -710,6 +710,39 @@
              @copied))
       (is (empty? @shown)))))
 
+(deftest copy-page-url-uses-desktop-url-for-local-graph-id-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly "00000000-b7a0-4824-9d31-60fdbf37d922")
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
+             @copied))
+      (is (not (string/includes? @copied "app.logseq.com")))
+      (is (empty? @shown)))))
+
+(deftest copy-page-url-uses-desktop-url-for-self-hosted-sync-graph-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly "remote-graph-uuid")
+                  config/get-custom-sync-server-url (constantly "https://sync.example.com")
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
+             @copied))
+      (is (not (string/includes? @copied "app.logseq.com")))
+      (is (empty? @shown)))))
+
 (deftest copy-page-url-warns-when-no-url-can-be-built-test
   (let [shown (atom [])]
     (with-redefs [graph-handler/current-graph-id (constantly nil)
