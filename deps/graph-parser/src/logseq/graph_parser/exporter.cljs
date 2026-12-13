@@ -1606,10 +1606,11 @@
           path))))
 
 (defn- update-asset-links-in-block-title [block-title link-text->uuid]
-  (reduce-kv (fn [title link-text uuid]
+  (reduce-kv (fn [title link-text asset-uuid]
                ;; Autolinks expose a bare URL as full_text, which can match part of another link.
-               (if (re-find #"^!?\[[^\]]*\]\(" link-text)
-                 (string/replace title link-text (page-ref/->page-ref uuid))
+               (if (or (string/starts-with? link-text "[")
+                       (string/starts-with? link-text "!["))
+                 (string/replace title link-text (page-ref/->page-ref asset-uuid))
                  title))
              block-title
              link-text->uuid))
