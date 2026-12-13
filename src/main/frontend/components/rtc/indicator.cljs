@@ -137,7 +137,8 @@
          (when (= repo (state/get-current-repo))
            (p/let [block (db-async/<get-block repo block-uuid {:children? false})]
              (when (and (= repo (state/get-current-repo))
-                        (= asset-type (:logseq.property.asset/type block)))
+                        (= asset-type (:logseq.property.asset/type block))
+                        (string/blank? (:logseq.property.asset/external-url block)))
                (editor/delete-block-aux! block))))))
       (p/catch
        (fn [error]
