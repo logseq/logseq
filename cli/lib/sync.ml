@@ -861,7 +861,6 @@ let execute_status mode config repo =
       Cli_effect.pure
         (Cli_result.error ~command:Command_id.Sync_status mode err)
   | Ok invoke_config ->
-      prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_status invoke_config ~repo >>= fun result ->
       Cli_effect.pure
         (Cli_result.ok ~command:Command_id.Sync_status mode (Raw result))
@@ -871,7 +870,6 @@ let execute_stop mode config repo =
   | Error err ->
       Cli_effect.pure (Cli_result.error ~command:Command_id.Sync_stop mode err)
   | Ok invoke_config ->
-      prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_stop invoke_config >>= fun result ->
       Cli_effect.pure
         (Cli_result.ok ~command:Command_id.Sync_stop mode

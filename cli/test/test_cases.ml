@@ -4045,6 +4045,29 @@ let () =
               ("unexpected sync ensure-keys method order: "
               ^ Vec.string_concat " -> " !method_names)));
 
+  test_promise "sync status leaves worker credentials untouched" (fun () ->
+      let root = temp_dir "logseq-cli-sync-status-" in
+      let auth_updated = ref false in
+      let server =
+        invoke_server (fun body ->
+            if Js.String.includes ~search:"thread-api/sync-app-state" body then
+              auth_updated := true;
+            "[\"^ \",\"~:ws-state\",\"~:open\"]")
+      in
+      with_server server (fun base_url ->
+          write_file (Node.Path.join [| root; "cli.edn" |])
+            "{:refresh-token \"session\"}\n";
+          let* result =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [| "--root-dir"; root; "--graph"; "alpha"; "sync"; "status" |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync status" result);
+          assert_true "sync status" (not !auth_updated)
+            "status must not overwrite refreshed tokens";
+          Js.Promise.resolve pass));
+
   test_promise "sync ensure-keys resolves auth file before uploading keys"
     (fun () ->
       let root = temp_dir "logseq-cli-sync-ensure-keys-auth-" in

@@ -242,14 +242,14 @@
 
 (defn- <reconnect!
   [repo client url]
-  (-> (p/let [token (<resolve-ws-token)]
-        ;; Sync may have stopped or restarted while OAuth was in flight.
-        (when (identical? client @worker-state/*db-sync-client)
-          (reset! worker-state/*db-sync-client (connect! repo client url token))))
-      (p/catch (fn [error]
-                 (when (identical? client @worker-state/*db-sync-client)
-                   (log/error :db-sync/ws-reconnect-failed {:repo repo :error error})
-                   (schedule-reconnect! repo client url :connect-failed))))))
+  (let [current? #(identical? client @worker-state/*db-sync-client)]
+    (-> (p/let [token (<resolve-ws-token current?)]
+          (when (current?)
+            (reset! worker-state/*db-sync-client (connect! repo client url token))))
+        (p/catch (fn [error]
+                   (when (current?)
+                     (log/error :db-sync/ws-reconnect-failed {:repo repo :error error})
+                     (schedule-reconnect! repo client url :connect-failed)))))))
 
 (defn- schedule-reconnect!
   [repo client url reason]
@@ -379,11 +379,16 @@
               :fail-fast-f fail-fast})))
     (close-stale-ws-loop updated ws url)))
 
-(defn stop!
+(defn- stop-current-client!
   []
   (when-let [client @worker-state/*db-sync-client]
     (stop-client! client)
-    (reset! worker-state/*db-sync-client nil))
+    (reset! worker-state/*db-sync-client nil)))
+
+(defn stop!
+  []
+  (reset! *start-inflight-target nil)
+  (stop-current-client!)
   (p/resolved nil))
 
 (declare list-remote-graphs!)
@@ -404,57 +409,59 @@
             (ensure-client-graph-uuid! repo remote-graph-id)
             remote-graph-id))))))
 
+(defn- <start-client!
+  [repo base current?]
+  (p/let [graph-id (<resolve-start-graph-id repo)
+          _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)
+          current @worker-state/*db-sync-client]
+    (when (current?)
+      (cond
+        (not (seq graph-id))
+        (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base})
+
+        (not (client-op-ready? repo))
+        (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base :reason :client-op-not-ready})
+
+        (active-client-for? current repo graph-id)
+        (do
+          (broadcast-rtc-state! current)
+          (sync-apply/enqueue-flush-pending! repo current)
+          nil)
+
+        :else
+        (do
+          (stop-current-client!)
+          (ensure-client-graph-uuid! repo graph-id)
+          (p/let [token (<resolve-ws-token current?)]
+            (when (current?)
+              (let [client (assoc (ensure-client-state! repo) :graph-id graph-id)
+                    url (sync-transport/format-ws-url base graph-id)]
+                (reset! worker-state/*db-sync-client (connect! repo client url token))
+                nil))))))))
+
 (defn start!
   [repo]
   (let [base (ws-base-url)
         graph-id (sync-util/get-graph-id repo)
-        start-target [repo graph-id]
-        inflight-target @*start-inflight-target
-        current @worker-state/*db-sync-client]
-    (if-not (and (string? base) (seq base))
+        target [repo graph-id base (worker-state/auth-credentials)]
+        current? #(identical? target @*start-inflight-target)]
+    (cond
+      (not (and (string? base) (seq base)))
       (do
         (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base})
         (p/resolved nil))
-      (p/let [graph-id (<resolve-start-graph-id repo)
-              _ (sync-assets/resume-pending-snapshot-assets! repo graph-id)]
-        (cond
-          (not (seq graph-id))
-          (do
-            (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base})
-            (p/resolved nil))
 
-          (not (client-op-ready? repo))
-          (do
-            (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base :reason :client-op-not-ready})
-            (p/resolved nil))
+      (= target @*start-inflight-target)
+      (p/resolved nil)
 
-          (= start-target inflight-target)
-          (p/resolved nil)
-
-          (active-client-for? current repo graph-id)
-          (do
-            (broadcast-rtc-state! current)
-            (sync-apply/enqueue-flush-pending! repo current)
-            (p/resolved nil))
-
-          :else
-          (do
-            (reset! *start-inflight-target start-target)
-            (->
-             (p/do!
-              (stop!)
-              (p/let [client (ensure-client-state! repo)
-                      url (sync-transport/format-ws-url base graph-id)
-                      _ (ensure-client-graph-uuid! repo graph-id)
-                      connected (assoc client :graph-id graph-id)
-                      token (<resolve-ws-token)
-                      connected (connect! repo connected url token)]
-                (reset! worker-state/*db-sync-client connected)
-                nil))
-             (p/finally
-               (fn []
-                 (when (= start-target @*start-inflight-target)
-                   (reset! *start-inflight-target nil)))))))))))
+      :else
+      (do
+        ;; Equal targets deduplicate concurrent starts. A restart gets a distinct identity.
+        (reset! *start-inflight-target target)
+        (-> (<start-client! repo base current?)
+            (p/finally (fn []
+                         (when (current?)
+                           (reset! *start-inflight-target nil)))))))))
 
 (defn enqueue-local-tx!
   [repo tx-report]

@@ -51,7 +51,7 @@
                                client-op/get-graph-uuid (fn [_repo] graph-id)
                                client-op/update-graph-uuid (fn [_repo _graph-id] nil)
                                sync-util/get-graph-id (fn [_repo] graph-id)
-                               sync/<resolve-ws-token (fn [] (p/resolved "token"))
+                               sync/<resolve-ws-token (fn [_current?] (p/resolved "token"))
                                shared-service/broadcast-to-clients! (fn [& _] nil)]
                  (sync/start! repo))
                (p/then
