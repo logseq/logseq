@@ -83,12 +83,17 @@ prototype passed 38. The current tests use the production worker directly.
 * [Replay](../../db-worker/lib/sync_replay.ml) checks every title in a plain
   edit against one live snapshot before committing. It ignores old timestamps.
   Rich edits retain the worker's semantic operations and temporary connection.
-  A missing durable record cannot be replaced by a stale inline copy.
+  The session stack stores a transaction ID, policy and cursor positions.
+  Missing durable records, partial block selections and missing placement
+  targets stop the command before commit.
   An action above the upload datom cap on a split graph is refused.
 * [Dependencies](../../db-worker/lib/sync_apply.ml) use UUIDs, fields,
   placement, lifetime, references and property identifiers. A definition
   can be recreated with the same UUID. Invalidation persists across a write
   followed by a restoration, even when the current value looks unchanged.
+  A peer write also protects the ancestor chain on the display and the
+  confirmed graph. This prevents a second undo from erasing an edited
+  descendant after the first undo was blocked or already queued offline.
   Acknowledged parent and fragment IDs distinguish own echoes from peer
   writes. Recovered journal rows participate before the processed cursor moves.
 * [Client storage](../../db-worker/lib/sync_client_op.ml) links a transaction
@@ -126,8 +131,9 @@ cursor, then reopen both SQLite stores and redeliver the journal.
   The receipt lemmas assume an acknowledged prefix and an accurate
   conflict predicate on the remaining items.
 * [Veil](veil/UndoRedo.lean) explores a queued compensation (54 states),
-  structural dependencies (21), identity and schema (48), and fragmented
-  receipt recovery (42). These finite instances assume ordered delivery
+  structural dependencies (21), identity and schema (48), fragmented
+  receipt recovery (42), and undo of separately inserted parent and child
+  blocks (12). These finite instances assume ordered delivery
   of a complete prefix and atomic individual checkpoints.
 * The proofs model the policy. They do not verify OCaml, SQLite, the
   server or completeness of dependency extraction. Coverage includes

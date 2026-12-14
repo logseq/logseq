@@ -2397,7 +2397,7 @@ let normalized_local_tx_data (tx_report : tx_report) =
    can remove a subtree. Placement is one field across all three attributes. *)
 type history_scope = Watch | Incoming | Upload of string option
 
-let history_keys db scope items =
+let history_keys ?confirmed db scope items =
   let local = scope <> Incoming in
   let watch = scope = Watch in
   let relocatable = match scope with
@@ -2406,6 +2406,32 @@ let history_keys db scope items =
   let temp_id_uuid = tx_temp_id_uuid items in
   let keys = Hashtbl.create 16 in
   let add kind id = Hashtbl.replace keys (kind ^ id) () in
+  (* An ancestor may have been inserted in a different command. Undoing
+     it can cascade through an edited descendant, even if an offline
+     delete already hid the whole path from the display. *)
+  let protect_path graph =
+    let seen = Hashtbl.create 16 in
+    let rec visit e =
+      if not (Hashtbl.mem seen e) then begin
+        Hashtbl.add seen e ();
+        Option.iter (fun parent ->
+            Option.iter (add "object:") (Db_sync_order.block_uuid_of graph parent);
+            visit parent) (Db_sync_order.parent_eid graph e)
+      end in
+    fun uuid -> Option.iter visit (Datascript.entid graph "block/uuid" (Uuid uuid)) in
+  let reference =
+    if local then add "alive:"
+    else
+      let display_path = protect_path db in
+      let confirmed_path = Option.map protect_path confirmed in
+      let visited = Hashtbl.create 16 in
+      fun uuid ->
+        if not (Hashtbl.mem visited uuid) then begin
+          Hashtbl.add visited uuid ();
+          add "object:" uuid;
+          display_path uuid;
+          Option.iter (fun protect -> protect uuid) confirmed_path
+        end in
   let schema ident =
     let known = Hashtbl.mem keys ("schema:" ^ ident) in
     add "schema:" ident;
@@ -2417,7 +2443,6 @@ let history_keys db scope items =
   let visit item =
     let attr = tx_item_attr item in
     let subject = tx_item_entity item in
-    let reference = if local then add "alive:" else add "object:" in
     if watch || not local then begin
       List.iter reference (tx_item_ref_block_uuids item);
       List.iter reference (tx_item_ref_value_uuids db item)
@@ -2451,6 +2476,17 @@ let history_keys db scope items =
   in
   List.iter visit items;
   Hashtbl.fold (fun key () acc -> key :: acc) keys []
+
+(* A sibling used as a move target need not appear in any datom.
+   It must still occupy the placement observed by the command. *)
+let history_anchors db entries =
+  List.fold_left (fun keys entry ->
+      match Outliner_op.op_of_entry entry with
+      | Some (("move-blocks" | "insert-blocks" | "apply-template"), [_; target; _]) ->
+          (match tx_item_block_uuid db target with
+           | Some id -> ("alive:" ^ id) :: ("field:" ^ id ^ ":placement") :: keys
+           | None -> keys)
+      | _ -> keys) [] entries
 
 let rec enqueue_local_tx_aux ~after_commit repo (tx_report : tx_report) : string option =
   let normalized, reversed_datoms = normalized_local_tx_data tx_report in
@@ -2518,7 +2554,8 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
       Sync_client_op.invalidate_local_history repo (history_keys tx_report.db_before Incoming normalized);
     if Option.is_some source || user_action then
       Sync_client_op.record_history repo ~tx_id ~source
-        (history_keys tx_report.db_before Watch (List.rev_append normalized reversed));
+        (List.rev_append (history_anchors tx_report.db_before (List.rev_append forward_ops inverse_ops))
+           (history_keys tx_report.db_before Watch (List.rev_append normalized reversed)));
     after_commit (fun () ->
         (match !Sync_deps.gen_undo_ops with
          | Some f -> f repo tx_report tx_id

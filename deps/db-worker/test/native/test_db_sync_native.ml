@@ -5365,8 +5365,7 @@ let test_enqueue_local_tx_keeps_mixed_semantic_forward_outliner_ops () =
              | _ -> false)))
 
 (* cljs apply-history-action-undo-delete-blocks-noops-when-target-missing-test *)
-let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ()
-    =
+let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -5386,11 +5385,14 @@ let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ()
                       [ kw "delete-blocks"
                       ; Wire.Array
                           [ Wire.Array
-                              [ block_uuid_lookup (Wire.Uuid missing_uuid) ]
+                              ((if mixed then [block_uuid_lookup child_uuid] else [])
+                               @ [block_uuid_lookup (Wire.Uuid missing_uuid)])
                           ; wire_map [] ] ] ]
                 tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id true [] in
           check "no phantom compensation" (Wire.get "applied?" r = Some (Wire.Bool false));
+          check "no partial commit" (Sync_apply.pending_txs test_repo () |> List.for_all
+            (fun (entry : Sync_client_op.local_tx_entry) -> entry.tx_id = tx_id));
           check "child exists"
             (ent_by_block_uuid (Datascript.db conn)
                (wire_uuid_str child_uuid)
@@ -6387,12 +6389,12 @@ let wire_gen_undo_ops () : unit =
   Sync_deps.gen_undo_ops :=
     Some
       (fun repo (r : Datascript.tx_report) tx_id ->
-        Undo_redo.gen_undo_ops repo ~tx_data:r.tx_data
+        Undo_redo.gen_undo_ops repo
           ~tx_meta:
             (List.map
                (fun (a, v) -> (a, Ds_wire.transit_of_value v))
                r.tx_meta)
-          ~db_before:r.db_before ~db_after:r.db_after ~tx_id
+          ~tx_id
           ~apply_history:(fun repo tx_id_opt undo pairs ->
             let tx_meta =
               List.filter_map
@@ -9195,8 +9197,9 @@ let test_paste_rebases_twice_before_send ~committed_title () =
           Alcotest.(check (option string)) "first preparation chooses the nearest surviving parent"
             (Some (uuid parent)) (prepared_parent ());
           check "history still uses the resolved transaction"
-            (Option.bind (Sync_client_op.history_action_ops_by_tx_id test_repo pending.tx_id)
-               (List.assoc_opt "db-sync/forward-outliner-ops") = Some Wire.Nil);
+            (match Sync_client_op.get_local_tx_entry test_repo pending.tx_id with
+             | Some entry -> entry.forward_outliner_ops = []
+             | None -> false);
           pull_journal client (started + 2) [ delete (started + 2) (uuid parent) ];
           await_task !(client.send_queue);
           Alcotest.(check (option string)) "second preparation chooses the surviving grandparent"
@@ -20299,7 +20302,9 @@ let () =
         ; Alcotest.test_case
             "apply-history-action-undo-delete-blocks-noops-when-target-missing"
             `Quick
-            test_apply_history_action_undo_delete_blocks_noops_when_target_missing
+            (test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed:false)
+        ; Alcotest.test_case "history-delete-rejects-partially-missing-batch" `Quick
+            (test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed:true)
         ; Alcotest.test_case "enqueue-local-tx-persists-semantic-undo-ops"
             `Quick test_enqueue_local_tx_persists_semantic_undo_ops
         ; Alcotest.test_case

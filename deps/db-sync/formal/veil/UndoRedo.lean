@@ -366,3 +366,75 @@ def schedule (steps : List Label) :=
   (fun s => s.sentTail && s.title == 0)
 
 end HistoryReceipt
+
+/- Two insertions in separate commands. The child can already be hidden
+   on the display when the journal reports a write to it. The confirmed
+   parent path still exists. Flush requires the current prefix. -/
+veil module NestedUndo
+
+immutable individual checkAncestors : Bool
+individual childUndo : Bool
+individual parentUndo : Bool
+individual peerEdited : Bool
+individual observed : Bool
+individual parentLive : Bool
+individual childLive : Bool
+
+after_init {
+  childUndo := false
+  parentUndo := false
+  peerEdited := false
+  observed := false
+  parentLive := true
+  childLive := true
+}
+
+action undoChild {
+  require !childUndo
+  childUndo := true
+}
+
+action undoParent {
+  require childUndo && !parentUndo
+  parentUndo := true
+}
+
+action edit {
+  require childLive && !peerEdited
+  peerEdited := true
+}
+
+action pull {
+  require peerEdited && !observed
+  observed := true
+}
+
+action flush {
+  require childUndo && peerEdited = observed
+  if !observed then
+    childLive := false
+  if parentUndo && (!observed || !checkAncestors) then
+    parentLive := false
+    childLive := false
+}
+
+safety [edited_descendant_survives] peerEdited → childLive && parentLive
+safety [attached] childLive → parentLive
+#gen_spec
+#model_check interpreted {} { checkAncestors := true } (sequential := true)
+
+def runTrace (guarded : Bool) (steps : List Label) :=
+  let options : Theory := { checkAncestors := guarded }
+  let system := enumerableTransitionSystem options
+  system.initStates.head?.bind fun start =>
+    steps.foldlM (m := Option) (fun current step =>
+      ((system.tr options current).successes.find? (fun edge => decide (edge.1 = step))).map Prod.snd) start
+
+#guard (runTrace false [.edit, .pull, .undoChild, .undoParent, .flush]).any
+  (fun s => !s.childLive && s.peerEdited)
+#guard (runTrace true [.undoChild, .undoParent, .edit, .pull, .flush]).any
+  (fun s => s.childLive && s.parentLive)
+#guard (runTrace true [.undoChild, .undoParent, .flush]).any
+  (fun s => !s.childLive && !s.parentLive)
+
+end NestedUndo
