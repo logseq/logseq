@@ -368,7 +368,11 @@ let install_editor_scroller () =
                     (fun row -> row.Ui_services.attr "data-projection-key") in
                   if element.attr "data-blockid" = Some uuid && same_scope
                     && row_key = Some key && element.connected () then
-                    element.scroll_into_view_nearest ()) (Ui_services.dom_query_all ".ls-block")
+                    let endpoint =
+                      if S.is_selected uuid then
+                        Option.value (element.query ".block-control-wrap") ~default:element
+                      else element in
+                    endpoint.scroll_into_view_nearest ()) (Ui_services.dom_query_all ".ls-block")
             | Some _ ->
                 Option.iter (fun cancel -> cancel ()) !(state.cancel_navigation);
                 ignore (state.request_scroll ~key);
