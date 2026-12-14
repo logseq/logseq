@@ -330,19 +330,32 @@ let update_properties_in_ents (db : db) (ents : (attr * value) list list)
           (Ldb.ent_of_ref db (Ident ident)))
       Db_class.page_classes
   in
+  let property_maps : (attr, value option) Hashtbl.t = Hashtbl.create 7 in
+  let cached_property_map ident =
+    match Hashtbl.find_opt property_maps ident with
+    | Some result -> result
+    | None ->
+        let result =
+          match Ldb.ent_of_ref db (Ident ident) with
+          | Some property -> Some (property_entity_to_map property)
+          | None -> None
+        in
+        Hashtbl.replace property_maps ident result;
+        result
+  in
   List.map
     (fun ent ->
-      let props, m =
+      let props, m_rev =
         List.fold_left
-          (fun (props, m) (k, v) ->
+          (fun (props, m_rev) (k, v) ->
             if Db_property.property k && not (List.mem k exceptions) then
-              match Ldb.ent_of_ref db (Ident k) with
-              | Some property ->
-                  (Vector [ property_entity_to_map property; v ] :: props, m)
-              | None -> (props, m @ [ (k, v) ])
+              match cached_property_map k with
+              | Some property_map ->
+                  (Vector [ property_map; v ] :: props, m_rev)
+              | None -> (props, (k, v) :: m_rev)
             else if k = "block/tags" then
-              match Ldb.ent_of_ref db (Ident "block/tags") with
-              | Some property ->
+              match cached_property_map "block/tags" with
+              | Some property_map ->
                   let opts =
                     Map
                       ( List.filter_map
@@ -355,20 +368,128 @@ let update_properties_in_ents (db : db) (ents : (attr * value) list list)
                           ; ( kw "all-page-class-ids"
                             , Set (List.map (fun id -> Int64 (Int64.of_int id)) all_page_class_ids) ) ] )
                   in
-                  ( props
-                  , m
-                    @ [ ( "block/tags"
-                        , Vector [ property_entity_to_map property; v; opts ] ) ] )
-              | None -> (props, m @ [ (k, v) ])
-            else (props, m @ [ (k, v) ]))
+                  (props, ("block/tags", Vector [ property_map; v; opts ]) :: m_rev)
+              | None -> (props, (k, v) :: m_rev)
+            else (props, (k, v) :: m_rev))
           ([], []) ent
       in
+      let m = List.rev m_rev in
       if props = [] then m
       else m @ [ ("block/properties", Vector (List.rev props)) ])
     ents
 
 (* malli-schema/datoms->entity-maps *)
 type ent_map = (attr * value) list
+
+type attr_value_acc =
+  | Attr_empty
+  | Attr_single of value
+  | Attr_collect of value list * int * (int, value list) Hashtbl.t option
+
+let value_seen_add seen v =
+  let hash = Hashtbl.hash v in
+  let bucket = Option.value ~default:[] (Hashtbl.find_opt seen hash) in
+  if List.exists (fun x -> x = v) bucket then false
+  else begin
+    Hashtbl.replace seen hash (v :: bucket);
+    true
+  end
+
+let attr_collect_hash_threshold = 8
+
+let attr_collect_add (values_rev, count, seen) v =
+  match seen with
+  | Some seen ->
+      if value_seen_add seen v then (v :: values_rev, count + 1, Some seen)
+      else (values_rev, count, Some seen)
+  | None ->
+      if List.exists (fun x -> x = v) values_rev then (values_rev, count, None)
+      else
+        let values_rev = v :: values_rev in
+        let count = count + 1 in
+        if count < attr_collect_hash_threshold then (values_rev, count, None)
+        else
+          let seen = Hashtbl.create (count * 2) in
+          List.iter (fun item -> ignore (value_seen_add seen item)) values_rev;
+          (values_rev, count, Some seen)
+
+let attr_collect_start xs =
+  let values_rev, count, seen =
+    List.fold_left attr_collect_add ([], 0, None) xs
+  in
+  Attr_collect (values_rev, count, seen)
+
+let attr_value_add is_card_many acc v =
+  match is_card_many, acc with
+  | true, Attr_empty -> attr_collect_start [ v ]
+  | false, Attr_empty -> Attr_single v
+  | true, Attr_collect (values_rev, count, seen) ->
+      let values_rev, count, seen = attr_collect_add (values_rev, count, seen) v in
+      Attr_collect (values_rev, count, seen)
+  | true, Attr_single _ -> failwith "conjoin on non-collection"
+  | false, Attr_single existing when existing = Nil || existing = Bool false ->
+      Attr_single v
+  | false, Attr_single existing -> attr_collect_start [ existing; v ]
+  | false, Attr_collect (values_rev, count, seen) ->
+      let values_rev, count, seen = attr_collect_add (values_rev, count, seen) v in
+      Attr_collect (values_rev, count, seen)
+
+let attr_value_final = function
+  | Attr_empty -> Nil
+  | Attr_single v -> v
+  | Attr_collect (values_rev, _, _) -> Set (List.rev values_rev)
+
+exception Unordered_datoms
+
+let entity_maps_in_order (datoms : datom list) : (entity_id * ent_map) list option =
+  try
+    let entities_rev = ref [] in
+    let attrs_rev = ref [] in
+    let current_entity = ref None in
+    let current_attr = ref None in
+    let current_value = ref Attr_empty in
+    let flush_attr () =
+      match !current_attr with
+      | None -> ()
+      | Some a ->
+          attrs_rev := (a, attr_value_final !current_value) :: !attrs_rev;
+          current_attr := None;
+          current_value := Attr_empty
+    in
+    let flush_entity () =
+      flush_attr ();
+      match !current_entity with
+      | None -> ()
+      | Some e ->
+          entities_rev := (e, List.rev !attrs_rev) :: !entities_rev;
+          attrs_rev := [];
+          current_entity := None
+    in
+    List.iter
+      (fun (d : datom) ->
+        (match !current_entity with
+         | Some e when e <> d.e ->
+             if d.e < e then raise Unordered_datoms else flush_entity ()
+         | _ -> ());
+        (match !current_entity with
+         | None -> current_entity := Some d.e
+         | Some _ -> ());
+        (match !current_attr with
+         | Some a when a = d.a -> ()
+         | Some a when String.compare a d.a > 0 -> raise Unordered_datoms
+         | _ ->
+             flush_attr ();
+             current_attr := Some d.a;
+             current_value := Attr_empty);
+        let v = match d.v with Ref n -> Int64 (Int64.of_int n) | v -> v in
+        current_value :=
+          attr_value_add
+            (List.mem d.a Db_schema.card_many_attributes)
+            !current_value v)
+      datoms;
+    flush_entity ();
+    Some (List.rev !entities_rev)
+  with Unordered_datoms -> None
 
 let datoms_to_entity_maps ?(entity_fn : (attr -> ent_map option) option)
     (datoms : datom list) : (entity_id * ent_map) list =
@@ -386,49 +507,57 @@ let datoms_to_entity_maps ?(entity_fn : (attr -> ent_map option) option)
         else begin Hashtbl.add seen key (); true end)
       datoms
   in
-  let tbl : (entity_id, ent_map) Hashtbl.t = Hashtbl.create 256 in
-  let order = ref [] in
-  List.iter
-    (fun (d : datom) ->
-      (* cljs datom :v is the raw eid for ref attrs; OCaml keeps Ref. *)
-      let v = match d.v with Ref n -> Int64 (Int64.of_int n) | v -> v in
-      let m = try Hashtbl.find tbl d.e with Not_found -> [] in
-      if m = [] then order := d.e :: !order;
-      (* cljs builds sets via (fnil conj #{})/#{existing v} — conj dedups
-         and a falsy existing value (nil/false) takes the plain assoc path
-         instead of collecting *)
-      let conj_set xs v =
-        if List.exists (fun x -> x = v) xs then xs else xs @ [ v ]
-      in
-      let m' =
-        if List.mem d.a Db_schema.card_many_attributes then
-          let cur =
+  let unordered_entity_maps () =
+    let tbl : (entity_id, ent_map) Hashtbl.t = Hashtbl.create 256 in
+    let order = ref [] in
+    List.iter
+      (fun (d : datom) ->
+        (* cljs datom :v is the raw eid for ref attrs; OCaml keeps Ref. *)
+        let v = match d.v with Ref n -> Int64 (Int64.of_int n) | v -> v in
+        let m = try Hashtbl.find tbl d.e with Not_found -> [] in
+        if m = [] then order := d.e :: !order;
+        (* cljs builds sets via (fnil conj #{})/#{existing v} — conj dedups
+           and a falsy existing value (nil/false) takes the plain assoc path
+           instead of collecting *)
+        let conj_set xs v =
+          if List.exists (fun x -> x = v) xs then xs else xs @ [ v ]
+        in
+        let m' =
+          if List.mem d.a Db_schema.card_many_attributes then
+            let cur =
+              match mget d.a m with
+              | Some (Set xs) -> xs
+              | Some _ ->
+                  (* cljs (conj non-collection v) — unreachable: card-many attrs
+                     are only ever built through this branch *)
+                  failwith "conjoin on non-collection"
+              | None -> []
+            in
+            List.remove_assoc d.a m @ [ (d.a, Set (conj_set cur v)) ]
+          else
             match mget d.a m with
-            | Some (Set xs) -> xs
-            | Some _ ->
-                (* cljs (conj non-collection v) — unreachable: card-many attrs
-                   are only ever built through this branch *)
-                failwith "conjoin on non-collection"
-            | None -> []
-          in
-          List.remove_assoc d.a m @ [ (d.a, Set (conj_set cur v)) ]
-        else
-          match mget d.a m with
-          | Some (Set xs) ->
-              List.remove_assoc d.a m @ [ (d.a, Set (conj_set xs v)) ]
-          | Some existing -> (
-              (* cljs (if-let ...) is falsy on nil/false *)
-              match existing with
-              | Nil | Bool false ->
-                  List.remove_assoc d.a m @ [ (d.a, v) ]
-              | _ ->
-                  (* cljs #{existing-val v} — set literal dedups *)
-                  List.remove_assoc d.a m
-                  @ [ (d.a, Set (conj_set [ existing ] v)) ])
-          | None -> m @ [ (d.a, v) ]
-      in
-      Hashtbl.replace tbl d.e m')
-    datoms;
+            | Some (Set xs) ->
+                List.remove_assoc d.a m @ [ (d.a, Set (conj_set xs v)) ]
+            | Some existing -> (
+                (* cljs (if-let ...) is falsy on nil/false *)
+                match existing with
+                | Nil | Bool false ->
+                    List.remove_assoc d.a m @ [ (d.a, v) ]
+                | _ ->
+                    (* cljs #{existing-val v} — set literal dedups *)
+                    List.remove_assoc d.a m
+                    @ [ (d.a, Set (conj_set [ existing ] v)) ])
+            | None -> m @ [ (d.a, v) ]
+        in
+        Hashtbl.replace tbl d.e m')
+      datoms;
+    List.rev_map (fun eid -> (eid, Hashtbl.find tbl eid)) !order
+  in
+  let base_maps =
+    match entity_maps_in_order datoms with
+    | Some maps -> maps
+    | None -> unordered_entity_maps ()
+  in
   let entity_fn' =
     match entity_fn with
     | Some f -> f
@@ -436,20 +565,19 @@ let datoms_to_entity_maps ?(entity_fn : (attr -> ent_map option) option)
         (* cljs (into {} (map (juxt :db/ident identity) (vals ent-maps))) —
            ident -> ent-map index built once, then O(1) lookups *)
         let ident_tbl : (attr, ent_map) Hashtbl.t =
-          Hashtbl.create (Hashtbl.length tbl)
+          Hashtbl.create (List.length base_maps)
         in
-        Hashtbl.iter
-          (fun _eid (m : ent_map) ->
+        List.iter
+          (fun (_eid, m) ->
             match mget "db/ident" m with
             | Some (Keyword ident) -> Hashtbl.replace ident_tbl ident m
             | _ -> ())
-          tbl;
+          base_maps;
         fun (k : attr) -> Hashtbl.find_opt ident_tbl k
   in
   (* post-pass: :many properties with a single value get wrapped in a set *)
-  List.rev_map
-    (fun eid ->
-      let m = Hashtbl.find tbl eid in
+  List.map
+    (fun (eid, m) ->
       let m' =
         List.map
           (fun (k, v) ->
@@ -468,7 +596,7 @@ let datoms_to_entity_maps ?(entity_fn : (attr -> ent_map option) option)
           m
       in
       (eid, m'))
-    !order
+    base_maps
 
 (* malli-schema/datoms->entities *)
 let datoms_to_entities ?entity_fn (datoms : datom list) : ent_map list =
