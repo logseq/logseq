@@ -692,11 +692,37 @@ let refresh_all_now () =
   Runtime.flush_now ();
   Js.Promise.resolve ()
 
+(* immediate targeted rebuild for commit paths. Empty affected keys mean
+   the transaction did not describe its impact, so keep the full refresh. *)
+let refresh_affected_now affected =
+  if affected = [] then refresh_all_now ()
+  else begin
+    ensure_primed_repo ();
+    Hashtbl.filter_map_inplace (fun key snapshot ->
+        if area_hit affected key snapshot.data then None else Some snapshot)
+      primed;
+    let targets =
+      Hashtbl.fold (fun key a acc ->
+          if area_hit affected key (Runtime.signal_get a.a_state) then a :: acc
+          else acc)
+        areas []
+    in
+    let* _ =
+      List.map (fun a -> guarded a.a_fetch) targets
+      |> Array.of_list
+      |> Js.Promise.all
+    in
+    Runtime.flush_now ();
+    Js.Promise.resolve ()
+  end
+
 (* sdk apply_ops awaits this before resolving — avoids a
    properties->sdk dependency cycle *)
 let () =
   Runtime.hooks.refresh_property_areas <-
-    (fun () -> Subs_state.task_of_promise (refresh_all_now ()))
+    (fun () -> Subs_state.task_of_promise (refresh_all_now ()));
+  Runtime.hooks.refresh_property_areas_affected <-
+    (fun affected -> Subs_state.task_of_promise (refresh_affected_now affected))
 
 (* Immediate refresh for flows that must render before the next user
    action (e.g. a pending inline editor must mount before the user can
