@@ -308,6 +308,14 @@ jobs:
         with:
           cli: '1.12.4.1618'
 
+      - name: Cache Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-rlui-maven-v1-clojure-1.12.4.1618-${{ hashFiles('deps/db-sync/deps.edn', 'deps/db-sync/bb.edn') }}
+          restore-keys: |
+            ${{ runner.os }}-build-maven-v1-
+
       - name: Build the local db-sync server
         working-directory: deps/db-sync
         run: |
