@@ -194,11 +194,13 @@
  ;; :mobile
  ;; {:gestures/disabled-in-block-with-tags ["kanban"]}
 
- ;; Extra CodeMirror options
- ;; See https://codemirror.net/5/doc/manual.html#config for possible options
+ ;; Extra CodeMirror options.
+ ;; LUI's CodeMirror 6 editor supports the boolean keys :lineWrapping,
+ ;; :lineNumbers, :readOnly, :autoCloseBrackets, :matchBrackets and
+ ;; :styleActiveLine, plus numeric :tabSize and :indentUnit.
  ;; Example usage:
  ;; :editor/extra-codemirror-options
- ;; {:lineWrapping  false  ; Default value: false
+ ;; {:lineWrapping  true   ; Default value: true
  ;;  :lineNumbers   true   ; Default value: true
  ;;  :readOnly      false} ; Default value: false
 

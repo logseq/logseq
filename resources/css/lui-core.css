@@ -2021,6 +2021,16 @@ a.page-title {
 
 /* fenced code block (CodeMirror) */
 
+.ui-fenced-code-editor,
+.ls-code-editor-wrap,
+.code-editor {
+  min-width: 0;
+}
+
+.code-editor {
+  contain: inline-size;
+}
+
 .ls-code-editor-wrap {
   position: relative;
   width: 100%;
@@ -2074,6 +2084,7 @@ a.page-title {
   height: auto;
   max-height: 1024px;
   width: 100%;
+  min-width: 0;
   font-family: 'Fira Code', Monaco, Menlo, Consolas, 'COURIER NEW', monospace;
   border-radius: 2px;
   line-height: 1.45em;
@@ -2092,12 +2103,30 @@ a.page-title {
 }
 
 .CodeMirror pre.CodeMirror-line,
+.CodeMirror .cm-line,
+.CodeMirror .cm-scroller,
+.CodeMirror .cm-content,
 .CodeMirror-scroll,
 .CodeMirror-sizer,
 .CodeMirror-gutter,
+.CodeMirror .cm-gutter,
 .CodeMirror-gutters,
-.CodeMirror-linenumber {
+.CodeMirror .cm-gutters,
+.CodeMirror-linenumber,
+.CodeMirror .cm-gutterElement {
   font-size: 14px;
+}
+
+.CodeMirror .cm-scroller {
+  font-family: inherit;
+  line-height: inherit;
+  max-height: 1024px;
+  min-width: 0;
+}
+
+.CodeMirror:not(.cm-focused) .cm-activeLine,
+.CodeMirror:not(.cm-focused) .cm-activeLineGutter {
+  background: unset !important;
 }
 
 .cp__right-sidebar-topbar {

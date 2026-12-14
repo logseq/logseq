@@ -2,7 +2,7 @@
 
    source-role "block": the web adapter builds
    textarea#edit-block-<uuid>[data-lang] inside the extension node and
-   mounts the vendored CodeMirror 5 on it (editor/code_mirror.ml owns the
+   mounts the lazy CodeMirror 6 editor on it (editor/code_mirror.ml owns the
    instance). The DOM contract the rest of the codebase relies on —
    .code-editor textarea, #edit-block-<uuid> lookups, .CodeMirror
    wrappers — is emitted by the adapter, so document scans and
@@ -55,8 +55,8 @@ let register registry =
 let string_of_wire = function StringValue s -> s | _ -> ""
 
 (* File-route editor surface. On the web this stays a plain textarea at
-   mount time; Code_mirror.attach_file_editor upgrades it to the vendored
-   CM5 file editor after the row is published. *)
+   mount time; Code_mirror.attach_file_editor upgrades it to the lazy
+   CodeMirror 6 file editor after the row is published. *)
 let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
     ?(id = "") ?(style_class = "") ?on_input ?on_commit:(_on_commit) () =
   ignore uuid;
