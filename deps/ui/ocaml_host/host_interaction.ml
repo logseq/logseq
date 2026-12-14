@@ -289,6 +289,7 @@ type viewport_markers = {
 }
 
 type geometry_nodes = {
+  frames : (int, Lui_protocol.event option) Hashtbl.t;
   mutable scrollables : Node_ids.t;
   mutable drag_candidates : Node_ids.t;
   mutable autofocus_fields : Node_ids.t;
@@ -296,7 +297,8 @@ type geometry_nodes = {
 }
 
 let geometry_nodes () =
-  { scrollables = Node_ids.empty
+  { frames = Hashtbl.create 8
+  ; scrollables = Node_ids.empty
   ; drag_candidates = Node_ids.empty
   ; autofocus_fields = Node_ids.empty
   ; viewport = { markers = Node_map.empty; in_order = Some [] } }
@@ -336,6 +338,9 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
         classify_autofocus id;
         classify_viewport id
     | DropNode _ | DetachSubtree _ -> structural := true
+    | SetProp (id, FrameEnabled, _) | RemoveProp (id, FrameEnabled) ->
+        if Lui_store.bool_prop store id "frame-enabled" then Hashtbl.replace nodes.frames id None
+        else Hashtbl.remove nodes.frames id
     | SetProp (id, (Overflow | RoleValue), _) | RemoveProp (id, (Overflow | RoleValue))
     | SetExtensionProp (id, ("overflow" | "role"), _)
     | RemoveExtensionProp (id, ("overflow" | "role")) -> classify_scroll id
@@ -354,6 +359,7 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
   if !structural then begin
     Node_ids.iter (fun id ->
       if not (Lui_store.mem store id) then dropped_scrollable id) nodes.scrollables;
+    Hashtbl.filter_map_inplace (fun id frame -> if Lui_store.mem store id then Some frame else None) nodes.frames;
     nodes.scrollables <- Node_ids.filter (Lui_store.mem store) nodes.scrollables;
     nodes.drag_candidates <- Node_ids.filter (Lui_store.mem store) nodes.drag_candidates;
     nodes.autofocus_fields <- Node_ids.filter (Lui_store.mem store) nodes.autofocus_fields;
@@ -361,6 +367,21 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
   end;
   if !structural || !order_changed || viewport_before != nodes.viewport.markers then
     nodes.viewport.in_order <- None
+
+(* The custom paint loop bypasses Lui_window.populate. Report the same
+   parent-relative logical frames, and dispatch only after enumeration. *)
+let frame_changes nodes ~store ~rect_of ~scale =
+  let changes = ref [] in
+  Hashtbl.filter_map_inplace (fun id previous ->
+    let r : Lui_scene.rect = rect_of id in
+    let parent = match Lui_store.parent store id with
+      | Some parent -> rect_of parent
+      | None -> Lui_scene.rect 0. 0. 0. 0. in
+    let frame = Lui_protocol.FrameChanged (id, (r.x -. parent.x) /. scale,
+      (r.y -. parent.y) /. scale, r.w /. scale, r.h /. scale) in
+    if previous <> Some frame then changes := frame :: !changes;
+    Some (Some frame)) nodes.frames;
+  List.rev !changes
 
 let shifted_box (box : Lui_scene.rect) (x,y) =
   if x=0. && y=0. then box else {box with x=box.x-.x; y=box.y-.y}
@@ -514,8 +535,11 @@ let viewport_events ?(pinned=fun _ -> false) viewport ~store ~rect_of ~height ~l
     | Pagination ->
       let bottom = r.y +. r.h in
       let previous = Option.value (Hashtbl.find_opt virt_end_fired id) ~default:(-1.) in
-      if bottom < edge && bottom > previous then begin
-        Hashtbl.replace virt_end_fired id bottom; emit "virt-end" id
+      (* A fast scroll can cross the next page boundary with its bottom
+         higher on screen. Only the content extent measures growth. *)
+      if bottom >= edge then Hashtbl.remove virt_end_fired id
+      else if r.h > previous then begin
+        Hashtbl.replace virt_end_fired id r.h; emit "virt-end" id
       end) ids
 
 let lazy_mount_groups store ids =

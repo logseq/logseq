@@ -23,7 +23,8 @@ let () =
 let () =
   let initial = Views_state.empty_vstate () in
   let no_matches = { initial with loading=false; data=Views_wire.VGrouped [] } in
-  let matches = { no_matches with items_count=2 } in
+  let matches = { no_matches with items_count=2;
+    data=Views_wire.VGrouped [{gv=Wire.Nil; grows=["first"; "second"]}] } in
   check "Reference sections are hidden until a nonempty result arrives"
     (not (Views_view.reference_section_visible initial)
      && not (Views_view.reference_section_visible no_matches));
@@ -11509,13 +11510,9 @@ let () =
                           index accent (mode = Ui_theme.Dark) scale
                       in
                       expect
-                        ("Button focus offset must use background: " ^ context)
-                        (has_outline 2.
-                           (Option.get (Theme_vars.color_of "background")));
-                      expect
-                        ("Button focus outer ring must use ring: " ^ context)
-                        (has_outline 4.
-                           (Option.get (Theme_vars.color_of "ring"))))
+                        ("Button focus must not add an offset or outer ring: " ^ context)
+                        (not (has_outline 2. (Option.get (Theme_vars.color_of "background"))
+                              || has_outline 4. (Option.get (Theme_vars.color_of "ring")))))
                     variants;
                   let field = find_identifier "calendar-date-input" in
                   let year = find_identifier "calendar-year" in

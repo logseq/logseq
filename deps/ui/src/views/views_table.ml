@@ -425,6 +425,65 @@ let page_title_cell anchor =
         ; Ui_components.Prop.text_overflow `ellipsis ]
         anchor ]
 
+let block_title_cell inst item (c : V.column) : t =
+  Lui_elements.scoped (fun context ->
+  let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+  let anchor (uuid, _) = Printf.sprintf "table-title-%d-%s" inst.V.id uuid in
+  let caption (_, blk) = Wr.prop_text (cell_value blk c) in
+  let uuid () = fst (Signal.get item) in
+  let hover on = Signal.set hovered on; Runtime.flush () in
+  let ghost icon_name title_ on_press =
+    Ui_components.icon_button ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref icon_name)
+      ~width:24 ~height:24 ~padding:4
+      ~foreground:"muted-foreground"
+      ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
+      ~label:title_ ~on_press:(fun _ -> on_press ()) []
+  in
+  (* Actions overlay the title's trailing edge and share its hover owner.
+     Their retained nodes remain available for keyboard navigation. *)
+  (inner_cell
+    [ Ui_components.with_props
+        [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
+          (row ~cross:`center ~grow:1. ~min_width:0 ~height:32
+             ~on_pointer_enter:(fun _ -> hover true)
+             ~on_pointer_leave:(fun _ -> hover false)
+             ~accessibility_identifier:(reactive anchor item) ~data_attrs:["tabindex","0"]
+             ~style_class:"table-block-title"
+             [ (* Keep the caption and overlay actions as sibling hit regions. *)
+               Ui_parts.pressable ~on_press:(fun _ ->
+                 (* Prefer the displayed cell title so enter_edit
+                    lands the caret at end (master), not at 0 when
+                    the row wire's block/title is empty/stale. *)
+                 let ((row_uuid, blk) as current) = Signal.get item in
+                 let title = caption current in
+                 Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
+                   {(Decode.block_of_wire blk) with
+                     Model.block_uuid = Some row_uuid
+                   ; block_title =
+                       if title <> "" then title
+                       else (Decode.block_of_wire blk).Model.block_title})
+                 (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
+                   [ if (V.get inst).V.asset_class then
+                       text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+                         ~value:(reactive caption item) []
+                     else reactive (fun ((row_uuid, _) as current) ->
+                       paragraph ~as_:`Span ~truncate:true ~grow:1.
+                         (Render_inline.parse ~self:row_uuid ~table:true (caption current))) item ])
+             ; Ui_parts.float_prop L.Opacity
+                 ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
+                 (Ui_components.with_props
+                   [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
+                    Ui_components.Prop.inset_top 4.]
+                   (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
+                      ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
+                      [ ghost "arrow-right" (I.t "ui/open") (fun () ->
+                          Runtime.mark_nav ();
+                          Platform.set_location_hash
+                            ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
+                      ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
+                          (fun () -> open_row_sidebar (uuid ())) ]))
+             ]) ]))
+
 let title_cell inst ~row_uuid ~blk (c : V.column) : t =
   let title = Wr.prop_text (cell_value blk c) in
   match inst.V.kind, W.get blk "block/name" with
@@ -446,55 +505,8 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
                else [])
           [])
   | _ ->
-      Lui_elements.scoped (fun context ->
-      let hovered = Signal.state context.Lui_ui.ui_scheduler false in
-      let anchor = Printf.sprintf "table-title-%d-%s" inst.V.id row_uuid in
-      let hover on = Signal.set hovered on; Runtime.flush () in
-      let ghost icon_name title_ on_press =
-        Ui_components.icon_button ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref icon_name)
-          ~width:24 ~height:24 ~padding:4
-          ~foreground:"muted-foreground"
-          ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-          ~label:title_ ~on_press:(fun _ -> on_press ()) []
-      in
-      (* Actions overlay the title's trailing edge and share its hover owner.
-         Their retained nodes remain available for keyboard navigation. *)
-      (inner_cell
-        [ Ui_components.with_props
-            [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
-              (row ~cross:`center ~grow:1. ~min_width:0 ~height:32
-                 ~on_pointer_enter:(fun _ -> hover true)
-                 ~on_pointer_leave:(fun _ -> hover false)
-                 ~accessibility_identifier:anchor ~data_attrs:["tabindex","0"]
-                 ~style_class:"table-block-title"
-                 [ (* Keep the caption and overlay actions as sibling hit regions. *)
-                   Ui_parts.pressable ~on_press:(fun _ ->
-                     (* Prefer the displayed cell title so enter_edit
-                        lands the caret at end (master), not at 0 when
-                        the row wire's block/title is empty/stale. *)
-                     Table_title_editor.show ~anchor ~column_width:(column_width (V.get inst) c)
-                       {(Decode.block_of_wire blk) with
-                         Model.block_uuid = Some row_uuid
-                       ; block_title =
-                           if title <> "" then title
-                           else (Decode.block_of_wire blk).Model.block_title})
-                     (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-                       [ paragraph ~as_:`Span ~truncate:true ~grow:1.
-                           (Render_inline.parse ~self:row_uuid ~table:true title) ])
-                 ; Ui_parts.float_prop L.Opacity
-                     ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
-                     (Ui_components.with_props
-                       [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
-                        Ui_components.Prop.inset_top 4.]
-                       (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
-                          ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
-                          [ ghost "arrow-right" (I.t "ui/open") (fun () ->
-                              Runtime.mark_nav ();
-                              Platform.set_location_hash
-                                ("#/page/" ^ Ui_services.uri_encode_component row_uuid))
-                          ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
-                              (fun () -> open_row_sidebar row_uuid) ]))
-                 ]) ]))
+      Lui_elements.scoped (fun ctx ->
+        block_title_cell inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) c)
 
 let visible_multi_values (c : V.column) xs =
   List.filter
@@ -617,11 +629,22 @@ let table_cell_navigation inst ~group_key ~row_uuid ~column = function
        | _ -> ())
   | _ -> ()
 
+let file_cell inst c ~row_uuid blk =
+  let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
+  if Asset_dom.is_image ext then
+    reactive ~equal:(fun a b -> column_width a c = column_width b c)
+      (fun s -> Asset_dom.gallery_cover ~width:(max 1 (column_width s c - 1)) ~height:30 blk)
+      (sig_of inst)
+  else
+    let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
+    let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
+    inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []]
+
 let cell_content inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
-       | "file" -> Asset_dom.file_cell_el blk
+       | "file" -> file_cell inst c ~row_uuid blk
        | _ -> (
            match c.V.c_prop with
            | Some p ->
@@ -696,7 +719,7 @@ let item_cell ~reuse ~group_key inst item (c : V.column) : t =
     if not reuse then content_of (Signal.get item)
     else match c.V.c_id with
       | "select" -> select_row_control inst item
-      | "block/title" ->
+      | "block/title" when inst.V.kind = V.KAllPages ->
           page_title_cell
             (link ~min_width:0 ~style_class:"page-ref"
                ~text:(reactive (fun (_, blk) ->
@@ -704,6 +727,7 @@ let item_cell ~reuse ~group_key inst item (c : V.column) : t =
                ~data_attrs:(reactive (fun (uuid, _) ->
                  [ "data-ref", String.lowercase_ascii uuid; "data-uuid", uuid
                  ; "tabindex", "0"; "draggable", "true" ]) item) [])
+      | "block/title" -> block_title_cell inst item c
       | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
         when c.V.c_prop = None ->
           inner_cell [ text ~value:(reactive (fun (_, blk) ->
@@ -1364,7 +1388,6 @@ let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
   let cell c = item_cell ~reuse ~group_key inst item c in
-  let cell_wrap c = box ~height:(table_row_height - 1) [ cell c ] in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1420,9 +1443,9 @@ let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
                      (row ~style_class:"sticky-columns"
                         ~background:
                           "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-                        (List.map cell_wrap pinned))
+                        (List.map cell pinned))
                  ; row ~grow:1.
-                     (List.map cell_wrap free
+                     (List.map cell free
                       @ (match (if Ui_services.env_publishing () then None else show_add_property inst) with
                          | Some _ ->
                              [ box
@@ -1430,11 +1453,14 @@ let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
                                      [ row ~cross:`center ~grow:1. [] ] ] ]
                          | None -> [])) ])))))
 
-(* rows keyed under a parent — Virt_list for >=64 rows, keyed
-   reconciliation below that. The uuid set comes from the body snapshot
-   (group membership is fixed per rebuild); the item stream keeps block
-   content live from the vstate. [~paginate] forces the virt-end
-   listener for a reference window shorter than the 64-row threshold. *)
+(* Lists shorter than their initial viewport already fit in the eager
+   window. Paginated streams always need a viewport for the end signal. *)
+let initial_rows = 12
+
+let virtualize_rows inst ~more count =
+  inst.V.virtualize && (more ||
+    Virt_list.enabled_min ~virtualize:true ~min:(initial_rows + 1) count)
+
 let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?group_key
     inst cols uuids : t =
  Lui_elements.custom (fun ctx parent ->
@@ -1616,7 +1642,7 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?gro
   in
   let items = Signal.get items_sig in
   (* a windowed fetch that has more rows server-side still needs the
-     virt-end listener even under the 64-row virtualization threshold *)
+     virt-end listener even under the virtualization threshold *)
   let more_rows =
     paginate
     ||
@@ -1624,16 +1650,12 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?gro
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  if inst.V.virtualize && (more_rows || Virt_list.enabled ~virtualize:true (List.length items))
+  if virtualize_rows inst ~more:more_rows (List.length items)
   then
-    Lui_elements.mount ctx ?parent (Virt_list.list ~key_of:fst
-      ~estimate_size:(fun _ -> float_of_int table_row_height)
-      ~data_sig:(fun dctx ->
-        Some (Signal.map Array.of_list items_sig
-              |> Signal.own_signal dctx.Lui_ui.ui_scope))
+    Lui_elements.mount ctx ?parent (Virt_list.table ~initial_rows ~key_of:fst
+      ~row_height:table_row_height ~items:items_sig
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
-      ~render:render_row
-      (Array.of_list items))
+      ~render_live:(render_item ~reuse:true) ~render:render_row)
   else
     Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
       ~mount:(fun item_sig ->
@@ -1762,7 +1784,7 @@ let retains_flat_table inst (s : V.vstate) =
   s.V.display_type = "table" && inst.V.virtualize && V.windowed_objects inst
   && match s.V.data with
      | Wr.VFlat { rows; count; _ } ->
-         Virt_list.enabled ~virtualize:true count || List.length rows < count
+         virtualize_rows inst ~more:(List.length rows < count) count
      | _ -> false
 
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
@@ -2049,8 +2071,7 @@ let group_title inst s gv =
               | Some t when t <> "" -> t
               | _ -> missing_group ()))
       | W.Nil ->
-          if s.V.group_by = Some "block/page"
-             || (s.V.group_by = None && s.V.display_type = "list") then (I.t "view.table/pages")
+          if V.effective_group_by s = Some "block/page" then (I.t "view.table/pages")
           else missing_group ()
       | v -> Wr.prop_text v)
 
@@ -2097,12 +2118,6 @@ let list_stream ?(paginate = false) ?list_row_prefix inst uuids : t =
          (Signal.value (inst.V.st)))
   in
   let items = Signal.get items_sig in
-  let title_of s (_, blk) =
-    match W.get blk "block/title" with
-    | Some t_ -> Wr.prop_text t_
-    | None -> row_title s ""
-  in
-  let _ = title_of in
   let render (uuid, blk) =
     let block = list_row_el inst ~row_uuid:uuid ~blk in
     match list_row_prefix with
@@ -2116,9 +2131,9 @@ let list_stream ?(paginate = false) ?list_row_prefix inst uuids : t =
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  if inst.V.virtualize && (more_rows || Virt_list.enabled ~virtualize:true (List.length items))
+  if virtualize_rows inst ~more:more_rows (List.length items)
   then
-    Lui_elements.mount ctx ?parent (Virt_list.list ~key_of:fst
+    Lui_elements.mount ctx ?parent (Virt_list.list ~initial_rows ~key_of:fst
       ~data_sig:(fun dctx ->
         Some
           (Signal.map
@@ -2127,7 +2142,7 @@ let list_stream ?(paginate = false) ?list_row_prefix inst uuids : t =
              (Signal.value (inst.V.st))
            |> Signal.own_signal dctx.Lui_ui.ui_scope))
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
-      ~render
+      ~prepaint:true ~render
       (Array.of_list items))
   else
     Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
@@ -2272,13 +2287,52 @@ let ref_grouped_list_lines inst (s : V.vstate)
       (fun (uuid, rows) -> reference_group_breadcrumb s uuid :: List.map (block_line inst s) rows)
       g.Wr.glparts)) gs)
 
+(* Group boundaries are rows of the same viewport as the blocks. Creating
+   one list per group would eagerly fetch every breadcrumb and preview. *)
+let virtual_rows ~initial ~on_end rows =
+  let data = Array.of_list rows in
+  Virt_list.list ~key_of:(fun (key, _, _) -> key) ~initial_rows:initial
+    ~estimate_size:(fun i -> let _, size, _ = data.(i) in size)
+    ~prepaint:true
+    ~on_end ~render:(fun (_, _, render) -> render ()) data
+
+let grouped_list ?list_row_prefix inst (s : V.vstate) groups =
+  let group i (value, parts) =
+    let key = "g" ^ string_of_int i in
+    let header () =
+      ref_header inst ~key ~first:(i = 0) ~title:(table_group_heading inst s value) in
+    let part j (parent, rows) =
+      let prefix = key ^ "-" ^ string_of_int j ^ "-" in
+      let block uuid =
+        prefix ^ uuid, (if s.V.asset_class then 280. else 44.),
+        (fun () ->
+          let block = block_line inst s uuid in
+          match list_row_prefix with
+          | None -> block
+          | Some render -> column ~min_width:0 [render uuid; block]) in
+      let blocks = List.map block rows in
+      match parent with
+      | None -> blocks
+      | Some uuid -> (prefix ^ "breadcrumb", 24.,
+                        fun () -> group_breadcrumb inst uuid) :: blocks
+    in
+    (key, 44., header) :: (if V.Sset.mem key s.V.collapsed_groups then [] else List.concat (List.mapi part parts))
+  in
+  virtual_rows ~initial:8
+    ~on_end:(fun () -> if more_view_rows inst s then (V.ops ()).V.o_load_more inst)
+    (List.concat (List.mapi group groups))
+
 let render_list ?list_row_prefix inst s : t =
   let more = more_ref_rows inst s in
   let s = windowed inst s in
+  let virtualize_groups () = virtualize_rows inst ~more (Wr.row_count s.V.data) in
   match s.V.data with
   | Wr.VGrouped gs when ref_view inst ->
       ref_vlist inst ~paginate:more ~item_extent:44.
         (ref_grouped_lines inst s gs)
+  | Wr.VGrouped gs when virtualize_groups () ->
+      grouped_list ?list_row_prefix inst s
+        (List.map (fun g -> g.Wr.gv, [None, g.Wr.grows]) gs)
   | Wr.VGrouped gs ->
       (* cljs grouped list: .flex.flex-col.border-t.pt-2.gap-2 wrapper +
          .group-list-view; each group body sits in div.-ml-2 (list rows
@@ -2299,6 +2353,10 @@ let render_list ?list_row_prefix inst s : t =
   | Wr.VGroupedList gs when ref_view inst ->
       ref_vlist inst ~paginate:more ~item_extent:44.
         (ref_grouped_list_lines inst s gs)
+  | Wr.VGroupedList gs when virtualize_groups () ->
+      grouped_list ?list_row_prefix inst s
+        (List.map (fun g -> g.Wr.glv,
+          List.map (fun (uuid, rows) -> Some uuid, rows) g.Wr.glparts) gs)
   | Wr.VGroupedList gs ->
       let last_i = List.length gs - 1 in
       column ~gap:8
@@ -2349,14 +2407,23 @@ let gallery_remote_url value =
         then Some url else None
     | None -> None) values
 
-let gallery_asset_cover inst ~width ~height value : t =
+let gallery_asset_cover inst ~width ~height ~captioned value : t =
  Lui_elements.custom (fun context parent ->
+  let preview entity =
+    let width, height =
+      match W.map_get_string entity "logseq.property.asset/type" with
+      | Some ext when Asset_dom.is_image ext ->
+          Wr.gallery_image_dimensions ~width ~height
+            ~natural_width:(W.map_get_int entity "logseq.property.asset/width")
+            ~natural_height:(W.map_get_int entity "logseq.property.asset/height")
+      | _ -> width, height in
+    Asset_dom.gallery_cover ~captioned ~width ~height entity in
   let candidates = match value with W.Array xs | W.Set xs -> xs | _ -> [value] in
   let asset = List.find_opt (fun value -> Wr.ref_uuid value <> None) candidates in
   match asset with
   | None -> Lui_elements.mount context ?parent (spacer [])
   | Some entity when W.get entity "logseq.property.asset/type" <> None ->
-      Lui_elements.mount context ?parent (Asset_dom.gallery_cover ~width ~height entity)
+      Lui_elements.mount context ?parent (preview entity)
   | Some entity ->
       let uuid = Option.get (Wr.ref_uuid entity) in
       let resolved = Signal.state context.Lui_ui.ui_scheduler W.Nil in
@@ -2372,61 +2439,38 @@ let gallery_asset_cover inst ~width ~height value : t =
           match List.find_opt (fun entity -> Wr.ref_uuid entity = Some uuid) entities with
           | Some entity -> Runtime.signal_set resolved entity
           | None -> ());
-      Lui_elements.mount context ?parent (box ~width ~height [reactive (fun entity ->
-        Asset_dom.gallery_cover ~width ~height entity) (Signal.value resolved)]))
+      Lui_elements.mount context ?parent
+        (column ~width ~height ~main:`end_ ~cross:`center
+           [reactive preview (Signal.value resolved)]))
 
-let gallery_card ?rows inst (row_uuid, blk) : t =
+let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
-  let title = Wr.prop_text (cell_value blk (title_column ())) in
+  let title = Wr.prop_text (cell_value blk (title_column ())) |> String.trim
+    |> String.split_on_char '\n' |> List.hd in
   let open_node () =
     Runtime.mark_nav ();
     Platform.set_location_hash ("#/page/" ^ Ui_services.uri_encode_component row_uuid)
   in
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let set_hover on = Signal.set hovered on; Runtime.flush () in
-  let dimensions (s : V.vstate) = Wr.gallery_dimensions s.V.view_ent in
   let selected (s : V.vstate) = V.table_row_selected s row_uuid in
-  let config_equal (a : V.vstate) (b : V.vstate) =
-    a.V.view_ent = b.V.view_ent && a.V.columns = b.V.columns &&
-    a.V.asset_class = b.V.asset_class in
-  Ui_parts.int_prop L.WidthValue
-    ~value:(reactive (fun s -> fst (dimensions s)) (sig_of inst))
-  (Ui_parts.int_prop L.HeightValue
-    ~value:(reactive (fun s -> snd (dimensions s)) (sig_of inst))
   (Ui_parts.string_prop L.BorderColorValue
     ~value:(reactive (fun s -> if selected s then "hsl(var(--primary))"
-      else "hsl(var(--border))") (sig_of inst))
+      else "transparent") (sig_of inst))
   (Ui_parts.string_prop L.StyleClass
     ~value:(reactive (fun s -> "ls-card-item content" ^
       if selected s then " is-selected" else "") (sig_of inst))
   (Ui_components.with_props
     [ Ui_components.Prop.hover_border "hsl(var(--border))" ]
   (column ~key:row_uuid ~accessibility_identifier:("gallery-card-" ^ row_uuid)
-    ~corner_radius:6 ~border_width:1
+    ~corner_radius:6 ~border_width:1 ~width ~height ~shrink:0.
     ~on_pointer_enter:(fun _ -> set_hover true)
     ~on_pointer_leave:(fun _ -> set_hover false)
-    [ reactive ~equal:config_equal (fun s ->
-        let cover, display = gallery_configuration inst s in
-        let width, height = dimensions s in
-        let media = match cover with
-          | Some ident ->
-              (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
-               | Some column ->
-                   (match gallery_remote_url (cell_value blk column) with
-                    | Some url -> [image ~url ~alt:"" ~width
-                        ~height:(max 32 (height * 3 / 5))
-                        ~loading:`lazy_ ~referrer_policy:`no_referrer []]
-                    | None -> [])
-               | None ->
-                   let value = if ident = "block/uuid" then blk
-                     else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
-                       | Some column -> cell_value blk column
-                       | None -> W.Nil in
-                   [gallery_asset_cover inst ~width ~height:(max 32 (height * 3 / 5)) value])
-          | None -> [] in
+    [ (let s, (cover, display) = config in
         let values = List.filter_map (fun ident ->
               if ident = "block/title" then
                 Some (Lui_elements.text ~on_press:(fun _ -> open_node ())
+                  ~font_size:"14px" ~font_weight:500 ~line_height:"20px"
                   ~white_space:`nowrap ~style_class:"ls-gallery-card-title"
                   ~overflow:`hidden ~text_overflow:`ellipsis ~value:title [])
               else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
@@ -2445,28 +2489,56 @@ let gallery_card ?rows inst (row_uuid, blk) : t =
                         ; block_uuid = row_uuid; block_id = Properties_data.entity_id_of blk
                         ; refresh = (fun () -> refresh inst); is_page = is_page_row blk
                         ; class_schema = false } in
-                      Some (box ~style_class:"ls-gallery-card-property"
+                      Some (box ~height:20 ~min_width:0 ~opacity:0.9 ~style_class:"ls-gallery-card-property"
                         [Properties_value.view ~table_view:true ~hover:None pctx row])
                 | _ -> None) display in
-        column ~grow:1. ~min_height:0
-          (media @
-           [ row ~gap:4 ~padding_horizontal:4 ~padding_vertical:4 ~min_width:0
-               [ column ~grow:1. ~min_width:0 ~gap:4 values
-               ; box ~width:32
-                   [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk] ]
-           ; Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
-               ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~grow:1. ~min_height:24
-               ~style:(Slot_style.make ~hover_background:"transparent" ())
-               ~on_press:(fun _ -> open_node ()) [] ]))
-        (sig_of inst) ]))))))
+        let width = max 1 (width - 2) in
+        let lines = List.length values in
+        let meta_height = 12 + (20 * lines) + (4 * max 0 (lines - 1)) in
+        let media_height = max 1 (height - 2 - meta_height) in
+        let media = match cover with
+          | Some ident ->
+              (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
+               | Some column ->
+                   (match gallery_remote_url (cell_value blk column) with
+                    | Some url -> [Ui_components.with_props [Ui_components.Prop.image_fit `fit] (image ~url ~alt:"" ~width
+                        ~height:media_height
+                        ~loading:`lazy_ ~referrer_policy:`no_referrer [])]
+                    | None -> [])
+               | None ->
+                   let value = if ident = "block/uuid" then blk
+                     else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
+                       | Some column -> cell_value blk column
+                       | None -> W.Nil in
+                   let captioned = ident = "block/uuid" && title <> ""
+                     && List.mem "block/title" display in
+                   [gallery_asset_cover inst ~width ~height:media_height ~captioned value])
+          | None -> [] in
+        let select =
+          Ui_components.with_props
+            [ Ui_components.Prop.position `absolute
+            ; Ui_components.Prop.inset_top 6.
+            ; Ui_components.Prop.inset_right 6. ]
+            (box ~width:32 ~height:32
+               [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk]) in
+        Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+        (column ~min_height:0 ~min_width:0
+          [ column ~height:media_height ~main:`end_ ~cross:`center ~min_width:0
+              ((if media = [] then
+                  [Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
+                     ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~grow:1.
+                     ~on_press:(fun _ -> open_node ()) []]
+                else media) @ [select])
+          ; column ~gap:4 ~padding_horizontal:4 ~padding_vertical:6 ~min_width:0 values ])) ])))))
 
 (* Virtualize complete rows sized to the pane that owns this view. *)
 let render_gallery inst (s : V.vstate) : t =
  Lui_elements.scoped (fun ctx ->
   let card_width, card_height = Wr.gallery_dimensions s.V.view_ent in
   let gallery_width = inst.V.gallery_width in
-  let columns = Logseq_el.own ctx (Signal.map
-    (fun width -> max 1 ((width + 8) / (card_width + 8))) (Signal.value gallery_width)) in
+  let layout = Logseq_el.own ctx (Signal.map
+    (fun width -> Wr.gallery_columns ~width ~card_width, min card_width width)
+    (Signal.value gallery_width)) in
   let pending_width = ref None in
   let measure (frame : Lui_event_payloads.frame) =
     if frame.width > 0. then begin
@@ -2483,73 +2555,40 @@ let render_gallery inst (s : V.vstate) : t =
             Option.iter (Runtime.signal_set gallery_width) latest))
       | None -> ()
     end in
-  let grid_body columns =
-    let rec chunks acc cur k = function
-      | [] ->
-          let acc = if cur = [] then acc else List.rev cur :: acc in
-          List.rev acc
-      | x :: xs when k = columns -> chunks (List.rev cur :: acc) [ x ] 1 xs
-      | x :: xs -> chunks acc (x :: cur) (k + 1) xs
-    in
+  let grid_body (columns, width) =
+    if width = 0 then spacer ~height:card_height [] else
     let ws = windowed inst s in
-    let grid ?rows ~key_prefix items =
-      List.mapi
-        (fun i cards ->
-          row ~key:(key_prefix ^ "-gr" ^ string_of_int i) ~gap:8
-            (List.map (gallery_card ?rows inst) cards))
-        (chunks [] [] 0 items)
-    in
-    let paginate = more_view_rows inst s in
-    let load_more_tail =
-      Lui_elements.custom (fun tail_ctx tail_parent ->
-        let key = Lui_ui.owner_name tail_ctx
-          ("gallery-page-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int s.fetch_limit) in
-        Lui_elements.mount tail_ctx ?parent:tail_parent
-          (Lazy_children.lazy_children ~key ~uuid:key ~min_height:1.
-            ~render:(fun () -> Lui_elements.scoped (fun context ->
-              ignore (Lui_ui.after context 0. (fun () -> (V.ops ()).V.o_load_more inst));
-              (spacer ~height:1 [])))))
-    in
-    let gallery_group key gv uuids =
-      column ~key ~gap:0
-        [ box ~margin_top:8 ~margin_bottom:8 [ table_group_heading inst ws gv ]
-        ; column ~gap:8 (grid ~rows:uuids ~key_prefix:(key ^ "-cards") (List.map (row_item_of ws) uuids)) ]
-    in
-    let grouped_groups =
-      match ws.V.data with
-      | Wr.VGrouped gs ->
-          Some (List.mapi (fun i g ->
-            gallery_group ("gg" ^ string_of_int i) g.Wr.gv g.Wr.grows) gs)
-      | Wr.VGroupedList gs ->
-          Some (List.mapi (fun i g ->
-            let uuids = List.concat_map snd g.Wr.glparts in
-            gallery_group ("ggl" ^ string_of_int i) g.Wr.glv uuids) gs)
-      | _ -> None
-    in
-    match grouped_groups with
-      | Some groups ->
-          column ~key:"gal-groups" ~grow:1. ~gap:8
-            ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
-            (groups @ if paginate then [ load_more_tail ] else [])
-      | None ->
-          let row_els = grid ~key_prefix:"gal" (flat_items ws) in
-          Lui_elements.custom (fun ctx parent ->
-            let attrs =
-              if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
-            let node =
-              Lui_elements.mount ctx ?parent (if inst.V.virtualize then
-                 virtual_list ~key:"gal-window" ~grow:1. ~gap:8
-                   ~item_extent:(float_of_int (card_height + 8))
-                   ~overscan:1 ~data_attrs:attrs row_els
-               else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) in
-            if paginate && inst.V.virtualize then
-              Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
-                  (V.ops ()).V.o_load_more inst);
-            node)
+    let config = ws, gallery_configuration inst ws in
+    let grid ?rows key items =
+      let rec chunks i acc remaining = match remaining with
+        | [] -> List.rev acc
+        | _ ->
+            let cards = List.take columns remaining in
+            let render () =
+              row ~main:`space_between ~gap:Wr.gallery_column_gap ~min_width:0
+                ~margin_bottom:Wr.gallery_row_gap
+                (List.map (gallery_card ?rows inst ~width ~height:card_height ~config) cards) in
+            chunks (i + 1) ((key ^ "-" ^ string_of_int i,
+              float_of_int (card_height + Wr.gallery_row_gap), render) :: acc)
+              (List.drop columns remaining) in
+      chunks 0 [] items in
+    let group i value rows =
+      let key = "group-" ^ string_of_int i in
+      (key, 40., fun () -> box ~margin_top:8 ~margin_bottom:8 [table_group_heading inst ws value])
+      :: grid ~rows key (List.map (row_item_of ws) rows) in
+    let rows = match ws.V.data with
+      | Wr.VGrouped gs -> List.concat (List.mapi (fun i g -> group i g.Wr.gv g.Wr.grows) gs)
+      | Wr.VGroupedList gs -> List.concat (List.mapi (fun i g ->
+          group i g.Wr.glv (List.concat_map snd g.Wr.glparts)) gs)
+      | _ -> grid "gallery" (flat_items ws) in
+    if inst.V.virtualize then
+      virtual_rows ~initial:2
+        ~on_end:(fun () -> if more_view_rows inst s then (V.ops ()).V.o_load_more inst) rows
+    else column ~min_width:0 (List.map (fun (_, _, render) -> render ()) rows)
   in
   column ~key:"gallery" ~gap:8 ~min_width:0 ~min_height:0 ~grow:1. ~on_frame:measure
     [ action_bar ~select_all:true inst
-    ; reactive grid_body columns ])
+    ; reactive ~equal:(=) grid_body layout ])
 
 let render_table inst s : t =
   let more = more_ref_rows inst s in

@@ -1724,6 +1724,44 @@ let run_views ~registry ~profile ~finish =
   table_resize_transaction ();
   table_range_selection ();
   grouped_table_selection ~registry ~profile;
+  let uuid = "00000000-0000-0000-0000-000000000091" in
+  let asset_view = Views_state.make ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KTagPage uuid) ~feature:"class-objects" ~owner:(Wire.Uuid uuid) in
+  let list = Views_state.apply_view_entity (Views_state.empty_vstate ())
+      (Option.get (Views_wire.decode_view_ent (Wire.Map [
+        Wire.kw "block/uuid", Wire.Uuid uuid;
+        Wire.kw "logseq.property.view/type", Wire.kw "logseq.property.view/type.list"]))) in
+  let group display state = Views_state.effective_group_by
+      (Views_state.configure_display_type asset_view display state) in
+  check "List default grouping never leaks into a tag table or gallery"
+    (Views_state.effective_group_by list = Some "block/page"
+     && group "table" list = None && group "gallery" list = None
+     && group "table" {list with group_by=Some "block/page"} = Some "block/page");
+  let empty_refs = {list with Views_state.items_count=208; data=Views_wire.VGrouped []} in
+  check "A reference total without visible rows does not mount an empty section"
+    (not (Views_view.reference_section_visible empty_refs)
+     && not (Views_view.reference_section_visible
+          {empty_refs with data=Views_wire.VFlat {rows=[]; count=208;
+            previews=Hashtbl.create 0; qprops=[]}}));
+  check "Real class mentions and controls for clearing a filter remain visible"
+    (Views_view.reference_section_visible
+      {empty_refs with data=Views_wire.VGrouped [{gv=Wire.Nil; grows=[uuid]}]}
+     && Views_view.reference_section_visible {empty_refs with input="no matches"});
+  check "Gallery fits four default cards on the Asset page and reflows at the gutter"
+    (List.map (fun width -> Views_wire.gallery_columns ~width ~card_width:220)
+       [120;455;456;927;928;940] = [1;1;2;3;4;4]);
+  check "A compact gallery uses the configured card width"
+    (Views_wire.gallery_columns ~width:940 ~card_width:160 = 5);
+  let fit w h = Views_wire.gallery_image_dimensions ~width:220 ~height:286
+      ~natural_width:(Some w) ~natural_height:(Some h) in
+  check "Gallery fits landscape and portrait images without upscaling tiny assets"
+    (fit 800 600 = (220,165) && fit 400 800 = (143,286) && fit 32 32 = (32,32));
+  let file title ext = Views_wire.asset_file_label ~title ~uuid:"id" ~ext in
+  check "File cells preserve the human title and avoid duplicate extensions"
+    (file "Screen Recording" "mp4" = "Screen Recording.mp4"
+     && file "clip.MP4" "mp4" = "clip.MP4"
+     && file "My paper" "pdf" = "My paper"
+     && file "" "zip" = "id.zip");
   reference_group_spacing ~registry ~profile;
   reference_group_disclosure ~registry ~profile;
   settings_config ~registry ~profile ~finish:(fun () ->
@@ -2202,6 +2240,8 @@ let run_views ~registry ~profile ~finish =
   List.iter (fun n ->
     let label = Option.value (M.string_prop n "accessibility-label")
       ~default:(Option.value (M.string_prop n "text") ~default:"button") in
+    check (label ^ " suppresses the default button ring")
+      (M.string_prop n "focus-shadow" = Some "none");
     check (label ^ " declares a neutral semantic button appearance")
       (match M.string_prop n "variant" with
        | Some ("ghost" | "outline" | "secondary") -> true | _ -> false);
@@ -6106,6 +6146,12 @@ let run_views ~registry ~profile ~finish =
     in
     Option.get (find root)
   in
+  check "Table rows retain their bottom border"
+    (M.string_prop (body_of "flat-select-fixture") "shadow" =
+     Some "inset 0 -1px 0 hsl(var(--border))");
+  check "Table cells retain their vertical divider"
+    (List.exists (fun n -> class_has n "ls-table-cell" &&
+       M.string_prop n "shadow" = Some "inset -1px 0 0 hsl(var(--border))") (nodes sorting));
   check "Flat query rows clip sticky body cells just like Master's indexed item wrappers"
     (M.string_prop (body_of "flat-select-fixture") "overflow"=Some "hidden");
   check "Grouped query rows preserve sticky body cells while Pages rows still scroll away"

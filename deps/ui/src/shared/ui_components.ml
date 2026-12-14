@@ -196,6 +196,7 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
          (Slot_style.typography ~user_select:`none ~font_size:font ~line_height:line ~font_weight:500 ())
          (Slot_style.text_flow ~white_space:`nowrap ())) in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
+  let style = Slot_style.merge style (Slot_style.make ~focus_shadow:"none" ()) in
   make ?style:(Some style)
       ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
     ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left

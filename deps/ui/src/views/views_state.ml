@@ -434,6 +434,13 @@ let filters_to_wire filters or_ =
              filters) )
     ]
 
+(* The list default is a query parameter, not a persisted grouping.
+   Carrying it in the view state splits the next table into per-page tables. *)
+let effective_group_by s =
+  match s.group_by with
+  | None when s.display_type = "list" -> Some "block/page"
+  | group -> group
+
 (* view-data context for the [:view-data uuid ctx] resource *)
 let ctx_of ?state inst : W.t =
   let s = match state with Some state -> state | None -> get inst in
@@ -448,16 +455,8 @@ let ctx_of ?state inst : W.t =
     | [] -> base
     | fs -> base @ [ (W.kw "filters", filters_to_wire fs s.filters_or) ]
   in
+  let group_by = effective_group_by s in
   let base =
-    (* cljs effective group-by: stored group-by-property, else block/page
-       for the list display — computed per request, so switching to List
-       View without a stored group still partitions by parent page *)
-    let group_by =
-      match s.group_by with
-      | Some _ -> s.group_by
-      | None when s.display_type = "list" -> Some "block/page"
-      | None -> None
-    in
     match group_by with
     | Some g -> base @ [ (W.kw "group-by-property-ident", W.Keyword g) ]
     | None -> base
@@ -468,7 +467,7 @@ let ctx_of ?state inst : W.t =
        Linked references send a small prefix so the worker does not
        scan every referring block before the first rows paint.
        Unlinked has no server window. *)
-    match inst.feature, s.group_by with
+    match inst.feature, group_by with
     | "all-pages", None
       when s.display_type = "table" && s.view_uuid <> ""
            && Virt_list.table_windows_supported () ->
@@ -522,11 +521,7 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
     view_uuid = v.vu
   ; view_ent = Some v
   ; display_type
-  ; group_by =
-      (match v.vgroup_by with
-       | Some g -> Some g
-       | None when display_type = "list" -> Some "block/page"
-       | None -> None)
+  ; group_by = v.vgroup_by
   ; sorting =
       (match v.vsorting with
        (* cljs effective-view-sorting: nil, empty or placeholder all fall

@@ -1990,6 +1990,31 @@ let test_groups_page_level_linked_references () =
         | _ -> check "one partition" false))
   | _ -> check "single group" false
 
+let test_linked_class_window_counts_page_links_only () =
+  let page title tags =
+    { page = {default_page with pg_title=Some title; pg_tags=tags}; blocks=[] } in
+  let conn = create_conn_with_blocks
+    ~classes:["Topic", {default_class with c_title=Some "Topic"}]
+    ~pages_and_blocks:[page "Tagged" ["Topic"]; page "Mention" []; page "Another" []] () in
+  let target = ident_eid (db_of conn) "user.class/Topic" in
+  let view = create_view_id conn ~view_for_id:target "linked-references" in
+  let reference title =
+    let source = eid_of_title (db_of conn) title in
+    transact_maps conn [op_db_add (Int64 source) "block/refs" (Int64 target)] in
+  let linked () =
+    Db_view.get_view_data (db_of conn) (Some view)
+      (opts ["view-feature-type", kw "linked-references"; "view-for-id", Wire.Int target;
+             "row-limit", Wire.Int 1]) in
+  reference "Tagged";
+  let empty = linked () in
+  check "Class objects must not inflate an empty Linked References section"
+    (view_count empty = 0 && data_wire empty = []);
+  reference "Mention";
+  reference "Another";
+  let result = linked () in
+  check "The first window counts all real page mentions, including later rows"
+    (view_count result = 2 && List.length (data_wire result) = 1)
+
 let test_linked_references_row_limit_keeps_total () =
   let conn =
     create_conn_with_blocks
@@ -2605,6 +2630,8 @@ let () =
         ; Alcotest.test_case
             "get-view-data-linked-references-row-limit-keeps-total-test"
             `Quick test_linked_references_row_limit_keeps_total
+        ; Alcotest.test_case "linked class windows exclude tagged objects"
+            `Quick test_linked_class_window_counts_page_links_only
         ; Alcotest.test_case
             "get-view-data-class-objects-ref-filter-fast-path-test" `Quick
             test_class_objects_ref_filter_fast_path

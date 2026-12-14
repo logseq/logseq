@@ -563,19 +563,22 @@ let () =
     SetExtensionProp (1,"attrs",StringValue "data-lazy-mount");
     SetExtensionProp (2,"data-attrs",StringValue "data-virt-count") ];
   let lazy_fired = Hashtbl.create 2 and virt_end_fired = Hashtbl.create 2 in
-  let emitted = ref [] and bottom = ref 300. in
+  let emitted = ref [] and bottom = ref 300. and y = ref 0. in
   let check_events expected =
     emitted := [];
     Host_interaction.viewport_events viewport ~store ~height:600.
       ~rect_of:(fun id -> if id=1 then Lui_scene.rect 0. 2000. 100. 100.
-        else Lui_scene.rect 0. 0. 100. !bottom)
+        else Lui_scene.rect 0. !y 100. !bottom)
       ~lazy_fired ~virt_end_fired ~emit:(fun name id -> emitted := (name,id)::!emitted);
     check "Pagination must fire independently from lazy-mount markers"
       (List.rev !emitted = expected) in
   check_events ["virt-end",2];
   check_events [];
   bottom := 800.; check_events ["virt-end",2];
-  bottom := 2000.; check_events [];
+  y := -600.; check_events [];
+  bottom := 1000.; check_events ["virt-end",2];
+  y := 0.; bottom := 2000.; check_events [];
+  y := -1500.; check_events ["virt-end",2];
   Hashtbl.replace lazy_fired 1 ();
   apply [DropNode 2; RemoveExtensionProp (1,"attrs")];
   check_events [];
@@ -1128,3 +1131,26 @@ let () =
     (pane ~overlay:2 ~modal:2 1 = 3 && pane ~overlay:2 ~modal:2 ~scrollable:(fun _ -> false) 1 = 0);
   check "Nonmodal popups keep ownership" (pane ~overlay:2 1 = 0);
   print_endline "native navigation scope: OK"
+
+let () =
+  let store = Lui_store.create () in
+  let nodes = Host_interaction.geometry_nodes () in
+  let apply ops =
+    let batch = { generation=1; ops } in
+    Lui_store.apply_batch store batch;
+    Host_interaction.update_geometry_nodes nodes store batch in
+  let measure width =
+    Host_interaction.frame_changes nodes ~store ~scale:2.
+      ~rect_of:(function
+        | 1 -> Lui_scene.rect 80. 30. 2000. 1600.
+        | 2 -> Lui_scene.rect 88. 70. width 1000.
+        | _ -> failwith "Unexpected frame observer") in
+  apply [CreateNode (1, Column); CreateNode (2, Column); InsertChild (1,2,0);
+         SetProp (2, FrameEnabled, BoolValue true)];
+  check "Gallery receives its logical pane dimensions"
+    (measure 1880. = [FrameChanged (2,4.,20.,940.,500.)]);
+  check "Stable layout never dispatches a repeated frame" (measure 1880. = []);
+  check "Resizing the pane reflows the grid"
+    (measure 900. = [FrameChanged (2,4.,20.,450.,500.)]);
+  apply [DetachSubtree 1];
+  check "Detached views release frame observers" (measure 400. = [])

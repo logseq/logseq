@@ -1427,7 +1427,7 @@ let object_tabs_el ?(view = Views_view.view) ~key_prefix (page : Model.page) : t
 let page_tabs_el (m : Model.t) : t =
   match m.Model.route_page with
   | Some page when page.Model.page_is_tag || page.Model.page_is_property ->
-      object_tabs_el ~view:(Views_view.route_view ~virtualize:false) ~key_prefix:"ptabs" page
+      object_tabs_el ~view:(Views_view.route_view ~virtualize:true) ~key_prefix:"ptabs" page
   | _ -> Logseq_el.nothing
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
@@ -1447,7 +1447,11 @@ let page_view_live (ms : Model.t Signal.signal) : t =
   let scope = scope_of_route m0.route in
   let library = m0.route = Model.Library ||
     (match m0.route_page with Some page -> page.page_is_library | None -> false) in
-  let header ~source:_ =
+  (* Object views own a virtual list. Keep them above the projected outline
+     so its header never mounts an entire table or a nested viewport. *)
+  let object_page = Option.exists (fun page ->
+    page.Model.page_is_tag || page.page_is_property) m0.route_page in
+  let heading () =
     Ui_components.with_props [Ui_components.Prop.padding_bottom 48]
     (column ~key:"page-heading" ~gap:32
       [ reactive ~equal:top_eq top_view ms
@@ -1490,7 +1494,9 @@ let page_view_live (ms : Model.t Signal.signal) : t =
   Lui_elements.mount ctx ?parent (Ui_parts.class_signal ms page_cls
     (column ~key:"page" ~min_width:0 ~padding_horizontal:8
       ~data_attrs:(reactive wrap_attrs_of ms)
-      [ Flat_outliner.view ~state:outline ~library ~header
+      [ (if object_page then heading () else Logseq_el.nothing)
+      ; Flat_outliner.view ~state:outline ~library
+          ~header:(fun ~source:_ -> if object_page then Logseq_el.nothing else heading ())
           ~single_block_min_height:(60 - 28) ~footer ()
       ; Selection_bar.view ~model:ms () ])))
 

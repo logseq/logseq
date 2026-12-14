@@ -538,11 +538,19 @@ type linked_reference_result =
      nil-able (get-ref-pages-count ...) result *)
   ; ref_pages_count : (string option * int) list option option }
 
+let linked_reference_ids db id entity =
+  let ids = dedupe_ids (id :: get_block_alias db id) in
+  let class_ids =
+    match entity with
+    | Some e when Ldb.is_class e -> id :: Db_class.get_structured_children db id
+    | _ -> []
+  in
+  linked_reference_top_block_ids db ids class_ids, class_ids
+
 (* reference/get-linked-references *)
 let get_linked_references db (id : entity_id)
     ?(include_ref_pages_count : bool = true) () : linked_reference_result =
   let entity = Ldb.ent_of_id db id in
-  let ids = dedupe_ids (id :: get_block_alias db id) in
   let includes, excludes =
     match Option.bind entity get_filters with
     | Some (incl, excl) ->
@@ -551,12 +559,7 @@ let get_linked_references db (id : entity_id)
     | None -> ([], [])
   in
   let has_filters = excludes <> [] || includes <> [] in
-  let class_ids =
-    match entity with
-    | Some e when Ldb.is_class e -> id :: Db_class.get_structured_children db id
-    | _ -> []
-  in
-  let full_ref_block_ids = linked_reference_top_block_ids db ids class_ids in
+  let full_ref_block_ids, class_ids = linked_reference_ids db id entity in
   let matched_ref_block_ids =
     if has_filters then
       matched_ref_block_ids_under_top db full_ref_block_ids includes excludes class_ids
@@ -3121,65 +3124,11 @@ let get_query_properties db (query : Wire.t option) (entities : entity list) :
        in
        Some (Wire.Array (List.map (fun a -> Wire.Keyword a) keys)))
 
-(* First [limit] visible linked-reference blocks, plus a raw avet count
-   of external block/refs datoms (aliases included). Same-page exclusion
-   uses a bounded block/page seek; the hidden/page/tags check stops once
-   the window is full. Filters, search, and a missing
-   row-limit stay on get_linked_references so they keep global order. *)
+(* Count the same distinct, visible references as the full query. Tag
+   instances belong to the objects view. Only hydrate the requested rows. *)
 let linked_refs_window db (id : entity_id) ~limit : entity list * int =
-  let entity = Ldb.ent_of_id db id in
-  let ids = dedupe_ids (id :: get_block_alias db id) in
-  let page_ids = Int_set.of_list ids in
-  let class_ids =
-    match entity with
-    | Some e when Ldb.is_class e ->
-        id :: Db_class.get_structured_children db id
-    | _ -> []
-  in
-  let hidden_eid = hidden_eid_pred db in
-  let passes rid =
-    let tags = ref [] and page = ref None in
-    datoms db Eavt ~e:rid ()
-    |> Seq.iter (fun (d : datom) ->
-           if d.a = "block/tags" then
-             match entid d.v with
-             | Some t -> tags := t :: !tags
-             | None -> ()
-           else if d.a = "block/page" && !page = None then page := entid d.v);
-    not
-      ((class_ids <> [] && List.exists (fun t -> List.mem t class_ids) !tags)
-       || hidden_eid (Some rid)
-       || hidden_eid !page)
-  in
-  let total = ref 0 in
-  let taken = ref [] in
-  let ntake = ref 0 in
-  let seen = Hashtbl.create (max 16 (limit * 2)) in
-  List.iter
-    (fun pid ->
-      Seq.iter
-        (fun (d : datom) ->
-          let on_own_page =
-            datoms db Eavt ~e:d.e ~a:"block/page" ()
-            |> Seq.exists (fun (page : datom) ->
-                   match entid page.v with
-                   | Some owner_page_id -> Int_set.mem owner_page_id page_ids
-                   | None -> false)
-          in
-          if not on_own_page then begin
-            incr total;
-            if !ntake < limit && not (Hashtbl.mem seen d.e) then
-              if passes d.e then begin
-                Hashtbl.add seen d.e ();
-                taken := d.e :: !taken;
-                incr ntake
-              end
-              else Hashtbl.add seen d.e ()
-          end)
-        (datoms db Avet ~a:"block/refs" ~v:(Ref pid) ()))
-    ids;
-  let ents = List.filter_map (Ldb.ent_of_id db) (List.rev !taken) in
-  (ents, !total)
+  let visible, _ = linked_reference_ids db id (Ldb.ent_of_id db id) in
+  List.filter_map (Ldb.ent_of_id db) (list_take limit visible), List.length visible
 
 (* view/get-view-data *)
 let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =

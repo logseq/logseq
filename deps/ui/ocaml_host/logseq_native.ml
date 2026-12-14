@@ -2363,7 +2363,16 @@ let () =
   let painting = ref false in
   let read_interaction_state id =
     match !host_cell with
-    | Some host -> Ui.state_of ui (Lui_host.store host) id
+    | Some host ->
+        let store = Lui_host.store host in
+        let state = Ui.state_of ui store id in
+        (* Raw button primitives also get the platform's default ring. Keep
+           focus and keyboard dispatch intact, including for non-buttons. *)
+        if state.focus_visible then
+          match Lui_store.kind store id with
+          | "button" | "toggle-button" -> {state with focus_visible = false; hovered = true}
+          | _ -> state
+        else state
     | None -> Lui_paint.state_neutral in
   let interaction_state id =
     if not !painting then read_interaction_state id
@@ -2697,6 +2706,16 @@ let () =
       if runs > 0 then Renderer_metrics.record_phase metrics Layout metrics.layout_ms;
       metrics.layout_count <- metrics.layout_count + runs
   end in
+  let view_row_rect id =
+    Option.map (fun (r : Lui_scene.rect) -> r.y /. !scale_cell, r.h /. !scale_cell)
+      (shifted_layout_rect id) in
+  (* A page append or resize can introduce visible rows whose geometry
+     did not exist before layout. Never submit that intermediate scene. *)
+  let uncovered = ref false in
+  let renderer = {renderer_live with Lui_host.render = (fun scene ->
+    uncovered := Virt_list.has_view_rows () &&
+      Virt_list.has_visible_spacer ~height:(float !win_h) ~rect_of:view_row_rect;
+    if !uncovered then Bytes.empty else renderer_live.render scene)} in
   let host =
     Lui_host.create ~hooks ~layout:(module Timed_layout)
       ~measure:(fun id text w _h ->
@@ -2732,7 +2751,7 @@ let () =
           let r = Some (Text_engine.pad_size store' id ~scale:scale_now (mw,mh)) in
           Hashtbl.replace measure_memo key r;
           r)
-      ~renderer:renderer_live ~width:dw ~height:dh ~scale ()
+      ~renderer ~width:dw ~height:dh ~scale ()
   in
   host_cell := Some host;
   let sticky_enabled store id =
@@ -7482,17 +7501,34 @@ let () =
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
     note_scroll_geometry_moves ();
+    let sync_view_rows () =
+      let pinned = Hashtbl.mem (viewport_pins ()) in
+      let patches = Native_embed.with_entry_lock (fun () ->
+        if Virt_list.update_view_rows
+            ~height:(float !win_h) ~pinned ~rect_of:view_row_rect then begin
+          Native_embed.flush ();
+          Native_embed.take_patches_dbg "view rows"
+        end else []) in
+      apply_patches patches in
+    if Virt_list.has_view_rows () then sync_view_rows ();
     vertical_wheel := false;
     incr webview_overlay_epoch;
     List.iter (Lui_host.note_paint host) (Host_webviews.ids webviews);
     Host_webviews.begin_frame webviews;
     (* Foreground inheritance visits the same ancestors repeatedly. Focus,
        pointer and selection state stay fixed for this synchronous paint. *)
-    painting := true;
-    Fun.protect ~finally:(fun () ->
-      painting := false;
-      Hashtbl.clear paint_states)
-      (fun () -> ignore (Lui_host.repaint host));
+    let paint () =
+      painting := true;
+      Fun.protect ~finally:(fun () ->
+        painting := false;
+        Hashtbl.clear paint_states)
+        (fun () -> ignore (Lui_host.repaint host)) in
+    paint ();
+    if !uncovered then begin
+      sync_view_rows ();
+      paint ();
+      if !uncovered then host_req_repaint := true
+    end;
     (if Daemon_client.boot_trace && !painted_window <> windowed then begin
        painted_window := windowed;
        Option.iter (fun (_, offset) -> Daemon_client.boot_mark
@@ -7508,13 +7544,15 @@ let () =
     (* Hit geometry, viewport bookkeeping and cursor state do not feed the
        pixels just rendered. Publish them after the swap so structural input
        reaches the screen before paying this metadata cost. *)
-    if !gl_live_cell then Sdl.gl_swap_window !win;
+    if !gl_live_cell && not !uncovered then Sdl.gl_swap_window !win;
     let populate_started = perf_s () in
     populate_rects ();
     (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
     let dpi_actions = List.rev !dpi_scroll_actions in
     dpi_scroll_actions := [];
     apply_actions dpi_actions;
+    Host_interaction.frame_changes geometry_nodes ~store ~rect_of:engine_rect ~scale:!scale_cell
+    |> List.iter (fun event -> apply_action (Dispatch event));
     let anchor_actions = !outline_scroll_actions in
     outline_scroll_actions := [];
     apply_actions anchor_actions;
@@ -7601,7 +7639,7 @@ let () =
       | Ok () -> ()
       | Error (`Msg message) -> warn "fullscreen restore failed: %s" message
     end;
-    if Daemon_client.boot_trace then
+    if Daemon_client.boot_trace && not !uncovered then
       Native_embed.with_entry_lock (fun () ->
         let model = Lui_app.model (Option.get !Native_embed.current_app) in
         let journals = List.length model.Model.journals in
@@ -8122,6 +8160,7 @@ let () =
       | Some deadline when image_now < deadline -> Float.min deadline lazy_deadline
       | Some _ ->
           resume_embeds := None;
+          if Virt_list.has_view_rows () then host_req_repaint := true;
           if !fast_journals then begin
             fast_journals := false;
             host_req_repaint := true

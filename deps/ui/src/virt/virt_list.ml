@@ -291,7 +291,12 @@ let list_with_row ?preview ?(scroll_parent_id = "main-content-container") ?(over
         ]
     ]))
 
-let list ~render = list_with_row ~render:(fun _ item -> render item)
+let list ?prepaint:_ ~render = list_with_row ~render:(fun _ item -> render item)
+
+let table ~initial_rows ~key_of ~row_height ~items ~on_end ~render_live:_ ~render =
+  list ~initial_rows ~key_of ~estimate_size:(fun _ -> float row_height)
+    ~data_sig:(fun ctx -> Some (Signal.own_signal ctx.Lui_ui.ui_scope (Signal.map Array.of_list items)))
+    ~on_end ~render (Array.of_list (Signal.get items))
 
 type 'a window = { first : int; count : int; items : 'a array }
 
