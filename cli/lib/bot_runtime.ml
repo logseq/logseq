@@ -173,28 +173,29 @@ let release_tasks bot config bot_page ~root origin =
       Bot_graph.write_tasks config bot.repo cleanup tx
 
 let publication_ops bot config bot_page ~root ~origin ~attachments (result : Session.turn_result) =
-  (match origin with
-  | Session.Journal -> Cli_effect.pure (root, "")
-  | Scheduled occurrence ->
-      Bot_graph.ensure_journal config bot.repo occurrence.journal_day
-      |> Cli_effect.map (fun (page : Bot_graph.page) -> page.uuid, "[[" ^ occurrence.task ^ "]] "))
-  >>= fun (target, prefix) ->
   (match origin, Option.bind result.reply (fun reply -> reply.schedule) with
+  | Session.Scheduled occurrence, _ ->
+      Bot_graph.ensure_journal config bot.repo occurrence.journal_day
+      |> Cli_effect.map (fun (page : Bot_graph.page) -> page.uuid, Vec.empty, Some occurrence.task)
   | Journal, Some schedule ->
       let uuid = Bot_graph.stable_uuid ("journal-bot:request:" ^ result.response_id) in
       Bot_graph.schedule_ops config bot.repo ~bot_page ~uuid schedule
-      |> Cli_effect.map (fun ops -> ops, " [[" ^ uuid ^ "]]")
-  | _ -> Cli_effect.pure (Vec.empty, ""))
-  >>= fun (schedule_ops, confirmation) ->
+      |> Cli_effect.map (fun ops -> root, ops, Some uuid)
+  | Journal, None -> Cli_effect.pure (root, Vec.empty, None))
+  >>= fun (target, schedule_ops, task) ->
   let reply_ops =
     match result.reply with
     | None -> Vec.empty
     | Some reply ->
         let response_id = result.response_id in
-        let title = prefix ^ reply.conclusion ^ confirmation in
+        let title = reply.conclusion in
+        let children = match task with
+          | Some uuid -> Bot_graph.scheduled_task_link uuid :: reply.details
+          | None -> reply.details
+        in
         let ops =
           Bot_graph.append_ops ~bot_page ~target ~uuid:response_id
-            ~title ~children:reply.details ~tasks:reply.tasks ~attachments
+            ~title ~children ~tasks:reply.tasks ~attachments
         in
         (match reply.attachments with
         | Some [ file ] ->

@@ -228,7 +228,7 @@ Use the UUID from `create` or `list` as `task_uuid`. With `--output json`, write
 
 The listener picks up overdue tasks at startup and marks each task DOING while it runs. On success, the listener marks the task DONE. Logseq advances repeating tasks according to their Repeat settings and returns them to TODO.
 
-Each run writes a top-level block to the Journal for the day the run started, in the listener's local time. The block starts with `[[<task-uuid>]]` and the conclusion. Add a TODO beneath the result to continue that run's conversation.
+Each run writes its conclusion to a top-level block in the Journal for the day the run started, in the listener's local time. The first child of both the creation confirmation and the result links to the source as `Scheduled task: [[<task-uuid>]]`. Details follow the link. Add a TODO beneath today's result to continue that run's conversation while the task remains scheduled.
 
 ### Shell completion
 

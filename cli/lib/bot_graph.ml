@@ -243,13 +243,19 @@ let references node uuid =
     List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some uuid) (values refs))
     (Edn_util.get node.raw "block/refs")
 
+let scheduled_task_label = "Scheduled task: "
+let scheduled_task_link uuid = scheduled_task_label ^ "[[" ^ uuid ^ "]]"
+
 let is_scheduled_result ~bot_page ~scheduled node =
   authored_by bot_page node &&
-  Option.exists (fun title ->
-    List.exists (fun source ->
-      String.starts_with ~prefix:("[[" ^ source.uuid ^ "]] ") title
-      && references node source.uuid && Option.is_some (scheduled_time source)) scheduled)
-    (Edn_util.get_string node.raw "block/title")
+  List.exists (fun child ->
+    authored_by bot_page child &&
+    Option.exists (fun title ->
+      String.starts_with ~prefix:scheduled_task_label title &&
+      List.exists (fun source ->
+        title = scheduled_task_link source.uuid
+        && references child source.uuid && Option.is_some (scheduled_time source)) scheduled)
+      (Edn_util.get_string child.raw "block/title")) node.children
 
 let journal config repo ~(bot_page : page) ~scheduled =
   journal_page config repo (journal_day (Time.now ())) >>= function
