@@ -19,12 +19,18 @@
             [promesa.core :as p]))
 
 (defn- ref-summary
+  "Keeps only what identifies a ref. Refs are transacted as nested maps, so any
+  other attribute, including those of its tags, would be written to that node."
   [ref]
-  (select-keys ref [:db/id :block/uuid :block/title :block/name :db/ident :block/tags]))
+  (let [tags (:block/tags ref)]
+    (cond-> (select-keys ref [:db/id :block/uuid :block/title :block/name :db/ident :block/tags])
+      (coll? tags)
+      (assoc :block/tags (mapv #(if (:db/ident %) (select-keys % [:db/ident]) %) tags)))))
 
 (defn- collect-known-refs
   [block]
-  (->> (concat (state/get-state :editor/block-refs) (:block/refs block))
+  (->> (concat (state/get-state :editor/block-refs)
+               (:block/refs block))
        (map ref-summary)
        (util/distinct-by-last-wins :block/uuid)))
 
