@@ -1614,6 +1614,39 @@ let test_block_reactions_resource_returns_final_render_summary () =
     expected (call_resource db resource_key)
 
 (* block-display-properties-resource-returns-only-normalized-entity-identities-test *)
+let test_display_text_outline () =
+  let conn, u = render_resource_fixture () in
+  let value = next_uuid () and first = next_uuid () and last = next_uuid () in
+  tx conn (Printf.sprintf
+    "[{:db/id -100 :db/ident :user.property/details :block/uuid %s :block/title \"Details\" :block/tags :logseq.class/Property :db/valueType :db.type/ref :db/cardinality :db.cardinality/many :logseq.property/type :default}
+      {:db/id -101 :block/uuid %s :block/title \"Root\" :block/order \"b0\" :logseq.property/created-from-property -100}
+      {:db/id -102 :block/uuid %s :block/title \"Last\" :block/parent -101 :block/order \"z0\"}
+      {:db/id -103 :block/uuid %s :block/title \"First\" :block/parent -101 :block/order \"a0\"}
+      {:db/id -104 :block/uuid %s :block/title \"Private\" :block/parent -101 :logseq.property/created-from-property -100}
+      {:db/id -105 :block/uuid %s :block/title \"Deleted\" :block/parent -101 :logseq.property/deleted-at 2000}]"
+    (quid (next_uuid ())) (quid value) (quid last) (quid first)
+    (quid (next_uuid ())) (quid (next_uuid ())));
+  let db = db_of conn in
+  let cache = Render_snapshot.new_batch_cache () in
+  let render ident uuid =
+    let block = Option.get (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid))) in
+    let summary = Plain_value.ref_value_summary db block.id in
+    let row = Option.get (Display_properties.display_property_row ~cache db ident (Wire.Set [summary])) in
+    match slot_get (kw "value") row with
+    | Some (Wire.Set [root]) -> root
+    | _ -> Alcotest.fail "Expected one property value" in
+  let details = render "user.property/details" value in
+  Alcotest.(check bool) "preserves the value's own order" true
+    (slot_get (kw "block/order") details = Some (Wire.String "b0"));
+  Alcotest.(check bool) "children follow outline order without hidden or deleted blocks" true
+    (match slot_get (kw "block/children") details with
+     | Some (Wire.Array rows) -> List.map Plain_value.ref_uuid rows = [Some (wu first); Some (wu last)]
+     | _ -> false);
+  List.iter (fun (ident, uuid) ->
+    Alcotest.(check bool) "references do not expand other outlines" true
+      (slot_get (kw "block/children") (render ident uuid) = None))
+    ["user.property/display", value; "user.property/details", u "page"]
+
 let test_block_display_properties_returns_normalized_identities () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -3764,6 +3797,7 @@ let cases : unit Alcotest.test_case list =
       test_canonical_visible_blocks_keep_properties
   ; Alcotest.test_case "block-reactions-resource-returns-final-render-summary-test" `Quick
       test_block_reactions_resource_returns_final_render_summary
+  ; Alcotest.test_case "display-text-property-outlines" `Quick test_display_text_outline
   ; Alcotest.test_case "block-display-properties-resource-returns-only-normalized-entity-identities-test" `Quick
       test_block_display_properties_returns_normalized_identities
   ; Alcotest.test_case "block-display-properties-resource-includes-configured-class-properties-test" `Quick

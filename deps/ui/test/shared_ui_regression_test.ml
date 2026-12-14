@@ -1705,12 +1705,75 @@ let many_text_property_rendering ~registry ~profile =
     (List.length (List.filter (fun n -> class_has n "property-block-container") rendered) = 1);
   ignore (Lui_app.dispose session.S.app)
 
+let property_panel_navigation ~registry ~profile =
+  let open Wire in
+  let uuid n = Printf.sprintf "00000000-0000-4000-8000-%012d" n in
+  let value n order extra = Map ([
+      kw "block/uuid", Uuid (uuid n); kw "block/order", String order;
+      kw "block/title", String (Printf.sprintf "Item %d" n)] @ extra) in
+  let row ?(many=false) ty v =
+    Map [kw "property-id", kw ("fixture/" ^ ty);
+         kw "property", Map [kw "block/title", String ty;
+           kw "logseq.property/type", kw ty;
+           kw "db/cardinality", kw (if many then "db.cardinality/many" else "db.cardinality/one")];
+         kw "value", v] in
+  let placeholder = Map [kw "block/uuid", Uuid (uuid 99);
+                         kw "db/ident", kw "logseq.property/empty-placeholder"] in
+  let text_row = row ~many:true "default" (Set [
+      value 3 "b" []; placeholder; value 1 "a" [kw "block/children", Array [value 2 "a" []]]]) in
+  let image = "https://example.org/thumbnail.png" in
+  let rows = [text_row; row "checkbox" (Bool true); row "number" (Int 0);
+              row "class" (value 4 "c" [kw "block/tags", Set [kw "logseq.class/Tag"]]);
+              row ~many:true "asset" (Set [
+                value 5 "d" [kw "logseq.property.asset/type", String "png";
+                  kw "logseq.property.asset/external-url", String image];
+                value 6 "e" [kw "logseq.property.asset/type", String "mp4"]])] in
+  let block_uuid = uuid 0 in
+  let ctx : Properties_value.ctx = {
+    owner_key="panel-test"; block_uuid; block_id=None;
+    jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid;
+    refresh=ignore; is_page=false; class_schema=false } in
+  let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ ->
+      Properties_area.panel_view ctx ~owner_is_tag:false ~owner_title:"" ~can_toggle:false
+        {Properties_state.empty_area_data with rows; hidden=[row "date" Nil]}) () in
+  let rendered = nodes session in
+  let matching cls = List.filter (fun n -> class_has n cls) rendered in
+  let open Property_navigation in
+  let stops = stops ctx.jump_owner in
+  check "Panel navigation follows visible sorted roots and children, omitting placeholders and hidden rows"
+    (match stops with
+     | [Field a; Field b; Field c; Control {edit=false;_}; Control {edit=true;_};
+        Control {edit=false;_}; Control {edit=false;_}] ->
+         a.uuid = uuid 1 && b.uuid = uuid 2 && c.uuid = uuid 3
+         && field_owner b.scope = Some ctx.jump_owner
+     | _ -> false);
+  check "Nested text values mount one editor per visible block"
+    (List.length (matching "property-block-container") = 3);
+  check "Hover shading belongs to the checkbox, class and asset values only"
+    (List.length (List.filter (fun n -> M.string_prop n "hover-background" <> None)
+      (matching "property-value-panel-inner")) = 3
+     && List.for_all (fun n -> M.string_prop n "hover-background" = None)
+          (matching "property-value-panel"));
+  check "Class values retain their tag prefix"
+    (List.exists (fun n -> M.string_prop n "text" = Some "#Item 4") rendered);
+  check "Image properties render a thumbnail in the value container"
+    (List.exists (fun n -> n.M.kind = "image" && M.string_prop n "url" = Some image) rendered);
+  check "Video values mount a labelled trigger without starting a player"
+    (List.exists (fun n -> n.M.kind = "button" && M.string_prop n "text" = Some "Item 6") rendered
+     && not (List.exists (fun n -> n.M.kind = "video") rendered));
+  ignore (Lui_app.dispose session.S.app);
+  check "Unmounting the panel removes its keyboard targets"
+    (Property_navigation.stops ctx.jump_owner = [] &&
+     List.for_all (function Field f -> field_owner f.scope = None | _ -> true) stops)
+
 let run_views ~registry ~profile ~finish =
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
   journal_preview_keeps_properties ~registry ~profile;
   many_text_property_rendering ~registry ~profile;
+  property_panel_navigation ~registry ~profile;
   preview_block_spacing ~registry ~profile;
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;

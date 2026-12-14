@@ -183,10 +183,9 @@ let ref_is_class w =
   match getf w "block/tags" with
   | Some tags ->
       List.exists
-        (fun t ->
-          match getk (untag t) "db/ident" with
-          | Some "logseq.class/Tag" -> true
-          | _ -> false)
+        (function
+          | W.Keyword "logseq.class/Tag" -> true
+          | t -> getk (untag t) "db/ident" = Some "logseq.class/Tag")
         (W.elems tags)
   | None -> false
 
@@ -294,6 +293,10 @@ let text_value_blocks value =
   |> List.filter_map (fun value ->
     if empty_placeholder_p value then None
     else Option.map (fun uuid -> uuid, value) (ref_uuid value))
+  |> List.stable_sort (fun (a, left) (b, right) ->
+       match gets (untag left) "block/order", gets (untag right) "block/order" with
+       | None, None -> 0
+       | x, y -> compare (x, a) (y, b))
 
 (* ---------- endpoints ---------- *)
 

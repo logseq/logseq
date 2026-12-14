@@ -175,6 +175,9 @@ let page_icon_picker (page : Model.page) (anchor : string) =
         ~del:(page.page_icon <> None)
         ~on_chosen:(fun c -> set_page_icon page c)
 
+let scope_of_route (r : Model.route) =
+  match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
+
 let title_editor (page : Model.page) : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
@@ -309,10 +312,27 @@ let title_editor (page : Model.page) : t =
     end;
     refresh_frame ()
   in
+  let owner = Jump_state.owner ~scope:(scope_of_route (Runtime.route ())) ~container:uuid in
+  let leaves_title key =
+    let m = read_model () in
+    not (Edit_model.composing m || Edit_model.has_selection m)
+    && (if key = "ArrowDown" then Edit_model.last_line m
+        else key = "ArrowRight" && m.caret = String.length m.source)
+    && Option.is_some (Property_navigation.edge owner ~up:false)
+  in
   let on_input ev =
     (match ev with Edit_input.Focus | Edit_input.Blur -> () | _ -> placing_click := false);
     match ev with
     | Edit_input.Blur -> ignore (commit ())
+    | Edit_input.Key ({key; shift=false; ctrl=false; meta=false; alt=false; _}, _)
+        when leaves_title key ->
+        let caret = (read_model ()).caret in
+        let origin = Runtime.repo (), Runtime.route () in
+        ignore (let* rejected = commit () in
+          if rejected = None && origin = (Runtime.repo (), Runtime.route ()) then
+            ignore (Editor_actions.move_boundary ~horizontal:(key = "ArrowRight")
+                      ~up:false ~caret (`Page owner));
+          Js.Promise.resolve ())
     | _ -> update_model (fun conduit m -> Edit_input.handle ~route ~conduit m ev)
   in
   let standalone =
@@ -511,9 +531,6 @@ let page_plugin_slots ctx (page : Model.page) : t list =
            ~accessibility_identifier:(Plugin_host.item_slot it)
            [])
        (Plugin_host.ui_items_of_type "pagebar")
-
-let scope_of_route (r : Model.route) =
-  match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
 
 let page_title_el (m : Model.t) (page : Model.page) : t =
  Lui_elements.custom (fun ctx parent ->

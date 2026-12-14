@@ -644,7 +644,8 @@ let audio_exts =
 
 let video_exts = [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
 
-let is_media ext = is_image ext || List.mem ext audio_exts || List.mem ext video_exts
+let video_extension ext = List.mem (String.lowercase_ascii ext) video_exts
+let is_media ext = is_image ext || List.mem ext audio_exts || video_extension ext
 
 let preview_dimensions (b : Model.block) =
   match b.block_asset_type with
@@ -678,7 +679,7 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
     List.mem ext audio_exts
     || (ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-")
   in
-  let is_video = List.mem ext video_exts in
+  let is_video = video_extension ext in
   let external_url =
     if is_audio || is_video then
       Option.bind b.Model.block_asset_url external_http_media_url

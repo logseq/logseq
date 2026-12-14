@@ -135,12 +135,48 @@ let display_property_map ~cache db (property_id : string) : Wire.t option =
   Option.map (Render_snapshot.display_property_map_of ~cache db)
     (Render_snapshot.ident_entity ~cache db property_id)
 
+(* Only text blocks owned by this property form an editable outline.
+   Following the children of a node reference could pull in an entire page. *)
+let text_outline db (property : entity) value =
+  let rec descend (block : entity) summary =
+    let children = Ldb.get_children block |> List.filter_map (fun child ->
+      if Ldb.truthy (Ldb.value child "logseq.property/deleted-at") then None
+      else Some (descend child (Plain_value.ref_value_summary db child.id))) in
+    match children with
+    | [] -> summary
+    | _ -> Wire.Map (field "block/children" (Wire.Array children) :: Wire.as_map summary)
+  in
+  let root summary =
+    match Plain_value.ref_db_id summary with
+    | Some (Wire.Int id) ->
+        (match Ldb.ent_of_id db id with
+         | Some block when List.mem property.id (Ldb.ref_ids block "logseq.property/created-from-property")
+                           && not (Ldb.truthy (Ldb.value block "block/name")) ->
+             let summary = match Ldb.value block "block/order" with
+               | Some (String order) -> Wire.Map (field "block/order" (Wire.String order) :: Wire.as_map summary)
+               | _ -> summary in
+             descend block summary
+         | _ -> summary)
+    | _ -> summary
+  in
+  match value with
+  | Wire.Set vs -> Wire.Set (List.map root vs)
+  | Wire.Array vs -> Wire.Array (List.map root vs)
+  | Wire.List vs -> Wire.List (List.map root vs)
+  | single -> root single
+
 (* display-property-row — {:property-id :property :value}; nil when the
    property entity is missing *)
 let display_property_row ~cache db (property_id : string) (value : Wire.t) :
     Wire.t option =
   match display_property_map ~cache db property_id with
   | Some property ->
+      let value = match Render_snapshot.ident_entity ~cache db property_id with
+        | Some definition when value <> Wire.Nil
+            && Ldb.value definition "logseq.property/type" = Some (Keyword "default")
+            && property_id <> "logseq.property/default-value" ->
+            text_outline db definition value
+        | _ -> value in
       Some
         (Wire.Map
            [ field "property-id" (Wire.keyword property_id)

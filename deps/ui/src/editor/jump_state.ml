@@ -5,7 +5,7 @@ type owner = { scope : string; container : string }
 let owner ~scope ~container = { scope; container }
 
 type target =
-  { id : string; owner : owner; serial : int; activate : unit -> unit }
+  { id : string; owner : owner; serial : int; property_id : string option; activate : unit -> unit }
 
 include State_cell.Make (struct
   type t = (string * string) list
@@ -21,13 +21,18 @@ let exit () =
   capture := None;
   if ready () then set (fun _ -> [])
 
-let target ?(enabled = true) ~key ~owner:target_owner ~activate child : t =
+let activate_property id =
+  match Hashtbl.to_seq_values targets |> Seq.find (fun t -> t.property_id = Some id) with
+  | Some t -> t.activate (); true
+  | None -> false
+
+let target ?property_id ?(enabled = true) ~key ~owner:target_owner ~activate child : t =
  Lui_elements.custom (fun ctx parent ->
   if not enabled then Lui_elements.mount ctx ?parent child else begin
     if not (ready ()) then mount ctx [];
     incr next_serial;
     let id = target_owner.container ^ ":" ^ key ^ ":" ^ string_of_int !next_serial in
-    let target = {id; owner = target_owner; serial = !next_serial; activate} in
+    let target = {id; owner = target_owner; serial = !next_serial; property_id; activate} in
     Hashtbl.replace targets id target;
     Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
       (match Hashtbl.find_opt targets id with

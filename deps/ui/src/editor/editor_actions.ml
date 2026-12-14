@@ -3822,62 +3822,80 @@ type arrow_nav_target =
   | Arrow_nav_block of string
   | Arrow_nav_title of string
 
-let arrow_nav uuid up =
-  let scope =
-    match S.editing () with Some e -> e.scope | None -> "main"
-  in
-  let nb =
-    (if up
-     then S.prev_visible ~scope
-     else S.next_visible ~scope)
-      uuid
-  in
-  match nb with
-  | Some b -> (
-      match b.Model.block_uuid with
-      | Some nu ->
-          save_if_dirty uuid;
-          enter_edit ~scope nu (caret_of uuid);
-          Some (Arrow_nav_block nu)
-      | None -> None)
-  | None ->
-      if up && scope = "main" && page_title_focusable () then (
+(* Move through the rendered properties between the owner and its first
+   child. Horizontal movement reaches here only at an empty selection on
+   a buffer edge. enter_edit saves the old draft and clamps the caret
+   against the resolved title, including expanded page references. *)
+let move_boundary ~horizontal ~up ~caret origin =
+  let module N = Property_navigation in
+  let caret = if horizontal then (if up then max_int else 0) else caret in
+  let edit ~scope ~field uuid =
+    enter_edit ~scope ~submit_on_enter:field uuid caret;
+    Some (Arrow_nav_block uuid) in
+  let title () =
+    if page_title_focusable () then (
+      exit_edit ~select:false;
+      Option.map (fun target -> Arrow_nav_title target) (focus_page_title ()))
+    else None in
+  let visit = function
+    | N.Field {scope; uuid} -> edit ~scope ~field:true uuid
+    | N.Control {id; edit} ->
         exit_edit ~select:false;
-        Option.map (fun target -> Arrow_nav_title target) (focus_page_title ()))
-      else None
+        !(S.close_property_editor) ();
+        Option.iter (fun (el : Ui_services.el) ->
+          el.scroll_into_view_nearest ();
+          if not (edit && Jump_state.activate_property id) then el.focus ())
+          (Ui_services.dom_by_id id);
+        None in
+  let neighbor ~scope uuid =
+    let next = (if up then S.prev_visible else S.next_visible) ~scope uuid in
+    match Option.bind next (fun b -> b.Model.block_uuid) with
+    | Some target ->
+        (match if up then N.edge (Jump_state.owner ~scope ~container:target) ~up else None with
+         | Some stop -> visit stop
+         | None -> edit ~scope ~field:false target)
+    | None when up ->
+        (match Option.bind (N.page scope) (fun owner -> N.edge owner ~up) with
+         | Some stop -> visit stop
+         | None when S.is_page_scope scope -> title ()
+         | None -> None)
+    | None -> None in
+  let leave (owner : N.owner) =
+    let scope = owner.scope in
+    let roots = S.outliner_blocks_in_scope scope in
+    if N.page scope = Some owner then
+      if up then (if S.is_page_scope scope then title () else None)
+      else (match roots with
+        | Some ({Model.block_uuid = Some uuid; _} :: _) -> edit ~scope ~field:false uuid
+        | _ -> None)
+    else match roots with
+      | None -> None
+      | Some _ when up -> edit ~scope ~field:false owner.container
+      | Some _ -> neighbor ~scope owner.container in
+  let adjacent owner matches =
+    match N.adjacent owner ~up matches with
+    | Some (Some stop) -> visit stop
+    | Some None -> leave owner
+    | None -> None in
+  match origin with
+  | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
+  | `Page owner -> Option.bind (N.edge owner ~up) visit
+  | `Block (scope, uuid) ->
+      match S.block_source scope with
+      | Some {source_kind = S.Field_editor; _} ->
+          Option.bind (N.field_owner scope) (fun owner ->
+            adjacent owner (function N.Field f -> f.scope = scope && f.uuid = uuid | _ -> false))
+      | _ ->
+          match if up then None else N.edge (Jump_state.owner ~scope ~container:uuid) ~up with
+          | Some stop -> visit stop
+          | None -> neighbor ~scope uuid
 
-(* ArrowLeft/Right at a collapsed buffer edge crosses into the adjacent
-   block — master keeps one logical caret across block boundaries:
-   left at the buffer start lands at the previous block's end, right
-   at the buffer end lands at the next block's start. Left with no
-   previous block (first content row) focuses the page title, matching
-   cljs where .ls-page-title is an .ls-block neighbour of the first
-   content block. *)
+let arrow_nav uuid up =
+  move_boundary ~horizontal:false ~up ~caret:(caret_of uuid)
+    (`Block (S.interaction_scope (), uuid))
+
 let arrow_edge uuid up =
-  let scope =
-    match S.editing () with Some e -> e.scope | None -> "main"
-  in
-  let nb =
-    (if up then S.prev_visible ~scope else S.next_visible ~scope) uuid
-  in
-  match nb with
-  | Some b -> (
-      match b.Model.block_uuid with
-      | Some nu ->
-          save_if_dirty uuid;
-          if up then
-            ignore
-              (let* buffer =
-                 Ops.title_on_entry nu (display_title nu)
-               in
-               enter_edit ~scope nu (String.length buffer);
-               Js.Promise.resolve ())
-          else enter_edit ~scope nu 0
-      | None -> ())
-  | None ->
-      if up && scope = "main" && page_title_focusable () then (
-        exit_edit ~select:false;
-        ignore (focus_page_title ()))
+  ignore (move_boundary ~horizontal:true ~up ~caret:0 (`Block (S.interaction_scope (), uuid)))
 
 (* The add-button's owner can be a page or a zoomed block in any scope. *)
 let append_block ?for_page ?(scope = "main") ?(library = false) () =
