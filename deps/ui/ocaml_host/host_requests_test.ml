@@ -8430,7 +8430,7 @@ let () = with_test_entry (fun () ->
       apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
     let page = Option.get (Decode.page_of_summary
       (Wire.Map [Wire.Keyword "block/uuid",Wire.Uuid "menu-page";
-                 Wire.Keyword "block/title",Wire.String "Menu page"])) in
+                 Wire.Keyword "block/title",Wire.String "Long page title that fills the entire available sidebar row"])) in
     let app = Lui_app.create backend () (fun () () -> ())
       (fun context _ _ ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
@@ -8509,12 +8509,31 @@ let () = with_test_entry (fun () ->
       | W.Dispatch (PressDetail (id, _)) when id = entry -> true
       | W.Dispatch (PointerUp (id, _)) when id = entry -> true
       | _ -> false) acts in
+    let title = find "page-title" in
+    let mask = find "sidebar-page-actions-mask" in
+    let mask_opacity () = Lui_store.float_prop store mask "opacity" in
+    let title_rect = W.Rects.get rects title in
+    let title_width () =
+      (W.Rects.get rects title).w -. float (Option.value ~default:0
+        (Lui_store.int_prop store title "padding-right")) in
+    let row_rect = W.Rects.get rects (find "link-item") in
+    expect "The sidebar title should reach the row's trailing inset"
+      (title_rect.x +. title_width () = row_rect.x +. row_rect.w -. 8.);
     let opacity () = Lui_store.float_prop store more_button "icon-opacity" in
-    expect "Sidebar menu dots should be hidden before pointer hover" (opacity () = Some 0.);
+    expect "Sidebar menu and fade should be hidden before pointer hover"
+      (opacity () = Some 0. && mask_opacity () = Some 0.);
     deliver (W.Ui.handle ui store rects (W.Input.Move (48., 16.)));
-    expect "Hovering the sidebar row should reveal its menu dots" (opacity () = Some 0.4);
+    expect "Showing the menu should not relayout or shorten the title"
+      (W.Rects.get rects title = title_rect && title_width () = title_rect.w);
+    let fade = W.Rects.get rects mask and button = W.Rects.get rects more_button in
+    expect "Hovering should reveal the menu over a fade that covers the hit box"
+      (opacity () = Some 0.4 && mask_opacity () = Some 1. &&
+       fade.x < button.x && fade.x +. fade.w = button.x +. button.w);
+    expect "The faded end of the title should still navigate"
+      (reaches_page_navigation (click_at (button.x -. 5.) 16. W.Input.mods_none));
     deliver (W.Ui.handle ui store rects (W.Input.Move (12., 500.)));
-    expect "Leaving the sidebar row should hide its menu dots again" (opacity () = Some 0.);
+    expect "Leaving the row should restore its full title"
+      (opacity () = Some 0. && mask_opacity () = Some 0. && W.Rects.get rects title = title_rect);
     List.iter (fun mods ->
       let acts = click more_button mods in
       expect "Sidebar more-button click must not reach a page navigation handler"

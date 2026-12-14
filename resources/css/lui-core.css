@@ -722,7 +722,7 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   }
 
   :is(.favorite-item, .recent-item):not(:hover):not(:focus-within)
-    > .sidebar-page-actions-slot {
+    :is(.sidebar-page-actions-mask, .sidebar-page-actions-slot) {
     opacity: 0;
   }
 
@@ -988,7 +988,6 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
           text-overflow: ellipsis;
           flex-grow: 1;
           overflow: hidden;
-          padding-right: 2rem;
           line-height: 1.25rem;
 
           * {
