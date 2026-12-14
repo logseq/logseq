@@ -159,6 +159,12 @@ the live replicas and reopens the client store after cleanup.
 
 * [Lean](UndoRedo.lean) proves scalar round trips, isolation, stale history
   rejection over peer traces and batch preflight for independent fields.
+  The tree lemma proves preservation of every edge on a covered ancestor
+  path for arbitrary path lengths and deletion sequences. It assumes all
+  path nodes are protected. The witness may come from the confirmed graph
+  alone when the local display has already hidden the child. The lemma
+  models edge removal with a fixed protected set. It does not prove that
+  the worker discovers every path after a move.
   The receipt lemmas assume an acknowledged prefix and an accurate
   conflict predicate on the remaining items.
 * [Veil](veil/UndoRedo.lean) explores a queued compensation (54 states),
