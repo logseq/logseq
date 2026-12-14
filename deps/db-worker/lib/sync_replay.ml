@@ -39,21 +39,6 @@ let expected_stale_rebase_error (error : exn) : bool =
       err = Some (Wire.keyword "entity-id/missing")
       || (err = Some (Wire.keyword "transact/unique") && attr = Some (Wire.keyword "block/uuid"))
 
-let history_action_error_reason (error : exn) : Wire.t =
-  let msg =
-    match error with
-    | Dispatcher.Exn_info (msg, _) -> msg
-    | e -> Printexc.to_string e
-  in
-  if msg = "invalid rebase op"
-     || msg = "Non-transact outliner ops contain numeric entity ids" then
-    Wire.keyword "invalid-history-action-ops"
-  else Wire.keyword "error"
-
-let expected_history_action_error_reason reason : bool =
-  reason = Wire.keyword "invalid-history-action-ops"
-  || reason = Wire.keyword "invalid-history-action-tx"
-
 (* batch-transact-with-temp-conn! with cljs {:listen-db :before-commit} *)
 let batch_transact_with_temp_conn_impl (conn : conn) (tx_meta : tx_meta)
     ?(listen_db : (tx_report -> unit) option)
@@ -318,13 +303,15 @@ let previous_placement ~page_root_fallback ~repo current_db rebase_db_before tar
 
 exception History_conflict
 
-let rebase_resolve_target_and_sibling ~history ~page_root_fallback ~repo ~opts
-    ?(excluded = lazy Int_set.empty) current_db rebase_db_before target_id sibling =
+type replay_mode = History | Rebase of string
+
+let resolve_target_and_sibling mode ~page_root_fallback ~opts
+    ?(excluded = lazy Int_set.empty) current_db target_id sibling =
   let target_ref = rebase_target_ref target_id in
-  match entity_of_wire_ref current_db target_ref with
-  | Some target -> Some (target, sibling)
-  | None when history -> None
-  | None ->
+  match entity_of_wire_ref current_db target_ref, mode with
+  | Some target, _ -> Some (target, sibling)
+  | None, History -> None
+  | None, Rebase repo ->
       let ancestors = Option.fold ~none:[] ~some:Wire.as_seq (Wire.get placement_ancestors_key opts) in
       match ancestors with
       | _ :: _ when page_root_fallback ->
@@ -335,7 +322,8 @@ let rebase_resolve_target_and_sibling ~history ~page_root_fallback ~repo ~opts
             | _ -> None in
           let eligible id = not (Int_set.mem id (Lazy.force excluded)) in
           recorded_placement current_db ~eligible order ancestors
-      | _ -> previous_placement ~page_root_fallback ~repo current_db rebase_db_before target_ref sibling
+      | _ -> previous_placement ~page_root_fallback ~repo current_db
+               (Sync_state.rebase_base_db repo) target_ref sibling
 
 let template_parent_ref (parent : Wire.t) : Wire.t =
   match parent with
@@ -493,18 +481,20 @@ let resolve_temp_id
   | _ -> datom_v
 
 let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
-    ?(repo : string = "") ?(history = false) (rebase_db_before : db option)
-    : Wire.t option =
+    (mode : replay_mode) : Wire.t option =
   let op, args =
     match Outliner_op.op_of_entry op_entry with
     | Some x -> x
     | None -> invalid_rebase_op op_entry (Wire.Map [])
   in
   let db = Conn.db conn in
+  let deleted_by_peer target opts = match mode with
+    | History -> false
+    | Rebase repo -> replaced_target_deleted ~repo db target opts in
   let resolve_blocks ids =
     let refs = replay_entity_id_coll db ids in
     let blocks = List.filter_map (entity_of_wire_ref db) refs in
-    if history && (blocks = [] || List.length blocks <> List.length refs) then
+    if mode = History && (blocks = [] || List.length blocks <> List.length refs) then
       raise History_conflict;
     blocks in
   match (op, args) with
@@ -523,8 +513,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
         |> fun kvs -> Wire.Map kvs
       in
       let block' =
-        Sync_deps.require "rewrite_block_title_with_retracted_refs"
-          Sync_deps.rewrite_block_title_with_retracted_refs db block_base
+        Outliner_op_construct.rewrite_block_title_with_retracted_refs db block_base
       in
       let block' =
         Outliner_op.attach_title_page_refs conn (block_map_wire block')
@@ -548,7 +537,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
   | "insert-blocks", [ blocks; target_id; opts ] ->
       let opts = opts_wire_map opts in
       let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
-      let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
+      let replacement_deleted = deleted_by_peer target_id opts in
       let blocks = tx_items_of blocks in
       let blocks = match blocks with
         | first :: copies when replacement_deleted
@@ -563,17 +552,12 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
           Option.fold ~none:ids ~some:(fun id -> Int_set.add id ids) eid)
           Int_set.empty blocks) in
       let resolved =
-        rebase_resolve_target_and_sibling ~history ~repo ~opts ~excluded db rebase_db_before
-          target_id ~page_root_fallback:true sibling
+        resolve_target_and_sibling mode ~opts ~excluded db target_id ~page_root_fallback:true sibling
       in
       (match resolved with
        | Some (target, sibling') -> (
            let blocks' =
-             blocks
-             |> List.map (fun b ->
-                    Sync_deps.require
-                      "rewrite_block_title_with_retracted_refs"
-                      Sync_deps.rewrite_block_title_with_retracted_refs db b)
+             List.map (Outliner_op_construct.rewrite_block_title_with_retracted_refs db) blocks
            in
            match blocks' with
            | [] when replacement_deleted -> None
@@ -603,19 +587,19 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       let opts = opts_wire_map opts in
       let sibling = Outliner_op.opt_bool opts "sibling?" in
       let replace_empty = Outliner_op.opt_bool opts "replace-empty-target?" in
-      let replacement_deleted = replaced_target_deleted ~repo db target_id opts in
+      let replacement_deleted = deleted_by_peer target_id opts in
       let placement_opts =
         if replace_empty && not replacement_deleted then Cljs_map.dissoc_list opts placement_metadata_keys
         else opts
       in
       let resolved =
-        rebase_resolve_target_and_sibling ~history ~repo ~opts:placement_opts db rebase_db_before
-          target_id ~page_root_fallback:sibling sibling
+        resolve_target_and_sibling mode ~opts:placement_opts db target_id ~page_root_fallback:sibling sibling
       in
       let invalid reason =
         invalid_rebase_op (Wire.keyword op)
           (Wire.kw_map [ "args", Wire.Array args; "reason", Wire.keyword reason ])
       in
+      let rebase_db_before = match mode with History -> None | Rebase repo -> Sync_state.rebase_base_db repo in
       let template = entity_of_wire_ref db (replay_entity_id_value db template_id) in
       let template_uuid =
         match template with
@@ -683,7 +667,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
           Int_set.add block.id ids) Int_set.empty blocks) in
       let resolved =
         (* A move onto a deleted parent cannot fall back to the page root. *)
-        rebase_resolve_target_and_sibling ~history ~repo ~opts ~excluded db rebase_db_before
+        resolve_target_and_sibling mode ~opts ~excluded db
           ~page_root_fallback:sibling target_id sibling
       in
       match (blocks, resolved) with
@@ -906,7 +890,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
         |> List.map (resolve_temp_id db)
         |> (fun items ->
               let live = drop_missing_block_ref_ops db items in
-              if history && List.length live <> List.length items then raise History_conflict;
+              if mode = History && List.length live <> List.length items then raise History_conflict;
               live)
         |> expand_block_retracts_to_descendants db
       in
@@ -1074,184 +1058,127 @@ let title_compensation db tx reversed =
              | Some d -> Ds_wire.transit_of_value d.v = title
              | None -> false)
       in
-      if not (List.for_all live expected) then Some []
+      if not (List.for_all live expected) then raise History_conflict
       else Some (List.map (fun (uuid, title) ->
           Wire.Array [Wire.keyword "db/add"; Wire.Array [Wire.keyword "block/uuid"; Wire.Uuid uuid];
                       Wire.keyword "block/title"; title]) restore)
   | _ -> None
 
-let history_conflict repo tx_id =
-  Sync_client_op.retain_history repo tx_id;
-  Wire.Map [ Wire.keyword "applied?", Wire.Bool false
-           ; Wire.keyword "reason", Wire.keyword "history-conflict"
-           ; Wire.keyword "tx-id", Wire.String tx_id ]
+type history_commit =
+  { history_tx_id : string
+  ; opposite_tx_id : string
+  ; delta : Wire.t option
+  }
 
-(* apply-history-action! *)
-let apply_history_action repo (tx_id : string) (undo : bool)
-    (tx_meta : tx_meta) : Wire.t =
-  match Worker_state.datascript_conn repo with
+type history_plan = Titles of Wire.t list | Steps of Wire.t list
+
+(* Check all steps, even after finding one that requires whole-transaction
+   replay. A later unknown step must still block the entire command. *)
+let validate_history_steps steps =
+  List.fold_left (fun replayable step ->
+      match Outliner_op.op_of_entry step with
+      | None -> raise History_conflict
+      | Some (name, args) ->
+          (match List.assoc_opt name Outliner_op.op_args_spec, Outliner_op.history_policy name with
+           | Some spec, Some (Semantic | Datoms as policy) when List.compare_lengths spec args = 0 ->
+               replayable && (policy = Semantic || name = "transact")
+           | _ -> raise History_conflict))
+    (steps <> []) steps
+
+let history_plan db ~op ~inverse ~policy (entry : Sync_client_op.local_tx_entry) steps reverse =
+  (match op with
+   | Some (Keyword name) ->
+       (match Outliner_op.history_policy name with
+        | Some (Semantic | Datoms) -> ()
+        | Some Disabled | None -> raise History_conflict)
+   | None when steps <> [] && reverse <> [] -> ()
+   | _ -> raise History_conflict);
+  if List.assoc_opt "db-sync/unsupported-history?" policy = Some (Bool true) then
+    raise History_conflict;
+  ignore (validate_history_steps reverse);
+  let use_steps = validate_history_steps steps
+    && List.assoc_opt "db-sync/history-datoms?" policy <> Some (Bool true) in
+  if use_steps then Outliner_op_construct.assert_no_stale_numeric_ids db steps "history-action-ops";
+  let titles = match op with
+    | Some (Keyword ("save-block" | "apply-outliner-ops")) when inverse ->
+        title_compensation db entry.tx entry.reversed_tx
+    | _ -> None in
+  match titles with
+  | Some items -> Titles items
+  | None when use_steps -> Steps steps
   | None ->
-      Sync_util.fail_fast "db-sync/missing-db"
-        (Wire.Map
-           [ Wire.keyword "repo", Wire.String repo
-           ; Wire.keyword "op", Wire.keyword "apply-history-action" ])
-  | Some _ when Sync_client_op.history_blocked repo tx_id ->
-      history_conflict repo tx_id
-  | Some conn -> (
-      let action =
-        match pending_tx_by_id repo tx_id with
-        | Some entry ->
-            Some
-              ( (match entry.outliner_op with
-                 | Some o -> Some (Keyword o)
-                 | None -> List.assoc_opt "db-sync/history-op" tx_meta)
-              , entry.forward_outliner_ops
-              , entry.inverse_outliner_ops
-              , entry.tx
-              , entry.reversed_tx
-              , entry.undo_redo = Some "undo" )
-        | None -> None
-      in
-      match action with
-      (* An inline copy has no durable conflict record. *)
-      | None -> history_conflict repo tx_id
-      | Some (outliner_op, forward_ops, inverse_ops, tx, reversed_tx, from_undo) ->
-          let direct = match outliner_op with
-            | Some (Keyword ("save-block" | "apply-outliner-ops")) when undo || from_undo ->
-                title_compensation (Conn.db conn) tx reversed_tx
-            | _ -> None in
-          let inverse = undo || from_undo in
-          let action_wire =
-            Wire.Map
-              [ ( Wire.keyword "outliner-op"
-                , match outliner_op with
-                    | Some o -> Ds_wire.transit_of_value o
-                    | None -> Nil )
-              ; Wire.keyword "forward-outliner-ops", Wire.Array forward_ops
-              ; Wire.keyword "inverse-outliner-ops", Wire.Array inverse_ops
-              ; Wire.keyword "tx", tx
-              ; Wire.keyword "reversed-tx", reversed_tx ]
-          in
-          let supported_step entry =
-            match Outliner_op.op_of_entry entry with
-            | Some ("transact", [_; _]) -> true
-            | Some (name, args) ->
-                (match List.assoc_opt name Outliner_op.op_args_spec with
-                 | Some spec ->
-                     List.length spec = List.length args &&
-                     (match Outliner_op.history_policy name with
-                      | Some (Datoms | Semantic) -> true
-                      | Some Disabled | None -> false)
-                 | None -> false)
-            | _ -> false in
-          let supported = match outliner_op with
-            | Some (Keyword name) ->
-                (match Outliner_op.history_policy name with
-                 | Some (Semantic | Datoms) -> true
-                 | Some Disabled | None -> false)
-            | None -> forward_ops <> [] && inverse_ops <> []
-            | _ -> false in
-          if outliner_op = Some (Keyword "fix") then
-            Wire.Map [Wire.keyword "applied?", Wire.Bool false;
-                      Wire.keyword "reason", Wire.keyword "unsupported-history-action"]
-          else if direct = Some [] || not supported
-             || (Option.is_some (Sync_state.server_conn repo)
-                 && (List.length (tx_items_of tx) > !max_upload_request_datoms
-                     || List.length (tx_items_of reversed_tx) > !max_upload_request_datoms))
-             || List.assoc_opt "db-sync/unsupported-history?" tx_meta = Some (Bool true)
-             || not (List.for_all supported_step forward_ops && List.for_all supported_step inverse_ops)
-          then history_conflict repo tx_id
-          else
-            let steps = if inverse then inverse_ops else forward_ops in
-            let ops =
-              if List.assoc_opt "db-sync/history-datoms?" tx_meta <> Some (Bool true)
-                 && List.for_all (fun entry ->
-                  match Outliner_op.op_of_entry entry with
-                  | Some ("transact", _) -> true
-                  | Some (name, _) -> List.mem name Outliner_op.semantic_outliner_op_names
-                  | None -> false) steps
-              then steps else [] in
-            let tx_data_items =
-              (if inverse then reversed_tx else tx)
-              |> normalize_tx_data_for_rebase
-            in
-            let ops' =
-              match ops with
-              | _ :: _ -> ops
-              | [] ->
-                  [ Wire.Array
-                      [ Wire.keyword "transact"
-                      ; Wire.Array
-                          [ Wire.Array tx_data_items; Wire.Nil ] ] ]
-            in
-            let provided_history_tx_id =
-              match List.assoc_opt "db-sync/tx-id" tx_meta with
-              | Some (Uuid s) when s <> tx_id -> Some s
-              | _ -> None
-            in
-            let history_tx_id =
-              Option.value provided_history_tx_id ~default:(Uuid_gen.uuid ())
-            in
-            let fwd = if inverse then inverse_ops else forward_ops in
-            let inv = if inverse then forward_ops else inverse_ops in
-            let tx_meta' : tx_meta =
-              [ "outliner-op"
-              , (match outliner_op with Some o -> o | None -> Nil)
-              ; "local-tx?", Bool true
-              ; "gen-undo-ops?", Bool false
-              ; "persist-op?", Bool true
-              ; "undo?", Bool undo
-              ; ( "redo?"
-                , match List.assoc_opt "redo?" tx_meta with
-                  | Some (Bool b) -> Bool b
-                  | _ -> Bool false )
-              ; "db-sync/tx-id", Uuid history_tx_id
-              ; "ui/perf-id", String history_tx_id
-              ; ( "db-sync/source-tx-id"
-                , match List.assoc_opt "db-sync/source-tx-id" tx_meta with
-                  | Some (Uuid s) -> Uuid s
-                  | _ -> Uuid tx_id )
-              ; "db-sync/forward-outliner-ops"
-              , Vector (List.map Ds_wire.value_of_transit fwd)
-              ; "db-sync/inverse-outliner-ops"
-              , Vector (List.map Ds_wire.value_of_transit inv) ]
-            in
-            (try
-                if ops <> [] then
-                  Sync_deps.require "assert_no_numeric_entity_ids"
-                    Sync_deps.assert_no_numeric_entity_ids conn ops
-                    "history-action-ops";
-                let report =
-                  match direct with
-                  | Some items -> Db_transact.transact conn items tx_meta'
-                  | None ->
-                      batch_transact_with_temp_conn conn tx_meta' (fun c ->
-                          List.iter (fun op ->
-                              ignore (replay_canonical_outliner_op c op ~history:true None)) ops') ()
-                in
-                let delta = Db_listener.take_outliner_op_delta (Some history_tx_id) in
-                ignore (Db_listener.take_outliner_op_perf (Some history_tx_id));
-                if not (Option.exists (fun (r : tx_report) -> r.tx_data <> []) report)
-                then history_conflict repo tx_id
-                else Wire.Map
-                  ([ Wire.keyword "applied?", Wire.Bool true
-                   ; Wire.keyword "invert-committed?", Wire.Bool (Option.is_some direct)
-                   ; Wire.keyword "history-tx-id", Wire.Uuid history_tx_id ]
-                   @ Option.to_list (Option.map (fun delta -> Wire.keyword "delta", delta) delta))
-              with
-              | History_conflict -> history_conflict repo tx_id
-              | e ->
-                ignore (Db_listener.take_outliner_op_delta (Some history_tx_id));
-                ignore (Db_listener.take_outliner_op_perf (Some history_tx_id));
-                let reason = history_action_error_reason e in
-                Sync_client_op.retain_history repo tx_id;
-                if not (expected_history_action_error_reason reason) then
-                  Worker_log.error "undo-redo-failed"
-                    [ "repo", repo; "error", Printexc.to_string e ];
-                Wire.Map
-                  [ Wire.keyword "applied?", Wire.Bool false
-                  ; Wire.keyword "reason", reason
-                  ; Wire.keyword "action", action_wire ]))
+      let items = normalize_tx_data_for_rebase (if inverse then entry.reversed_tx else entry.tx) in
+      Steps [Wire.Array [Wire.keyword "transact"; Wire.Array [Wire.Array items; Wire.Nil]]]
+
+let commit_history repo conn (entry : Sync_client_op.local_tx_entry) ~undo policy =
+  let op = match entry.outliner_op with
+    | Some name -> Some (Keyword name)
+    | None -> List.assoc_opt "db-sync/history-op" policy in
+  if op = Some (Keyword "fix") then Error "unsupported-history-action"
+  else begin
+    if Option.is_some (Sync_state.server_conn repo) &&
+       List.exists (fun tx -> List.compare_length_with (tx_items_of tx) !max_upload_request_datoms > 0)
+         [entry.tx; entry.reversed_tx] then raise History_conflict;
+    let inverse = undo || entry.undo_redo = Some "undo" in
+    let forward, reverse =
+      if inverse then entry.inverse_outliner_ops, entry.forward_outliner_ops
+      else entry.forward_outliner_ops, entry.inverse_outliner_ops in
+    let plan = history_plan (Conn.db conn) ~op ~inverse ~policy entry forward reverse in
+    let history_tx_id = Uuid_gen.uuid () in
+    let meta =
+      [ "outliner-op", Option.value op ~default:Nil
+      ; "local-tx?", Bool true
+      ; "gen-undo-ops?", Bool false
+      ; "persist-op?", Bool true
+      ; "undo?", Bool undo
+      ; "redo?", Bool (not undo)
+      ; "db-sync/tx-id", Uuid history_tx_id
+      ; "ui/perf-id", String history_tx_id
+      ; "db-sync/source-tx-id", Uuid entry.tx_id
+      ; "db-sync/forward-outliner-ops", Vector (List.map Ds_wire.value_of_transit forward)
+      ; "db-sync/inverse-outliner-ops", Vector (List.map Ds_wire.value_of_transit reverse) ] in
+    let take_delta () =
+      ignore (Db_listener.take_outliner_op_perf (Some history_tx_id));
+      Db_listener.take_outliner_op_delta (Some history_tx_id) in
+    let report =
+      try match plan with
+        | Titles items -> Db_transact.transact conn items meta
+        | Steps ops ->
+            batch_transact_with_temp_conn conn meta (fun c ->
+                List.iter (fun step ->
+                    ignore (replay_canonical_outliner_op c step History)) ops) ()
+      with e -> ignore (take_delta ()); raise e in
+    let delta = take_delta () in
+    if not (Option.exists (fun (r : tx_report) -> r.tx_data <> []) report) then
+      raise History_conflict;
+    (* Redo a structural command from its original intent. A title edit
+       inverts the actual undo, including its current-value preconditions. *)
+    let opposite_tx_id = match plan with
+      | Steps _ when undo -> entry.tx_id
+      | _ -> history_tx_id in
+    Ok { history_tx_id; opposite_tx_id; delta }
+  end
+
+let apply_history_action repo tx_id undo (policy : tx_meta) =
+  let refuse reason =
+    Sync_client_op.retain_history repo tx_id;
+    Error reason in
+  let conn = match Worker_state.datascript_conn repo with
+    | Some conn -> conn
+    | None -> Sync_util.fail_fast "db-sync/missing-db"
+        (Wire.Map [ Wire.keyword "repo", Wire.String repo
+                  ; Wire.keyword "op", Wire.keyword "apply-history-action" ]) in
+  if Sync_client_op.history_blocked repo tx_id then refuse "history-conflict"
+  else match pending_tx_by_id repo tx_id with
+  | None -> refuse "history-conflict"
+  | Some entry ->
+      try commit_history repo conn entry ~undo policy with
+      | History_conflict -> refuse "history-conflict"
+      | Dispatcher.Exn_info (("invalid rebase op" | "Non-transact outliner ops contain numeric entity ids"), _) ->
+          refuse "invalid-history-action-ops"
+      | e ->
+          Worker_log.error "undo-redo-failed" [ "repo", repo; "error", Printexc.to_string e ];
+          refuse "error"
 
 (* The fix must be computed on the shared confirmed state — the server
    conn — not the display conn: pending ops differ per client, so sibling
@@ -1301,9 +1228,6 @@ let sync_fix_tx_meta () : tx_meta =
   [ "outliner-op", Keyword "fix"
   ; "gen-undo-ops?", Bool false
   ; "db-sync/tx-id", Uuid (Uuid_gen.uuid ()) ]
-
-let pending_tx_ids (local_txs : Sync_client_op.local_tx_entry list) =
-  List.map (fun (t : Sync_client_op.local_tx_entry) -> t.tx_id) local_txs
 
 (* ---- transact-remote-txs! ---- *)
 
@@ -1631,8 +1555,7 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
                         ()
                     | None, _ ->
                         let before = !reports in
-                        ignore (replay_canonical_outliner_op temp_conn op ~repo
-                                  (Sync_state.rebase_base_db repo));
+                        ignore (replay_canonical_outliner_op temp_conn op (Rebase repo));
                         if !reports != before then replayed_ops := op :: !replayed_ops);
                    replay rest
              in
@@ -3048,9 +2971,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
       with e ->
         Worker_log.error "db-sync/apply-remote-txs-inner-error"
           [ "repo", repo; "error", Printexc.to_string e ];
-        (match !Sync_deps.clear_history with
-         | Some f -> f repo
-         | None -> ());
+        History_stack.clear_history repo;
         raise e)
 
 

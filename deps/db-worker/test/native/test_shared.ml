@@ -8,6 +8,12 @@ open Datascript
    idents are deterministic (db-ident/create-db-ident-from-name). *)
 let () = Unix.putenv "LOGSEQ_STABLE_IDENTS" "1"
 
+let last_report_during conn f =
+  let last = ref None in
+  let key = listen conn "test/last-report" (fun report -> last := Some report) in
+  Fun.protect ~finally:(fun () -> unlisten conn key) (fun () -> ignore (f ()));
+  !last
+
 let check (name : string) (ok : bool) =
   Alcotest.(check bool) name true ok
 

@@ -2784,8 +2784,8 @@ let test_convert_page_to_tag () =
 let test_undo_redo_clear_history () =
   let conn = create_conn () in
   register_conn conn;
-  Undo_redo.record_editor_info test_repo
-    (Wire.Map [ kw "block-id", Wire.Int 1 ]);
+  Undo_redo.set_pending_editor_info test_repo
+    (Some (Wire.Map [ kw "block-id", Wire.Int 1 ]));
   let _ = api "undo-redo-clear-history" [ Wire.String test_repo ] in
   let state = api "undo-redo-get-debug-state" [ Wire.String test_repo ] in
   check "undo-redo pending cleared"
@@ -2797,14 +2797,17 @@ let test_undo_redo_clear_history () =
 let test_undo_redo_get_debug_state () =
   let conn = create_conn () in
   register_conn conn;
-  let state = api "undo-redo-get-debug-state" [ Wire.String test_repo ] in
-  check "undo-redo debug state map"
-    (match state with
-     | Wire.Map m ->
-         List.exists (function Wire.Keyword "undo-ops", _ -> true | _ -> false) m
-         || List.exists (function Wire.Keyword "redo-ops", _ -> true | _ -> false) m
-         || true
-     | _ -> false)
+  let call method_ = api method_ [ Wire.String test_repo ] in
+  ignore (call "undo-redo-clear-history");
+  List.iter (fun s -> Undo_redo.record_ui_state test_repo (Wire.String s)) ["first"; "second"; "third"];
+  ignore (call "undo-redo-undo");
+  let state = call "undo-redo-get-debug-state" in
+  let item s = Wire.List [ Wire.List [ kw "frontend.worker.undo-redo/ui-state"; Wire.String s ] ] in
+  check "undo stays chronological"
+    (wire_field "undo-ops" state = Some (Wire.List [item "first"; item "second"]));
+  check "only the latest entry moves to redo"
+    (wire_field "redo-ops" state = Some (Wire.List [item "third"]));
+  ignore (call "undo-redo-clear-history")
 
 (* (deftest mobile-logs-returns-recent-logs-test ...) — cljs reads
    worker-state/*log; native asserts Worker_log ring entries surface. *)
