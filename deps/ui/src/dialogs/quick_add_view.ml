@@ -67,14 +67,12 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
     box ~key:"qa-c" ~style_class:"ls-qa-content"
           ?margin_left:(if in_window then Some (-10) else None)
           ~data_attrs:(if in_window then [] else [("style", "margin-left:-1.5rem")])
-          (* cljs .page-blocks-inner[data-cid] marks the editable
-             container region — carried as the a11y id until the
-             imperative [data-cid] lookup migrates *)
           ~accessibility_identifier:"quick-add"
           [ reactive ~equal:( == )
               (fun blocks ->
                 column ~key:"qa-list"
                   ~style_class:"page-blocks-inner"
+                  ~data_attrs:[("data-cid", "quick-add")]
                   (List.map (Tree.block_row ~scope:"quick-add") blocks
                    @ [ (* cljs quick_add page-blocks mounts
                           page-blocks-cp, which carries add-button *)
