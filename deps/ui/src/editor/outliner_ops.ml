@@ -185,6 +185,11 @@ let is_source_block (block : Model.block) =
 
 let source_block uuid = Option.fold ~none:false ~some:is_source_block (S.find uuid)
 
+let code_block uuid =
+  match S.find uuid with
+  | Some block -> block.Model.block_display_type = Some "code"
+  | None -> false
+
 (* Prose is trimmed at editing boundaries, never during autosave. *)
 let trim_title uuid title = if source_block uuid then title else String.trim title
 
@@ -1353,8 +1358,11 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
     end;
     let* () =
       match accepted, result, save.editor with
+      (* CodeMirror already owns the accepted source buffer; a full
+         quick-add reload would remount the editor and drop focus. *)
       | true, Some _, Some editor when refresh_quick_add && editor.S.scope = "quick-add"
            && save.context.repo = (Runtime.model ()).Model.repo
+           && not (code_block save.uuid)
            && Dialogs_state.is_open "quick-add" ->
           Quick_add_state.refresh ()
           |> Js.Promise.catch (fun error ->
