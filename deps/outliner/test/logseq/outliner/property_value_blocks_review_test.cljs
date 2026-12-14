@@ -12,22 +12,22 @@
             [logseq.outliner.recycle :as recycle]))
 
 (defn- block-uuid
-  [conn title]
-  (:block/uuid (db-test/find-block-by-content @conn title)))
+  [db title]
+  (:block/uuid (db-test/find-block-by-content db title)))
 
 (defn- block-value
-  [conn title property-id]
-  (get (d/entity @conn [:block/uuid (block-uuid conn title)]) property-id))
+  [db title property-id]
+  (get (d/entity db [:block/uuid (block-uuid db title)]) property-id))
 
 (defn- value-blocks-by-holders
   "The value blocks of `property-id` as [content number-of-nodes-holding-it]"
-  [conn property-id]
-  (let [property (d/entity @conn property-id)]
-    (->> (d/datoms @conn :avet :logseq.property/created-from-property (:db/id property))
-         (map #(d/entity @conn (:e %)))
+  [db property-id]
+  (let [property (d/entity db property-id)]
+    (->> (d/datoms db :avet :logseq.property/created-from-property (:db/id property))
+         (map #(d/entity db (:e %)))
          (map (fn [value]
                 [(db-property/property-value-content value)
-                 (count (d/datoms @conn :avet property-id (:db/id value)))]))
+                 (count (d/datoms db :avet property-id (:db/id value)))]))
          frequencies)))
 
 (deftest add-existing-values-to-closed-values-converts-every-copy
@@ -37,7 +37,7 @@
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "A"} {:block/title "B"} {:block/title "C"}]}]})]
       (doseq [[title value] [["A" "red"] ["B" "red"] ["C" "blue"]]]
-        (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn title)] :user.property/color value))
+        (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn title)] :user.property/color value))
       ;; The Add choice popup lists get-property-values, one entry per label
       (let [values (db-view/get-property-values @conn :user.property/color {})]
         (outliner-property/add-existing-values-to-closed-values!
@@ -45,10 +45,10 @@
       (let [choice-ids (set (map :db/id (:block/_closed-value-property (d/entity @conn :user.property/color))))]
         (is (= 2 (count choice-ids)))
         (doseq [title ["A" "B" "C"]]
-          (is (contains? choice-ids (:db/id (block-value conn title :user.property/color)))
+          (is (contains? choice-ids (:db/id (block-value @conn title :user.property/color)))
               (str title " holds a choice"))))
-      (is (= "red" (db-property/property-value-content (block-value conn "B" :user.property/color))))
-      (is (= {["red" 2] 1 ["blue" 1] 1} (value-blocks-by-holders conn :user.property/color))
+      (is (= "red" (db-property/property-value-content (block-value @conn "B" :user.property/color))))
+      (is (= {["red" 2] 1 ["blue" 1] 1} (value-blocks-by-holders @conn :user.property/color))
           "The other copy of red is deleted")
       (is (empty? (:errors (db-validate/validate-local-db! @conn))))))
 
@@ -57,18 +57,23 @@
                 {:properties {:color {:logseq.property/type :default}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "A"} {:block/title "B"}]}]})]
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "A")] :user.property/color "red")
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "B")] :user.property/color "blue")
-      (outliner-property/upsert-closed-value! conn :user.property/color {:value "red"})
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "A")] :user.property/color "red")
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "B")] :user.property/color "blue")
+      ;; Simulate an imported graph with an existing choice and unconverted values.
+      (let [property (d/entity @conn :user.property/color)
+            choice (outliner-property/create-property-text-block!
+                    conn nil :user.property/color "red" {})]
+        (d/transact! conn [[:db/add [:block/uuid choice] :block/closed-value-property (:db/id property)]])
+        (is (not= choice (:block/uuid (block-value @conn "A" :user.property/color)))))
       ;; The popup leaves out the values whose label is already a choice
       (outliner-property/add-existing-values-to-closed-values!
-       conn :user.property/color [(:block/uuid (block-value conn "B" :user.property/color))])
+       conn :user.property/color [(:block/uuid (block-value @conn "B" :user.property/color))])
       (let [choices (:block/_closed-value-property (d/entity @conn :user.property/color))
             choice-ids (set (map :db/id choices))]
         (is (= #{"red" "blue"} (set (map db-property/property-value-content choices))))
-        (is (contains? choice-ids (:db/id (block-value conn "A" :user.property/color)))
+        (is (contains? choice-ids (:db/id (block-value @conn "A" :user.property/color)))
             "A holds the red choice")
-        (is (= "red" (db-property/property-value-content (block-value conn "A" :user.property/color)))))
+        (is (= "red" (db-property/property-value-content (block-value @conn "A" :user.property/color)))))
       (is (empty? (:errors (db-validate/validate-local-db! @conn)))))))
 
 (deftest batch-set-property-with-another-node-text-value-copies-it
@@ -76,24 +81,24 @@
               {:properties {:color {:logseq.property/type :default}}
                :pages-and-blocks [{:page {:block/title "page1"}
                                    :blocks [{:block/title "A"} {:block/title "X"} {:block/title "Y"} {:block/title "Z"}]}]})
-        value-of #(block-value conn % :user.property/color)]
-    (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "A")] :user.property/color "red")
+        value-of #(block-value @conn % :user.property/color)]
+    (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "A")] :user.property/color "red")
     ;; Batch editing lists get-property-values and passes the chosen value's id
     (let [red-id (-> (db-view/get-property-values @conn :user.property/color {}) first :value :db/id)]
-      (outliner-property/batch-set-property! conn [(block-uuid conn "X") (block-uuid conn "Y")]
+      (outliner-property/batch-set-property! conn [(block-uuid @conn "X") (block-uuid @conn "Y")]
                                              :user.property/color red-id {:entity-id? true})
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "Z")] :user.property/color red-id)
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "Z")] :user.property/color red-id)
       (testing "Each node gets a value block of its own with the same text"
         (doseq [title ["X" "Y" "Z"]]
           (is (= "red" (db-property/property-value-content (value-of title))))
           (is (not= red-id (:db/id (value-of title))))
-          (is (= (block-uuid conn title) (:block/uuid (:block/parent (value-of title))))))
+          (is (= (block-uuid @conn title) (:block/uuid (:block/parent (value-of title))))))
         (is (= red-id (:db/id (value-of "A")))))
       (testing "Setting a node's own value block again keeps it"
-        (outliner-property/batch-set-property! conn [(block-uuid conn "A")] :user.property/color red-id {:entity-id? true})
+        (outliner-property/batch-set-property! conn [(block-uuid @conn "A")] :user.property/color red-id {:entity-id? true})
         (is (= red-id (:db/id (value-of "A"))))))
     (testing "Deleting the node whose value was picked keeps the other nodes' values"
-      (outliner-core/delete-blocks! conn [(d/entity @conn [:block/uuid (block-uuid conn "A")])] {})
+      (outliner-core/delete-blocks! conn [(d/entity @conn [:block/uuid (block-uuid @conn "A")])] {})
       (doseq [title ["X" "Y" "Z"]]
         (is (= "red" (some-> (value-of title) db-property/property-value-content)))))))
 
@@ -102,7 +107,7 @@
     (let [conn (db-test/create-conn-with-blocks
                 [{:page {:block/title "page1"}
                   :blocks [{:block/title "task"}]}])
-          task-uuid (block-uuid conn "task")
+          task-uuid (block-uuid @conn "task")
           task #(d/entity @conn [:block/uuid task-uuid])]
       (outliner-property/batch-set-property! conn [task-uuid] :logseq.property/status :logseq.property/status.doing)
       (is (thrown-with-msg? js/Error #"Invalid choice"
@@ -117,14 +122,34 @@
                                                             {:value "blue" :uuid (random-uuid)}]}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "b1"}]}]})
-          b1-uuid (block-uuid conn "b1")]
+          b1-uuid (block-uuid @conn "b1")]
       (outliner-property/set-block-property! conn [:block/uuid b1-uuid] :user.property/color "red")
       (is (thrown-with-msg? js/Error #"Invalid choice"
                             (outliner-property/set-block-property! conn [:block/uuid b1-uuid] :user.property/color "green")))
-      (is (= "red" (db-property/property-value-content (block-value conn "b1" :user.property/color))))
+      (is (= "red" (db-property/property-value-content (block-value @conn "b1" :user.property/color))))
       (testing "and nil still removes the value"
         (outliner-property/set-block-property! conn [:block/uuid b1-uuid] :user.property/color nil)
-        (is (nil? (block-value conn "b1" :user.property/color)))))))
+        (is (nil? (block-value @conn "b1" :user.property/color)))))))
+
+(deftest recycled-choice-ids-cannot-replace-active-choices
+  (doseq [[t stale active] [[:default "red" "green"] [:number 10 20]]]
+    (let [k :user.property/color
+          conn (db-test/create-conn-with-blocks
+                {:properties {:color {:logseq.property/type t}}
+                 :pages-and-blocks [{:page {:block/title "page1"} :blocks [{:block/title "A"}]}]})
+          a (block-uuid @conn "A")]
+      (doseq [value [stale active]]
+        (outliner-property/upsert-closed-value! conn k {:value value}))
+      (let [choice (db-property/get-closed-value-entity-by-name @conn k stale)
+            stale-id (:db/id choice)]
+        (d/transact! conn (recycle/recycle-blocks-tx-data @conn [choice] {}))
+        (outliner-property/set-block-property! conn a k active)
+        (is (thrown-with-msg? js/Error #"Invalid choice"
+                              (outliner-property/set-block-property! conn a k stale-id)))
+        (is (thrown-with-msg? js/Error #"Invalid choice"
+                              (outliner-property/batch-set-property! conn [a] k stale-id {:entity-id? true})))
+        (is (= active (db-property/property-value-content (block-value @conn "A" k))))
+        (is (empty? (:errors (db-validate/validate-local-db! @conn))))))))
 
 (deftest replaced-text-value-blocks-are-deleted
   (testing "batch-set-property! deletes the value block it replaces"
@@ -132,13 +157,13 @@
                 {:properties {:note {:logseq.property/type :default}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "b1"} {:block/title "b2"}]}]})
-          b1-uuid (block-uuid conn "b1")
-          b2-uuid (block-uuid conn "b2")]
+          b1-uuid (block-uuid @conn "b1")
+          b2-uuid (block-uuid @conn "b2")]
       (outliner-property/batch-set-property! conn [b1-uuid b2-uuid] :user.property/note "one")
       (outliner-property/batch-set-property! conn [b1-uuid] :user.property/note "two")
-      (is (= {["one" 1] 1 ["two" 1] 1} (value-blocks-by-holders conn :user.property/note)))
+      (is (= {["one" 1] 1 ["two" 1] 1} (value-blocks-by-holders @conn :user.property/note)))
       (outliner-property/batch-set-property! conn [b1-uuid b2-uuid] :user.property/note "three")
-      (is (= {["three" 1] 2} (value-blocks-by-holders conn :user.property/note)))))
+      (is (= {["three" 1] 2} (value-blocks-by-holders @conn :user.property/note)))))
 
   (testing "batch-set-property! keeps a value block another node still holds"
     (let [conn (db-test/create-conn-with-blocks
@@ -147,32 +172,32 @@
                                                             {:value "blue" :uuid (random-uuid)}]}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "b1"} {:block/title "b2"}]}]})
-          b1-uuid (block-uuid conn "b1")]
-      (outliner-property/batch-set-property! conn [b1-uuid (block-uuid conn "b2")] :user.property/color "red")
+          b1-uuid (block-uuid @conn "b1")]
+      (outliner-property/batch-set-property! conn [b1-uuid (block-uuid @conn "b2")] :user.property/color "red")
       (outliner-property/batch-set-property! conn [b1-uuid] :user.property/color "blue")
       (is (= #{"red" "blue"}
              (set (map db-property/property-value-content
                        (:block/_closed-value-property (d/entity @conn :user.property/color)))))
           "Choices are never deleted")
-      (is (= "red" (db-property/property-value-content (block-value conn "b2" :user.property/color))))))
+      (is (= "red" (db-property/property-value-content (block-value @conn "b2" :user.property/color))))))
 
   (testing "Removing one of several values deletes its value block"
     (let [conn (db-test/create-conn-with-blocks
                 {:properties {:items {:logseq.property/type :default :db/cardinality :db.cardinality/many}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "b1"}]}]})
-          b1-uuid (block-uuid conn "b1")]
+          b1-uuid (block-uuid @conn "b1")]
       (outliner-property/batch-set-property! conn [b1-uuid] :user.property/items ["x" "y"])
       (let [x-id (some #(when (= "x" (:block/title %)) (:db/id %))
-                       (block-value conn "b1" :user.property/items))]
+                       (block-value @conn "b1" :user.property/items))]
         (outliner-property/delete-property-value! conn [:block/uuid b1-uuid] :user.property/items x-id))
-      (is (= {["y" 1] 1} (value-blocks-by-holders conn :user.property/items)))
+      (is (= {["y" 1] 1} (value-blocks-by-holders @conn :user.property/items)))
       (is (empty? (:errors (db-validate/validate-local-db! @conn)))))))
 
 (defn- holds-choice-with-content?
-  [conn title property-id content]
-  (let [value (block-value conn title property-id)
-        choice-ids (set (map :db/id (:block/_closed-value-property (d/entity @conn property-id))))]
+  [db title property-id content]
+  (let [value (block-value db title property-id)
+        choice-ids (set (map :db/id (:block/_closed-value-property (d/entity db property-id))))]
     (and (contains? choice-ids (:db/id value))
          (= content (db-property/property-value-content value)))))
 
@@ -183,13 +208,13 @@
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "A"} {:block/title "B"} {:block/title "C"}]}]})]
       (doseq [[title value] [["A" "red"] ["B" "red"] ["C" "blue"]]]
-        (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn title)] :user.property/color value))
+        (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn title)] :user.property/color value))
       (outliner-property/upsert-closed-value! conn :user.property/color {:value "green"})
       (is (= #{"red" "blue" "green"}
              (set (map db-property/property-value-content
                        (:block/_closed-value-property (d/entity @conn :user.property/color))))))
       (doseq [[title value] [["A" "red"] ["B" "red"] ["C" "blue"]]]
-        (is (holds-choice-with-content? conn title :user.property/color value) title))
+        (is (holds-choice-with-content? @conn title :user.property/color value) title))
       (is (empty? (:errors (db-validate/validate-local-db! @conn))))))
 
   (testing "A new choice with the text of an existing value becomes that value's choice"
@@ -197,11 +222,11 @@
                 {:properties {:color {:logseq.property/type :default}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "A"}]}]})]
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "A")] :user.property/color "red")
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "A")] :user.property/color "red")
       (outliner-property/upsert-closed-value! conn :user.property/color {:value "red"})
       (is (= ["red"] (map db-property/property-value-content
                           (:block/_closed-value-property (d/entity @conn :user.property/color)))))
-      (is (holds-choice-with-content? conn "A" :user.property/color "red"))
+      (is (holds-choice-with-content? @conn "A" :user.property/color "red"))
       (is (empty? (:errors (db-validate/validate-local-db! @conn))))))
 
   (testing "A number property's values become choices"
@@ -209,11 +234,11 @@
                 {:properties {:size {:logseq.property/type :number}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "b1"} {:block/title "b2"}]}]})]
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "b1")] :user.property/size 210)
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "b2")] :user.property/size 211)
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "b1")] :user.property/size 210)
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "b2")] :user.property/size 211)
       (outliner-property/upsert-closed-value! conn :user.property/size {:value 5})
-      (is (holds-choice-with-content? conn "b1" :user.property/size 210))
-      (is (holds-choice-with-content? conn "b2" :user.property/size 211))
+      (is (holds-choice-with-content? @conn "b1" :user.property/size 210))
+      (is (holds-choice-with-content? @conn "b2" :user.property/size 211))
       (is (empty? (:errors (db-validate/validate-local-db! @conn)))))))
 
 (defn- add-history!
@@ -222,14 +247,14 @@
   (let [history-uuid (random-uuid)]
     (d/transact! conn [{:block/uuid history-uuid
                         :block/created-at 1
-                        :logseq.property.history/block [:block/uuid (block-uuid conn title)]
+                        :logseq.property.history/block [:block/uuid (block-uuid @conn title)]
                         :logseq.property.history/property property-id
-                        :logseq.property.history/ref-value (:db/id (block-value conn title property-id))}])
+                        :logseq.property.history/ref-value (:db/id (block-value @conn title property-id))}])
     history-uuid))
 
 (defn- history-content
-  [conn history-uuid]
-  (some-> (d/entity @conn [:block/uuid history-uuid])
+  [db history-uuid]
+  (some-> (d/entity db [:block/uuid history-uuid])
           :logseq.property.history/ref-value
           db-property/property-value-content))
 
@@ -239,25 +264,25 @@
                 {:properties {:color {:logseq.property/type :default}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "A"} {:block/title "B"}]}]})]
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "A")] :user.property/color "red")
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "B")] :user.property/color "red")
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "A")] :user.property/color "red")
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "B")] :user.property/color "red")
       (let [a-history (add-history! conn "A" :user.property/color)
             b-history (add-history! conn "B" :user.property/color)]
         (outliner-property/upsert-closed-value! conn :user.property/color {:value "green"})
-        (is (holds-choice-with-content? conn "A" :user.property/color "red"))
-        (is (holds-choice-with-content? conn "B" :user.property/color "red"))
-        (is (= "red" (history-content conn a-history)))
-        (is (= "red" (history-content conn b-history))))))
+        (is (holds-choice-with-content? @conn "A" :user.property/color "red"))
+        (is (holds-choice-with-content? @conn "B" :user.property/color "red"))
+        (is (= "red" (history-content @conn a-history)))
+        (is (= "red" (history-content @conn b-history))))))
 
   (testing "A replaced value: its history keeps it"
     (let [conn (db-test/create-conn-with-blocks
                 {:properties {:note {:logseq.property/type :default}}
                  :pages-and-blocks [{:page {:block/title "page1"}
                                      :blocks [{:block/title "b1"}]}]})]
-      (outliner-property/batch-set-property! conn [(block-uuid conn "b1")] :user.property/note "one")
+      (outliner-property/batch-set-property! conn [(block-uuid @conn "b1")] :user.property/note "one")
       (let [history (add-history! conn "b1" :user.property/note)]
-        (outliner-property/batch-set-property! conn [(block-uuid conn "b1")] :user.property/note "two")
-        (is (= "one" (history-content conn history)))))))
+        (outliner-property/batch-set-property! conn [(block-uuid @conn "b1")] :user.property/note "two")
+        (is (= "one" (history-content @conn history)))))))
 
 (defn- conn-with-default-value
   "A conn whose property `property-id` has the default value `default`"
@@ -273,30 +298,30 @@
 (deftest replaced-values-of-a-property-with-a-default-value
   (testing "batch-set-property! sets the new value, not the empty placeholder"
     (let [conn (conn-with-default-value {:color {:logseq.property/type :default}} ["A"] :user.property/color "blue")]
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "A")] :user.property/color "red")
-      (outliner-property/batch-set-property! conn [(block-uuid conn "A")] :user.property/color "green")
-      (is (= "green" (some-> (block-value conn "A" :user.property/color) db-property/property-value-content)))
-      (is (= {["green" 1] 1 ["blue" 0] 1} (value-blocks-by-holders conn :user.property/color))
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "A")] :user.property/color "red")
+      (outliner-property/batch-set-property! conn [(block-uuid @conn "A")] :user.property/color "green")
+      (is (= "green" (some-> (block-value @conn "A" :user.property/color) db-property/property-value-content)))
+      (is (= {["green" 1] 1 ["blue" 0] 1} (value-blocks-by-holders @conn :user.property/color))
           "red is deleted and the default value stays")))
 
   (testing "Removing one of several values keeps the others"
     (let [conn (conn-with-default-value {:items {:logseq.property/type :default :db/cardinality :db.cardinality/many}}
                                         ["b1"] :user.property/items "z")]
-      (outliner-property/batch-set-property! conn [(block-uuid conn "b1")] :user.property/items ["x" "y"])
+      (outliner-property/batch-set-property! conn [(block-uuid @conn "b1")] :user.property/items ["x" "y"])
       (let [x-id (some #(when (= "x" (:block/title %)) (:db/id %))
-                       (block-value conn "b1" :user.property/items))]
-        (outliner-property/delete-property-value! conn [:block/uuid (block-uuid conn "b1")] :user.property/items x-id))
-      (is (= #{"y"} (set (map db-property/property-value-content (block-value conn "b1" :user.property/items)))))
-      (is (= {["y" 1] 1 ["z" 0] 1} (value-blocks-by-holders conn :user.property/items)))))
+                       (block-value @conn "b1" :user.property/items))]
+        (outliner-property/delete-property-value! conn [:block/uuid (block-uuid @conn "b1")] :user.property/items x-id))
+      (is (= #{"y"} (set (map db-property/property-value-content (block-value @conn "b1" :user.property/items)))))
+      (is (= {["y" 1] 1 ["z" 0] 1} (value-blocks-by-holders @conn :user.property/items)))))
 
   (testing "Values turned into choices: their holders hold the choice, not the empty placeholder"
     (let [conn (conn-with-default-value {:color {:logseq.property/type :default}} ["A" "B"] :user.property/color "blue")]
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "A")] :user.property/color "red")
-      (outliner-property/set-block-property! conn [:block/uuid (block-uuid conn "B")] :user.property/color "red")
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "A")] :user.property/color "red")
+      (outliner-property/set-block-property! conn [:block/uuid (block-uuid @conn "B")] :user.property/color "red")
       (outliner-property/upsert-closed-value! conn :user.property/color {:value "green"})
-      (is (holds-choice-with-content? conn "A" :user.property/color "red"))
-      (is (holds-choice-with-content? conn "B" :user.property/color "red"))
-      (is (= {["red" 2] 1 ["green" 0] 1 ["blue" 0] 1} (value-blocks-by-holders conn :user.property/color))
+      (is (holds-choice-with-content? @conn "A" :user.property/color "red"))
+      (is (holds-choice-with-content? @conn "B" :user.property/color "red"))
+      (is (= {["red" 2] 1 ["green" 0] 1 ["blue" 0] 1} (value-blocks-by-holders @conn :user.property/color))
           "The other copy of red is deleted"))))
 
 (deftest batch-set-property-with-a-set-replaces-many-values
@@ -304,42 +329,60 @@
               {:properties {:items {:logseq.property/type :default :db/cardinality :db.cardinality/many}}
                :pages-and-blocks [{:page {:block/title "page1"}
                                    :blocks [{:block/title "b1"}]}]})]
-    (outliner-property/batch-set-property! conn [(block-uuid conn "b1")] :user.property/items ["a"])
-    (outliner-property/batch-set-property! conn [(block-uuid conn "b1")] :user.property/items #{"b" "c"})
-    (is (= #{"b" "c"} (set (map db-property/property-value-content (block-value conn "b1" :user.property/items)))))
-    (is (= {["b" 1] 1 ["c" 1] 1} (value-blocks-by-holders conn :user.property/items)))))
+    (outliner-property/batch-set-property! conn [(block-uuid @conn "b1")] :user.property/items ["a"])
+    (outliner-property/batch-set-property! conn [(block-uuid @conn "b1")] :user.property/items #{"b" "c"})
+    (is (= #{"b" "c"} (set (map db-property/property-value-content (block-value @conn "b1" :user.property/items)))))
+    (is (= {["b" 1] 1 ["c" 1] 1} (value-blocks-by-holders @conn :user.property/items)))))
 
 (deftest converting-an-explicit-default-to-a-matching-choice
   (let [conn (conn-with-default-value {:color {:logseq.property/type :default}} ["A"] :user.property/color "blue")
         prop-id :user.property/color
         default-id (:db/id (:logseq.property/default-value (d/entity @conn prop-id)))]
-    (outliner-property/set-block-property! conn (block-uuid conn "A") prop-id default-id)
+    (outliner-property/set-block-property! conn (block-uuid @conn "A") prop-id default-id)
     (outliner-property/upsert-closed-value! conn prop-id {:value "blue"})
-    (is (holds-choice-with-content? conn "A" prop-id "blue"))
+    (is (holds-choice-with-content? @conn "A" prop-id "blue"))
     (is (= default-id (:db/id (:logseq.property/default-value (d/entity @conn prop-id)))))
     (is (empty? (:errors (db-validate/validate-local-db! @conn))))))
 
+(deftest converting-a-subset-cannot-invalidate-other-values
+  (let [k :user.property/color
+        conn (db-test/create-conn-with-blocks
+              {:properties {:color {:logseq.property/type :default}}
+               :pages-and-blocks [{:page {:block/title "page"}
+                                   :blocks [{:block/title "A"} {:block/title "B"}]}]})]
+    (outliner-property/set-block-property! conn (block-uuid @conn "A") k "red")
+    (outliner-property/set-block-property! conn (block-uuid @conn "B") k "blue")
+    (let [before @conn
+          red (:block/uuid (block-value @conn "A" k))]
+      (is (thrown-with-msg? js/Error #"Incomplete choice list"
+                            (outliner-property/add-existing-values-to-closed-values! conn k [red])))
+      (is (= before @conn)))))
+
 (deftest choice-conversion-preserves-nested-and-recycled-values
-  (doseq [scenario [:nested :recycled]]
+  (doseq [scenario [:nested :nested-property :recycled]]
     (let [conn (db-test/create-conn-with-blocks
-                {:properties {:color {:logseq.property/type :default}}
+                {:properties {:color {:logseq.property/type :default}
+                              :note {:logseq.property/type :default}}
                  :pages-and-blocks [{:page {:block/title "page"}
                                      :blocks [{:block/title "A"} {:block/title "B"}]}]})
           prop-id :user.property/color
-          a (block-uuid conn "A")
-          b (block-uuid conn "B")]
+          a (block-uuid @conn "A")
+          b (block-uuid @conn "B")]
       (outliner-property/set-block-property! conn a prop-id "red")
-      (outliner-property/set-block-property! conn b prop-id (if (= scenario :nested) "red" "private"))
+      (outliner-property/set-block-property! conn b prop-id (if (= scenario :recycled) "private" "red"))
       (case scenario
         :nested (outliner-core/insert-blocks! conn [{:block/uuid (random-uuid) :block/title "note"}]
-                                              (block-value conn "B" prop-id) {:sibling? false :keep-uuid? true})
+                                              (block-value @conn "B" prop-id) {:sibling? false :keep-uuid? true})
+        :nested-property (outliner-property/set-block-property! conn (:db/id (block-value @conn "B" prop-id))
+                                                               :user.property/note "note")
         :recycled (d/transact! conn (recycle/recycle-blocks-tx-data @conn [(d/entity @conn [:block/uuid b])] {})))
       (let [before @conn
-            red (:block/uuid (block-value conn "A" prop-id))]
-        (is (thrown? js/Error (outliner-property/add-existing-values-to-closed-values! conn prop-id [red])))
-        (is (= before @conn))
-        (is (thrown? js/Error (outliner-property/upsert-closed-value! conn prop-id {:value "green"})))
-        (is (= before @conn) "The new choice and all intermediate writes roll back together")
+            red (:block/uuid (block-value @conn "A" prop-id))
+            expected (if (= scenario :recycled) :property.choice/recycled-values :property.choice/has-children)]
+        (doseq [convert [#(outliner-property/add-existing-values-to-closed-values! conn prop-id [red])
+                         #(outliner-property/upsert-closed-value! conn prop-id {:value "green"})]]
+          (is (= expected (try (convert) nil (catch :default e (:i18n-key (:payload (ex-data e)))))))
+          (is (= before @conn) "The new choice and all intermediate writes roll back together"))
         (is (empty? (:errors (db-validate/validate-local-db! @conn))))))))
 
 (deftest replacing-a-shared-open-value-removes-only-the-last-copy
@@ -347,34 +390,37 @@
               {:properties {:color {:logseq.property/type :default}}
                :pages-and-blocks [{:page {:block/title "page"}
                                    :blocks [{:block/title "A"} {:block/title "B"}]}]})
-        a (block-uuid conn "A")
-        b (block-uuid conn "B")]
+        a (block-uuid @conn "A")
+        b (block-uuid @conn "B")]
     (outliner-property/set-block-property! conn a :user.property/color "red")
-    (let [shared-id (:db/id (block-value conn "A" :user.property/color))]
+    (let [shared-id (:db/id (block-value @conn "A" :user.property/color))]
       (d/transact! conn [[:db/add [:block/uuid b] :user.property/color shared-id]])
       (outliner-property/batch-set-property! conn [a] :user.property/color "blue")
-      (is (= shared-id (:db/id (block-value conn "B" :user.property/color))))
+      (is (= shared-id (:db/id (block-value @conn "B" :user.property/color))))
       (outliner-property/batch-set-property! conn [b] :user.property/color "green")
       (is (nil? (d/entity @conn shared-id))))))
 
 (deftest replacing-and-converting-values-preserves-node-links
-  (doseq [operation [:replace :convert]]
+  (doseq [operation [:replace :convert :remove]
+          wrapped? [true false]]
     (let [conn (db-test/create-conn-with-blocks
                 {:properties {:color {:logseq.property/type :default}
                               :link {:logseq.property/type :node}}
                  :pages-and-blocks [{:page {:block/title "page"}
                                      :blocks [{:block/title "A"} {:block/title "B"} {:block/title "C"}]}]})
-          a (block-uuid conn "A")
-          b (block-uuid conn "B")]
+          a (block-uuid @conn "A")
+          b (block-uuid @conn "B")]
       (outliner-property/batch-set-property! conn [a b] :user.property/color "red")
-      (let [target (:db/id (block-value conn "B" :user.property/color))]
-        (outliner-property/set-block-property! conn (block-uuid conn "C") :user.property/link target)
+      (let [target (block-value @conn "B" :user.property/color)
+            link (if wrapped? (str (:block/uuid target)) (:db/id target))]
+        (outliner-property/set-block-property! conn (block-uuid @conn "C") :user.property/link link)
         (case operation
+          :remove (outliner-property/batch-remove-property! conn [b] :user.property/color)
           :replace (outliner-property/batch-set-property! conn [b] :user.property/color "blue")
           :convert (outliner-property/add-existing-values-to-closed-values!
-                    conn :user.property/color [(:block/uuid (block-value conn "A" :user.property/color))]))
-        (is (= target (:db/id (block-value conn "C" :user.property/link))))
-        (is (= "red" (:block/title (d/entity @conn target))))
+                    conn :user.property/color [(:block/uuid (block-value @conn "A" :user.property/color))]))
+        (is (= link ((if wrapped? :block/title :db/id) (block-value @conn "C" :user.property/link))))
+        (is (= "red" (:block/title (d/entity @conn (:db/id target)))))
         (is (empty? (:errors (db-validate/validate-local-db! @conn))))))))
 
 (deftest setting-text-value-ids-copies-foreign-values
@@ -382,13 +428,13 @@
               {:properties {:color {:logseq.property/type :default :db/cardinality :db.cardinality/many}}
                :pages-and-blocks [{:page {:block/title "page"}
                                    :blocks [{:block/title "A"} {:block/title "B"}]}]})
-        a (block-uuid conn "A")
-        b (block-uuid conn "B")]
+        a (block-uuid @conn "A")
+        b (block-uuid @conn "B")]
     (outliner-property/set-block-property! conn a :user.property/color "red")
-    (let [source (first (block-value conn "A" :user.property/color))]
-      (outliner-property/set-block-property! conn b :user.property/color [(:db/id source)])
+    (let [source (first (block-value @conn "A" :user.property/color))]
+      (outliner-property/set-block-property! conn b :user.property/color [(:db/id source) (:db/id source)])
       (outliner-core/delete-blocks! conn [(d/entity @conn [:block/uuid a])] {})
-      (is (= ["red"] (map :block/title (block-value conn "B" :user.property/color)))))))
+      (is (= ["red"] (map :block/title (block-value @conn "B" :user.property/color)))))))
 
 (deftest repeated-batch-picks-and-removal-use-local-value-ids
   (doseq [[property-type label] [[:default "red"] [:url "https://example.org/red"]]]
@@ -396,9 +442,9 @@
                 {:properties {:items {:logseq.property/type property-type :db/cardinality :db.cardinality/many}}
                  :pages-and-blocks [{:page {:block/title "page"}
                                      :blocks [{:block/title "A"} {:block/title "B"}]}]})
-          a (block-uuid conn "A")
-          b (block-uuid conn "B")
-          values #(block-value conn % :user.property/items)]
+          a (block-uuid @conn "A")
+          b (block-uuid @conn "B")
+          values #(block-value @conn % :user.property/items)]
       (outliner-property/set-block-property! conn a :user.property/items label)
       (let [picked (:db/id (first (values "A")))]
         (dotimes [_ 2]
@@ -407,4 +453,18 @@
         (is (not= picked (:db/id (first (values "B")))))
         (outliner-property/batch-delete-property-value! conn [a b] :user.property/items picked)
         (is (empty? (values "A")))
-        (is (empty? (values "B")))))))
+        (is (empty? (values "B")))
+        (is (empty? (value-blocks-by-holders @conn :user.property/items)))))))
+
+(deftest default-picker-label-matches-an-owned-value
+  (let [k :user.property/items
+        conn (conn-with-default-value {:items {:logseq.property/type :default :db/cardinality :db.cardinality/many}}
+                                      ["A"] k "blue")
+        a (block-uuid @conn "A")
+        default-id (:db/id (:logseq.property/default-value (d/entity @conn k)))]
+    (outliner-property/batch-set-property! conn [a] k ["red" "blue" "blue"])
+    (outliner-property/batch-set-property! conn [a] k default-id {:entity-id? true})
+    (is (= {["red" 1] 1 ["blue" 1] 1 ["blue" 0] 1} (value-blocks-by-holders @conn k)))
+    (outliner-property/batch-delete-property-value! conn [a] k default-id)
+    (is (= {["red" 1] 1 ["blue" 0] 1} (value-blocks-by-holders @conn k)))
+    (is (= default-id (:db/id (:logseq.property/default-value (d/entity @conn k)))))))

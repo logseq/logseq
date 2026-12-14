@@ -503,6 +503,32 @@
   (is (= [10] (#'property-value/selected-option-ids [{:db/id 5 :block/title "red"}] {"red" 10})))
   (is (empty? (#'property-value/selected-option-ids [{:db/id 5 :block/title "blue"}] {"red" 10}))))
 
+(deftest batch-toggle-removes-local-text-by-picker-id
+  (async done
+         (let [a (random-uuid)
+               b (random-uuid)
+               block {:block/uuid a :user.property/color [{:db/id 5 :block/title "red"}
+                                                          {:db/id 6 :block/title "blue"}]}
+               property {:db/ident :user.property/color
+                         :db/valueType :db.type/ref
+                         :db/cardinality :db.cardinality/many}
+               calls* (atom [])]
+           (-> (p/with-redefs [state/get-current-repo (constantly "test")
+                               property-value/get-operating-blocks (constantly [block {:block/uuid b}])
+                               db-async/<get-block (fn [& _] (p/resolved block))
+                               db-property-handler/batch-set-property!
+                               (fn [& _] (is false "Already selected") (p/resolved nil))
+                               db-property-handler/batch-delete-property-value!
+                               (fn [ids k v] (swap! calls* conj [(vec ids) k v]) (p/resolved nil))]
+                 (#'property-value/add-or-remove-property-value
+                  block property 10 true {:ids-by-label {"red" 10}}))
+               (p/then (fn [_]
+                         (is (= [[[a b] :user.property/color 10]] @calls*))
+                         (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
+
 (deftest property-multiple-values-treats-tags-as-many-test
   (is (true? (#'property-value/property-multiple-values?
               {:db/ident :block/tags})))

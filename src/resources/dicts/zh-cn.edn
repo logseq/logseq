@@ -1590,6 +1590,7 @@
  :property.choice/already-exists "选项已存在。"
  :property.choice/cant-delete-built-in "无法删除内置选项。"
  :property.choice/has-children "请先移出属性值下的子块，再将属性值转为选项。"
+ :property.choice/incomplete-values "将属性值转为选项时，请包含所有正在使用的属性值。"
  :property.choice/invalid "此属性的选择“{1}”无效：{2}"
  :property.choice/not-allowed "“{1}”不是此属性的有效选项。"
  :property.choice/recycled-values "添加选项前，请先恢复或彻底删除回收站中使用此属性的块。"
