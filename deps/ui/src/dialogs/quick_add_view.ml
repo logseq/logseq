@@ -12,6 +12,17 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Quick_add_state.ensure ctx;
   Editor_state.ensure ctx;
+  let focus_last_block () =
+    match List.rev (Quick_add_state.value ()).Quick_add_state.blocks with
+    | last :: _ ->
+        Option.iter
+          (fun uuid ->
+            let caret = String.length (String.trim last.Model.block_title) in
+            Editor_actions.focus_or_enter_edit ~scope:"quick-add" uuid caret)
+          last.Model.block_uuid
+    | [] -> ()
+  in
+  ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 focus_last_block);
   let unregister =
     Editor_state.register_block_source ~scope:"quick-add" ~kind:Editor_state.Outliner
       ~publish_blocks:(fun blocks ->

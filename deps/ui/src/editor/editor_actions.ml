@@ -798,6 +798,14 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
   | None -> ())
   in enter ()
 
+(* Re-entering a still-live session must not reset its caret, but an
+   explicit caller can still request focus for it. *)
+let focus_or_enter_edit ~scope uuid caret =
+  match S.editing () with
+  | Some e when e.S.uuid = uuid && e.S.scope = scope ->
+      request_focus uuid e.S.model.Edit_model.caret
+  | _ -> enter_edit ~scope uuid caret
+
 (* block that was under edit most recently — cljs keeps state/editing
    until another edit starts; our mousedown-blur commits earlier, so
    context commands (e.g. Add comment via cmdk) still need the block *)
@@ -4008,30 +4016,13 @@ let fetch_qa_blocks repo puuid =
   in
   Js.Promise.resolve (Decode.blocks_of_wire w)
 
-(* dialog mounted + blocks loaded: open the last block for editing *)
+(* Blocks are loaded before the dialog opens. The view enters the last
+   block only after the modal has mounted: opening a modal deliberately
+   commits whichever editor was active before it. *)
 let quick_add_open_dialog puuid blocks =
   Quick_add_state.set (fun _ ->
       { Quick_add_state.page_uuid = Some puuid; blocks });
-  Dialogs_state.open_ "quick-add";
-  match List.rev blocks with
-  | last :: _ -> (
-      match last.Model.block_uuid with
-      | Some u ->
-          let caret = String.length (String.trim last.Model.block_title) in
-          if S.ready () then enter_edit ~scope:"quick-add" u caret
-          else (
-            S.defer_init (fun st ->
-                { st with
-                  S.editing =
-                    Some
-                      (S.mk_editing ~uuid:u
-                         ~buffer:(String.trim last.Model.block_title)
-                         ~scope:"quick-add"
-                         ~base:(String.trim last.Model.block_title) ())
-                });
-            request_focus u caret)
-      | None -> ())
-  | [] -> ()
+  Dialogs_state.open_ "quick-add"
 
 (* cljs show-quick-add: ensure an empty block exists on the "Quick add"
    page, then open the dialog *)
