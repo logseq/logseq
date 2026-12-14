@@ -93,11 +93,12 @@ let options_json o =
        ; "indentUnit", Js.Json.number (Float.of_int o.indent_unit)
        ])
 
-let config_entries () =
-  match Wire.get (Runtime.model ()).Model.graph_config
-          "editor/extra-codemirror-options" with
+let config_entries_of_model model =
+  match Wire.get model.Model.graph_config "editor/extra-codemirror-options" with
   | Some (Wire.Map entries) -> entries
   | _ -> []
+
+let config_entries () = config_entries_of_model (Runtime.model ())
 
 let config_value entries key =
   List.fold_left
@@ -127,14 +128,27 @@ let normalize_lang = function
 
 let lisp_like lang = List.mem lang [ "scheme"; "lisp"; "clojure"; "edn" ]
 
+let configured_line_wrapping_entries entries ~lang =
+  let lang = normalize_lang lang in
+  lang <> "calc"
+  && Option.value (config_bool entries "lineWrapping") ~default:true
+
+let configured_line_wrapping_in_model model ~lang =
+  configured_line_wrapping_entries (config_entries_of_model model) ~lang
+
 (* Calc results are row-aligned with logical source lines; wrapping calc
    expressions would make one source line span a different number of visual
    rows than its single output cell. *)
-let effective_options ~lang ~surface_read_only ~ignore_user_read_only =
+let effective_options ~line_wrap_override ~lang ~surface_read_only
+    ~ignore_user_read_only =
   let entries = config_entries () in
   let bool key default = Option.value (config_bool entries key) ~default in
   let int key default = Option.value (config_int entries key) ~default in
-  { line_wrapping = lang <> "calc" && bool "lineWrapping" true
+  { line_wrapping =
+      lang <> "calc"
+      && (match line_wrap_override with
+          | Some value -> value
+          | None -> bool "lineWrapping" true)
   ; line_numbers = bool "lineNumbers" true
   ; read_only =
       surface_read_only
@@ -163,10 +177,16 @@ type block_instance =
   ; mutable lang : string
   ; mutable surface_read_only : bool
   ; ignore_user_read_only : bool
+  ; mutable line_wrap_override : bool option
   ; mutable options : editor_options
   }
 
 let instances : (string, block_instance) Hashtbl.t = Hashtbl.create 8
+let line_wrap_overrides : (string, bool) Hashtbl.t = Hashtbl.create 4
+
+let canonical_line_wrap_override ~lang value =
+  if value = configured_line_wrapping_in_model (Runtime.model ()) ~lang then None
+  else Some value
 
 type file_owner =
   { mutable file_live : bool
@@ -221,7 +241,7 @@ let cancel_composition st =
 
 let refresh_instance_options st =
   let next =
-    effective_options ~lang:st.lang
+    effective_options ~line_wrap_override:st.line_wrap_override ~lang:st.lang
       ~surface_read_only:st.surface_read_only
       ~ignore_user_read_only:st.ignore_user_read_only
   in
@@ -235,6 +255,7 @@ let release_instance uuid =
   | None -> ()
   | Some st ->
       Hashtbl.remove instances uuid;
+      Hashtbl.remove line_wrap_overrides uuid;
       List.iter
         (fun (el, name, f, capture) -> remove_listener el name f capture)
         st.listeners;
@@ -433,12 +454,22 @@ let mount ?(read_only = false) uuid textarea =
     normalize_lang
       (Option.value (D.el_get_attr textarea "data-lang") ~default:"")
   in
+  release_instance uuid;
+  let line_wrap_override =
+    match Hashtbl.find_opt line_wrap_overrides uuid with
+    | Some value ->
+        let canonical = canonical_line_wrap_override ~lang value in
+        (match canonical with
+         | Some value -> Hashtbl.replace line_wrap_overrides uuid value
+         | None -> Hashtbl.remove line_wrap_overrides uuid);
+        canonical
+    | None -> None
+  in
   let options =
-    effective_options ~lang ~surface_read_only:read_only
+    effective_options ~line_wrap_override ~lang ~surface_read_only:read_only
       ~ignore_user_read_only:false
   in
   let id = Option.value (D.el_get_attr textarea "id") ~default:("edit-block-" ^ uuid) in
-  release_instance uuid;
   (* The callbacks receive the live editor handle from the JS adapter, so no
      partially initialized OCaml instance is exposed during construction. *)
   let spec =
@@ -475,6 +506,7 @@ let mount ?(read_only = false) uuid textarea =
     ; lang
     ; surface_read_only = read_only
     ; ignore_user_read_only = false
+    ; line_wrap_override
     ; options
     }
   in
@@ -582,7 +614,21 @@ let mount_async uuid el =
 
 let unmount uuid =
   Hashtbl.remove pending_mounts uuid;
+  Hashtbl.remove line_wrap_overrides uuid;
   release_instance uuid
+
+(* Temporary per-instance wrapping overrides are memory-only. Returning to
+   the configured value removes the override so later config edits still apply. *)
+let set_line_wrap_override uuid value =
+  match block_instance uuid with
+  | Some st ->
+      let canonical = canonical_line_wrap_override ~lang:st.lang value in
+      st.line_wrap_override <- canonical;
+      (match canonical with
+       | Some value -> Hashtbl.replace line_wrap_overrides uuid value
+       | None -> Hashtbl.remove line_wrap_overrides uuid);
+      refresh_instance_options st
+  | None -> Hashtbl.replace line_wrap_overrides uuid value
 
 (* -- language picker (.code-block-actions .select-language) -- *)
 
@@ -667,7 +713,7 @@ let mount_file ~owner ~on_change ~on_commit textarea =
   in
   let ignore_user_read_only = editing_config_file () in
   let options =
-    effective_options ~lang ~surface_read_only:false ~ignore_user_read_only
+    effective_options ~line_wrap_override:None ~lang ~surface_read_only:false ~ignore_user_read_only
   in
   let publish c =
     match current_file_instance owner c with
@@ -725,6 +771,7 @@ let mount_file ~owner ~on_change ~on_commit textarea =
     ; lang
     ; surface_read_only = false
     ; ignore_user_read_only
+    ; line_wrap_override = None
     ; options
     }
   in

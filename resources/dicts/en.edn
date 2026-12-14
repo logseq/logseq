@@ -540,6 +540,7 @@
  :editor/select-all "Select all"
  :editor/show-block-menu "Show block menu"
  :editor/template-insert-error "Template insert error: {1}"
+ :editor/toggle-line-wrapping "Toggle line wrapping"
  :editor/undo-error "Undo failed."
  :editor/unfold-code "Unfold code"
 
