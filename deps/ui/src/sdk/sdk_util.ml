@@ -468,12 +468,17 @@ let apply_ops_for_repo ?(before_commit = fun () -> ()) ?(validate_ops = fun _ ->
     | Some r -> r
     | None -> Wire.Nil
   in
+  let affected =
+    match Wire.get w "delta" with
+    | Some delta -> Page_delta.delta_affected delta
+    | None -> []
+  in
   (* the sync-db-changes broadcast refresh is debounced;
      refresh before resolving so callers observe applied
      state (matches cljs' reactive frontend db) *)
   let* () =
     if refresh && context_is_current () then
-      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ())
+      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected affected)
     else resolved ()
   in
   let* () =

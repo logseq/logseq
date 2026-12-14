@@ -1675,14 +1675,18 @@ let refresh_journals_via_delta ?owner (delta : Wire.t) : unit Js.Promise.t =
    (rapid Enters) only pays one refresh pass at the end. *)
 let side_refresh_pending : Model.page list ref = ref []
 let side_refresh_props = ref false
+let side_refresh_affected : Wire.t list ref = ref []
+let side_refresh_affected_unknown = ref false
 let side_refresh_armed = ref false
 let side_refresh_context : Model.t option ref = ref None
 
-let request_side_refresh ~props owners =
+let request_side_refresh ~props ~affected owners =
   (match !side_refresh_context with
    | Some context when not (context_current context) ->
        side_refresh_pending := [];
-       side_refresh_props := false
+       side_refresh_props := false;
+       side_refresh_affected := [];
+       side_refresh_affected_unknown := false
    | _ -> ());
   side_refresh_context := Some (Runtime.model ());
   side_refresh_pending :=
@@ -1695,7 +1699,11 @@ let request_side_refresh ~props owners =
         then acc
         else p :: acc)
       !side_refresh_pending owners;
-  if props then side_refresh_props := true;
+  if props then begin
+    side_refresh_props := true;
+    if affected = [] then side_refresh_affected_unknown := true
+    else side_refresh_affected := List.rev_append affected !side_refresh_affected
+  end;
   if not !side_refresh_armed then begin
     side_refresh_armed := true;
     ignore
@@ -1706,12 +1714,17 @@ let request_side_refresh ~props owners =
            side_refresh_pending := [];
            let props = !side_refresh_props in
            side_refresh_props := false;
+           let affected =
+             if !side_refresh_affected_unknown then [] else !side_refresh_affected
+           in
+           side_refresh_affected := [];
+           side_refresh_affected_unknown := false;
            let context = !side_refresh_context in
            side_refresh_context := None;
            match context with
            | Some context when context_current context ->
                if props then
-                 ignore (Runtime.hooks.refresh_property_areas ());
+                 ignore (Runtime.hooks.refresh_property_areas_affected affected);
                List.iter
                  (fun p -> Runtime.hooks.refresh_journal_side p)
                  owners
@@ -1727,6 +1740,7 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
   let deltas = Page_delta.drain_deferred () @ deltas in
   let batch_fields = match deltas with _ :: _ :: _ -> true | _ -> false in
   let touched = List.concat_map Page_delta.delta_uuids deltas in
+  let affected = List.concat_map Page_delta.delta_affected deltas in
   let build_index (js : Model.page list) =
     let idx = Hashtbl.create 512 in
     List.iteri
@@ -1866,7 +1880,7 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                    send_refresh ?owner (Action.Journals_spliced journals);
                    if current () then begin
                      S.prune_overrides touched;
-                     request_side_refresh ~props (List.map (Array.get arr) !owners)
+                     request_side_refresh ~props ~affected (List.map (Array.get arr) !owners)
                    end
                  end;
                  Ui_task.resolve ok
@@ -1915,12 +1929,14 @@ let refresh_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
              still need their cheap refresh *)
           !Runtime.refresh_page_side page';
           (* property areas hold worker data outside the spliced model;
-             the broadcast echo of this tx is deduped, so refresh them
-             here or their chips stay stale. Not awaited — the refresh
-             is a full-area refetch and would gate the caller's next
-             step (the Enter refocus mounts the new editor ~150ms
-             late) on cosmetic property chips *)
-          ignore (Runtime.hooks.refresh_property_areas ());
+             the broadcast echo of this tx is deduped, so refresh their
+             affected areas here or their chips stay stale. Not awaited —
+             even a targeted refetch would gate the caller's next step
+             (the Enter refocus mounts the new editor ~150ms late) on
+             cosmetic property chips *)
+          ignore
+            (Runtime.hooks.refresh_property_areas_affected
+               (List.concat_map Page_delta.delta_affected deltas));
           Js.Promise.resolve ()
       | Some _ ->
           (* page moved on mid-splice — this page is gone *)
@@ -2269,10 +2285,15 @@ let history_cursor result =
 
 let restore_history ?owner ?(wait_for_properties = true) result =
   let context = Runtime.model () in
+  let affected =
+    match Wire.get result "delta" with
+    | Some delta -> Page_delta.delta_affected delta
+    | None -> []
+  in
   (* Property value blocks live outside the page tree. Refresh their
      sources before rebuilding the editor from the history cursor. *)
   let* () = if wait_for_properties then
-      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ())
+      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected affected)
     else Js.Promise.resolve () in
   if refresh_current ?owner context then !(S.restore_history) result
   else Js.Promise.resolve ()
