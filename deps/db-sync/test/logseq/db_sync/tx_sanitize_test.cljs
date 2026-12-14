@@ -62,6 +62,23 @@
     (is (= 2 (-> (d/entity db [:block/uuid child-uuid]) :block/page :db/id)))
     (is (= 4 (-> (d/entity db [:block/uuid child-uuid]) :block/parent :db/id)))))
 
+(deftest offline-subtree-inherits-moved-parent-page-test
+  (let [conn (hierarchy-conn)
+        root (random-uuid)
+        child (random-uuid)
+        parent-ref [:block/uuid (:block/uuid (d/entity @conn 3))]
+        tx [[:db/add (str root) :block/uuid root]
+            [:db/add (str root) :block/parent parent-ref]
+            [:db/add (str root) :block/page 1]
+            [:db/add (str child) :block/uuid child]
+            [:db/add (str child) :block/parent (str root)]
+            [:db/add (str child) :block/page 1]]]
+    (d/transact! conn (tx-sanitize/sanitize-tx @conn [[:db/add 3 :block/parent 2]]))
+    (d/transact! conn (tx-sanitize/sanitize-tx @conn tx))
+    (let [block #(d/entity @conn [:block/uuid %])]
+      (is (= root (-> (block child) :block/parent :block/uuid)))
+      (is (= [2 2] (mapv #(-> (block %) :block/page :db/id) [root child]))))))
+
 (deftest sanitize-tx-move-then-delete-old-page-test
   (let [conn (hierarchy-conn)]
     (d/transact! conn (tx-sanitize/sanitize-tx @conn [[:db/add 3 :block/parent 2]]))

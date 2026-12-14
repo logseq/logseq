@@ -124,6 +124,20 @@ that vary sync points. [Recovery tests](../../db-worker/test/native/test_db_sync
 interrupt a fragmented undo at the graph checkpoint, outbox and processed
 cursor, then reopen both SQLite stores and redeliver the journal.
 
+To replay the three-client offline subtree regression, run from
+`deps/db-worker` after the build above.
+
+```sh
+DB_SYNC_SIM_SEED=20364161 DB_SYNC_CHAOS3_SEEDS=1 "$native/test_db_sync_sim_native.exe" test db-sync-sim 31
+```
+
+The random schedule exposed a stale page in the simulated server after
+a cross-page move and an offline subtree insert. The reduced case needs
+no undo. The destination is a lookup ref and the new child refers to its
+parent by a string tempid. Both the simulator and the
+[server test](../test/logseq/db_sync/tx_sanitize_test.cljs) check the
+resulting hierarchy. The formal models abstract away these wire encodings.
+
 ### Exhaustive checks and bounds
 
 [JointHistory](veil/JointHistory.lean) starts after a user inserts a parent
