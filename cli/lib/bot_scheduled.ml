@@ -57,10 +57,12 @@ let repeat_label raw =
   if Edn_util.get_bool raw Graph.repeated_key <> Some true then None
   else
     let kind = choice Graph.repeat_type_key Graph.repeat_types |> Option.value ~default:"++" in
-    let frequency = Option.bind (property Graph.frequency_key "logseq.property/value") Edn_util.as_int in
-    match frequency, choice Graph.unit_key units with
-    | Some count, Some unit -> Some (kind ^ string_of_int count ^ unit)
-    | _ -> None
+    let frequency =
+      Option.bind (property Graph.frequency_key "logseq.property/value") Edn_util.as_int
+      |> Option.value ~default:1
+    in
+    let unit = choice Graph.unit_key units |> Option.value ~default:"d" in
+    Some (kind ^ string_of_int frequency ^ unit)
 
 let row ((node : Graph.node), scheduled_ms) =
   let optional = Option.fold ~none:Edn_util.nil ~some:Edn_util.string in
