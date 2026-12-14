@@ -646,6 +646,11 @@ let video_exts = [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
 
 let is_media ext = is_image ext || List.mem ext audio_exts || List.mem ext video_exts
 
+let preview_dimensions (b : Model.block) =
+  match b.block_asset_type with
+  | Some ext when is_image ext -> Some (img_dims b)
+  | _ -> None
+
 let external_http_media_url source =
   match Webapi.Url.make source with
   | exception _ -> None

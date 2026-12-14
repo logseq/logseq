@@ -217,5 +217,5 @@ let main_rows ~preview:_ ~mount ~estimate_height ~estimate_block_height:_ ~activ
     ~on_window_target:_ ~on_end source =
  Lui_elements.scoped (fun ctx ->
   let rows = Logseq_el.own ctx (Signal.map Outliner_projection.rows source) in
-  (lazy_rows ~key:Outliner_projection.key ~cmp:String.compare ~mount ~active_key:(Some active_key)
+  (lazy_rows ~key:Outliner_projection.key ~cmp:String.compare ~mount:(mount ~measured:None) ~active_key:(Some active_key)
     ~estimate_height ~on_scroll_target ~on_end rows))

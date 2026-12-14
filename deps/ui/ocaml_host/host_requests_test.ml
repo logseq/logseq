@@ -1230,6 +1230,28 @@ let () =
   print_endline "native video embed frame dimensions: OK"
 
 let () =
+  let dimensions = Render_inline.media_preview_dimensions in
+  check "Markdown image reservations respect metadata and exclude PDF links"
+    (dimensions "![example](photo.jpg){:width 360, :height 225}" = Some (360,225)
+     && dimensions "![example](photo.jpg)" = Some (250,187)
+     && dimensions "![example](notes.pdf)" = None);
+  check "Embed previews include the actual frame margins and resize argument"
+    (dimensions "{{youtube abcdefghijk}}" = Some (560,323)
+     && dimensions "{{video https://youtu.be/abcdefghijk, w=320}}" = Some (320,188));
+  check "Hiccup media keeps its declared or default box before mounting"
+    (dimensions {|[:iframe {:src "about:blank" :width 400 :height 240}]|} = Some (400,240)
+     && dimensions {|[:iframe {:src "about:blank"}]|} = Some (300,150)
+     && dimensions {|[:img {:src "example.png" :style {:width "40px" :height "80px"}}]|}
+        = Some (40,80));
+  let asset ext = {(Model.empty_block ~uuid:"asset" ~title:"" ~is_page:false) with
+      Model.block_asset_type=Some ext; block_asset_width=Some 800;
+      block_asset_height=Some 600; block_asset_resize=Some 200} in
+  check "Asset previews and download placeholders share the mounted media dimensions"
+    (Flat_outliner.media_box (asset "png") = Some (200,150)
+     && Flat_outliner.media_box (asset "mp4") = Some (200,150)
+     && Flat_outliner.media_box (asset "mp3") = Some (200,40))
+
+let () =
   check "Video width rewrite follows the master macro contract"
     (Render_inline.update_video_macro_width_in_content
        "before {{youtube abc}} after" ~name:"youtube"
@@ -5345,7 +5367,7 @@ let () = with_test_entry (fun () ->
         ~active_key:(Signal.constant ctx.ui_scheduler None)
         ~on_window_target:(fun _ reveal -> request := Some reveal)
         ~on_end:(fun () -> incr page_requests)
-        ~mount:(fun row ->
+        ~mount:(fun ~measured:_ row ->
           Lui_elements.column ~key:(P.key (Signal.get row)) ~height:40 [])
         (Signal.value items)) in
   let previous_flush = !Runtime.app_flush in
@@ -5448,7 +5470,34 @@ let () = with_test_entry (fun () ->
       report_extent ~top:(-800.) 1400.;
       report_extent ~top:(-800.) 1400.;
       check "Scrolling an appended page back to the same bottom requests another page once"
-        (!page_requests = 4));
+        (!page_requests = 4);
+      (* A pending day is represented by a heading and a body placeholder.
+         Loading the body inserts rows before the actual footer. *)
+      let cold = {section with page={summary with Model.page_outline_pending=true}; is_last=false} in
+      let next = {section with section_key="next"; page=older_page} in
+      let publish first =
+        let journals = P.create ~expanded:(fun ~scope:_ _ -> true)
+            ~children_of:Editor_state.children_of [first; next] in
+        Signal.set items journals;
+        flush (); update (); update () in
+      let boundary item = List.find_opt (fun node ->
+        Hashtbl.find_opt keys node = Some (P.key item)) (Lui_store.preorder store) in
+      offset := 0.;
+      publish cold;
+      let placeholder = boundary (P.Footer cold) in
+      check "Do not publish a later date before a visible pending body has a height"
+        (placeholder <> None && boundary (P.Header next) = None);
+      let anchor = ref None in
+      Lazy_children.update_windows ~height:420. ~top:48. ~pinned:(fun _ -> false)
+        ~anchor:(fun id -> anchor := Some id)
+        ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
+          r.y, r.w, r.h) (Lui_layout.rect layout id)) ~reveal:ignore ();
+      check "The pending body must not anchor the eventual footer" (!anchor = None);
+      let loaded = {cold with page={summary with Model.page_blocks=[List.hd page.page_blocks]}} in
+      publish loaded;
+      check "After loading, show the body and next day with a new footer"
+        (row 0 <> None && boundary (P.Header next) <> None
+         && boundary (P.Footer loaded) <> None && boundary (P.Footer loaded) <> placeholder));
   check "Disposing the outline must release its viewport registration"
     (List.length !Lazy_children.windows = registrations);
   print_endline "native sparse outline, cold reveal and pinned row lifetime: OK")

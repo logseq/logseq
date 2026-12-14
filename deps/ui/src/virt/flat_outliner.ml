@@ -203,6 +203,18 @@ let threading_elbow ~library ~threading ~active_chain ~source =
           (box ~key:"threading-elbow-corner" ~width:radius ~height:radius [ring]))) in
       Logseq_el.fragment [line; corner]))
 
+let media_box (block : Model.block) =
+  match block.block_asset_type with
+  | Some _ -> Asset_dom.preview_dimensions block
+  | None -> Render_inline.media_preview_dimensions block.block_title
+
+let row_height = function
+  | P.Block row as item ->
+      (match media_box row.block with
+       | Some (_, height) -> Float.max P.estimated_block_height (float (height + 4))
+       | None -> P.estimated_row_height item)
+  | item -> P.estimated_row_height item
+
 (* Use the exact gap height, including fractional measurements. Plain titles
    are cheap to display. Rich content waits for the interactive row. *)
 let journal_preview ~library item height =
@@ -214,15 +226,18 @@ let journal_preview ~library item height =
         let b = item.block in
         let uuid = Option.value b.block_uuid ~default:"" in
         let title = b.block_title in
-        let plain = if String.length title <= 160 then Render_inline.plain_text title else None in
-        let content = box ~grow:1. ~min_width:0
-          [match plain with
-           | Some value ->
-               text ~font_size:"1rem" ~line_height:"24px"
-                 ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden ~value []
-           | None ->
-               box ~margin_top:8 ~width:(min 420 (String.length title * 7))
-                 ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" []] in
+        let placeholder = match media_box b with
+          | Some (width, height) ->
+              box ~width ~height ~corner_radius:4 ~background:"hsl(var(--secondary))" []
+          | None ->
+              match if String.length title <= 160 then Render_inline.plain_text title else None with
+              | Some value ->
+                  text ~font_size:"1rem" ~line_height:"24px"
+                    ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden ~value []
+              | None ->
+                  box ~margin_top:8 ~width:(min 420 (String.length title * 7))
+                    ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" [] in
+        let content = box ~grow:1. ~min_width:0 [placeholder] in
         let line =
           if uuid = "" || not (Properties_state.block_needs_area b) then content
           else Lui_elements.scoped (fun ctx ->
@@ -544,7 +559,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
-  let mount source =
+  let mount ?measured source =
     let initial = Signal.get source in
     let content = match initial with
     | P.Block row ->
@@ -571,7 +586,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
                let pending = Logseq_el.own ctx (Signal.map not (Signal.value ready)) in
                column [
                  if_ ~test:pending
-                   (journal_preview ~library initial (P.estimated_row_height initial));
+                   (journal_preview ~library initial
+                      (match measured with Some height -> height | None -> row_height initial));
                  if_ ~test:(Signal.value ready) block ] )
          | _ -> block)
     | P.Header _ -> header ~source:(reactive section_of_row source)
@@ -600,7 +616,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
      gap geometry close to the measured truth. *)
   let estimate_height = function
     | P.Footer section when journals -> Outline_motion.journal_footer_height section
-    | row -> P.estimated_row_height row in
+    | row -> row_height row in
   let list = match state.Outline_viewport_state.native with
   | Some native ->
       (Lui_elements.custom (fun context parent ->
@@ -627,7 +643,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
       let estimate_block_height = P.estimated_block_height in
-      Lazy_children.main_rows ~preview:(journal_preview ~library) ~mount ~active_key:active ~estimate_height ~estimate_block_height
+      Lazy_children.main_rows ~preview:(journal_preview ~library)
+        ~mount:(fun ~measured -> mount ?measured) ~active_key:active ~estimate_height ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
         ~on_window_target:(Outline_viewport_state.register_window_target state)
         ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.projection

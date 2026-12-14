@@ -372,6 +372,12 @@ let load_journal_outline (page : Model.page) =
     let collapsed = ref Editor_state.String_set.empty in
     let publish_collapsed ~current:_ flags = collapsed := flags in
     let* loaded = journal_tree ~source_repo ~current ~publish_collapsed page in
+    let* () =
+      if current () then
+        let rows, _ = Outliner_projection.initial_page_window
+            ~height:(Ui_services.dom_viewport_height ()) loaded in
+        Outliner_ops.prime_rows ~current rows
+      else Js.Promise.resolve () in
     if current () then Runtime.publish_together (fun () ->
       let pages = List.map (fun existing -> if existing == page then loaded else existing)
           !Runtime.current_journals in
