@@ -7146,11 +7146,185 @@ let test_rapid_enter_burst_rebuild_cost () =
               = List.init burst (fun i -> Printf.sprintf "b%d" (burst - i)))
        | None -> check "base page exists" false))
 
+(* Research only. Track one local action, either a title edit or an insert.
+   Keep the worker's actual outbox, journal application and upload path.
+   The comparison mode runs identical assertions against shipped history. *)
+module History_study = struct
+  type action = Insert | Title of string * string
+  type event =
+    | Edit | Undo | Redo | Peer of string | Child | Side | Sync | Peer_sync
+    | Lose_reply | Expect of string
+
+  let page = "51111111-1111-1111-1111-111111111111"
+  let block = "52222222-2222-2222-2222-222222222222"
+  let child = "53333333-3333-3333-3333-333333333333"
+  let side = "54444444-4444-4444-4444-444444444444"
+
+  let touches action item =
+    match action with
+    | Insert -> List.mem block (Sync_apply.tx_item_ref_block_uuids item)
+    | Title _ ->
+        Sync_apply.tx_item_retract_entity_block_uuid item = Some block
+        || (Sync_apply.entity_pos_uuid (Sync_apply.tx_item_entity item) = Some block
+            && Sync_apply.tx_item_attr item = kw "block/title")
+
+  let run events expected archived_count () =
+    let guarded = Sys.getenv_opt "LOGSEQ_HISTORY_BASELINE" <> Some "1" in
+    let a = create_remote_conn () and b = create_remote_conn () in
+    let server = make_server () in
+    let client repo conn =
+      { repo; conn; client = make_client repo; online = true; gen_uuid = None } in
+    let ca = client repo_a a and cb = client repo_b b in
+    let ent conn uuid = Option.get (ent_at_uuid (db_of_conn conn) uuid) in
+    let title conn uuid =
+      Option.bind (ent_at_uuid (db_of_conn conn) uuid) (fun e ->
+        check "live block" (Ldb.value e "logseq.property/deleted-at" = None);
+        ent_title_value e) in
+    let check_all uuid value =
+      List.iter (fun (name, conn) ->
+        Alcotest.(check (option string)) (name ^ " " ^ uuid) value (title conn uuid))
+        ["A", a; "B", b; "server", server.srv_conn] in
+    let history = ref (Some Insert) in
+    let undone = ref false in
+    let archive = ref [] in
+    let before_upload () =
+      let cursor = Option.get (Sync_client_op.get_local_tx repo_a) in
+      let rows = server_pull_entries server cursor in
+      let pending = Sync_apply.pending_txs repo_a () in
+      let confirmed id =
+        List.exists (fun row ->
+          match Wire.get "tx-id" row with
+          | Some (Wire.String s | Wire.Uuid s) -> s = id
+          | _ -> false) rows in
+      let foreign row =
+        match Wire.get "tx-id" row with
+        | Some (Wire.String id | Wire.Uuid id) ->
+            not (List.exists (fun (e : Sync_client_op.local_tx_entry) -> e.tx_id = id) pending)
+        | _ -> true in
+      let conflict action =
+        List.exists (fun row ->
+          foreign row && List.exists (touches action)
+            (tx_items_of (Option.get (Wire.get "tx-data" row)))) rows in
+      (match !history with
+       | Some action when guarded && conflict action ->
+           history := None;
+           let blocked = List.filter (fun (e : Sync_client_op.local_tx_entry) ->
+             not (confirmed e.tx_id) && List.exists (touches action) (tx_items_of e.tx)) pending in
+           archive := blocked;
+           ignore (Sync_apply.mark_failed_txs repo_a
+             (List.map (fun (e : Sync_client_op.local_tx_entry) -> e.tx_id) blocked))
+       | _ -> ());
+      if rows <> [] then begin
+        await_unit (Sync_replay.apply_remote_txs repo_a ca.client rows);
+        Sync_client_op.update_local_tx repo_a server.srv_counter
+      end in
+    let sync () =
+      (* Publish B first so A sees every foreign write at the journal boundary. *)
+      if Sync_apply.pending_txs repo_b () <> [] then sync_loop_bang server [cb];
+      before_upload ();
+      sync_loop_bang server [ca; cb] in
+    let compensate undo =
+      let worker () = ignore ((if undo then Undo_redo.undo else Undo_redo.redo) repo_a) in
+      if not guarded then worker ()
+      else if undo <> !undone then match !history with
+        | None -> ()
+        | Some Insert -> worker (); undone := undo
+        | Some (Title (before, after)) ->
+            let current = Option.get (title a block) in
+            Alcotest.(check string) "expected title" after current;
+            update_title_bang a block before;
+            undone := undo;
+            history := Some (Title (current, Option.get (title a block))) in
+    let step = function
+      | Edit ->
+          let before = Option.get (title a block) in
+          update_title_bang a block "Alice";
+          undone := false;
+          history := Some (Title (before, Option.get (title a block)))
+      | Undo -> compensate true
+      | Redo -> compensate false
+      | Peer value -> update_title_bang b block value
+      | Child -> create_block_bang b (ent b block) "peer child" child
+      | Side -> create_block_bang a (ent a page) "local sibling" side
+      | Sync -> sync ()
+      | Peer_sync -> sync_loop_bang server [cb]
+      | Expect value -> check_all block (Some value)
+      | Lose_reply ->
+          let entries, drops =
+            build_upload_plan ~repo:repo_a ~server a (Sync_apply.pending_tx_rows repo_a ()) in
+          check "send one write" (List.length entries = 1 && drops = []);
+          let cursor = Option.get (Sync_client_op.get_local_tx repo_a) in
+          check "committed without reply" (fst (server_upload_bang server cursor entries)) in
+    let path, ops = new_client_ops_db_with_path () in
+    with_test_repos
+      [repo_a, { conn = a; ops_conn = Some ops };
+       repo_b, { conn = b; ops_conn = Some (new_client_ops_db ()) }]
+      (fun () ->
+        Hashtbl.reset Sync_apply.repo_latest_remote_tx;
+        List.iter (fun r -> Sync_client_op.update_local_tx r 0) [repo_a; repo_b];
+        ensure_base_page_bang a page;
+        sync ();
+        Undo_redo.clear_history repo_a;
+        create_block_bang a (ent a page) "base" block;
+        sync ();
+        check_all block (Some "base");
+        if List.mem Edit events then Undo_redo.clear_history repo_a;
+        List.iter step events;
+        sync ();
+        if List.mem Child events then begin
+          check_all child (Some "peer child");
+          List.iter (fun c ->
+            check "child still attached"
+              (Option.bind (Ldb.ref_ent (ent c child) "block/parent") ent_uuid = Some block))
+            [a; b; server.srv_conn]
+        end;
+        if List.mem Side events then check_all side (Some "local sibling");
+        check_all block expected;
+        check "outbox drained" (Sync_apply.pending_txs repo_a () = []);
+        ignore (Sync_client_op.cleanup_finished_history_ops repo_a []));
+    (* Check exact payloads on a fresh SQLite handle, after normal cleanup. *)
+    let reopened = Sqlite.open_db ~path in
+    Fun.protect ~finally:(fun () -> Sqlite.close reopened) (fun () ->
+      let rows = Sqlite.query reopened ~bind:[||]
+        ~sql:"select tx_id, normalized_tx_data, reversed_tx_data from client_ops where failed = 1" in
+      Alcotest.(check int) "retained writes" archived_count (List.length rows);
+      Alcotest.(check int) "blocked writes" archived_count (List.length !archive);
+      List.iter (fun (e : Sync_client_op.local_tx_entry) ->
+        check "recoverable forward and reverse data" (List.exists (fun row ->
+          Sync_client_op.col_text row 0 = e.tx_id
+          && Sync_client_op.read_transit (Sync_client_op.col_text row 1) = e.tx
+          && Sync_client_op.read_transit (Sync_client_op.col_text row 2) = e.reversed_tx) rows))
+        !archive)
+
+  let cases =
+    let peer = Peer "Bob" in
+    let case name events expected archived =
+      Alcotest.test_case name `Quick (run events expected archived) in
+    [ case "undo after peer edit" [Edit; Sync; peer; Sync; Expect "Bob"; Undo] (Some "Bob") 0
+    ; case "redo after peer edit" [Edit; Sync; Undo; Sync; Expect "base"; peer; Sync; Redo] (Some "Bob") 0
+    ; case "peer restores equal text" [Edit; Sync; peer; Sync; Peer "Alice"; Sync; Undo] (Some "Alice") 0
+    ; case "offline edit and undo" [Edit; Undo; peer; Peer_sync] (Some "Bob") 2
+    ; case "pending undo" [Edit; Sync; Undo; peer; Peer_sync] (Some "Bob") 1
+    ; case "insert gained a child" [Child; Sync; Undo] (Some "base") 0
+    ; case "insert edited" [peer; Sync; Undo] (Some "Bob") 0
+    ; case "title and independent child" [Edit; Sync; Child; Sync; Undo] (Some "base") 0
+    ; case "overlap before upload" [Edit; peer; Peer_sync; Sync; Undo] (Some "Bob") 1
+    ; case "online round trip" [Edit; Sync; Undo; Sync; Expect "base"; Redo] (Some "Alice") 0
+    ; case "offline round trip" [Edit; Undo; Sync; Expect "base"; Redo] (Some "Alice") 0
+    ; case "untouched insert" [Undo] None 0
+    ; case "independent upload" [Edit; Undo; Side; peer; Peer_sync] (Some "Bob") 2
+    ; case "lost reply" [Edit; Lose_reply; Sync; Expect "Alice"; Undo] (Some "base") 0
+    ; case "own receipt then peer" [Edit; Lose_reply; Peer_sync; peer; Peer_sync; Sync; Undo] (Some "Bob") 0
+    ; case "offline removal meets peer child" [Undo; Child; Peer_sync] (Some "base") 1
+    ]
+end
+
 (* ---------- alcotest registration ---------- *)
 
 let () =
   Alcotest.run "db-worker"
-    [ ( "db-sync-sim"
+    [ "history-study", History_study.cases
+    ; ( "db-sync-sim"
       , [ Alcotest.test_case "rapid-enter-burst-rebuild-cost" `Quick
             test_rapid_enter_burst_rebuild_cost
         ; Alcotest.test_case "rng-uuid-deterministic-test" `Quick

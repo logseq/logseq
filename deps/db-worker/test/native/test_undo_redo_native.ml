@@ -103,9 +103,41 @@ let client_op_tx_row_exists (db : Sqlite.db) (tx_id : string) : bool =
 
 (* ---------- sync wiring (cljs fixture resets) ---------- *)
 
+(* Disposable comparison with the same native fixtures. Only replay changes.
+   Raw entity ids are scoped to this connection. Never send them to sync. *)
+module Local_history_study = struct
+  let enabled = Sys.getenv_opt "LOGSEQ_HISTORY_LOCAL_DATOMS" = Some "1"
+  let reports : (string, datom list) Hashtbl.t = Hashtbl.create 32
+
+  let inverse (d : datom) =
+    let value =
+      match d.v with
+      | Ref_to (Entity_id id) -> Wire.Int id
+      | v -> Ds_wire.transit_of_value v in
+    Wire.Array
+      [ Wire.keyword (if d.added then "db/retract" else "db/add")
+      ; Wire.Int d.e; Wire.keyword d.a; value ]
+
+  let apply repo tx_id undo _pairs =
+    let id = Option.get tx_id in
+    let conn = Option.get (Worker_state.datascript_conn repo) in
+    let items = List.rev_map inverse (Hashtbl.find reports id) in
+    let next = Uuid_gen.uuid () in
+    let meta =
+      [ "local-tx?", Bool true; "gen-undo-ops?", Bool false
+      ; "db-sync/tx-id", Uuid next; "outliner-op", Keyword "transact"
+      ; "undo?", Bool undo; "redo?", Bool (not undo) ] in
+    match Db_transact.transact conn items meta with
+    | None -> failwith "empty history transaction"
+    | Some report ->
+        (* Undo keeps the id. Redo rebinds it in Undo_redo.apply_history_action_. *)
+        Hashtbl.replace reports (if undo then id else next) report.tx_data;
+        ["applied?", Wire.Bool true; "history-tx-id", Wire.Uuid next]
+end
+
 (* cljs (reset! *apply-history-action! sync-apply/apply-history-action!) —
    adapter shape copied from Sync_client module init (sync_client.ml). *)
-let apply_history_action_adapter repo tx_id_opt undo pairs =
+let worker_history_action repo tx_id_opt undo pairs =
   let tx_meta =
     List.filter_map
       (fun (k, v) ->
@@ -126,8 +158,13 @@ let apply_history_action_adapter repo tx_id_opt undo pairs =
          kvs
    | _ -> [])
 
+let apply_history_action_adapter =
+  if Local_history_study.enabled then Local_history_study.apply else worker_history_action
+
 (* cljs worker-undo-redo/gen-undo-ops! invoked from persist-local-tx!. *)
 let gen_undo_ops_adapter repo (r : tx_report) tx_id =
+  if Local_history_study.enabled then
+    Hashtbl.replace Local_history_study.reports tx_id r.tx_data;
   Undo_redo.gen_undo_ops repo ~tx_data:r.tx_data
     ~tx_meta:
       (List.map (fun (a, v) -> (a, Ds_wire.transit_of_value v)) r.tx_meta)
@@ -176,6 +213,7 @@ let with_worker_conns f =
           (uuid_lit parent_u) now now));
   let client_ops_db = new_client_ops_db test_repo in
   Worker_state.set_datascript_conn test_repo conn;
+  Hashtbl.clear Local_history_study.reports;
   Undo_redo.apply_history_action := Some apply_history_action_adapter;
   Undo_redo.history_action_ops_provider :=
     (fun repo tx_id -> Sync_client_op.history_action_ops_by_tx_id repo tx_id);

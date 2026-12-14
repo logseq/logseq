@@ -1,0 +1,200 @@
+import Veil
+
+/- One compensating title write, after an acknowledged edit or undo.
+   The title starts at 1. The compensation requests 0. A peer can write
+   2 and then 1 again. A journal receipt can arrive after a restart.
+   The client may only prepare a request against its applied prefix. -/
+veil module UndoRedo
+
+immutable individual checkForeignWrites : Bool
+immutable individual checkValueOnly : Bool
+
+individual peerWrites : Nat
+individual title : Nat
+individual pulled : Nat
+individual pending : Bool
+individual archived : Bool
+individual accepted : Bool
+individual receipt : Bool
+individual connected : Bool
+individual prepared : Bool
+individual duplicate : Bool
+
+after_init {
+  peerWrites := 0
+  title := 1
+  pulled := 0
+  pending := true
+  archived := false
+  accepted := false
+  receipt := false
+  connected := false
+  prepared := false
+  duplicate := false
+}
+
+action reconnect {
+  require !connected
+  connected := true
+}
+
+action restart {
+  require connected
+  connected := false
+  prepared := false
+}
+
+action peerEdit {
+  require peerWrites < 2
+  title := if peerWrites = 0 then 2 else 1
+  peerWrites := peerWrites + 1
+}
+
+-- A single durable prefix includes the receipt of any earlier acceptance.
+action pull {
+  require connected && !prepared
+  pulled := peerWrites
+  receipt := accepted
+}
+
+action settle {
+  require connected && pending && receipt
+  pending := false
+}
+
+action prepare {
+  require connected && pending && !receipt && !prepared
+  if (checkForeignWrites && pulled > 0) || (checkValueOnly && pulled = 1) then
+    archived := true
+    pending := false
+  else
+    prepared := true
+}
+
+-- t-before rejects a stale prefix, including a retry before receipt.
+action send {
+  require prepared
+  prepared := false
+  if pulled = peerWrites && (!accepted || receipt) then
+    duplicate := accepted
+    accepted := true
+    title := 0
+}
+
+safety [first_peer_title] peerWrites = 1 → title = 2
+safety [same_value_new_author] peerWrites = 2 → title = 1
+safety [retained] pending || archived || accepted
+safety [receipt_precedes_retirement] !pending → archived || receipt
+safety [no_double_application] !duplicate
+safety [no_false_conflict] archived → !accepted && peerWrites > 0
+
+#gen_spec
+
+#model_check interpreted {} { checkForeignWrites := true, checkValueOnly := false } (sequential := true)
+
+def runSchedule (options : Theory) (steps : List Label) :=
+  let system := enumerableTransitionSystem options
+  system.initStates.head?.bind fun start =>
+    steps.foldlM (m := Option) (fun current step =>
+      ((system.tr options current).successes.find? (fun edge => decide (edge.1 = step))).map Prod.snd) start
+
+def guarded : Theory := { checkForeignWrites := true, checkValueOnly := false }
+
+-- Executable negative controls. A current cursor alone does not protect
+-- the original change. Comparing only the visible title still misses ABA.
+#guard (runSchedule { checkForeignWrites := false, checkValueOnly := false }
+  [.peerEdit, .reconnect, .pull, .prepare, .send]).any (fun s => s.title == 0)
+#guard (runSchedule { checkForeignWrites := false, checkValueOnly := true }
+  [.peerEdit, .peerEdit, .reconnect, .pull, .prepare, .send]).any (fun s => s.title == 0)
+
+#guard (runSchedule guarded [.reconnect, .prepare, .send, .restart, .reconnect,
+  .prepare, .send, .pull, .settle]).any (fun s => s.title == 0 && !s.pending && !s.duplicate)
+#guard (runSchedule guarded [.reconnect, .prepare, .peerEdit, .send, .pull, .prepare]).any
+  (fun s => s.archived && s.title == 2)
+
+end UndoRedo
+
+/- Undo of one insertion can cause a cascading deletion. A reference to
+   the inserted block as a parent matters even when its title is unchanged.
+   A peer edit to a sibling advances the cursor but permits a fresh attempt. -/
+veil module InsertUndo
+
+immutable individual protectChildren : Bool
+individual head : Nat
+individual cursor : Nat
+individual parentLive : Bool
+individual childAdded : Bool
+individual childLive : Bool
+individual siblingEdited : Bool
+individual sawChild : Bool
+individual pending : Bool
+individual prepared : Bool
+
+after_init {
+  head := 0
+  cursor := 0
+  parentLive := true
+  childAdded := false
+  childLive := false
+  siblingEdited := false
+  sawChild := false
+  pending := true
+  prepared := false
+}
+
+action addChild {
+  require parentLive && !childAdded
+  childAdded := true
+  childLive := true
+  head := head + 1
+}
+
+action editSibling {
+  require !siblingEdited
+  siblingEdited := true
+  head := head + 1
+}
+
+action pull {
+  require !prepared && cursor < head
+  cursor := head
+  sawChild := childLive
+}
+
+action prepare {
+  require pending && !prepared
+  if protectChildren && sawChild then
+    pending := false
+  else
+    prepared := true
+}
+
+action send {
+  require prepared
+  prepared := false
+  if cursor = head then
+    parentLive := false
+    childLive := false
+    pending := false
+}
+
+safety [protect_child_and_parent] childAdded → childLive && parentLive
+safety [only_related_writes_can_block] (!pending && parentLive) → childAdded
+
+#gen_spec
+
+#model_check interpreted {} { protectChildren := true } (sequential := true)
+
+def runSchedule (options : Theory) (steps : List Label) :=
+  let system := enumerableTransitionSystem options
+  system.initStates.head?.bind fun start =>
+    steps.foldlM (m := Option) (fun current step =>
+      ((system.tr options current).successes.find? (fun edge => decide (edge.1 = step))).map Prod.snd) start
+
+#guard (runSchedule { protectChildren := false } [.addChild, .pull, .prepare, .send]).any
+  (fun s => s.childAdded && !s.childLive)
+#guard (runSchedule { protectChildren := true }
+  [.prepare, .editSibling, .send, .pull, .prepare, .send]).any
+  (fun s => !s.parentLive && s.siblingEdited)
+
+end InsertUndo
