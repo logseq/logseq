@@ -1068,7 +1068,10 @@ let title_tab_traversal ev =
    while editing, non-editor commands still fire (global-prevent-default)
    except the non-editing-only set *)
 let chord_may_run ~target ~control ~title_tab editing cid =
-  if editing && (cid = "editor/copy" || cid = "editor/cut") then false
+  if (cid = "go/backward" || cid = "go/forward")
+     && closest ".CodeMirror, .code-editor" target <> None
+  then false
+  else if editing && (cid = "editor/copy" || cid = "editor/cut") then false
   else if cid = "editor/indent" || cid = "editor/outdent" then
     not control && (S.editing () <> None || !S.pending_focus <> None
                     || (S.selection_active () && not title_tab))

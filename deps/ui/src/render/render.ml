@@ -320,10 +320,11 @@ let src_block s =
 (* calc result lines for display-type=code + code/lang=calc — cljs
    extensions/calc.cljc results (.extensions__code-calc > per-line
    .extensions__code-calc-output-line), mounted inside .code-editor *)
-(* Web CodeMirror owns its output DOM and update_calc mutates the mounted
-   container directly. Native block editors include the same output in the
-   textarea-backed code surface, so render no separate copy for them. *)
-let calc_results_for code = Render_calc.output_el code
+(* Web CodeMirror owns the output rows imperatively, so the retained tree
+   provides only the stable empty container. Native block editors include
+   the same output in the textarea-backed code surface, so render no
+   separate copy for them. *)
+let calc_results_for _code = Render_calc.container_el ()
 
 (* cljs components/block.cljs src-cp actions bar — .code-block-actions
    with a language picker button + copy button. Handlers live in
@@ -377,7 +378,9 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
                    ~style_class:"extensions__code-lang"
                    ~value:(String.lowercase_ascii lang) []
                else Logseq_el.fragment [])
-             ; row ~key:"ce" ~grow:1.0 ~style_class:"code-editor"
+             ; row ~key:"ce" ~grow:1.0 ~cross:`start
+                 ~style_class:
+                   (if calc then "code-editor code-editor--calc" else "code-editor")
                  [ (* logseq-codemirror block role: the adapter emits the
                       textarea#edit-block-<uuid>[data-lang] surface and
                       mounts CM on it (editor/code_mirror.ml owns the

@@ -2080,6 +2080,38 @@ a.page-title {
   }
 }
 
+
+.code-editor--calc {
+  max-height: 80vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  align-items: flex-start;
+}
+
+.code-editor--calc .cm-editor {
+  flex: 1 1 auto;
+  width: auto;
+  max-height: none;
+}
+
+.code-editor--calc .extensions__code-calc {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow-x: auto;
+  padding: 4px 0;
+}
+
+.code-editor--calc .extensions__code-calc-output-line {
+  font-size: 14px;
+  line-height: 1.45em !important;
+  height: 1.45em !important;
+  min-height: 0 !important;
+}
+
+.ls-code-editor-wrap:has(.code-editor--calc) > .code-block-actions {
+  right: calc(0.25rem + var(--calc-output-width, 0px) + var(--calc-scrollbar-width, 0px));
+}
+
 .CodeMirror {
   height: auto;
   max-height: 80vh;
@@ -2087,7 +2119,7 @@ a.page-title {
   min-width: 0;
   font-family: 'Fira Code', Monaco, Menlo, Consolas, 'COURIER NEW', monospace;
   border-radius: 2px;
-  line-height: 1.45em;
+  line-height: 1.45;
 
   &:not(.CodeMirror-focused) .CodeMirror-activeline-background {
     background: unset !important;
@@ -2122,6 +2154,12 @@ a.page-title {
   line-height: inherit;
   max-height: 80vh;
   min-width: 0;
+}
+
+.code-editor--calc .cm-scroller {
+  height: auto;
+  max-height: none;
+  overflow-y: visible;
 }
 
 .CodeMirror:not(.cm-focused) .cm-activeLine,
