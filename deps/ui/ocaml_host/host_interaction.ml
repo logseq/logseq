@@ -667,7 +667,7 @@ let pointer_cursor ui store rects node =
         then "text"
         else if kind = "link" || kind = "button" || kind = "menu-item"
                 || kind = "toggle" || kind = "checkbox"
-        then "pointer"
+        then "default"
         else if kind = "split" &&
           (let x,y=Lui_window.Ui.pointer ui in
            Lui_window.Ui.split_handle ui store rects id ~x ~y) then "col-resize"
@@ -677,4 +677,7 @@ let pointer_cursor ui store rects node =
           | Some p -> up p (depth + 1)
           | None -> "default")
   in
-  if Lui_window.Ui.resizing_split ui then "col-resize" else up node 0
+  if Lui_window.Ui.resizing_split ui then "col-resize"
+  else match up node 0 with
+    | "pointer" -> "default"
+    | cursor -> cursor

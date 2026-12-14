@@ -1750,6 +1750,15 @@ let property_panel_navigation ~registry ~profile =
      | _ -> false);
   check "Nested text values mount one editor per visible block"
     (List.length (matching "property-block-container") = 3);
+  let values = matching "pv-scalar" in
+  check "Property values suppress duplicate label tooltips"
+    (List.length values >= 3 && List.for_all (fun node ->
+       let attrs = Option.value (M.string_prop node "data-attrs") ~default:"" in
+       List.assoc_opt "data-tooltip" (P.data_attrs_decode attrs) = Some "") values);
+  check "Block-backed property text inherits the document size and line height"
+    (List.length (List.filter (fun node ->
+       M.string_prop node "font-size" = Some "inherit"
+       && M.string_prop node "line-height" = Some "1.5") values) = 3);
   check "Hover shading belongs to the checkbox, class and asset values only"
     (List.length (List.filter (fun n -> M.string_prop n "hover-background" <> None)
       (matching "property-value-panel-inner")) = 3
@@ -4472,7 +4481,8 @@ let run_views ~registry ~profile ~finish =
       let owner_key = ctx.owner_key ^ "-22222222-2222-4222-8222-222222222222" in
       let scope = Properties_value.text_editor_scope { ctx with owner_key } "fixture/text" in
       List.find_opt (fun n ->
-        M.string_prop n "data-attrs" = Some (P.data_attrs_encode ["data-field-editor-scope", scope]))
+        let attrs = Option.value (M.string_prop n "data-attrs") ~default:"" in
+        List.assoc_opt "data-field-editor-scope" (P.data_attrs_decode attrs) = Some scope)
         (nodes session)
     in
     let beta = beta_entry editor in

@@ -652,6 +652,10 @@ let closed_value_popup ~on_dismiss content =
        ~transition:Ui_components.popover_transition ~on_dismiss [content])
 
 (* Keep scalar value buttons at the inline text's natural height. *)
+(* The label names an editable value for assistive technology. The
+   displayed text is already readable, including links and line breaks. *)
+let value_attrs attrs = ("data-tooltip", "") :: attrs
+
 let value_button ?data_attrs ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
@@ -663,8 +667,8 @@ let value_button ?data_attrs ~text ~on_press () : t =
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
        ~style_class:(if empty then "pv-scalar pdf-export-exclude" else "pv-scalar")
        ~main:`start ~min_height:0 ~padding:0
-       ~foreground:"var(--ls-primary-text-color)" ?data_attrs
-       ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
+       ~foreground:"var(--ls-primary-text-color)"
+       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
 
 (* Empty block-backed text properties are still click targets, but their
    visible contents are blank outside the class-schema description
@@ -674,8 +678,8 @@ let blank_value_button ?data_attrs ~on_press () : t =
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
        ~label:(I18n.t "ui/empty")
        ~style_class:"pv-scalar pdf-export-exclude" ~main:`start ~min_height:20 ~padding:0
-       ~foreground:"var(--ls-primary-text-color)" ?data_attrs
-       ~on_press [Lui_elements.text ~value:"" []])
+       ~foreground:"var(--ls-primary-text-color)"
+       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:"" []])
 
 (* cljs property-empty-text-value shows only the property icon or
    line-dashed glyph; "Empty" is an accessibility label, not text. *)
@@ -691,8 +695,8 @@ let empty_value_button ?data_attrs row ~on_press () : t =
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
        ~label:(I18n.t "ui/empty")
        ~style_class:"pv-scalar empty-text-btn pdf-export-exclude" ~main:`start ~min_height:0 ~padding:0
-       ~foreground:"var(--ls-primary-text-color)" ?data_attrs
-       ~on_press [icon_el])
+       ~foreground:"var(--ls-primary-text-color)"
+       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
 
 (* text/number cell: ghost button <-> autofocused text_field *)
 let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
@@ -928,13 +932,14 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                    in
                    Ui_components.with_props
                      [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400;
+                      Ui_components.Prop.font_size "inherit"; Ui_components.Prop.line_height "1.5";
                       Ui_components.Prop.hover_background "transparent";
                       Ui_components.Prop.white_space `pre_wrap; Ui_components.Prop.user_select `text;
                       Ui_components.Prop.cursor `text]
                      (Ui_components.button ?label ~text:"" ~variant:`ghost ~grow:1.0
                         ~text_alignment:`start ~style_class:"pv-scalar"
-                        ~main:`start ~min_height:20 ~padding:0
-                        ~foreground:"var(--ls-primary-text-color)" ~data_attrs
+                        ~main:`start ~min_height:24 ~min_width:0 ~padding:0
+                        ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(value_attrs data_attrs)
                         ~on_press:(fun _ -> activate ()) [content])
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~data_attrs ~text:(I18n.t "property/add-description")
@@ -1576,7 +1581,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
             [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400;
              Ui_components.Prop.hover_background "transparent"]
             (Ui_components.button ~text:"" ?label ~variant:`ghost ~padding:0 ~min_height:20
-              ~min_width:0 ~style_class:"block-ref" ~data_attrs:menu_attrs ~on_press:navigate
+              ~min_width:0 ~style_class:"block-ref" ~data_attrs:(value_attrs menu_attrs) ~on_press:navigate
               ~main:`start ~text_alignment:`start
               [Render_inline.title_span ~style_class:"property-value-title"
                 (Render_inline.parse ?self:(D.ref_uuid r) ~display_math_row:`Text_width
@@ -1597,7 +1602,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
                   ~min_width:0 ~min_height:20 ~padding_horizontal:0 ~padding_vertical:0
                   ~border_width:0 ~gap:0 ~main:`start ~background:"transparent"
                   ~foreground ~text_alignment:`start ~label:title ~on_press:navigate
-                  ~data_attrs:menu_attrs children))
+                  ~data_attrs:(value_attrs menu_attrs) children))
               else (fun children -> link ~style_class:(if is_tag then "tag" else "page-ref")
                ~min_width:0
                ~foreground ~text:((if is_tag then "#" else "") ^ title) ~on_press:navigate

@@ -4320,7 +4320,6 @@ let () =
     | None ->
       let kind =
         match name with
-        | "pointer" -> Sdl.System_cursor.hand
         | "text" -> Sdl.System_cursor.ibeam
         | "not-allowed" -> Sdl.System_cursor.no
         | "wait" | "progress" -> Sdl.System_cursor.waitarrow
