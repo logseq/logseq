@@ -99,6 +99,51 @@ let () =
       in
       commands [ "code block"; "calculator" ]);
 
+  t "add-property-anchors-at-editor-and-restores-focus" (fun env ->
+      let* page = create_page env "property-popup" in
+      let* item = append env page "first" in
+      let* () = edit env item in
+      let* () = Pw.press_all env [ "End"; "x"; (if Config.mac then "Meta+p" else "Control+Alt+p") ] in
+      let* () = wait env (Printf.sprintf
+          {|(() => {
+            const editor = document.getElementById('editor-edit-block-%s');
+            const picker = document.querySelector('.lui-popover .ls-property-dialog');
+            if (!editor || !picker || !picker.querySelector('input:focus')) return false;
+            const anchor = editor.getBoundingClientRect();
+            const menu = picker.getBoundingClientRect();
+            return Math.abs(anchor.left - menu.left) < 10 && Math.abs(anchor.bottom - menu.top) < 10;
+          })()|} (uuid item)) in
+      let* () = Pw.press env "Escape" in
+      let* () = wait env (Printf.sprintf
+          {|!document.querySelector('.ls-property-dialog') &&
+            document.activeElement.matches('.ed-input[data-block-id="%s"]')|} (uuid item)) in
+      let* () = Pw.press_all env [ "y"; "Escape" ] in
+      text env ("#block-content-" ^ uuid item ^ " .block-title-wrap") "firstxy");
+
+  t "move-block-while-editing-preserves-draft-and-focus" (fun env ->
+      let* page = create_page env "move-editing" in
+      let* first = append env page "first" in
+      let* item = append env page "second" in
+      let* _ = append env page "last" in
+      let* () = edit env item in
+      let* () = Pw.press_all env [ "End"; "x" ] in
+      let move direction before after =
+        let chord = (if Config.mac then "Meta" else "Alt") ^ "+Shift+Arrow" ^ direction in
+        let* () = Pw.press env chord in
+        wait env (Printf.sprintf
+            {|(() => {
+              const a = document.getElementById('ls-block-%s');
+              const b = document.getElementById('ls-block-%s');
+              const input = document.activeElement;
+              return a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+                && input.matches('.ed-input[data-block-id="%s"]');
+            })()|} (uuid before) (uuid after) (uuid item))
+      in
+      let* () = move "Up" item first in
+      let* () = move "Down" first item in
+      let* () = Pw.press env "Escape" in
+      text env ("#block-content-" ^ uuid item ^ " .block-title-wrap") "secondx");
+
   t "move-across-parents-keeps-selection-test" (fun env ->
       let* page = create_page env "move-selection" in
       let block ?(children = [||]) content =

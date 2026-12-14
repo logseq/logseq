@@ -2013,9 +2013,7 @@ and run_command st repo (cid : string) =
       st.svs.Svs.settings_toggle_theme ()
   | "editor/add-property" ->
       close st;
-      (match target_uuids st with
-       | u :: _ -> st.svs.Svs.open_property_dialog (Some u)
-       | [] -> st.svs.Svs.open_property_dialog None)
+      st.svs.Svs.open_property_dialog ()
   (* cljs :editor/new-property {:property-key _} — the named property's
      dedicated picker, not the generic property sheet *)
   | "editor/add-property-deadline" | "editor/add-property-status"

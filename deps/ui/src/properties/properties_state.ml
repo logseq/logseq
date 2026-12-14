@@ -321,7 +321,7 @@ type area =
   ; a_state : area_data Signal.state
   ; a_fetch : unit -> unit Js.Promise.t
   ; a_scheduler : Signal.scheduler
-  ; a_primed : bool
+  ; a_initial_load : unit Js.Promise.t option
   }
 
 let areas : (string, area) Hashtbl.t = Hashtbl.create 16
@@ -470,14 +470,6 @@ let block_needs_area (block : Model.block) =
 
 let block_area_primed uuid = Option.is_some (primed_area ("block:" ^ uuid))
 
-let await_block_area uuid =
-  let repo = Runtime.repo () in
-  let show_hidden = show_empty_enabled uuid in
-  let* wire = D.block_render_data ~show_hidden uuid in
-  if Runtime.repo () = repo && show_empty_enabled uuid = show_hidden then
-    prime_area ("block:" ^ uuid) (area_data_of_block_wire wire);
-  Js.Promise.resolve ()
-
 (* pre-mount priming for the load pipeline: one batched property area
    request for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)
@@ -519,9 +511,9 @@ let prime_block_tree_areas ~current blocks =
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
    republishes into the same signal *)
-let area_state (context : Lui_ui.ui_context) ~key
+let area (context : Lui_ui.ui_context) ~key
     ~(fetch : (area_data -> unit) -> unit Js.Promise.t) :
-    area_data Signal.state =
+    area =
   (* entries are keyed by block/page but the signal belongs to the
      mounting scheduler — multi-boot harnesses (and any future
      multi-scheduler host) must never combine a stale entry's state
@@ -534,22 +526,23 @@ let area_state (context : Lui_ui.ui_context) ~key
     in
     let st = Signal.state context.Lui_ui.ui_scheduler initial in
     let fetch_generation = ref 0 in
+    let refresh () =
+      incr fetch_generation;
+      let generation = !fetch_generation in
+      let repo = Runtime.repo () in
+      let show_hidden = show_empty_enabled (primed_key_uuid key) in
+      fetch (fun d ->
+        if generation = !fetch_generation && Runtime.repo () = repo
+           && show_empty_enabled (primed_key_uuid key) = show_hidden then begin
+          prime_area key d;
+          if Runtime.signal_get st <> d then Runtime.signal_set st d
+        end)
+    in
     { a_consumers = 0
     ; a_state = st
-    ; a_fetch =
-        (fun () ->
-          incr fetch_generation;
-          let generation = !fetch_generation in
-          let repo = Runtime.repo () in
-          let show_hidden = show_empty_enabled (primed_key_uuid key) in
-          fetch (fun d ->
-            if generation = !fetch_generation && Runtime.repo () = repo
-               && show_empty_enabled (primed_key_uuid key) = show_hidden then begin
-              prime_area key d;
-              if Runtime.signal_get st <> d then Runtime.signal_set st d
-            end))
+    ; a_fetch = refresh
     ; a_scheduler = context.Lui_ui.ui_scheduler
-    ; a_primed = freshly_primed
+    ; a_initial_load = if freshly_primed then None else Some (guarded refresh)
     }
   in
   let a =
@@ -574,8 +567,10 @@ let area_state (context : Lui_ui.ui_context) ~key
         match Hashtbl.find_opt areas key with
         | Some current when current == a -> Hashtbl.remove areas key
         | _ -> ());
-  if a.a_consumers = 1 && not a.a_primed then ignore (guarded a.a_fetch);
-  a.a_state
+  a
+
+let area_state context ~key ~fetch =
+  (area context ~key ~fetch).a_state
 
 let refresh_key key =
   Hashtbl.remove primed key;

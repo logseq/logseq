@@ -329,6 +329,12 @@ let test_block_tree () =
          (fun n ->
            check "bullet container"
              (subtree_contains n (fun c -> has_tok c "bullet-container"));
+           check "plain bullet has a 0.4em dot without a permanent ring"
+             (subtree_contains n (fun c ->
+                  has_tok c "bullet"
+                  && Hashtbl.find_opt c.M.props "width" = Some (Wv.IntValue 6)
+                  && Hashtbl.find_opt c.M.props "height" = Some (Wv.IntValue 6)
+                  && not (Hashtbl.mem c.M.props "border-width")));
            check "bullet uses the darker gray"
              (subtree_contains n (fun c ->
                   has_tok c "bullet"

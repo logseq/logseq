@@ -1140,7 +1140,7 @@ let journal_row ?spacing ?body_spacing ms ~footer ~source =
       if not section.page.page_outline_pending then
         journal_section ?spacing ?body_spacing ms ~footer ~source
       else if not footer then
-        Outline_motion.journal_preview (Outliner_projection.Header section)
+        Flat_outliner.journal_preview ~library:false (Outliner_projection.Header section)
           Outliner_projection.estimated_heading_height
       else Lui_elements.scoped (fun ctx ->
         Outline_viewport_state.after_attachment ctx (fun () ->
@@ -1148,7 +1148,7 @@ let journal_row ?spacing ?body_spacing ms ~footer ~source =
             |> Js.Promise.catch (fun e ->
               Ui_services.log_error ("Journal outline load failed", e);
               Js.Promise.resolve ())));
-        Outline_motion.journal_preview (Outliner_projection.Footer section)
+        Flat_outliner.journal_preview ~library:false (Outliner_projection.Footer section)
           (Outline_motion.journal_footer_height section))) source
 
 let journals_view_ms (ms : Model.t Signal.signal) : t =

@@ -1074,7 +1074,10 @@ let current_target () : target option =
       Some { uuid = u; uuids = []; db_id = None; is_tag = false
            ; title = "" }
   | None -> (
-      match Ui_services.dom_selected_block_uuids () with
+      let selected = match Ui_services.dom_selected_block_uuids () with
+        | [] -> Editor_state.String_set.elements (Editor_state.selected ())
+        | uuids -> uuids in
+      match selected with
       | u :: _ as us ->
           Some { uuid = u; uuids = us; db_id = None; is_tag = false
                ; title = "" }
@@ -1090,23 +1093,14 @@ let current_target () : target option =
                   }
           | None -> None))
 
-(* open the dialog for a specific block uuid (slash command path) *)
-let open_for_block uuid =
-  open_dialog
-    { uuid; uuids = []; db_id = None; is_tag = false; title = "" }
-
-(* cljs :editor/new-property {:property-key ident}: the dialog jumps
-   straight to the value-editing phase for the named property — a
-   dedicated picker (date input, closed-value select, node select) —
-   across the whole block selection *)
 (* Measure through the per-request DOM task instead of the element's
    fire-and-poll rect cache. A dialog that closes before completion can
    otherwise leave an unconsumed pre-scroll rect for the next opening. *)
-let measure_block_anchor uuid ~ok ~fallback =
+let measure_anchor id ~ok ~fallback =
   ignore
     (Ui_task.catch
        (Ui_task.bind
-          (Ui_services.dom_measure_rect ("ls-block-" ^ uuid))
+          (Ui_services.dom_measure_rect id)
           (fun ((rx, ry, rw, rh) as rect) ->
             if rx <> 0. || ry <> 0. || rw <> 0. || rh <> 0. then ok rect
             else fallback ();
@@ -1218,7 +1212,7 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
             (".ls-block[data-blockid='" ^ uuid ^ "']")
         with
         | Some _ ->
-            measure_block_anchor uuid
+            measure_anchor ("ls-block-" ^ uuid)
               ~ok:(fun (rx, ry, _rw, rh) ->
                 if valid () then open_now (Point (rx +. 24., ry +. rh +. 4.)))
               ~fallback:(fun () -> if valid () then open_now Centered)
@@ -1245,30 +1239,38 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
      | _ -> finish ());
     Js.Promise.resolve ())
 
-let open_for_current () =
-  match current_target () with
-  | Some t ->
-      (* cljs anchors the picker at the block's content left-bottom
-         (cal_pos recipe: block x+24, bottom+4) — not at the caret *)
-      let anchor_el =
-        match Editor_state.editing_uuid () with
-        | Some u ->
-            Ui_services.dom_query
-              (".ls-block[data-blockid='" ^ u ^ "']")
-        | None -> None
+(* Measure the editor wrapper before focus moves into the picker. The
+   input itself is a one-pixel IME target at the caret. *)
+let open_picker (target : target) =
+  let session = match Editor_state.editing () with
+    | Some e when e.uuid = target.uuid -> Some e.epoch
+    | _ -> None in
+  let still_editing () = match session, Editor_state.editing () with
+    | Some epoch, Some e -> e.epoch == epoch
+    | _ -> false in
+  let id = (if Option.is_some session then "editor-edit-block-" else "ls-block-") ^ target.uuid in
+  match Ui_services.dom_by_id id with
+  | None -> open_dialog target
+  | Some _ ->
+      retire_open ();
+      let ticket = Ui_effect.issue open_requests in
+      let context = (Runtime.model ()).Model.context_revision in
+      let show placement =
+        if Ui_effect.is_current open_requests ticket
+           && (Runtime.model ()).Model.context_revision = context
+           && (Option.is_none session || still_editing ()) then
+          let on_close () =
+            if still_editing () then
+              Editor_sink.focus_input target.uuid
+          in
+          open_at ~on_close ~remove:false ~phase:Prop_select placement target
       in
-      (match anchor_el with
-       | Some _ ->
-           (* cljs anchors the picker at the block's content left-bottom
-              (cal_pos recipe: block x+24, bottom+4). The lookup proves
-              the editor still names this block, while the per-request
-              measurement cannot be confused with a prior opening. *)
-           (match Editor_state.editing_uuid () with
-            | Some editing_uuid ->
-                measure_block_anchor editing_uuid
-                  ~ok:(fun (rx, ry, _rw, rh) ->
-                    open_dialog ~anchor:(rx +. 24., ry +. rh +. 4.) t)
-                  ~fallback:(fun () -> open_dialog t)
-            | None -> open_dialog t)
-       | None -> open_dialog t)
-  | None -> ()
+      measure_anchor id
+        ~ok:(fun rect -> show (Anchor_rect rect))
+        ~fallback:(fun () -> show Centered)
+
+let open_for_block uuid =
+  open_picker { uuid; uuids = []; db_id = None; is_tag = false; title = "" }
+
+let open_for_current () =
+  Option.iter open_picker (current_target ())

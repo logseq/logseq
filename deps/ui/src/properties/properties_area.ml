@@ -697,8 +697,10 @@ let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
   publish (S.area_data_of_block_wire block_w);
   Js.Promise.resolve ()
 
-let block_state (context : Lui_ui.ui_context) uuid =
-  S.area_state context ~key:(block_key uuid) ~fetch:(block_fetch uuid)
+let block_data context uuid =
+  S.area context ~key:(block_key uuid) ~fetch:(block_fetch uuid)
+
+let block_state context uuid = (block_data context uuid).a_state
 
 let block_ctx ~scope ~owner_key uuid key : V.ctx =
   { owner_key

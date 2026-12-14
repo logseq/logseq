@@ -546,27 +546,26 @@ let block_ref uuid =
     ~attrs:[ ("data-ref", uuid) ]
     [ block_ref_anchor uuid ]
 
-(* cljs .as-plain-image-link / asset-container sizes the image at its
-   natural dimensions, capped by the container. Keep the browser's plain
-   img behavior on web; native uses the image kind so the host's decoded
-   bitmap can provide the same intrinsic measurement. *)
+(* Keep the same outer box before and after decoding. Metadata-free
+   images fit inside the reservation without forcing a new aspect ratio. *)
+let image_box width height =
+  match width, height with
+  | Some w, Some h -> w, h
+  | Some w, None -> w, max 1 (w * 3 / 4)
+  | None, Some h -> max 1 (h * 4 / 3), h
+  | None, None -> 250, 187
+
 let image_el ~src ~alt ~width ~height =
   let src = Platform.media_url src in
-  (* reserve the declared box before the image loads so the page does
-     not reflow: width/height props pin the container, and with only one
-     dimension the aspect ratio still holds the other *)
-  let size_props =
-    (match width with Some w -> [ Ui_components.Prop.width w ] | None -> [])
-    @ (match height with Some h -> [ Ui_components.Prop.height h ] | None -> [])
-  in
  Lui_elements.custom (fun context parent ->
   if Lui_ui.host context = Lui_protocol.GenericHost then
+    let w, h = image_box width height in
     Lui_elements.mount context ?parent (box ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
-           ([Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden] @ size_props)
-           (row ~corner_radius:4 ~cross:`start
-              [Ui_components.with_props size_props
-                 (image ~url:src ~alt ~loading:`lazy_ ~referrer_policy:`no_referrer [])]) ])
+           [Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden]
+           (row ~corner_radius:4 ~width:w ~height:h ~cross:`center
+              [image ~url:src ~alt ?width ?height ~max_width:w ~max_height:h
+                 ~loading:`lazy_ ~referrer_policy:`no_referrer []]) ])
   else
     Lui_elements.mount context ?parent (D.el ~tag:"div" ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
@@ -1310,9 +1309,12 @@ let video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence =
    .video-embed-resize-handle. The shell is a horizontal flex row; the
    handle's negative left margin overlays it at the frame's trailing
    edge without CSS positioning, so the same geometry works on native. *)
+let video_frame_width width = max 160 (Option.value ~default:560 width)
+let video_frame_height width = width * 9 / 16
+
 let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
     ?width inner =
-  let initial_w = max 160 (Option.value ~default:560 width) in
+  let initial_w = video_frame_width width in
  Lui_elements.scoped (fun context ->
   let width_state = Signal.state context.Lui_ui.ui_scheduler initial_w in
   let width_s = Signal.value width_state in
@@ -1423,7 +1425,7 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
                ; ( "height"
                  , Signal.map
                      (fun w ->
-                       Lui_protocol.StringValue (string_of_int ((w * 9) / 16) ^ "px"))
+                       Lui_protocol.StringValue (string_of_int (video_frame_height w) ^ "px"))
                      width_s )
                ]
              [ inner ]
@@ -1880,8 +1882,23 @@ let hiccup_img_el ~cls ~attrs : t =
       | _ -> None
     in
     let media_src = Option.map Platform.media_url raw_src in
-    Lui_elements.mount context ?parent (image ?width ?height ?url:media_src ?alt ?loading ?referrer_policy
-       ~style_class:cls []))
+    let w,h = image_box width height in
+    let img = image ?width ?height ~max_width:w ~max_height:h ?url:media_src ?alt ?loading
+        ?referrer_policy ~style_class:cls [] in
+    Lui_elements.mount context ?parent
+      (if Option.is_some width && Option.is_some height then img
+       else row ~width:w ~height:h ~cross:`center [img]))
+
+let embedded_dimensions tag attrs =
+  let style = Option.value (List.assoc_opt "style" attrs) ~default:"" in
+  let width = hiccup_dimension attrs style "width"
+  and height = hiccup_dimension attrs style "height" in
+  match tag with
+  | "img" -> image_box width height
+  | "audio" | "video" | "iframe" ->
+      Option.value width ~default:300,
+      Option.value height ~default:(if tag = "audio" then 32 else 150)
+  | _ -> invalid_arg "Expected an embedded media tag"
 
 let rec hiccup_node ?(data_attrs = []) spec rest =
   let tag, spec_id, spec_cls = split_tag_spec spec in
@@ -1908,17 +1925,9 @@ let rec hiccup_node ?(data_attrs = []) spec rest =
       (if tag = "img" then hiccup_img_el ~cls ~attrs
        else
          let media_ext_props =
-           if tag <> "audio" && tag <> "video" then []
+           if tag <> "audio" && tag <> "video" && tag <> "iframe" then []
            else begin
-             let style = Option.value (List.assoc_opt "style" attrs) ~default:"" in
-             (* Raw media elements are replaced elements in HTML. The native
-                host has no browser default object size, so without explicit
-                dimensions an audio element collapses to zero height and its
-                controls vanish both interactively and in export. *)
-             let fallback_width, fallback_height =
-               if tag = "audio" then 300, 32 else 300, 150 in
-             let width = Option.value (hiccup_dimension attrs style "width") ~default:fallback_width in
-             let height = Option.value (hiccup_dimension attrs style "height") ~default:fallback_height in
+             let width, height = embedded_dimensions tag attrs in
              [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
              ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
            end
@@ -2287,6 +2296,83 @@ let function_macro_el ?source query_function expression =
           ~text_signal:(D.reactive_text (fun results ->
             Option.fold ~none:fallback ~some:result_text (value results)) results)
           ~ext_prop_signals [])
+
+let markdown_image s i =
+  if Str_util.starts_at s i "![" then
+    match find_sub s (i + 2) "](" with
+    | j when j >= i + 2 -> (
+        match find_sub s (j + 2) ")" with
+        | k when k > j + 2 ->
+            let alt = sub s (i + 2) (j - i - 2) in
+            let src = sub s (j + 2) (k - j - 2) in
+            (* mldoc image metadata suffix {:height h :width w} — consumed
+               (never literal) and used to reserve the box before load *)
+            let meta, after =
+              if Str_util.starts_at s (k + 1) "{:" then
+                match find_sub s (k + 2) "}" with
+                | m when m > k + 2 -> (Some (sub s (k + 2) (m - k - 2)), m + 1)
+                | _ -> (None, k + 1)
+              else (None, k + 1)
+            in
+            let meta_int key =
+              match meta with
+              | None -> None
+              | Some m ->
+                  let toks =
+                    List.filter (fun t -> String.trim t <> "")
+                      (String.split_on_char ' ' m)
+                  in
+                  let rec scan = function
+                    | k1 :: v :: _ when k1 = ":" ^ key ->
+                        let v = String.trim v in
+                        let v =
+                          if String.length v > 0 && v.[String.length v - 1] = ',' then
+                            String.sub v 0 (String.length v - 1)
+                          else v
+                        in
+                        (match float_of_string_opt v with
+                         | Some f -> Some (int_of_float (Float.round f))
+                         | None -> None)
+                    | _ :: rest -> scan rest
+                    | [] -> None
+                  in
+                  scan toks
+            in
+            Some (src, alt, meta_int "width", meta_int "height", after)
+        | _ -> None)
+    | _ -> None
+  else None
+
+let pdf_source src =
+  Str_util.ends_with
+    (String.lowercase_ascii (src |> String.split_on_char '#' |> List.hd
+      |> String.split_on_char '?' |> List.hd)) ".pdf"
+
+(* Only inspect media-shaped titles. Never mount a player or fetch an
+   image just to compute an offscreen extent. *)
+let media_preview_dimensions title =
+  if Str_util.starts_with title "![" then
+    match markdown_image title 0 with
+    | Some (src, _, width, height, _) when not (pdf_source src) -> Some (image_box width height)
+    | _ -> None
+  else if Str_util.starts_with title "{{" then
+    match video_macros title with
+    | {start=0; arguments; _} :: _ ->
+        let w = video_frame_width (video_width arguments) in
+        Some (w, video_frame_height w + 8)
+    | _ -> None
+  else if Str_util.starts_with title "[:" then
+    match (try Edn.parse title with _ -> Wire.Nil) with
+    | Wire.Array (Wire.Keyword spec :: rest) ->
+        let tag, _, _ = split_tag_spec spec in
+        if List.mem tag ["img"; "iframe"; "audio"; "video"] then
+          let attrs = match rest with
+            | Wire.Map kvs :: _ -> let _, _, attrs = hiccup_attr_map kvs in attrs
+            | _ -> [] in
+          Some (embedded_dimensions tag attrs)
+        else None
+    | _ -> None
+  else None
 
 let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
     ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false) ?highlight s =
@@ -2879,58 +2965,11 @@ and try_paren s i =
 
 (* ![alt](src) *)
 and try_image s i =
-  if Str_util.starts_at s i "![" then
-    match find_sub s (i + 2) "](" with
-    | j when j >= i + 2 -> (
-        match find_sub s (j + 2) ")" with
-        | k when k > j + 2 ->
-            let alt = sub s (i + 2) (j - i - 2) in
-            let src = sub s (j + 2) (k - j - 2) in
-            (* mldoc image metadata suffix {:height h :width w} — consumed
-               (never literal) and used to reserve the box before load *)
-            let meta, after =
-              if Str_util.starts_at s (k + 1) "{:" then
-                match find_sub s (k + 2) "}" with
-                | m when m > k + 2 -> (Some (sub s (k + 2) (m - k - 2)), m + 1)
-                | _ -> (None, k + 1)
-              else (None, k + 1)
-            in
-            let meta_int key =
-              match meta with
-              | None -> None
-              | Some m ->
-                  let toks =
-                    List.filter (fun t -> String.trim t <> "")
-                      (String.split_on_char ' ' m)
-                  in
-                  let rec scan = function
-                    | k1 :: v :: _ when k1 = ":" ^ key ->
-                        let v = String.trim v in
-                        let v =
-                          if String.length v > 0 && v.[String.length v - 1] = ',' then
-                            String.sub v 0 (String.length v - 1)
-                          else v
-                        in
-                        (match float_of_string_opt v with
-                         | Some f -> Some (int_of_float (Float.round f))
-                         | None -> None)
-                    | _ :: rest -> scan rest
-                    | [] -> None
-                  in
-                  scan toks
-            in
-            let el =
-              if
-                Str_util.ends_with
-                  (String.lowercase_ascii (src |> String.split_on_char '#' |> List.hd
-                    |> String.split_on_char '?' |> List.hd)) ".pdf"
-              then pdf_link_el ~src ~alt
-              else image_el ~src ~alt ~width:(meta_int "width") ~height:(meta_int "height")
-            in
-            Some (el, after - i, Rs_atomic (alt, "ed-image"))
-        | _ -> None)
-    | _ -> None
-  else None
+  match markdown_image s i with
+  | None -> None
+  | Some (src, alt, width, height, after) ->
+      let el = if pdf_source src then pdf_link_el ~src ~alt else image_el ~src ~alt ~width ~height in
+      Some (el, after - i, Rs_atomic (alt, "ed-image"))
 
 (* `code` *)
 and try_code s i =

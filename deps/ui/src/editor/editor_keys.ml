@@ -557,9 +557,12 @@ let insert_link_model (m : Edit_model.t) =
 
 (* up/down inside the editing model: alt/meta+shift moves the block, mod
    collapses, boundary arrows leave the buffer *)
-let move_block_chord ~shift ~alt ~meta ~ctrl =
-  shift && not ctrl
-  && if Ui_services.env_is_mac () then meta && not alt else alt && not meta
+let move_block_chord ~key ~shift ~alt ~meta ~ctrl =
+  match key with
+  | "ArrowUp" | "ArrowDown" ->
+      let id = if key = "ArrowUp" then "editor/move-block-up" else "editor/move-block-down" in
+      Keymap_data.matches_key id ~key ~meta ~ctrl ~shift ~alt
+  | _ -> false
 
 type vertical_outcome =
   | Vertical_inside
@@ -570,18 +573,7 @@ type vertical_outcome =
 let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
     (m : Edit_model.t) =
   let up = kev.Edit_model.key = "ArrowUp" in
-  let mac_doc_selection_chord =
-    Ui_services.env_is_mac () && kev.shift && kev.meta
-    && not (kev.alt || kev.ctrl)
-  in
-  if mac_doc_selection_chord then
-    (* Inside a text caret, macOS cmd+shift+up/down extends the text
-       selection to the document boundary. Block movement remains the
-       same chord outside editing, where there is no text-selection
-       conflict. *)
-    Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
-    Vertical_inside
-  else if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
+  if move_block_chord ~key:kev.key ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
     A.move_blocks_up_down ~uuid up;
     Edit_model.clear_vertical_goal m, Vertical_inside)
   else if kev.meta || kev.ctrl then (
@@ -819,12 +811,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             m
         | "e" when meta ->
             A.quick_add ();
-            m
-        | "p" when (meta || ctrl) && not shift ->
-            (* cljs :editor/add-property mod+p — the new-property dialog
-               on the editing block *)
-            Popups_state.emit_cmd "add-property"
-              [ "block", Json.String uuid ];
             m
         | "." when (meta || ctrl) && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
@@ -1195,16 +1181,8 @@ let on_global_key ev =
           in
           let control = control_target ev in
           let title_tab = title_tab_traversal ev in
-          let mac_doc_selection_chord =
-            Ui_services.env_is_mac () && ev.Ui_services.shift
-            && ev.Ui_services.meta && not (ev.Ui_services.alt || ev.Ui_services.ctrl)
-            && (ev_key ev = "ArrowUp" || ev_key ev = "ArrowDown")
-          in
           let tbl = List.filter (fun (binding, cid) ->
             (is_prefix cand binding || is_prefix single binding)
-            && not
-                 (mac_doc_selection_chord && editing
-                  && (cid = "editor/move-block-up" || cid = "editor/move-block-down"))
             && chord_may_run ~target:ev.Ui_services.target ~control
                  ~title_tab:(title_tab && binding = single) editing cid) tbl in
           let tbl = if palette_open () then
@@ -1323,17 +1301,8 @@ let on_normal_key ev =
   and alt = ev.Ui_services.alt
   and meta = ev.Ui_services.meta in
   let selected () = S.selection_active () in
-  let move = move_block_chord ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
+  let move = move_block_chord ~key ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
   match key with
-  | "p" when meta && not shift && selected () ->
-      (* cljs :editor/add-property mod+p — the new-property dialog on the
-         first selected block *)
-      ev.Ui_services.prevent_default ();
-      (match A.selected_uuids () with
-       | u :: _ ->
-           Popups_state.emit_cmd "add-property"
-             [ "block", Json.String u ]
-       | [] -> ())
   | "Backspace" | "Delete" when selected () ->
       ev.Ui_services.prevent_default ();
       A.delete_selection ()

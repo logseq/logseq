@@ -639,6 +639,14 @@ let media_dimensions (b : Model.block) video =
   in
   (width, height)
 
+let preview_dimensions (b : Model.block) =
+  match b.block_asset_type with
+  | Some ext when image_extension ext -> Some (image_block_dimensions b)
+  | Some ext when video_extension ext || audio_extension ext ->
+      let audio = ext = "webm" && Str_util.starts_with b.block_title "Audio-" && Platform.is_mac () in
+      Some (media_dimensions b (video_extension ext && not audio))
+  | _ -> None
+
 let media_size_props ~width ~height =
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
   ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
@@ -1120,6 +1128,8 @@ let file_cell_el (w : Wire.t) : Lui_elements.t =
   Lui_elements.box ~style_class:"block-content" ~max_height:30
     [ if image_extension ext then
         Lui_elements.image ~url:(asset_source file) ~alt:file ~max_height:30 ~loading:`lazy_ []
+      else if ext = "pdf" then
+        Lui_elements.text ~value:((Decode.block_of_wire w).Model.block_title) []
       else Lui_elements.text ~value:file [] ]
 
 let open_pdf_asset ~uuid ~ext ~b mod_click =
@@ -1544,7 +1554,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid
            | None -> false
          in
-         Lui_elements.text ~value:(uuid ^ "." ^ ext)
+         Lui_elements.text ~value:b.block_title
            ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
            ~background:(reactive (fun asset ->
              if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"
@@ -1638,10 +1648,9 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
               else
                 let message = Lui_elements.text
                     ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [] in
-                if image_extension ext then
-                  let width, height = image_block_dimensions b in
-                  Lui_elements.box ~width ~height [message]
-                else message)
+                match preview_dimensions b with
+                | Some (width, height) -> Lui_elements.box ~width ~height [message]
+                | None -> message)
             (Signal.value ready))
   | _ -> content
 

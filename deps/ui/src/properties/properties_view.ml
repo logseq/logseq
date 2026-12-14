@@ -4,9 +4,8 @@
    dead-codes unreferenced modules, so without that single call nothing
    in this directory is bundled into main.js. It sets up:
 
-   - document keydown handling: mod+p /
-     Ctrl+Alt+P and `;;` open the .ls-property-dialog, `p` then `a`
-         toggles hidden properties.
+   - `;;` opens the property picker. Keyboard shortcuts are dispatched
+     through the shared keymap.
 
    [overlays] mounts inside .cp__overlays — it renders the declarative
    view-overlay stack (confirm dialogs pushed via S.push_view_overlay)
@@ -33,11 +32,6 @@ let on_keydown (ev : Ui_services.ev) =
   if ev.Ui_services.composing then ()
   else
     match ev.Ui_services.key with
-    | Some "p"
-      when (ev.Ui_services.meta || ev.Ui_services.ctrl)
-           && not (Shortcut_key.shift_held ev) ->
-        ev.Ui_services.prevent_default ();
-        Dialog.open_for_current ()
     | Some ";" when editable_target ev ->
         let t = Js.Date.now () in
         if t -. !last_semi < 500.0 then (
