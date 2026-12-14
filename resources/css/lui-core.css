@@ -2267,29 +2267,9 @@ a.tag {
 /* flex display, position, paddings and the hover fill are typed on
    the chip box; the anchors' font/opacity are typed on the links */
 .block-tag {
-  a.tag,
-  a.hash-symbol {
+  a.tag {
     display: flex;
     align-items: center;
-  }
-
-  /* the remove-tag 'x' is hover-only: hidden until the tag is hovered
-     (cljs tag_hover swapped it in; it's a text node now, not an <a>,
-     so the a.* rules above no longer cover it) */
-  .tag-x {
-    display: none;
-    font-size: 0.875rem;
-    font-weight: 400;
-    align-items: center;
-    opacity: 0.7;
-  }
-
-  &:hover .tag-x {
-    display: flex;
-  }
-
-  .tag-x:hover {
-    opacity: 1;
   }
 
   span {

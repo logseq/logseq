@@ -1053,111 +1053,73 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
    still appear inline in the title ("#tag") are skipped — they render in
    the title itself. -- *)
 
-(* cljs block-tag: at rest the chip reads '#tag'; hovering anywhere on
-   .block-tag swaps the leading # for an x that removes the tag value
-   off the owner entity (block or page). Private tags never show the
-   x. The web's ancestor-hover has no prop channel — pointer
-   enter/leave on every chip node feeds a hover signal that drives
-   both opacities, and the x only presses while revealed (at rest it
-   invisibly overlays the #). *)
+(* Reserve the same leading space for the right-aligned hash and the
+   13px remove icon with 2px on each side. The link stays mounted. *)
 let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
   let priv = private_tag_ident ident in
-  Lui_elements.scoped (fun context ->
-    let hov = Signal.state context.Lui_ui.ui_scheduler false in
-    let enter _ =
-      Signal.set hov true;
-      Runtime.flush ()
-    in
-    let leave _ =
-      if Runtime.signal_get hov then (
-        Signal.set hov false;
-        Runtime.flush ())
-    in
-    (* only the chip root owns hover tracking: enter/leave handlers on
-       descendants reset the state while the pointer moves between the
-       hash, x, and label inside the same chip. *)
-    (Ui_components.with_props
-       [ Ui_components.Prop.position `relative
-       ; Ui_components.Prop.corner_radius 4
-       ; Ui_components.Prop.padding_left (if priv then 4 else 8)
-       ; Ui_components.Prop.padding_right 4
-       ; ( Ui_components.Prop.hover_background "var(--lx-gray-03)" ) ]
-       (row ~key:("tag-" ^ key) ~cross:`center ~shrink:0.
-          ~style_class:"block-tag"
-          ~on_pointer_enter:enter ~on_pointer_leave:leave
-          ~data_attrs:
-            [ ("data-tag-uuid", tuuid)
-            ; ("data-tag-id", string_of_int dbid)
-            ; ("data-tag-title", tag)
-            ; ("data-tag-priv", if priv then "true" else "false")
-            ; ( "style"
-              , "display:inline-flex" )
-            ]
-    [ row ~key:("tc-" ^ key) ~cross:`center ~shrink:0.
-        [ (* the # and the remove-x stack — the x overlays the # and
-             contributes no flow width *)
-          stack ~key:("hx-" ^ key)
-            [ Ui_parts.float_prop Lui_protocol.Opacity
-                ~value:(reactive (fun h -> if h then 0. else 0.7) (Signal.value hov))
-                (Ui_components.with_props
-                   [ Ui_components.Prop.font_size "0.875rem"
-                   ; Ui_components.Prop.font_weight 400
-                   ; Ui_components.Prop.user_select `none ]
-                   (text ~key:("th-" ^ key)
-                      ~style_class:"hash-symbol"
-                      ~foreground:
-                        "var(--lx-accent-11, var(--ls-tag-text-color))"
-                      ~value:"#" []))
-            ; (if priv || Ui_services.env_publishing () then Logseq_el.nothing
-               else
-                 (* icon admits no Press events; the small box carries the
-                    press while the icon itself stays purely visual. *)
-                 Ui_parts.pressable
-                   ~on_press:(fun _ ->
-                     if Runtime.signal_get hov then
-                       ignore
-                         (Outliner_ops.apply_and_refresh
-                            [ Outliner_ops.op "delete-property-value"
-                                [ Wire.Uuid owner_uuid
-                                ; Wire.Keyword "block/tags"
-                                ; Wire.Int dbid ] ]))
-                   (Ui_parts.float_prop Lui_protocol.Opacity
-                      ~value:(reactive (fun h -> if h then 0.7 else 0.) (Signal.value hov))
-                      (Ui_components.with_props
-                         [ Ui_components.Prop.user_select `none
-                         ; Ui_components.Prop.cursor `pointer ]
-                         (row ~key:("tx-" ^ key) ~cross:`center
-                            ~style_class:"tag-x"
-                            ~margin_top:1 ~margin_right:2
-                            ~data_attrs:
-                              [ ( "aria-label"
-                                , I18n.t "block/remove-this-tag" ) ]
-                            [ spacer ~key:("txs-" ^ key) ~width:2 []
-                            ; icon ~key:("txi-" ^ key)
-                                ~name:(`app "x")
-                                ~point_size:13
-                                ~foreground:"hsl(var(--muted-foreground))"
-                                [] ])))) ]
-        ; (* delegated click/context-menu paths read data-uuid/data-ref
-             off the anchor; a.tag css keeps matching the link's <a> *)
-          Ui_components.tag_link_appearance (Ui_components.with_props
-            [ Ui_components.Prop.font_size "0.875rem"
-            ; Ui_components.Prop.font_weight 400
-            ; Ui_components.Prop.position `relative ]
-            (link ~key:("ta-" ^ key)
-               ~url:"#" ~target:`self_
-               ~style_class:"tag"
-            ~data_attrs:
-              [ ("tabindex", "0"); ("draggable", string_of_bool (not (Ui_services.env_publishing ())))
-              ; ("data-uuid", tuuid)
-              ; ("data-ref", String.lowercase_ascii tag) ]
-            (* a.tag is an inline text run on the web — it never wraps
-               mid-word inside the chip; the child text gets the tag
-               color itself — the anchor's accent doesn't cascade *)
-            [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
-                ~text_overflow:`ellipsis ~overflow:`hidden
-                ~foreground:Ui_components.tag_link_foreground [] ]))
-        ] ])))
+  let publishing = Ui_services.env_publishing () in
+  let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
+  let hash =
+    Ui_components.with_props
+      [ Ui_components.Prop.font_size "0.875rem"
+      ; Ui_components.Prop.font_weight 400
+      ; Ui_components.Prop.user_select `none
+      ; Ui_components.Prop.opacity 0.7 ]
+      (text ~key:("th-" ^ key) ~style_class:"hash-symbol"
+         ~foreground:Ui_components.tag_link_foreground ~value:"#" []) in
+  let remove (detail : Lui_protocol.pointer_detail) =
+    if detail.button = 0 then
+      ignore (Outliner_ops.apply_and_refresh
+        [ Outliner_ops.op "delete-property-value"
+            [ Wire.Uuid owner_uuid; Wire.Keyword "block/tags"; Wire.Int dbid ] ]) in
+  let chip ?on_pointer_enter ?on_pointer_leave ~padding_left prefix =
+    Ui_components.with_props
+      [ Ui_components.Prop.padding_left padding_left
+      ; Ui_components.Prop.padding_right 4
+      ; Ui_components.Prop.hover_background "var(--lx-gray-03)" ]
+      (row ~key:("tag-" ^ key) ~cross:`center ~shrink:0.
+         ~style_class:"block-tag" ~corner_radius:4
+         ?on_pointer_enter ?on_pointer_leave
+         ~data_attrs:
+           [ ("data-tag-uuid", tuuid)
+           ; ("data-tag-id", string_of_int dbid)
+           ; ("data-tag-title", tag)
+           ; ("data-tag-priv", string_of_bool priv) ]
+         [ prefix
+         ; Ui_components.tag_link_appearance @@ Ui_components.with_props
+             [ Ui_components.Prop.font_size "0.875rem"
+             ; Ui_components.Prop.font_weight 400
+             ; Ui_components.Prop.position `relative ]
+             (link ~key:("ta-" ^ key) ~url:"#" ~target:`self_ ~style_class:"tag"
+                ~data_attrs:
+                  [ ("tabindex", "0"); ("draggable", string_of_bool (not publishing))
+                  ; ("data-uuid", tuuid); ("data-ref", String.lowercase_ascii tag) ]
+                [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
+                    ~text_overflow:`ellipsis ~overflow:`hidden
+                    ~foreground:Ui_components.tag_link_foreground [] ]) ]) in
+  if not removable then chip ~padding_left:(if priv then 4 else 8) hash
+  else
+    Lui_elements.scoped (fun context ->
+      let hover = Signal.state context.Lui_ui.ui_scheduler false in
+      let set_hover value () =
+        Signal.set hover value;
+        Runtime.flush () in
+      let prefix =
+        row ~key:("hx-" ^ key) ~width:17 ~shrink:0. ~cross:`center ~main:`end_
+          [ reactive (fun hovered ->
+              if not hovered then hash
+              else
+                let label = I18n.t "block/remove-this-tag" in
+                Ui_components.button ~key:("tx-" ^ key) ~style_class:"tag-x"
+                  ~variant:`ghost ~text:"" ~label ~tooltip:label
+                  ~style:(Slot_style.make ~hover_background:"transparent" ())
+                  ~padding:0 ~width:17 ~height:20 ~min_width:17 ~min_height:20
+                  ~main:`center ~cross:`center ~on_pointer_down:remove
+                  [ icon ~key:("txi-" ^ key) ~name:(`app "x") ~point_size:13 ~margin_top:1
+                      ~foreground:"hsl(var(--muted-foreground))" [] ])
+              (Signal.value hover) ] in
+      chip ~padding_left:0 ~on_pointer_enter:(set_hover true)
+        ~on_pointer_leave:(set_hover false) prefix)
 
 let tags_el uuid (b : Model.block) : t =
   let quads =

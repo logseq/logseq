@@ -872,6 +872,37 @@ let page_disclosure ~registry ~profile =
       ignore (Lui_app.dispose session.S.app);
       Hashtbl.remove Properties_state.areas (Properties_area.page_key uuid)) [false;true])
 
+let tag_hover ~registry ~profile =
+  let previous_flush = !Runtime.app_flush in
+  let exercise ident dbid removable =
+    let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model)
+      ~view:(fun _ _ _ -> Tree.tag_chip ~key:"chip" ~owner_uuid:"owner"
+        ~tag:"Project" ~tuuid:"tag-id" ~ident ~dbid) () in
+    Fun.protect ~finally:(fun () ->
+      Runtime.app_flush := previous_flush;
+      ignore (Lui_app.dispose session.S.app)) (fun () ->
+      Runtime.app_flush := (fun () -> S.flush session);
+      let find cls = List.find (fun n -> class_has n cls) (nodes session) in
+      let has cls = List.exists (fun n -> class_has n cls) (nodes session) in
+      let chip = (find "block-tag").M.id and link = (find "tag").M.id in
+      let resting () = has "hash-symbol" && not (has "tag-x") in
+      check "Tag starts with a hash and no hidden remove button" (resting ());
+      S.dispatch session (P.PointerEnter chip);
+      if removable then begin
+        check "Hover swaps only the tag prefix and retains the link"
+          (not (has "hash-symbol") && (find "tag").M.id = link
+           && button_label (find "tag-x") = Some (I18n.t "block/remove-this-tag"));
+        S.dispatch session (P.PointerLeave chip);
+        check "Leaving the chip restores the hash and keeps the link"
+          (resting () && (find "tag").M.id = link)
+      end else
+        check "Private and unresolved tags keep their hash on hover" (resting ()))
+  in
+  exercise "user.class/Project" 42 true;
+  exercise "logseq.class/Journal" 43 false;
+  exercise "" 0 false
+
 let reference_disclosure ~registry ~profile =
   let previous_flush = !Runtime.app_flush and previous_worker = !Runtime.worker in
   let previous_settings = !Settings_state.st in
@@ -1786,6 +1817,7 @@ let run_views ~registry ~profile ~finish =
   preview_block_spacing ~registry ~profile;
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;
+  tag_hover ~registry ~profile;
   reference_disclosure ~registry ~profile;
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
