@@ -13,11 +13,7 @@ open Datascript
 (* ---------- constants ---------- *)
 
 (* op-construct/semantic-outliner-ops *)
-let semantic_outliner_ops =
-  [ "save-block"; "insert-blocks"; "apply-template"; "move-blocks"
-  ; "move-blocks-up-down"; "indent-outdent-blocks"; "delete-blocks"
-  ; "create-page"; "rename-page"; "delete-page"; "restore-recycled"
-  ; "recycle-delete-permanently"; "upsert-property" ]
+let semantic_outliner_ops = Outliner_op.semantic_outliner_op_names
 
 let transient_block_keys =
   [ "db/id"; "block/tx-id"; "block/created-at"; "block/updated-at"

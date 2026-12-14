@@ -57,7 +57,7 @@ let outliner_op op uuid =
     (Wire.String (repo ()))
     (Wire.Array
        [ Wire.Array [ Wire.Keyword op; Wire.Array [ Wire.Uuid uuid ] ] ])
-    (Wire.Map [])
+    (Wire.Map [ Wire.Keyword "gen-undo-ops?", Wire.Bool true ])
 
 (* cljs groups roots under the deleted page's title — page roots group
    under their own title, blocks under their original page's *)

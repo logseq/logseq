@@ -83,9 +83,41 @@ let ensure_schema (db : Sqlite.db) =
              ~sql:"select 1 from pragma_table_info('client_ops') where name = 'rebase_outliner_ops'"
              ~bind:[||] = [] then
           Sqlite.exec db ~sql:"alter table client_ops add column rebase_outliner_ops text" ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('client_ops') where name = 'history_id'"
+             ~bind:[||] = [] then begin
+          Sqlite.exec db ~sql:"alter table client_ops add column history_id text" ~bind:[||];
+          Sqlite.exec db ~sql:"alter table client_ops add column original_tx_data text" ~bind:[||];
+          Sqlite.exec db ~sql:"alter table client_ops add column history_blocked integer not null default 0" ~bind:[||]
+        end;
+        Sqlite.exec db ~sql:"create index if not exists idx_history_group on client_ops(history_id)" ~bind:[||];
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|create table if not exists history_dependencies (
+              history_id text not null, dependency text not null,
+              primary key (dependency, history_id)) without rowid|};
+        Sqlite.exec db ~sql:"create index if not exists idx_history_dependencies on history_dependencies(history_id)" ~bind:[||];
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|create trigger if not exists history_cleanup after delete on client_ops
+            when old.history_id = old.tx_id begin
+              delete from history_dependencies where history_id = old.tx_id;
+            end|};
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|create table if not exists history_receipts (
+              id text primary key, parent_id text not null, items text not null, confirmed_at integer not null)|};
         Sqlite.exec db ~sql:upload_fragments_sql ~bind:[||];
         Sqlite.exec db ~sql:upload_fragment_index_sql ~bind:[||];
         Sqlite.exec db ~sql:upload_fragment_cleanup_sql ~bind:[||];
+        (* A pre-upgrade compensation has no read set. Preserve the
+           complete row and known receipts instead of blindly resending. *)
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|insert or ignore into history_receipts
+              select id, parent_id, items, confirmed_at from sync_upload_fragments
+              where confirmed_at is not null and parent_id in
+                (select tx_id from client_ops where pending = 1 and history_id is null
+                   and undo_redo in ('undo', 'redo'))|};
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|update client_ops set pending = 0, failed = 1, history_blocked = 1, history_id = tx_id
+              where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
@@ -176,6 +208,88 @@ let store repo : Sqlite.db =
   ensure_schema db;
   db
 
+(* An undo and all its redos inherit the original transaction's read set.
+   The listener writes these rows in the same transaction as the outbox. *)
+let record_history repo ~tx_id ~source dependencies =
+  let db = store repo in
+  let root =
+    match source with
+    | None -> tx_id
+    | Some id ->
+        match row db "select history_id from client_ops where tx_id = ?" [text id] with
+        | Some r -> Option.value (col_text_opt r 0) ~default:tx_id
+        | None -> tx_id
+  in
+  run db "update client_ops set history_id = ? where tx_id = ?" [text root; text tx_id];
+  List.iter (fun key ->
+      run db "insert or ignore into history_dependencies(history_id,dependency) values (?,?)"
+        [text root; text key]) dependencies
+
+let history_blocked repo id =
+  Sync_state.has_client_ops_conn repo &&
+  Option.is_some (row (store repo)
+    "select 1 from client_ops where tx_id = ? and (history_blocked = 1 or failed = 1)" [text id])
+
+let owns_tx repo id =
+  Option.is_some (row (store repo) "select 1 from client_ops where tx_id = ?" [text id])
+
+(* A blocked group leaves the replay queue as a unit. Keep both the original
+   data and any accepted fragments before the pending cleanup trigger runs. *)
+let block_history db ~stop_upload root =
+  run db "update client_ops set history_blocked = 1 where history_id = ?" [text root];
+  if stop_upload then begin
+    run db
+      {|insert or ignore into history_receipts
+        select id, parent_id, items, confirmed_at from sync_upload_fragments
+        where confirmed_at is not null and parent_id in
+          (select tx_id from client_ops where history_id = ?)|} [text root];
+    run db
+      "update client_ops set failed = 1, pending = 0 where history_id = ? and pending = 1"
+      [text root]
+  end;
+  if stop_upload || row db "select 1 from client_ops where history_id = ? and pending = 1" [text root] = None then
+    run db "delete from history_dependencies where history_id = ?" [text root]
+
+let retain_history repo id =
+  if Sync_state.has_client_ops_conn repo then
+    let db = store repo in
+    run db
+      {|update client_ops set history_blocked = 1
+        where history_id = (select history_id from client_ops where tx_id = ?)|}
+      [text id]
+
+let matching_history db keys =
+  List.fold_left (fun roots key ->
+      rows db "select history_id from history_dependencies where dependency = ?" [text key]
+      |> List.fold_left (fun acc r -> Sync_state.SSet.add (col_text r 0) acc) roots)
+    Sync_state.SSet.empty keys
+
+(* A local background edit is already ordered after the earlier outbox
+   rows. Keep that order but never let older history undo the new edit. *)
+let invalidate_local_history repo keys =
+  let db = store repo in
+  Sync_state.SSet.iter (block_history db ~stop_upload:false) (matching_history db keys)
+
+let invalidate_history repo ~confirmed ~overwrites keys =
+  let db = store repo in
+  let roots = matching_history db keys in
+  if not (Sync_state.SSet.is_empty roots) then begin
+    Sync_journal_store.with_durable_write db (fun () ->
+        Sqlite.transaction db (fun () ->
+            Sync_state.SSet.iter (fun id ->
+                run db "update client_ops set pending = 0 where tx_id = ? and pending = 1" [text id])
+              confirmed;
+            Sync_state.SSet.iter (fun root ->
+                (* Existing semantic rebase can move a fresh copy away from a
+                   missing anchor. Never rebase a compensation this way. *)
+                let stop_upload = overwrites root ||
+                  Option.is_some (row db
+                    "select 1 from client_ops where history_id = ? and tx_id <> ? and pending = 1"
+                    [text root; text root]) in
+                block_history db ~stop_upload root) roots));
+    Worker_state.drop_pending_local_tx_count repo
+  end
+
 let get_meta db k =
   match row db "select value from sync_meta where key = ?" [ text k ] with
   | Some r -> col_text_opt r 0
@@ -262,6 +376,7 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
             (match repair_receipts with
              | None ->
                  run db "delete from client_ops" [];
+                 run db "delete from history_receipts" [];
                  run db "delete from sync_upload_fragments" [];
                  run db "delete from sync_conflicts" [];
                  run db "delete from sync_meta" []
@@ -271,6 +386,14 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
                      if position <= 0 || position > t then failwith "Snapshot repair receipt exceeds its prefix";
                      settle_pending_tx db id;
                      settle_upload_fragment db receipt) receipts;
+                 (* A replacement snapshot proves receipt coverage but cannot
+                    prove the absence of an intervening write and restoration.
+                    Preserve pending compensations instead of rebasing them. *)
+                 rows db
+                   {|select distinct history_id from client_ops
+                     where history_id is not null and pending = 1 and undo_redo in ('undo', 'redo')|} []
+                 |> List.iter (fun r -> block_history db ~stop_upload:true (col_text r 0));
+                 run db "update client_ops set history_blocked = 1 where history_id is not null and pending = 0" [];
                  run db "delete from sync_meta where key like 'db-sync/checksum%'" [];
                  (* A server snapshot contains no local optimistic writes to undo. *)
                  set_meta db "db-sync/pending-unapply-done" "1");
@@ -669,7 +792,10 @@ let update_local_tx_resolved ?(failed_saves = ([], [])) ?rebase_ops repo (tx_id 
   let db = store repo in
   let replace () =
     run db
-      "update client_ops set normalized_tx_data = ?, forward_outliner_ops = ?, rebase_outliner_ops = ? where kind = 'tx' and tx_id = ?"
+      {|update client_ops set
+          original_tx_data = case when history_id is not null then coalesce(original_tx_data, normalized_tx_data) end,
+          normalized_tx_data = ?, forward_outliner_ops = ?, rebase_outliner_ops = ?
+        where kind = 'tx' and tx_id = ?|}
       [ text (write_transit normalized_tx_data)
       ; text (write_transit (Wire.Array []))
       ; text_opt (Option.map (fun ops -> write_transit (Wire.Array ops)) rebase_ops)
@@ -942,14 +1068,26 @@ let mark_pending_txs_false repo (tx_ids : string list) : int =
 let mark_failed_txs repo (tx_ids : string list) : int =
   let st = store repo in
   let ids = List.filter Sync_state.uuid_string tx_ids in
-  let n = List.length (List.filter (pending_tx_id st) ids) in
-  List.iter
-    (fun id ->
-       run st
-         "update client_ops set pending = 0, failed = 1, rebase_outliner_ops = null where kind = 'tx' and tx_id = ?"
-         [ text id ])
-    ids;
-  n
+  Sync_journal_store.with_durable_write st (fun () ->
+      Sqlite.transaction st (fun () ->
+          List.fold_left (fun removed id ->
+              match row st "select history_id from client_ops where kind = 'tx' and tx_id = ? and pending = 1"
+                      [text id] with
+              | None -> removed
+              | Some r ->
+                  match col_text_opt r 0 with
+                  | None ->
+                      run st "update client_ops set pending = 0, failed = 1, rebase_outliner_ops = null where tx_id = ?"
+                        [text id];
+                      removed + 1
+                  | Some root ->
+                      let count = match row st "select count(*) from client_ops where history_id = ? and pending = 1"
+                          [text root] with
+                        | Some count -> col_int count 0
+                        | None -> assert false in
+                      block_history st ~stop_upload:true root;
+                      removed + count)
+            0 ids))
 
 (* client-op/history-action-ops-by-tx-id — feeds Undo_redo hook *)
 (* apply-txs/clear-pending-txs! — mark every pending tx non-pending *)
@@ -1145,14 +1283,20 @@ let remove_asset_op repo (asset_uuid : string) =
 
 let cleanup_finished_history_ops repo (protected_tx_ids : string list) : int =
   let st = store repo in
-  let protected_set = protected_tx_ids in
+  let protected_set =
+    List.fold_left (fun ids id ->
+        match row st "select history_id from client_ops where tx_id = ?" [text id] with
+        | Some r -> Sync_state.SSet.add (Option.value (col_text_opt r 0) ~default:id) ids
+        | None -> ids) Sync_state.SSet.empty protected_tx_ids in
   let ids =
     rows st
-      "select tx_id from client_ops where kind = 'tx' and pending = 0 and failed = 0 and tx_id is not null"
+      {|select tx_id, history_id from client_ops c where kind = 'tx' and pending = 0
+        and failed = 0 and history_blocked = 0 and tx_id is not null
+        and not exists (select 1 from client_ops p where p.history_id = c.history_id and p.pending = 1)|}
       []
     |> List.filter_map (fun r ->
            match col_text_opt r 0 with
-           | Some id when not (List.mem id protected_set) -> Some id
+           | Some id when not (Sync_state.SSet.mem (Option.value (col_text_opt r 1) ~default:id) protected_set) -> Some id
            | _ -> None)
   in
   List.iter

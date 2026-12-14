@@ -263,3 +263,106 @@ safety [property_eligibility]
 #model_check interpreted {} {} (sequential := true)
 
 end HistoryDependencies
+
+/- One accepted fragment, one unsent field, one possible peer write.
+   Graph checkpoint, outbox decision and processed cursor commit separately.
+   Crashes discard volatile observations at each boundary. -/
+veil module HistoryReceipt
+
+individual accepted : Bool
+individual peer : Bool
+individual title : Nat
+individual graph : Nat
+individual processed : Nat
+individual observed : Nat
+individual savedReceipt : Bool
+individual archived : Bool
+individual sentTail : Bool
+individual pending : Bool
+individual duplicate : Bool
+
+after_init {
+  accepted := false
+  peer := false
+  title := 1
+  graph := 0
+  processed := 0
+  observed := 0
+  savedReceipt := false
+  archived := false
+  sentTail := false
+  pending := true
+  duplicate := false
+}
+
+action firstFragment {
+  require !accepted
+  accepted := true
+}
+
+action edit {
+  require accepted && !peer
+  peer := true
+  title := 2
+}
+
+action pull {
+  require accepted
+  observed := if peer then 2 else 1
+}
+
+action checkpoint {
+  require observed > graph
+  graph := observed
+}
+
+action settle {
+  require observed > processed && observed = graph
+  savedReceipt := true
+  if observed = 2 && pending then
+    pending := false
+    archived := true
+}
+
+action advance {
+  require observed > processed && observed = graph && savedReceipt
+  require observed = 1 || !pending
+  processed := observed
+}
+
+action crash {
+  observed := 0
+}
+
+-- Sending is conditional on a matching server prefix. A stale retry
+-- cannot publish a compensation, even before a journal page is applied.
+action retry {
+  require pending && processed = 1 && !peer
+  duplicate := sentTail
+  sentTail := true
+  title := 0
+  pending := false
+}
+
+safety [preserve_peer] peer → title = 2
+safety [no_partial_loss] pending || archived || sentTail
+safety [retain_receipt] archived → savedReceipt && !sentTail
+safety [no_duplicate] !duplicate
+safety [cursor_safe] processed ≤ graph && (processed = 2 → !pending)
+
+#gen_spec
+#model_check interpreted {} {} (sequential := true)
+
+def schedule (steps : List Label) :=
+  let options : Theory := {}
+  let system := enumerableTransitionSystem options
+  system.initStates.head?.bind fun start =>
+    steps.foldlM (m := Option) (fun current step =>
+      ((system.tr options current).successes.find? (fun edge => decide (edge.1 = step))).map Prod.snd) start
+
+#guard (schedule [.firstFragment, .crash, .edit, .pull, .checkpoint, .crash,
+  .pull, .settle, .crash, .pull, .advance]).any (fun s => s.archived && s.savedReceipt && s.title == 2)
+#guard (schedule [.firstFragment, .pull, .checkpoint, .settle, .advance, .retry]).any
+  (fun s => s.sentTail && s.title == 0)
+
+end HistoryReceipt

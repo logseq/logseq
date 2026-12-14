@@ -1939,7 +1939,7 @@ let apply_tag t ac ~existing ~inline title =
                  Runtime.invoke3 "thread-api/apply-outliner-ops"
                    (Wire.String repo_v)
                    (Wire.Array [ Outliner_ops.create_class title ])
-                   (Wire.Map [])
+                   (Wire.Map [ Wire.Keyword "gen-undo-ops?", Wire.Bool true ])
                in
                if repo_v <> repo () then Js.Promise.resolve ()
                else

@@ -24,6 +24,22 @@ let semantic_outliner_op_names =
   ; "create-page"; "rename-page"; "delete-page"; "restore-recycled"
   ; "recycle-delete-permanently"; "upsert-property" ]
 
+(* Every new operation needs a deliberate history policy. Dynamic property
+   identifiers are arguments, never operation names. *)
+type history_policy = Semantic | Datoms | Disabled
+
+let history_policy = function
+  | name when List.mem name semantic_outliner_op_names -> Some Semantic
+  | "collapse-expand-blocks" | "set-block-property" | "remove-block-property"
+  | "delete-property-value" | "batch-delete-property-value" | "create-property-text-block"
+  | "collapse-expand-block-property" | "batch-set-property" | "batch-remove-property"
+  | "class-add-property" | "class-remove-property" | "upsert-closed-value"
+  | "delete-closed-value" | "add-existing-values-to-closed-values"
+  | "toggle-reaction" | "transact" | "update-property" -> Some Datoms
+  | "batch-import-edn" | "fix" -> Some Disabled
+  | "paste" | "apply-outliner-ops" -> Some Semantic
+  | _ -> None
+
 (* ---------- wire arg decoding ---------- *)
 
 let op_of_entry (entry : Wire.t) : (string * Wire.t list) option =
@@ -954,8 +970,11 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
   let opts' =
     match single_op_outliner_op, Cljs_map.get opts' "outliner-op" with
     | Some op, (None | Some Wire.Nil) -> Cljs_map.assoc opts' "outliner-op" (Wire.Keyword op)
-    | None, (None | Some Wire.Nil) when raw_batch ->
-        Cljs_map.assoc opts' "outliner-op" (Wire.Keyword "apply-outliner-ops")
+    | None, (None | Some Wire.Nil) when op_entries <> [] ->
+        (* History needs a batch boundary. Preserve the original upload
+           kind for ordinary batches, since it controls server validation. *)
+        Cljs_map.assoc opts' (if raw_batch then "outliner-op" else "db-sync/history-op")
+          (Wire.Keyword "apply-outliner-ops")
     | _ -> opts'
   in
   let opts' =
@@ -1131,6 +1150,17 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
           (Ds_wire.value_of_transit (Cljs_map.assoc cursor "block-uuid" uuid))
     | _ -> tx_meta
   in
+  (* A semantic prefix cannot stand in for the complete transaction.
+     In particular SDK property creation also assigns one or more values. *)
+  let policies = List.map (fun (name, _) -> history_policy (canonical_op_name name)) op_entries in
+  let tx_meta =
+    if List.exists (function None | Some Disabled -> true | _ -> false) policies then
+      Outliner_tx_meta.tx_meta_put tx_meta "db-sync/unsupported-history?" (Bool true)
+    else tx_meta in
+  let tx_meta =
+    if not raw_batch && (List.mem (Some Datoms) policies || Cljs_map.get opts' "additional-tx" <> None)
+    then Outliner_tx_meta.tx_meta_put tx_meta "db-sync/history-datoms?" (Bool true)
+    else tx_meta in
   let tx_meta = Outliner_tx_meta.tx_meta_put tx_meta "outliner-ops"
       (Vector (List.rev_map Ds_wire.value_of_transit !semantic_ops)) in
   if tx_data <> [] then begin
