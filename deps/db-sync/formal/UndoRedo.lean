@@ -214,3 +214,74 @@ theorem atomic_batch_conflict_blocks_an_independent_member
   exact ⟨member, List.mem_append_right confirmed member⟩
 
 end Logseq.UndoRedo
+
+namespace Logseq.UndoRedo.Tree
+
+abbrev Parents := Nat → Option Nat
+
+-- A path witnesses all parent edges from a protected node to its root.
+-- It may exist only on the confirmed graph after a local offline delete.
+inductive Path (parents : Parents) (root : Nat) : Nat → List Nat → Prop where
+  | here : parents root = none → Path parents root root [root]
+  | step {child parent rest} : parents child = some parent →
+      Path parents root parent rest → Path parents root child (child :: rest)
+
+theorem Path.head_mem {parents root node nodes}
+    (path : Path parents root node nodes) : node ∈ nodes := by
+  cases path <;> simp
+
+-- Removing a node cuts both its own edge and those of its immediate
+-- children. A cascade into the protected subtree must cut such an edge.
+def detach (parents : Parents) (victim : Nat) : Parents :=
+  fun node =>
+    if node = victim then none
+    else match parents node with
+      | some parent => if parent = victim then none else some parent
+      | none => none
+
+theorem detachOutside {parents root child nodes victim}
+    (path : Path parents root child nodes) (outside : victim ∉ nodes) :
+    Path (detach parents victim) root child nodes := by
+  induction path with
+  | here empty =>
+      apply Path.here
+      simp [detach, empty]
+  | step edge tail ih =>
+      rename_i child parent rest
+      have different : child ≠ victim := by
+        intro eq
+        exact outside (by simp [eq])
+      have absent : victim ∉ rest := fun h => outside (List.mem_cons_of_mem _ h)
+      have kept : parent ≠ victim := fun eq => absent (eq ▸ tail.head_mem)
+      apply Path.step (parent := parent)
+      · simp [detach, different, edge, kept]
+      · exact ih absent
+
+def replayDeletes (parents : Parents) (protectedNodes : List Nat) : List Nat → Parents
+  | [] => parents
+  | victim :: rest =>
+      let next := if victim ∈ protectedNodes then parents else detach parents victim
+      replayDeletes next protectedNodes rest
+
+-- The protected set may include additional paths from either projection.
+-- No bound on tree depth, number of attempts, or repeated victims.
+theorem preservePath {parents root child nodes protectedNodes}
+    (path : Path parents root child nodes) (covered : nodes ⊆ protectedNodes)
+    (attempts : List Nat) :
+    Path (replayDeletes parents protectedNodes attempts) root child nodes := by
+  induction attempts generalizing parents with
+  | nil => exact path
+  | cons victim rest ih =>
+      simp only [replayDeletes]
+      apply ih
+      split
+      · exact path
+      · rename_i outside
+        exact detachOutside path (fun h => outside (covered h))
+
+theorem unrelatedDelete (parents : Parents) (protectedNodes : List Nat) (victim : Nat)
+    (outside : victim ∉ protectedNodes) :
+    replayDeletes parents protectedNodes [victim] = detach parents victim := by
+  simp [replayDeletes, outside]
+
+end Logseq.UndoRedo.Tree
