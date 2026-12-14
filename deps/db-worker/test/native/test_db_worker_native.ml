@@ -1139,7 +1139,7 @@ let test_snapshot_datoms_import_order () =
          {:db/ident :user.test/attr :db/valueType :db.type/string
           :db/cardinality :db.cardinality/one}
          {:db/id 100 :user.test/attr \"hello\"}]");
-  let ordered = Sync_download.snapshot_datoms_in_import_order conn in
+  let ordered = List.of_seq (Sync_download.snapshot_datoms_in_import_order conn) in
   let idx_where f =
     let rec go i = function
       | [] -> None
