@@ -502,13 +502,18 @@
                     "property value must resolve to an existing entity by UUID, ident, or title")})))))
 
 (defn- set-prepared-property! [conn block-id property-ident value reset-existing-values?]
-  (if (coll? value)
-    (do
-      (when reset-existing-values?
-        (outliner-property/remove-block-property! conn block-id property-ident))
-      (doseq [item value]
-        (outliner-property/batch-set-property! conn [block-id] property-ident item {:entity-id? true})))
-    (outliner-property/set-block-property! conn block-id property-ident value)))
+  (cond
+    (not (coll? value))
+    (outliner-property/set-block-property! conn block-id property-ident value)
+
+    reset-existing-values?
+    (if (seq value)
+      (outliner-property/batch-set-property! conn [block-id] property-ident value {:entity-id? true})
+      (outliner-property/remove-block-property! conn block-id property-ident))
+
+    :else
+    (doseq [item value]
+      (outliner-property/batch-set-property! conn [block-id] property-ident item {:entity-id? true}))))
 
 (defn- task-response [task]
   (cond-> (block-response task)

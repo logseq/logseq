@@ -541,6 +541,10 @@
                  parent-id)
         value))))
 
+(defn- distinct-text-values
+  [db property-id values]
+  (common-util/distinct-by #(or (:block/title (open-text-value db property-id %)) %) values))
+
 (defn- matching-text-id
   "The picker lists one id per label, but each selected node owns its copy."
   [block property-id picked]
@@ -576,7 +580,7 @@
            (every? integer? v)
            (not number-property?))
       (if (and block-id (contains? #{:default :url} property-type))
-        (let [ids (common-util/distinct-by #(or (:block/title (open-text-value @conn property-id %)) %) v)]
+        (let [ids (distinct-text-values @conn property-id v)]
           (mapv #(convert-ref-property-value conn property-id % property-type {:block-id block-id}) ids))
         v)
 
@@ -761,7 +765,11 @@
   [conn block-eids property-id v]
   (outliner-validate/disallow-editing-private-built-in-nodes (mapv #(d/entity @conn %) block-eids))
   (when (= property-id :block/tags)
-    (outliner-validate/validate-tags-property @conn block-eids v))
+    (let [replacing? (and (coll? v) (not (single-entity-ref? v)))]
+      (when replacing?
+        (validate-batch-deletion-of-property (map #(d/entity @conn %) block-eids) property-id))
+      (doseq [tag-id (if replacing? v [v])]
+        (outliner-validate/validate-tags-property @conn block-eids tag-id))))
   (when (= property-id :logseq.property.class/extends)
     (doseq [parent-id (->entity-ids @conn v)]
       (outliner-validate/validate-extends-property
@@ -782,12 +790,14 @@
   (let [value' (normalize-default-url-property-value conn property value)]
     (when-not (qualified-keyword? value')
       (throw-error-if-invalid-new-property-value @conn property value'))
-    value'))
+    ;; Keep the original id so replacement can retain a node's own value.
+    (if (open-text-value @conn (:db/ident property) value) value value')))
 
 (defn- normalize-and-validate-default-url-property-values
   [conn property value many?]
   (if (and many? (or (sequential? value) (set? value)))
-    (distinct (mapv #(normalize-and-validate-default-url-property-value conn property %) value))
+    (distinct-text-values @conn (:db/ident property)
+                          (mapv #(normalize-and-validate-default-url-property-value conn property %) value))
     (normalize-and-validate-default-url-property-value conn property value)))
 
 (defn- throw-error-if-invalid-alias
