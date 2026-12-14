@@ -507,9 +507,12 @@
    (when repo
      (if (electron-runtime?)
        (p/let [generation (when (:sync-download-graph? opts)
-                            (ipc/ipc "createGraph" repo))
+                            (ipc/ipc "createGraph" repo true))
+               _ (when generation
+                   (when-let [on-created (:on-created opts)]
+                     (on-created {:generation generation})))
                client (<ensure-remote! repo (when generation {:generation generation}))]
-         (protocol/<open-and-fetch-schema client repo opts))
+         (protocol/<open-and-fetch-schema client repo (dissoc opts :on-created)))
        (protocol/<open-and-fetch-schema (get-impl) repo opts)))))
 
 ;; FIXME: limit repo name's length and sanity

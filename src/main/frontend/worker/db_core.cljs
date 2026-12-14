@@ -376,6 +376,15 @@
     (p/resolved nil)))
 
 
+(defn- <import-linked-file-stat
+  [path]
+  (when-let [^js fsp (node-fs-promises)]
+    (p/let [^js stat (.stat fsp path)]
+      (when (.isFile stat)
+        (p/let [^js file (.open fsp path "r")
+                _ (.close file)]
+          stat)))))
+
 (defn- import-file-payload
   [payload]
   (cond
@@ -467,6 +476,7 @@
                              :set-ui-state set-import-ui-state!
                              :<read-file <read-import-file-content
                              :<get-file-stat <import-file-stat
+                             :<get-linked-file-stat <import-linked-file-stat
                              :<read-and-copy-asset (fn [file assets buffer-handler]
                                                      (<read-and-copy-import-asset repo file assets buffer-handler false))))]
       (-> (p/let [result (gp-exporter/export-file-graph conn conn config-file files options)
@@ -489,6 +499,7 @@
                            :set-ui-state set-import-ui-state!
                            :<read-file <read-import-file-content
                            :<get-file-stat <import-file-stat
+                           :<get-linked-file-stat <import-linked-file-stat
                            :<read-and-copy-asset (fn [file assets buffer-handler]
                                                    (<read-and-copy-import-asset nil file assets buffer-handler true))))]
     (-> (p/let [result (gp-exporter/export-file-graph conn conn config-file files options)

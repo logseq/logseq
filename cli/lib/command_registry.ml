@@ -432,9 +432,14 @@ let options_for_command =
             "Cognito sign-in identifier (requires --password)";
           value "password" "password" "Account password (requires --username)";
         |]
+  | Bot_listen ->
+      Vec.of_array
+        [| value ~required:true "bot" "name" "Bot name";
+           value "agent" "codex|devin" "Agent backend (default: codex)";
+           value "workspace" "directory" "Local workspace directory" |]
   | Server_list | Server_cleanup | Server_start | Server_stop | Server_restart
   | Sync_status | Sync_stop | Sync_remote_graphs | Sync_config_get
-  | Sync_config_unset | Sync_config_set | Logout | Agent_bridge | Example
+  | Sync_config_unset | Sync_config_set | Logout | Example
   | Skill_show ->
       empty
   | Sync_start | Sync_upload -> Vec.singleton e2ee_password_option
@@ -483,7 +488,7 @@ let find_by_path path t =
   Vec.find_opt (fun c -> Vec.equal String.equal c.path path) t.commands
 
 let top_level_group_doc = function
-  | "agent" -> Some "Agent bridge commands"
+  | "bot" -> Some "Journal bot commands"
   | "debug" -> Some "Debug commands"
   | "graph" -> Some "Manage graphs"
   | "list" -> Some "List graph entities"

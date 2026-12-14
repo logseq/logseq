@@ -50,6 +50,16 @@
   []
   (str (config/publish-api-base) "/assets"))
 
+(defn- meta-header-value
+  "Encodes `meta` as JSON for a request header. fetch rejects header values
+  outside Latin-1, such as the narrow no-break space in macOS screenshot names,
+  so non-ASCII characters are written as \\u escapes that JSON.parse reverses."
+  [meta]
+  (string/replace (js/JSON.stringify (clj->js meta))
+                  #"[\u007f-\uffff]"
+                  (fn [ch]
+                    (str "\\u" (.padStart (.toString (.charCodeAt ch 0) 16) 4 "0")))))
+
 (defn <get-file-content
   [repo path]
   (state/<invoke-db-worker :thread-api/get-file-content repo path))
@@ -220,7 +230,7 @@
               :title title
               :content_type content_type}
         headers (cond-> {"content-type" content_type
-                         "x-asset-meta" (js/JSON.stringify (clj->js meta))}
+                         "x-asset-meta" (meta-header-value meta)}
                   asset-token (assoc "authorization" (str "Bearer " asset-token)))]
     (js/fetch (asset-upload-endpoint)
               (clj->js {:method "POST"
@@ -230,7 +240,7 @@
 (defn <upload-raw-asset!
   [asset-token asset-meta content-type content]
   (let [headers (cond-> {"content-type" content-type
-                         "x-asset-meta" (js/JSON.stringify (clj->js asset-meta))}
+                         "x-asset-meta" (meta-header-value asset-meta)}
                   asset-token (assoc "authorization" (str "Bearer " asset-token)))]
     (js/fetch (asset-upload-endpoint)
               (clj->js {:method "POST"
@@ -390,7 +400,7 @@
                            (get custom-assets :custom_publish_js_hash)
                            (assoc :custom_publish_js_hash (:custom_publish_js_hash custom-assets)))
             publish-body (assoc payload :meta publish-meta)
-            headers (assoc headers "x-publish-meta" (js/JSON.stringify (clj->js publish-meta)))
+            headers (assoc headers "x-publish-meta" (meta-header-value publish-meta))
             resp (js/fetch (publish-endpoint)
                            (clj->js {:method "POST"
                                      :headers headers

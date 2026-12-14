@@ -3,6 +3,7 @@
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.common.normalize :as normalize]
+            [logseq.db.frontend.property :as db-property]
             [logseq.db.test.helper :as db-test]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.op :as outliner-op]
@@ -746,24 +747,29 @@
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "pdf"
                                                :logseq.property.asset/checksum "abc"
-                                               :logseq.property.asset/size 42}}
+                                               :logseq.property.asset/size 42
+                                               :logseq.property/order-list-type "number"}}
                            {:block/title "photo"
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "png"
                                                :logseq.property.asset/checksum "img"
                                                :logseq.property.asset/size 10}}]}
                  {:page {:block/title "dest"}
-                  :blocks [{:block/title "target"}]}])
+                  :blocks [{:block/title "target"
+                            :build/properties {:logseq.property/order-list-type "number"}}]}])
           report (db-test/find-block-by-content @conn "report")
           photo (db-test/find-block-by-content @conn "photo")
           target (db-test/find-block-by-content @conn "target")
+          copied-blocks [(assoc (clipboard-asset-block report) :logseq.property/order-list-type "number")
+                         (clipboard-asset-block photo)]
+          list-type-id (:db/id (:logseq.property/order-list-type report))
+          _ (d/transact! conn [[:db/retract (:db/id report) :logseq.property/order-list-type list-type-id]
+                               [:db/add (:db/id photo) :logseq.property/order-list-type list-type-id]])
           _ (outliner-core/insert-blocks!
-             conn
-             [(clipboard-asset-block report)
-              (clipboard-asset-block photo)]
-             target
+             conn copied-blocks target
              {:sibling? true
               :outliner-op :paste
+              :ordered-list? false
               :keep-uuid? false})
           dest-children (->> (:block/_parent (ldb/get-page @conn "dest"))
                              ldb/sort-by-order)
@@ -774,6 +780,8 @@
       (is (= 2 (count (set (map :block/uuid pasted)))))
       (is (= #{(:db/id report) (:db/id photo)}
              (set (map (comp :db/id :block/link) pasted))))
+      (is (= ["number" nil]
+             (mapv (comp db-property/property-value-content :logseq.property/order-list-type) pasted)))
       (is (every? nil? (map :logseq.property.asset/type pasted))))))
 
 (deftest paste-cut-asset-block-reinserts-same-identity

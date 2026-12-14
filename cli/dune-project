@@ -28,6 +28,7 @@
   melange-transit-melange
   melange-edn-melange
   melange-fest
+  stm_spec_melange
   rrbvec
   humanize)
  (tags

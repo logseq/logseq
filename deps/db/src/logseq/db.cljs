@@ -124,10 +124,6 @@
             ;; Finalize already wrote :block/refs; skip pipeline rebuild.
             (:transact-new-graph-refs? tx-meta)))))
 
-(defn- should-validate-pipeline-result?
-  [tx-meta]
-  (not (:fix-db? tx-meta)))
-
 (defn- error->log-str
   [error]
   (or (ex-message error)
@@ -172,8 +168,10 @@
           (let [tx-report* (d/with db tx-data tx-meta)
                 pipeline-f @*transact-pipeline-fn
                 tx-report (if pipeline-f (pipeline-f tx-report*) tx-report*)
-                _ (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report))
-                [validate-result errors] (if (should-validate-pipeline-result? tx-meta)
+                validate-db? (not (and (:rtc-tx? tx-meta) (:db-migrate? tx-meta)))
+                _ (when validate-db?
+                    (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report)))
+                [validate-result errors] (if (and validate-db? (not (:fix-db? tx-meta)))
                                            (db-validate/validate-tx-report tx-report nil)
                                            [true nil])]
             (cond

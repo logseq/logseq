@@ -93,13 +93,15 @@
   [block]
   (some-> block (set-block-own-order-list-type! "number")))
 
+(def ^:private number-list-prefix "1. ")
+
 (defn toggle-blocks-as-own-order-list!
   [blocks]
   (when (seq blocks)
-    (let [has-ordered?    (some own-order-number-list? blocks)
+    (let [all-ordered?    (every? own-order-number-list? blocks)
           blocks-uuids    (some->> blocks (map :block/uuid) (remove nil?))
           order-list-prop :logseq.property/order-list-type]
-      (if has-ordered?
+      (if all-ordered?
         (property-handler/batch-remove-block-property! blocks-uuids order-list-prop)
         (property-handler/batch-set-block-property! blocks-uuids order-list-prop "number")))))
 
@@ -107,10 +109,18 @@
   [block]
   (db-editor-handler/wrap-parse-block block))
 
-(defn- save-block-inner!
-  [block value opts]
-  (let [block (assoc (select-keys block [:block/uuid :logseq.property.node/display-type])
-                     :block/title value)
+(defonce ^:private *pending-page-refs (atom {}))
+
+(defn <track-page-ref!
+  [repo block-uuid creation]
+  (swap! *pending-page-refs assoc creation [repo block-uuid])
+  (p/finally creation #(swap! *pending-page-refs dissoc creation)))
+
+(defn- save-block-with-refs!
+  [block value opts refs]
+  (let [block (cond-> (assoc (select-keys block [:block/uuid :logseq.property.node/display-type])
+                             :block/title value)
+                (seq refs) (assoc :block/refs refs))
         block' (-> (wrap-parse-block block)
                    ;; :block/uuid might be changed when backspace/delete
                    ;; a block that has been refed
@@ -119,6 +129,18 @@
     (ui-outliner-tx/transact!
      opts'
      (outliner-save-block! block'))))
+
+(defn- save-block-inner!
+  [block value opts]
+  (let [repo (state/get-current-repo)
+        owner [repo (:block/uuid block)]
+        pending (keep (fn [[creation source]] (when (= owner source) creation))
+                      @*pending-page-refs)]
+    (if (seq pending)
+      (p/let [refs (p/all pending)]
+        (when (= repo (state/get-current-repo))
+          (save-block-with-refs! block value opts refs)))
+      (save-block-with-refs! block value opts nil))))
 
 (defn- latest-renderer-block
   [block]
@@ -384,6 +406,18 @@
 (declare delete-block-aux!)
 (declare expand-collapsed-indent-target!)
 
+(defn- <start-pending-number-list!
+  [block]
+  (when-let [text (:typed-text (pending-new-block))]
+    (when (and (string/starts-with? text number-list-prefix)
+               (string/blank? (:block/title block))
+               (not (own-order-number-list? block)))
+      ;; Buffered text bypasses the textarea's input handler. Consume the
+      ;; prefix here and keep accepting text while the property is saved.
+      (state/update-state! :editor/pending-new-block
+                           #(update % :typed-text subs (count number-list-prefix)))
+      (make-block-as-own-order-list! block))))
+
 (defn- inserted-block-edit-fn
   [source-block block container-id]
   (fn [rows]
@@ -391,7 +425,7 @@
                      block)
           source-block' (or (some #(when (= (:block/uuid source-block) (:block/uuid %)) %) rows)
                             source-block)
-          {:keys [typed-text tab-indent? delete?]} (pending-new-block)]
+          {:keys [id typed-text tab-indent? delete?]} (pending-new-block)]
       (if delete?
         (let [source-title (:block/title source-block')
               block-title (:block/title block')]
@@ -413,19 +447,25 @@
                            :save-current-block? false
                            :skip-load? true}))
            (clear-pending-new-block!)))
-        (p/do!
-         (when (true? tab-indent?)
-           (expand-collapsed-indent-target! block'))
-         (when (some? tab-indent?)
-           (block-handler/indent-outdent-blocks! [block'] tab-indent? nil))
-         (edit-block! block' (count typed-text)
-                      (cond-> {:container-id container-id
-                               :save-code-editor? false
-                               :save-current-block? false
-                               :skip-load? true}
-                        (seq typed-text)
-                        (assoc :custom-content (str typed-text (:block/title block')))))
-         (clear-pending-new-block!))))))
+        (-> (p/do!
+             (when (true? tab-indent?)
+               (expand-collapsed-indent-target! block'))
+             (when (some? tab-indent?)
+               (block-handler/indent-outdent-blocks! [block'] tab-indent? nil))
+             (when (= id (:id (pending-new-block)))
+               (<start-pending-number-list! block'))
+             (let [{pending-id :id :keys [typed-text]} (pending-new-block)]
+               (when (= id pending-id)
+                 (edit-block! (latest-renderer-block block') (count typed-text)
+                              (cond-> {:container-id container-id
+                                       :save-code-editor? false
+                                       :save-current-block? false
+                                       :skip-load? true}
+                                (seq typed-text)
+                                (assoc :custom-content (str typed-text (:block/title block'))))))))
+            (p/finally (fn []
+                         (when (= id (:id (pending-new-block)))
+                           (clear-pending-new-block!)))))))))
 
 (defn insert-new-block-before-block-aux!
   [config block value]
@@ -435,9 +475,12 @@
             input-text-selected? (util/input-text-selected? input)
             new-m {:block/uuid (ldb/new-block-id)
                    :block/title ""}
-            prev-block (-> (merge (select-keys block [:block/parent :block/format :block/page])
-                                  new-m)
-                           (wrap-parse-block))
+            list-type-id (get-in (latest-renderer-block block)
+                                 [:logseq.property/order-list-type :db/id])
+            prev-block (cond-> (wrap-parse-block
+                                (merge (select-keys block [:block/parent :block/format :block/page])
+                                       new-m))
+                         list-type-id (assoc :logseq.property/order-list-type list-type-id))
             repo (state/get-current-repo)]
         (when input-text-selected?
           (let [selection-start (util/get-selection-start input)
@@ -451,6 +494,7 @@
                 config (assoc config :editor/edit-block-fn
                               (inserted-block-edit-fn block prev-block container-id))
                 result (outliner-insert-block! config left-or-parent prev-block {:sibling? sibling?
+                                                                                 :ordered-list? false
                                                                                  :keep-uuid? true})]
             [result sibling? prev-block])))))
 
@@ -1215,6 +1259,9 @@
             (-> (into {}
                       (map (fn [[k v]]
                              [k (cond
+                                  (= :logseq.property/order-list-type k)
+                                  (get-block-own-order-list-type b)
+
                                   (and (map? v) (:db/id v))
                                   [:block/uuid (:block/uuid v)]
 
@@ -1794,18 +1841,19 @@
 
 (defn <get-matched-blocks
   "Return matched blocks, optionally including public built-ins"
-  [q & [{:keys [nlp-pages? page-only? built-in?]}]]
+  [q & [{:keys [page-ref? page-only? built-in?]}]]
   (p/let [block (state/get-edit-block)
           result (search/block-search (state/get-current-repo) q {:built-in? (boolean built-in?)
                                                                   :limit 20
                                                                   :search-limit 100
                                                                   :enable-snippet? false
                                                                   :include-breadcrumb? true
+                                                                  :page-ref? page-ref?
                                                                   :page-only? page-only?})
           matched (remove (fn [b] (= (:block/uuid b) (:block/uuid block))) result)
           extract-fn #(str (:block/title %) " " (:nlp-original-title %))
           result' (-> (concat matched
-                              (when nlp-pages?
+                              (when page-ref?
                                 (date/nlp-pages-i18n :nlp-date? true :page? true)))
                       (search/fuzzy-search q {:extract-fn extract-fn :limit 50}))
           result'' (let [ids (set (map :block/uuid result'))]
@@ -2139,10 +2187,13 @@
     ;; TODO: is it cross-browser compatible?
     ;; (not= (gobj/get native-e "inputType") "insertFromPaste")
     (cond
-      (and (= content "1. ") (= last-input-char " ") input-id edit-block
-           (not (own-order-number-list? edit-block)))
-      (p/let [_ (state/pub-event! [:editor/toggle-own-number-list edit-block])]
-        (state/set-edit-content! input-id ""))
+      (and (= content number-list-prefix) (= last-input-char " ") input-id edit-block
+           (not (own-order-number-list? (latest-renderer-block edit-block))))
+      (do
+        ;; Consume the marker before the worker round trip so subsequent input
+        ;; is never cleared by the completed property transaction.
+        (state/set-edit-content! input-id "" true 0)
+        (make-block-as-own-order-list! edit-block))
 
       (and (not (:comment-editor? config))
            (= last-input-char commands/command-trigger)
@@ -2243,6 +2294,7 @@
                   revert-cut-txs
                   skip-empty-target?
                   ops-only?
+                  ordered-list?
                   outliner-real-op]
            :or {exclude-properties []}
            :as opts}]
@@ -2312,6 +2364,7 @@
                                      (outliner-op/insert-blocks! blocks' target-block' {:sibling? sibling?
                                                                                         :outliner-op :paste
                                                                                         :outliner-real-op outliner-real-op
+                                                                                        :ordered-list? ordered-list?
                                                                                         :replace-empty-target? replace-empty-target?
                                                                                         :keep-uuid? keep-uuid?})))))]
         (if ops-only?
@@ -2333,7 +2386,9 @@
                     content* (str (if (= :markdown format) "- " "* ") content)
                     ast (mldoc/->edn content* format)
                     blocks (->> (block/extract-blocks ast content* format {:page-name page-name})
-                                (map wrap-parse-block))
+                                ;; These refs came from parsing without a DB. Treating
+                                ;; them as cached refs drops their new-page metadata.
+                                (map #(wrap-parse-block (dissoc % :block/refs))))
                     fst-block (first blocks)
                     fst-block (if (and keep-uuid? (uuid? (:uuid block)))
                                 (assoc fst-block :block/uuid (:uuid block))
@@ -2356,7 +2411,10 @@
         blocks (block-tree->blocks tree-vec format keep-uuid? page-name)
         blocks (gp-block/with-parent-and-order page-id blocks)]
 
+    ;; The tree is parsed text, so its :block/refs must be kept and resolved
+    ;; against the db like pasted text, not dropped like a clipboard copy.
     (paste-blocks blocks (merge opts {:ops-only? true
+                                      :outliner-real-op :insert-block-tree
                                       :ui/page-id page-id}))))
 
 (defn insert-block-tree-after-target
@@ -2461,26 +2519,24 @@
   (when-not (auto-complete?)
     (let [{:keys [block config value]} state]
       (when block
-        (let [config (assoc config :keydown-new-block true)
-              content value]
-          (cond
-            (and (string/blank? content)
-                 (own-order-number-list? block)
-                 (not (some-> (:block/parent block)
-                              (own-order-number-list?))))
-            (remove-block-own-order-list-type! block)
-
-            (not (string/blank? content))
-            (insert-new-block! state content nil)
-
-            :else
-            (if (last-top-level-child? config block)
-              (insert-new-block! state content nil)
-              (p/let [right-sibling (when-let [block-id (:db/id block)]
-                                      (db-async/<get-block-sibling (state/get-current-repo) block-id :right))]
-                (if right-sibling
-                  (insert-new-block! state content right-sibling)
-                  (indent-outdent false))))))))))
+        (if-not (string/blank? value)
+          (insert-new-block! state value nil)
+          (let [repo (state/get-current-repo)
+                top-level? (last-top-level-child? config block)
+                ordered? (own-order-number-list? (latest-renderer-block block))]
+            (if top-level?
+              (if ordered?
+                (remove-block-own-order-list-type! block)
+                (insert-new-block! state value nil))
+              (p/let [parent (when ordered?
+                               (db-async/<get-block repo (block-parent-id block) {:children? false}))]
+                (if (and ordered? (not (own-order-number-list? parent)))
+                  (remove-block-own-order-list-type! block)
+                  (p/let [right-sibling (when-let [block-id (:db/id block)]
+                                          (db-async/<get-block-sibling repo block-id :right))]
+                    (if right-sibling
+                      (insert-new-block! state value right-sibling)
+                      (indent-outdent false))))))))))))
 
 (defn- inside-of-single-block
   "When we are in a single block wrapper, we should always insert a new line instead of new block"
@@ -3051,17 +3107,19 @@
           (let [top-block? (= (:db/id left-or-parent) (block-page-id block))
                 single-block? (if e (inside-of-single-block (.-target e)) false)
                 root-block? (= (:block.temp/container block) (str (:block/uuid block)))]
-            (when (and (not (and top-block?
-                                 (or (entity/journal? left-or-parent)
-                                     (not (string/blank? value)))))
-                       (not (editor-block-preserved-on-empty-title-merge? block))
+            (when (and (not (editor-block-preserved-on-empty-title-merge? block))
                        (not root-block?)
                        (not single-block?)
                        (not custom-query?))
-              (if (own-order-number-list? (latest-renderer-block block))
+              (cond
+                (own-order-number-list? (latest-renderer-block block))
                 (p/do!
                  (save-current-block!)
                  (remove-block-own-order-list-type! block))
+
+                (not (and top-block?
+                          (or (entity/journal? left-or-parent)
+                              (not (string/blank? value)))))
                 (delete-block-inner! repo editor-state)))))))))
 
 (defn keydown-backspace-handler

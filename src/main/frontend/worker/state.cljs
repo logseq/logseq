@@ -102,10 +102,23 @@
   []
   (:git/current-repo @*state))
 
+(def ^:private auth-session-keys
+  [:auth/refresh-token :auth/oauth-token-url :auth/oauth-domain :auth/oauth-client-id])
+
+(defn auth-credentials
+  []
+  (select-keys @*state (conj auth-session-keys :auth/id-token :auth/access-token)))
+
 (defn set-new-state!
   [new-state]
-  (swap! *state (fn [old-state]
-                  (merge old-state new-state))))
+  (let [current @*state
+        same-session? (and (seq (:auth/refresh-token new-state))
+                           (every? #(= (get new-state %) (get current %)) auth-session-keys))]
+    ;; Reapplying refresh-only configuration must keep the tokens issued to this session.
+    (swap! *state merge
+           (cond-> new-state
+             (and same-session? (nil? (:auth/id-token new-state))) (dissoc :auth/id-token)
+             (and same-session? (nil? (:auth/access-token new-state))) (dissoc :auth/access-token)))))
 
 (defn get-id-token
   []

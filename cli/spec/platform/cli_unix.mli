@@ -33,20 +33,19 @@ val gethostname : unit -> string
 val openfile : string -> open_flag Rrbvec.t -> int -> file_descr
 val close : file_descr -> unit
 
-val create_process_env :
-  string ->
-  string array ->
-  string array ->
-  file_descr ->
-  file_descr ->
-  file_descr ->
-  int
-
 val run_process_capture :
   string -> string Rrbvec.t -> string array -> process_result
 
-val start_process_capture_session_line :
-  string -> string Rrbvec.t -> string array -> process_result
+type process = {
+  write : string -> unit;
+  close_input : unit -> unit;
+  stop : unit -> unit;
+  finished : int Cli_effect.t;
+}
+
+val start_process :
+  cwd:string -> env:string array -> on_stdout:(string -> unit) ->
+  string -> string Rrbvec.t -> process
 
 val kill : int -> int -> unit
 val open_url : string -> bool

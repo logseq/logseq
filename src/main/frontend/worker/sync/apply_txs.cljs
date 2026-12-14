@@ -296,12 +296,10 @@
        (not= :batch-import-edn (:outliner-op tx-meta))))
 
 (defn- tx-meta-outliner-op
-  [tx-meta]
-  (if (= :fix (:original-outliner-op tx-meta))
-    :fix
-    (or (:outliner-op tx-meta)
-        (when (:db-migrate? tx-meta)
-          :db-migrate))))
+  [{:keys [original-outliner-op outliner-op db-migrate?]}]
+  (if (contains? #{:fix :db-migrate} original-outliner-op)
+    original-outliner-op
+    (or outliner-op (when db-migrate? :db-migrate))))
 
 (defn- apply-tx-meta
   [remote-tx]
@@ -812,6 +810,26 @@
     (mark-failed-txs! repo (mapv :tx-id failed))
     (mark-pending-txs-false! repo (mapv :tx-id no-op))))
 
+(defn- exclude-rejected-order-restorations
+  [{:keys [db-after] :as tx-report} rejected-txs]
+  (when tx-report
+    (let [restored-orders (into #{}
+                                (comp (filter #(= :fix (:outliner-op %)))
+                                      (mapcat :reversed-tx)
+                                      (keep (fn [[op block attr order]]
+                                              (when (and (= :db/add op) (= :block/order attr))
+                                                (when-let [eid (d/entid db-after block)]
+                                                  [eid order])))))
+                                rejected-txs)]
+      ;; The rollback restores the server's orders. Do not use those restored
+      ;; facts as triggers to immediately regenerate the rejected repair.
+      (cond-> tx-report
+        (seq restored-orders)
+        (update :tx-data #(remove (fn [[e a v _ added?]]
+                                    (and added? (= :block/order a)
+                                         (contains? restored-orders [e v])))
+                                  %))))))
+
 (defn rollback-and-mark-failed-txs!
   [repo tx-ids]
   (let [rejected-tx-ids (->> tx-ids (filter uuid?) set)]
@@ -823,9 +841,8 @@
                                       vec)]
           (when (seq rejected-and-after)
             (let [rebase-db-before @conn
-                  rebase-txs (->> rejected-and-after
-                                  (remove #(contains? rejected-tx-ids (:tx-id %)))
-                                  vec)
+                  {rejected-txs true rebase-txs false}
+                  (group-by #(contains? rejected-tx-ids (:tx-id %)) rejected-and-after)
                   *rebase-tx-reports (atom [])
                   *rebase-results (atom [])]
               (try
@@ -845,7 +862,7 @@
                                       (swap! *rebase-tx-reports conj tx-report)))})]
                   (doseq [tx-report @*rebase-tx-reports]
                     (handle-local-tx! repo tx-report))
-                  (repair-applied-txs! conn tx-report)
+                  (repair-applied-txs! conn (exclude-rejected-order-restorations tx-report rejected-txs))
                   (let [replay-tx-ids (into #{} (comp (filter local-tx-has-replay-data?)
                                                      (map :tx-id))
                                             rebase-txs)]
@@ -1659,6 +1676,28 @@
                            tx-data)]
     (sync-order/fix-duplicate-orders! conn order-datoms {:gen-undo-ops? false})))
 
+(defn- restore-rebased-block-creators!
+  [conn db-before-replay tx-data]
+  (let [db @conn
+        temp-id->uuid (tx-temp-id->uuid tx-data)
+        creators (keep (fn [[op block attr creator]]
+                         (when (and (= :db/add op)
+                                    (= :logseq.property/created-by-ref attr))
+                           (when-let [block-uuid (get temp-id->uuid block)]
+                             (let [block-ref [:block/uuid block-uuid]
+                                   creator-uuid (tx-entity-uuid db temp-id->uuid creator)
+                                   creator-ref [:block/uuid creator-uuid]]
+                               (when (and (nil? (d/entity db-before-replay block-ref))
+                                          (d/entity db block-ref)
+                                          creator-uuid
+                                          (d/entity db creator-ref))
+                                 [:db/add block-ref attr creator-ref])))))
+                       tx-data)]
+    ;; Semantic insert ops omit authorship. Preserve the original creator
+    ;; from the pending transaction when replay recreates the block.
+    (when (seq creators)
+      (ldb/transact! conn creators))))
+
 (defn- rebase-local-op!
   [_repo conn local-tx rebase-db-before]
   ;; Built-in schema repairs are queued for upload without changing the DB.
@@ -1695,9 +1734,11 @@
                  ;; collision. Recheck its current siblings before repairing.
                  (if order-repair?
                    (reapply-order-repair! conn (:tx local-tx))
-                   (do
+                   (let [db-before-replay @conn]
                      (doseq [op forward-ops']
                        (replay-canonical-outliner-op! conn op rebase-db-before))
+                     (when (seq forward-ops)
+                       (restore-rebased-block-creators! conn db-before-replay (:tx local-tx)))
                      (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
                        (ldb/transact! conn fixups {:db-sync/replayed-tx-data? true}))))))
               status (if rebase-tx-report :rebased :no-op)]
@@ -1755,15 +1796,19 @@
                            :local-tx-ids (pending-tx-ids local-txs)
                            :current-local-tx-ids (pending-tx-ids (pending-txs repo))}))))
 
+(defn- remote-batch-tx-meta
+  [db-migrate?]
+  (cond-> {:rtc-tx? true}
+    db-migrate?
+    ;; Keep the migration datoms as received, but stamp block revisions for
+    ;; the whole committed pull so that active clients receive its changes.
+    (assoc :db-migrate? true
+           :outliner-op :db-migrate
+           :transact-remote? true)))
+
 (defn- apply-remote-tx-with-local-changes!
-  [{:keys [repo conn local-txs remote-txs db-migrate? skip-final-validate?]}]
-  (let [tx-meta (cond-> {:rtc-tx? true
-                         :with-local-changes? true}
-                  db-migrate?
-                  (assoc :db-migrate? true
-                         :outliner-op :db-migrate)
-                  skip-final-validate?
-                  (assoc :skip-validate-db? true))
+  [{:keys [repo conn local-txs remote-txs db-migrate?]}]
+  (let [tx-meta (assoc (remote-batch-tx-meta db-migrate?) :with-local-changes? true)
         *rebase-tx-reports (atom [])
         *rebase-results (atom [])
         *remote-tx-results (atom [])
@@ -1808,17 +1853,11 @@
         (worker-undo-redo/clear-history! repo)))))
 
 (defn- apply-remote-tx-without-local-changes!
-  [{:keys [repo conn local-txs remote-txs db-migrate? skip-final-validate?]}]
+  [{:keys [repo conn local-txs remote-txs db-migrate?]}]
   (let [remote-tx-results (atom [])
         tx-report (ldb/batch-transact-with-temp-conn!
                    conn
-                   (cond-> {:rtc-tx? true
-                            :without-local-changes? true}
-                     db-migrate?
-                     (assoc :db-migrate? true
-                            :outliner-op :db-migrate)
-                     skip-final-validate?
-                     (assoc :skip-validate-db? true))
+                   (assoc (remote-batch-tx-meta db-migrate?) :without-local-changes? true)
                    (fn [conn]
                      (reset! remote-tx-results
                              (transact-remote-txs! conn remote-txs)))
@@ -1945,8 +1984,7 @@
                           :remote-txs remote-txs
                           :temp-tx-meta {:rtc-tx? true
                                          :gen-undo-ops? false}
-                          :db-migrate? db-migrate?
-                          :skip-final-validate? db-migrate?}
+                          :db-migrate? db-migrate?}
            apply-args {:repo repo
                        :client client
                        :has-local-changes? has-local-changes?

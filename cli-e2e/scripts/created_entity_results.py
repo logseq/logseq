@@ -53,6 +53,26 @@ def main():
     def title_id(title):
         return query(f'[:find ?e . :where [?e :block/title {json.dumps(title)}]]')
 
+    if args.case == "after-empty":
+        page("Home")
+        parent, = run("upsert", "block", "--target-page", "Home",
+                      "--content", "Parent")["result"]
+        position = ("--target-id", str(parent), "--pos", "last-child")
+        empty, = run("upsert", "block", *position, "--content", "Placeholder")["result"]
+        run("upsert", "block", "--id", str(empty), "--update-properties", '{:block/title ""}')
+        original = entity(empty)
+        assert original["block/title"] == "", original
+
+        ids = run("upsert", "block", *position, "--blocks", "- One\n- Two")["result"]
+        assert len(set(ids)) == 2 and empty not in ids, ids
+        run("server", "restart")
+        assert entity(empty) == original, "Append changed the original untitled block"
+        blocks = [entity(entity_id) for entity_id in ids]
+        assert [block["block/title"] for block in blocks] == ["One", "Two"], blocks
+        assert all(block["block/parent"]["db/id"] == parent for block in blocks), blocks
+        assert original["block/order"] < blocks[0]["block/order"] < blocks[1]["block/order"], blocks
+        return
+
     page("Home")
     reference = page("ExistingReference")
     before = entity(reference)

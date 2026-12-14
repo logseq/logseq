@@ -17,6 +17,7 @@ depends: [
   "melange-transit-melange"
   "melange-edn-melange"
   "melange-fest"
+  "stm_spec_melange"
   "rrbvec"
   "humanize"
   "odoc" {with-doc}
@@ -42,6 +43,7 @@ pin-depends: [
   ["melange-edn-melange.0.5.0" "git+https://github.com/logseq/melange-edn.git#main"]
   ["melange-transit-core.0.1.2" "git+https://github.com/logseq/melange-transit.git#main"]
   ["melange-transit-melange.0.1.2" "git+https://github.com/logseq/melange-transit.git#main"]
+  ["stm_spec_melange.dev" "git+https://github.com/logseq/stm_spec.git#616e92496246592318b08d20d517e55a02fb3f42"]
   ["humanize.dev" "git+https://github.com/rcmerci/humanize.git#main"]
   ["rrbvec.dev" "git+https://github.com/logseq/rrbvec.git#main"]
 ]

@@ -426,9 +426,13 @@
       (fs/mkdirSync (node-path/join graphs-dir "alpha") #js {:recursive true})
       (doseq [dir ["backup" " alpha " " padded-only " "   " "~20encoded-leading" "encoded-trailing~20"]]
         (fs/mkdirSync (node-path/join graphs-dir dir) #js {:recursive true}))
+      (fs/mkdirSync (node-path/join graphs-dir "logseq-pool-download-import-alpha") #js {:recursive true})
+      (let [real-graph (node-path/join graphs-dir "logseq-pool-download-import-custom")]
+        (fs/mkdirSync real-graph #js {:recursive true})
+        (fs/writeFileSync (node-path/join real-graph "db.sqlite") ""))
       (-> (p/let [platform (platform-node/node-platform {:root-dir root-dir})
                   graphs ((get-in platform [:storage :list-graphs]))]
-            (is (= ["alpha"] graphs)))
+            (is (= #{"alpha" "logseq-pool-download-import-custom"} (set graphs))))
           (p/catch (fn [e]
                      (is false (str "unexpected error: " e))))
           (p/finally done)))))
@@ -451,6 +455,21 @@
             (is (not (fs/existsSync nested-path))))
           (p/catch (fn [e]
                      (is false (str "unexpected error: " e))))
+          (p/finally done)))))
+
+(deftest temp-storage-pool-is-outside-graph-list-and-removed-with-its-directory
+  (async done
+    (let [root-dir (node-helper/create-tmp-dir "platform-node-temp-pool")]
+      (-> (p/let [platform (platform-node/node-platform {:root-dir root-dir})
+                  storage (:storage platform)
+                  pool ((:install-temp-pool storage) nil "download-import")
+                  directory (gobj/get pool "repoDir")
+                  _ (fs/writeFileSync (node-path/join directory "download-import.sqlite") "db-bytes")
+                  graphs ((:list-graphs storage))
+                  _ ((:remove-vfs! storage) pool)]
+            (is (empty? graphs))
+            (is (not (fs/existsSync directory))))
+          (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))
 
 (deftest draining-platform-waits-for-file-writes-and-rejects-late-background-work

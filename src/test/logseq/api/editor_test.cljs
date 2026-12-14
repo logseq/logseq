@@ -1,5 +1,6 @@
 (ns logseq.api.editor-test
   (:require [cljs.test :refer [async deftest is use-fixtures]]
+            [clojure.string :as string]
             [datascript.core :as d]
             [frontend.commands :as commands]
             [frontend.db.conn :as conn]
@@ -161,6 +162,129 @@
                     moved (api-editor/get_block (str (:block/uuid charlie)) #js {})]
               (is (= (:db/id alpha)
                      (get-in (api-test/js->clj-kw moved) [:parent :id]))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(defn- <top-level-titles
+  [page-name]
+  (p/let [tree (api-editor/get_page_blocks_tree page-name)]
+    (mapv api-test/api-title (api-test/js->clj-kw tree))))
+
+(deftest move-block-before-target-keeps-target-position
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    bravo (test-helper/find-block-by-content "bravo")
+                    charlie (test-helper/find-block-by-content "charlie")
+                    _ (api-editor/move_block (str (:block/uuid charlie))
+                                             (str (:block/uuid bravo))
+                                             #js {:before true})
+                    after-middle (<top-level-titles "Editor API Page")
+                    _ (api-editor/move_block (str (:block/uuid bravo))
+                                             (str (:block/uuid alpha))
+                                             #js {:before true})
+                    after-first (<top-level-titles "Editor API Page")
+                    _ (api-editor/move_block (str (:block/uuid bravo))
+                                             (str (:block/uuid alpha))
+                                             #js {:before true})
+                    after-noop (<top-level-titles "Editor API Page")]
+              (is (= ["alpha" "charlie" "bravo"] after-middle)
+                  "before a middle block puts the block right before it, not at the top")
+              (is (= ["bravo" "alpha" "charlie"] after-first))
+              (is (= ["bravo" "alpha" "charlie"] after-noop)
+                  "moving the left sibling before its right sibling changes nothing"))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-keeps-string-uuid
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    custom-id "5f0c1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+                    result (api-editor/insert_batch_block
+                            (str (:block/uuid alpha))
+                            #js [#js {:content "with-uuid" :uuid custom-id}]
+                            #js {:sibling true})
+                    result-maps (api-test/js->clj-kw result)
+                    fetched (api-editor/get_block custom-id #js {})]
+              (is (= ["with-uuid"] (mapv api-test/api-title result-maps)))
+              (is (= custom-id (str (:uuid (first result-maps)))))
+              (is (= "with-uuid" (api-test/api-title fetched))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-rejects-invalid-uuid
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")]
+              (-> (api-editor/insert_batch_block
+                   (str (:block/uuid alpha))
+                   #js [#js {:content "bad-uuid" :uuid "not-a-uuid"}]
+                   #js {:sibling true})
+                  (p/then (fn [_]
+                            (is false "an invalid uuid should throw")))
+                  (p/catch (fn [error]
+                             (is (re-find #"Invalid block uuid" (str error)))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-resolves-existing-page-ref
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [_ (api-editor/create_page "Ref Target" nil #js {:redirect false})
+                    target-page (test-helper/find-page-by-title "Ref Target")
+                    alpha (test-helper/find-block-by-content "alpha")
+                    result (api-editor/insert_batch_block
+                            (str (:block/uuid alpha))
+                            #js [#js {:content "see [[Ref Target]]"
+                                      :children #js [#js {:content "child [[Ref Target]]"}]}]
+                            #js {:sibling true})
+                    inserted-ids (map (comp uuid str :uuid) (api-test/js->clj-kw result))
+                    db (conn/get-db (state/get-current-repo))
+                    inserted (map #(d/entity db [:block/uuid %]) inserted-ids)]
+              (is (= 2 (count inserted)))
+              (doseq [block inserted]
+                (is (= #{(:db/id target-page)} (set (map :db/id (:block/refs block))))
+                    "the ref points at the existing page")
+                (is (string/includes? (:block/raw-title block)
+                                      (str "[[" (:block/uuid target-page) "]]"))
+                    "the title links the existing page's uuid"))
+              (is (= 1 (count (d/q '[:find [?e ...]
+                                     :where [?e :block/name "ref target"]]
+                                   db)))
+                  "no second page is created"))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-rejects-uuid-conflicts-without-inserting
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (let [alpha-id (str (:block/uuid (test-helper/find-block-by-content "alpha")))
+                  duplicate-id (str (random-uuid))]
+              (p/doseq [[id batch] [[alpha-id #js {:content "conflict" :uuid alpha-id}]
+                                    [duplicate-id #js {:content "parent" :uuid duplicate-id
+                                                       :children #js [#js {:content "child" :uuid duplicate-id}]}]]]
+                (p/let [conflict-id (-> (api-editor/insert_batch_block alpha-id batch #js {:sibling true})
+                                        (p/then (constantly nil))
+                                        (p/catch #(-> % ex-data :block/uuid str)))
+                        titles (<top-level-titles "Editor API Page")]
+                  (is (= id conflict-id))
+                  (is (= ["alpha" "bravo" "charlie"] titles)))))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))

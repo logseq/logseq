@@ -1382,10 +1382,14 @@
 
 (hsx/defc looked-up-page-reference
   [config uuid-or-title label]
-  (let [page-uuid (db-hooks/use-resource [:page-identity uuid-or-title])]
-    (if page-uuid
-      (subscribed-page-reference config uuid-or-title label page-uuid nil)
-      (page-reference-content config uuid-or-title label nil))))
+  (if (and (string? uuid-or-title) (string/blank? uuid-or-title))
+    ;; Never send a blank lookup to :page-identity; the worker rejects it and
+    ;; the :error snapshot throws through use-resource during render.
+    (page-reference-content config uuid-or-title label nil)
+    (let [page-uuid (db-hooks/use-resource [:page-identity uuid-or-title])]
+      (if page-uuid
+        (subscribed-page-reference config uuid-or-title label page-uuid nil)
+        (page-reference-content config uuid-or-title label nil)))))
 
 (hsx/defc page-reference
   "Component for page reference"
@@ -1558,8 +1562,18 @@
 (defn- hashtag-search-tag-page-name
   [s]
   (when (and (not (string/blank? s))
-                     (= \# (first s)))
-    (text/page-ref-un-brackets! (subs s 1))))
+             (= \# (first s)))
+    ;; Bare "#" and "#[[ ]]" un-bracket to blank strings; they are anchors or
+    ;; malformed tags, not page lookups.
+    (not-empty (string/trim (text/page-ref-un-brackets! (subs s 1))))))
+
+(defn- anchor-link-label
+  "Inline label for an anchor link; falls back to the raw fragment when the
+  link has no label so '[x](#)' still renders 'x' instead of an empty anchor."
+  [config label s]
+  (let [label-inline (seq (map-inline config label))]
+    (or label-inline
+        (subs s 1))))
 
 (defn- search-link-cp
   [config url s label title metadata full_text]
@@ -1571,7 +1585,8 @@
     (page-reference config (hashtag-search-tag-page-name s) label)
 
     (= \# (first s))
-    (->elem :a {:on-click #(route-handler/jump-to-anchor! (mldoc/anchorLink (subs s 1)))} (subs s 1))
+    (->elem :a {:on-click #(route-handler/jump-to-anchor! (mldoc/anchorLink (subs s 1)))}
+            (anchor-link-label config label s))
 
     ;; FIXME: same headline, see more https://orgmode.org/manual/Internal-Links.html
     (and (= \* (first s))
@@ -2446,7 +2461,7 @@
         fold-button-right? (state/use-enable-fold-button-right?)
         own-number-list? (:own-order-number-list? config)
         order-list? (boolean own-number-list?)
-        order-list-idx (:own-order-list-index config)
+        order-list-index (str (:own-order-list-index config))
         page-title? (:page-title? config)
         collapsable-page-title? (or page-title? (:collapsable-page-title? config))
         collapsable? (and (not (entity/leaf-property-value? block))
@@ -2466,6 +2481,9 @@
                                         :is-with-icon with-icon?
                                         :bullet-closed collapsed?
                                         :bullet-hidden (:hide-bullet? config)}])}
+       (and order-list? (> (count order-list-index) 1))
+       (assoc :data-wide-order-list-marker true)
+
        heading (assoc :data-heading heading
                       :style {"--ls-block-icon-size" (str icon-size "px")}))
      (when (and (not page-title?) editing-user)
@@ -2516,15 +2534,14 @@
                          :on-drag-end (fn [_e]
                                         (reset! *bullet-dragging? false))))
 
-                      (if with-icon?
-                        icon
+                      (when (or order-list? (not with-icon?))
                         [:span.bullet (cond->
                                        {:blockid (str uuid)}
                                         selected?
                                         (assoc :class "selected"))
-                         (when
-                          order-list?
-                           [:label (str order-list-idx ".")])])]]
+                         (when order-list?
+                           [:label (str order-list-index ".")])])
+                      (when with-icon? icon)]]
              bullet' (cond
                        (and (or (mobile-util/native-platform?)
                                 (:ui/show-empty-bullets? (state/get-config))
@@ -3989,7 +4006,7 @@
     (assoc :query-result (atom nil))
 
     true
-    (block-handler/attach-order-list-state block)
+    (block-handler/attach-order-list-state (or (:original-block config) block))
 
     (nil? (:level config))
     (assoc :level 0)))
@@ -5046,6 +5063,7 @@
      (let [[previous-config previous-block previous-child-uuids] (.-args previous-props)
            [next-config next-block next-child-uuids] (.-args next-props)]
        (and (same-block-revision? previous-block next-block)
+            (same-block-revision? (:original-block previous-config) (:original-block next-config))
             (= (:current-page-title previous-config) (:current-page-title next-config))
             (= previous-child-uuids next-child-uuids))))))
 

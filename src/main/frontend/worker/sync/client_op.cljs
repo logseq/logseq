@@ -272,6 +272,24 @@
   (when-let [store (sqlite-store-or-throw repo)]
     (sqlite-get-meta store :graph-uuid)))
 
+(def ^:private pending-snapshot-assets-key "pending-snapshot-assets")
+
+(defn get-pending-snapshot-assets
+  [repo]
+  (when-let [store (sqlite-store-or-throw repo)]
+    (sqlite-get-meta store pending-snapshot-assets-key)))
+
+(defn mark-snapshot-assets-pending!
+  [repo graph-id]
+  (when-let [store (sqlite-store-or-throw repo)]
+    (sqlite-set-meta! store pending-snapshot-assets-key graph-id)))
+
+(defn clear-pending-snapshot-assets!
+  [repo graph-id]
+  (when-let [store (sqlite-store-or-throw repo)]
+    (sqlite-run! store "delete from sync_meta where key = ? and value = ?"
+                 [pending-snapshot-assets-key graph-id])))
+
 (defn get-local-tx
   [repo]
   (when-let [store (sqlite-store-or-throw repo)]
