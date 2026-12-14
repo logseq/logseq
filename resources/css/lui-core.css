@@ -2082,7 +2082,7 @@ a.page-title {
 
 .CodeMirror {
   height: auto;
-  max-height: 1024px;
+  max-height: 80vh;
   width: 100%;
   min-width: 0;
   font-family: 'Fira Code', Monaco, Menlo, Consolas, 'COURIER NEW', monospace;
@@ -2120,7 +2120,7 @@ a.page-title {
 .CodeMirror .cm-scroller {
   font-family: inherit;
   line-height: inherit;
-  max-height: 1024px;
+  max-height: 80vh;
   min-width: 0;
 }
 
