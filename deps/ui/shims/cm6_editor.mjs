@@ -17,6 +17,7 @@ import {
   history,
   historyKeymap,
   defaultKeymap,
+  indentWithTab,
   isolateHistory,
 } from "@codemirror/commands";
 import {
@@ -65,7 +66,7 @@ const cmClassHighlighter = tagHighlighter([
   {tag: tags.punctuation, class: "cm-punctuation"},
 ]);
 
-export const languageNames = languages.map((language) => language.name);
+export const languageNames = ["Plain Text", ...languages.map((language) => language.name)];
 
 function positiveInteger(value) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
@@ -123,6 +124,8 @@ export function createEditor(textarea, spec) {
   let currentLanguage = String(spec.lang || "");
   let languageSerial = 0;
   let suppressChange = false;
+  let compositionActive = false;
+  let compositionDirty = false;
 
   const api = {};
   const customKeymap = keymap.of([
@@ -255,7 +258,12 @@ export function createEditor(textarea, spec) {
       compartments.indentUnit.of(optionExtension("indentUnit")),
       EditorView.contentAttributes.of({tabindex: "-1"}),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && !suppressChange && spec.onChange) spec.onChange(api);
+        if (!update.docChanged || suppressChange || !spec.onChange) return;
+        if (compositionActive || view.composing) {
+          compositionDirty = true;
+        } else {
+          spec.onChange(api);
+        }
       }),
       EditorView.domEventHandlers({
         focus() {
@@ -265,7 +273,7 @@ export function createEditor(textarea, spec) {
           if (spec.onBlur) spec.onBlur(api);
         },
       }),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
     ],
   });
 
@@ -276,6 +284,52 @@ export function createEditor(textarea, spec) {
   if (spec.lang) {
     view.contentDOM.dataset.lang = spec.lang;
     view.dom.dataset.lang = spec.lang;
+  }
+
+  function noteCompositionStart() {
+    if (compositionActive) return;
+    compositionActive = true;
+    if (spec.onCompositionStart) spec.onCompositionStart(api);
+  }
+
+  function noteCompositionEnd() {
+    if (compositionActive && spec.onCompositionEnd) spec.onCompositionEnd(api);
+    compositionActive = false;
+    if (compositionDirty) {
+      compositionDirty = false;
+      if (!suppressChange && spec.onChange) spec.onChange(api);
+    }
+  }
+
+  let calcResizeObserver = null;
+  if (currentLanguage === "calc") {
+    const codeEditor = view.dom.closest(".code-editor");
+    const output = codeEditor && codeEditor.querySelector(".extensions__code-calc");
+    const wrap = view.dom.closest(".ls-code-editor-wrap");
+    if (output && wrap) {
+      const syncCalcOutputWidth = () => {
+        wrap.style.setProperty(
+          "--calc-output-width",
+          `${output.getBoundingClientRect().width}px`,
+        );
+        wrap.style.setProperty(
+          "--calc-scrollbar-width",
+          `${codeEditor.offsetWidth - codeEditor.clientWidth}px`,
+        );
+      };
+      calcResizeObserver = new ResizeObserver(syncCalcOutputWidth);
+      calcResizeObserver.observe(output);
+      calcResizeObserver.observe(codeEditor);
+      syncCalcOutputWidth();
+    }
+  }
+
+  view.contentDOM.addEventListener("compositionstart", noteCompositionStart);
+  view.contentDOM.addEventListener("compositionend", noteCompositionEnd);
+  const editContext = view.contentDOM.editContext;
+  if (editContext) {
+    editContext.addEventListener("compositionstart", noteCompositionStart);
+    editContext.addEventListener("compositionend", noteCompositionEnd);
   }
 
   function dispatchReplace(value) {
@@ -298,6 +352,7 @@ export function createEditor(textarea, spec) {
       dispatchReplace(String(value ?? ""));
     },
     destroy() {
+      if (calcResizeObserver) calcResizeObserver.disconnect();
       view.destroy();
     },
     focus() {

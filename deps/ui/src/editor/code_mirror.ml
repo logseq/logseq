@@ -40,7 +40,6 @@ external selection_end : t -> int = "selectionEnd" [@@mel.send]
 external doc_length : t -> int = "docLength" [@@mel.send]
 external language_names : cm_module -> string array = "languageNames" [@@mel.get]
 external event_composing : D.ev -> bool = "isComposing" [@@mel.get]
-external ev_code : D.ev -> string = "code" [@@mel.get]
 
 external remove_listener : D.el -> string -> (D.ev -> unit) -> bool -> unit
   = "removeEventListener" [@@mel.send]
@@ -128,11 +127,14 @@ let normalize_lang = function
 
 let lisp_like lang = List.mem lang [ "scheme"; "lisp"; "clojure"; "edn" ]
 
+(* Calc results are row-aligned with logical source lines; wrapping calc
+   expressions would make one source line span a different number of visual
+   rows than its single output cell. *)
 let effective_options ~lang ~surface_read_only ~ignore_user_read_only =
   let entries = config_entries () in
   let bool key default = Option.value (config_bool entries key) ~default in
   let int key default = Option.value (config_int entries key) ~default in
-  { line_wrapping = bool "lineWrapping" true
+  { line_wrapping = lang <> "calc" && bool "lineWrapping" true
   ; line_numbers = bool "lineNumbers" true
   ; read_only =
       surface_read_only
@@ -360,10 +362,6 @@ let wrapper_keydown_capture uuid c ev =
         D.ev_stop_propagation ev
       in
       match (key, D.ev_ctrl ev || D.ev_meta ev, D.ev_shift ev) with
-      | _, true, _ -> (
-          match ev_code ev with
-          | "BracketLeft" | "BracketRight" -> consume ()
-          | _ -> ())
       | "ArrowLeft", false, false ->
           if at_start c then begin consume (); ignore (A.arrow_nav uuid true) end
       | "ArrowRight", false, false ->
@@ -390,7 +388,8 @@ let wrapper_pointerdown _uuid ev =
 
 (* -- mount -- *)
 
-let make_spec ~id ~lang ~options ?on_escape ?on_shift_enter ?on_change ?on_focus ?on_blur () =
+let make_spec ~id ~lang ~options ?on_escape ?on_shift_enter ?on_change
+    ?on_composition_start ?on_composition_end ?on_focus ?on_blur () =
   let dict = Js.Dict.empty () in
   Js.Dict.set dict "id" (Js.Json.string id);
   Js.Dict.set dict "lang" (Js.Json.string lang);
@@ -399,6 +398,12 @@ let make_spec ~id ~lang ~options ?on_escape ?on_shift_enter ?on_change ?on_focus
   Option.iter (fun f -> Web_dom.js_set spec "onEscape" f) on_escape;
   Option.iter (fun f -> Web_dom.js_set spec "onShiftEnter" f) on_shift_enter;
   Option.iter (fun f -> Web_dom.js_set spec "onChange" f) on_change;
+  Option.iter
+    (fun f -> Web_dom.js_set spec "onCompositionStart" f)
+    on_composition_start;
+  Option.iter
+    (fun f -> Web_dom.js_set spec "onCompositionEnd" f)
+    on_composition_end;
   Option.iter (fun f -> Web_dom.js_set spec "onFocus" f) on_focus;
   Option.iter (fun f -> Web_dom.js_set spec "onBlur" f) on_blur;
   spec
@@ -407,24 +412,21 @@ let listen st el name capture f =
   D.el_listen el name f capture;
   st.listeners <- (el, name, f, capture) :: st.listeners
 
-let track_composition st c current composition_publish =
-  listen st (get_input c) "compositionstart" true (fun _ ->
-      if current c then begin
-        cancel_composition st;
-        st.composition_live <- true;
-        st.composition <- Some { cancelled = false }
-      end);
-  listen st (get_input c) "compositionend" false (fun _ ->
-      match st.composition with
-      | Some pending when current c ->
-          st.composition_live <- false;
-          if pending.cancelled then restore_committed st
-          else begin
-            st.composition <- None;
-            composition_publish c
-          end;
-          st.composition <- None
-      | _ -> ())
+let composition_start current st =
+  if current () then begin
+    cancel_composition st;
+    st.composition_live <- true;
+    st.composition <- Some { cancelled = false }
+  end
+
+let composition_end current st =
+  if current () then
+    match st.composition with
+    | Some pending ->
+        st.composition_live <- false;
+        if pending.cancelled then restore_committed st;
+        st.composition <- None
+    | None -> ()
 
 let mount ?(read_only = false) uuid textarea =
   let lang =
@@ -444,6 +446,20 @@ let mount ?(read_only = false) uuid textarea =
       ~on_escape:(fun c -> if current_instance uuid c <> None then on_escape uuid)
       ~on_shift_enter:(fun c -> if current_instance uuid c <> None then on_shift_enter uuid)
       ~on_change:(fun c -> on_change uuid c)
+      ~on_composition_start:(fun c ->
+        match current_instance uuid c with
+        | Some st ->
+            composition_start
+              (fun () -> current_instance uuid c <> None)
+              st
+        | None -> ())
+      ~on_composition_end:(fun c ->
+        match current_instance uuid c with
+        | Some st ->
+            composition_end
+              (fun () -> current_instance uuid c <> None)
+              st
+        | None -> ())
       ~on_focus:(fun c -> if current_instance uuid c <> None then on_cm_focus uuid)
       ~on_blur:(fun c -> on_cm_blur uuid c)
       ()
@@ -463,13 +479,13 @@ let mount ?(read_only = false) uuid textarea =
     }
   in
   Hashtbl.replace instances uuid st;
-  track_composition st c
-    (fun c -> current_instance uuid c <> None)
-    (fun c -> on_change uuid c);
   listen st (get_wrapper c) "keydown" true (wrapper_keydown_capture uuid c);
   listen st (get_wrapper c) "keydown" false (wrapper_keydown_bubble uuid c);
   listen st (get_wrapper c) "pointerdown" false (fun ev ->
       if current_instance uuid c <> None then wrapper_pointerdown uuid ev);
+  if lang = "calc" then
+    D.request_animation_frame (fun () ->
+        if current_instance uuid c <> None then update_calc c);
   save c;
   refresh c;
   ignore (cm_set_language c lang)
@@ -675,6 +691,20 @@ let mount_file ~owner ~on_change ~on_commit textarea =
     make_spec ~id ~lang ~options
       ~on_escape:(fun c -> commit c)
       ~on_change:(fun c -> publish c)
+      ~on_composition_start:(fun c ->
+        match current_file_instance owner c with
+        | Some st ->
+            composition_start
+              (fun () -> current_file_instance owner c <> None)
+              st
+        | None -> ())
+      ~on_composition_end:(fun c ->
+        match current_file_instance owner c with
+        | Some st ->
+            composition_end
+              (fun () -> current_file_instance owner c <> None)
+              st
+        | None -> ())
       ~on_blur:(fun c ->
         match current_file_instance owner c with
         | Some st ->
@@ -699,9 +729,6 @@ let mount_file ~owner ~on_change ~on_commit textarea =
     }
   in
   owner.file_editor <- Some st;
-  track_composition st c
-    (fun c -> current_file_instance owner c <> None)
-    publish;
   listen st (get_wrapper c) "keydown" false (fun _ev ->
       if current_file_instance owner c <> None then D.ev_stop_propagation _ev);
   save c;
