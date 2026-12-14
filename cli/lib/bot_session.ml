@@ -4,7 +4,11 @@ type turn_id = int
 type run_id = int
 type revision = int64
 
+type occurrence = { task : string; scheduled_ms : int64; journal_day : int }
+type origin = Journal | Scheduled of occurrence
+
 type input = {
+  origin : origin;
   revision : revision;
   outline_edn : string;
   human_blocks : string list;
@@ -109,6 +113,15 @@ let at_startup key (input : input) =
 let snapshot state = state
 let key state = state.key
 
+let pending_schedule state =
+  match state.phase, state.latest with
+  | (Running _ | Publishing _ | Waiting_to_publish _), Some { origin = Scheduled occurrence; _ } ->
+      Some occurrence
+  | _ -> None
+
+let interrupted_schedule state =
+  match state.phase with Running Active -> pending_schedule state | _ -> None
+
 let initial state =
   match (state.latest, state.phase) with
   | None, (Running _ | Publishing _ | Waiting_to_publish _) -> Error Invalid_snapshot
@@ -125,6 +138,10 @@ let launch state ~turn input =
   { next; effects = [ start next input ] }
 
 let stage state expected result =
+  let result = match expected.origin with
+    | Scheduled _ -> { result with response_id = state.key.root }
+    | Journal -> result
+  in
   { next = { state with phase = Publishing (expected, result) };
     effects = [ Publish { turn = state.turn; run = state.run; expected; result } ] }
 
@@ -133,6 +150,7 @@ let keep state = { next = state; effects = [] }
 let same_content left right = String.equal left.legacy_digest right.legacy_digest
 
 let has_work state input =
+  if input.human_blocks = [] then false else
   match Bot_task_input.root_digest input.legacy_digest with
   | None -> true
   | Some root_digest ->
@@ -160,6 +178,11 @@ let updated_input state input =
                          pending = Block_ids.union state.pending new_ids }, effects)
 
 let observe state input =
+  let input =
+    match input.origin, pending_schedule state with
+    | Scheduled _, Some occurrence -> { input with origin = Scheduled occurrence }
+    | _ -> input
+  in
   match updated_input state input with
   | None ->
       (match state.phase with
@@ -207,7 +230,8 @@ let step state event =
       | Root_unavailable -> keep { state with phase = Waiting_to_publish (expected, result) }
       | Committed cutoff ->
           let latest = current state in
-          if latest.revision > cutoff && not (same_content latest expected) then
+          if latest.revision > cutoff && not (same_content latest expected)
+             && has_work { state with latest = Some expected } latest then
             launch state ~turn:(state.turn + 1) latest
           else keep { state with phase = Idle;
                                  latest = Some { expected with revision = max cutoff latest.revision } }
@@ -269,11 +293,24 @@ let option decode value = if Edn_util.is_null value then None else Some (decode 
 let number value = Edn_util.int64 (Int64.of_int value)
 
 let encode_input input =
-  map [ "revision", Edn_util.int64 input.revision; "outline", str input.outline_edn;
+  let schedule = match input.origin with
+    | Journal -> Edn_util.nil
+    | Scheduled occurrence ->
+        map [ "task", str occurrence.task; "scheduled-ms", Edn_util.int64 occurrence.scheduled_ms;
+              "journal-day", number occurrence.journal_day ]
+  in
+  map [ "schedule", schedule; "revision", Edn_util.int64 input.revision; "outline", str input.outline_edn;
         "blocks", list input.human_blocks; "legacy-digest", str input.legacy_digest ]
 
 let decode_input value =
-  { revision = integer (field value "revision"); outline_edn = text (field value "outline");
+  let origin = match Edn_util.get value "schedule" with
+    | Some schedule when not (Edn_util.is_null schedule) ->
+        Scheduled { task = text (field schedule "task");
+          scheduled_ms = integer (field schedule "scheduled-ms");
+          journal_day = Int64.to_int (integer (field schedule "journal-day")) }
+    | _ -> Journal
+  in
+  { origin; revision = integer (field value "revision"); outline_edn = text (field value "outline");
     human_blocks = strings (field value "blocks");
     legacy_digest = text (field value "legacy-digest") }
 

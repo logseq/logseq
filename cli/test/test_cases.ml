@@ -14,7 +14,7 @@ let bot_key =
     root = "11111111-1111-4111-8111-111111111111" }
 
 let bot_input revision outline_edn =
-  Bot_session.{ revision; outline_edn; human_blocks = [bot_key.root];
+  Bot_session.{ origin = Journal; revision; outline_edn; human_blocks = [bot_key.root];
     legacy_digest = Digest.to_hex (Digest.string outline_edn) }
 
 let bot_thread = "22222222-2222-4222-8222-222222222222"
@@ -93,6 +93,33 @@ let () =
               | [], [ Start { thread = Some id; _ } ] when id = bot_thread -> ()
               | _ -> fail_test "Expected no replay and one resumed turn for the edit")
           | _ -> fail_test "Expected a new turn"));
+
+  test "Scheduled Bot publication survives restart and only human tasks resume its thread"
+    (fun () ->
+      let open Bot_session in
+      let task = "55555555-5555-4555-8555-555555555555" in
+      let origin = Scheduled { task; scheduled_ms = 1797300000000L; journal_day = 20261215 } in
+      let request = { (bot_input 1L "daily brief") with origin; human_blocks = [ task ] } in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let ready = step running (Finished { run; applied = 1L; result = bot_result }) in
+      let saved = encode (snapshot ready.next) |> decode bot_key ~legacy_inputs:[] |> Result.get_ok in
+      (match recovery saved with
+      | [], Publish { expected; result; _ } :: _ when expected = request && result.response_id = bot_key.root -> ()
+      | _ -> fail_test "Only publication should resume at the original result UUID");
+      let restored = initial saved |> Result.get_ok in
+      let committed = step restored (Publication_finished (run, Committed 2L)) in
+      let output = { (bot_input 3L "brief") with human_blocks = [] } in
+      let idle = step committed.next (Observed output) in
+      if idle.effects <> [] then fail_test "The Bot's own output triggered work";
+      let follow_up = { (bot_input 4L "expand brief") with human_blocks = [ bot_result.memory_id ] } in
+      match (step idle.next (Observed follow_up)).effects with
+      | Start { thread = Some id; _ } :: _ when id = bot_thread -> ()
+      | _ -> fail_test "Expected the human follow-up to resume the same thread");
 
   test "Journal bot steers an active run and discards an older result"
     (fun () ->

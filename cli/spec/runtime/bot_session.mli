@@ -25,7 +25,11 @@ type run_id
 type revision = int64
 (** Increases within a session whenever its effective human input changes. *)
 
+type occurrence = { task : string; scheduled_ms : int64; journal_day : int }
+type origin = Journal | Scheduled of occurrence
+
 type input = {
+  origin : origin;
   revision : revision;
   outline_edn : string;
   human_blocks : string list;
@@ -191,6 +195,10 @@ val at_startup : key -> input -> snapshot
     Only a later change to the outline can start a turn. No reactions for
     the startup inputs are pending. *)
 val snapshot : t -> snapshot
+val pending_schedule : snapshot -> occurrence option
+(** The source of a scheduled turn still in progress or awaiting publication. *)
+val interrupted_schedule : snapshot -> occurrence option
+(** A model run with no durable result. Release its claim before recovery. *)
 val key : t -> key
 
 val recovery : snapshot -> input_event list * output_instruction list

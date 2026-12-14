@@ -42,8 +42,8 @@ let input revision (root : Bot_graph.node) (claimed, tasks) =
   let outline = [ { root with children = tasks } ] in
   let root_digest = Option.value (Bot_graph.title root) ~default:"" |> Bot_task_input.title_digest in
   let task_digest = if tasks = [] then "" else digest (Bot_graph.outline tasks) in
-  Session.{ revision; outline_edn = Bot_graph.outline ~include_references:true outline;
-    human_blocks = Bot_graph.input_uuids outline;
+  Session.{ origin = Journal; revision; outline_edn = Bot_graph.outline ~include_references:true outline;
+    human_blocks = Bot_graph.input_uuids (if root.bot_authored then tasks else outline);
     legacy_digest = Bot_task_input.digest ~root:root_digest task_digest }
 
 let tasks bot (bot_page : Bot_graph.page) (root : Bot_graph.node) =
@@ -58,18 +58,69 @@ let tasks bot (bot_page : Bot_graph.page) (root : Bot_graph.node) =
   in
   (claimed, Bot_graph.journal_tasks ~claimed root.children)
 
-let journal_observation bot config ~bot_page =
+let scheduled_time (node : Bot_graph.node) =
+  if node.bot_authored || not (Bot_graph.has_task_tag node)
+     || Option.is_some (Edn_util.get node.raw "logseq.property.node/display-type")
+     || not (Option.exists (fun s -> String.trim s <> "") (Bot_graph.title node))
+  then None
+  else Edn_util.get_int64 node.raw Bot_graph.scheduled_key
+
+let scheduled_input revision occurrence node =
+  let rec instructions (node : Bot_graph.node) =
+    let node = Bot_graph.without_progress node in
+    let children = List.filter_map (fun (child : Bot_graph.node) ->
+      if child.bot_authored then None else Some (instructions child)) node.children in
+    { node with children }
+  in
+  let task = instructions node in
+  let outline = [ { task with raw = Edn_util.remove Bot_graph.status_key task.raw } ] in
+  Session.{ origin = Scheduled occurrence; revision;
+    outline_edn = Bot_graph.outline ~include_references:true outline;
+    human_blocks = Bot_graph.input_uuids outline;
+    legacy_digest = digest (Bot_graph.outline outline) }
+
+let schedule_observations bot (bot_page : Bot_graph.page) revision now nodes =
+  let graph = Cli_primitive.string_of_repo bot.repo in
+  let now_ms = Time.time_to_epoch_ms now in
+  let next_scan = ref (Int64.add now_ms 5000L) in
+  let roots = List.filter_map (fun (node : Bot_graph.node) ->
+    match scheduled_time node, Bot_graph.status node with
+    | Some ms, Some status when status = Bot_graph.todo && ms > now_ms ->
+        next_scan := min !next_scan ms;
+        None
+    | Some scheduled_ms, Some status when status = Bot_graph.todo || status = Bot_graph.doing ->
+        let root = Bot_graph.stable_uuid
+          (Printf.sprintf "journal-bot:schedule:%s:%s:%s:%Ld" graph bot_page.uuid node.uuid scheduled_ms) in
+        let key = Session.{ graph; bot_page = bot_page.uuid; root } in
+        let occurrence =
+          if status = Bot_graph.todo then
+            Some Session.{ task = node.uuid; scheduled_ms; journal_day = Bot_graph.journal_day now }
+          else Option.bind (Bot_store.load bot.store key) Session.pending_schedule
+        in
+        Option.map (fun occurrence ->
+          Manager.{ root; input = scheduled_input revision occurrence node }) occurrence
+    | _ -> None) nodes
+  in
+  roots, Int64.to_float !next_scan
+
+let observation bot config ~bot_page =
   let repo = bot.repo in
   Bot_graph.revision config repo >>= fun revision ->
   Bot_graph.journal config repo ~bot_page >>= fun roots ->
+  Bot_graph.schedule config repo ~bot_page >>= fun scheduled ->
   Bot_graph.revision config repo >>= fun observed ->
   Cli_effect.pure
     (if observed <> revision then None
-     else Some (List.map (fun (root : Bot_graph.node) ->
-       Manager.{ root = root.uuid; input = input revision root (tasks bot bot_page root) }) roots))
+     else
+       let scheduled, next_scan = schedule_observations bot bot_page revision (Time.now ()) scheduled in
+       let journal = List.filter_map (fun (root : Bot_graph.node) ->
+         let input = input revision root (tasks bot bot_page root) in
+         if root.bot_authored && input.human_blocks = [] then None
+         else Some Manager.{ root = root.uuid; input }) roots in
+       Some (journal @ scheduled, next_scan))
 
 let rec first_observation bot config ~bot_page =
-  journal_observation bot config ~bot_page >>= function
+  observation bot config ~bot_page >>= function
   | Some roots -> Cli_effect.pure roots
   | None -> Cli_effect.sleep 250. >>= fun () -> first_observation bot config ~bot_page
 
@@ -80,44 +131,84 @@ let rec task_transactions ~status ~into nodes =
     then Bot_graph.task_transition node ~from:status ~into @ children
     else children) nodes
 
-let claim bot config bot_page ~root ~valid ~(expected : Session.input) =
-  Bot_graph.revision config bot.repo >>= fun revision ->
-  Bot_graph.journal config bot.repo ~bot_page >>= fun roots ->
-  match List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots with
-  | None -> Cli_effect.pure false
-  | Some node ->
-      let (_, pending as current_tasks) = tasks bot bot_page node in
-      if not (valid () && Session.same_content expected (input revision node current_tasks))
-      then Cli_effect.pure false
-      else
-        let tx = task_transactions ~status:Bot_graph.todo ~into:(Some Bot_graph.doing) pending in
-        Bot_graph.write_tasks config bot.repo Vec.empty tx
-        |> Cli_effect.map (fun () -> true)
+type source = { node : Bot_graph.node; input : Session.input; pending : Bot_graph.node list }
 
-let release_tasks bot config bot_page ~root =
-  Bot_graph.journal config bot.repo ~bot_page >>= fun roots ->
-  match List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots with
+let source bot config bot_page ~root revision = function
+  | Session.Journal ->
+      Bot_graph.journal config bot.repo ~bot_page |> Cli_effect.map (fun roots ->
+        List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots
+        |> Option.map (fun node ->
+          let (_, pending as current_tasks) = tasks bot bot_page node in
+          { node; input = input revision node current_tasks; pending }))
+  | Session.Scheduled occurrence ->
+      Bot_graph.schedule config bot.repo ~bot_page |> Cli_effect.map (fun nodes ->
+        List.find_opt (fun (node : Bot_graph.node) ->
+          node.uuid = occurrence.task && scheduled_time node = Some occurrence.scheduled_ms
+          && List.mem (Bot_graph.status node) [ Some Bot_graph.todo; Some Bot_graph.doing ]) nodes
+        |> Option.map (fun node ->
+          { node; input = scheduled_input revision occurrence node; pending = [] }))
+
+let transition source ~status ~into =
+  match source.input.origin with
+  | Journal -> task_transactions ~status ~into source.pending
+  | Scheduled occurrence ->
+      let into = Some (Option.value into ~default:Bot_graph.completed) in
+      if Bot_graph.status source.node <> Some status then []
+      else Bot_graph.task_transition ~scheduled_ms:occurrence.scheduled_ms source.node ~from:status ~into
+
+let claim_tx current = transition current ~status:Bot_graph.todo ~into:(Some Bot_graph.doing)
+
+let claim bot config bot_page ~root ~valid ~(expected : Session.input) =
+  let read () =
+    Bot_graph.revision config bot.repo >>= fun revision ->
+    source bot config bot_page ~root revision expected.origin
+  in
+  let matches current = valid () && Session.same_content current.input expected in
+  read () >>= function
+  | Some current when matches current ->
+      let tx = claim_tx current in
+      (match expected.origin with
+      | Journal -> Cli_effect.pure false
+      | Scheduled _ -> Bot_graph.block_exists config bot.repo root)
+      >>= fun published ->
+      if published || not (valid ()) then Cli_effect.pure false
+      else
+        Bot_graph.write_tasks config bot.repo Vec.empty tx >>= fun () ->
+        (match expected.origin with
+        | Journal -> Cli_effect.pure true
+        | Scheduled _ -> read () |> Cli_effect.map (Option.exists (fun current ->
+            matches current && Bot_graph.status current.node = Some Bot_graph.doing)))
+  | _ -> Cli_effect.pure false
+
+let release_tasks bot config bot_page ~root origin =
+  source bot config bot_page ~root 0L origin >>= function
   | None -> Cli_effect.pure ()
-  | Some node ->
-      let _, pending = tasks bot bot_page node in
-      let tx = task_transactions ~status:Bot_graph.doing ~into:(Some Bot_graph.todo) pending in
+  | Some current ->
+      let tx = transition current ~status:Bot_graph.doing ~into:(Some Bot_graph.todo) in
       Bot_graph.write_tasks config bot.repo Vec.empty tx
 
-let publication_ops bot config bot_page ~root ~attachments (result : Session.turn_result) =
+let publication_ops bot config bot_page ~root ~origin ~attachments (result : Session.turn_result) =
+  (match origin with
+  | Session.Journal -> Cli_effect.pure (root, "")
+  | Scheduled occurrence ->
+      Bot_graph.ensure_journal config bot.repo occurrence.journal_day
+      |> Cli_effect.map (fun (page : Bot_graph.page) -> page.uuid, "[[" ^ occurrence.task ^ "]] "))
+  >>= fun (target, prefix) ->
   let reply_ops =
     match result.reply with
     | None -> Vec.empty
     | Some reply ->
         let response_id = result.response_id in
+        let title = prefix ^ reply.conclusion in
         let ops =
-          Bot_graph.append_ops ~bot_page ~target:root ~uuid:response_id
-            ~title:reply.conclusion ~children:reply.details ~tasks:reply.tasks ~attachments
+          Bot_graph.append_ops ~bot_page ~target ~uuid:response_id
+            ~title ~children:reply.details ~tasks:reply.tasks ~attachments
         in
         (match bot.agent, reply.attachments with
         | Codex, Some { files = [ file ]; _ } ->
             let uuid = Bot_attachments.uuid ~response_id ~name:file.name in
             if Vec.exists (fun (block : Block.t) -> block.uuid = Some uuid) attachments then
-              let title = Printf.sprintf "%s [[%s]]" reply.conclusion uuid in
+              let title = Printf.sprintf "%s [[%s]]" title uuid in
               (* Resolve the reference after the batch has inserted its asset block. *)
               Vec.push_back ops (Bot_graph.save_title response_id title)
             else ops
@@ -135,7 +226,7 @@ let publication_ops bot config bot_page ~root ~attachments (result : Session.tur
           | Some (page : Bot_graph.page) -> (page.uuid, Vec.empty)
           | None ->
               let uuid = Add.generate_uuid () in
-              (uuid, Vec.singleton (Bot_graph.create_memory_page_op ~bot_page uuid))
+              (uuid, Vec.singleton (Bot_graph.create_child_page_op ~bot_page "memory" uuid))
         in
         let memory_ops =
           Bot_graph.append_ops ~bot_page ~target ~uuid:result.memory_id
@@ -176,14 +267,9 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
           Cli_effect.pure (Session.Committed expected.revision)
       | false ->
           Bot_graph.revision config repo >>= fun revision ->
-          Bot_graph.journal config repo ~bot_page >>= fun roots ->
-          let current = List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots in
-          let current = Option.map (fun node ->
-            let (_, pending as current_tasks) = tasks bot bot_page node in
-            (input revision node current_tasks, pending)) current in
+          source bot config bot_page ~root revision expected.origin >>= fun current ->
           (match current with
-          | Some (current, current_tasks) when Session.same_content current expected
-              && task_transactions ~status:Bot_graph.todo ~into:(Some Bot_graph.doing) current_tasks = [] ->
+          | Some current when Session.same_content current.input expected && claim_tx current = [] ->
               (match prepared, batch with
               | None, Some batch ->
                   Bot_attachments.prepare directory config repo ~attachment_loader ~active
@@ -191,13 +277,13 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
                   >>= fun blocks -> check (Some blocks)
               | _ ->
                   let attachments = Option.value prepared ~default:Vec.empty in
-                  publication_ops bot config bot_page ~root ~attachments result
+                  publication_ops bot config bot_page ~root ~origin:expected.origin ~attachments result
                   >>= fun (ops, memory_changed) ->
                   Bot_graph.revision config repo >>= fun observed ->
                   if not (active ()) then Cli_effect.pure Session.Root_unavailable
                   else if observed <> revision then check prepared
                   else (
-                    let tx = task_transactions ~status:Bot_graph.doing ~into:None current_tasks in
+                    let tx = transition current ~status:Bot_graph.doing ~into:None in
                     Bot_graph.write_tasks config repo ops tx >>= fun () ->
                     cleanup_report ();
                     if memory_changed then
@@ -209,23 +295,20 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
               else (
                 if active () then cleanup ();
                 match current with
-                | Some (current, _) ->
+                | Some current ->
                     if active () then cleanup_report ();
-                    Cli_effect.pure (Session.Input_changed current)
+                    Cli_effect.pure (Session.Input_changed current.input)
                 | None -> Cli_effect.pure Session.Root_unavailable))
   in
   check None
 
-let rec publish_progress bot config ~bot_page ~root ~valid ~expected ~clear content =
+let rec publish_progress bot config ~bot_page ~root ~valid ~(expected : Session.input) ~clear content =
   let repo = bot.repo in
   if not (valid ()) then Cli_effect.pure false
   else
     Bot_graph.revision config repo >>= fun revision ->
-    Bot_graph.journal config repo ~bot_page >>= fun roots ->
-    match List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots with
-    | Some node when valid ()
-                     && Option.for_all (fun expected ->
-                       Session.same_content (input revision node (tasks bot bot_page node)) expected) expected ->
+    source bot config bot_page ~root revision expected.origin >>= function
+    | Some { node; input; _ } when valid () && (clear || Session.same_content input expected) ->
         Bot_graph.progress_ops config repo ~bot_page node ~clear content >>= fun ops ->
         if Vec.is_empty ops then Cli_effect.pure false
         else
@@ -291,7 +374,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
     Option.iter (fun (update : Session.progress) ->
       let valid () = !watching && not (Hashtbl.mem active root) in
       enqueue_progress root (fun () ->
-        publish_progress bot config ~bot_page ~root ~valid ~expected:None ~clear:true update.content))
+        publish_progress bot config ~bot_page ~root ~valid ~expected:slot.input ~clear:true update.content))
       slot.last_progress
   in
   let dirty = ref true in
@@ -313,7 +396,17 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
             | Some snapshot -> Manager.Restored { snapshot; outcomes = [] }
           with exn -> Manager.Open_failed (Printexc.to_string exn)
         in
-        send (Manager.Session_opened { session; result })
+        let opened result = send (Manager.Session_opened { session; result }) in
+        (match result with
+        | Restored { snapshot; _ } ->
+            (match Session.interrupted_schedule snapshot with
+            | Some occurrence ->
+                Cli_effect.on_any
+                  (release_tasks bot config bot_page ~root:session.key.root (Scheduled occurrence))
+                  (fun () -> opened result)
+                  (fun exn -> opened (Open_failed (Printexc.to_string exn)))
+            | None -> opened result)
+        | _ -> opened result)
     | Manager.Dispatch { session; checkpoint; effects } ->
         (match Bot_store.save bot.store session.key checkpoint with
         | () -> List.iter (execute session) effects
@@ -408,7 +501,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
               in
               if valid () && slot.last_progress <> Some update then (
                 slot.last_progress <- Some update;
-                let expected = Some slot.input in
+                let expected = slot.input in
                 enqueue_progress root (fun () ->
                   publish_progress bot config ~bot_page ~root ~valid ~expected
                     ~clear:false update.content))
@@ -424,6 +517,10 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
                   agent_run.completed
             in
             completed >>= fun outcome ->
+            let outcome = match slot.input.origin, outcome with
+              | Scheduled _, Ok (applied, None, _) -> Error (applied, "Missing scheduled conclusion")
+              | _ -> outcome
+            in
             match outcome with
             | Ok (applied, reply, memory) ->
                 let result =
@@ -434,7 +531,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
                 Cli_effect.pure ()
             | Error (applied, reason) when current () ->
                 warn bot (root ^ " " ^ reason ^ ". Edit the block to retry.");
-                release_tasks bot config bot_page ~root >>= fun () ->
+                release_tasks bot config bot_page ~root slot.input.origin >>= fun () ->
                 finish (Session.Failed (run, applied));
                 Cli_effect.pure ()
             | Error _ -> Cli_effect.pure ()
@@ -460,7 +557,8 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
         (fun _ -> Cli_effect.pure ())
   in
   let finished, resolver = Cli_effect.wait () in
-  let observe roots =
+  let observe (roots, due) =
+    next_scan := due;
     incr sequence;
     send (Manager.Journal_observed { sequence = !sequence; roots })
   in
@@ -472,7 +570,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
        next_scan := now +. 5_000.;
        Cli_effect.map
          (function None -> dirty := true | Some roots -> observe roots)
-         (journal_observation bot config ~bot_page))
+         (observation bot config ~bot_page))
      else Cli_effect.pure ())
     >>= fun () -> Cli_effect.sleep 250.
   in
@@ -509,7 +607,8 @@ let listen cli_config bot =
        | Error error -> Cli_effect.pure (Error error)
        | Ok config ->
            Bot_graph.register_page config bot.repo bot.name >>= fun bot_page ->
-           Bot_graph.ensure_memory_page config bot.repo ~bot_page >>= fun () ->
+           Bot_graph.ensure_child_page config bot.repo ~bot_page "memory" >>= fun () ->
+           Bot_graph.ensure_child_page config bot.repo ~bot_page "schedule" >>= fun () ->
            connected := true;
            first_observation bot config ~bot_page >>= fun roots ->
            let baseline =
@@ -517,7 +616,8 @@ let listen cli_config bot =
              | Some (uuid, baseline) when uuid = bot_page.uuid -> baseline
              | _ ->
                  let baseline = List.filter (fun (entry : Manager.observation) ->
-                   Bot_task_input.requests ~root:entry.root entry.input.human_blocks = []) roots in
+                   entry.input.origin = Journal
+                   && Bot_task_input.requests ~root:entry.root entry.input.human_blocks = []) (fst roots) in
                  startup := Some (bot_page.uuid, baseline);
                  warn bot ("Listening for [[" ^ bot.name ^ "]] in today's Journal.");
                  baseline

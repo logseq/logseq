@@ -143,50 +143,77 @@ let children ?(bot_pages = Bot_ids.empty) config repo root =
   in
   Cli_effect.pure (tree root.id)
 
+let journal_day time =
+  let year, month, day = Time.local_date time in
+  (year * 10_000) + (month * 100) + day
+
+let journal_page config repo day =
+  lookup_page config repo ":block/journal-day" (Edn_util.int day)
+
+let ensure_journal config repo day =
+  journal_page config repo day >>= function
+  | Some page -> Cli_effect.pure page
+  | None ->
+      let title = Printf.sprintf "%04d-%02d-%02d" (day / 10000) (day / 100 mod 100) (day mod 100) in
+      Add.create_page config repo title (Add.generate_uuid ()) >>= fun _ ->
+      journal_page config repo day >>= function
+      | Some page -> Cli_effect.pure page
+      | None -> failwith ("Could not create Journal page for " ^ title)
+
+let creator_key = "logseq.property/created-by-ref"
+
+let authored_by (bot_page : page) node =
+  Option.bind (Edn_util.get node.raw creator_key)
+    (fun value -> Edn_util.get_int64 value "db/id") = Some bot_page.id
+
 let journal config repo ~(bot_page : page) =
-  let year, month, day = Time.local_date (Time.now ()) in
-  let date = (year * 10_000) + (month * 100) + day in
-  lookup_page config repo ":block/journal-day" (Edn_util.int date) >>= function
+  journal_page config repo (journal_day (Time.now ())) >>= function
   | None -> Cli_effect.pure []
   | Some today ->
       bot_page_ids config repo >>= fun bot_pages ->
       let bot_pages = Bot_ids.add bot_page.id bot_pages in
       Cli_effect.map
         (List.filter (fun node ->
-             not node.bot_authored
-             && Option.is_none (Edn_util.get node.raw "logseq.property.node/display-type")
-             && Option.exists
+             Option.is_none (Edn_util.get node.raw "logseq.property.node/display-type")
+             && (if node.bot_authored then authored_by bot_page node else Option.exists
                (fun refs ->
                  List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some bot_page.uuid)
                    (values refs))
-               (Edn_util.get node.raw "block/refs")))
+               (Edn_util.get node.raw "block/refs"))))
         (children ~bot_pages config repo today)
 
 let revision config repo =
   query config repo "[:find ?rev . :in $ :where [(get $ :max-tx) ?rev]]" []
   |> Cli_effect.map (fun result -> Option.get (Edn_util.as_int64 result))
 
-let create_memory_page_op ~(bot_page : page) uuid =
+let create_child_page_op ~(bot_page : page) name uuid =
   (* The namespace resolver accepts a UUID for the root, so a same-named
      tag or page cannot shadow the registered Bot page. *)
-  Add.create_page_op (bot_page.uuid ^ "/memory") uuid
+  Add.create_page_op (bot_page.uuid ^ "/" ^ name) uuid
 
-let memory_page config repo ~(bot_page : page) =
+let child_page config repo ~(bot_page : page) name =
   query config repo
-    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?bot :where
-      [?p :block/parent ?bot] [?p :block/name \"memory\"]
+    "[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?bot ?name :where
+      [?p :block/parent ?bot] [?p :block/name ?name]
       [?p :block/tags :logseq.class/Page]
       (not [?bot :logseq.property/deleted-at _])
       (not [?p :logseq.property/deleted-at _])]"
-    [ Edn_util.int64 bot_page.id ]
+    [ Edn_util.int64 bot_page.id; Edn_util.string name ]
   >>= fun result ->
   match values result with
   | [] -> Cli_effect.pure None
   | [ value ] -> Cli_effect.pure (Some (page value))
-  | _ -> failwith "More than one active memory page under the Bot page"
+  | _ -> failwith ("More than one active " ^ name ^ " page under the Bot page")
+
+let schedule config repo ~bot_page =
+  child_page config repo ~bot_page "schedule" >>= function
+  | None -> Cli_effect.pure []
+  | Some page ->
+      bot_page_ids config repo >>= fun bot_pages ->
+      children ~bot_pages:(Bot_ids.add bot_page.id bot_pages) config repo page
 
 let memory config repo ~bot_page =
-  memory_page config repo ~bot_page >>= function
+  child_page config repo ~bot_page "memory" >>= function
   | None -> Cli_effect.pure (None, [])
   | Some page ->
       Cli_effect.map (fun nodes -> (Some page, nodes)) (children config repo page)
@@ -194,6 +221,8 @@ let memory config repo ~bot_page =
 let status_key = "logseq.property/status"
 let todo = "logseq.property/status.todo"
 let doing = "logseq.property/status.doing"
+let completed = "logseq.property/status.done"
+let scheduled_key = "logseq.property/scheduled"
 let task = "logseq.class/Task"
 
 let status node =
@@ -247,6 +276,7 @@ let rec context ~include_references node =
                true
            | Some key ->
                String.starts_with ~prefix:"user.property/" key
+               || String.starts_with ~prefix:"logseq.property.repeat/" key
                || String.starts_with ~prefix:"logseq.property/" key
            | None -> false)
     |> List.sort (fun (a, _) (b, _) ->
@@ -263,7 +293,6 @@ let outline ?(include_references = false) nodes =
 let description = "logseq.property/description"
 let progress_title = "Bot progress"
 let progress_prefix = progress_title ^ ": "
-let creator_key = "logseq.property/created-by-ref"
 let title block = Edn_util.get_string block.raw "block/title"
 let is_plan_block block = block.bot_authored && title block = Some progress_title
 
@@ -385,10 +414,7 @@ let plan_step_title (step : Bot_session.plan_step) =
   mark ^ step.step_title
 
 let plan_progress_ops config repo ~(bot_page : page) node steps =
-  let own block =
-    Option.bind (Edn_util.get block.raw creator_key)
-      (fun value -> Edn_util.get_int64 value "db/id") = Some bot_page.id
-  in
+  let own = authored_by bot_page in
   let rec owned_tree block = own block && List.for_all owned_tree block.children in
   let step_titles = List.map plan_step_title steps in
   let step_blocks () =
@@ -524,7 +550,7 @@ let write_tasks config repo ops tx =
         (Vec.singleton (kw "additional-tx", Edn_util.vector tx)))
     |> Cli_effect.map ignore
 
-let task_transition node ~from ~into =
+let task_transition ?scheduled_ms node ~from ~into =
   let block = Edn_util.vector [ kw "block/uuid"; Edn_util.uuid node.uuid ] in
   let ident name = Edn_util.vector [ kw "db/ident"; kw name ] in
   let from = ident from in
@@ -534,18 +560,26 @@ let task_transition node ~from ~into =
   match into with
   | Some next ->
       let status = cas status_key from (ident next) in
-      if next = doing then
+      let guards = match scheduled_ms with
+        | None -> []
+        | Some ms ->
+            let ms = Edn_util.int64 ms in
+            let parent = Option.get (Edn_util.get node.raw "block/parent") in
+            let id = Edn_util.int64 (Option.get (Edn_util.get_int64 parent "db/id")) in
+            [ cas scheduled_key ms ms; cas "block/parent" id id ]
+      in
+      if next = doing || Option.is_some scheduled_ms then
         let title = Option.get (Edn_util.get node.raw "block/title") in
-        [ cas "block/title" title title; status ]
+        guards @ [ cas "block/title" title title; status ]
       else [ status ]
   | None ->
       let retract attr value = Edn_util.vector [ kw "db/retract"; block; kw attr; value ] in
       let status = [ cas status_key from from; retract status_key from ] in
       if has_task_tag node then status @ [ retract "block/tags" (ident task) ] else status
 
-let ensure_memory_page config repo ~bot_page =
-  memory_page config repo ~bot_page >>= function
+let ensure_child_page config repo ~bot_page name =
+  child_page config repo ~bot_page name >>= function
   | Some _ -> Cli_effect.pure ()
   | None ->
-      let op = create_memory_page_op ~bot_page (Add.generate_uuid ()) in
+      let op = create_child_page_op ~bot_page name (Add.generate_uuid ()) in
       write config repo (Vec.singleton op)
