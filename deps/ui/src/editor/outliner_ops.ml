@@ -1230,6 +1230,8 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true
       let opts =
         match opts with
         | Wire.Map kvs ->
+            let kvs = if List.mem_assoc (Wire.Keyword "gen-undo-ops?") kvs then kvs
+              else kw "gen-undo-ops?" (Wire.Bool true) :: kvs in
             let opts = Wire.Map (kvs @ [ kw "ui/perf-id" (perf_id ()) ]) in
             if capture_history then current_history_opts opts else opts
         | _ -> opts
@@ -2326,6 +2328,16 @@ let apply_history_result ?owner result =
       | Some owner -> require_refresh_success owner
       | None -> Js.Promise.resolve ()
 
+let finish_history ?owner ~through ~undo result =
+  check_loader_result result;
+  if Wire.get result "applied?" = Some (Wire.Bool false) then begin
+    Toast.error (if undo then I18n.t "editor/undo-error" else I18n.t "editor/redo-error");
+    Js.Promise.resolve ()
+  end else begin
+    S.clear_overrides ~through ();
+    apply_history_result ?owner result
+  end
+
 let undo ?owner () =
   let context = Runtime.model () in
   let owner = refresh_owner_for owner in
@@ -2337,10 +2349,8 @@ let undo ?owner () =
       if not (current ()) then Js.Promise.resolve () else
       let through = !autosave_revision in
       let* result = Runtime.invoke1 "thread-api/undo-redo-undo" (Wire.String repo) in
-      if not (current ()) then Js.Promise.resolve () else (
-      check_loader_result result;
-      S.clear_overrides ~through ();
-      apply_history_result ?owner result))
+      if not (current ()) then Js.Promise.resolve ()
+      else finish_history ?owner ~through ~undo:true result)
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("undo failed", e);
              Toast.error (I18n.t "editor/undo-error");
@@ -2358,10 +2368,8 @@ let redo ?owner () =
       if not (current ()) then Js.Promise.resolve () else
       let through = !autosave_revision in
       let* result = Runtime.invoke1 "thread-api/undo-redo-redo" (Wire.String repo) in
-      if not (current ()) then Js.Promise.resolve () else (
-      check_loader_result result;
-      S.clear_overrides ~through ();
-      apply_history_result ?owner result))
+      if not (current ()) then Js.Promise.resolve ()
+      else finish_history ?owner ~through ~undo:false result)
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("redo failed", e);
              Toast.error (I18n.t "editor/redo-error");

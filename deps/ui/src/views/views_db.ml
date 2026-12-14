@@ -543,7 +543,7 @@ let insert_object_block ~uuid ~page_uuid ~title ~tags ~props f =
                  ]
              ]
          ])
-      (W.Map [])
+      (W.Map [ W.Keyword "gen-undo-ops?", W.Bool true ])
   in
   f w; Js.Promise.resolve ())
   |> catch_write

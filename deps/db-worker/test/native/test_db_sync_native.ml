@@ -49,7 +49,8 @@ let () = Unix.putenv "LOGSEQ_WORKER_DB_DIR" (Filename.get_temp_dir_name ())
 let local_tx_meta : Wire.t =
   Wire.Map
     [ Wire.Keyword "client-id", Wire.String "test-client"
-    ; Wire.Keyword "local-tx?", Wire.Bool true ]
+    ; Wire.Keyword "local-tx?", Wire.Bool true
+    ; Wire.Keyword "gen-undo-ops?", Wire.Bool true ]
 
 (* ---------- effect helpers ---------- *)
 
@@ -5056,7 +5057,7 @@ let test_apply_history_action_inline_semantic_op_rejects_numeric_ref_ids () =
           check "not applied" (Wire.get "applied?" r = Some (Wire.Bool false));
           check "reason"
             (Wire.get "reason" r
-             = Some (kw "invalid-history-action-ops"))))
+             = Some (kw "history-conflict"))))
 
 (* cljs apply-history-action-redo-invalid-insert-conflict-skips-fail-fast-test *)
 let test_apply_history_action_redo_invalid_insert_conflict_skips_fail_fast ()
@@ -5389,7 +5390,7 @@ let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ()
                           ; wire_map [] ] ] ]
                 tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id true [] in
-          check "applied" (Wire.get "applied?" r = Some (Wire.Bool true));
+          check "no phantom compensation" (Wire.get "applied?" r = Some (Wire.Bool false));
           check "child exists"
             (ent_by_block_uuid (Datascript.db conn)
                (wire_uuid_str child_uuid)
@@ -7082,7 +7083,10 @@ let test_apply_history_action_redo_replays_insert_save_delete_sequence () =
                            ; "block/title", Wire.String "published" ]
                        ; wire_map [] ] ] ]
                local_tx_meta);
-          delete_blocks conn [ inserted ];
+          ignore (apply_ops conn
+              [Wire.Array [kw "delete-blocks";
+                Wire.Array [Wire.Array [entity_block_uuid inserted]; wire_map []]]]
+              local_tx_meta);
           let pending = Sync_apply.pending_txs test_repo () in
           let find_op op =
             List.find_opt
@@ -8905,6 +8909,16 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_fir
             if outcome = Committed_then_deleted then None else Some "Later remote title" in
           Alcotest.(check (option string)) "the projection catches up with the remote edit"
             remote_title (title display edited_uuid);
+          if outcome = Not_committed then begin
+            await_unit (Sync_apply.flush_pending test_repo reopened);
+            check "the conflicting uncommitted batch is not resent" (!resumed = []);
+            check "the peer title remains authoritative and the copy stays local"
+              (title server edited_uuid = remote_title && title server copied_uuid = None);
+            check "the full batch remains available for recovery"
+              (match Sync_client_op.get_unconfirmed_local_txs test_repo with
+               | [saved] -> saved.tx_id = pending.tx_id && Sync_apply.tx_items_of saved.tx = outbox_items
+               | _ -> false)
+          end else
           begin
             await_unit (Sync_apply.flush_pending test_repo reopened);
             let entry =
@@ -8912,10 +8926,8 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_fir
               | [ message ] -> payload_tx_entry message
               | _ -> Alcotest.fail "the rebased paste must remain uploadable" in
             ack_journal reopened (t + 2) (t + 3) [ journal_uploaded_entry server (t + 3) entry ];
-            let expected_title =
-              if outcome = Not_committed then Some "Local title" else remote_title in
-            Alcotest.(check (option string)) "the rebased tail saves the title only if it never committed"
-              expected_title (title server edited_uuid);
+            Alcotest.(check (option string)) "the rebased tail preserves the later title"
+              remote_title (title server edited_uuid);
             Alcotest.(check (option string)) "the paste survives the deleted destination"
               (Some "Pasted content") (title server copied_uuid);
             let pasted = Option.get (ent_by_block_uuid (Conn.db server) copied_uuid) in
@@ -12291,14 +12303,16 @@ let test_rebase_saves_remote_title_and_name_conflicts () =
                              (block_uuid_lookup (Wire.Uuid page_uuid))
                              "block/title" (Wire.String "remote page") ] ) ] ]);
           let db = Datascript.db conn in
-          check "local block kept"
+          check "the conflicting local batch remains recoverable"
+            (Sync_client_op.get_failed_local_tx_count test_repo = 1);
+          check "remote block kept"
             (Ldb.value (Option.get (ent_by_block_uuid db block_uuid))
                "block/title"
-             = Some (String "local block"));
-          check "local page kept"
+             = Some (String "remote block"));
+          check "remote page kept"
             (Ldb.value (Option.get (ent_by_block_uuid db page_uuid))
                "block/title"
-             = Some (String "local page"));
+             = Some (String "remote page"));
           let rows =
             sync_conflict_rows ops block_uuid
             @ sync_conflict_rows ops page_uuid
@@ -18732,6 +18746,192 @@ let test_expired_recycled_page_is_not_reopened_by_name () =
                     (ent_block_uuid nested <> nested_uuid
                      && Option.map ent_block_uuid (Ldb.ref_ent nested "block/parent") = Some new_uuid)))))
 
+let test_template_history change () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let root, _, _, _, target, _, conn, ops = setup_rebase_apply_template_repro_state () in
+      let lookup id = block_uuid_lookup (Wire.Uuid id) in
+      let title id = Option.bind (ent_by_block_uuid (Conn.db conn) id)
+          (fun e -> Ldb.string_value e "block/title") in
+      with_datascript_conns conn (Some ops) (fun () ->
+          with_apply_history_action (fun () ->
+              (* Slash command: save the editor buffer, then expand the template. *)
+              let steps =
+                [ save_block_op (wire_map ["block/uuid", Wire.Uuid target; "block/title", Wire.String ""]) Wire.Nil
+                ; Outliner_op_construct.op_entry "apply-template"
+                    [ Wire.Uuid root; Wire.Uuid target; wire_map ["replace-empty-target?", Wire.Bool true] ] ] in
+              let opts = wire_map ["outliner-op", kw "apply-template"] in
+              let opts = if change = `Background then opts
+                else Cljs_map.assoc opts "gen-undo-ops?" (Wire.Bool true) in
+              ignore (apply_ops conn steps opts);
+              let copy name = ent_block_uuid (Option.get (select_offline_inserted conn root name)) in
+              let nested = Option.get (ent_by_block_uuid (Conn.db conn) target)
+                |> Ldb.get_children |> List.hd |> ent_block_uuid in
+              let sibling = copy "3" in
+              check "generated child is nested under the reused target" (title nested = Some "2");
+              check "command reuses the empty target" (title target = Some "1");
+              check "one manual command, no automatic entry"
+                (List.length (Undo_redo.referenced_history_tx_ids test_repo) =
+                   (if change = `Background then 0 else 1));
+              ignore (Sync_client_op.clear_pending_txs test_repo);
+              let peer_uuid = fresh_uuid () in
+              let peer items = await_unit (Sync_replay.apply_remote_tx test_repo (mk_client ()) items) in
+              (match change with
+               | `Background | `Roundtrip -> ()
+               | `Edited -> peer [db_add (lookup nested) "block/title" (Wire.String "peer")]
+               | `Moved -> peer [db_add (lookup nested) "block/parent" (lookup sibling)]
+               | `Child ->
+                   let page = Option.get (Ldb.ref_ent (Option.get (ent_by_block_uuid (Conn.db conn) nested)) "block/page") in
+                   let e = Wire.String peer_uuid in
+                   peer [db_add e "block/uuid" (Wire.Uuid peer_uuid);
+                         db_add e "block/title" (Wire.String "peer child");
+                         db_add e "block/parent" (lookup nested);
+                         db_add e "block/page" (lookup (ent_block_uuid page));
+                         db_add e "block/order" (Wire.String "a0");
+                         db_add e "block/created-at" (Wire.Int 1);
+                         db_add e "block/updated-at" (Wire.Int 1)]
+               | `Stale_redo | `Source_changed -> ());
+              let result = Undo_redo.undo test_repo in
+              match change with
+              | `Background ->
+                  check "automation is not user history" (result = Undo_redo.empty_stack_result ~undo:true);
+                  check "the generated subtree stays intact" (title nested = Some "2")
+              | `Roundtrip | `Stale_redo | `Source_changed ->
+                  check "undo removes the generated tree together"
+                    (title nested = None && title sibling = None && title target = Some "");
+                  ignore (Sync_client_op.clear_pending_txs test_repo);
+                  if change = `Source_changed then
+                    peer [db_add (lookup root) "block/title" (Wire.String "new template")];
+                  if change = `Stale_redo then
+                    peer [db_add (lookup target) "block/title" (Wire.String "peer")];
+                  let redo = Undo_redo.redo test_repo in
+                  if change = `Stale_redo then
+                    check "no partial regeneration after the target changed"
+                      (Wire.get "applied?" redo = Some (Wire.Bool false) && title target = Some "peer"
+                       && title nested = None && title sibling = None)
+                  else check "redo restores the same identities"
+                      (title target = Some "1" && title nested = Some "2" && title sibling = Some "3")
+              | `Edited | `Moved | `Child ->
+                  check "peer change stops the entire command"
+                    (Wire.get "reason" result = Some (kw "history-conflict")
+                     && title sibling = Some "3" && title target = Some "1");
+                  check "nested write survives" (title nested = Some (if change = `Edited then "peer" else "2"));
+                  if change = `Child then check "peer child survives" (title peer_uuid = Some "peer child");
+                  if change = `Moved then check "peer placement survives"
+                    (Option.map ent_block_uuid
+                       (Ldb.ref_ent (Option.get (ent_by_block_uuid (Conn.db conn) nested)) "block/parent")
+                     = Some sibling))))
+
+let test_pending_history_boundary boundary () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, ops, _, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      with_datascript_conns source (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          ignore (apply_ops display [save_block_op (wire_map
+              ["block/uuid", Wire.Uuid uuid; "block/title", Wire.String "edit"]) Wire.Nil]
+              (local_tx_meta_with_outliner_op "save-block"));
+          let edit = List.hd (Sync_apply.pending_txs test_repo ()) in
+          let cap = !Sync_apply.max_upload_request_datoms in
+          let result = Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap)
+              (fun () ->
+                 if boundary = `Oversize then Sync_apply.max_upload_request_datoms := 1;
+                 Sync_replay.apply_history_action test_repo edit.tx_id true []) in
+          if boundary = `Oversize then begin
+            check "do not split a history action" (Wire.get "reason" result = Some (kw "history-conflict"));
+            check "original edit remains queued" (Sync_apply.pending_txs test_repo () = [edit])
+          end else begin
+            check "undo committed" (Wire.get "applied?" result = Some (Wire.Bool true));
+            let pair = Sync_apply.pending_txs test_repo () in
+            check "both edit and compensation are pending" (List.length pair = 2);
+            (match boundary with
+             | `Reject ->
+                 check "rejection retires the complete group"
+                   (Sync_apply.mark_failed_txs test_repo [edit.tx_id] = 2)
+             | `Repair ->
+                 let graph_id = fresh_uuid () in
+                 Sync_client_op.set_meta ops "graph-uuid" graph_id;
+                 Sync_client_op.install_snapshot_checkpoint test_repo ~graph_id ~generation:(fresh_uuid ())
+                   ~t:1 ~verified_checksum:None ~repair_receipts:(Some [edit.tx_id, 1])
+             | `Oversize -> assert false);
+            ignore (Sync_client_op.cleanup_finished_history_ops test_repo []);
+            check "nothing stale can be sent" (Sync_apply.pending_txs test_repo () = []);
+            List.iter (fun (row : Sync_client_op.local_tx_entry) ->
+                check "retained but never replayed"
+                  (Sync_client_op.history_blocked test_repo row.tx_id &&
+                   Sync_client_op.get_local_tx_entry test_repo row.tx_id = Some row)) pair
+          end))
+
+let test_history_interrupted_receipt fault () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, _, child, other, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child and second = ent_block_uuid other in
+      let lookup id = block_uuid_lookup (Wire.Uuid id) in
+      let journal id t items =
+        wire_map ["t", Wire.Int t; "tx-id", Wire.String id;
+                  "tx", Wire.String (Transit_codec.to_string (Wire.Array items))] in
+      let deliver t rows =
+        let client = mk_client () in
+        pull_journal client t rows;
+        await_task !(client.send_queue) in
+      let target graph ops = match fault with Graph_checkpoint -> graph | _ -> ops in
+      with_journal_files (fun with_dbs ->
+          let trace = ref None in
+          with_dbs (fun sql ops ->
+              let confirmed = persist_journal_test_graph sql source in
+              with_datascript_conns confirmed (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let save id value = save_block_op (wire_map
+                      ["block/uuid", Wire.Uuid id; "block/title", Wire.String value]) Wire.Nil in
+                  ignore (apply_ops display [save uuid "first"; save second "second"]
+                    (local_tx_meta_with_outliner_op "apply-outliner-ops"));
+                  let edit = List.hd (Sync_apply.pending_txs test_repo ()) in
+                  deliver 1 [journal edit.tx_id 1 (Sync_apply.tx_items_of edit.tx)];
+                  check "original batch acknowledged" (Sync_apply.pending_txs test_repo () = []);
+                  let result = Sync_replay.apply_history_action test_repo edit.tx_id true [] in
+                  check "undo is pending" (Wire.get "applied?" result = Some (Wire.Bool true));
+                  let undo = List.hd (Sync_apply.pending_txs test_repo ()) in
+                  let items = Sync_apply.tx_items_of undo.tx |> List.filter (fun item ->
+                      Sync_apply.tx_item_entity item = lookup uuid) in
+                  check "prefix is smaller than the batch"
+                    (items <> [] && List.length items < List.length (Sync_apply.tx_items_of undo.tx));
+                  let fragment = Sync_client_op.register_upload_fragment test_repo
+                      ~parent_id:undo.tx_id ~sent_after:1 items in
+                  let rows = [journal fragment 2 items;
+                              journal (fresh_uuid ()) 3 [db_add (lookup second) "block/title" (Wire.String "peer")]] in
+                  let trigger = match fault with
+                    | Graph_checkpoint -> "insert on sync_journal_checkpoint when new.t > 1"
+                    | Outbox -> "update on client_ops when old.pending = 1 and new.pending = 0"
+                    | Processed_cursor -> "update on sync_meta when new.key = 'local-tx'" in
+                  Sqlite.exec (target sql ops) ~bind:[||]
+                    ~sql:("create trigger interrupt_history before " ^ trigger
+                          ^ " begin select raise(abort, 'interrupt history'); end");
+                  deliver 3 rows;
+                  check "the cursor cannot skip a failed commit"
+                    (Sync_client_op.get_local_tx test_repo = Some 1);
+                  trace := Some (rows, [edit; undo], fragment)));
+          let rows, saved, fragment = Option.get !trace in
+          with_dbs (fun sql ops ->
+              Sqlite.exec (target sql ops) ~bind:[||] ~sql:"drop trigger interrupt_history";
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  deliver 3 rows;
+                  check "cursor caught up after restart" (Sync_client_op.get_local_tx test_repo = Some 3);
+                  check "no conflicting suffix remains uploadable" (Sync_apply.pending_tx_rows test_repo () = []);
+                  check "peer value survives restart"
+                    (Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db conn) second)) "block/title" = Some "peer");
+                  ignore (Sync_client_op.cleanup_finished_history_ops test_repo []);
+                  List.iter (fun (e : Sync_client_op.local_tx_entry) ->
+                      check "recover the full action" (Sync_client_op.get_local_tx_entry test_repo e.tx_id = Some e
+                        && Sync_client_op.history_blocked test_repo e.tx_id)) saved;
+                  check "accepted fragment is distinguishable from the unsent tail"
+                    (Sqlite.query ops ~bind:[|Sqlite.Text fragment|]
+                       ~sql:"select 1 from history_receipts where id = ? and confirmed_at = 2" <> [])))))
+
 let test_reopen_journal_at_commit_boundary fault () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -19611,6 +19811,19 @@ let () =
             (test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted:true)
         ; Alcotest.test_case "lost-ack-keeps-later-remote-edit" `Quick
             test_lost_ack_journal_confirms_before_pending_overlay
+        ; Alcotest.test_case "template-history-Background" `Quick (test_template_history `Background)
+        ; Alcotest.test_case "template-history-Roundtrip" `Quick (test_template_history `Roundtrip)
+        ; Alcotest.test_case "template-history-Edited" `Quick (test_template_history `Edited)
+        ; Alcotest.test_case "template-history-Moved" `Quick (test_template_history `Moved)
+        ; Alcotest.test_case "template-history-Child" `Quick (test_template_history `Child)
+        ; Alcotest.test_case "template-history-Stale_redo" `Quick (test_template_history `Stale_redo)
+        ; Alcotest.test_case "history-restart-Graph_checkpoint" `Quick (test_history_interrupted_receipt Graph_checkpoint)
+        ; Alcotest.test_case "history-restart-Outbox" `Quick (test_history_interrupted_receipt Outbox)
+        ; Alcotest.test_case "history-restart-Processed_cursor" `Quick (test_history_interrupted_receipt Processed_cursor)
+        ; Alcotest.test_case "template-redo-uses-original-copy" `Quick (test_template_history `Source_changed)
+        ; Alcotest.test_case "history-rejected-group" `Quick (test_pending_history_boundary `Reject)
+        ; Alcotest.test_case "history-repaired-snapshot" `Quick (test_pending_history_boundary `Repair)
+        ; Alcotest.test_case "history-oversized" `Quick (test_pending_history_boundary `Oversize)
         ; Alcotest.test_case "restart-before-graph-checkpoint" `Quick
             (test_reopen_journal_at_commit_boundary Graph_checkpoint)
         ; Alcotest.test_case "restart-before-outbox-retirement" `Quick
@@ -19694,7 +19907,7 @@ let () =
             (test_title_conflicts_follow_the_latest_foreign_value ~paged:true)
         ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Committed_then_edited)
-        ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick
+        ; Alcotest.test_case "fragment-rebase-retains-conflicting-uncommitted-batch" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Not_committed)
         ; Alcotest.test_case "fragment-rebase-survives-deletion-of-saved-block" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Committed_then_deleted)

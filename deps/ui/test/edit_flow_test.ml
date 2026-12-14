@@ -1179,6 +1179,19 @@ let test_undo_redo_resync (h : host) =
   eqs "redo forces buffer resync" "redone-title" (editing_now ()).S.buffer;
   check "redo op reached worker"
     (List.mem "thread-api/undo-redo-redo" !calls);
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn=(fun name args ->
+      match name with
+      | "thread-api/undo-redo-undo" | "thread-api/undo-redo-redo" ->
+          Js.Promise.resolve (W.Map [W.kw "applied?", W.Bool false;
+                                      W.kw "reason", W.kw "history-conflict"])
+      | _ -> worker.invoke_fn name args)};
+  set_editing ~uuid:"b1" ~buffer:"keep draft" ~caret:10 ~base:"orig";
+  let* () = Ops.undo () in
+  eqs "blocked undo preserves the buffer" "keep draft" (editing_now ()).S.buffer;
+  let* () = Ops.redo () in
+  eqs "blocked redo preserves the buffer" "keep draft" (editing_now ()).S.buffer;
+  Runtime.worker := Some worker;
   reset_editor ();
   Js.Promise.resolve ()
 

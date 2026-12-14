@@ -280,7 +280,7 @@ and apply_history_action_ repo ~undo (op : undo_op) (tx_meta : (Wire.t * Wire.t)
          in
          if result_applied worker_result then
            let op' =
-             if undo then op
+             if undo && get_wire_bool "invert-committed?" worker_result <> Some true then op
              else
                match result_history_tx_id worker_result with
                | Some htx -> rebind_op_db_sync_tx_id op htx
@@ -318,6 +318,10 @@ and apply_history_action_ repo ~undo (op : undo_op) (tx_meta : (Wire.t * Wire.t)
                   @ match block_content with
                   | Some c -> [ (Wire.keyword "block-content", Wire.String c) ]
                   | None -> []))
+         else if result_reason worker_result = Some "history-conflict" then
+           Wire.Map [ Wire.keyword "undo?", Wire.Bool undo
+                    ; Wire.keyword "applied?", Wire.Bool false
+                    ; Wire.keyword "reason", Wire.keyword "history-conflict" ]
          else if skippable_worker_result ~undo worker_result then
            undo_redo_aux repo ~undo
          else begin
@@ -388,6 +392,17 @@ let get_debug_state repo : Wire.t =
           ~default:Wire.Nil )
     ]
 
+(* Locality alone includes SDK calls, migration and automatic jobs. *)
+let user_action get =
+  get "local-tx?" = Some (Wire.Bool true)
+  && get "gen-undo-ops?" = Some (Wire.Bool true)
+  && get "create-today-journal?" <> Some (Wire.Bool true)
+  && get "source-outliner-op" <> Some (Wire.Keyword "create-view")
+  && (match get "outliner-op" with
+      | Some (Wire.Keyword ("fix" | "db-migrate" | "batch-import-edn")) -> false
+      | Some (Wire.Keyword _) -> true
+      | _ -> get "db-sync/history-op" = Some (Wire.Keyword "apply-outliner-ops"))
+
 (* gen-undo-ops! — called from the transact path when it's ported. *)
 let gen_undo_ops repo ~(tx_data : datom list) ~(tx_meta : (string * Wire.t) list)
     ~(db_before : db) ~(db_after : db) ~(tx_id : string)
@@ -396,42 +411,18 @@ let gen_undo_ops repo ~(tx_data : datom list) ~(tx_meta : (string * Wire.t) list
   (match !apply_history_action with
    | None -> apply_history_action := Some apply_history
    | Some _ -> ());
-  let tx_meta_bool k =
-    match List.assoc_opt k tx_meta with
-    | Some (Wire.Bool b) -> Some b
-    | Some Wire.Nil -> Some false
-    | Some _ -> Some true
-    | None -> None
-  in
-  let outliner_op =
-    match List.assoc_opt "outliner-op" tx_meta with
-    | Some Wire.Nil | None -> None
-    | Some v -> Some v
-  in
-  let local_tx = tx_meta_bool "local-tx?" = Some true in
-  let gen_undo = tx_meta_bool "gen-undo-ops?" <> Some false in
-  let create_today = tx_meta_bool "create-today-journal?" = Some true in
-  let source_outliner_op =
-    match List.assoc_opt "source-outliner-op" tx_meta with
-    | Some (Wire.Keyword k) -> Some k
-    | _ -> None
-  in
-  let pending_ops =
-    !history_action_ops_provider repo tx_id
-  in
-  let forward_ops =
-    Option.bind pending_ops
-      (List.assoc_opt "db-sync/forward-outliner-ops")
-  in
-  let inverse_ops =
-    Option.bind pending_ops
-      (List.assoc_opt "db-sync/inverse-outliner-ops")
-  in
-  if
-    local_tx && Option.is_some outliner_op && gen_undo
-    && not create_today
-    && source_outliner_op <> Some "create-view"
-  then begin
+  if user_action (fun key -> List.assoc_opt key tx_meta) then begin
+    let pending_ops =
+      !history_action_ops_provider repo tx_id
+    in
+    let forward_ops =
+      Option.bind pending_ops
+        (List.assoc_opt "db-sync/forward-outliner-ops")
+    in
+    let inverse_ops =
+      Option.bind pending_ops
+        (List.assoc_opt "db-sync/inverse-outliner-ops")
+    in
     let all_ids =
       List.sort_uniq compare (List.map (fun (d : datom) -> d.e) tx_data)
     in

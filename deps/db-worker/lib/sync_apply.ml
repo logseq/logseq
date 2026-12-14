@@ -2391,6 +2391,67 @@ let normalized_local_tx_data (tx_report : tx_report) =
   in
   normalized, reversed_datoms
 
+(* History uses stable identities even when a replay allocates different
+   local eids. A field edit reads its subject's lifetime and its schema.
+   Creation/deletion also reads all uses of that object, since the inverse
+   can remove a subtree. Placement is one field across all three attributes. *)
+type history_scope = Watch | Incoming | Upload of string option
+
+let history_keys db scope items =
+  let local = scope <> Incoming in
+  let watch = scope = Watch in
+  let relocatable = match scope with
+    | Upload (Some ("apply-template" | "insert-blocks" | "paste" | "toggle-reaction")) -> true
+    | _ -> false in
+  let temp_id_uuid = tx_temp_id_uuid items in
+  let keys = Hashtbl.create 16 in
+  let add kind id = Hashtbl.replace keys (kind ^ id) () in
+  let schema ident =
+    let known = Hashtbl.mem keys ("schema:" ^ ident) in
+    add "schema:" ident;
+    if local && not known then
+      Option.iter (fun (d : datom) ->
+          Option.iter (add "object:") (Db_sync_order.block_uuid_of db d.e))
+        (find_datom db Avet ~a:"db/ident" ~v:(Keyword ident) ())
+  in
+  let visit item =
+    let attr = tx_item_attr item in
+    let subject = tx_item_entity item in
+    let reference = if local then add "alive:" else add "object:" in
+    if watch || not local then begin
+      List.iter reference (tx_item_ref_block_uuids item);
+      List.iter reference (tx_item_ref_value_uuids db item)
+    end;
+    (match subject with
+     | Wire.Keyword ident -> schema ident
+     | _ -> ());
+    (match attr, item_nth item 3 with
+     | Wire.Keyword "db/ident", Wire.Keyword ident ->
+         schema ident;
+         if local then add "uses:" ident
+     | Wire.Keyword a, _ ->
+         if local then schema a else add "uses:" a
+     | _ -> ());
+    match tx_item_entity_block_uuid ~temp_id_uuid db item with
+    | None -> ()
+    | Some id ->
+        if not relocatable && attr <> Wire.keyword "block/updated-at" then reference id;
+        match attr with
+        | Wire.Keyword ("block/uuid" | "logseq.property/deleted-at") | Wire.Nil ->
+            if not local then add "alive:" id
+            else if watch || (not relocatable && not (tx_item_add item && attr = Wire.keyword "block/uuid")) then
+              add "object:" id
+        | Wire.Keyword ("block/updated-at" | "block/updated-by") -> ()
+        | Wire.Keyword a ->
+            let field = match a with
+              | "block/order" | "block/parent" | "block/page" -> "placement"
+              | _ -> a in
+            add ("field:" ^ id ^ ":") field
+        | _ -> ()
+  in
+  List.iter visit items;
+  Hashtbl.fold (fun key () acc -> key :: acc) keys []
+
 let rec enqueue_local_tx_aux ~after_commit repo (tx_report : tx_report) : string option =
   let normalized, reversed_datoms = normalized_local_tx_data tx_report in
   match normalized with
@@ -2448,6 +2509,16 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
         ~normalized_tx_data:(Wire.Array normalized)
         ~reversed_tx_data:(Wire.Array reversed) ()
     in
+    let source = match List.assoc_opt "db-sync/source-tx-id" tx_meta with
+      | Some (Uuid id) -> Some id
+      | _ -> None in
+    let user_action = Undo_redo.user_action (fun key ->
+        Option.map Ds_wire.transit_of_value (List.assoc_opt key tx_meta)) in
+    if source = None && not user_action then
+      Sync_client_op.invalidate_local_history repo (history_keys tx_report.db_before Incoming normalized);
+    if Option.is_some source || user_action then
+      Sync_client_op.record_history repo ~tx_id ~source
+        (history_keys tx_report.db_before Watch (List.rev_append normalized reversed));
     after_commit (fun () ->
         (match !Sync_deps.gen_undo_ops with
          | Some f -> f repo tx_report tx_id

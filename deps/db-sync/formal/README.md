@@ -30,10 +30,10 @@ Model checks with `veil.violationIsError false` reproduce failures in earlier pr
 
 ### Cases excluded from automatic undo and redo
 
-The proposed first version stops at a conflict. Preserve the affected
-content, its dependencies and the reason for recovery. Do not skip forward
-to a different action on the same keystroke. The same rules apply to a
-queued compensation after reconnect.
+A detected dependency conflict stops the command without pushing an opposite
+action. The next keystroke can address an older entry. A pending compensation
+can also become unsafe after reconnect. The table describes the safety boundary.
+The verification section lists which cases have executable checks.
 
 | Intervening event | Pause | Still eligible |
 | --- | --- | --- |
@@ -49,8 +49,7 @@ queued compensation after reconnect.
 A newer server cursor alone does not invalidate redo. Suppose Alice undoes
 a title edit. If Bob moves the block, redo can resolve its UUID and restore
 only the title. If Bob edits that title, the old redo must stop. Check both
-when executing redo and when uploading a redo performed offline. Rebuild
-the opposite from the actual committed report and retain the original
+when executing redo and when uploading a redo performed offline. For plain titles, invert the committed report and retain the original
 dependency baseline across retries.
 
 ### Reproduction
@@ -62,101 +61,79 @@ A second example starts with a shared title. Alice edits it, Bob replaces it
 and Alice undoes her edit. All three replicas return to the original title.
 Convergence alone misses both failures.
 
-The worker changes are confined to test fixtures. Run the standalone proof and all three
-Veil instances using the toolchains above. Run the native experiments from
-`deps/db-worker` with the worker's OCaml dependencies installed.
+The study revision `cb7a7c4006` includes the experimental switches and
+negative controls. Plain datom inversion passed 56 of 63 local cases. The
+exceptions involved recycling, template identities and property schema.
+The original worker passed 16 of 38 preservation schedules and the guarded
+prototype passed 38. The current tests use the production worker directly.
+
+### Worker behavior
+
+* The [editor](../../ui/src/editor/outliner_ops.ml) marks user commands
+  explicitly. [History](../../db-worker/lib/undo_redo.ml) requires both
+  locality and this opt-in. Unmarked SDK calls, initialization, automatic
+  journal creation and sync repairs do not consume undo or clear redo.
+  Their overlapping writes still invalidate older actions. A manual template
+  command includes the saved buffer and all generated blocks in one entry.
+  Redo uses the saved copy even if the template text subsequently changes.
+* [Operation policy](../../db-worker/lib/outliner_op.ml) distinguishes
+  semantic commands, data changes and disabled actions. New unclassified
+  steps block the whole action. Property names are data. They do not need
+  registration. A mixed property batch uses the complete transaction.
+* [Replay](../../db-worker/lib/sync_replay.ml) checks every title in a plain
+  edit against one live snapshot before committing. It ignores old timestamps.
+  Rich edits retain the worker's semantic operations and temporary connection.
+  A missing durable record cannot be replaced by a stale inline copy.
+  An action above the upload datom cap on a split graph is refused.
+* [Dependencies](../../db-worker/lib/sync_apply.ml) use UUIDs, fields,
+  placement, lifetime, references and property identifiers. A definition
+  can be recreated with the same UUID. Invalidation persists across a write
+  followed by a restoration, even when the current value looks unchanged.
+  Acknowledged parent and fragment IDs distinguish own echoes from peer
+  writes. Recovered journal rows participate before the processed cursor moves.
+* [Client storage](../../db-worker/lib/sync_client_op.ml) links a transaction
+  and its compensations by `history_id`. Inspect `client_ops` rows with
+  `history_blocked = 1` for the normalized, original (if rebased) and reverse
+  data. An unsafe pending group leaves the upload queue with `failed = 1`.
+  Confirmed fragments are retained in `history_receipts`. Ordinary cleanup
+  preserves blocked rows. A repair snapshot lacks intervening writes and
+  therefore blocks prior settled history and unconfirmed compensations.
+  Pre-upgrade pending compensations without a dependency set are also retained
+  for manual recovery.
+
+### Running the checks
+
+Run the Lean and Veil commands above. From `deps/db-worker` run
 
 ```sh
-opam exec -- dune build test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
+opam exec -- dune build test/native/test_db_native.exe test/native/test_db_sync_native.exe test/native/test_db_sync_sim_native.exe
 native=_build/default/test/native
 "$native/test_db_native.exe" test '^undo-redo$'
-"$native/test_db_sync_sim_native.exe" test history-study
-
-# Negative controls. Both commands intentionally report failing assertions.
-LOGSEQ_HISTORY_LOCAL_DATOMS=1 "$native/test_db_native.exe" test '^undo-redo$'
-LOGSEQ_HISTORY_BASELINE=1 "$native/test_db_sync_sim_native.exe" test history-study
+"$native/test_db_sync_native.exe" test sync-failure-recovery 12-24
+"$native/test_db_sync_sim_native.exe" test 'history-(properties|preservation)'
 ```
 
-| Experiment | Passing at the study revision | What it exercises |
-| --- | --- | --- |
-| Existing undo group | 63/63 | Current recording, replay, UI and metadata assertions |
-| Local datom inversion | 56/63 | Reverse the actual report and invert the resulting report for redo |
-| Existing worker in preservation schedules | 16/38 | The two losses above, overlapping writes, offline queues and controls |
-| Guarded prototype on the same schedules | 38/38 | Preserve foreign changes and retain blocked local rows |
-
-### Where the complexity comes from
-
-[`persist_local_tx`](../../db-worker/lib/sync_apply.ml) stores normalized
-and reversed data together with forward and inverse outliner operations.
-[`apply_history_action`](../../db-worker/lib/sync_replay.ml) selects semantic
-operations or a transaction, and [the stack](../../db-worker/lib/undo_redo.ml)
-rebinds the action after redo. Display replay consumes pending data while
-upload rebase can rewrite that data. A previous inverse can disagree with
-the actual change. A disconnected synced graph still has this outbox.
-
-The [local experiment](../../db-worker/test/native/test_undo_redo_native.ml)
-changes replay only. It leaves recording and metadata assertions intact.
-The seven failures involve page recycling, template validation or identity,
-and property deletion or cardinality. The numbers measure test cases, not
-the fraction of user actions supported. Local entity IDs only have meaning
-on that connection. Sync normalization also filters some attributes and
-can collapse retractions to an entity deletion.
-
-### Candidate boundary
-
-Keep one worker history per editing origin. Group committed changes at user
-action boundaries. Store the actual before and after values for touched
-fields, with stable UUIDs for synced identities and references. Keep cursor
-metadata separate. Apply the same conditional compensation for undo and redo.
-Only push the opposite of a successful commit. Ignore remote operations for
-recording, but invalidate overlapping entries in both stacks on foreign
-writes, even if the value later matches again.
-
-A whole-graph history reset on every peer write would also avoid stale
-replay but would break the independent-child case. A server-side version
-check can enforce the same field guard only if it checks the version that
-the original edit observed. Using the latest version at undo time would
-authorize overwriting the very peer edit that needs protection.
-
 The [simulation](../../db-worker/test/native/test_db_sync_sim_native.ml)
-tracks one insertion, move, title or property write. A title edit can coexist with a new child.
-Reversing an insertion requires stronger checks because deleting a parent
-can also delete another person's work. The prototype delegates an untouched
-insert, move or property operation to the existing worker. It writes titles through the outliner and
-checks the journal again before upload. Own receipts settle matching IDs.
-It marks conflicting unconfirmed rows failed and keeps unrelated uploads.
-The assertions compare both clients and the server, then reopen the outbox
-after cleanup and compare the retained forward and inverse payloads.
-On blocked history the prototype also protects the source rows, including
-the original property definition in these fixtures, from cleanup. The
-protection list is in memory. A later cleanup after restart would need a
-durable recovery record.
-
-The existing server [rejects stale prefixes](../src/logseq/db_sync/worker/handler/sync.cljs).
-This closes the interval between checking and sending only if a retry checks
-overlap again. Never infer that a missing reply means an unsent operation.
-The current [conflict table](../../db-worker/lib/sync_client_op.ml) replaces
-earlier values for a field, so it cannot serve as a recovery log.
+checks replica contents and pending rows, including 300 generated schedules
+that vary sync points. [Recovery tests](../../db-worker/test/native/test_db_sync_native.ml)
+interrupt a fragmented undo at the graph checkpoint, outbox and processed
+cursor, then reopen both SQLite stores and redeliver the journal.
 
 ### Verification limits
 
-* [Lean](UndoRedo.lean) proves scalar round trips, isolation of unrelated
-  keys and rejection of stale history interleaved with further peer writes. The
-  revision abstracts complete observation of foreign writes to that key.
-* [Veil](veil/UndoRedo.lean) explores one queued compensation with up to
-  two peer writes, retries, restart and receipt settlement (54 states).
-  A second instance covers one insertion, a child and a sibling (21 states).
-  A third checks block removal, placement, property recreation and two
-  cardinality changes at a complete journal prefix (48 states).
-  Executable negative controls reproduce stale replay, equal-value overwrite
-  and cascading deletion. Positive traces require useful work to succeed.
-* The models assume a complete ordered prefix and atomic outbox decisions.
-  The fixture checks SQLite reopen after settlement. It does not implement
-  crash-safe grouping across rows, split receipts, snapshot replacement,
-  arbitrary subtree dependencies or user-facing recovery. The native
-  schema schedules use a single-valued property becoming multi-valued.
-  Other type conversions, constraint edits, recycled identities and
-  compound actions in the exclusion table are proposed policy. Production work
-  needs durable recovery of **both** versions and their dependencies before
-  retiring pending data, plus crash tests at every persistence boundary.
-  Keep complex actions out of automatic compensation until those checks pass.
+* [Lean](UndoRedo.lean) proves scalar round trips, isolation, stale history
+  rejection over peer traces and batch preflight for independent fields.
+  The receipt lemmas assume an acknowledged prefix and an accurate
+  conflict predicate on the remaining items.
+* [Veil](veil/UndoRedo.lean) explores a queued compensation (54 states),
+  structural dependencies (21), identity and schema (48), and fragmented
+  receipt recovery (42). These finite instances assume ordered delivery
+  of a complete prefix and atomic individual checkpoints.
+* The proofs model the policy. They do not verify OCaml, SQLite, the
+  server or completeness of dependency extraction. Coverage includes
+  cardinality changes and same-identity recreation. Arbitrary schema
+  conversions, partial merges, undo of another person's work and rollback
+  of an already accepted server prefix are outside this scope.
+* Undo stacks are session-local. Retained records support inspection,
+  with no automatic restore or recovery UI. A full graph replacement
+  resets the client store. Back up the store before replacing it.
