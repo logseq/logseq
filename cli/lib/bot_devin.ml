@@ -180,7 +180,7 @@ let start ~workspace ~thread ~on_thread ~on_progress ~memory (input : Bot_sessio
     in
     let text =
       prompt ~workspace:"operating in the cloud session's workspace"
-        ~request:request_text ~outline:input.outline_edn ~memory
+        ~request:request_text ~input ~memory
         ~progress_instructions:
           [ "For work that takes time, use your structured task tracker to send a plan with short step titles in the user's language. Update each step as you work." ]
       ^ Printf.sprintf

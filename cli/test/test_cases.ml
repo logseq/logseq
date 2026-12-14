@@ -121,6 +121,33 @@ let () =
       | Start { thread = Some id; _ } :: _ when id = bot_thread -> ()
       | _ -> fail_test "Expected the human follow-up to resume the same thread");
 
+  test "Bot scheduling requests reject invalid recurrence and survive publication recovery"
+    (fun () ->
+      let open Bot_session in
+      let response frequency =
+        Printf.sprintf
+          {|{"revision":"1","conclusion":"Scheduled","details":[],"tasks":[],"memory":[],
+             "schedule":{"title":"Check builds","scheduled_ms":1797300000000,
+             "repeat":{"type":"++","unit":"hour","frequency":%d}}}|} frequency
+        |> Bot_agent_support.decode_response
+      in
+      (match response 0 with
+      | exception Invalid_argument _ -> ()
+      | _ -> fail_test "Expected a nonpositive repeat interval to be rejected");
+      let applied, reply, _ = response 2 in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed (bot_input 1L "schedule")) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected a new request"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let result = { bot_result with reply } in
+      let ready = step running (Finished { run; applied; result }) in
+      let saved = encode (snapshot ready.next) |> decode bot_key ~legacy_inputs:[] |> Result.get_ok in
+      match recovery saved with
+      | [], Publish { result = restored; _ } :: _ when restored = result -> ()
+      | _ -> fail_test "Expected to recover the entire scheduling request");
+
   test "Journal bot steers an active run and discards an older result"
     (fun () ->
       let open Bot_session in

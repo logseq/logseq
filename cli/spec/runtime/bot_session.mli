@@ -52,11 +52,18 @@ type attachment = { name : string; title : string }
 type attachments = { session_id : thread_id; files : attachment list }
 (** The adapter supplies the cloud session ID from its connection. *)
 
+type repeat = private { unit_name : string; frequency : int; kind : string }
+type schedule = private { task_title : string; scheduled_ms : int64; repeat : repeat option }
+
+val decode_schedule : Melange_edn_melange.any -> schedule
+(** Validate a request to create one native task in the listener's schedule. *)
+
 type reply = {
   conclusion : string;
   details : string list;
   tasks : string list;
   attachments : attachments option;
+  schedule : schedule option;
 }
 
 type agent_run = {

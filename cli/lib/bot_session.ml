@@ -18,11 +18,15 @@ type input = {
 type attachment = { name : string; title : string }
 type attachments = { session_id : thread_id; files : attachment list }
 
+type repeat = { unit_name : string; frequency : int; kind : string }
+type schedule = { task_title : string; scheduled_ms : int64; repeat : repeat option }
+
 type reply = {
   conclusion : string;
   details : string list;
   tasks : string list;
   attachments : attachments option;
+  schedule : schedule option;
 }
 
 type agent_run = {
@@ -326,9 +330,35 @@ let decode_attachments value =
   { session_id = text (field value "session-id");
     files = List.map file (values (field value "files")) }
 
+let decode_schedule value =
+  let task_title = text (field value "title") |> String.trim in
+  let scheduled_ms = integer (field value "scheduled_ms") in
+  if task_title = "" || String.length task_title > 2000
+     || String.exists (fun c -> c < ' ') task_title
+     || scheduled_ms <= 0L || scheduled_ms > 253402300799999L
+  then invalid_arg "Invalid scheduled task title or timestamp";
+  let decode_repeat repeat =
+    let unit_name = text (field repeat "unit") in
+    let frequency = Edn_util.get_int repeat "frequency" |> Option.get in
+    let kind = text (field repeat "type") in
+    if frequency <= 0 || not (List.mem unit_name [ "minute"; "hour"; "day"; "week"; "month"; "year" ])
+       || not (List.mem kind [ "+"; "++"; ".+" ])
+    then invalid_arg "Invalid scheduled task recurrence";
+    { unit_name; frequency; kind }
+  in
+  let repeat = option decode_repeat (field value "repeat") in
+  { task_title; scheduled_ms; repeat }
+
+let encode_schedule schedule =
+  let encode_repeat repeat =
+    map [ "unit", str repeat.unit_name; "frequency", number repeat.frequency; "type", str repeat.kind ]
+  in
+  map [ "title", str schedule.task_title; "scheduled_ms", Edn_util.int64 schedule.scheduled_ms;
+        "repeat", optional encode_repeat schedule.repeat ]
+
 let encode_reply reply =
   map ([ "conclusion", str reply.conclusion; "details", list reply.details;
-         "tasks", list reply.tasks ]
+         "tasks", list reply.tasks; "schedule", optional encode_schedule reply.schedule ]
        @ Option.fold ~none:[]
            ~some:(fun attachments -> [ "attachments", encode_attachments attachments ])
            reply.attachments)
@@ -336,7 +366,8 @@ let encode_reply reply =
 let decode_reply value =
   { conclusion = text (field value "conclusion"); details = strings (field value "details");
     tasks = strings (field value "tasks");
-    attachments = Option.map decode_attachments (Edn_util.get value "attachments") }
+    attachments = Option.map decode_attachments (Edn_util.get value "attachments");
+    schedule = Option.bind (Edn_util.get value "schedule") (option decode_schedule) }
 
 let encode_result result =
   map [ "reply", optional encode_reply result.reply; "memory", list result.memory;

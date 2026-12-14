@@ -14,23 +14,47 @@ let plan_progress ~active ~title_field plan =
           Option.bind (Json_util.string_field step title_field) progress_title
       | _ -> None) steps)
 
-let prompt ~workspace ~request ~progress_instructions ~outline ~memory =
+let schedule_instructions (input : Bot_session.input) =
+  match input.origin with
+  | Scheduled _ ->
+      "Execute the existing scheduled task now. Use its children as instructions. \
+       Return a nonempty conclusion. Set schedule to null, even for recurring tasks. \
+       Logseq handles the next occurrence automatically."
+  | Journal ->
+      "Only when the user explicitly requests a new scheduled task for this bot, \
+       return one schedule object. The listener creates a top-level #Task TODO on \
+       this bot's [[<bot-name>/schedule]] page with native Scheduled and Repeat properties \
+       and links it to your confirmation. Do not use a shell or access the graph to schedule it. \
+       Use a self-contained one-line title that tells the bot what to do when it runs. \
+       Use scheduled_ms for the first occurrence in Unix epoch milliseconds. Resolve relative \
+       times in the listener's local timezone unless the user specifies another zone. \
+       For a one-time task use repeat: null. For repeats use a positive integer frequency and \
+       unit minute, hour, day, week, month or year. Type ++ skips missed occurrences, + advances \
+       one interval from the scheduled time, and .+ advances from completion. \
+       Example for a daily brief: \"schedule\":{\"title\":\"Summarize open issues\",\
+       \"scheduled_ms\":1797300000000,\"repeat\":{\"unit\":\"day\",\"frequency\":1,\"type\":\"++\"}}. \
+       Confirm the chosen local time and recurrence in conclusion. Do not execute the task now \
+       or duplicate it in tasks. Set schedule to null otherwise, including follow-ups about an \
+       existing task. If the timing is unclear, ask for clarification with schedule set to null."
+
+let prompt ~workspace ~request ~progress_instructions ~input ~memory =
   String.concat "\n"
     ([ "You are a Logseq Journal bot " ^ workspace ^ ".";
-      "The first block in the journal outline is the request. Its children are the user's follow-ups.";
+      "The first block in the outline is the request. Include its children as context.";
+      schedule_instructions input;
       request;
       "Use the memory as context. Carry out work in the workspace when the request calls for it." ]
     @ progress_instructions
     @ [ "Keep titles to one line of plain text. Describe the current goal without including commands, tool output, private reasoning, or sensitive data.";
-      "Your final message must be one JSON object. Include revision, conclusion, details, tasks and memory.";
+      "Your final message must be one JSON object. Include revision, conclusion, details, tasks, schedule and memory.";
       "Use a short string for conclusion and arrays of strings for details, tasks and memory.";
       "Keep only material outcomes. Include follow-up tasks only when the user needs to track them.";
       "Link relevant Logseq pages or blocks using [[UUID]] from the outline or its :block/refs.";
       "Write unknown page and block names as plain text.";
       "If nothing should be written, use an empty conclusion and empty arrays.";
       "The memory array contains only durable new facts or short corrections. Omit facts already in memory.";
-      "CURRENT JOURNAL OUTLINE (EDN)";
-      outline;
+      "CURRENT OUTLINE (EDN)";
+      input.outline_edn;
       "BOT MEMORY (EDN)";
       memory ])
 
@@ -115,13 +139,17 @@ let decode_response_object ?cloud object_ =
   let tasks = string_array object_ "tasks" in
   let memory = string_array object_ "memory" in
   let attachments = decode_attachments cloud object_ in
+  let schedule = Option.bind (Json_util.field object_ "schedule") (fun json ->
+    match Js.Json.classify json with
+    | JSONNull -> None
+    | _ -> Some (Bot_session.decode_schedule (Json_util.value_of_json json))) in
   if List.length details + List.length tasks + List.length memory > max_reply_items
      || List.exists (fun value -> String.length value > max_block_text_length)
           (conclusion :: details @ tasks @ memory)
   then raise (Reply_too_large revision);
   let reply =
-    if conclusion <> "" then Some Bot_session.{ conclusion; details; tasks; attachments }
-    else if details <> [] || tasks <> [] || Option.is_some attachments then
+    if conclusion <> "" then Some Bot_session.{ conclusion; details; tasks; attachments; schedule }
+    else if details <> [] || tasks <> [] || Option.is_some attachments || Option.is_some schedule then
       failwith "The reply needs a conclusion"
     else None
   in
@@ -131,5 +159,6 @@ let decode_response ?cloud text =
   decode_response_object ?cloud (Json_util.object_of_json_string text |> Option.get)
 
 let versioned_prompt (input : Bot_session.input) text =
-  Printf.sprintf "Set \"revision\" in your final JSON to \"%Ld\". Use the revision of the newest outline you have incorporated in the result.\n%s"
-    input.revision text
+  let now = Time.now () in
+  Printf.sprintf "Set \"revision\" in your final JSON to \"%Ld\". Use the revision of the newest outline you have incorporated in the result.\nListener local time: %s (%Ld epoch ms).\n%s"
+    input.revision (Js.Date.toString now) (Time.time_to_epoch_ms now) text

@@ -194,12 +194,19 @@ let publication_ops bot config bot_page ~root ~origin ~attachments (result : Ses
       Bot_graph.ensure_journal config bot.repo occurrence.journal_day
       |> Cli_effect.map (fun (page : Bot_graph.page) -> page.uuid, "[[" ^ occurrence.task ^ "]] "))
   >>= fun (target, prefix) ->
+  (match origin, Option.bind result.reply (fun reply -> reply.schedule) with
+  | Journal, Some schedule ->
+      let uuid = Bot_graph.stable_uuid ("journal-bot:request:" ^ result.response_id) in
+      Bot_graph.schedule_ops config bot.repo ~bot_page ~uuid schedule
+      |> Cli_effect.map (fun ops -> ops, " [[" ^ uuid ^ "]]")
+  | _ -> Cli_effect.pure (Vec.empty, ""))
+  >>= fun (schedule_ops, confirmation) ->
   let reply_ops =
     match result.reply with
     | None -> Vec.empty
     | Some reply ->
         let response_id = result.response_id in
-        let title = prefix ^ reply.conclusion in
+        let title = prefix ^ reply.conclusion ^ confirmation in
         let ops =
           Bot_graph.append_ops ~bot_page ~target ~uuid:response_id
             ~title ~children:reply.details ~tasks:reply.tasks ~attachments
@@ -214,6 +221,7 @@ let publication_ops bot config bot_page ~root ~origin ~attachments (result : Ses
             else ops
         | _ -> ops)
   in
+  let reply_ops = Vec.append schedule_ops reply_ops in
   match result.memory with
   | [] -> Cli_effect.pure (reply_ops, false)
   | title :: children ->

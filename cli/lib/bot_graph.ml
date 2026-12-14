@@ -389,19 +389,55 @@ let text_progress_ops config repo node summary =
                   | Some title -> save_title block.uuid title)))
   | _ -> Cli_effect.pure Vec.empty
 
-let insert_authored_blocks_op ~(bot_page : page) ~target blocks =
-  let creator = Property.{
-    key = Key_ident (Edn_util.keyword_t creator_key);
-    value = Edn_util.int64 bot_page.id;
-  } in
+let insert_blocks_op ?(author : page option) ~target blocks =
   let blocks =
     Add.flatten_blocks blocks
     |> Vec.map (fun (block : Block.t) ->
-        let block = { block with Block.properties = Vec.push_back block.properties creator } in
+        let block = match author with
+          | None -> block
+          | Some page ->
+              let creator = Property.{
+                key = Key_ident (Edn_util.keyword_t creator_key);
+                value = Edn_util.int64 page.id;
+              } in
+              { block with Block.properties = Vec.push_back block.properties creator }
+        in
         Edn_util.any (Block.to_value block))
   in
   op "logseq.outliner/insert-blocks-input"
     [ Edn_util.vector_vec blocks; Edn_util.uuid target; Add.insert_opts Block.Last_child ]
+
+let schedule_ops config repo ~bot_page ~uuid (schedule : Bot_session.schedule) =
+  child_page config repo ~bot_page "schedule" >>= fun page ->
+  let parent, ops = match page with
+    | Some page -> page.uuid, Vec.empty
+    | None ->
+        let id = Add.generate_uuid () in
+        id, Vec.singleton (create_child_page_op ~bot_page "schedule" id)
+  in
+  let block = Block.make ~uuid ~title:schedule.task_title () in
+  let insert = insert_blocks_op ~target:parent (Vec.singleton block) in
+  let set ?(options = []) key value =
+    op "batch-set-property" [ target uuid; kw key; value; Edn_util.map options ]
+  in
+  let repeat = match schedule.repeat with
+    | None -> []
+    | Some repeat ->
+        let kind = match repeat.kind with
+          | "+" -> "plus"
+          | "++" -> "double-plus"
+          | ".+" -> "dotted-plus"
+          | _ -> invalid_arg "Invalid repeat type"
+        in
+        [ set "logseq.property.repeat/repeated?" (Edn_util.bool true);
+          set ~options:[ kw "entity-id?", Edn_util.bool false ]
+            "logseq.property.repeat/recur-frequency" (Edn_util.int repeat.frequency);
+          set "logseq.property.repeat/recur-unit" (kw ("logseq.property.repeat/recur-unit." ^ repeat.unit_name));
+          set "logseq.property.repeat/repeat-type" (kw ("logseq.property.repeat/repeat-type." ^ kind));
+          set "logseq.property.repeat/temporal-property" (kw scheduled_key) ]
+  in
+  let task = insert :: set status_key (kw todo) :: set scheduled_key (Edn_util.int64 schedule.scheduled_ms) :: repeat in
+  Cli_effect.pure (Vec.append ops (Vec.of_list task))
 
 let delete_blocks = function
   | [] -> Vec.empty
@@ -422,7 +458,7 @@ let plan_progress_ops config repo ~(bot_page : page) node steps =
     |> Vec.of_list
   in
   let insert_steps target =
-    insert_authored_blocks_op ~bot_page ~target (step_blocks ())
+    insert_blocks_op ~author:bot_page ~target (step_blocks ())
   in
   let update_steps block =
     let current = List.filter own block.children in
@@ -461,7 +497,7 @@ let plan_progress_ops config repo ~(bot_page : page) node steps =
           | None ->
               let plan = Block.make ~uuid:(Add.generate_uuid ()) ~title:progress_title
                 ~children:(step_blocks ()) () in
-              Vec.singleton (insert_authored_blocks_op ~bot_page ~target:block.uuid (Vec.singleton plan)))
+              Vec.singleton (insert_blocks_op ~author:bot_page ~target:block.uuid (Vec.singleton plan)))
   | _ -> Cli_effect.pure Vec.empty
 
 let progress_ops config repo ~bot_page node ~clear = function
@@ -531,7 +567,7 @@ let append_ops ~bot_page ~target ~uuid ~title ~children ~tasks ~attachments =
       let task_blocks = Vec.of_list (List.map block tasks) in
       let children = Vec.append (Vec.append (Vec.of_list (List.map block children)) task_blocks) attachments in
       let root = Block.make ~uuid ~title ~children () in
-      let insert = insert_authored_blocks_op ~bot_page ~target (Vec.singleton root) in
+      let insert = insert_blocks_op ~author:bot_page ~target (Vec.singleton root) in
       let status = Add.normalize_status "todo" in
       let task_uuids = Vec.map (fun t -> Option.get t.Block.uuid) task_blocks in
       let task_ops = Add.metadata_ops task_uuids status Vec.empty Vec.empty in

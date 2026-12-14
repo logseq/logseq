@@ -26,7 +26,27 @@ let versioned_input input text = text_input (versioned_prompt input text)
 let output_schema name =
   Js.Json.parseExn
     (Printf.sprintf
-       {|{"type":"object","properties":{"revision":{"type":"string"},"conclusion":{"type":"string"},"details":{"type":"array","items":{"type":"string"}},"tasks":{"type":"array","items":{"type":"string"}},"memory":{"type":"array","items":{"type":"string"}},"markdown_asset":{"type":"string","enum":["","%s"]}},"required":["revision","conclusion","details","tasks","memory","markdown_asset"],"additionalProperties":false}|}
+       {|{"type":"object","additionalProperties":false,
+          "required":["revision","conclusion","details","tasks","memory","markdown_asset","schedule"],
+          "properties":{
+            "revision":{"type":"string"},"conclusion":{"type":"string"},
+            "details":{"type":"array","items":{"type":"string"}},
+            "tasks":{"type":"array","items":{"type":"string"}},
+            "memory":{"type":"array","items":{"type":"string"}},
+            "markdown_asset":{"type":"string","enum":["","%s"]},
+            "schedule":{"type":["object","null"],"additionalProperties":false,
+              "required":["title","scheduled_ms","repeat"],
+              "properties":{
+                "title":{"type":"string"},"scheduled_ms":{"type":"integer"},
+                "repeat":{"type":["object","null"],"additionalProperties":false,
+                  "required":["unit","frequency","type"],
+                  "properties":{
+                    "unit":{"type":"string","enum":["minute","hour","day","week","month","year"]},
+                    "frequency":{"type":"integer","minimum":1},
+                    "type":{"type":"string","enum":["+","++",".+"]}
+                  }}
+              }}
+          }}|}
        name)
 
 let markdown_name uuid = "journal-reply-" ^ uuid ^ ".md"
@@ -188,7 +208,7 @@ let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
              ~progress_instructions:
                [ "For work that takes time, use the update_plan tool with short step titles in the user's language, such as Inspecting creator assignment paths.";
                  "Keep the current plan step marked in progress." ]
-             ~outline:input.outline_edn ~memory);
+             ~input ~memory);
         "outputSchema", output_schema name ]
       (require_result "turn/start" (fun result ->
         turn_id := Json_util.nested_string_field result "turn" "id";
