@@ -6495,9 +6495,10 @@ let () =
   in
   let ax_pure_link_ids nodes =
     nodes |> List.filter_map (fun (node : Lui_a11y.node_a11y) ->
-      if is_ax_block_content node.id && not node.state.focusable
-         && Option.is_some (ax_block_edit_data node.id)
-      then sole_ax_link node
+      if not node.state.focusable && is_ax_block_content node.id then
+        match sole_ax_link node with
+        | Some _ as link when Option.is_some (ax_block_edit_data node.id) -> link
+        | _ -> None
       else None)
   in
   let ax_pressable node = Option.is_some (ax_edit_target node) in
@@ -6676,7 +6677,7 @@ let () =
     Ui.open_menu ui, !win_w, !win_h, !scale_cell
   in
   let collect_visible_ax_frames ?(on_frame = fun _ -> ()) ?after frames =
-    Hashtbl.reset frames;
+    Hashtbl.clear frames;
     walk_visible_frames ?after (fun id clipped ->
       Hashtbl.replace frames id clipped;
       on_frame id)

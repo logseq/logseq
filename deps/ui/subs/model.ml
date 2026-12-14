@@ -726,22 +726,22 @@ let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
    refresh. Children pair by uuid, not position, so splices still match
    correctly. *)
 let rec merge_blocks (prev : block list) (next : block list) : block list =
-  match prev with
-  | [] -> next
+  match prev, next with
+  | [], _ -> next
+  | _, [] -> []
   | _ ->
-      let table =
-        List.fold_left
-          (fun t (b : block) ->
-            match b.block_uuid with
-            | Some u -> (u, b) :: t
-            | None -> t)
-          [] prev
-      in
+      let table = Hashtbl.create (List.length prev) in
+      List.iter
+        (fun (b : block) ->
+          match b.block_uuid with
+          | Some u -> Hashtbl.replace table u b
+          | None -> ())
+        prev;
       List.map
         (fun (b : block) ->
           match b.block_uuid with
           | Some u -> (
-              match List.assoc_opt u table with
+              match Hashtbl.find_opt table u with
               | Some old -> merge_block old b
               | None -> b)
           | None -> b)

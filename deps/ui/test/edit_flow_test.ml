@@ -4457,7 +4457,24 @@ let test_tag_alias_completion (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_journal_refresh_identity () =
+  let row i = block (string_of_int i) "Journal row" in
+  let previous = List.init 600 row in
+  let inserted = block "new" "Inserted" in
+  let child = block "child" "Child" in
+  let refresh = List.init 600 (fun i ->
+    if i = 592 then block ~children:[child] "592" "Updated" else row i) in
+  let merged = Model.merge_blocks previous (inserted :: List.rev refresh) in
+  check "journal refresh preserves new order and reuses only unchanged rows"
+    (List.hd merged == inserted &&
+     List.for_all2 (fun old fresh ->
+       if old.Model.block_uuid = Some "592" then
+         fresh.Model.block_title = "Updated" && fresh.block_children = [child]
+       else old == fresh)
+       previous (List.rev (List.tl merged)))
+
 let run (_h : host) =
+  test_journal_refresh_identity ();
   test_measure_deferred ();
   test_stale_line_ranges ()
 
