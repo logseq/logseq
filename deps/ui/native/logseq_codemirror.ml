@@ -47,6 +47,8 @@ let schema =
         false None
     ; Lui_extension.property "accessibility-identifier"
         Lui_extension.StringScalar false None
+    ; Lui_extension.property "instance-key" Lui_extension.StringScalar false
+        None
     ]
     [ Lui_extension.event "cm-event"
         [ Lui_extension.event_field "name" Lui_extension.StringScalar
@@ -226,10 +228,12 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
       node
   | None -> invalid_arg "logseq-codemirror file surface requires a parent")
 
-let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
-    ?(source_role = "block") ?(id = "") ?(style_class = "") ?on_event ()
+let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
+    ?(read_only = false) ?(source_role = "block") ?(id = "") ?(style_class = "")
+    ?on_event ()
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
+  ignore instance_key;
   if source_role <> "block" then
     Lui_elements.mount context ?parent (extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
       ~style_class ?on_event ())
