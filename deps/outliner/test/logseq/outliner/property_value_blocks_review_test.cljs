@@ -295,6 +295,28 @@
                                                    :logseq.property/default-value default {})
     conn))
 
+(deftest clearing-an-override-keeps-the-default-hidden
+  (doseq [many? [false true]]
+    (let [k :user.property/color
+          schema (cond-> {:logseq.property/type :default}
+                   many? (assoc :db/cardinality :db.cardinality/many))
+          conn (conn-with-default-value {:color schema} ["A" "B"] k "blue")
+          a (block-uuid @conn "A")
+          b (block-uuid @conn "B")
+          ids (fn [block-id] (mapv :v (d/datoms @conn :eavt [:block/uuid block-id] k)))
+          placeholder (:db/id (d/entity @conn :logseq.property/empty-placeholder))]
+      (outliner-property/batch-set-property! conn [a b] k "red")
+      (if many?
+        (outliner-property/batch-delete-property-value! conn [a] k (first (ids a)))
+        (outliner-property/remove-block-property! conn a k))
+      (outliner-property/batch-remove-property! conn [b] k)
+      (is (= [placeholder] (ids a) (ids b)))
+      (is (= {["blue" 0] 1} (value-blocks-by-holders @conn k)))
+      (outliner-property/batch-set-property! conn [a b] k "green")
+      (doseq [block-id [a b]]
+        (is (= ["green"] (map #(:block/title (d/entity @conn %)) (ids block-id)))))
+      (is (empty? (:errors (db-validate/validate-local-db! @conn)))))))
+
 (deftest replaced-values-of-a-property-with-a-default-value
   (testing "batch-set-property! sets the new value, not the empty placeholder"
     (let [conn (conn-with-default-value {:color {:logseq.property/type :default}} ["A"] :user.property/color "blue")]

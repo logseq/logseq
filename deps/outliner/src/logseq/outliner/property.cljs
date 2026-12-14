@@ -207,8 +207,8 @@
           property (d/entity @conn property-id)
           multiple-values? (= :db.cardinality/many (:db/cardinality property))
           retract-multiple-values? (and multiple-values? (replaces-property-values? multiple-values? value))
-          multiple-values-empty? (and (sequential? old-value)
-                                      (contains? (set (map :db/ident old-value)) :logseq.property/empty-placeholder))
+          multiple-values-empty? (and multiple-values? (coll? old-value)
+                                      (some #(= :logseq.property/empty-placeholder (:db/ident %)) old-value))
           extends? (= property-id :logseq.property.class/extends)
           tx-value (if (and extends? (coll? value))
                      (set value)
@@ -748,7 +748,12 @@
          (when-let [property (d/entity db property-id)]
            (let [ids (map :db/id blocks)
                  values (mapcat #(entity-ids (get % property-id)) blocks)
+                 ;; A missing value would display the default again.
+                 cleared (when (:logseq.property/default-value property)
+                           (for [block blocks :when (get block property-id)]
+                             [:db/add (:db/id block) property-id :logseq.property/empty-placeholder]))
                  txs (concat (map #(vector :db/retract % property-id) ids)
+                             cleared
                              (released-value-blocks-tx db property values ids))]
              (ldb/transact! conn txs {:outliner-op :batch-remove-property}))))))))
 
