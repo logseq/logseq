@@ -190,9 +190,12 @@
     (keep value->db-id value)
     (some-> value value->db-id vector)))
 
-(defn- property-value-selected?
-  [property-value value]
-  (contains? (set (property-value->ids property-value)) value))
+(defn- selected-option-ids
+  "Open text and URL pickers show one option per label, while each block owns a copy."
+  [property-value ids-by-label]
+  (if ids-by-label
+    (keep #(get ids-by-label (db-property/property-value-content %)) property-value)
+    (property-value->ids property-value)))
 
 (defn- property-multiple-values?
   [property]
@@ -463,7 +466,7 @@
                                           :property property})))))))
 
 (defn- add-or-remove-property-value
-  [block property value selected? {:keys [refresh-result-f entity-id?] :as opts}]
+  [block property value selected? {:keys [refresh-result-f entity-id? ids-by-label] :as opts}]
   (let [many? (property-multiple-values? property)
         entity-id? (or entity-id?
                        (and (= :db.type/ref (:db/valueType property))
@@ -473,7 +476,9 @@
         repo (state/get-current-repo)]
     (p/let [current-block (db-async/<get-block repo current-block-ref {:children? false})
             selected? (if many?
-                        (not (property-value-selected? (get current-block (:db/ident property)) value))
+                        (not (contains? (set (selected-option-ids (get current-block (:db/ident property))
+                                                                 ids-by-label))
+                                        value))
                         selected?)]
      (if selected?
        (if many?
@@ -1706,15 +1711,19 @@
                             :else
                             items)
                           (remove nil?))
+               ids-by-label (when (and (not closed-values?) (db-property/many? property)
+                                       (contains? #{:default :url} type))
+                              (into {} (map (juxt :label :value)) items))
                on-chosen (fn [chosen selected?]
                            (let [value (if (map? chosen) (:value chosen) chosen)]
                              (add-or-remove-property-value block property value selected?
                                                            {:entity-id? (when (integer? value) true)
+                                                            :ids-by-label ids-by-label
                                                             :exit-edit? exit-edit?
                                                             :refresh-result-f refresh-result-f})))
                selected-choices' (get block (:db/ident property))
                selected-choices (when-not (= type :checkbox)
-                                  (property-value->ids selected-choices'))]
+                                  (selected-option-ids selected-choices' ids-by-label))]
          (select-aux block property
                      {:multiple-choices? multiple-choices?
                       :items items

@@ -194,6 +194,10 @@
      (mapcat #(direct-extends-retraction-tx-data (d/entity db %) inherited-parent-ids)
              (db-class/get-structured-children db (:db/id class))))))
 
+(defn- replaces-property-values?
+  [many? value]
+  (or (not many?) (sequential? value)))
+
 (defn- build-normalized-property-value-tx-data
   "Builds property transactions. Extends refs in `value` must be normalized."
   [conn block property-id value]
@@ -202,7 +206,7 @@
     (let [old-value (get block property-id)
           property (d/entity @conn property-id)
           multiple-values? (= :db.cardinality/many (:db/cardinality property))
-          retract-multiple-values? (and multiple-values? (sequential? value))
+          retract-multiple-values? (and multiple-values? (replaces-property-values? multiple-values? value))
           multiple-values-empty? (and (sequential? old-value)
                                       (contains? (set (map :db/ident old-value)) :logseq.property/empty-placeholder))
           extends? (= property-id :logseq.property.class/extends)
@@ -503,14 +507,14 @@
   "Find or create a property value. Only to be used with properties that have ref types"
   [conn property-id v block-id]
   (let [property (d/entity @conn property-id)
-        closed-values? (seq (entity-plus/lookup-kv-then-entity property :property/closed-values))
+        choices (seq (entity-plus/lookup-kv-then-entity property :property/closed-values))
         default-or-url? (contains? #{:default :url} (:logseq.property/type property))]
     (cond
-      closed-values?
+      choices
       (some (fn [item]
               (when (or (= (:block/title item) v)
                         (= (:logseq.property/value item) v))
-                (:db/id item))) (:block/_closed-value-property property))
+                (:db/id item))) choices)
 
       (and default-or-url?
            ;; FIXME: remove this when :logseq.property/order-list-type updated to closed values
@@ -524,41 +528,54 @@
           (let [v-uuid (create-property-text-block! conn nil property-id v {})]
             (:db/id (d/entity @conn [:block/uuid v-uuid])))))))
 
-(defn- other-node-text-value
-  "The text value block `v` when it belongs to a node other than `block-id`. A
-  text value block is a child of the node it was created for, so it can't be
-  shared: deleting that node deletes it."
-  [db property-id v block-id]
-  (when (and block-id (pos-int? v))
-    (let [value (d/entity db v)
-          property (d/entity db property-id)
+(defn- owned-text-value
+  "A per-node text or URL value, excluding choices and property defaults."
+  [db property-id id]
+  (when (pos-int? id)
+    (let [value (d/entity db id)
+          property (:logseq.property/created-from-property value)
           parent-id (:db/id (:block/parent value))]
-      (when (and (contains? #{:default :url} (:logseq.property/type property))
-                 (= property-id (:db/ident (:logseq.property/created-from-property value)))
+      (when (and (= property-id (:db/ident property))
+                 (contains? #{:default :url} (:logseq.property/type property))
                  (not (ldb/closed-value? value))
                  parent-id
-                 (not= parent-id (:db/id property))
-                 (not= parent-id (:db/id (d/entity db block-id))))
+                 (not= parent-id (:db/id property)))
         value))))
+
+(defn- matching-text-id
+  "The picker lists one id per label, but each selected node owns its copy."
+  [block property-id picked]
+  (when (and picked (db-property/many? (:logseq.property/created-from-property picked)))
+    (some (fn [value]
+            (when (and (= (:db/id block) (:db/id (:block/parent value)))
+                       (= (:block/title picked) (:block/title value)))
+              (:db/id value)))
+          (get block property-id))))
 
 (defn- convert-ref-property-value
   "Converts a ref property's value whether it's an integer or a string. Creates
    a property ref value for a string value if necessary"
   [conn property-id v property-type {:keys [block-id entity-id?]}]
-  (let [number-property? (= property-type :number)]
+  (let [number-property? (= property-type :number)
+        picked (when (and block-id (contains? #{:default :url} property-type))
+                 (owned-text-value @conn property-id v))]
     (cond
       (and (qualified-keyword? v) (not= :keyword property-type))
       (db-ident->eid @conn v)
 
-      (other-node-text-value @conn property-id v block-id)
-      (find-or-create-property-value conn property-id
-                                     (db-property/property-value-content (d/entity @conn v))
-                                     block-id)
+      picked
+      (let [block (d/entity @conn block-id)]
+        (if (= (:db/id block) (:db/id (:block/parent picked)))
+          v
+          (or (matching-text-id block property-id picked)
+              (find-or-create-property-value conn property-id (:block/title picked) block-id))))
 
       (and (coll? v)
            (every? integer? v)
            (not number-property?))
-      v
+      (if (and block-id (contains? #{:default :url} property-type))
+        (mapv #(convert-ref-property-value conn property-id % property-type {:block-id block-id}) v)
+        v)
 
       (and (integer? v)
            (or (not number-property?)
@@ -796,14 +813,22 @@
                                :message "Aliases can't be batch-set on multiple pages."}}))))
 
 (defn- retract-value-blocks-tx
-  "Tx data retracting `values` with their children. Not outliner-core/delete-blocks:
-  for a property with a default value, it sets the holders of one deleted value
-  block to the empty placeholder, which would overwrite their new value."
-  [db values]
-  (->> values
-       (mapcat (fn [value] (cons (:db/id value) (ldb/get-block-full-children-ids db (:db/id value)))))
-       distinct
-       (map (fn [id] [:db/retractEntity id]))))
+  "Only retract leaves with no other incoming references. A text value can
+  contain user notes or be the target of a different node property."
+  [db values releasing-attr releasing-ids]
+  (let [ref-attrs (get-in db [:rschema :db.type/ref])
+        referenced? (fn [id]
+                      (some (fn [attr]
+                              (let [refs (d/datoms db :avet attr id)]
+                                (if (= attr releasing-attr)
+                                  (some #(not (contains? releasing-ids (:e %))) refs)
+                                  (seq refs))))
+                            ref-attrs))]
+    (keep (fn [value]
+            (let [id (:db/id value)]
+              (when-not (referenced? id)
+                [:db/retractEntity id])))
+          values)))
 
 (defn- released-value-blocks-tx
   "Tx data deleting the text value blocks of `property` among `value-ids` that
@@ -820,14 +845,8 @@
                                         (:db/id (:logseq.property/created-from-property value)))
                                      (not (entity-util/page? value))
                                      (not (ldb/closed-value? value))
-                                     (not= default-value-id (:db/id value))
-                                     (empty? (:logseq.property.history/_ref-value value))
-                                     (every? (fn [holder-id] (contains? releasing-ids holder-id))
-                                             (d/q '[:find [?e ...]
-                                                    :in $ ?property-ident ?value-id
-                                                    :where [?e ?property-ident ?value-id]]
-                                                  db (:db/ident property) (:db/id value)))))))]
-    (retract-value-blocks-tx db released)))
+                                     (not= default-value-id (:db/id value))))))]
+    (retract-value-blocks-tx db released (:db/ident property) releasing-ids)))
 
 (defn- entity-ids
   [value]
@@ -901,7 +920,7 @@
            ;; The blocks whose values build-property-value-tx-data replaces: a :many
            ;; property's values are replaced by a sequential value, and kept otherwise
            replacing (when ref?
-                       (filter (fn [[_ v']] (or (not many?) (sequential? v'))) blocks+values))
+                       (filter (fn [[_ v']] (replaces-property-values? many? v')) blocks+values))
            set-ids (set (mapcat (fn [[_ v']] (if (coll? v') v' [v'])) blocks+values))
            released-tx (released-value-blocks-tx @conn property
                                                  (remove set-ids
@@ -969,15 +988,14 @@
 
 (defn- throw-error-no-matching-choice
   [value]
-  (let [reason "it isn't one of the property's choices"]
-    (throw (ex-info "Invalid choice"
-                    {:error :value-invalid
-                     :value value
-                     :type :notification
-                     :payload {:message (str "Invalid choice \"" value "\" for this property: " reason ".")
-                               :i18n-key :property.choice/invalid
-                               :i18n-args [value reason]
-                               :type :warning}}))))
+  (throw (ex-info "Invalid choice"
+                  {:error :value-invalid
+                   :value value
+                   :type :notification
+                   :payload {:message (str "\"" value "\" is not a choice for this property.")
+                             :i18n-key :property.choice/not-allowed
+                             :i18n-args [value]
+                             :type :warning}})))
 
 (defn ^:large-vars/cleanup-todo set-block-property!
   "Updates a block property's value for an existing property-id and block.  If
@@ -995,9 +1013,6 @@
            block (d/entity @conn block-eid)
            db-attribute? (some? (db-schema/schema property-id))
            property (d/entity @conn property-id)
-           ;; checked before converting the value as well: a missing property
-           ;; counts as a :default one, and converting a text value for it ran
-           ;; into create-property-text-block!'s assertion instead of this error
            _ (when-not (and block property)
                (throw (ex-info "Set block property failed: block or property doesn't exist"
                                {:block-eid block-eid
@@ -1021,12 +1036,6 @@
 
                 :else
                 v)]
-       (when-not (and block property)
-         (throw (ex-info "Set block property failed: block or property doesn't exist"
-                         {:block-eid block-eid
-                          :property-id property-id
-                          :block block
-                          :property property})))
        (if (nil? v')
          (remove-block-property! conn block-eid property-id)
          (do
@@ -1040,9 +1049,7 @@
              (set-block-db-attribute! conn block property property-id v v')
 
              :else
-             (let [_ (assert (some? property) (str "Property " property-id " doesn't exist yet"))
-                   ref? (db-property-type/all-ref-property-types property-type)
-                   existing-value (get block property-id)
+             (let [existing-value (get block property-id)
                    many? (= :db.cardinality/many (:db/cardinality property))
                    many-ref-value-ids (fn [value]
                                         (->> (cond
@@ -1134,7 +1141,9 @@
 (defn batch-delete-property-value!
   "batch delete value when a property has multiple values"
   [conn block-eids property-id property-value]
-  (let [block-eids (map ->eid block-eids)]
+  (let [block-eids (map ->eid block-eids)
+        ;; The source may itself be removed earlier in this batch.
+        picked (owned-text-value @conn property-id property-value)]
     (ldb/batch-transact-with-temp-conn!
      conn
      {:outliner-op :batch-delete-property-value}
@@ -1151,7 +1160,7 @@
                (when-let [block (d/entity @conn block-eid)]
                  (let [current-val (get block property-id)
                        node? (= :node (:logseq.property/type property))
-                       match-id (some (fn [v]
+                       direct-id (some (fn [v]
                                         (let [v-id (if (de/entity? v) (:db/id v) v)]
                                           (when (or (= property-value v)
                                                     (= property-value v-id)
@@ -1159,7 +1168,8 @@
                                                          (= property-value
                                                             (node-value-target-id @conn v property-id))))
                                             v-id)))
-                                      (if (coll? current-val) current-val [current-val]))]
+                                      (if (coll? current-val) current-val [current-val]))
+                       match-id (or direct-id (matching-text-id block property-id picked))]
                    (if (and match-id (= 1 (count current-val)))
                      (remove-block-property! conn (:db/id block) property-id)
                      (when match-id
@@ -1335,26 +1345,20 @@
 
 (declare add-existing-values-to-closed-values!)
 
-(defn- non-choice-value-uuids
-  "The uuids of the value blocks of `property` that nodes hold and that aren't
-  its choices"
+(defn- held-open-values
+  "Only values still held by a node need conversion. History alone is not a holder."
   [db property]
-  (->> (d/q '[:find [?v ...]
-              :in $ ?property-ident
-              :where [_ ?property-ident ?v]]
-            db (:db/ident property))
-       (keep #(d/entity db %))
-       (filter #(= (:db/id property) (:db/id (:logseq.property/created-from-property %))))
+  (->> (d/datoms db :avet :logseq.property/created-from-property (:db/id property))
+       (map #(d/entity db (:e %)))
        (remove ldb/closed-value?)
-       (map :block/uuid)))
+       (remove entity-util/page?)
+       (filter #(seq (d/datoms db :avet (:db/ident property) (:db/id %))))))
 
 (defn- non-choice-values-to-choices!
-  "Makes the values nodes hold for the property that aren't its choices choices
-  too, as Add choice offers in the UI: a property with choices can only hold
-  its choices, and validate-db deletes the others."
   [conn property-id]
-  (when-let [value-uuids (seq (non-choice-value-uuids @conn (d/entity @conn property-id)))]
-    (add-existing-values-to-closed-values! conn property-id value-uuids)))
+  (let [values (held-open-values @conn (d/entity @conn property-id))]
+    (when (seq values)
+      (add-existing-values-to-closed-values! conn property-id (map :block/uuid values)))))
 
 (defn ^:large-vars/cleanup-todo upsert-closed-value!
   "id should be a block UUID or nil. The property's other values become choices too."
@@ -1424,17 +1428,21 @@
         choice-ids (set (map :db/id choices))
         choice-by-content (into {} (map (juxt db-property/property-value-content identity)) choices)
         default-value-id (:db/id (:logseq.property/default-value property))
-        copies (->> (d/datoms db :avet :logseq.property/created-from-property (:db/id property))
-                    (map #(d/entity db (:e %)))
-                    (remove (fn [value]
-                              (or (contains? choice-ids (:db/id value))
-                                  (ldb/closed-value? value)
-                                  (entity-util/page? value)
-                                  (= default-value-id (:db/id value)))))
+        held (held-open-values db property)
+        copies (->> held
+                    (remove #(contains? choice-ids (:db/id %)))
                     (keep (fn [value]
                             (when-let [choice (choice-by-content (db-property/property-value-content value))]
                               [value choice]))))]
-    {:copies (map first copies)
+    ;; Promoting a recycled value exposes it. Skipping it leaves an invalid
+    ;; non-choice reference that graph validation would retract.
+    (when (some entity-util/recycled? held)
+      (throw (ex-info "Property values in the recycle bin"
+                      {:type :notification
+                       :payload {:message "Restore or permanently delete blocks with this property in the recycle bin before adding choices."
+                                 :i18n-key :property.choice/recycled-values
+                                 :type :warning}})))
+    {:copies (remove #(= default-value-id (:db/id %)) (map first copies))
      ;; The property history that records a copy records the choice instead: deleting
      ;; the copy would delete those history records
      :repoint-tx (mapcat (fn [[value choice]]
@@ -1457,14 +1465,21 @@
     (when (seq values)
       (let [values' (remove string/blank? values)]
         (assert (every? uuid? values') "existing values should all be UUIDs")
-        (let [choices (:block/_closed-value-property property)
+        (let [choices (db-property/get-closed-property-values @conn property-id)
               choice-contents (set (map db-property/property-value-content choices))
               values (->> values'
                           (keep #(d/entity @conn [:block/uuid %]))
+                          (remove entity-util/recycled?)
                           (remove #(contains? choice-contents (db-property/property-value-content %)))
                           (common-util/distinct-by db-property/property-value-content))
               {:keys [copies repoint-tx]} (same-text-values-to-choices-tx @conn property (concat choices values))]
-          (when (or (seq values) (seq copies))
+          (when (some #(seq (:block/_parent %)) (concat values copies))
+            (throw (ex-info "Property values have children"
+                            {:type :notification
+                             :payload {:message "Move child blocks out of property values before converting them to choices."
+                                       :i18n-key :property.choice/has-children
+                                       :type :warning}})))
+          (when (or (seq values) (seq repoint-tx))
             (let [property-db-id (:db/id property)
                   value-property-tx (map (fn [id]
                                            {:db/id id
@@ -1477,7 +1492,7 @@
                              {:outliner-op :add-existing-values-to-closed-values})
               (when (seq copies)
                 (ldb/transact! conn
-                               (retract-value-blocks-tx @conn copies)
+                               (retract-value-blocks-tx @conn copies nil #{})
                                {:outliner-op :add-existing-values-to-closed-values})))))))))
 
 (defn delete-closed-value!

@@ -1589,7 +1589,10 @@
 
  :property.choice/already-exists "Choice already exists."
  :property.choice/cant-delete-built-in "The choice can't be deleted because it's built-in."
+ :property.choice/has-children "Move child blocks out of property values before converting them to choices."
  :property.choice/invalid "Invalid choice \"{1}\" for this property: {2}"
+ :property.choice/not-allowed "\"{1}\" is not a choice for this property."
+ :property.choice/recycled-values "Restore or permanently delete blocks with this property in the recycle bin before adding choices."
 
  :property.color/blue "blue"
  :property.color/green "green"

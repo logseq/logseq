@@ -5,7 +5,6 @@
             [datascript.core :as d]
             [frontend.worker.handler.property :as worker-property]
             [frontend.worker.plain-value :as worker-plain]
-            [logseq.db.common.view :as db-view]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as sqlite-create-graph]))
@@ -43,7 +42,8 @@
                     {:block/uuid (random-uuid)
                      :block/title (str "Page " i)
                      :block/name (str "page " i)
-                     :block/tags :logseq.class/Page})))
+                     :block/tags [:logseq.class/Page
+                                  (keyword "user.class" (str "C" (mod i class-count)))]})))
     (let [page-ids (vec (map :e (d/datoms @conn :avet :block/tags
                                           (:db/id (d/entity @conn :logseq.class/Page)))))]
       (d/transact! conn
@@ -57,12 +57,6 @@
                        :user.property/up (nth page-ids (mod i (count page-ids)))}))))
     conn))
 
-(defn- elapsed-ms
-  [f]
-  (let [start (js/performance.now)]
-    (f)
-    (- (js/performance.now) start)))
-
 (deftest node-property-selector-data-work-does-not-grow-with-graph
   (let [conn (large-graph-conn)
         db @conn
@@ -75,26 +69,21 @@
         structured-children-queries (volatile! 0)
         attribute-value->plain worker-plain/attribute-value->plain
         get-structured-children db-class/get-structured-children
-        result (volatile! nil)
-        selector-ms (with-redefs [worker-plain/attribute-value->plain
-                                  (fn [db attr value]
-                                    (when (= :block/tags attr) (vswap! tag-summaries inc))
-                                    (attribute-value->plain db attr value))
-                                  db-class/get-structured-children
-                                  (fn [db class-id]
-                                    (vswap! structured-children-queries inc)
-                                    (get-structured-children db class-id))]
-                      (elapsed-ms #(vreset! result (worker-property/property-node-selector-data db option))))
-        values-ms (elapsed-ms #(doall (db-view/get-property-values db :user.property/up {})))]
-    (prn :property-node-selector-data-ms selector-ms
-         :get-property-values-ms values-ms
-         :tag-summaries @tag-summaries
-         :structured-children-queries @structured-children-queries)
-    (is (<= page-count (count (:initial-choices @result)))
-        "every page UP points to is a choice")
-    (is (every? #(seq (get-in % [:value :block/tags])) (take 10 (:initial-choices @result)))
-        "choices still carry their tags")
-    (is (<= @tag-summaries (inc class-count))
-        "each tag is summarized once, not once per choice")
+        result (with-redefs [worker-plain/attribute-value->plain
+                             (fn [db attr value]
+                               (when (= :block/tags attr) (vswap! tag-summaries inc))
+                               (attribute-value->plain db attr value))
+                             db-class/get-structured-children
+                             (fn [db class-id]
+                               (vswap! structured-children-queries inc)
+                               (get-structured-children db class-id))]
+                 (worker-property/property-node-selector-data db option))
+        choices (map :value (:initial-choices result))
+        expected-tags (fn [choice] (map :v (d/datoms db :eavt (:db/id choice) :block/tags)))]
+    (is (<= page-count (count choices)) "Every referenced page is a choice")
+    (is (every? #(= (expected-tags %) (map :db/id (:block/tags %))) choices)
+        "Every choice keeps its own tags in order")
+    (is (= (count (set (mapcat expected-tags choices))) @tag-summaries)
+        "Each distinct tag is summarized once")
     (is (zero? @structured-children-queries)
-        "a property without classes queries no class descendants")))
+        "A property without classes queries no class descendants")))

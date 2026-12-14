@@ -498,15 +498,10 @@
            (#'property-value/scoped-class-nodes
             property [page-class tag-class] nil {} [])))))
 
-(deftest property-value-selected-detects-current-ref-value-test
-  (is (true? (#'property-value/property-value-selected?
-              [{:db/id 4
-                :db/ident :logseq.class/Page}]
-              4)))
-  (is (false? (#'property-value/property-value-selected?
-               [{:db/id 5
-                 :db/ident :logseq.class/Tag}]
-               4))))
+(deftest selected-option-ids-preserve-refs-and-match-local-text-copies
+  (is (= [4] (#'property-value/selected-option-ids [{:db/id 4 :db/ident :logseq.class/Page}] nil)))
+  (is (= [10] (#'property-value/selected-option-ids [{:db/id 5 :block/title "red"}] {"red" 10})))
+  (is (empty? (#'property-value/selected-option-ids [{:db/id 5 :block/title "blue"}] {"red" 10}))))
 
 (deftest property-multiple-values-treats-tags-as-many-test
   (is (true? (#'property-value/property-multiple-values?
