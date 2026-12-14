@@ -6,6 +6,13 @@
 
 (def ^:private app-origin config/production-web-app-url)
 
+(deftest local-graph-id?-test
+  (is (true? (url-util/local-graph-id? "00000000-b7a0-4824-9d31-60fdbf37d922")))
+  (is (false? (url-util/local-graph-id? "remote-graph-uuid")))
+  (is (false? (url-util/local-graph-id? "dc4b7cbd-65f7-4e76-9591-dcb3d14f11cf")))
+  (is (false? (url-util/local-graph-id? nil)))
+  (is (false? (url-util/local-graph-id? ""))))
+
 (deftest web-page-url-requires-graph-id-test
   (let [page-url-f (some-> (resolve 'frontend.util.url/get-logseq-web-page-url) deref)]
     (is (fn? page-url-f) "Canonical page URL helper should exist")
@@ -73,6 +80,41 @@
                                          "logseq_db_work"
                                          "block-uuid"
                                          :block))))
+  (testing "local graphs with a 00000000-prefixed graph-id still copy logseq://"
+    (let [local-graph-id "00000000-b7a0-4824-9d31-60fdbf37d922"]
+      (is (= "logseq://graph/work?block-id=page-uuid"
+             (url-util/entity-url-for-copy app-origin
+                                           local-graph-id
+                                           "logseq_db_work"
+                                           "page-uuid"
+                                           :page)))
+      (is (= "logseq://graph/work?block-id=block-uuid"
+             (url-util/entity-url-for-copy app-origin
+                                           local-graph-id
+                                           "logseq_db_work"
+                                           "block-uuid"
+                                           :block)))
+      (is (not (string/includes?
+                (url-util/entity-url-for-copy app-origin
+                                              local-graph-id
+                                              "logseq_db_work"
+                                              "page-uuid"
+                                              :page)
+                "app.logseq.com")))))
+  (testing "self-hosted sync graphs copy logseq:// instead of app.logseq.com"
+    (with-redefs [config/get-custom-sync-server-url (constantly "https://sync.example.com")]
+      (is (= "logseq://graph/work?block-id=page-uuid"
+             (url-util/entity-url-for-copy app-origin
+                                           "remote-graph-uuid"
+                                           "logseq_db_work"
+                                           "page-uuid"
+                                           :page)))
+      (is (= "logseq://graph/work?block-id=block-uuid"
+             (url-util/entity-url-for-copy app-origin
+                                           "remote-graph-uuid"
+                                           "logseq_db_work"
+                                           "block-uuid"
+                                           :block)))))
   (testing "missing graph identity and repo yields no URL"
     (is (nil? (url-util/entity-url-for-copy app-origin nil nil "page-uuid" :page)))
     (is (nil? (url-util/entity-url-for-copy app-origin "" "" "page-uuid" :page)))))
