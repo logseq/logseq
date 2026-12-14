@@ -54,7 +54,8 @@
   [tx-data]
   (let [remove-block-temp-f (fn [m]
                               (->> (remove (fn [[k _v]]
-                                             (= "block.temp" (namespace k))) m)
+                                             (or (= :block/properties k)
+                                                 (= "block.temp" (namespace k)))) m)
                                    (into {})))]
     (keep (fn [data]
             (cond
@@ -163,34 +164,37 @@
   (try
     (loop []
       (let [db @conn
-            run-pipeline? (should-run-transact-pipeline? conn db tx-meta)]
-        (if run-pipeline?
-          (let [tx-report* (d/with db tx-data tx-meta)
-                pipeline-f @*transact-pipeline-fn
-                tx-report (if pipeline-f (pipeline-f tx-report*) tx-report*)
-                validate-db? (not (and (:rtc-tx? tx-meta) (:db-migrate? tx-meta)))
-                _ (when validate-db?
-                    (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report)))
-                [validate-result errors] (if (and validate-db? (not (:fix-db? tx-meta)))
-                                           (db-validate/validate-tx-report tx-report nil)
-                                           [true nil])]
-            (cond
-              (not validate-result)
-              (if (identical? db @conn)
-                (throw-invalid-tx! tx-meta tx-data errors tx-report)
-                (recur))
+            run-pipeline? (should-run-transact-pipeline? conn db tx-meta)
+            pipeline-f (when run-pipeline? @*transact-pipeline-fn)
+            report (d/with db tx-data (if run-pipeline? tx-meta (dissoc tx-meta :skip-store?)))
+            tx-report (if pipeline-f (pipeline-f report) report)
+            ;; Derived properties must never be stored, even during imports or
+            ;; temporary transactions that skip schema validation.
+            _ (when (some #(and (= :block/properties (:a %)) (:added %)) (:tx-data tx-report))
+                (throw (ex-info ":block/properties is a derived attribute" {})))
+            validate-db? (and run-pipeline? (not (and (:rtc-tx? tx-meta) (:db-migrate? tx-meta))))
+            _ (when validate-db?
+                (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report)))
+            [validate-result errors] (if (and validate-db? (not (:fix-db? tx-meta)))
+                                       (db-validate/validate-tx-report tx-report nil)
+                                       [true nil])]
+        (cond
+          (not validate-result)
+          (if (identical? db @conn)
+            (throw-invalid-tx! tx-meta tx-data errors tx-report)
+            (recur))
 
-              (and tx-report (seq (:tx-data tx-report)))
-              (if (compare-and-set! conn db (:db-after tx-report))
-                (do
-                  (dc/store-after-transact! conn tx-report)
-                  (dc/run-callbacks conn tx-report)
-                  tx-report)
-                (recur))
+          ;; DataScript also stores the report and calls listeners on a no-op.
+          (or (not run-pipeline?) (seq (:tx-data tx-report)))
+          (if (compare-and-set! conn db (:db-after tx-report))
+            (do
+              (dc/store-after-transact! conn tx-report)
+              (dc/run-callbacks conn tx-report)
+              tx-report)
+            (recur))
 
-              :else
-              tx-report))
-          (d/transact! conn tx-data tx-meta))))
+          :else
+          tx-report)))
     (catch :default e
       (when-not (or (:db-sync/suppress-transact-failed-log? tx-meta)
                     (and (:db-sync/suppress-stale-rebase-transact-failed-log? tx-meta)

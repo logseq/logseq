@@ -186,11 +186,12 @@
                     :block/title "Cached Ref"}]
     (with-redefs [state/get-state (fn [k]
                                     (case k
-                                      :editor/block-refs #{cached-ref}
+                                      :editor/block-refs #{(assoc cached-ref :block/properties {:block/tags #{4}})}
                                       nil))]
       (let [result (db-editor-handler/wrap-parse-block
                     {:block/uuid block-uuid
                      :block/title "[[Cached Ref]]"})]
+        (is (not (contains? (first (:block/refs result)) :block/properties)))
         (is (= (str "[[" cached-ref-uuid "]]")
                (:block/title result)))
         (is (= [cached-ref-uuid]

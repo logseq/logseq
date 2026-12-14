@@ -50,6 +50,29 @@
     :block/uuid #uuid "d95f2912-a7af-41b9-8ed5-28861f7fc0be"
     :logseq.property.class/extends [:block/uuid #uuid "7008db08-ba0c-4aa9-afc6-7e4783e40a99"]}])
 
+(deftest derived-block-properties-are-never-transacted
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "linked page"} :blocks [{:block/title "host"}]}])
+        host (:db/id (db-test/find-block-by-content @conn "host"))
+        page (:db/id (ldb/get-page @conn "linked page"))
+        props {:block/tags #{:logseq.class/Page}}]
+    (ldb/transact! conn [{:db/id host :block/properties props
+                          :block/refs [{:db/id page :block/properties props}]}])
+    (is (seq (d/datoms @conn :eavt host :block/refs page)))
+    (is (empty? (d/datoms @conn :aevt :block/properties)))
+    (doseq [tx-meta [nil {:skip-validate-db? true}]
+            op [[:db/add host :block/properties props]
+                [:db/cas host :block/properties nil []]
+                {:db/id host :block/parent {:db/id page :block/properties []}}]]
+      (let [before @conn]
+        (is (thrown-with-msg? js/Error #"derived attribute"
+                              (db-test/silence-stderr
+                               (ldb/transact! conn [[:db/add host :block/title "changed"] op] tx-meta))))
+        (is (identical? before @conn))))
+    (d/transact! conn [[:db/add host :block/properties []]])
+    (ldb/transact! conn [[:db/retract host :block/properties]])
+    (is (empty? (d/datoms @conn :aevt :block/properties)))))
+
 (deftest get-class-extends
   (let [conn (db-test/create-conn)]
     (d/transact! conn class-parents-data)

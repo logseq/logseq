@@ -3650,16 +3650,19 @@
         (let [urls ["https://mapre.pages.dev/one" "https://mapre.pages.dev/two"]
               entry (fn [values] {:block-id (str (first block-ids))
                                  :property-id (str (:block/uuid property)) :value values})
-              titles #(set (map :block/title (get (d/entity @conn [:block/uuid (first block-ids)]) (:db/ident property))))]
+              current #(get (d/entity @conn [:block/uuid (first block-ids)]) (:db/ident property))
+              titles #(set (map :block/title (current)))]
           (p/let [first-response (request "POST" {:entries [(entry [(first urls)])]} false)
                   _ (is (= 200 (.-status first-response)))
                   append-response (request "POST" {:entries [(entry [(second urls)])]} false)
                   _ (is (= 200 (.-status append-response)))
                   _ (is (= (set urls) (titles)))
+                  kept (some #(when (= (second urls) (:block/title %)) (:db/id %)) (current))
                   reset-response (request "POST" {:entries [(entry [(second urls)])]
                                                    :isResetExistingValues true} false)]
             (is (= 200 (.-status reset-response)))
-            (is (= #{(second urls)} (titles)))))))))
+            (is (= #{(second urls)} (titles)))
+            (is (= [kept] (map :db/id (current))))))))))
 
 (deftest semantic-url-property-invalid-batch-does-not-mutate-any-target-test
   (async done
