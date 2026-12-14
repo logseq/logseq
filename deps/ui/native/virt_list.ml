@@ -106,8 +106,8 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
 type row_phase = Spacer of int | Interactive
 
 type viewport = {
-  visible_gap : y:float -> height:float -> bool;
-  update : y:float -> h:float -> height:float -> pinned:bool -> bool;
+  visible_gap : right:int -> y:float -> height:float -> bool;
+  update : right:int -> y:float -> h:float -> height:float -> pinned:bool -> bool;
 }
 
 let view_rows = Hashtbl.create 64
@@ -121,16 +121,16 @@ let register_view ctx node view =
 let has_visible_spacer ~height ~rect_of =
   Hashtbl.to_seq_values view_rows |> Seq.exists (fun (canonical, view) ->
     match rect_of (canonical ()) with
-    | Some (y, h) when h > 0. && y < height && y +. h > 0. ->
-        view.visible_gap ~y ~height
+    | Some (y, h, right) when h > 0. && y < height && y +. h > 0. ->
+        view.visible_gap ~right ~y ~height
     | _ -> false)
 
 let update_view_rows ~rect_of ~height ~pinned =
   Hashtbl.fold (fun _ (canonical, view) changed ->
     let node = canonical () in
     match rect_of node with
-    | Some (y, h) when h > 0. ->
-        view.update ~y ~h ~height ~pinned:(pinned node) || changed
+    | Some (y, h, right) when h > 0. ->
+        view.update ~right ~y ~h ~height ~pinned:(pinned node) || changed
     | _ -> changed) view_rows false
 
 let view_row ~initial ~estimate render =
@@ -144,9 +144,9 @@ let view_row ~initial ~estimate render =
         (Ui_parts.int_prop Lui_protocol.MinHeight
           ~value:(reactive (function Spacer h -> h | _ -> 0) (Signal.value phase))
           (column ~shrink:0. ~min_width:0 [reactive draw (Signal.value phase)])) in
-    let visible_gap ~y:_ ~height:_ =
+    let visible_gap ~right:_ ~y:_ ~height:_ =
       match Signal.get_state phase with Spacer _ -> true | _ -> false in
-    let update ~y ~h ~height ~pinned =
+    let update ~right:_ ~y ~h ~height ~pinned =
         let current = Signal.get_state phase in
         let next =
           if y >= height +. 192. || y +. h <= -192. then
@@ -339,7 +339,13 @@ let table ~initial_rows ~key_of:_ ~row_height ~items ~on_end ~render_live ~rende
     let own s = Signal.own_signal ctx.Lui_ui.ui_scope s in
     let data = own (Signal.map Array.of_list items) in
     let count = own (Signal.map Array.length data) in
-    let band = Signal.state ctx.ui_scheduler (0, initial_rows) in
+    (* The desktop host resolves the visible band before presenting.
+       Reserve the full height, but do not lay out a speculative prefix. *)
+    let initial = if table_windows_supported () then 0 else initial_rows in
+    let band = Signal.state ctx.ui_scheduler (0, initial) in
+    (* Keep revealed editors mounted when the user scrolls back left. *)
+    let extent = Signal.state ctx.ui_scheduler (if table_windows_supported () then 0 else max_int) in
+    let render_live = render_live (Signal.value extent) in
     let rows = own (Signal.map2 (fun (first, stop) data ->
       List.init (max 0 (min (Array.length data) stop - first))
         (fun i -> first+i, data.(first+i))) (Signal.value band) data) in
@@ -353,16 +359,21 @@ let table ~initial_rows ~key_of:_ ~row_height ~items ~on_end ~render_live ~rende
     let span ~y ~height =
       let index x = max 0 (min (Signal.get count) (int_of_float x)) in
       index (floor (-.y /. row_height)), index (ceil ((height -. y) /. row_height)) in
-    let visible_gap ~y ~height =
+    let row_gap ~y ~height =
       let first, stop = span ~y ~height in
       let a, b = Signal.get_state band in
       first < a || stop > b in
-    let update ~y ~h:_ ~height ~pinned:_ =
+    let visible_gap ~right ~y ~height =
+      right > Signal.get_state extent || row_gap ~y ~height in
+    let update ~right ~y ~h:_ ~height ~pinned:_ =
+      let wider = right > Signal.get_state extent in
+      if wider then Signal.set extent right;
       let first, stop = span ~y ~height in
-      let size = int_of_float (ceil (height /. row_height)) + 2 * table_window_overscan + 1 in
+      let available = max 0. (height -. max 0. y) in
+      let size = int_of_float (ceil (available /. row_height)) + 2 * table_window_overscan + 1 in
       let first = max 0 (min (Signal.get count - size) (first - table_window_overscan)) in
       let next = first, max stop (first + size) in
-      if not (visible_gap ~y ~height) || Signal.get_state band = next then false
+      if not (row_gap ~y ~height) || Signal.get_state band = next then wider
       else (Signal.set band next; true) in
     register_view ctx node {visible_gap; update};
     node)

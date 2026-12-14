@@ -2431,15 +2431,7 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
   | "class-objects" ->
       (match class_id with
        | Some cid ->
-           let class_ids = cid :: Db_class.get_structured_children db cid in
-           let tag_eids =
-             Db_class.filter_visible_class_object_ids db
-               (List.concat_map
-                  (fun id ->
-                     List.map (fun (d : datom) -> d.e)
-                       (List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref id) ())))
-                  class_ids)
-           in
+           let tag_eids = Db_class.class_object_eids db cid in
            Some
              ( List.length tag_eids,
                take_sorted_eids db tag_eids sorting row_limit row_offset )
@@ -2711,16 +2703,40 @@ let title_matches_input db (eid : entity_id) (input : string) : bool =
       | Some v -> contains_substring (lowercase (js_str v)) (lowercase input)
       | None -> false)
 
+(* A required time range can prune candidates before ancestor checks
+   and property hydration. For broad ranges, stop at the candidate count
+   and use the original row predicate. Never change the requested sort. *)
+let narrow_by_time db compiled eids =
+  let range = List.find_map (function
+    | { c_op = ("after" | "before") as op; c_timestamp = Some ts;
+        c_schema = { s_ident = ("block/updated-at" | "block/created-at") as a;
+                     s_default_value = None; s_ref = false; _ }; _ } -> Some (a, op, ts)
+    | _ -> None) compiled in
+  match range with
+  | None -> eids
+  | Some (a, op, ts) ->
+      let seek = if op = "after" then seek_datoms else rseek_datoms in
+      let matching = Hashtbl.create 64 in
+      let rec collect remaining ds =
+        match Seq.uncons ds with
+        | Some ((d : datom), rest) when d.a = a ->
+            if remaining = 0 then eids
+            else begin
+              Hashtbl.replace matching d.e ();
+              collect (remaining - 1) rest
+            end
+        | _ -> List.filter (Hashtbl.mem matching) eids
+      in
+      collect (List.length eids)
+        (seek db Avet ~a ~v:(Int64 (Time.epoch_ms_to_int64 ts)) ())
+
 (* view/filter-eids *)
-let filter_eids db (eids : entity_id list) (filters : view_filters) (input : string) :
-    entity_id list =
-  let clauses = filters.vf_clauses in
-  if Unicode.trim input = "" && clauses = [] then eids
+let filter_eids db eids ~or_ compiled input =
+  if Unicode.trim input = "" && compiled = [] then eids
   else begin
-    let compiled = List.map (compile_filter_clause db) clauses in
     let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
     let check =
-      if filters.vf_or then List.exists else List.for_all
+      if or_ then List.exists else List.for_all
     in
     List.filter
       (fun eid ->
@@ -2744,16 +2760,18 @@ let get_feature_row_data db (feat_type : string) (class_id : entity_id option)
   with
   | Some r -> Some r
   | None ->
+      let compiled = List.map (compile_filter_clause db) filters.vf_clauses in
+      let narrow = if filters.vf_or then Fun.id else narrow_by_time db compiled in
       let eids_opt =
         match feat_type with
-        | "all-pages" -> Some (get_all_page_ids db)
+        | "all-pages" -> Some (narrow (get_all_page_ids db))
         | "class-objects" ->
-            Option.map (Db_class.get_class_object_ids db) class_id
+            Option.map (Db_class.get_class_object_ids ~narrow db) class_id
         | _ -> None
       in
       (match eids_opt with
        | Some eids ->
-           let filtered = filter_eids db eids filters input in
+           let filtered = filter_eids db eids ~or_:filters.vf_or compiled input in
            Some
              ( List.length filtered,
                take_sorted_eids db filtered sorting row_limit row_offset )

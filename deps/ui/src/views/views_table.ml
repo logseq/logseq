@@ -712,7 +712,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                             ~style_class:"property-value-inner" [ value_view ]) ]
                | _ -> prop_cell ~blk c))
 
-let item_cell ~reuse ~group_key inst item (c : V.column) : t =
+let item_cell ?shown ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
   let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
   let content =
@@ -733,6 +733,9 @@ let item_cell ~reuse ~group_key inst item (c : V.column) : t =
           inner_cell [ text ~value:(reactive (fun (_, blk) ->
             fmt_cell_value c (cell_value blk c)) item) [] ]
       | _ -> reactive content_of item in
+  let content = match shown with
+    | None -> content
+    | Some visible -> reactive (fun show -> if show then content else Logseq_el.nothing) visible in
   let focus = Logseq_el.own ctx (Signal.map2 (fun (uuid, _) s ->
     s.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)) item (sig_of inst)) in
   (with_column_width inst c
@@ -1384,10 +1387,10 @@ let table_row_navigation inst ~group_key ~row_uuid ~columns = function
    outline rows use). *)
 let table_row_height = 33
 
-let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
+let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
-  let cell c = item_cell ~reuse ~group_key inst item c in
+  let cell c = item_cell ?shown:(shown c) ~reuse ~group_key inst item c in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1464,10 +1467,10 @@ let virtualize_rows inst ~more count =
 let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?group_key
     inst cols uuids : t =
  Lui_elements.custom (fun ctx parent ->
-  let render_item ?reuse item =
+  let render_item ?shown ?reuse item =
     Ui_components.with_props
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
-      (row_el ?reuse ~group_key inst cols item) in
+      (row_el ?shown ?reuse ~group_key inst cols item) in
   let render_row item : t =
     Lui_elements.scoped (fun ctx -> (render_item (Signal.constant ctx.ui_scheduler item)))
   in
@@ -1652,10 +1655,24 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?gro
   in
   if virtualize_rows inst ~more:more_rows (List.length items)
   then
+    (* Share one visibility signal per column across the recycled rows.
+       Cell shells keep their full width, borders and keyboard targets. *)
+    let render_live right =
+      let pinned, free = List.partition (is_pinned (V.get inst)) cols in
+      let visible = Logseq_el.own ctx (Signal.map2 (fun right state ->
+        let width n c = n + column_width state c in
+        let _, ids = List.fold_left (fun (x, ids) c ->
+          width x c, if x < right then V.Sset.add c.V.c_id ids else ids)
+          (List.fold_left width 0 pinned, V.Sset.empty) free in
+        ids) right (sig_of inst)) in
+      let columns = List.map (fun c ->
+        c.V.c_id, Logseq_el.own ctx (Signal.map (V.Sset.mem c.V.c_id) visible)) free in
+      render_item ~shown:(fun c -> List.assoc_opt c.V.c_id columns) ~reuse:true
+    in
     Lui_elements.mount ctx ?parent (Virt_list.table ~initial_rows ~key_of:fst
       ~row_height:table_row_height ~items:items_sig
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
-      ~render_live:(render_item ~reuse:true) ~render:render_row)
+      ~render_live ~render:render_row)
   else
     Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
       ~mount:(fun item_sig ->

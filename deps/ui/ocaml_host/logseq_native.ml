@@ -2712,7 +2712,9 @@ let () =
       metrics.layout_count <- metrics.layout_count + runs
   end in
   let view_row_rect id =
-    Option.map (fun (r : Lui_scene.rect) -> r.y /. !scale_cell, r.h /. !scale_cell)
+    Option.map (fun (r : Lui_scene.rect) ->
+      r.y /. !scale_cell, r.h /. !scale_cell,
+      !win_w - int_of_float (floor (r.x /. !scale_cell)))
       (shifted_layout_rect id) in
   (* A page append or resize can introduce visible rows whose geometry
      did not exist before layout. Never submit that intermediate scene. *)

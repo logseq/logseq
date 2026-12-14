@@ -338,7 +338,7 @@ let filter_visible_class_object_ids db (eids : entity_id list) : entity_id list 
     eids
 
 (* db-class/class-object-eids *)
-let class_object_eids db (class_id : entity_id) : entity_id list =
+let class_object_eids ?(narrow = Fun.id) db (class_id : entity_id) : entity_id list =
   let class_children = get_structured_children db class_id in
   let seen = Hashtbl.create 7 in
   let class_ids =
@@ -356,6 +356,7 @@ let class_object_eids db (class_id : entity_id) : entity_id list =
        List.map (fun (d : datom) -> d.e)
          (List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref id) ())))
     class_ids
+  |> narrow
   |> filter_visible_class_object_ids db
 
 (* db-class/get-class-object-ids *)
@@ -363,9 +364,9 @@ let class_object_eids db (class_id : entity_id) : entity_id list =
    to throw — the offset-window path must not walk hidden ancestors. *)
 let get_class_object_ids_calls = ref 0
 
-let get_class_object_ids db (class_id : entity_id) : entity_id list =
+let get_class_object_ids ?narrow db (class_id : entity_id) : entity_id list =
   incr get_class_object_ids_calls;
-  class_object_eids db class_id
+  class_object_eids ?narrow db class_id
 
 (* db-class/get-class-objects *)
 (* Test instrumentation: cljs view_test asserts get-class-objects is
