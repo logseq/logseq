@@ -1638,7 +1638,9 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
                 let message = Lui_elements.text
                     ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [] in
                 match preview_dimensions b with
-                | Some (width, height) -> Lui_elements.box ~width ~height [message]
+                | Some (width, height) ->
+                    (* A wrapped filename can be taller than the reserved media slot. *)
+                    Lui_elements.column ~width ~min_height:height [message]
                 | None -> message)
             (Signal.value ready))
   | _ -> content

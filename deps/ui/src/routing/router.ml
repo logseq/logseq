@@ -974,14 +974,14 @@ let init () =
           Js.Promise.resolve
             (match Runtime.route () with
              | Model.Journals | Model.Home ->
-                 Runtime.send
-                   (Action.Journals_spliced
-                      (List.map
-                         (fun (j : Model.page) ->
-                           if j.Model.page_uuid = p.Model.page_uuid then
-                             { j with Model.page_linked_refs = refs }
-                           else j)
-                         (Runtime.model ()).Model.journals))
+                 (* A redundant publication would invalidate the owner of
+                    an in-flight edit even though the outline is unchanged. *)
+                 let journals = (Runtime.model ()).Model.journals in
+                 let updated = Page_delta.map_share (fun (j : Model.page) ->
+                   if j.page_uuid = p.Model.page_uuid && j.page_linked_refs <> refs then
+                     { j with Model.page_linked_refs = refs }
+                   else j) journals in
+                 if updated != journals then Runtime.send (Action.Journals_spliced updated)
              | _ -> ()))
          |> Js.Promise.catch (fun e ->
                 if journal_current request then

@@ -1076,7 +1076,7 @@ let () =
   expect "A split divider has no horizontal resize cursor" (cursor 1="col-resize");
   input (Lui_window.Input.Move (100.,50.));
   expect "A pane inherits a resize cursor outside the divider" (cursor 2="default");
-  expect "A split ancestor hides a button cursor" (cursor 4="pointer");
+  expect "A native button should retain the arrow cursor" (cursor 4="default");
   expect "A split ancestor hides a text cursor" (cursor 5="text");
   input (Lui_window.Input.Button_down (201.,50.,Lui_window.Input.Left,1,Lui_window.Input.mods_none));
   input (Lui_window.Input.Move (300.,50.));
@@ -1088,7 +1088,7 @@ let () =
   input (Lui_window.Input.Move (201.,50.));
   expect "Popup content inherits a divider cursor from a background split" (cursor 7="default");
   Lui_store.apply_op store (SetProp (5,Cursor,StringValue "pointer"));
-  expect "An explicit cursor property is ignored" (cursor 5="pointer");
+  expect "An explicit pointer should use the native arrow" (cursor 5="default");
   List.iter prerr_endline (List.rev !failures);
   check "Native split cursor regression" (!failures=[]);
   print_endline "native split resize cursor: OK"

@@ -2292,6 +2292,7 @@ typedef struct {
   id view;
   LogseqSoftwareBand *bands;
   int w, h, rows, count;
+  double scale_x, scale_y;
   size_t owned_bytes;
 } LogseqSoftwareSurface;
 
@@ -2621,8 +2622,12 @@ CAMLprim value logseq_native_software_present(value id_v) {
   ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("bounds"));
   double scale_y = bounds.h / surface->h;
   double scale_x = bounds.w / surface->w;
+  /* A resize can move even an unchanged band. Otherwise leave its layers
+     untouched when only the caret or a few rows were repainted. */
+  bool resized = surface->scale_x != scale_x || surface->scale_y != scale_y;
   for (int i=0; i<surface->count; i++) {
     LogseqSoftwareBand *band = &surface->bands[i];
+    if (!resized && !band->changed) continue;
     int height = surface->h - i*surface->rows;
     if (height > surface->rows) height = surface->rows;
     for (int part=0; part<5; part++) {
@@ -2642,6 +2647,8 @@ CAMLprim value logseq_native_software_present(value id_v) {
     }
     band->changed = false;
   }
+  surface->scale_x = scale_x;
+  surface->scale_y = scale_y;
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
   objc_autoreleasePoolPop(pool);

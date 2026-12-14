@@ -234,7 +234,7 @@ let collect_uuids view acc =
   | Some (Ok value) -> collect acc value
   | None | Some (Error _) -> acc
 
-let run ?page_title ?(built_in=false) ?source inst f =
+let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } -> (
       let state = V.get inst in
@@ -249,10 +249,11 @@ let run ?page_title ?(built_in=false) ?source inst f =
       in
       let gen = V.new_fetch inst in
       let finish ?results update =
-        if V.fetch_fresh inst gen then begin
-          publish_functions inst results;
-          f update
-        end
+        resume (fun () ->
+          if V.fetch_fresh inst gen then begin
+            publish_functions inst results;
+            f update
+          end)
       in
       let fail () = finish (query_error "") in
       match parse_src_result src with
@@ -289,7 +290,7 @@ let run ?page_title ?(built_in=false) ?source inst f =
           if needs_config src_kind then
             Sdk_config.read_config (Runtime.repo ())
             |> Js.Promise.then_ (fun cfg ->
-                   run_with_cfg cfg;
+                   resume (fun () -> run_with_cfg cfg);
                    Js.Promise.resolve ())
             |> Db.catch_quiet ~on_error:fail
             |> ignore

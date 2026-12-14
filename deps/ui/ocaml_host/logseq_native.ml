@@ -3096,6 +3096,7 @@ let () =
     match Host_interaction.presentation_activity input with
     | Untracked -> ()
     | (Latency_only | Retained_frames) as activity ->
+      Host.enqueue Editor_state.note_ui_input;
       let now = perf_s () in
       let at =
         match timestamp_ns with
@@ -3734,7 +3735,10 @@ let () =
   in
   let quit = ref false in
   let quit_preparing = ref false in
-  let request_quit () =
+  let quit_requested = ref false in
+  let request_quit () = quit_requested := true in
+  let prepare_quit () =
+    quit_requested := false;
     if not !quit_preparing then begin
       quit_preparing := true;
       Host.enqueue (fun () ->
@@ -4316,7 +4320,6 @@ let () =
     | None ->
       let kind =
         match name with
-        | "pointer" -> Sdl.System_cursor.hand
         | "text" -> Sdl.System_cursor.ibeam
         | "not-allowed" -> Sdl.System_cursor.no
         | "wait" | "progress" -> Sdl.System_cursor.waitarrow
@@ -5666,6 +5669,7 @@ let () =
           let input = Input.Text_input s in
           Renderer_metrics.note_text metrics s;
           note_input input;
+          Host_requests.drain_dom_focus ();
           if not (Keyboard_capture.active ())
              && not (block_context_menu_key_target ())
           then Host_requests.ensure_ed_focus ();
@@ -6203,7 +6207,8 @@ let () =
          | Some (Input.Button_up (_,_,Input.Left,_)) -> Native_window.hold_pointer text_input false
          | _ -> ());
         (match input with
-         | Some (Input.Key_down _) -> Host_requests.drain_dom_focus ()
+         | Some (Input.Key_down _ | Input.Text_input _ | Input.Text_editing _) ->
+             Host_requests.drain_dom_focus ()
          | _ -> ());
         (match input with
          | Some (Input.Key_down (Input.Other scancode, mods, false))
@@ -6490,9 +6495,10 @@ let () =
   in
   let ax_pure_link_ids nodes =
     nodes |> List.filter_map (fun (node : Lui_a11y.node_a11y) ->
-      if is_ax_block_content node.id && not node.state.focusable
-         && Option.is_some (ax_block_edit_data node.id)
-      then sole_ax_link node
+      if not node.state.focusable && is_ax_block_content node.id then
+        match sole_ax_link node with
+        | Some _ as link when Option.is_some (ax_block_edit_data node.id) -> link
+        | _ -> None
       else None)
   in
   let ax_pressable node = Option.is_some (ax_edit_target node) in
@@ -6671,7 +6677,7 @@ let () =
     Ui.open_menu ui, !win_w, !win_h, !scale_cell
   in
   let collect_visible_ax_frames ?(on_frame = fun _ -> ()) ?after frames =
-    Hashtbl.reset frames;
+    Hashtbl.clear frames;
     walk_visible_frames ?after (fun id clipped ->
       Hashtbl.replace frames id clipped;
       on_frame id)
@@ -7477,7 +7483,7 @@ let () =
   let last_render = ref (perf_s ()) in
   let memory_replay_started = perf_s () in
   let allocation_started = perf_s () in
-  let trace_frames = Sys.getenv_opt "LOGSEQ_NATIVE_FRAME_TRACE" = Some "1" in
+  let trace_frames = Sys.getenv_opt "LOGSEQ_NATIVE_FRAME_TRACE" in
   (* Without an explicit geometry mark the retained painter keeps the
      fragment pieces it culled at the previous offset, so horizontally
      scrolling a non-virtualized plugin surface can reveal blank holes.
@@ -7888,6 +7894,9 @@ let () =
       always_on_top_applied := !always_on_top;
       native_window_always_on_top (Sdl.get_window_id !win) !always_on_top_applied
     end;
+    (* A close and the last text commit can arrive in one event batch.
+       Only freeze input after all events already received have run. *)
+    if !quit_requested then prepare_quit ();
     metrics.event_ms <- (perf_s () -. events_started) *. 1000.;
     let had_events = metrics.event_count > events_before || metrics.key_downs > keys_before in
     if had_events then Renderer_metrics.record_phase metrics Events metrics.event_ms;
@@ -8218,7 +8227,10 @@ let () =
     let present_interaction = Option.is_some metal && can_present
       && render_at -. !last_presentation_input < 0.75 in
     let input_frame_due = dirty && (frame_due || Option.is_some metrics.input_at) in
-    let trace_frame = trace_frames && input_frame_due && metrics.key_downs > keys_before in
+    let trace_frame = input_frame_due && match trace_frames with
+      | Some "all" -> true
+      | Some "1" -> metrics.key_downs > keys_before
+      | _ -> false in
     let before_paint = if trace_frame then perf_s () else 0. in
     if input_frame_due then begin
       if media_dirty then List.iter (Lui_host.note_paint host) media_ids;

@@ -1302,6 +1302,24 @@ let test_editor_state () =
     (removed.P.row_count = base.P.row_count
      && P.contains added present && not (P.contains removed present)
      && rows removed = rows base);
+  let journal = List.init 600 (fun i -> block ("root-" ^ string_of_int i) "") in
+  let check_move previous after =
+    let next = project ~previous ~reuse_roots:true after in
+    let expected = project after in
+    check "Reparented journal rows match full projection, including ancestors and key lookups"
+      (P.rows next = P.rows expected && List.for_all (fun row ->
+         P.row_for_key next (P.key row) = Some row) (P.rows expected));
+    next in
+  let before_move = project journal in
+  let indent = Option.get (Model.indent_blocks (page journal) ["root-593"]) in
+  let indented = check_move before_move indent.Model.page_blocks in
+  let outdent = Option.get (Model.outdent_blocks ~logical:false indent ["root-593"]) in
+  let lifted = check_move indented outdent.Model.page_blocks in
+  check "Local reparenting shares the journal index and preserves earlier snapshots"
+    (indented.P.base_index == before_move.base_index && lifted.base_index == before_move.base_index
+     && P.rows before_move = P.rows lifted && P.rows indented <> P.rows lifted);
+  let across = Option.get (Model.indent_blocks (page journal) ["root-64"]) in
+  ignore (check_move before_move across.Model.page_blocks);
   let initial = Option.get (P.key_for_uuid base ~scope:"main" ~uuid:"stable-key") in
   let removed_initial = project ~previous:base ~reuse_roots:true linked_tail in
   check "Deleting an indexed root clears it only in the new snapshot"
@@ -5806,14 +5824,22 @@ let test_delta_merge_sibling_order () =
   Hashtbl.add idx_nodes "c" old_c;
   List.iter (fun (label, children) ->
     let env : D.env =
-      { p; canon_nodes; idx_nodes; consumed = Hashtbl.create 1; failed = false } in
+      { p; destinations = D.destinations p; canon_nodes; idx_nodes; consumed = Hashtbl.create 1; failed = false } in
     let updated = D.splice_children env (Some "page") children 1 in
     check ("delta merges " ^ label ^ " siblings by patch order and UUID")
       (not env.failed && Hashtbl.mem env.consumed "page"
        && List.map (fun (block : Model.block) -> block.block_uuid, block.block_order) updated
           = [Some "a", Some "a1"; Some "c", Some "z9"; Some "d", Some "a1"; Some "z", Some "z1"]))
     ["sorted", [old_c; deleted; removed; a; d; z];
-     "unsorted", [d; old_c; z; deleted; a; removed]]
+     "unsorted", [d; old_c; z; deleted; a; removed]];
+  let env : D.env = {p; destinations = D.destinations p; canon_nodes; idx_nodes;
+    consumed = Hashtbl.create 1; failed = false} in
+  let misplaced = {a with Model.block_children = [old_c; deleted; d]} in
+  check "A committed move removes the optimistic child under a different parent"
+    (match D.splice_children env (Some "page") [misplaced] 1 with
+     | [parent; moved] -> moved.Model.block_uuid = Some "c"
+         && List.map (fun b -> b.Model.block_uuid) parent.block_children = [Some "d"]
+     | _ -> false)
 
 let test_coalesced_root_insertions () =
   let module D = Page_delta in
@@ -5831,7 +5857,7 @@ let test_coalesced_root_insertions () =
          Wire.kw "upsert", Wire.Array [pair uuid order]]]] in
   let apply old wire =
     let p = Option.get (D.parse wire) in
-    let env : D.env = {p; idx_nodes = Hashtbl.create 8; canon_nodes = Hashtbl.create 8;
+    let env : D.env = {p; destinations = D.destinations p; idx_nodes = Hashtbl.create 8; canon_nodes = Hashtbl.create 8;
       consumed = Hashtbl.create 8; failed = false} in
     List.iter (fun (b : Model.block) -> Hashtbl.add env.idx_nodes (Option.get b.block_uuid) b) old;
     D.SMap.iter (fun uuid wire -> Hashtbl.add env.canon_nodes uuid (Decode.block_of_wire wire)) p.canon;
@@ -5872,7 +5898,7 @@ let test_delta_preserves_embed_children () =
       affected=[];patches=(if membership then D.SMap.singleton "page"
         {D.base_rev=0;remove=D.SSet.empty;upsert=["embed-target","a1"]}
         else D.SMap.empty)} in
-    let env : D.env = {p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
+    let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
     let updated = D.splice_children env (Some "page") [old] 1 in
     check ("delta preserves loaded children when an existing UUID becomes an embed: "
       ^ string_of_bool membership)
@@ -5900,7 +5926,7 @@ let test_delta_recursive_embed () =
     let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
     Hashtbl.add canon_nodes "page-link" canonical;
     Hashtbl.add idx_nodes "source-parent" source;
-    let env : D.env = {p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
+    let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
     let updated = D.splice_children env (Some "host")
       [occurrence "first"; occurrence "second"] 1 in
     let valid (outer : Model.block) = match outer.block_embed_children with

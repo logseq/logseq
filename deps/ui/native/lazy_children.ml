@@ -434,10 +434,21 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
   let contains id = Outliner_projection.contains (Signal.get source) id in
   let measured_width = ref 0. in
   let previous_viewport_start = ref 0. in
+  (* Selection follows the first line. Revealing the entire row would
+     scroll past an already visible bullet on tall blocks and queries. *)
+  let reveal_node id row =
+    let node = canonical row.node in
+    match Outliner_projection.row_for_key (Signal.get source) id with
+    | Some (Block {block = {block_uuid = Some uuid; _}; _}) when Editor_state.is_selected uuid ->
+        let root = Js.Json.JObject ["node-id", Js.Json.JNumber (float node)] in
+        Option.bind (Dom_ext.query_selector root ".block-control-wrap") Dom_ext.node_id_of
+        |> Option.value ~default:node
+    | _ -> node in
   on_window_target ctx (fun id ->
     match Hashtbl.find_opt mounted id with
     | Some row when row.laid_out ->
-        let node = canonical row.node in
+        if Signal.get_state requested <> None then Signal.set requested None;
+        let node = reveal_node id row in
         Dom_ext.el_scroll_into_view
           (Js.Json.JObject ["node-id", Js.Json.JNumber (float node)]);
         true
@@ -457,7 +468,7 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
            | Some row ->
                let node = canonical row.node in
                (match rect_of node with
-                | Some (_,w,h) when w>0. && h>0. -> reveal node; true
+                | Some (_,w,h) when w>0. && h>0. -> reveal (reveal_node id row); true
                 | _ -> false)
            | None -> not (contains id)) in
     if request_finished then Signal.set requested None;
