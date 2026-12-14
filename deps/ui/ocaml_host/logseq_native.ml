@@ -38,8 +38,9 @@ external native_window_always_on_top : int -> bool -> unit = "logseq_native_wind
 external supports_quick_capture_key : string -> bool = "logseq_native_supports_quick_capture_key"
 external register_quick_capture : int -> string -> bool = "logseq_native_register_quick_capture"
 external unregister_quick_capture : unit -> unit = "logseq_native_unregister_quick_capture"
+external prepare_quick_capture : unit -> unit = "logseq_native_prepare_quick_capture"
 external show_quick_capture : int -> unit = "logseq_native_show_quick_capture"
-external activate_quick_capture : int -> unit = "logseq_native_activate_quick_capture"
+external prepare_capture_pipe : Unix.file_descr -> unit = "logseq_native_prepare_capture_pipe"
 
 let quick_capture_event = 0x4c535143
 
@@ -1561,6 +1562,7 @@ let () =
        display its candidate list. SDL reads the hint during initialization. *)
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
   if not linux then init_sdl ();
+  if capture_window then prepare_quick_capture ();
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_minor_version 3);
@@ -1914,6 +1916,7 @@ let () =
   (* Caret blink — the idle loop toggles [caret_blink_on] at the shared
      overlay's 500 ms cadence; a changed caret key (move/input) resets
      the phase to visible and re-arms the deadline. *)
+  let editor_ime = Host_interaction.Editor_ime.create () in
   let caret_blink_on = ref true
   and caret_blink_deadline = ref 0.
   and caret_last_key = ref (None : (string * int) option) in
@@ -1945,9 +1948,11 @@ let () =
                        applies here too so the native painter matches the
                        web host: hide the bar while the phase is off. *)
                     let caret =
-                      if !caret_blink_on then
-                        Host_requests.editor_caret_ops ~color
-                      else []
+                      match !editor_ime with
+                      | Some (_, ime) -> Host_requests.editor_overlay_ops ~ime ~color
+                      | None when !caret_blink_on ->
+                          Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color
+                      | None -> []
                     in
                     let video = !paint_video_corner () in
                     let key =
@@ -2786,6 +2791,11 @@ let () =
     (Lui_host.presented_rect host);
   (Lui_host.scene host).Lui_scene.text <- Text_engine.scene_text_params;
   let store = Lui_host.store host in
+  let current_ime () =
+    match Host_interaction.Editor_ime.current editor_ime ~focused:(Ui.focused ui) with
+    | Some ime -> ime
+    | None -> Ui.ime ui
+  in
   let code_editor_window_focused = ref true in
   Lui_host.set_anchor_shift host (Ui.anchor_shift ui store);
   Dom_ext.export_png_hook :=
@@ -3300,7 +3310,7 @@ let () =
   let handle_pdf_key ?key_name input =
     if not (Host_pdf_viewer.has_viewer ())
        || Keyboard_capture.active ()
-       || (Ui.ime ui).Lui_ime.marked_text <> ""
+       || (current_ime ()).Lui_ime.marked_text <> ""
     then false
     else
       let handled = Native_embed.with_entry_lock (fun () ->
@@ -3678,7 +3688,7 @@ let () =
     let id = Ui.focused ui in
     let r = Rects.get rects id in
     if Lui_store.kind store id = "extension:logseq-editor" then
-      (match Host_requests.editor_caret_window_rect () with
+      (match Host_requests.editor_caret_window_rect (current_ime ()) with
        | Some caret -> caret
        | None -> r)
     else if Lui_scene.rect_empty r then r
@@ -3741,6 +3751,7 @@ let () =
     end
   in
   let capture_close_requested = Atomic.make false in
+  let capture_raise_requested = Atomic.make false in
   if capture_window && Array.mem "--capture-parent-pipe" Sys.argv then
     ignore (Thread.create (fun () ->
       (* EOF requests the same save-and-close path as closing the window. *)
@@ -3748,7 +3759,7 @@ let () =
       let rec wait () =
         match Unix.read Unix.stdin byte 0 1 with
         | 0 -> Atomic.set capture_close_requested true; Bridge.wakeup ()
-        | _ -> wait ()
+        | _ -> Atomic.set capture_raise_requested true; Bridge.wakeup (); wait ()
         | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
         | exception Unix.Unix_error (error, operation, _) ->
             warn "Quick capture control failed: %s: %s" operation (Unix.error_message error)
@@ -4628,15 +4639,16 @@ let () =
   let move_block_key key mods =
     match key with
     | Input.Arrow_up | Input.Arrow_down ->
-        Editor_keys.move_block_chord
-          ~key:(if key = Input.Arrow_up then "ArrowUp" else "ArrowDown")
-          ~meta:mods.Input.meta ~ctrl:mods.Input.ctrl
-          ~shift:mods.Input.shift ~alt:mods.Input.alt
+        Native_embed.with_entry_lock (fun () ->
+          Editor_keys.move_block_chord
+            ~key:(if key = Input.Arrow_up then "ArrowUp" else "ArrowDown")
+            ~meta:mods.Input.meta ~ctrl:mods.Input.ctrl
+            ~shift:mods.Input.shift ~alt:mods.Input.alt)
     | _ -> false
   in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
-       || (Ui.ime ui).Lui_ime.marked_text <> ""
+       || (current_ime ()).Lui_ime.marked_text <> ""
     then false
     (* Cmd+K handles result navigation, activation and Escape before the
        native search field and dialog defaults. Keymap search and Handbook
@@ -4758,7 +4770,7 @@ let () =
     let windows_shift_delete =
       Sys.win32 && down && not recording && block_editor && key = Input.Delete
       && mods.Input.shift && not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
-      && (Ui.ime ui).Lui_ime.marked_text = ""
+      && (current_ime ()).Lui_ime.marked_text = ""
     in
     let clipboard_action =
       if not down || recording || repeat || mods.Input.alt then None
@@ -4813,7 +4825,7 @@ let () =
         let editor_key, editor_alt, editor_ctrl =
           if Sys.win32 && key = Input.Backspace && mods.Input.alt
              && not (mods.Input.ctrl || mods.Input.meta || mods.Input.shift)
-             && (Ui.ime ui).Lui_ime.marked_text = ""
+             && (current_ime ()).Lui_ime.marked_text = ""
           then "z", false, true
           else key_name, mods.Input.alt, mods.Input.ctrl in
         let values = String.concat ""
@@ -4831,7 +4843,7 @@ let () =
          | Some (`Page _ as step)
            when not prevented && target = Ui.focused ui
                 && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
-                && (Ui.ime ui).Lui_ime.marked_text = "" ->
+                && (current_ime ()).Lui_ime.marked_text = "" ->
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
         if before_default then on_component_input ();
@@ -5556,7 +5568,7 @@ let () =
     | Input.Key_down (Input.Escape, mods, false)
       when capture_window && mods = Input.mods_none
            && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
-           && (Ui.ime ui).Lui_ime.marked_text = ""
+           && (current_ime ()).Lui_ime.marked_text = ""
            && not (Keyboard_capture.active ()) ->
         on_component_input ();
         request_quit ();
@@ -5577,7 +5589,7 @@ let () =
     match input with
     | Input.Key_down (key, mods, _) when not (Keyboard_capture.active ())
         && Ui.open_menu ui = 0
-        && (Ui.ime ui).Lui_ime.marked_text = "" ->
+        && (current_ime ()).Lui_ime.marked_text = "" ->
         let epoch = Ui.scroll_epoch ui and fid = Ui.focused ui and overlay = Ui.overlay_top ui in
         apply ();
         (match Host_interaction.navigation_step key mods with
@@ -5813,7 +5825,6 @@ let () =
       | None -> ()
   in
   let spawn_capture_child repo =
-    let hash = "#/?graph-repo=" ^ Ui_services.uri_encode_component repo in
     (* Share the graph daemon, but keep each window's input FIFO private. *)
     let env = Unix.environment () |> Array.to_list
       |> List.filter (fun value ->
@@ -5822,8 +5833,9 @@ let () =
     let child_input, control = Unix.pipe ~cloexec:true () in
     let pid =
       try Fun.protect ~finally:(fun () -> Unix.close child_input) (fun () ->
+        prepare_capture_pipe control;
         Host_requests.spawn_native_window ~env ~stdin:child_input Sys.executable_name
-          ["--initial-hash"; hash; "--quick-capture"; repo; "--capture-parent-pipe"])
+          ["--quick-capture"; repo; "--capture-parent-pipe"])
       with error -> Unix.close control; raise error in
     capture_child := Some {pid; repo; control = Some control}
   in
@@ -5838,12 +5850,15 @@ let () =
     reap_capture_child ();
     Option.iter (fun repo ->
       match !capture_child with
-      | Some {pid; repo = existing; control = Some _} when existing = repo ->
-          activate_quick_capture pid
+      | Some ({repo = existing; control = Some pipe; _} as child) when existing = repo ->
+          (* The accessory window must claim keyboard focus in its own process. *)
+          (try ignore (Unix.write_substring pipe "!" 0 1) with
+           | Unix.Unix_error (Unix.EPIPE, _, _) ->
+             pending_capture_repo := Some repo;
+             request_capture_close child)
       | Some child ->
           pending_capture_repo := Some repo;
-          if Option.is_some child.control then request_capture_close child
-          else activate_quick_capture child.pid
+          request_capture_close child
       | None ->
           pending_capture_repo := None;
           spawn_capture_child repo) repo
@@ -6114,7 +6129,7 @@ let () =
             | Some (Input.Button_up (x, y, button, mods)), _ ->
                 Some (Input.Button_up (window_to_layout x, window_to_layout y, button, mods))
             | None, Sdl.Event.Window (Focus_lost, _, _)
-              when (Ui.ime ui).Lui_ime.marked_text <> "" ->
+              when (current_ime ()).Lui_ime.marked_text <> "" ->
               (* macOS does not reliably resume the IME candidate session
                  after app switching: SDL can leave stale inline preedit that
                  Enter no longer commits. Treat window blur as a canceled
@@ -6249,11 +6264,17 @@ let () =
                   {|{"state":%s,"text":%s,"range":"0,%d"}|}
                   (jstr state) (jstr text) (String.length text))
            in
-           let ime_before = Ui.ime ui in
+           let ime_before = current_ime () in
            let marked_before = ime_before.Lui_ime.marked_text in
            let composing_before = marked_before <> "" in
            let target_before = editor_target () in
-           dispatch_input ?key_name input;
+           (match target_before, input with
+            | Some sink, Input.Text_editing (text, cursor, len) ->
+                Host_interaction.Editor_ime.feed editor_ime ~sink (`Editing (text, cursor, len))
+            | Some sink, Input.Text_input text when composing_before ->
+                Host_interaction.Editor_ime.feed editor_ime ~sink (`Commit text)
+            | Some _, Input.Key_down _ when composing_before -> ()
+            | _ -> dispatch_input ?key_name input);
            observe_edge_scroll input;
            (match input with
             | Input.Key_down _ when composing_before ->
@@ -6262,7 +6283,7 @@ let () =
                  Backspace would act on the editor behind the composition. *)
               on_component_input ()
             | _ -> ());
-           let ime_after = Ui.ime ui in
+           let ime_after = current_ime () in
            let marked_after = ime_after.Lui_ime.marked_text in
            (match input, target_before with
             | Input.Text_editing _, Some tgt ->
@@ -6294,6 +6315,7 @@ let () =
               when composing_before && marked_after = "" && not composition_input ->
               (* Focus loss and other non-text transitions cancel host-side
                  composition without producing a text commit. *)
+              Host_interaction.Editor_ime.feed editor_ime ~sink:tgt (`Focus false);
               send_composition tgt "cancel" ""
             | _ -> ());
            (match input, editor_target () with
@@ -6666,7 +6688,7 @@ let () =
   in
   let show_ax_context_menu ~target ~anchor =
     if !dom_buttons <> 0 || Keyboard_capture.active ()
-       || Ui.modal_scope ui store <> None || (Ui.ime ui).Lui_ime.marked_text <> ""
+       || Ui.modal_scope ui store <> None || (current_ime ()).Lui_ime.marked_text <> ""
     then false
     else begin
       reveal_ax_node anchor;
@@ -6752,7 +6774,7 @@ let () =
   let open_link_block_menu () =
     let id = Ui.focused ui in
     if Keyboard_capture.active () || !dom_buttons <> 0 || Ui.overlay_top ui <> 0
-       || (Ui.ime ui).Lui_ime.marked_text <> ""
+       || (current_ime ()).Lui_ime.marked_text <> ""
        || not (Ui.accepts_accessibility_input ui store id)
     then false
     else match Option.bind (Lui_a11y.find a11y id) ax_link_edit_target with
@@ -7176,7 +7198,7 @@ let () =
              Edit_model.splice model lo hi replacement)
          | Set_value value when not node.state.read_only
                                 && Lui_text_input.editable store id
-                                && (Ui.ime ui).Lui_ime.marked_text = ""
+                                && (current_ime ()).Lui_ime.marked_text = ""
                                 && not (Keyboard_capture.active ()) ->
            reveal id;
            focus id;
@@ -7844,11 +7866,13 @@ let () =
       let opened = Dialogs_state.is_open "quick-add" in
       if opened then capture_dialog_seen := true
       else if !capture_dialog_seen then request_quit ();
-      if not !capture_visible &&
-         (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
+      let raise_requested = Atomic.exchange capture_raise_requested false in
+      if not !quit_preparing && (not !capture_visible || raise_requested)
+         && (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
       then begin
         capture_visible := true;
         Sdl.show_window !win;
+        Sdl.raise_window !win;
         show_quick_capture (Sdl.get_window_id !win)
       end
     end else if Host_platform.is_macos then record_capture_graph ();
@@ -8019,6 +8043,10 @@ let () =
     let a11y_started = perf_s () in
     let native_has_focus = !window_has_focus && not webview_focused in
     let keyboard_focus = if native_has_focus then Ui.focused ui else 0 in
+    (match !editor_ime with
+     | Some (sink, _) when sink <> Ui.focused ui ->
+         Host_interaction.Editor_ime.feed editor_ime ~sink (`Focus false)
+     | _ -> ());
     let linux_modal, modal_changes =
       if Host_platform.Accessibility.active linux_a11y then
         let modal =
@@ -8069,7 +8097,7 @@ let () =
         if focused_kind = "extension:logseq-editor" then
           Option.fold ~none:Rects.zero ~some:(Rects.get rects) (Lui_store.parent store fid)
         else Rects.get rects fid in
-      let ime = Ui.ime ui in
+      let ime = current_ime () in
       let key = Some (fid, c, sh, ime.Lui_ime.marked_text, ime.cursor, ime.sel_len,
         layout_box, !scale_cell, layout_key (), metrics.layout_count) in
       if key <> !caret_key then begin
@@ -8083,7 +8111,7 @@ let () =
            || caret.Lui_scene.w <> 0. || caret.Lui_scene.h <> 0.
         then set_ime_rect caret;
         if Host_platform.is_macos then begin
-          let marked, rects = Host_requests.editor_ime_rects () in
+          let marked, rects = Host_requests.editor_ime_rects ime in
           Native_window.set_ime_character_rects (Sdl.get_window_id !win) marked rects
         end;
         apply_actions (handle_input (Input.Caret caret))

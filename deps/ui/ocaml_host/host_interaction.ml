@@ -1,4 +1,20 @@
 (* Interaction policy shared by the native loop and its regression tests. *)
+(* The block editor receives extension events, so LUI's TextChanged
+   session only tracks ordinary fields. Keep marked text local to its sink. *)
+module Editor_ime = struct
+  let create () = ref None
+
+  let current session ~focused =
+    match !session with
+    | Some (sink, ime) when sink = focused -> Some ime
+    | _ -> None
+
+  let feed session ~sink event =
+    let before = Option.value (current session ~focused:sink) ~default:Lui_ime.initial in
+    let after, _ = Lui_ime.feed_event before event in
+    session := if Lui_ime.composing after then Some (sink, after) else None
+end
+
 let handle_key_or_default input ~handle_key ~handle_default =
   match input with
   | Lui_window.Input.Key_down _ when handle_key input -> true
@@ -223,8 +239,8 @@ let editor_candidate cache store =
   end;
   cache.candidate
 
-let caret_ops ?(clip = Fun.id) ~scale ~color (rect : Lui_scene.rect) =
-  let rect = clip { rect with w = 2. *. scale } in
+let editor_fill ~clip ~color rect =
+  let rect = clip rect in
   if Lui_scene.rect_empty rect then []
   else
     [ Lui_scene.Fill
@@ -234,6 +250,9 @@ let caret_ops ?(clip = Fun.id) ~scale ~color (rect : Lui_scene.rect) =
           fgradient = (0., 0., 0., 0.); fborder = (0., 0., 0., 0.);
           fborder_color = Lui_scene.color 0 0 0 0;
           fdashed = false; fwide = 0; fopacity = 1. } ]
+
+let caret_ops ?(clip = Fun.id) ~scale ~color (rect : Lui_scene.rect) =
+  editor_fill ~clip ~color { rect with w = 2. *. scale }
 
 let advance_frame ui host ~now ~reduced_motion =
   Lui_host.set_reduced_motion host reduced_motion;

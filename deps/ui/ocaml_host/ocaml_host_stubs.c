@@ -530,14 +530,39 @@ CAMLprim value logseq_native_unregister_quick_capture(value unit_v) {
   return Val_unit;
 }
 
+CAMLprim value logseq_native_prepare_quick_capture(value unit_v) {
+  (void)unit_v;
+#if defined(__APPLE__)
+  /* Changing activation policy after showing a window can hand focus
+     back to the previous application. Set it before creating the window. */
+  id app = ((id (*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+  if (!((BOOL (*)(id, SEL, long))objc_msgSend)(
+          app, sel_registerName("setActivationPolicy:"), 1L /* Accessory */))
+    caml_failwith("Quick capture requires accessory activation");
+  ((void (*)(id, SEL))objc_msgSend)(app, sel_registerName("finishLaunching"));
+#endif
+  return Val_unit;
+}
+
 CAMLprim value logseq_native_show_quick_capture(value window_v) {
 #if defined(__APPLE__)
   id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(window_v)));
   if (!window) caml_invalid_argument("Quick capture requires a Cocoa window");
   id app = ((id (*)(Class, SEL))objc_msgSend)(
       objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
-  ((BOOL (*)(id, SEL, long))objc_msgSend)(
-      app, sel_registerName("setActivationPolicy:"), 1L /* Accessory */);
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  void (*set_flag)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))objc_msgSend;
+  set_flag(window, sel_registerName("setOpaque:"), NO);
+  ((void (*)(id, SEL, id))objc_msgSend)(
+      window, sel_registerName("setBackgroundColor:"),
+      send((id)objc_getClass("NSColor"), sel_registerName("clearColor")));
+  id content = send(window, sel_registerName("contentView"));
+  set_flag(content, sel_registerName("setWantsLayer:"), YES);
+  id layer = send(content, sel_registerName("layer"));
+  ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setCornerRadius:"), 14.);
+  set_flag(layer, sel_registerName("setMasksToBounds:"), YES);
+  set_flag(window, sel_registerName("setHasShadow:"), YES);
   ((void (*)(id, SEL, long))objc_msgSend)(
       window, sel_registerName("setLevel:"), CGWindowLevelForKey(kCGFloatingWindowLevelKey));
   const unsigned long move_to_active_space = 1UL << 1;
@@ -545,13 +570,10 @@ CAMLprim value logseq_native_show_quick_capture(value window_v) {
   ((void (*)(id, SEL, unsigned long))objc_msgSend)(
       window, sel_registerName("setCollectionBehavior:"),
       move_to_active_space | full_screen_auxiliary);
-  SEL activate = sel_registerName("activate");
-  if (((BOOL (*)(id, SEL, SEL))objc_msgSend)(
-          app, sel_registerName("respondsToSelector:"), activate))
-    ((void (*)(id, SEL))objc_msgSend)(app, activate);
-  else
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(
-        app, sel_registerName("activateIgnoringOtherApps:"), YES);
+  /* The application receiving the global shortcut cannot rely on the
+     foreground application yielding activation. */
+  ((void (*)(id, SEL, BOOL))objc_msgSend)(
+      app, sel_registerName("activateIgnoringOtherApps:"), YES);
   ((void (*)(id, SEL, id))objc_msgSend)(
       window, sel_registerName("makeKeyAndOrderFront:"), nil);
 #else
@@ -560,17 +582,13 @@ CAMLprim value logseq_native_show_quick_capture(value window_v) {
   return Val_unit;
 }
 
-CAMLprim value logseq_native_activate_quick_capture(value pid_v) {
+/* The helper can exit between waitpid and the activation request. */
+CAMLprim value logseq_native_prepare_capture_pipe(value fd_v) {
 #if defined(__APPLE__)
-  id app = ((id (*)(Class, SEL, pid_t))objc_msgSend)(
-      objc_getClass("NSRunningApplication"),
-      sel_registerName("runningApplicationWithProcessIdentifier:"),
-      (pid_t)Int_val(pid_v));
-  if (app)
-    ((BOOL (*)(id, SEL, unsigned long))objc_msgSend)(
-        app, sel_registerName("activateWithOptions:"), 1UL /* ActivateAllWindows */);
+  if (fcntl(Int_val(fd_v), F_SETNOSIGPIPE, 1) == -1)
+    caml_failwith("Cannot configure Quick Capture control pipe");
 #else
-  (void)pid_v;
+  (void)fd_v;
 #endif
   return Val_unit;
 }
@@ -1540,10 +1558,8 @@ CAMLprim void logseq_native_install_menus(void) {
     /* AppKit injects its own stateful fullscreen item for fullscreen-capable
        windows. Adding another static item duplicates it and never changes to
        Exit Full Screen. */
-    menu_add_item(view, "Toggle Left Sidebar", "l", modCmd | modShift,
-                  kMenuToggleSidebar);
-    menu_add_item(view, "Toggle Right Sidebar", "r", modCmd | modShift,
-                  kMenuToggleRightSidebar);
+    menu_add_item(view, "Toggle Left Sidebar", "", 0, kMenuToggleSidebar);
+    menu_add_item(view, "Toggle Right Sidebar", "", 0, kMenuToggleRightSidebar);
     menu_add_item(view, "Toggle Wide Mode", "", 0, kMenuToggleWideMode);
     menu_add_sep(view);
     menu_add_item(view, "Zoom In", "=", modCmd, kMenuZoomIn);

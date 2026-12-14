@@ -1005,8 +1005,7 @@ let editor_caret_key () =
      | Some bid, Some off when off >= 0 && not (Editor_actions.initial_click_pending bid) -> Some (bid, off)
      | _ -> None)
 
-let editor_ime_preview e sink =
-  let ime = Ui.ime e.ui in
+let editor_ime_preview e sink ime =
   let marked = ime.Lui_ime.marked_text in
   if not Host_platform.is_macos || marked = "" then None
   else
@@ -1027,7 +1026,7 @@ let editor_ime_preview e sink =
 
 (* Window-space device-pixel rect for SDL's IME anchor. The editor
    sink itself is zero-height; the shaped text runs carry the geometry. *)
-let laid_out_editor_caret (e : env) =
+let laid_out_editor_caret ?(ime = Lui_ime.initial) (e : env) =
   let sink = Ui.focused e.ui in
   match Lui_store.parent e.store sink,
         Lui_store.string_prop e.store sink "block-id",
@@ -1038,9 +1037,8 @@ let laid_out_editor_caret (e : env) =
     (match ed_ctx e bid with
      | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
        let anchor =
-         match editor_ime_preview e sink with
+         match editor_ime_preview e sink ime with
          | Some (first, marked) ->
-           let ime = Ui.ime e.ui in
            (* SDL Cocoa reports the AppKit selection as code points. *)
            first + Text_engine.utf8_cursor marked ime.cursor
          | None -> off in
@@ -1050,14 +1048,14 @@ let laid_out_editor_caret (e : env) =
      | _ -> None)
   | _ -> None
 
-let editor_caret_window_rect () = Option.bind !env laid_out_editor_caret
+let editor_caret_window_rect ime = Option.bind !env (laid_out_editor_caret ~ime)
 
-let editor_ime_rects () =
+let editor_ime_rects ime =
   match !env with
   | None -> "", [||]
   | Some e ->
     let sink = Ui.focused e.ui in
-    match Lui_store.string_prop e.store sink "block-id", editor_ime_preview e sink with
+    match Lui_store.string_prop e.store sink "block-id", editor_ime_preview e sink ime with
     | Some bid, Some (first, marked) ->
       (match ed_ctx e bid with
        | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
@@ -1105,7 +1103,7 @@ let editor_ime_rects () =
 (* Draw the model caret using the same current glyph geometry used by
    caret-rect replies. The overlay is appended after the scene's clip
    stack has unwound, so apply the editor's scroll clips here. *)
-let editor_caret_ops ~color =
+let editor_overlay_ops ~ime ~color =
   match !env with
   | None -> []
   | Some e ->
@@ -1116,11 +1114,23 @@ let editor_caret_ops ~color =
       (match ed_ctx e bid with
        | None -> []
        | Some ctx ->
-         let x, y, h = model_caret_rect e ctx off in
          let clip = Host_interaction.clip_to_scroll_ancestors
            ~store:e.store ~rect_of:e.rect_of ctx.sink in
-         Host_interaction.caret_ops ~clip ~scale:(e.scale ()) ~color
-           (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) 0. h))
+         let scale = e.scale () in
+         let offset, underline =
+           match editor_ime_preview e sink ime with
+           | None -> off, []
+           | Some (first, marked) ->
+             let regions = selection_rects e ctx (first, first + String.length marked) in
+             let line (r : Lui_scene.rect) =
+               Host_interaction.editor_fill ~clip ~color
+                 (Lui_scene.rect (ctx.ox +. r.x) (ctx.oy +. r.y +. r.h -. scale) r.w scale)
+             in
+             first + Text_engine.utf8_cursor marked ime.cursor, List.concat_map line regions
+         in
+         let x, y, h = model_caret_rect e ctx offset in
+         Host_interaction.caret_ops ~clip ~scale ~color
+           (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) 0. h) @ underline)
     | _ -> []
 
 let ensure_ed_focus () =

@@ -2374,7 +2374,7 @@ let () =
     Editor_state.pending_focus := Some request;
     check "An unresolved initial click must not paint the temporary end caret"
       (Host_requests.editor_caret_key ()=None
-       && Host_requests.editor_caret_ops ~color:(Lui_scene.color 0 0 0 255)=[]);
+       && Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color:(Lui_scene.color 0 0 0 255)=[]);
     request.Editor_state.focus_click <- None;
     check "Resolving the initial click must restore the native caret"
       (Host_requests.editor_caret_key ()=Some ("block",10)));
@@ -2402,19 +2402,19 @@ let () =
   Fun.protect ~finally:(fun () -> Host_requests.env := old_env) (fun () ->
     Host_requests.install {env with rect_of;
       text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text)};
-    match Host_requests.editor_caret_ops ~color with
+    match Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color with
     | [Lui_scene.Fill {frect=visible; _}] ->
       shift := visible.y -. outer.y +. visible.h /. 2.;
       let clipped = {visible with y=outer.y; h=visible.h /. 2.} in
       check "The native caret must stop at the outer scroll edge"
-        (match Host_requests.editor_caret_ops ~color with
+        (match Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color with
          | [Lui_scene.Fill {frect=r; _}] ->
            r.x = clipped.x && r.y = clipped.y && r.w = clipped.w
            && abs_float (r.h -. clipped.h) < 0.01
          | _ -> false);
       shift := visible.y -. (inner.y +. inner.h +. 1.);
       check "The native caret must not paint below the inner scroll edge"
-        (Host_requests.editor_caret_ops ~color = [])
+        (Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color = [])
     | _ -> failwith "Expected one visible native caret");
   print_endline "native editor wrapped geometry, initial click and scroll clipping: OK"
 

@@ -2,6 +2,26 @@ open Lui_protocol
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let module Ime = Host_interaction.Editor_ime in
+  let session = Ime.create () in
+  let feed = Ime.feed session ~sink:12 in
+  let current () = Ime.current session ~focused:12 in
+  feed (`Editing ("hen hao", 7, 0));
+  let preview = Option.get (current ()) in
+  check "Block editor exposes Pinyin before the candidate is committed"
+    (preview.marked_text = "hen hao" && preview.cursor = 7);
+  check "Another input must not inherit the block's composition"
+    (Ime.current session ~focused:13 = None);
+  feed (`Commit "很好");
+  check "IME commit clears the preview" (current () = None);
+  feed (`Editing ("hen", 3, 0));
+  feed (`Editing ("", 0, 0));
+  check "Empty preedit clears marked text" (current () = None);
+  feed (`Editing ("hao", 3, 0));
+  feed (`Focus false);
+  check "Losing focus cancels the preview" (current () = None)
+
 let tracked_viewport store =
   let nodes = Host_interaction.geometry_nodes () in
   let apply ops =
