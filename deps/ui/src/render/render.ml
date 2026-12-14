@@ -358,7 +358,7 @@ let code_block_actions ~self ~instance_key ~calc ~native lang =
     if native || calc || self = "" then Logseq_el.fragment []
     else
       Ui_components.icon_button ~key:"wrap" ~variant:`ghost ~size:`sm
-        ~width:20 ~height:16 ~padding:0
+        ~width:28 ~height:28 ~padding:0
         ~accessibility_identifier:("code-line-wrap-" ^ self)
         ~label:(I18n.t "editor/toggle-line-wrapping")
         ~tooltip:(I18n.t "editor/toggle-line-wrapping")
