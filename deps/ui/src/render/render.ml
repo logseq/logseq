@@ -326,12 +326,72 @@ let src_block s =
    separate copy for them. *)
 let calc_results_for _code = Render_calc.container_el ()
 
+let line_wrap_override_slot : bool option Signal.state_slot =
+  Signal.state_slot "code-line-wrap-override"
+
+let code_instance_counter = ref 0
+
+let fresh_code_instance_key () =
+  incr code_instance_counter;
+  "code-editor-" ^ string_of_int !code_instance_counter
+
 (* cljs components/block.cljs src-cp actions bar — .code-block-actions
    with a language picker button + copy button. Handlers live in
    Code_mirror (open_lang_picker/copy_button). *)
-let code_block_actions ~self lang =
+let code_block_actions ~self ~instance_key ~calc ~native lang =
+ Lui_elements.scoped (fun outer_context ->
+  let context =
+    Lui_ui.child_context outer_context ("code-actions:" ^ instance_key)
+  in
+  let wrap_override =
+    Signal.state_at context.Lui_ui.ui_scheduler context.Lui_ui.ui_state_scope
+      line_wrap_override_slot None
+  in
   (* the language picker is anchored by the .select-language query in
      Code_mirror — the class stays *)
+  let effective_wrap override_value model =
+    match override_value with
+    | Some value -> value
+    | None -> Code_mirror.configured_line_wrapping_in_model model ~lang
+  in
+  let wrap_button =
+    if native || calc || self = "" then Logseq_el.fragment []
+    else
+      Ui_components.icon_button ~key:"wrap" ~variant:`ghost ~size:`sm
+        ~width:28 ~height:28 ~padding:0
+        ~accessibility_identifier:("code-line-wrap-" ^ self)
+        ~label:(I18n.t "editor/toggle-line-wrapping")
+        ~tooltip:(I18n.t "editor/toggle-line-wrapping")
+        ~icon:(`app "text-wrap")
+        ~selected_signal:
+          (reactive effective_wrap
+             (Signal.value wrap_override) (Runtime.model_signal ()))
+        ~background_signal:
+          (reactive
+             (fun override_value model ->
+                if effective_wrap override_value model then
+                  "var(--lx-accent-04-alpha, var(--ls-secondary-background-color))"
+                else "transparent")
+             (Signal.value wrap_override) (Runtime.model_signal ()))
+        ~foreground_signal:
+          (reactive
+             (fun override_value model ->
+                if effective_wrap override_value model then
+                  "var(--lx-accent-11, var(--ls-link-text-color))"
+                else "var(--ls-secondary-text-color)")
+             (Signal.value wrap_override) (Runtime.model_signal ()))
+        ~on_press:(fun _ ->
+          let model = Runtime.model () in
+          let default = Code_mirror.configured_line_wrapping_in_model model ~lang in
+          let current =
+            Option.value (Runtime.signal_get wrap_override) ~default
+          in
+          let next = not current in
+          Runtime.signal_set wrap_override
+            (if next = default then None else Some next);
+          Code_mirror.set_line_wrap_override instance_key next)
+        []
+  in
   row ~key:"cba" ~style_class:"code-block-actions" ~gap:4
     ~transition:"opacity 300ms ease-in"
     [ (if Ui_services.env_publishing () then text ~value:lang [] else Ui_components.button ~key:"sl" ~variant:`ghost ~size:`sm
@@ -343,12 +403,13 @@ let code_block_actions ~self lang =
         ~icon:(`app "chevron-down") ~icon_placement:`trailing
         ~on_press:(fun _ -> Code_mirror.open_lang_picker self)
         [])
+    ; wrap_button
     ; Ui_components.button ~key:"cp" ~variant:`ghost ~size:`sm
         ~icon:(`app "copy") ~icon_placement:`leading
         ~text:(I18n.t "ui/copy")
         ~on_press:(fun _ -> Code_mirror.copy_button self)
         []
-    ]
+    ])
 
 (* cljs src-cp + extensions/code.cljs editor DOM:
    .ui-fenced-code-editor > .ls-code-editor-wrap > (.code-block-actions +
@@ -368,10 +429,11 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
   in
   let calc = lang = "calc" in
   let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  let instance_key = fresh_code_instance_key () in
   (row ~key:("fcb-" ^ self) ~grow:1.0
     ~style_class:"ui-fenced-code-editor"
     [ box ~key:"wrap" ~grow:1.0 ~style_class:"ls-code-editor-wrap"
-        [ code_block_actions ~self lang
+        [ code_block_actions ~self ~instance_key ~calc ~native lang
         ; row ~key:"ec" ~grow:1.0 ~style_class:"extensions__code"
             ([ (if (not native) && lang <> "" && not calc then
                  text ~key:"lang"
@@ -385,7 +447,7 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
                       textarea#edit-block-<uuid>[data-lang] surface and
                       mounts CM on it (editor/code_mirror.ml owns the
                       instance) *)
-                   Logseq_codemirror.cm ~key:"ta" ~uuid:self ~lang
+                   Logseq_codemirror.cm ~key:"ta" ~uuid:self ~instance_key ~lang
                      ~value:code
                      ~read_only:(not editable || self = "" || Ui_services.env_publishing ())
                      ~source_role:"block"

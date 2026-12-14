@@ -38,6 +38,8 @@ let schema =
         false None
     ; Lui_extension.property "accessibility-identifier"
         Lui_extension.StringScalar false None
+    ; Lui_extension.property "instance-key" Lui_extension.StringScalar false
+        None
     ]
     [ Lui_extension.event "cm-event"
         [ Lui_extension.event_field "name" Lui_extension.StringScalar
@@ -68,15 +70,19 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
 
 (* [cm ~source_role ...] — source_role is "block" or "query". on_event
    receives the decoded cm-event fields: ~name, ~value, ~key. source-role
-   is emitted last so the web adapter can materialize its interior DOM
-   once every build prop has landed. *)
-let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
-    ?(source_role = "block") ?(id = "") ?(style_class = "") ?on_event ()
+   follows the mount identity and interior build props so the web adapter can
+   materialize the correct editor surface when it arrives. *)
+let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
+    ?(read_only = false) ?(source_role = "block") ?(id = "") ?(style_class = "")
+    ?on_event ()
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context identifier in
   Option.iter (Lui_ui.key context node) key;
   Lui_ui.extension_property context node "uuid" (StringValue uuid);
+  if instance_key <> "" then
+    Lui_ui.extension_property context node "instance-key"
+      (StringValue instance_key);
   if lang <> "" then
     Lui_ui.extension_property context node "lang" (StringValue lang);
   Lui_ui.extension_property context node "value" (StringValue value);

@@ -93,11 +93,12 @@ let options_json o =
        ; "indentUnit", Js.Json.number (Float.of_int o.indent_unit)
        ])
 
-let config_entries () =
-  match Wire.get (Runtime.model ()).Model.graph_config
-          "editor/extra-codemirror-options" with
+let config_entries_of_model model =
+  match Wire.get model.Model.graph_config "editor/extra-codemirror-options" with
   | Some (Wire.Map entries) -> entries
   | _ -> []
+
+let config_entries () = config_entries_of_model (Runtime.model ())
 
 let config_value entries key =
   List.fold_left
@@ -127,14 +128,27 @@ let normalize_lang = function
 
 let lisp_like lang = List.mem lang [ "scheme"; "lisp"; "clojure"; "edn" ]
 
+let configured_line_wrapping_entries entries ~lang =
+  let lang = normalize_lang lang in
+  lang <> "calc"
+  && Option.value (config_bool entries "lineWrapping") ~default:true
+
+let configured_line_wrapping_in_model model ~lang =
+  configured_line_wrapping_entries (config_entries_of_model model) ~lang
+
 (* Calc results are row-aligned with logical source lines; wrapping calc
    expressions would make one source line span a different number of visual
    rows than its single output cell. *)
-let effective_options ~lang ~surface_read_only ~ignore_user_read_only =
+let effective_options ~line_wrap_override ~lang ~surface_read_only
+    ~ignore_user_read_only =
   let entries = config_entries () in
   let bool key default = Option.value (config_bool entries key) ~default in
   let int key default = Option.value (config_int entries key) ~default in
-  { line_wrapping = lang <> "calc" && bool "lineWrapping" true
+  { line_wrapping =
+      lang <> "calc"
+      && (match line_wrap_override with
+          | Some value -> value
+          | None -> bool "lineWrapping" true)
   ; line_numbers = bool "lineNumbers" true
   ; read_only =
       surface_read_only
@@ -149,12 +163,13 @@ let effective_options ~lang ~surface_read_only ~ignore_user_read_only =
 (* cljs theme-name: lsradix when :ui/radix-color is set, else solarized.
    The JS adapter applies these classes at mount time. *)
 
-(* -- instances keyed by block uuid -- *)
+(* -- instances keyed by mount identity; the block uuid stays semantic -- *)
 
 type composition = { mutable cancelled : bool }
 
 type block_instance =
-  { cm : t
+  { uuid : string
+  ; cm : t
   ; mutable committed : string
   ; mutable composition : composition option
   ; mutable composition_live : bool
@@ -163,10 +178,17 @@ type block_instance =
   ; mutable lang : string
   ; mutable surface_read_only : bool
   ; ignore_user_read_only : bool
+  ; mutable line_wrap_override : bool option
   ; mutable options : editor_options
   }
 
 let instances : (string, block_instance) Hashtbl.t = Hashtbl.create 8
+let line_wrap_overrides : (string, bool) Hashtbl.t = Hashtbl.create 4
+let focused_instances : (string, string) Hashtbl.t = Hashtbl.create 4
+
+let canonical_line_wrap_override ~lang value =
+  if value = configured_line_wrapping_in_model (Runtime.model ()) ~lang then None
+  else Some value
 
 type file_owner =
   { mutable file_live : bool
@@ -221,7 +243,7 @@ let cancel_composition st =
 
 let refresh_instance_options st =
   let next =
-    effective_options ~lang:st.lang
+    effective_options ~line_wrap_override:st.line_wrap_override ~lang:st.lang
       ~surface_read_only:st.surface_read_only
       ~ignore_user_read_only:st.ignore_user_read_only
   in
@@ -230,11 +252,16 @@ let refresh_instance_options st =
     apply_options st.cm (options_json next)
   end
 
-let release_instance uuid =
-  match Hashtbl.find_opt instances uuid with
+let release_instance instance_key =
+  match Hashtbl.find_opt instances instance_key with
   | None -> ()
   | Some st ->
-      Hashtbl.remove instances uuid;
+      Hashtbl.remove instances instance_key;
+      Hashtbl.remove line_wrap_overrides instance_key;
+      (match Hashtbl.find_opt focused_instances st.uuid with
+       | Some focused when focused = instance_key ->
+           Hashtbl.remove focused_instances st.uuid
+       | _ -> ());
       List.iter
         (fun (el, name, f, capture) -> remove_listener el name f capture)
         st.listeners;
@@ -242,28 +269,63 @@ let release_instance uuid =
       cancel_composition st;
       destroy st.cm
 
-let block_instance uuid =
-  match Hashtbl.find_opt instances uuid with
+let block_instance instance_key =
+  match Hashtbl.find_opt instances instance_key with
   | Some st when D.el_is_connected (get_wrapper st.cm) -> Some st
   | Some _ ->
-      release_instance uuid;
+      release_instance instance_key;
       None
   | None -> None
 
-let current_instance uuid c =
-  match block_instance uuid with
+let current_instance instance_key c =
+  match block_instance instance_key with
   | Some st when st.cm == c -> Some st
   | _ -> None
 
-let instance uuid = Option.map (fun st -> st.cm) (block_instance uuid)
+let keys_for_uuid uuid =
+  Hashtbl.fold
+    (fun instance_key st acc ->
+       if st.uuid = uuid then instance_key :: acc else acc)
+    instances []
+
+let scope_of_element el =
+  match D.el_closest el "[data-cid]" with
+  | Some host -> Option.value (D.el_get_attr host "data-cid") ~default:"main"
+  | None -> "main"
+
+let instance_scope st = scope_of_element (get_wrapper st.cm)
+
+let block_instance_for_uuid uuid =
+  let keys = keys_for_uuid uuid in
+  let scan () = keys |> List.find_map block_instance in
+  let instance_in_scope scope =
+    keys
+    |> List.find_map (fun instance_key ->
+           match block_instance instance_key with
+           | Some st when instance_scope st = scope -> Some st
+           | _ -> None)
+  in
+  match Hashtbl.find_opt focused_instances uuid with
+  | Some instance_key -> block_instance instance_key
+  | None -> (
+      match S.editing () with
+      | Some editing when editing.S.uuid = uuid ->
+          instance_in_scope editing.S.scope
+      | _ -> scan ())
+
+let instance uuid =
+  Option.map (fun st -> st.cm) (block_instance_for_uuid uuid)
 
 (* Exit paths must not read the editor's mutable document. *)
-let live_value uuid = Option.map (fun st -> st.committed) (block_instance uuid)
+let live_value uuid =
+  if S.is_raw_code uuid then None
+  else Option.map (fun st -> st.committed) (block_instance_for_uuid uuid)
 
 (* installed as the code-block focus provider: focus() then place the cursor;
    a click that already focused the editor keeps the native cursor position *)
 let focus_block ~caret uuid =
-  match instance uuid with
+  if S.is_raw_code uuid then false
+  else match instance uuid with
   | Some c ->
       if has_focus c then true
       else begin
@@ -280,8 +342,8 @@ let focus_block ~caret uuid =
 
 (* Esc: persist, arm raw-mode, then re-enter the plain block editor at end
    (via exit_edit finish). A second Esc selects. *)
-let on_escape uuid =
-  match block_instance uuid with
+let on_escape instance_key uuid =
+  match block_instance instance_key with
   | Some st when st.composition = None ->
       A.sync_buffer uuid st.committed;
       Editor_state.pending_raw_reenter := Some uuid;
@@ -289,8 +351,8 @@ let on_escape uuid =
   | _ -> ()
 
 (* Shift-Enter: save + insert a sibling block *)
-let on_shift_enter uuid =
-  match block_instance uuid with
+let on_shift_enter instance_key uuid =
+  match block_instance instance_key with
   | Some st when st.composition = None ->
       A.insert_sibling_after ~force_sibling:true ~source:st.committed uuid
   | _ -> ()
@@ -315,8 +377,8 @@ let update_calc c =
       | None -> ())
   | None -> ()
 
-let on_change uuid c =
-  match current_instance uuid c with
+let on_change instance_key uuid c =
+  match current_instance instance_key c with
   | Some st when not st.synchronizing && st.composition = None ->
       let v = get_value c in
       if v <> st.committed then begin
@@ -327,20 +389,28 @@ let on_change uuid c =
       end
   | _ -> ()
 
-let on_cm_blur uuid c =
-  match current_instance uuid c with
+let on_cm_blur instance_key uuid c =
+  match current_instance instance_key c with
   | None -> ()
   | Some st ->
+      (match Hashtbl.find_opt focused_instances uuid with
+       | Some focused when focused = instance_key ->
+           Hashtbl.remove focused_instances uuid
+       | _ -> ());
       st.composition_live <- false;
       cancel_composition st;
       (match S.editing () with
-       | Some e when e.S.uuid = uuid -> A.blur_commit ()
+       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st -> A.blur_commit ()
        | _ -> ())
 
-let on_cm_focus uuid =
-  match S.editing () with
-  | Some e when e.S.uuid = uuid -> ()
-  | _ -> A.enter_edit uuid (String.length (A.model_title uuid))
+let on_cm_focus instance_key uuid c =
+  match current_instance instance_key c with
+  | None -> ()
+  | Some st ->
+      Hashtbl.replace focused_instances uuid instance_key;
+      (match S.editing () with
+       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st -> ()
+       | _ -> A.enter_edit ~scope:(instance_scope st) uuid (String.length (A.model_title uuid)))
 
 let composing_key st ev =
   st.composition <> None || event_composing ev || D.ev_key_code ev = 229
@@ -351,8 +421,8 @@ let at_end c = selection_end c = doc_length c
 (* Capture-phase wrapper keydown: CM6 keymap commands move the caret before
    bubble listeners run, so document-boundary checks must observe the pre-key
    selection. Only keys consumed here are stopped before the editor. *)
-let wrapper_keydown_capture uuid c ev =
-  match current_instance uuid c with
+let wrapper_keydown_capture instance_key uuid c ev =
+  match current_instance instance_key c with
   | None -> ()
   | Some st when composing_key st ev -> ()
   | Some _ -> (
@@ -372,8 +442,8 @@ let wrapper_keydown_capture uuid c ev =
           if at_end c then begin consume (); ignore (A.arrow_nav uuid false) end
       | _ -> ())
 
-let wrapper_keydown_bubble uuid c ev =
-  match current_instance uuid c with
+let wrapper_keydown_bubble instance_key c ev =
+  match current_instance instance_key c with
   | Some _ -> D.ev_stop_propagation ev
   | None -> ()
 
@@ -428,45 +498,60 @@ let composition_end current st =
         st.composition <- None
     | None -> ()
 
-let mount ?(read_only = false) uuid textarea =
+let mount ?(read_only = false) ~instance_key uuid textarea =
   let lang =
     normalize_lang
       (Option.value (D.el_get_attr textarea "data-lang") ~default:"")
   in
+  release_instance instance_key;
+  let line_wrap_override =
+    match Hashtbl.find_opt line_wrap_overrides instance_key with
+    | Some value ->
+        let canonical = canonical_line_wrap_override ~lang value in
+        (match canonical with
+         | Some value -> Hashtbl.replace line_wrap_overrides instance_key value
+         | None -> Hashtbl.remove line_wrap_overrides instance_key);
+        canonical
+    | None -> None
+  in
   let options =
-    effective_options ~lang ~surface_read_only:read_only
+    effective_options ~line_wrap_override ~lang ~surface_read_only:read_only
       ~ignore_user_read_only:false
   in
   let id = Option.value (D.el_get_attr textarea "id") ~default:("edit-block-" ^ uuid) in
-  release_instance uuid;
   (* The callbacks receive the live editor handle from the JS adapter, so no
      partially initialized OCaml instance is exposed during construction. *)
   let spec =
     make_spec ~id ~lang ~options
-      ~on_escape:(fun c -> if current_instance uuid c <> None then on_escape uuid)
-      ~on_shift_enter:(fun c -> if current_instance uuid c <> None then on_shift_enter uuid)
-      ~on_change:(fun c -> on_change uuid c)
+      ~on_escape:(fun c ->
+        if current_instance instance_key c <> None then
+          on_escape instance_key uuid)
+      ~on_shift_enter:(fun c ->
+        if current_instance instance_key c <> None then
+          on_shift_enter instance_key uuid)
+      ~on_change:(fun c -> on_change instance_key uuid c)
       ~on_composition_start:(fun c ->
-        match current_instance uuid c with
+        match current_instance instance_key c with
         | Some st ->
             composition_start
-              (fun () -> current_instance uuid c <> None)
+              (fun () -> current_instance instance_key c <> None)
               st
         | None -> ())
       ~on_composition_end:(fun c ->
-        match current_instance uuid c with
+        match current_instance instance_key c with
         | Some st ->
             composition_end
-              (fun () -> current_instance uuid c <> None)
+              (fun () -> current_instance instance_key c <> None)
               st
         | None -> ())
-      ~on_focus:(fun c -> if current_instance uuid c <> None then on_cm_focus uuid)
-      ~on_blur:(fun c -> on_cm_blur uuid c)
+      ~on_focus:(fun c -> on_cm_focus instance_key uuid c)
+      ~on_blur:(fun c -> on_cm_blur instance_key uuid c)
       ()
   in
   let c = create_editor (cm ()) textarea spec in
   let st =
-    { cm = c
+    { uuid
+    ; cm = c
     ; committed = get_value c
     ; composition = None
     ; composition_live = false
@@ -475,32 +560,35 @@ let mount ?(read_only = false) uuid textarea =
     ; lang
     ; surface_read_only = read_only
     ; ignore_user_read_only = false
+    ; line_wrap_override
     ; options
     }
   in
-  Hashtbl.replace instances uuid st;
-  listen st (get_wrapper c) "keydown" true (wrapper_keydown_capture uuid c);
-  listen st (get_wrapper c) "keydown" false (wrapper_keydown_bubble uuid c);
+  Hashtbl.replace instances instance_key st;
+  listen st (get_wrapper c) "keydown" true
+    (wrapper_keydown_capture instance_key uuid c);
+  listen st (get_wrapper c) "keydown" false
+    (wrapper_keydown_bubble instance_key c);
   listen st (get_wrapper c) "pointerdown" false (fun ev ->
-      if current_instance uuid c <> None then wrapper_pointerdown uuid ev);
+      if current_instance instance_key c <> None then wrapper_pointerdown uuid ev);
   if lang = "calc" then
     D.request_animation_frame (fun () ->
-        if current_instance uuid c <> None then update_calc c);
+        if current_instance instance_key c <> None then update_calc c);
   save c;
   refresh c;
   ignore (cm_set_language c lang)
 
 (* live read-only toggle for the extension's read-only prop *)
-let set_read_only uuid flag =
-  match block_instance uuid with
+let set_read_only instance_key flag =
+  match block_instance instance_key with
   | Some st ->
       if flag then cancel_composition st;
       st.surface_read_only <- flag;
       refresh_instance_options st
   | None -> ()
 
-let set_controlled_value uuid value =
-  match block_instance uuid with
+let set_controlled_value instance_key value =
+  match block_instance instance_key with
   | Some st when st.committed <> value
               || (st.composition = None && get_value st.cm <> value) ->
       cancel_composition st;
@@ -509,9 +597,9 @@ let set_controlled_value uuid value =
       update_calc st.cm
   | _ -> ()
 
-let set_language uuid lang =
+let set_language instance_key lang =
   let lang = normalize_lang lang in
-  match block_instance uuid with
+  match block_instance instance_key with
   | None -> ()
   | Some st ->
       st.lang <- lang;
@@ -522,13 +610,14 @@ let set_language uuid lang =
    unfocused editor *)
 let sync_titles (_st : S.t) =
   Hashtbl.iter
-    (fun uuid _c ->
-      match (instance uuid, S.find uuid) with
-      | Some c, Some b ->
+    (fun instance_key st ->
+      match S.find st.uuid with
+      | Some b ->
           let code = b.Model.block_title in
-          if (not (has_focus c)) && get_value c <> code then
-            set_controlled_value uuid code
-      | _ -> ())
+          if (not (has_focus st.cm)) && get_value st.cm <> code
+             && D.el_is_connected (get_wrapper st.cm)
+          then set_controlled_value instance_key code
+      | None -> ())
     instances
 
 let refresh_all_options () =
@@ -562,27 +651,46 @@ let ensure_watch () =
        with Invalid_argument _ -> ())
 
 (* Lazy mounts are deduplicated until the core chunk arrives. *)
-let pending_mounts : (string, D.el) Hashtbl.t = Hashtbl.create 4
+let pending_mounts : (string, string * D.el) Hashtbl.t = Hashtbl.create 4
 
-let mount_async uuid el =
+let mount_async ~instance_key uuid el =
   ensure_watch ();
-  if instance uuid = None && not (Hashtbl.mem pending_mounts uuid) then begin
-    Hashtbl.replace pending_mounts uuid el;
+  if block_instance instance_key = None
+     && not (Hashtbl.mem pending_mounts instance_key)
+  then begin
+    Hashtbl.replace pending_mounts instance_key (uuid, el);
     ignore
       (ensure_core ()
        |> Js.Promise.then_ (fun () ->
-              (match Hashtbl.find_opt pending_mounts uuid with
-               | Some pending when pending == el ->
-                   Hashtbl.remove pending_mounts uuid;
-                   if instance uuid = None && D.el_is_connected el then
-                     mount ~read_only:(D.el_get_attr el "readonly" <> None) uuid el
+              (match Hashtbl.find_opt pending_mounts instance_key with
+               | Some (pending_uuid, pending) when pending == el ->
+                   Hashtbl.remove pending_mounts instance_key;
+                   if block_instance instance_key = None && D.el_is_connected el
+                   then
+                     mount ~instance_key
+                       ~read_only:(D.el_get_attr el "readonly" <> None)
+                       pending_uuid el
                | _ -> ());
               Js.Promise.resolve ()))
   end
 
-let unmount uuid =
-  Hashtbl.remove pending_mounts uuid;
-  release_instance uuid
+let unmount instance_key =
+  Hashtbl.remove pending_mounts instance_key;
+  Hashtbl.remove line_wrap_overrides instance_key;
+  release_instance instance_key
+
+(* Temporary per-instance wrapping overrides are memory-only. Returning to
+   the configured value removes the override so later config edits still apply. *)
+let set_line_wrap_override instance_key value =
+  match block_instance instance_key with
+  | Some st ->
+      let canonical = canonical_line_wrap_override ~lang:st.lang value in
+      st.line_wrap_override <- canonical;
+      (match canonical with
+       | Some value -> Hashtbl.replace line_wrap_overrides instance_key value
+       | None -> Hashtbl.remove line_wrap_overrides instance_key);
+      refresh_instance_options st
+  | None -> Hashtbl.replace line_wrap_overrides instance_key value
 
 (* -- language picker (.code-block-actions .select-language) -- *)
 
@@ -667,7 +775,7 @@ let mount_file ~owner ~on_change ~on_commit textarea =
   in
   let ignore_user_read_only = editing_config_file () in
   let options =
-    effective_options ~lang ~surface_read_only:false ~ignore_user_read_only
+    effective_options ~line_wrap_override:None ~lang ~surface_read_only:false ~ignore_user_read_only
   in
   let publish c =
     match current_file_instance owner c with
@@ -716,7 +824,8 @@ let mount_file ~owner ~on_change ~on_commit textarea =
   in
   let c = create_editor (cm ()) textarea spec in
   let st =
-    { cm = c
+    { uuid = ""
+    ; cm = c
     ; committed = get_value c
     ; composition = None
     ; composition_live = false
@@ -725,6 +834,7 @@ let mount_file ~owner ~on_change ~on_commit textarea =
     ; lang
     ; surface_read_only = false
     ; ignore_user_read_only
+    ; line_wrap_override = None
     ; options
     }
   in

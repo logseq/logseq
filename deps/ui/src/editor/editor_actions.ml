@@ -901,6 +901,10 @@ let rec exit_edit ~select =
                       (if select then false else st.action_bar)
                   });
               S.notify_edit_exit e.uuid;
+              (* Publish the cleared target before re-entering raw mode; the
+                 same uuid/scope pair would otherwise coalesce and the row
+                 would never observe the raw-mode transition. *)
+              if reenter <> None then Runtime.flush_now ();
               Option.iter (fun u -> enter_edit ~scope:e.scope u (-1)) reenter
           | _ -> ()
         in
