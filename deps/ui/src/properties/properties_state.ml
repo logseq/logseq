@@ -640,6 +640,7 @@ let area_hit affected key data =
         :: _ ->
           true
       | W.Keyword "display-properties" :: W.Uuid u :: _ -> u = uuid
+      | W.Keyword "bidirectional" :: W.Uuid u :: _ -> u = uuid
       | W.Keyword "entity" :: W.Uuid u :: _ ->
           u = uuid || area_displays_value data u
       | _ -> false)
