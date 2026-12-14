@@ -7364,6 +7364,36 @@ module History_preservation = struct
       ] in
     List.concat_map generate traces
 
+  (* All legal prefixes of one to four keypresses on a two-entry stack,
+     shuffled with a peer editing the child, publishing, then our pull.
+     A press before the pull queues one row. After the pull neither the
+     child nor the enclosing parent can be removed or replayed. *)
+  let nested_interleavings =
+    let rec presses depth n =
+      if n = 0 then [[]]
+      else
+        let extend step next = List.map (fun rest -> step :: rest) (presses next (n - 1)) in
+        (if depth < 2 then extend Undo (depth + 1) else [])
+        @ (if depth > 0 then extend Redo (depth - 1) else []) in
+    let rec shuffle a b =
+      match a, b with
+      | [], xs | xs, [] -> [xs]
+      | x :: xs, y :: ys ->
+          List.map (fun tail -> x :: tail) (shuffle xs b)
+          @ List.map (fun tail -> y :: tail) (shuffle a ys) in
+    let rec queued = function
+      | [] | Sync :: _ -> 0
+      | (Undo | Redo) :: rest -> 1 + queued rest
+      | _ :: rest -> queued rest in
+    let label = function
+      | Undo -> "undo" | Redo -> "redo" | Peer_child_edit -> "edit"
+      | Peer_sync -> "publish" | Sync -> "pull" | _ -> assert false in
+    List.concat_map (presses 0) [1; 2; 3; 4]
+    |> List.concat_map (fun keys -> shuffle keys [Peer_child_edit; Peer_sync; Sync])
+    |> List.map (fun events ->
+        Alcotest.test_case (String.concat " " (List.map label events)) `Quick
+          (run (Local_child :: Sync :: events) (Some "base") (queued events)))
+
   let plugin_property ~recreate () =
     let a = create_remote_conn () and b = create_remote_conn () in
     let server = make_server () in
@@ -7492,6 +7522,7 @@ let () =
   Alcotest.run "db-worker"
     [ "history-properties", History_preservation.properties
     ; "history-preservation", History_preservation.cases
+    ; "history-interleavings", History_preservation.nested_interleavings
     ; ( "db-sync-sim"
       , [ Alcotest.test_case "rapid-enter-burst-rebuild-cost" `Quick
             test_rapid_enter_burst_rebuild_cost
