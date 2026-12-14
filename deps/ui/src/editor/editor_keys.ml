@@ -1218,7 +1218,7 @@ let on_global_key ev =
               else if (cid = "editor/indent" || cid = "editor/outdent")
                       && A.split_input_pending ()
               then
-                A.enqueue_after_structure ~wake:false (fun () ->
+                A.enqueue_after_structure (fun () ->
                   Cmdk_state.dispatch_id cid)
               else if not
                 (cid = "ui/toggle-settings" && stroke = "mod+,"
@@ -2149,6 +2149,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   end
 
 let () =
+  A.drain_navigation_input := cancel_pending_vertical;
   S.surface_input := (fun frame uuid input -> apply_input ~frame uuid input);
   Editor_sink.key_passthrough := (fun uuid key ->
     key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ())

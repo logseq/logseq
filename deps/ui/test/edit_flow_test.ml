@@ -548,6 +548,7 @@ let test_fast_switch_waits_for_submitted_text (h : host) =
                       Js.Promise.resolve ())))
           else worker.Worker_client.invoke_fn name args
       | _ -> worker.Worker_client.invoke_fn name args) };
+  let controlled = !Runtime.worker in
   let first = A.commit_result "b1" "first edit" in
   let rec wait_for_submit remaining =
     if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
@@ -575,6 +576,29 @@ let test_fast_switch_waits_for_submitted_text (h : host) =
   check "the database receives the latest title after the earlier edit"
     (match !submitted with
      | [a; b; c] -> wire_has "first edit" a && wire_has "edit on second" b && wire_has "latest edit" c
+     | _ -> false);
+  (* The persisted base is stale while the first save is outstanding. *)
+  reset_editor ();
+  stage_page h [Test_check.block "b1" "latest edit"];
+  Runtime.worker := controlled;
+  submitted := [];
+  release := None;
+  set_editing ~uuid:"b1" ~buffer:"first edit" ~caret:10 ~base:"latest edit";
+  let first = A.commit_result "b1" "first edit" in
+  let* () = wait_for_submit 40 in
+  check "The first edit reached the worker" (Option.is_some !release);
+  A.update_model "b1" (fun m -> EM.set_source m "latest edit");
+  A.flush_edit ();
+  let exited = ref false in
+  let close = A.after_pending_input (fun () -> exited := true; Js.Promise.resolve ()) in
+  let* () = h.wait_ms 20 in
+  check "Context changes wait for a submitted save after the editor unmounts" (not !exited);
+  Option.iter (fun finish -> finish ()) !release;
+  let* () = first in
+  let* () = close in
+  check "Reverting to the original title during an older write survives exit"
+    (!exited && match !submitted with
+     | [a; b] -> wire_has "first edit" a && wire_has "latest edit" b
      | _ -> false);
   Runtime.worker := Some worker;
   reset_editor ();
@@ -1252,6 +1276,35 @@ let test_enter_split (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_exit_during_input (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "A" ];
+  set_editing ~uuid:"b1" ~buffer:"A" ~caret:1 ~base:"A";
+  install_worker ~repo:h.repo h;
+  let e = editing_now () in
+  Editor_keys.start_vertical "b1" e.S.scope e.S.epoch (EI.Key (EM.key_ev "End", false)) 1;
+  Editor_keys.apply_input "b1" (EI.Insert "B");
+  A.flush_edit ();
+  let* () = A.after_pending_input (fun () -> Js.Promise.resolve ()) in
+  check "Opening a dialog drains text queued behind native caret measurement"
+    (List.exists (wire_has "AB") !ops && Option.is_none !Editor_keys.pending_vertical);
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "A" ];
+  set_editing ~uuid:"b1" ~buffer:"A" ~caret:1 ~base:"A";
+  install_worker ~repo:h.repo h;
+  let input event = Editor_keys.apply_input (editing_now ()).S.uuid event in
+  let enter () = input (EI.Key (EM.key_ev "Enter", false)) in
+  enter ();
+  input (EI.Insert "B");
+  enter ();
+  input (EI.Insert "C");
+  let* () = A.after_pending_input (fun () -> Js.Promise.resolve ()) in
+  h.sync_page ();
+  check "Exit persists each line of a burst without waiting between Enter and text"
+    (current_titles () = ["A"; "B"; "C"] && S.editing () = None);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_fast_numbered_enter (h : host) =
   let* () = settle h 40 in
   let item uuid title index =
@@ -1737,10 +1790,11 @@ let test_indent_type_double_undo_caret (h : host) =
   (* G2 undo-typing: master restore-cursor! prefers start-pos on undo. *)
   stage_page h [Test_check.block "b1" "abc"];
   set_editing ~uuid:"b1" ~buffer:"abc" ~caret:3 ~base:"abc";
-  check "history_editing records master start-pos/end-pos"
+  S.clear_editor_start_pos ();
+  check "A new transaction after autosave starts at the live caret"
     (match S.history_editing (editing_now ()) with
      | W.Map kvs ->
-         W.get (W.Map kvs) "start-pos" = Some (W.Int 0)
+         W.get (W.Map kvs) "start-pos" = Some (W.Int 3)
          && W.get (W.Map kvs) "end-pos" = Some (W.Int 3)
          && W.get (W.Map kvs) "caret" = Some (W.Int 3)
      | _ -> false);
@@ -1750,7 +1804,8 @@ let test_indent_type_double_undo_caret (h : host) =
       ; W.Keyword "scope", W.String "main"
       ; W.Keyword "start-pos", W.Int 0
       ; W.Keyword "end-pos", W.Int 3
-      ; W.Keyword "caret", W.Int 3 ]
+      ; W.Keyword "caret", W.Int 3
+      ; W.Keyword "anchor", W.Int 1 ]
   in
   set_editing ~uuid:"b1" ~buffer:"abc" ~caret:3 ~base:"abc";
   let* () = A.restore_history
@@ -1764,8 +1819,19 @@ let test_indent_type_double_undo_caret (h : host) =
   let* () = A.restore_history
       (W.Map [ W.Keyword "undo?", W.Bool false;
                W.Keyword "editor-cursors", W.List [cursor] ]) in
-  check "Redo restores end-pos / caret"
-    (S.editing_uuid () = Some "b1" && (editing_now ()).model.EM.caret = 3);
+  check "Redo restores a collapsed caret at end-pos"
+    (S.editing_uuid () = Some "b1" && (editing_now ()).model.EM.caret = 3
+     && not (EM.has_selection (editing_now ()).model));
+  let restore_one undo key =
+    let cursor = W.Map [W.Keyword "block-uuid", W.Uuid "b1";
+                        W.Keyword "scope", W.String "main"; W.Keyword key, W.Int 2] in
+    A.restore_history (W.Map [W.Keyword "undo?", W.Bool undo;
+      W.Keyword "editor-cursors", W.List [cursor]]) in
+  let* () = restore_one true "end-pos" in
+  check "Undo uses end-pos when start-pos is absent" ((editing_now ()).model.EM.caret = 2);
+  set_editing ~uuid:"b1" ~buffer:"abc" ~caret:0 ~base:"abc";
+  let* () = restore_one false "start-pos" in
+  check "Redo uses start-pos when end-pos is absent" ((editing_now ()).model.EM.caret = 2);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4428,6 +4494,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_delete_merge_next h in

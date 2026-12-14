@@ -217,6 +217,18 @@ let drain_edit_actions () =
    defers a sync reload only while the editor is being actively typed in,
    so an idle-but-editing page does not starve remote updates *)
 let last_edit_input_ms : float ref = ref 0.0
+let last_ui_input_ms = ref 0.
+let edit_input_idle_ms = 750.
+let note_ui_input () = last_ui_input_ms := Ui_services.time_now ()
+
+let journal_query_delay_ms () =
+  let last = max !last_ui_input_ms !last_edit_input_ms in
+  let remaining = if last = 0. then 0. else
+    edit_input_idle_ms -. (Ui_services.time_now () -. last) in
+  if remaining > 0. then int_of_float (ceil remaining)
+  else if !structure_pending || !pending_focus_actions <> []
+          || not (Queue.is_empty pending_edit_actions) then 50
+  else 0
 
 (* monotone input counter — wall-clock has ms granularity and two rapid
    keys land in the same tick, so input-quiet checks sequence on this *)
@@ -543,9 +555,8 @@ let anchor () = (selection_state ()).anchor
 let selection_active () = not (String_set.is_empty (selected ()))
 
 (* Master :editor/start-pos — armed by arrow movement and cleared after
-   outliner txs / exit. Undo prefers this over the live end caret. When
-   unset, record 0 so undo matches master's observed caret-at-block-start
-   restore (G2 undo-typing/outdent/status/…). *)
+   outliner txs / exit. Without a recorded movement the pre-mutation
+   model already has the insertion point, including after autosave. *)
 let editor_start_pos : int option ref = ref None
 
 let clear_editor_start_pos () = editor_start_pos := None
@@ -562,7 +573,7 @@ let history_editing (e : editing) =
     [ Wire.Keyword "block-uuid", Wire.Uuid e.uuid
     ; Wire.Keyword "scope", Wire.String e.scope
     ; Wire.Keyword "start-pos",
-        Wire.Int (Option.value !editor_start_pos ~default:0)
+        Wire.Int (Option.value !editor_start_pos ~default:end_pos)
     ; Wire.Keyword "end-pos", Wire.Int end_pos
     ; Wire.Keyword "caret", Wire.Int end_pos
     ; Wire.Keyword "anchor",

@@ -288,7 +288,7 @@ let same_section a b =
   && a.scope = b.scope && a.is_last = b.is_last
   && a.page.Model.page_uuid = b.page.Model.page_uuid
 
-let splice_root previous ~children_of old_section section =
+let splice_root previous ~expanded ~children_of old_section (section : section) =
   let leaf (block : Model.block) = block.block_link = None && children_of block = [] in
   let insert kept cursor chunks row =
     match chunks with
@@ -322,6 +322,50 @@ let splice_root previous ~children_of old_section section =
     in
     List.rev_append kept rest
   in
+  (* A local indent or outdent preserves preorder. Reuse the index and
+     measured chunks only if the visible keys and the remaining roots
+     agree. Crossing a chunk boundary or an embed uses normal projection. *)
+  let reparent kept cursor chunk rest old_roots new_roots =
+    let scope = section.scope in
+    let exception Reproject in
+    let remaining = ref old_roots and pos = ref cursor and changes = ref [] in
+    let rec visit depth ancestors (block : Model.block) =
+      if block.block_link <> None || !pos = Array.length chunk.entries then raise Reproject;
+      let old = match chunk.entries.(!pos) with
+        | Block row when row.scope = scope && block_identity row.block = block_identity block -> row
+        | _ -> raise Reproject in
+      if old.depth = 0 then remaining := List.tl !remaining;
+      let row = Block {old with block; depth; ancestors} in
+      changes := {row; chunk=Some chunk.id} :: !changes;
+      incr pos;
+      match children_of block with
+      | _ :: _ as children when expanded ~scope block ->
+          List.iter (visit (depth + 1) ({ancestor_block=block; ancestor_scope=scope} :: ancestors)) children
+      | _ -> ()
+    in
+    let rec roots = function
+      | [] -> if !remaining <> [] then raise Reproject
+      | fresh :: tail ->
+          visit 0 [] fresh;
+          match tail, !remaining with
+          | [], [] -> ()
+          | next :: _, old :: _ when next == old ->
+              if not (tail == !remaining || List.equal ( == ) tail !remaining) then raise Reproject
+          | _ -> roots tail
+    in
+    try
+      roots new_roots;
+      (* The old run must also end at a root boundary. *)
+      let next = if !pos < Array.length chunk.entries then Some chunk.entries.(!pos)
+        else Option.map (fun next -> next.entries.(0)) (List.nth_opt rest 0) in
+      match next with
+      | Some (Block {depth; _}) when depth <> 0 -> None
+      | _ ->
+          let entries = Array.copy chunk.entries in
+          List.iteri (fun i slot -> entries.(!pos - i - 1) <- slot.row) !changes;
+          Some (List.rev_append kept ({chunk with entries} :: rest), None, !changes, 0)
+    with Reproject -> None
+  in
   (* The unchanged Model suffix proves that the remaining rows can be
      shared. The cursor walks expanded descendants, even across chunks. *)
   let rec splice kept cursor chunks old_roots new_roots =
@@ -346,6 +390,8 @@ let splice_root previous ~children_of old_section section =
              | Block row when row.depth = 0 && row.block == block ->
                  Some (delete kept cursor chunk next, Some row.row_key, [], -1)
              | _ -> None)
+        | _ :: _, _ :: _, chunk :: rest ->
+            reparent kept cursor chunk rest old_roots new_roots
         | _ -> None
   and after_descendants kept cursor chunks old_roots new_roots =
     match chunks with
@@ -413,7 +459,7 @@ let reuse_sections previous ~expanded ~children_of sections =
           make (List.rev_append kept ({prior with section; heading; body; footer} :: rest))
             (previous.row_count + count_change) base_index index_changes
             previous.embedded_sources)
-          (splice_root previous ~children_of prior section)
+          (splice_root previous ~expanded ~children_of prior section)
     | _ -> None
   in
   find [] previous.sections sections
