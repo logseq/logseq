@@ -115,7 +115,7 @@ opam exec -- dune build test/native/test_db_native.exe test/native/test_db_sync_
 native=_build/default/test/native
 "$native/test_db_native.exe" test '^undo-redo$'
 "$native/test_db_sync_native.exe" test sync-failure-recovery 12-24
-"$native/test_db_sync_sim_native.exe" test 'history-(properties|preservation)'
+"$native/test_db_sync_sim_native.exe" test 'history-(properties|preservation|interleavings)'
 ```
 
 The [simulation](../../db-worker/test/native/test_db_sync_sim_native.ml)
@@ -123,6 +123,37 @@ checks replica contents and pending rows, including 300 generated schedules
 that vary sync points. [Recovery tests](../../db-worker/test/native/test_db_sync_native.ml)
 interrupt a fragmented undo at the graph checkpoint, outbox and processed
 cursor, then reopen both SQLite stores and redeliver the journal.
+
+### Exhaustive checks and bounds
+
+[JointHistory](veil/JointHistory.lean) starts after a user inserts a parent
+and applies a template. It combines the following dimensions in one search.
+
+| Dimension | Bound |
+| --- | --- |
+| Local history | Parent and template commands, one in-flight template action plus one queued opposite or parent undo |
+| Shared graph | One generated subtree, one property value and a separate sibling |
+| Other writers | One collaborator, up to two title writes, one move, deletion and child addition, one automatic plugin expansion |
+| Property | One deletion and recreation, up to two schema changes |
+| Transport | Two upload fragments, five journal stages, seven upload stages, restart and reconnect |
+
+The checker follows all enabled transitions to a fixed point with no
+trace-length cutoff. It checks 13 safety conditions, including preservation
+of later writes, ancestor safety, fragment receipts, atomic completion and
+the processed cursor. A second breadth-first traversal uses full state
+equality for deduplication. Both visit **65,837** reachable states. The
+second traversal counts **380,835** labelled edges and a maximum shortest
+distance of **38** from the initial state. Cycles allow longer traces.
+Two negative controls disable ancestor protection and schema protection
+separately. Positive schedules exercise useful undo and redo, queued
+opposites, unrelated updates and recovery.
+
+The worker simulator also executes every legal sequence of one to four
+undo/redo requests for the two insertions, interleaved with the ordered
+events peer edit, peer publish and local pull. There are 1, 2, 2 and 4
+legal key sequences at the respective lengths. Placing the three events
+in each sequence yields 4 + 20 + 40 + 140 = **204 schedules**. Each checks
+the live replicas and reopens the client store after cleanup.
 
 ### Verification limits
 
@@ -135,6 +166,11 @@ cursor, then reopen both SQLite stores and redeliver the journal.
   receipt recovery (42), and undo of separately inserted parent and child
   blocks (12). These finite instances assume ordered delivery
   of a complete prefix and atomic individual checkpoints.
+* The joint model abstracts the journal to one outstanding window. It
+  models an accepted prefix and a remaining tail, without enumerating
+  arbitrary server chunk layouts, editor strings, plugin code or OS faults.
+  The actor and object bounds above are fixed. The worker schedules exercise
+  a smaller input language against the actual implementation.
 * The proofs model the policy. They do not verify OCaml, SQLite, the
   server or completeness of dependency extraction. Coverage includes
   cardinality changes and same-identity recreation. Arbitrary schema
