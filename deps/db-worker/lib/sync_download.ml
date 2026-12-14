@@ -244,8 +244,10 @@ let schema_datom ident_eids schema_version_eid (d : datom) : bool =
   || (Int_set.mem d.e ident_eids
       && (d.a = "db/ident" || attr_ns d.a = Some "db"))
 
-(* snapshot-datoms-in-import-order *)
-let snapshot_datoms_in_import_order (conn : conn) : datom list =
+(* snapshot-datoms-in-import-order — schema datoms first, then the rest.
+   Streaming avoids materializing the whole Eavt index; the second pass is
+   cheap relative to replaying the datoms and keeps peak memory bounded. *)
+let snapshot_datoms_in_import_order (conn : conn) : datom Seq.t =
   let db = Conn.db conn in
   let schema_version_eid =
     match entid_ref db (Ident "logseq.kv/schema-version") with
@@ -258,12 +260,17 @@ let snapshot_datoms_in_import_order (conn : conn) : datom list =
       Int_set.empty
       (datoms db Aevt ~a:"db/ident" ())
   in
-  let schema_datoms, rest =
+  let is_schema d = schema_datom ident_eids schema_version_eid d in
+  let schema_datoms =
     datoms db Eavt ()
-    |> List.of_seq
-    |> List.partition (schema_datom ident_eids schema_version_eid)
+    |> Seq.fold_left
+         (fun acc d -> if is_schema d then d :: acc else acc)
+         []
+    |> List.rev
   in
-  schema_datoms @ rest
+  Seq.append
+    (List.to_seq schema_datoms)
+    (Seq.filter (fun d -> not (is_schema d)) (datoms db Eavt ()))
 
 let log_import_progress graph_id total_datoms imported_datoms =
   let message =
@@ -290,20 +297,28 @@ let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms
     | None -> raise missing_snapshot_root
   in
   let remaining = ref (snapshot_datoms_in_import_order source_conn) in
+  let next_datom () =
+    let seq = !remaining in
+    match seq () with
+    | Seq.Nil -> None
+    | Seq.Cons (d, rest) ->
+        remaining := rest;
+        Some d
+  in
   let done_task, done_resolver = Db_worker_effect.wait () in
   let rec step imported_datoms =
-    match check_current (); !remaining with
-    | [] -> Db_worker_effect.wakeup done_resolver ()
-    | _ ->
-        let rec take acc rem n =
-          if n >= snapshot_import_batch_size then (List.rev acc, rem)
-          else
-            match rem with
-            | [] -> (List.rev acc, [])
-            | x :: xs -> take (x :: acc) xs (n + 1)
-        in
-        let batch, rest = take [] !remaining 0 in
-        remaining := rest;
+    try
+      check_current ();
+      let rec take acc n =
+        if n >= snapshot_import_batch_size then List.rev acc
+        else
+          match next_datom () with
+          | None -> List.rev acc
+          | Some d -> take (d :: acc) (n + 1)
+      in
+      let batch = take [] 0 in
+      if batch = [] then Db_worker_effect.wakeup done_resolver ()
+      else begin
         let imported_datoms = imported_datoms + List.length batch in
         Db_worker_effect.on_any
           (Db_worker_effect.pure () >>= fun () ->
@@ -313,7 +328,8 @@ let replay_imported_rows ~conn ~graph_id ~graph_e2ee ~aes_key ?total_datoms
            Db_worker_effect.sleep 0.)
           (fun () -> step imported_datoms)
           (fun e -> Db_worker_effect.reject done_resolver e)
-    | exception error -> Db_worker_effect.reject done_resolver error
+      end
+    with error -> Db_worker_effect.reject done_resolver error
   in
   step 0;
   done_task
