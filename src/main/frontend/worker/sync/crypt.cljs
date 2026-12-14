@@ -324,20 +324,24 @@
           task)))))
 
 (defn <upload-user-rsa-key-pair!
-  [base public-key encrypted-private-key]
-  (let [body (coerce-http-request :e2ee/user-keys
-                                  {:public-key public-key
-                                   :encrypted-private-key encrypted-private-key})]
-    (when (nil? body)
-      (fail-fast :db-sync/invalid-field {:type :e2ee/user-keys :body body}))
-    (p/let [pair (fetch-json (str base "/e2ee/user-keys")
-                             {:method "POST"
-                              :headers {"content-type" "application/json"}
-                              :body (js/JSON.stringify (clj->js body))}
-                             {:response-schema :e2ee/user-keys})
-            user-id (<resolve-user-uuid)
-            _ (<set-user-rsa-key-pair-to-idb! base user-id pair)]
-      pair)))
+  ([base public-key encrypted-private-key]
+   (<upload-user-rsa-key-pair! base public-key encrypted-private-key false))
+  ([base public-key encrypted-private-key reset-private-key?]
+   (let [body (coerce-http-request :e2ee/user-keys
+                                   (cond-> {:public-key public-key
+                                            :encrypted-private-key encrypted-private-key}
+                                     reset-private-key?
+                                     (assoc :reset-private-key true)))]
+     (when (nil? body)
+       (fail-fast :db-sync/invalid-field {:type :e2ee/user-keys :body body}))
+     (p/let [pair (fetch-json (str base "/e2ee/user-keys")
+                              {:method "POST"
+                               :headers {"content-type" "application/json"}
+                               :body (js/JSON.stringify (clj->js body))}
+                              {:response-schema :e2ee/user-keys})
+             user-id (<resolve-user-uuid)
+             _ (<set-user-rsa-key-pair-to-idb! base user-id pair)]
+       pair))))
 
 (defn- <request-e2ee-password-from-ui
   [payload]
@@ -891,7 +895,7 @@
           base (e2ee-base)]
     (when-not (string? base)
       (fail-fast :db-sync/missing-field {:base base}))
-    (p/let [_ (<upload-user-rsa-key-pair! base public-key-str encrypted-private-key-str)
+    (p/let [_ (<upload-user-rsa-key-pair! base public-key-str encrypted-private-key-str true)
             _ (<save-e2ee-password new-password)]
       nil)))
 

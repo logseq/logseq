@@ -265,3 +265,57 @@
                (p/catch (fn [error]
                           (is false (str error))
                           (done)))))))
+
+(deftest e2ee-user-keys-post-protects-key-replacement-test
+  (async done
+         (let [make-request (fn make-request
+                              ([public-key encrypted-private-key]
+                               (make-request public-key encrypted-private-key false))
+                              ([public-key encrypted-private-key reset-private-key?]
+                               (js/Request. "http://localhost/e2ee/user-keys"
+                                            #js {:method "POST"
+                                                 :headers #js {"content-type" "application/json"}
+                                                 :body (js/JSON.stringify
+                                                        (clj->js (cond-> {:public-key public-key
+                                                                          :encrypted-private-key encrypted-private-key}
+                                                                   reset-private-key?
+                                                                   (assoc :reset-private-key true))))})))
+               stored* (atom nil)
+               upsert-calls* (atom 0)
+               handle-request (fn [request]
+                                (index-handler/handle {:db :db
+                                                       :env #js {}
+                                                       :request request
+                                                       :url (js/URL. (.-url request))
+                                                       :claims #js {"sub" "user-1"}
+                                                       :route {:handler :e2ee/user-keys-post
+                                                               :path-params {}}}))]
+           (-> (p/with-redefs [index/<user-rsa-key-pair (fn [_db _user-id]
+                                                          (p/resolved @stored*))
+                               index/<user-rsa-key-pair-upsert!
+                               (fn [_db _user-id public-key encrypted-private-key allow-key-reset?]
+                                 (swap! upsert-calls* inc)
+                                 (let [existing @stored*]
+                                   (when (or (nil? existing)
+                                             allow-key-reset?
+                                             (= public-key (:public-key existing)))
+                                     (reset! stored* {:public-key public-key
+                                                      :encrypted-private-key encrypted-private-key})))
+                                 (p/resolved nil))]
+                 (p/let [created (handle-request (make-request "public-1" "private-1"))
+                         conflict (handle-request (make-request "public-2" "private-2"))
+                         conflict-body (p/let [text (.text conflict)]
+                                         (js->clj (js/JSON.parse text) :keywordize-keys true))
+                         password-rotation (handle-request (make-request "public-1" "private-1-rotated"))
+                         explicit-reset (handle-request (make-request "public-2" "private-2" true))]
+                   (is (= 200 (.-status created)))
+                   (is (= 409 (.-status conflict)))
+                   (is (= "user rsa key pair already exists" (:error conflict-body)))
+                   (is (= 200 (.-status password-rotation)))
+                   (is (= 200 (.-status explicit-reset)))
+                   (is (= 3 @upsert-calls*))
+                   (is (= {:public-key "public-2" :encrypted-private-key "private-2"} @stored*))))
+               (p/then (fn [] (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
