@@ -54,6 +54,13 @@ type attachments = attachment list
 type repeat = private { unit_name : string; frequency : int; kind : string }
 type schedule = private { task_title : string; scheduled_ms : int64; repeat : repeat option }
 
+val make_repeat : unit_name:string -> frequency:int -> kind:string -> repeat
+val schedule_title : string -> string
+val schedule_time : int64 -> int64
+val make_schedule : title:string -> scheduled_ms:int64 -> repeat:repeat option -> schedule
+(** Shared validation for structured replies and CLI edits. Raises [Invalid_argument]
+    for an invalid title, timestamp or recurrence. *)
+
 val decode_schedule : Melange_edn_melange.any -> schedule
 (** Validate a request to create one native task in the listener's schedule. *)
 

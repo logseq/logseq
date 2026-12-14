@@ -314,24 +314,35 @@ let decode_attachments value =
   in
   List.map file (values (field value "files"))
 
+let make_repeat ~unit_name ~frequency ~kind =
+  if frequency <= 0 || not (List.mem unit_name [ "minute"; "hour"; "day"; "week"; "month"; "year" ])
+     || not (List.mem kind [ "+"; "++"; ".+" ])
+  then invalid_arg "Invalid scheduled task recurrence";
+  { unit_name; frequency; kind }
+
+let schedule_title title =
+  let title = String.trim title in
+  if title = "" || String.length title > 2000 || String.exists (fun c -> c < ' ') title
+  then invalid_arg "Expected a nonempty one-line task title up to 2000 characters";
+  title
+
+let schedule_time ms =
+  if ms <= 0L || ms > 253402300799999L then invalid_arg "Invalid scheduled task timestamp";
+  ms
+
+let make_schedule ~title ~scheduled_ms ~repeat =
+  { task_title = schedule_title title; scheduled_ms = schedule_time scheduled_ms; repeat }
+
 let decode_schedule value =
-  let task_title = text (field value "title") |> String.trim in
-  let scheduled_ms = integer (field value "scheduled_ms") in
-  if task_title = "" || String.length task_title > 2000
-     || String.exists (fun c -> c < ' ') task_title
-     || scheduled_ms <= 0L || scheduled_ms > 253402300799999L
-  then invalid_arg "Invalid scheduled task title or timestamp";
   let decode_repeat repeat =
     let unit_name = text (field repeat "unit") in
     let frequency = Edn_util.get_int repeat "frequency" |> Option.get in
     let kind = text (field repeat "type") in
-    if frequency <= 0 || not (List.mem unit_name [ "minute"; "hour"; "day"; "week"; "month"; "year" ])
-       || not (List.mem kind [ "+"; "++"; ".+" ])
-    then invalid_arg "Invalid scheduled task recurrence";
-    { unit_name; frequency; kind }
+    make_repeat ~unit_name ~frequency ~kind
   in
-  let repeat = option decode_repeat (field value "repeat") in
-  { task_title; scheduled_ms; repeat }
+  make_schedule ~title:(text (field value "title"))
+    ~scheduled_ms:(integer (field value "scheduled_ms"))
+    ~repeat:(option decode_repeat (field value "repeat"))
 
 let encode_schedule schedule =
   let encode_repeat repeat =

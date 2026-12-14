@@ -54,6 +54,23 @@ let lookup_named_page config repo ~name ~class_ident =
   | [ value ] -> Cli_effect.pure (Some (page value))
   | _ -> failwith ("More than one active page matches " ^ name)
 
+let registered_page config repo ~name ~tag =
+  query config repo
+    ("[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?tag :where
+       [?p :block/name ?name] [?p :block/tags ?tag] [?p :block/tags :logseq.class/Page] "
+     ^ root_page ^ "]")
+    [ Edn_util.string name; Edn_util.int64 tag.id ]
+  |> Cli_effect.map (fun result ->
+    match values result with
+    | [] -> None
+    | [ value ] -> Some (page value)
+    | _ -> failwith ("More than one registered Bot page matches " ^ name))
+
+let find_bot config repo name =
+  lookup_named_page config repo ~name:"bot" ~class_ident:"logseq.class/Tag" >>= function
+  | None -> Cli_effect.pure None
+  | Some tag -> registered_page config repo ~name ~tag
+
 let register_page config repo name =
   let ensure ~name ~class_ident create =
     let find () = lookup_named_page config repo ~name ~class_ident in
@@ -75,15 +92,9 @@ let register_page config repo name =
       in
       Add.apply_outliner_ops config repo (Vec.singleton op))
   >>= fun tag ->
-  query config repo
-    ("[:find [(pull ?p [:db/id :block/uuid]) ...] :in $ ?name ?tag :where
-       [?p :block/name ?name] [?p :block/tags ?tag] [?p :block/tags :logseq.class/Page] "
-     ^ root_page ^ "]")
-    [ Edn_util.string name; Edn_util.int64 tag.id ]
-  >>= fun result ->
-  match values result with
-  | [ value ] -> Cli_effect.pure (page value)
-  | [] ->
+  registered_page config repo ~name ~tag >>= function
+  | Some bot -> Cli_effect.pure bot
+  | None ->
     ensure ~name ~class_ident:"logseq.class/Page"
       (fun () -> Add.create_page config repo name (Add.generate_uuid ()))
     >>= fun bot ->
@@ -95,7 +106,6 @@ let register_page config repo name =
               Edn_util.int64 tag.id; Edn_util.map [] ] ]
     in
     Cli_effect.map (fun _ -> bot) (Add.apply_outliner_ops config repo (Vec.singleton op))
-  | _ -> failwith ("More than one registered Bot page matches " ^ name)
 
 module Bot_ids = Set.Make (Int64)
 
@@ -112,6 +122,9 @@ let children ?(bot_pages = Bot_ids.empty) config repo root =
   query config repo
     "[:find [(pull ?b [* {:block/refs [:block/uuid :block/title]
                            :logseq.property/status [:db/id :db/ident]
+                           :logseq.property.repeat/recur-unit [:db/ident]
+                           :logseq.property.repeat/recur-frequency [:logseq.property/value]
+                           :logseq.property.repeat/repeat-type [:db/ident]
                            :block/tags [:db/id :db/ident]}]) ...] :in $ ?page :where
       [?b :block/page ?page] [?b :block/parent _]
       (not [?b :logseq.property/deleted-at _])]"
@@ -407,6 +420,33 @@ let insert_blocks_op ?(author : page option) ~target blocks =
   op "logseq.outliner/insert-blocks-input"
     [ Edn_util.vector_vec blocks; Edn_util.uuid target; Add.insert_opts Block.Last_child ]
 
+let set_property ?(options = []) uuid key value =
+  op "batch-set-property" [ target uuid; kw key; value; Edn_util.map options ]
+
+let remove_property uuid key =
+  op "batch-remove-property" [ target uuid; kw key ]
+
+let repeated_key = "logseq.property.repeat/repeated?"
+let frequency_key = "logseq.property.repeat/recur-frequency"
+let unit_key = "logseq.property.repeat/recur-unit"
+let repeat_type_key = "logseq.property.repeat/repeat-type"
+let temporal_key = "logseq.property.repeat/temporal-property"
+let repeat_types = [ "+", "plus"; "++", "double-plus"; ".+", "dotted-plus" ]
+
+let clear_repeat uuid =
+  List.map (remove_property uuid)
+    [ repeated_key; frequency_key; unit_key; repeat_type_key; temporal_key;
+      "logseq.property.repeat/checked-property" ]
+
+let repeat_ops uuid (repeat : Bot_session.repeat) =
+  let kind = List.assoc repeat.kind repeat_types in
+  [ set_property uuid repeated_key (Edn_util.bool true);
+    set_property ~options:[ kw "entity-id?", Edn_util.bool false ]
+      uuid frequency_key (Edn_util.int repeat.frequency);
+    set_property uuid unit_key (kw (unit_key ^ "." ^ repeat.unit_name));
+    set_property uuid repeat_type_key (kw (repeat_type_key ^ "." ^ kind));
+    set_property uuid temporal_key (kw scheduled_key) ]
+
 let schedule_ops config repo ~bot_page ~uuid (schedule : Bot_session.schedule) =
   child_page config repo ~bot_page "schedule" >>= fun page ->
   let parent, ops = match page with
@@ -417,26 +457,11 @@ let schedule_ops config repo ~bot_page ~uuid (schedule : Bot_session.schedule) =
   in
   let block = Block.make ~uuid ~title:schedule.task_title () in
   let insert = insert_blocks_op ~target:parent (Vec.singleton block) in
-  let set ?(options = []) key value =
-    op "batch-set-property" [ target uuid; kw key; value; Edn_util.map options ]
+  let task =
+    insert :: set_property uuid status_key (kw todo)
+    :: set_property uuid scheduled_key (Edn_util.int64 schedule.scheduled_ms)
+    :: Option.fold ~none:[] ~some:(repeat_ops uuid) schedule.repeat
   in
-  let repeat = match schedule.repeat with
-    | None -> []
-    | Some repeat ->
-        let kind = match repeat.kind with
-          | "+" -> "plus"
-          | "++" -> "double-plus"
-          | ".+" -> "dotted-plus"
-          | _ -> invalid_arg "Invalid repeat type"
-        in
-        [ set "logseq.property.repeat/repeated?" (Edn_util.bool true);
-          set ~options:[ kw "entity-id?", Edn_util.bool false ]
-            "logseq.property.repeat/recur-frequency" (Edn_util.int repeat.frequency);
-          set "logseq.property.repeat/recur-unit" (kw ("logseq.property.repeat/recur-unit." ^ repeat.unit_name));
-          set "logseq.property.repeat/repeat-type" (kw ("logseq.property.repeat/repeat-type." ^ kind));
-          set "logseq.property.repeat/temporal-property" (kw scheduled_key) ]
-  in
-  let task = insert :: set status_key (kw todo) :: set scheduled_key (Edn_util.int64 schedule.scheduled_ms) :: repeat in
   Cli_effect.pure (Vec.append ops (Vec.of_list task))
 
 let delete_blocks = function
@@ -586,24 +611,25 @@ let write_tasks config repo ops tx =
         (Vec.singleton (kw "additional-tx", Edn_util.vector tx)))
     |> Cli_effect.map ignore
 
+let task_cas node attr old_value value =
+  let block = Edn_util.vector [ kw "block/uuid"; Edn_util.uuid node.uuid ] in
+  Edn_util.vector [ kw "db.fn/cas"; block; kw attr; old_value; value ]
+
+let schedule_guards node scheduled_ms =
+  let ms = Edn_util.int64 scheduled_ms in
+  let parent = Option.get (Edn_util.get node.raw "block/parent") in
+  let id = Edn_util.int64 (Option.get (Edn_util.get_int64 parent "db/id")) in
+  [ task_cas node scheduled_key ms ms; task_cas node "block/parent" id id ]
+
 let task_transition ?scheduled_ms node ~from ~into =
   let block = Edn_util.vector [ kw "block/uuid"; Edn_util.uuid node.uuid ] in
   let ident name = Edn_util.vector [ kw "db/ident"; kw name ] in
   let from = ident from in
-  let cas attr old_value value =
-    Edn_util.vector [ kw "db.fn/cas"; block; kw attr; old_value; value ]
-  in
+  let cas = task_cas node in
   match into with
   | Some next ->
       let status = cas status_key from (ident next) in
-      let guards = match scheduled_ms with
-        | None -> []
-        | Some ms ->
-            let ms = Edn_util.int64 ms in
-            let parent = Option.get (Edn_util.get node.raw "block/parent") in
-            let id = Edn_util.int64 (Option.get (Edn_util.get_int64 parent "db/id")) in
-            [ cas scheduled_key ms ms; cas "block/parent" id id ]
-      in
+      let guards = Option.fold ~none:[] ~some:(schedule_guards node) scheduled_ms in
       if next = doing || Option.is_some scheduled_ms then
         let title = Option.get (Edn_util.get node.raw "block/title") in
         guards @ [ cas "block/title" title title; status ]
