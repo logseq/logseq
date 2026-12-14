@@ -291,6 +291,11 @@ jobs:
         working-directory: ocaml-e2e
         run: node --test _build/default/test/test_node/test/test_shared_editor_basic.js
 
+      - name: Run browser undo and redo regressions
+        working-directory: ocaml-e2e
+        timeout-minutes: 5
+        run: node --test _build/default/test/test_node/test/test_undo_redo.js
+
       - name: Run numbered-list browser regression
         working-directory: ocaml-e2e
         run: >-

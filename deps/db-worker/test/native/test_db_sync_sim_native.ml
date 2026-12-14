@@ -4283,6 +4283,33 @@ let test_three_clients_chaos_property_sim () =
     chaos_run_seed [ repo_a; repo_b; repo_c ] seed
   done
 
+(* Reduced from three-client seed 20364161. The offline insert uses a
+   lookup ref for its destination and a string tempid inside the subtree. *)
+let test_offline_subtree_inherits_moved_parent_page () =
+  let server = make_server () in
+  let conn = server.srv_conn in
+  let rng = make_rng 20364161 in
+  let old_page = rng_uuid rng and new_page = rng_uuid rng in
+  let parent = rng_uuid rng and root = rng_uuid rng and child = rng_uuid rng in
+  let block u = Option.get (ent_at_uuid (db_of_conn conn) u) in
+  create_page_bang conn "old page" old_page;
+  create_page_bang conn "new page" new_page;
+  create_block_bang conn (block old_page) "parent" parent;
+  let lookup u = Wire.Array [kw "block/uuid"; Wire.Uuid u] in
+  let insert u target =
+    let add a v = Wire.Array [kw "db/add"; Wire.String u; kw a; v] in
+    [ add "block/uuid" (Wire.Uuid u); add "block/parent" target
+    ; add "block/page" (lookup old_page) ]
+  in
+  let tx = insert root (lookup parent) @ insert child (Wire.String root) in
+  move_block_bang conn parent new_page;
+  chaos_apply_entry server
+    (wire_map ["outliner-op", kw "insert-blocks"; "tx-data", Wire.Array tx]);
+  let ref_uuid u a = ent_uuid (Option.get (Ldb.ref_ent (block u) a)) in
+  check "nested parent preserved" (ref_uuid child "block/parent" = Some root);
+  List.iter (fun u -> check "inherits moved page" (ref_uuid u "block/page" = Some new_page))
+    [parent; root; child]
+
 let test_three_clients_missing_reference_seeds () =
   List.iter (chaos_run_seed [ repo_a; repo_b; repo_c ]) [ 159717; 175555; 191393; 246826; 270583 ]
 
@@ -7619,4 +7646,8 @@ let () =
         ; Alcotest.test_case "three-clients-missing-reference-seeds" `Quick
             test_three_clients_missing_reference_seeds
         ; Alcotest.test_case "offline-delete-and-concurrent-move" `Quick
-            test_offline_delete_preserves_concurrent_move ] ) ]
+            test_offline_delete_preserves_concurrent_move
+        ; Alcotest.test_case "offline-subtree-inherits-moved-parent-page" `Quick
+            test_offline_subtree_inherits_moved_parent_page
+        ; Alcotest.test_case "three-clients-offline-subtree-seed" `Quick
+            (fun () -> chaos_run_seed [ repo_a; repo_b; repo_c ] 20364161) ] ) ]
