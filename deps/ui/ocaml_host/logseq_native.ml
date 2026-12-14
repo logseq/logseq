@@ -4609,10 +4609,11 @@ let () =
   let move_block_key key mods =
     match key with
     | Input.Arrow_up | Input.Arrow_down ->
-        Editor_keys.move_block_chord
-          ~key:(if key = Input.Arrow_up then "ArrowUp" else "ArrowDown")
-          ~meta:mods.Input.meta ~ctrl:mods.Input.ctrl
-          ~shift:mods.Input.shift ~alt:mods.Input.alt
+        Native_embed.with_entry_lock (fun () ->
+          Editor_keys.move_block_chord
+            ~key:(if key = Input.Arrow_up then "ArrowUp" else "ArrowDown")
+            ~meta:mods.Input.meta ~ctrl:mods.Input.ctrl
+            ~shift:mods.Input.shift ~alt:mods.Input.alt)
     | _ -> false
   in
   let shared_keydown_first key mods =
