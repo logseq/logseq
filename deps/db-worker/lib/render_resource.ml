@@ -2968,12 +2968,17 @@ let resource_entry db (resource_key : Wire.t list) (runtime : runtime) : resourc
 let snapshot_request_limits =
   [ ("blocks", 1000); ("children", 50); ("resources", 25) ]
 
-let wire_dedup (xs : Wire.t list) : Wire.t list =
-  let rec go acc = function
-    | [] -> List.rev acc
-    | x :: rest -> if List.exists (fun y -> y = x) acc then go acc rest else go (x :: acc) rest
+let wire_all_unique (xs : Wire.t list) : bool =
+  let seen = Hashtbl.create (max 16 (List.length xs)) in
+  let rec go = function
+    | [] -> true
+    | x :: rest ->
+        if Hashtbl.mem seen x then false
+        else (
+          Hashtbl.add seen x ();
+          go rest)
   in
-  go [] xs
+  go xs
 
 let require_snapshot_request (request : Wire.t) : (Wire.t list * Wire.t list * Wire.t list) =
   match request with
@@ -2994,7 +2999,7 @@ let require_snapshot_request (request : Wire.t) : (Wire.t list * Wire.t list * W
         match get k with
         | Some (Wire.Array xs) ->
             let limit = List.assoc k snapshot_request_limits in
-            List.length xs <= limit && wire_dedup xs = xs
+            List.length xs <= limit && wire_all_unique xs
         | _ -> false
       in
       if
