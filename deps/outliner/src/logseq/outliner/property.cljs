@@ -645,6 +645,22 @@
                  blocks)]
         (ldb/transact! conn txs tx-meta)))))
 
+(defn- stored-property-value-entities
+  "Entities actually stored on the block for this property. Entity lookup can
+   return a virtual default, so value cleanup must not use it. Non-ref values
+   such as datetime timestamps are not entity ids."
+  [db block property]
+  (when (db-property-type/all-ref-property-types
+         (get property :logseq.property/type :default))
+    (keep (fn [datom]
+            (d/entity db (:v datom)))
+          (d/datoms db :eavt (:db/id block) (:db/ident property)))))
+
+(defn- property-default-value-entity?
+  [property value]
+  (when-let [default-id (:db/id (:logseq.property/default-value property))]
+    (= default-id (:db/id value))))
+
 (defn batch-remove-property!
   ([conn block-ids property-id]
    (batch-remove-property! conn block-ids property-id {}))
@@ -660,11 +676,7 @@
       (when-let [property (d/entity @conn property-id)]
         (let [txs (mapcat
                    (fn [block]
-                     (let [value (get block property-id)
-                           entities (cond
-                                      (de/entity? value) [value]
-                                      (and (sequential? value) (every? de/entity? value)) value
-                                      :else nil)
+                     (let [entities (stored-property-value-entities @conn block property)
                            deleting-entities (filter
                                               (fn [value]
                                                 (let [value-referrers*
@@ -686,6 +698,7 @@
                                                         :else
                                                         #{value-referrers*})]
                                                   (and
+                                                   (not (property-default-value-entity? property value))
                                                    (:logseq.property/created-from-property value)
                                                    (not (or (entity-util/page? value) (ldb/closed-value? value)))
                                                    (empty? (set/difference value-referrers block-id-set)))))
@@ -836,6 +849,20 @@
        (when (seq txs)
          (ldb/transact! conn txs {:outliner-op :batch-set-property}))))))
 
+(defn- property-value-empty-placeholder?
+  [value]
+  (= :logseq.property/empty-placeholder (:db/ident value)))
+
+(defn- stored-property-attr?
+  [db eid property-id]
+  (some? (seq (d/datoms db :eavt eid property-id))))
+
+(defn- suppress-default-with-empty-placeholder?
+  "Class-declared properties stay on the node. Retracting them would make the
+   class default visible again, so keep empty-placeholder as the cleared value."
+  [db block property-id]
+  (block-classes-provide-property? db block property-id))
+
 (defn remove-block-property!
   [conn eid property-id]
   (throw-error-if-read-only-property property-id)
@@ -846,33 +873,41 @@
     (when-not (contains? #{:logseq.property.class/extends :logseq.property/status} property-id)
       (validate-batch-deletion-of-property [block] property-id))
     (when block
-      (cond
-        (= :logseq.property/empty-placeholder (:db/ident (get block property-id)))
-        nil
+      (let [value (get block property-id)
+            default-value (:logseq.property/default-value property)
+            suppress-default? (suppress-default-with-empty-placeholder? @conn block property-id)]
+        (cond
+          (= :logseq.property/status property-id)
+          (remove-status! conn [eid] {} tx-meta)
 
-        (= :logseq.property/status property-id)
-        (remove-status! conn [eid] {} tx-meta)
+          (property-value-empty-placeholder? value)
+          (when-not suppress-default?
+            (batch-remove-property! conn [eid] property-id))
 
-        (and (:logseq.property/default-value property)
-             (= (:logseq.property/default-value property) (get block property-id)))
-        (ldb/transact! conn
-                       [{:db/id (:db/id block)
-                         property-id :logseq.property/empty-placeholder}]
-                       tx-meta)
+          ;; A stored value (the configured default or any other value) is
+          ;; cleared to empty-placeholder so entity lookup does not immediately
+          ;; re-apply :logseq.property/default-value. A later remove of that
+          ;; placeholder retracts the node-owned property.
+          (and default-value
+               (stored-property-attr? @conn (:db/id block) property-id))
+          (ldb/transact! conn
+                         [{:db/id (:db/id block)
+                           property-id :logseq.property/empty-placeholder}]
+                         tx-meta)
 
-        (and (ldb/class? block) (= property-id :logseq.property.class/extends))
-        (ldb/transact! conn
-                       [[:db/retract (:db/id block) :logseq.property.class/extends]
-                        [:db/add (:db/id block) :logseq.property.class/extends :logseq.class/Root]]
-                       tx-meta)
+          (and (ldb/class? block) (= property-id :logseq.property.class/extends))
+          (ldb/transact! conn
+                         [[:db/retract (:db/id block) :logseq.property.class/extends]
+                          [:db/add (:db/id block) :logseq.property.class/extends :logseq.class/Root]]
+                         tx-meta)
 
-        (contains? db-property/db-attribute-properties property-id)
-        (ldb/transact! conn
-                       [[:db/retract (:db/id block) property-id]]
-                       tx-meta)
+          (contains? db-property/db-attribute-properties property-id)
+          (ldb/transact! conn
+                         [[:db/retract (:db/id block) property-id]]
+                         tx-meta)
 
-        :else
-        (batch-remove-property! conn [eid] property-id)))))
+          :else
+          (batch-remove-property! conn [eid] property-id))))))
 
 (defn- set-block-db-attribute!
   [conn block property property-id raw-v tx-v]
